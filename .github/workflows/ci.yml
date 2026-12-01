@@ -2716,7 +2716,7 @@ jobs:
 
       - name: Tear down
         if: always()
-        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+        run: rm -f "$RUNNER_TEMP/gomodauth.env" "$RUNNER_TEMP/labstrings-patterns"   # CUSTOMIZE (go-objstore): #212
 
   # v1.21: every stage runs in the project's own devcontainer image and no
   # other (ci-standard.md §2, devcontainer.md §7). One image job (Tenant Agent
