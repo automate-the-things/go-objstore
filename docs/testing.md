@@ -418,11 +418,17 @@ exits non-zero with an install hint when a tool is missing:
 - `make lint` needs golangci-lint v2.14.0 (the version baked into the CI image)
   and `actionlint`, which checks `.github/workflows/*.yml`.
 - `make security` needs gosec, govulncheck and `trivy` (filesystem scan).
-  `GOSEC_ARGS` matches the gosec step in `ci.yml`.
+  `GOSEC_ARGS` is the `make gosec` target CI's lint job runs.
 - `make trivy-image` needs `trivy` and Docker.
+- The CI files in `.github/workflows/` are `ci.yml`, `code-review.yml`,
+  `signatures.yml`, `revert-red-main.yml`, `automerge.yml`, `nightly.yml` and
+  `release.yml`.
 
 `scripts/require-tool_test.sh` proves the behaviour: a missing or wrong-version
 tool fails, a present one passes.
+
+CI and Code Review take the `merge_group` event, so the ruleset owner can switch
+on "Require merge queue".
 
 `GO_BUILD_TAGS` is the tag set the CI template passes to `lint`, `build`, `test`,
 `coverage-check`, `security` and `integration-test`. It defaults to every backend
