@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -28,6 +29,14 @@ type finding struct {
 	// path and version as they were at the merge base: a lag behind latest
 	// is then reported, not failed (ruling 640).
 	Untouched bool
+	// LagReported is set, under -lag report, for a lag a change leaves to
+	// the scheduled bump PR: reported, not failed (ruling 732).
+	LagReported bool
+	// TouchedPseudo is set, under -lag report, for a pseudo-version on a
+	// line the change touches: with no reason comment it fails whether or
+	// not a newer version exists and however new that version is, since
+	// pinning a commit is a go.mod rule, not upstream news (ruling 732).
+	TouchedPseudo bool
 }
 
 // freshWindow is how long a new release may go unadopted before a lag
@@ -120,6 +129,16 @@ func isBehind(current, latest string, versions []string) bool {
 		return true
 	}
 	return slices.Index(versions, current) < at
+}
+
+// pseudoVersion matches the go command's three pseudo-version forms:
+// vX.0.0-yyyymmddhhmmss-abcdef123456, vX.Y.(Z+1)-0.yyyymmddhhmmss-abcdef123456
+// and vX.Y.Z-pre.0.yyyymmddhhmmss-abcdef123456, with an optional +incompatible.
+var pseudoVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-(?:[0-9A-Za-z.-]*[.-])?[0-9]{14}-[0-9a-f]{12}(?:\+incompatible)?$`)
+
+// isPseudoVersion reports whether version names a commit, not a tag.
+func isPseudoVersion(version string) bool {
+	return pseudoVersion.MatchString(version)
 }
 
 func releasesOnly(versions []string) []string {

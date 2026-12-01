@@ -5,14 +5,20 @@
 // Usage:
 //
 //	depscheck [-go <go command>] [-first-party <prefix>] [-base <commit>]
-//	          [-vuln [-govulncheck <command>] [-vuln-tags <tags>]] [-bump] <module dir>...
+//	          [-lag fail|report] [-vuln [-govulncheck <command>] [-vuln-tags <tags>]]
+//	          [-bump] <module dir>...
 //
 // Without -base the full gate applies: a direct dependency behind its
 // latest version, with no go.mod reason comment and a latest release older
 // than 7 days, fails. With -base <commit> (CI passes the merge base on a
 // pull request and the previous tip on a push) that lag fails only for a
 // line the change adds or whose version it changes; a lag the change did
-// not touch is reported, not failed. -vuln also runs govulncheck at module
+// not touch is reported, not failed. -lag report (ruling 732; ci.yml
+// passes it on every event) reports a lag behind a newer upstream version
+// and never fails on it, touched or not; it still fails a fork replace or a
+// pseudo-version, with no reason comment, on a line the change touches. The
+// scheduled deps-bump workflow, which runs the default -lag fail, carries
+// the lags as one bump PR. -vuln also runs govulncheck at module
 // level and fails any version it reports vulnerable of a module go.mod
 // requires, touched or not; a finding on the standard library, the
 // toolchain or a module with no require line is reported, not failed. -bump moves every failing lag to latest with `go get`, runs
@@ -35,7 +41,7 @@ import (
 )
 
 // version is the shared tool's version (handbook templates/deps/depscheck).
-const version = "depscheck v1.0.0"
+const version = "depscheck v1.1.0"
 
 const (
 	exitOK           = 0
@@ -90,6 +96,7 @@ func runWith(args []string, tools toolset, now time.Time, stdout, stderr io.Writ
 	vulnPath := flags.String("govulncheck", "govulncheck", "the govulncheck command")
 	vulnTags := flags.String("vuln-tags", "", "comma-separated build tags for the govulncheck module scan, for a module whose every file is behind a tag")
 	bump := flags.Bool("bump", false, "go get every failing lag to latest, go mod tidy, and exit 0")
+	lag := flags.String("lag", lagFail, "fail: a lag behind latest fails; report: it is reported, never failed, except a touched fork replace or pseudo-version with no reason comment (ruling 732)")
 	if err := flags.Parse(args); err != nil {
 		return exitLookup
 	}
@@ -99,7 +106,7 @@ func runWith(args []string, tools toolset, now time.Time, stdout, stderr io.Writ
 		}
 		return exitLookup
 	}
-	if flags.NArg() == 0 || (*bump && (*base != "" || *vuln)) {
+	if flags.NArg() == 0 || (*bump && (*base != "" || *vuln || *lag != lagFail)) || (*lag != lagFail && *lag != lagReport) {
 		return fail(ErrUsage)
 	}
 	if g, ok := tools.src.(goCommand); ok && g.path == "" {
@@ -129,6 +136,9 @@ func runWith(args []string, tools toolset, now time.Time, stdout, stderr io.Writ
 			}
 			continue
 		}
+		if *lag == lagReport {
+			reportLags(found)
+		}
 		findings = append(findings, found...)
 		if *vuln {
 			hits, err := tools.vuln.Scan(dir)
@@ -149,6 +159,26 @@ func runWith(args []string, tools toolset, now time.Time, stdout, stderr io.Writ
 		return exitOK
 	}
 	return report(findings, vulns, stdout, stderr)
+}
+
+// The -lag modes (ruling 732).
+const (
+	lagFail   = "fail"
+	lagReport = "report"
+)
+
+// reportLags marks, under -lag report, every lag that a change may leave to
+// the scheduled bump PR: all of them except a fork replace or a
+// pseudo-version on a line the change touches, which are go.mod rules, not
+// upstream news (devops.md §9, dependency-resolution.md).
+func reportLags(findings []finding) {
+	for i := range findings {
+		f := &findings[i]
+		d := f.Dep
+		rule := d.Path != d.Module || isPseudoVersion(d.Version)
+		f.LagReported = f.Untouched || !rule
+		f.TouchedPseudo = !f.Untouched && d.Path == d.Module && isPseudoVersion(d.Version)
+	}
 }
 
 // markUntouched sets Untouched on each finding whose go.mod line has the
@@ -225,9 +255,8 @@ func report(findings []finding, vulns []vulnFinding, stdout, stderr io.Writer) i
 // verdict's exit code: a lookup failure first, then a vulnerability, then
 // an undocumented lag.
 func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWriter) int {
-	lookups, undocumented := 0, 0
-	for i := range findings {
-		f := &findings[i]
+	lookups, undocumented, pseudos := 0, 0, 0
+	for _, f := range findings {
 		d := f.Dep
 		switch {
 		case f.Lookup != nil:
@@ -235,11 +264,17 @@ func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWri
 			lookups++
 		case f.Unused:
 			out.printf("%s:%d: note: replace of %s applies to no module in the build list\n", d.File, d.Line, d.Module)
+		case f.TouchedPseudo && d.Reason == "" && (!f.Behind || f.Fresh):
+			// Behind and not fresh, it fails below as an undocumented lag.
+			errOut.printf("%s:%d: %s %s is a pseudo-version on a line this change touches and its %s line carries no reason comment (ruling 732)\n", d.File, d.Line, d.Path, d.Version, d.Kind)
+			pseudos++
 		case !f.Behind:
 		case d.Reason == "" && f.Fresh:
 			out.printf("%s:%d: fresh: %s %s, latest %s released %s, under 7 days: reported, not failed\n", d.File, d.Line, d.Path, d.Version, f.Latest, f.Released.UTC().Format(time.DateOnly))
 		case d.Reason == "" && f.Untouched:
 			out.printf("%s:%d: behind, untouched by this change: %s %s, latest %s: reported, not failed (ruling 640)\n", d.File, d.Line, d.Path, d.Version, f.Latest)
+		case d.Reason == "" && f.LagReported:
+			out.printf("%s:%d: behind: %s %s, latest %s: reported, not failed; the scheduled deps-bump PR carries it (ruling 732)\n", d.File, d.Line, d.Path, d.Version, f.Latest)
 		case d.Reason == "":
 			errOut.printf("%s:%d: %s %s is behind latest %s and its %s line carries no reason comment\n", d.File, d.Line, d.Path, d.Version, f.Latest, d.Kind)
 			undocumented++
@@ -263,8 +298,13 @@ func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWri
 	case vulnerable > 0:
 		errOut.printf("deps-check: FAILED: %d required module version(s) govulncheck reports vulnerable (ruling 640)\n", vulnerable)
 		return exitVulnerable
-	case undocumented > 0:
-		errOut.printf("deps-check: FAILED: %d module(s) behind latest without a go.mod reason comment (devops.md §9)\n", undocumented)
+	case undocumented > 0 || pseudos > 0:
+		if undocumented > 0 {
+			errOut.printf("deps-check: FAILED: %d module(s) behind latest without a go.mod reason comment (devops.md §9)\n", undocumented)
+		}
+		if pseudos > 0 {
+			errOut.printf("deps-check: FAILED: %d touched pseudo-version(s) without a go.mod reason comment (ruling 732)\n", pseudos)
+		}
 		return exitUndocumented
 	}
 	out.printf("%s\n", "deps-check: every dependency is at its latest version or documents why it is held, or the change did not touch it")

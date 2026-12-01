@@ -196,7 +196,7 @@ func TestGitBase(t *testing.T) {
 	repo := t.TempDir()
 	gitRun := func(dir string, args ...string) string {
 		t.Helper()
-		cmd := exec.CommandContext(t.Context(), git, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-C", dir}, args...)...)
+		cmd := exec.Command(git, append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-C", dir}, args...)...)
 		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 		out, err := cmd.CombinedOutput()
 		require.NoError(t, err, string(out))
@@ -371,7 +371,7 @@ func TestBump(t *testing.T) {
 		}, edit.gets, "documented, forked, fresh and current lines stay")
 		assert.Equal(t, 1, edit.tidy)
 		assert.Contains(t, stdout, "bumped example.com/behind v1.2.0 -> v1.3.0")
-		assert.Contains(t, stdout, "deps-bump: done; re-run deps-check to verify (depscheck v1.0.0)")
+		assert.Contains(t, stdout, "deps-bump: done; re-run deps-check to verify (depscheck v1.1.0)")
 	})
 	t.Run("nothing to move", func(t *testing.T) {
 		edit := &fakeEditor{}
