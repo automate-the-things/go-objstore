@@ -1,4 +1,4 @@
-# .github/allowed_signers for jeremyhahn/go-objstore (ci-template v1.35).
+# .github/allowed_signers for automate-the-things/go-objstore (ci-template v1.35).
 # Synced from handbook software/templates/signing/go-objstore.allowed_signers; edit it there.
 # One line per identity allowed to write here: the principal is the exact
 # committer email, then the public SSH signing key. Public keys only.
