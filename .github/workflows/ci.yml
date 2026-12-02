@@ -3576,6 +3576,9 @@ jobs:
     env:
       SOAK_MINUTES: 30        # CUSTOMIZE
       SOAK_TARGET: integration-test   # CUSTOMIZE: a make target of the integration image
+      # The soak's compose builds run through bake, which refuses the module-auth secret file outside the
+      # build context without the fs entitlement. Only this job sets it; the Makefile exports nothing.
+      BUILDX_BAKE_ENTITLEMENTS_FS: "0"
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-soak
     steps:
