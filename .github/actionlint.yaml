@@ -1,0 +1,7 @@
+# actionlint configuration.
+# codex and qwen are the self-hosted runner labels the fleet-managed
+# code-review.yml (handbook template) runs its review jobs on.
+self-hosted-runner:
+  labels:
+    - codex
+    - qwen
