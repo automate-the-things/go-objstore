@@ -243,7 +243,9 @@ linters:
           - gocritic
           - staticcheck
         path: pkg/azure/
+    # scripts/depscheck is the handbook's shared depscheck, kept unchanged (handbook templates/deps/depscheck); it is linted there.
     paths:
+      - scripts/depscheck
       - third_party$
       - builtin$
       - examples$

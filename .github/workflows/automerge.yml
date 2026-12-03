@@ -1,4 +1,53 @@
-# automerge v10: a PR merges itself once CI is green; a `code-review` PR also
+# automerge v13.6 (2026-12-01, the Codex review of go-xkms PR #2518, P1 on
+# v13.4; ships with ci-template v1.70): needs-owner removed while the held CI
+# run was still queued or running found no completed run and restarted
+# nothing; the run then ended held and the PR never ran its jobs. `Restart a
+# held CI run` now also runs on workflow_run: when a pull_request CI run
+# completes (success or failure), it re-runs that run if it was held and the
+# live PR no longer holds it (open, the same head, not a draft, mergeable_state
+# not dirty, no needs-owner). The unlabeled path takes the same live-PR test
+# and leaves a run still in flight to its completion. A run is held when
+# Preflight succeeded, every job but Preflight and CI Gate skipped, and CI
+# Gate's `Report a held run (v1.70)` step ran (it passes only under the merge
+# queue, ci-template v1.70). The completion path stops at the third attempt,
+# so a re-run that is held again ends there. On github.com a workflow_run
+# run's concurrency group is its CI run, so completions never cancel each
+# other's pending runs. The job reads the PR (`pull-requests: read`).
+# Trade-off: one short hosted job per completed pull_request CI run, in place
+# of a job that waits on the held run, which could sit queued behind runner
+# contention longer than any bound. testdata/hold-tests.py R1-R14 run the
+# step against a fake gh.
+# automerge v13.5 (2026-12-01, the Tenant Agent's order at 22:13Z; ships with
+# ci-template v1.69): `Restart a held CI run` answers needs-owner only; the
+# owner abolished do-not-finish and needs-coordinator.
+# automerge v13.4 (2026-12-01, the Tenant Agent's order at 18:17Z; ships with
+# ci-template v1.67): (a) when the repository variable CI_MERGE_QUEUE is
+# `true`, update_branch merges nothing into a PR that is behind its base: the
+# merge queue builds each entry on the current base, and merging main into
+# every PR re-ran their CI (go-xkms, 14:43Z: 57 PRs updated in two
+# minutes). (b) A new job, `Restart a held CI run`, on github.com only: when
+# needs-coordinator, do-not-finish or needs-owner is removed from a PR, it
+# re-runs the PR head's latest CI run if that run was held (ci-template
+# v1.67: Preflight and CI Gate succeeded and every other job skipped). The
+# re-run's hold step reads the live PR, so the removed label no longer holds
+# it. It runs no PR code and holds only `actions: write`.
+# automerge v13.3 (2026-11-13): a timeout-minutes on its job (ruling 580), so a hung run ends itself.
+# automerge v13.2 (2026-11-10, Tenant Agent m2355 item 2a): the selected
+# approver list, AUTOMERGE_APPROVERS_ONLY when set and AUTOMERGE_APPROVERS
+# otherwise, must be a non-empty JSON array of strings before any PR is
+# evaluated, or the job fails closed. v13.1 validated only the override, so a
+# scalar AUTOMERGE_APPROVERS made the approval check a substring match.
+# Regression cases: testdata/automerge-approvers-tests.py.
+# automerge v13.1 (2026-11-08, Tenant Agent m2107 item 4): the fail-closed
+# check on the domain and the reviewer list is an if; v13 wrote it as
+# `A && B || C`, which actionlint reports as shellcheck SC2015 and a lint
+# that treats findings as errors fails on. No behaviour change.
+# automerge v13 (2026-11-08, Tenant Agent m2101 item 2): no login or
+# domain is written here. AUTOMERGE_APPROVERS (a JSON array of logins),
+# AGENT_DOMAIN and, where the agent is not agent-<repo>, AGENT_LOGIN are
+# repository Actions variables; the job fails closed when the first two are
+# unset.
+# automerge v12: a PR merges itself once CI is green; a `code-review` PR also
 # needs one approval from the reviewer list, by someone other than its
 # author. A restricted repository can replace that list entirely with its
 # own. PRs that are behind main land together as one merge-train PR.
@@ -6,23 +55,23 @@
 # Owner rulings (automatethethings#200, #203, #211, #221; handbook#99;
 # go-enclave#118, #122):
 #   2026-10-06 (automatethethings, verbatim in repo-policy.sh) "lets make
-#    sure we are approving with [the Software Department agent] instead of
-#    [the Company Agent]. [The Software Department agent] should be able to approve any PR in gitea
+#    sure we are approving with the [software agent] instead of the
+#    [company agent]. [software agent] should be able to approve any PR in gitea
 #    except for the platform-configs and automatethethings repos. The
-#    [Infrastructure Department agent] (department agent) and [the platform-configs project agent]
+#    [infrastructure agent] (department agent) and [platform-configs agent]
 #    (project agent) should have access to the platform-configs repo.
-#    [The Infrastructure Department agent] can approve. we only want to use [the Company Agent]
+#    [infrastructure agent] can approve. we only want to use the [company agent]
 #    for the automatethethings company repo." APPROVERS below is one fixed
-#    list for every repository and cannot carry the Infrastructure Department agent without
+#    list for every repository and cannot carry [infrastructure agent] without
 #    also letting it release every OTHER repo's `code-review` PRs, which the
 #    ruling does not say. v8 ADDED the ruled approver for a repository
 #    outside the fixed six on top of APPROVERS -- but an addition can never
-#    enforce "we only want to use [the Company Agent] for the automatethethings
+#    enforce "we only want to use the [company agent] for the automatethethings
 #    company repo" on a restricted repository, where every other name must
 #    be EXCLUDED, not joined. Measured 2026-10-06 on platform-configs PR #3:
-#    an approval by the Company Agent (a name APPROVERS already carries) RELEASED a
+#    a [company agent] approval (a name APPROVERS already carries) RELEASED a
 #    `code-review` PR there, though the ruling names only
-#    the Infrastructure Department agent for that repo. v9 instead REPLACES APPROVERS
+#    [infrastructure agent] for that repo. v9 instead REPLACES APPROVERS
 #    entirely on such a repository, through the repo Actions variable
 #    AUTOMERGE_APPROVERS_ONLY (infra/gitea/scripts/repo-policy.sh's
 #    automerge_approvers_only, applied by setup-pr-sdlc.sh): a JSON array of
@@ -32,7 +81,7 @@
 #    array of strings, or to an empty array (nobody could approve), this
 #    FAILS CLOSED -- a malformed or empty variable must never silently change
 #    who can release a PR.
-#   2026-10-04/05 "keep merging its PRs by hand as [the Company Agent] and leave the
+#   2026-10-04/05 "keep merging its PRs by hand as [company agent] and leave the
 #    block_on_outdated_branch turned on, we want to make sure we are requiring
 #    the latest from main in all branches before they get merged in" and
 #    "cant we have block_on_outdated_branch turned on for merging into main but
@@ -45,11 +94,14 @@
 #    code-review label. if the label is there, then we require the
 #    review/approval, otherwise it can automerge. one less label to maintain
 #    (review-bypass)"
+#   2026-10-20 (decision 69, quoted by the Tenant Agent in m848) opencode is
+#    read-only on every repository and off every approval list; Codex is the
+#    required reviewer. v12 drops `opencode` from APPROVERS below.
 #   2026-10-02 "all projects should follow the same automerge convention.
 #    automatically merge to main when CI is green and the PR doesnt have a
 #    code-review label. If it has a code-review label, then we need at least 1
 #    approver, which should be one of - claude, codex, opencode, jeremyhahn,
-#    [the Company Agent] or [the Software Department agent]."
+#    [company agent] or [software agent]."
 #   2026-10-01 "quicbaas is going to be responsible for running the code review
 #    agents instead of gitea. we only want standard actions in gitea"
 #   2026-10-01 "make sure that the automerge squashes and deletes the remote
@@ -127,14 +179,24 @@ on:
   schedule:
     - cron: '*/30 * * * *'
 
+# The merge is made with AGENT_TOKEN, a separate credential, so the workflow
+# token is granted nothing else (v11: least privilege; go-enclave's build gate
+# requires every workflow to declare it, dept-software#73).
+permissions:
+  contents: read
+
 # Runs queue rather than cancel, so a train is never cut off mid-landing where
 # concurrency is honoured. Gitea may not honour it: see train() for the races.
+# v13.6: on github.com a workflow_run run is grouped by the CI run it reads:
+# GitHub keeps one pending run per group and cancels the older, which would
+# drop a held run's restart (`Restart a held CI run`).
 concurrency:
-  group: automerge-${{ github.event.pull_request.number || 'sweep' }}
+  group: automerge-${{ github.event.pull_request.number || github.server_url == 'https://github.com' && github.event_name == 'workflow_run' && format('ci-run-{0}', github.event.workflow_run.id) || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
   merge:
+    timeout-minutes: 10
     name: Merge when CI is green (code-review PRs also need an approval)
     # A red train must still be seen, to drop its newest PR.
     if: >-
@@ -152,21 +214,27 @@ jobs:
           PR_FROM_EVENT: ${{ github.event.pull_request.number }}
           RUN_ID: ${{ github.run_id }}
           REPOSITORY: ${{ github.repository }}
-          # The repository agent is agent-<repo> (agent-git.sh's format), except
-          # the company repo, whose AGENT_TOKEN is the Company Agent's. The token
-          # cannot read /user; comment() fails loudly if this is wrong.
-          AGENT_DOMAIN: example.internal
+          # The repository agent is agent-<repo> (agent-git.sh's format), or
+          # the repository variable AGENT_LOGIN where it is set (the company
+          # repo). The token cannot read /user; comment() fails loudly if this
+          # is wrong.
+          AGENT_LOGIN: ${{ vars.AGENT_LOGIN }}
+          AGENT_DOMAIN: ${{ vars.AGENT_DOMAIN }}
+          # v13.4: `true` when main's ruleset requires the merge queue;
+          # update_branch then merges nothing into a PR.
+          CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
           TRAIN_BASE: main
           # A train with no CI result after this long is rebuilt.
           TRAIN_TIMEOUT_MIN: '120'
           # Gitea answers "try again later" while it re-tests a PR after main moved.
           RETRY_SLEEP: '3'
           # The reviewers whose approval releases a `code-review` PR (owner,
-          # 2026-10-02). Logins, exact. A restricted repository replaces
+          # 2026-10-02; `opencode` off the list since v12, owner 2026-10-20).
+          # Logins, exact, as a JSON array in the repository variable
+          # AUTOMERGE_APPROVERS (v13). A restricted repository replaces
           # this list entirely via APPROVERS_ONLY below, rather than adding
           # to it.
-          # lab-string-ok: principal id the workflow compares; a value, not prose (rule 25 rewords prose only)
-          APPROVERS: '["claude","codex","opencode","jeremyhahn","agent-company","agent-software"]'
+          APPROVERS: ${{ vars.AUTOMERGE_APPROVERS }}
           # Per-repo REPLACEMENT for APPROVERS (v9; owner ruling 2026-10-06 --
           # repo-policy.sh's automerge_approvers_only, applied by
           # setup-pr-sdlc.sh). Gitea 1.27 supports the `vars` context. Unset
@@ -183,11 +251,14 @@ jobs:
           [ -n "${BOT:-}" ] || {
             echo "::error::AGENT_TOKEN is not set on this repository; the merge is made as the project agent."
             exit 1; }
-          case "$REPOSITORY" in
-            # lab-string-ok: principal id the workflow compares; a value, not prose (rule 25 rewords prose only)
-            */automatethethings) me=agent-company ;;
-            *) me="agent-${REPOSITORY#*/}" ;;
-          esac
+          # v13: fail closed without the domain or any reviewer list.
+          # v13.1: an if, not `A && B || C` (shellcheck SC2015).
+          if [ -z "${AGENT_DOMAIN:-}" ] || { [ -z "${APPROVERS:-}" ] && [ -z "${APPROVERS_ONLY:-}" ]; }; then
+            echo "::error::AGENT_DOMAIN and AUTOMERGE_APPROVERS (or AUTOMERGE_APPROVERS_ONLY) must be set as repository variables (automerge v13)."
+            exit 1
+          fi
+          APPROVERS=${APPROVERS:-[]}
+          me="${AGENT_LOGIN:-agent-${REPOSITORY#*/}}"
           me_email="$me@$AGENT_DOMAIN"
           api() { # method path [body] -> http code; body in /tmp/api.json
             curl -sS -o /tmp/api.json -w '%{http_code}' -X "$1" \
@@ -195,22 +266,26 @@ jobs:
               ${3:+-d "$3"} "$REPO_API$2"
           }
           die() { echo "::error::$*" >&2; exit 1; }
-          # EFFECTIVE_APPROVERS = APPROVERS_ONLY when set and valid, else
-          # APPROVERS (v9). Unset APPROVERS_ONLY changes nothing from v7/v8.
-          # Anything else that is not a JSON array of strings, OR an empty
-          # array (nobody could approve), FAILS CLOSED: a malformed or empty
-          # variable must never silently change who can release a
-          # `code-review` PR.
-          EFFECTIVE_APPROVERS=$(jq -nc --argjson base "$APPROVERS" --arg only "${APPROVERS_ONLY:-}" '
+          # EFFECTIVE_APPROVERS = APPROVERS_ONLY when set, else APPROVERS (v9).
+          # Unset APPROVERS_ONLY changes nothing from v7/v8. v13.2: the
+          # SELECTED list, whichever it is, must be a non-empty JSON array of
+          # strings before any PR is evaluated; anything else FAILS CLOSED. A
+          # malformed or empty variable must never silently change who can
+          # release a `code-review` PR: v13.1 checked only APPROVERS_ONLY, so
+          # a scalar APPROVERS reached `index()` below, which on a string is a
+          # substring match ("codex" admitted "code").
+          EFFECTIVE_APPROVERS=$(jq -nc --arg base "$APPROVERS" --arg only "${APPROVERS_ONLY:-}" '
               def parsed: if . == "" then "__unset__" else (try fromjson catch "__invalid__") end;
+              def checked:
+                if type != "array" then "__invalid__"
+                elif length == 0 then "__invalid__"
+                elif any(.[]; type != "string") then "__invalid__"
+                else unique end;
               ($only | parsed) as $o
-              | if $o == "__unset__" then $base
-                elif ($o | type) != "array" then "__invalid__"
-                elif ($o | length) == 0 then "__invalid__"
-                elif any($o[]; type != "string") then "__invalid__"
-                else ($o | unique) end')
+              | if $o == "__unset__" then ($base | parsed | checked)
+                else ($o | checked) end')
           [ "$EFFECTIVE_APPROVERS" != '"__invalid__"' ] ||
-            die "AUTOMERGE_APPROVERS_ONLY is set and not a non-empty JSON array of strings: ${APPROVERS_ONLY:-}"
+            die "the selected approver list (AUTOMERGE_APPROVERS_ONLY when set, else AUTOMERGE_APPROVERS) is not a non-empty JSON array of strings"
           paged() { # path out -> every page of a JSON-array endpoint, concatenated
             echo '[]' > "$2"
             local page=1 sep='?'
@@ -334,6 +409,11 @@ jobs:
             echo "$code"
           }
           update_branch() { # pr base held: merge base into the PR (never a rebase)
+            # v13.4: under the merge queue nothing is merged into a PR.
+            if [ "${CI_MERGE_QUEUE:-}" = true ]; then
+              echo "PR $1 is behind $2: CI_MERGE_QUEUE is true, so $2 is not merged into it; the merge queue builds it on $2."
+              return 0
+            fi
             code=$(api POST "/pulls/$1/update?style=merge")
             [ "$code" = "200" ] || die "PR $1 is behind $2 and $2 could not be merged into it (HTTP $code): $(cat /tmp/api.json) -- merge $2 into the branch by hand."
             note=""
@@ -740,3 +820,119 @@ jobs:
             *) die "unexpected event $EVENT" ;;
           esac
           exit "$failed"
+
+  # v13.4 (ci-template v1.67): a CI run that preflight held for a hold label
+  # starts again when the label comes off. ci.yml takes no `unlabeled` type:
+  # every label removal would start a run that cancels the PR's run in
+  # progress and posts a CI Gate over it. This job re-runs only a held run:
+  # completed, with Preflight successful, every job but Preflight and CI Gate
+  # skipped, and CI Gate's `Report a held run (v1.70)` step run (v13.6; it
+  # fails a held run without the merge queue). A refused run (that step
+  # skipped) and a run that ran its jobs are left alone.
+  # v13.6 (the Codex review of go-xkms #2518): it runs on two events. When
+  # needs-owner is removed, it takes the latest pull_request CI run on the
+  # PR's head; a run still queued or running is left to the second event.
+  # When a pull_request CI run completes, it takes that run. Either way it
+  # re-runs the run only when the live PR no longer holds it: open, the same
+  # head, not a draft, mergeable_state not dirty, no needs-owner. A re-run
+  # that ends held again (a hold that came back) stops there, and the
+  # completion path stops at the third attempt in any case.
+  restart-held:
+    timeout-minutes: 5
+    name: Restart a held CI run
+    if: >-
+      github.server_url == 'https://github.com' && (
+      (github.event_name == 'pull_request_target' && github.event.action == 'unlabeled' &&
+       github.event.label.name == 'needs-owner'
+      ) || (
+       github.event_name == 'workflow_run' && github.event.workflow_run.name == 'CI' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       (github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure')))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read     # v13.6: the live PR decides
+    steps:
+      - name: Re-run the head's held CI run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number || github.event.workflow_run.pull_requests[0].number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          # ci.yml's HOLD_LABELS (ci-template v1.69): the labels that hold a run.
+          HOLD_LABELS: 'needs-owner'
+          # v13.6: the completion path re-runs a run below this attempt only.
+          MAX_ATTEMPT: '3'
+        run: |
+          set -uo pipefail
+          if [ "$EVENT" = workflow_run ]; then
+            why="CI run $RUN_ID completed"
+            if [ -z "${PR:-}" ]; then
+              echo "$why: it names no pull request in this repository; nothing to restart"; exit 0
+            fi
+            id=$RUN_ID
+          else
+            why="needs-owner removed from #$PR"
+            if ! id=$(gh api "repos/$REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA&per_page=1" \
+                        --jq '.workflow_runs[0].id // ""'); then
+              echo "::warning::the CI runs of $HEAD_SHA could not be read; push or re-run CI by hand"
+              exit 0
+            fi
+            if [ -z "$id" ]; then
+              echo "$why: no CI run on $HEAD_SHA, nothing to restart"; exit 0
+            fi
+          fi
+          if ! run=$(gh api "repos/$REPOSITORY/actions/runs/$id" --jq '"\(.status) \(.run_attempt)"'); then
+            echo "::warning::CI run $id could not be read; push or re-run CI by hand"
+            exit 0
+          fi
+          read -r status attempt <<<"$run"
+          if [ "$status" != completed ]; then
+            if [ "$EVENT" = workflow_run ]; then
+              echo "$why: it is $status again (already re-run); nothing to restart"
+            else
+              echo "$why: CI run $id is $status; if it ends held, its completion restarts it"
+            fi
+            exit 0
+          fi
+          if ! held=$(gh api "repos/$REPOSITORY/actions/runs/$id/jobs?per_page=100" --jq '.jobs
+                | (map(select(.name | startswith("Preflight"))) | length > 0 and all(.conclusion == "success"))
+                  and (map(select(.name == "CI Gate")) | length > 0 and all([.steps[]? | select(.name == "Report a held run (v1.70)") | .conclusion] | any(. == "success" or . == "failure")))
+                  and (map(select((.name | startswith("Preflight") | not) and .name != "CI Gate")) | all(.conclusion == "skipped"))'); then
+            echo "::warning::the jobs of CI run $id could not be read; push or re-run CI by hand"
+            exit 0
+          fi
+          if [ "$held" != true ]; then
+            echo "$why: CI run $id was not held; nothing to restart"; exit 0
+          fi
+          if [ "$EVENT" = workflow_run ] && [ "$attempt" -ge "$MAX_ATTEMPT" ]; then
+            echo "::warning::$why: held CI run $id ended held on attempt $attempt; it is not re-run again (push or re-run CI by hand)"
+            exit 0
+          fi
+          if ! live=$(gh api "repos/$REPOSITORY/pulls/$PR" \
+                        --jq '"\(.state) \(.head.sha) \(.draft) \(.mergeable_state // "unknown") \([.labels[]?.name] | join(","))"'); then
+            echo "::warning::PR #$PR could not be read; push or re-run CI by hand"
+            exit 0
+          fi
+          read -r state head draft mstate labels <<<"$live"
+          hold=
+          if [ "$state" != open ]; then hold="${hold:+$hold, }$state"; fi
+          if [ "$head" != "$HEAD_SHA" ]; then hold="${hold:+$hold, }head moved to $head (its own run)"; fi
+          if [ "$draft" = true ]; then hold="${hold:+$hold, }draft"; fi
+          if [ "$mstate" = dirty ]; then hold="${hold:+$hold, }conflicts with the base"; fi
+          for l in $HOLD_LABELS; do
+            if tr ',' '\n' <<<"${labels:-}" | grep -qxF -- "$l"; then hold="${hold:+$hold, }label $l"; fi
+          done
+          if [ -n "$hold" ]; then
+            echo "$why: held CI run $id is not restarted: $hold"; exit 0
+          fi
+          if gh api -X POST "repos/$REPOSITORY/actions/runs/$id/rerun" >/dev/null; then
+            echo "$why: re-running held CI run $id on $HEAD_SHA"
+          elif now=$(gh api "repos/$REPOSITORY/actions/runs/$id" --jq '.status') && [ "$now" != completed ]; then
+            echo "$why: CI run $id is $now (already re-run); nothing to restart"
+          else
+            echo "::warning::CI run $id could not be re-run; push or re-run CI by hand"
+          fi
