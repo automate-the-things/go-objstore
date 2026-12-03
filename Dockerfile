@@ -69,8 +69,10 @@ FROM alpine:3.24
 # 3.24 pin note above ("still receives patch updates … without freezing out
 # fixes"): the base layer shipped 3.5.7-r0, one patch behind the fix for
 # CVE-2026-14456 (OpenSSL DoS, HIGH), which is published as 3.5.8-r0.
+# The image now upgrades every base package, not only OpenSSL: busybox 1.37.0-r32
+# fixes CVE-2026-140044 (HIGH in busybox, busybox-binsh, ssl_client).
 RUN apk add --no-cache ca-certificates tzdata \
-    && apk upgrade --no-cache libcrypto3 libssl3
+    && apk upgrade --no-cache
 
 # Create non-root user
 RUN adduser -D -u 1000 appuser
