@@ -64,15 +64,13 @@ RUN if [ "$BUILD_BACKENDS" = "local" ]; then \
 # so this pins the line without freezing out fixes.
 FROM alpine:3.24
 
-# Install runtime dependencies, and upgrade every base package to its latest
-# published patch. This realizes the 3.24 pin note above ("still receives patch
-# updates … without freezing out fixes") for the whole base layer, not a
-# hand-kept list: the base layer has shipped OpenSSL (libcrypto3/libssl3,
-# CVE-2026-14456, CVE-2026-107494, CVE-2026-124709) and BusyBox
-# (busybox, busybox-binsh, ssl_client, CVE-2026-140044, HIGH) one patch behind
-# the published fixes, and the image job's trivy image scan fails on each.
+# Install runtime dependencies, and upgrade the OpenSSL libraries to pull the
+# published patch for the base image's libcrypto3/libssl3. This realizes the
+# 3.24 pin note above ("still receives patch updates … without freezing out
+# fixes"): the base layer shipped 3.5.7-r0, one patch behind the fix for
+# CVE-2026-14456 (OpenSSL DoS, HIGH), which is published as 3.5.8-r0.
 RUN apk add --no-cache ca-certificates tzdata \
-    && apk upgrade --no-cache
+    && apk upgrade --no-cache libcrypto3 libssl3
 
 # Create non-root user
 RUN adduser -D -u 1000 appuser
