@@ -226,6 +226,16 @@ func TestAssess(t *testing.T) {
 			mod:    listedModule{Version: "v0.3.1-0.20260101000000-abcdefabcdef", Versions: []string{"v0.3.0-alpha"}},
 			latest: "v0.3.0-alpha", behind: true,
 		},
+		"first-party tag above a lagging proxy listing": {
+			dep:    dependency{Kind: kindRequire, Module: "github.com/jeremyhahn/go-a", Path: "github.com/jeremyhahn/go-a", Version: "v0.4.0-alpha"},
+			mod:    listedModule{Version: "v0.4.0-alpha", Versions: []string{"v0.3.0-alpha", "v0.3.1-alpha"}},
+			latest: "v0.3.1-alpha",
+		},
+		"third-party release above a lagging update": {
+			dep:    require3,
+			mod:    listedModule{Version: "v1.2.0", Versions: []string{"v1.1.0"}, Update: update("v1.1.0")},
+			latest: "v1.1.0",
+		},
 		"replace behind the highest release, prerelease ignored": {
 			dep: replace, mod: listedModule{Version: "v1.0.0", Versions: []string{"v1.2.0", "v1.3.0", "v1.4.0-rc.1"}},
 			latest: "v1.3.0", behind: true,

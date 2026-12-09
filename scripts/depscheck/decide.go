@@ -4,6 +4,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 )
 
 // forkLatest stands in for the latest version of a replace onto a different
@@ -110,9 +113,14 @@ func latestVersion(dep dependency, mod listedModule, firstParty bool) string {
 // of the published versions. A current version that is not a published tag
 // (a pseudo-version) is behind any tag the latest names; a latest that is
 // not in the list came from Update, which the go command reports only when
-// it is newer.
+// it is newer. A current tag that semver orders above the latest is never
+// behind: a proxy whose listing lags the tags (a file:// module cache, a stale
+// mirror) names an older latest, and that is no reason to downgrade.
 func isBehind(current, latest string, versions []string) bool {
 	if latest == current {
+		return false
+	}
+	if !module.IsPseudoVersion(current) && semver.IsValid(current) && semver.IsValid(latest) && semver.Compare(current, latest) > 0 {
 		return false
 	}
 	at := slices.Index(versions, latest)
