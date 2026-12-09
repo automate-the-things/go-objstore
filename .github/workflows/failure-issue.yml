@@ -64,8 +64,9 @@ on:
         type: string
         default: ''
 
-permissions:
-  contents: read
+# LOCAL: the callers grant only issues: write, and a called workflow may ask for
+# no more (as go-enclave); a caller granting less fails the run at startup.
+permissions: {}
 
 jobs:
   issue:
