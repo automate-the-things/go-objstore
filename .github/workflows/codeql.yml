@@ -53,6 +53,14 @@ jobs:
     # CUSTOMIZE (per repository): the languages GitHub's default setup
     # scanned here; go builds with autobuild, the others need no build.
     name: CodeQL (${{ matrix.language }})
+    # LOCAL: GitHub refuses this workflow's results while the repository's
+    # CodeQL default setup is on ("analyses from advanced configurations
+    # cannot be processed when the default setup is enabled"), so every run
+    # would fail. The analysis runs only once the repository variable
+    # CODEQL_ADVANCED is 'true', which is set when default setup is turned
+    # off in the code scanning settings. Until then default setup scans the
+    # repository and this job is skipped, not failed.
+    if: ${{ vars.CODEQL_ADVANCED == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -97,7 +105,9 @@ jobs:
   failure-issue:
     name: Failure issue
     needs: [analyze]
-    if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
+    # LOCAL: no failure issue while analyze is skipped (CODEQL_ADVANCED unset):
+    # a skipped run is not a green one and must not close an open issue.
+    if: ${{ always() && needs.analyze.result != 'skipped' && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
     uses: ./.github/workflows/failure-issue.yml
