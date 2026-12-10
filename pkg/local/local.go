@@ -669,7 +669,9 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if err != nil {
 		return err
 	}
-	if current == nil || !current.LastModified.Equal(lastModified) {
+	// A data file newer than its sidecar is a revision the caller has not
+	// judged: the sidecar it read describes an earlier one.
+	if current == nil || !current.LastModified.Equal(lastModified) || info.ModTime().After(current.LastModified) {
 		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
 	}
 	return l.deleteLocked(key)

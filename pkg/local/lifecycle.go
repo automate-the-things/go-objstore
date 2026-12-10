@@ -181,7 +181,9 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 		// walkObjects visits only objects (no sidecars, temp files, staged
 		// uploads or reserved names), and an object's age is its metadata
 		// LastModified, the same age ApplyPolicies uses, so the schedule and
-		// a manual pass expire the same objects.
+		// a manual pass expire the same objects. A data file newer than its
+		// sidecar is a revision the sidecar does not describe yet, so its
+		// age counts from the data file.
 		walkFn := func(relPath string, d fs.DirEntry) error {
 			key := filepath.ToSlash(relPath)
 			if !strings.HasPrefix(key, policy.Prefix) {
@@ -191,14 +193,31 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 			if err != nil || metadata == nil {
 				return nil
 			}
-			if time.Since(metadata.LastModified) <= policy.Retention {
+			info, err := d.Info()
+			if err != nil {
 				return nil
 			}
-			l.expireObject(root, key, metadata.LastModified, policy)
+			revision := revisionTime(metadata, info)
+			if time.Since(revision) <= policy.Retention {
+				return nil
+			}
+			l.expireObject(root, key, revision, policy)
 			return nil
 		}
 		_ = l.walkObjects(context.Background(), root, walkFn)
 	}
+}
+
+// revisionTime is when the object's current revision was written: the
+// metadata LastModified, unless the data file is newer. A data file newer
+// than its sidecar is a revision published without (or before) its
+// metadata, by another instance sharing the directory or a write whose
+// metadata save failed, and its age counts from the data file.
+func revisionTime(metadata *common.Metadata, info fs.FileInfo) time.Time {
+	if info.ModTime().After(metadata.LastModified) {
+		return info.ModTime()
+	}
+	return metadata.LastModified
 }
 
 // expireObject applies policy's action to key, judged expired at age
@@ -217,7 +236,7 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 		return
 	}
 	current, err := l.objectMetadata(filepath.FromSlash(key), fs.FileInfoToDirEntry(info))
-	if err != nil || current == nil || !current.LastModified.Equal(judged) {
+	if err != nil || current == nil || !revisionTime(current, info).Equal(judged) {
 		return
 	}
 	switch policy.Action {

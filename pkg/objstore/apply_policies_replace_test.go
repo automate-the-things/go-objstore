@@ -47,14 +47,21 @@ func (r *replacingLister) ListWithOptions(ctx context.Context, opts *common.List
 	return r.Local.ListWithOptions(ctx, opts)
 }
 
-// backdate rewrites key's metadata sidecar with md.
+// backdate rewrites key's metadata sidecar with md and ages its data file
+// to md.LastModified.
 func backdate(t *testing.T, dir, key string, md *common.Metadata) {
 	t.Helper()
 	data, err := json.Marshal(md)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(key))+common.MetadataSuffix, data, 0o600); err != nil {
+	name := filepath.Join(dir, filepath.FromSlash(key))
+	if err := os.WriteFile(name+common.MetadataSuffix, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// An aged object's data file is as old as its sidecar; a data file
+	// newer than its sidecar is a revision the sidecar does not describe.
+	if err := os.Chtimes(name, md.LastModified, md.LastModified); err != nil {
 		t.Fatal(err)
 	}
 }
