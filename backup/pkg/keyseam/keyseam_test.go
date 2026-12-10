@@ -221,6 +221,19 @@ func TestWrapRejectsBadDataKey(t *testing.T) {
 	assertTyped(t, err, ErrInvalidKey)
 }
 
+// TestWrapRejectsIterationOverflow covers the bounds check on the header's
+// iteration field: a count that does not fit a uint32 is an error, not a
+// truncated header.
+func TestWrapRejectsIterationOverflow(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t, testPassphrase)
+	k, _ := newDataKey(t, p)
+	bad := *p
+	bad.iterations = -1
+	_, err := bad.WrapKey(context.Background(), k.Handle())
+	assertTyped(t, err, ErrInvalidKey)
+}
+
 func TestContextCancelled(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t, testPassphrase)

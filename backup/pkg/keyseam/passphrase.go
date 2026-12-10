@@ -11,6 +11,7 @@ import (
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
+	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/internal/gcm"
 )
 
@@ -100,10 +101,14 @@ func (p *PassphraseProvider) WrapKey(ctx context.Context, dataKey enclave.ByteAc
 		return nil, newError(opWrap, ErrInvalidKey, nil)
 	}
 
+	iterations, err := conv.Uint32(p.iterations)
+	if err != nil {
+		return nil, newError(opWrap, ErrInvalidKey, err)
+	}
 	header := make([]byte, passphraseHeaderSize)
 	copy(header, passphraseMagic)
 	header[len(passphraseMagic)] = passphraseVersion
-	binary.BigEndian.PutUint32(header[len(passphraseMagic)+1:], uint32(p.iterations)) //nolint:gosec // bounded by MaxIterations
+	binary.BigEndian.PutUint32(header[len(passphraseMagic)+1:], iterations)
 	salt := header[passphraseHeaderSize-SaltSize:]
 	if _, err = rand.Read(salt); err != nil {
 		return nil, newError(opWrap, ErrInvalidKey, err)
@@ -122,7 +127,7 @@ func (p *PassphraseProvider) WrapKey(ctx context.Context, dataKey enclave.ByteAc
 	out := make([]byte, passphraseHeaderSize, passphraseWrapSize)
 	copy(out, header)
 	err = dataKey.WithBytes(func(key []byte) error {
-		out = aead.Seal(out, nil, key, header) //nolint:gosec // G407: the AEAD draws a random nonce itself
+		out = aead.Seal(out, nil, key, header) // #nosec G407 -- the nil nonce is not used: the gcm AEAD draws a random nonce per call
 		return nil
 	})
 	if err != nil {

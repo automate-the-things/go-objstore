@@ -34,7 +34,7 @@ func (ExecRunner) Run(ctx context.Context, argv []string) ([]byte, error) {
 	if len(argv) == 0 || !filepath.IsAbs(argv[0]) {
 		return nil, detail("the tool is not an absolute path")
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // an absolute tool path and an argument vector, never a shell
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) // #nosec G204 -- an absolute tool path checked above and an argument vector, never a shell
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	cmd.WaitDelay = 10 * time.Second
 	var stdout, stderr bytes.Buffer
