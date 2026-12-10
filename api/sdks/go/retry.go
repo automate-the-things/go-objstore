@@ -9,9 +9,10 @@ package objstore
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"math"
-	"math/rand"
 	"strings"
 	"time"
 
@@ -156,7 +157,17 @@ func calculateBackoff(attempt int, initial, max time.Duration) time.Duration {
 	}
 
 	// Add jitter: random value between 0 and backoff
-	jitter := rand.Float64() * backoff
+	jitter := jitterFraction() * backoff
 
 	return time.Duration(jitter)
+}
+
+// jitterFraction returns a uniform value in [0, 1) drawn from crypto/rand,
+// so retrying clients cannot be synchronised by predicting the jitter.
+func jitterFraction() float64 {
+	var b [8]byte
+	// crypto/rand.Read never returns an error (Go 1.24+): it crashes the
+	// program instead, so there is nothing to handle here.
+	_, _ = rand.Read(b[:])
+	return float64(binary.BigEndian.Uint64(b[:])>>11) / (1 << 53)
 }

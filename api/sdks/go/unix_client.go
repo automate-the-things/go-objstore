@@ -76,7 +76,9 @@ func (c *UnixClient) dial() error {
 // permanently.  Callers must hold c.mu.
 func (c *UnixClient) dropConn() {
 	if c.conn != nil {
-		c.conn.Close()
+		// The connection is being dropped because it already failed; a
+		// close error on it says nothing the caller can act on.
+		_ = c.conn.Close()
 	}
 	c.conn = nil
 	c.reader = nil
@@ -441,8 +443,9 @@ func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 // ApplyPolicies executes all lifecycle policies.
 func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, error) {
 	var result struct {
-		PoliciesCount    int `json:"policies_count"`
-		ObjectsProcessed int `json:"objects_processed"`
+		// int32 fields: encoding/json rejects a count outside int32's range.
+		PoliciesCount    int32 `json:"policies_count"`
+		ObjectsProcessed int32 `json:"objects_processed"`
 	}
 
 	if err := c.call(ctx, "apply_policies", map[string]any{}, &result); err != nil {
@@ -451,8 +454,8 @@ func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 
 	return &ApplyPoliciesResult{
 		Success:          true,
-		PoliciesCount:    int32(result.PoliciesCount),
-		ObjectsProcessed: int32(result.ObjectsProcessed),
+		PoliciesCount:    result.PoliciesCount,
+		ObjectsProcessed: result.ObjectsProcessed,
 	}, nil
 }
 
@@ -535,8 +538,9 @@ func (c *UnixClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 	}
 
 	var result struct {
-		ObjectsSynced    int      `json:"objects_synced"`
-		ObjectsFailed    int      `json:"objects_failed"`
+		// int32 fields: encoding/json rejects a count outside int32's range.
+		ObjectsSynced    int32    `json:"objects_synced"`
+		ObjectsFailed    int32    `json:"objects_failed"`
 		BytesTransferred int64    `json:"bytes_transferred"`
 		Errors           []string `json:"errors"`
 	}
@@ -547,8 +551,8 @@ func (c *UnixClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 
 	return &SyncResult{
 		PolicyID:   opts.PolicyID,
-		Synced:     int32(result.ObjectsSynced),
-		Failed:     int32(result.ObjectsFailed),
+		Synced:     result.ObjectsSynced,
+		Failed:     result.ObjectsFailed,
 		BytesTotal: result.BytesTransferred,
 		Errors:     result.Errors,
 	}, nil
