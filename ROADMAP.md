@@ -48,7 +48,7 @@ None.
 
 ## Future
 
-None.
+- **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas — [docs/SPEC.md](docs/SPEC.md#features) — open
 
 ## Dependencies
 
