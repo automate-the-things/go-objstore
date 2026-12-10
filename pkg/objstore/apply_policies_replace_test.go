@@ -54,7 +54,13 @@ func backdate(t *testing.T, dir, key string, md *common.Metadata) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, filepath.FromSlash(key))+common.MetadataSuffix, data, 0o600); err != nil {
+	path := filepath.Join(dir, filepath.FromSlash(key))
+	// The data file is aged with its sidecar: a sidecar older than its data
+	// does not describe it, and the store refuses to expire on it.
+	if err := os.Chtimes(path, md.LastModified, md.LastModified); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+common.MetadataSuffix, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -669,7 +669,7 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if err != nil {
 		return err
 	}
-	if current == nil || !current.LastModified.Equal(lastModified) {
+	if current == nil || !current.LastModified.Equal(lastModified) || metadataPredatesData(info, current) {
 		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
 	}
 	return l.deleteLocked(key)

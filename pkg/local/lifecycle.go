@@ -220,6 +220,9 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 	if err != nil || current == nil || !current.LastModified.Equal(judged) {
 		return
 	}
+	if metadataPredatesData(info, current) {
+		return
+	}
 	switch policy.Action {
 	case actionDelete:
 		// The key lock is held: delete without taking it again.
@@ -229,4 +232,15 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 			_ = l.Archive(key, policy.Destination)
 		}
 	}
+}
+
+// metadataPredatesData reports whether an object's sidecar is older than
+// its data file: a writer (in this or another process sharing the
+// directory) has published new data and not yet saved its metadata, or
+// failed to save it. The sidecar then does not describe the data, so its
+// LastModified must not be used to expire it. A writer always saves the
+// sidecar after the data, so a sidecar that describes the data is never
+// older than the data file's modification time.
+func metadataPredatesData(data fs.FileInfo, metadata *common.Metadata) bool {
+	return data.ModTime().After(metadata.LastModified)
 }
