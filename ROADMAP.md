@@ -46,10 +46,11 @@ None.
 
 - **qrdb-storage-provider** — go-objstore backends serve as a go-qrdb backend storage provider, configured per backend by go-quicbaas; waits on a Software-seated lane (P2) — [docs/architecture](docs/architecture/storage-layer.md) — open
 - **public-surface-stability** — the interface, the server APIs, the CLI, the C library, the SDKs and the stored forms listed with versions; additive-only from the platform's version 1 freeze; guarded by API and protobuf diffs, the conformance suite and golden stored objects — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas — [docs/SPEC.md](docs/SPEC.md#features) — open
 
 ## Future
 
-- **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas — [docs/SPEC.md](docs/SPEC.md#features) — open
+None.
 
 ## Dependencies
 
