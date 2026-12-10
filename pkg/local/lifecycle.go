@@ -15,6 +15,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -216,6 +217,13 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
+	// keyMu covers one Local only: another instance or process sharing the
+	// directory publishes data before its sidecar, and a failed sidecar save
+	// leaves the old one behind. A sidecar written before the current data
+	// describes an earlier revision, so its age is not this object's age.
+	if sidecarOlderThanData(root, key, info) {
+		return
+	}
 	current, err := l.objectMetadata(filepath.FromSlash(key), fs.FileInfoToDirEntry(info))
 	if err != nil || current == nil || !current.LastModified.Equal(judged) {
 		return
@@ -229,4 +237,17 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 			_ = l.Archive(key, policy.Destination)
 		}
 	}
+}
+
+// sidecarOlderThanData reports whether key's metadata sidecar was written
+// before its data file, so it describes an earlier revision of the data.
+// Writers publish data first and the sidecar after it, so a current sidecar
+// is never older than the data. An object with no sidecar is aged by its data
+// file and is not stale; a sidecar that cannot be read is treated as stale.
+func sidecarOlderThanData(root *os.Root, key string, data fs.FileInfo) bool {
+	sidecar, err := root.Stat(rootName(key) + metadataSuffix)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return data.ModTime().After(sidecar.ModTime())
 }
