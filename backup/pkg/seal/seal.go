@@ -24,6 +24,7 @@ package seal
 import (
 	"bytes"
 	"encoding/binary"
+	"math"
 	"strconv"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/gcm"
@@ -90,6 +91,10 @@ const (
 	// Overhead is how many bytes a sealed object adds to its compressed
 	// plaintext: the header, the nonce and the tag.
 	Overhead = headerSize + gcm.Overhead
+
+	// maxPayload bounds the payload Seal takes: the AES-GCM limit of
+	// 2^36-32 bytes, and no more than keeps Overhead+len(payload) an int.
+	maxPayload = min(math.MaxInt-Overhead, 1<<36-32)
 )
 
 // Seal compresses plaintext with c and seals it as an object of type t named
@@ -104,6 +109,9 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 	payload, err := compress(op, c, plaintext)
 	if err != nil {
 		return nil, err
+	}
+	if len(payload) > maxPayload {
+		return nil, newError(op, ErrTooLarge, nil)
 	}
 	aead, err := gcm.New(key)
 	if err != nil {

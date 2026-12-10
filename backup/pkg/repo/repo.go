@@ -10,7 +10,6 @@ package repo
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -164,7 +163,9 @@ func Init(ctx context.Context, st store.Store, prefix string, p keyseam.Provider
 	if err != nil {
 		return nil, err
 	}
-	r.slot = sha256.Sum256(wrapped)
+	if r.slot, err = newSlotID(); err != nil {
+		return nil, errors.Join(newError(op, "", ErrKeys, err), r.Close())
+	}
 	r.cfg.Keys = []seal.ID{r.slot}
 	r.base = r.cfg
 	cfg = r.cfg
@@ -352,6 +353,13 @@ func (r *Repository) effective(op string) (Config, error) {
 		g := r.gens[name]
 		cfg.Generation = max(cfg.Generation, g.Generation)
 		keys = append(keys, g.Added...)
+		if !slices.ContainsFunc(keys, func(id seal.ID) bool {
+			return !removed[id] && !slices.Contains(g.Removed, id)
+		}) {
+			// Concurrent removals would take every slot: this generation's
+			// removals are ignored, so a slot always opens the repository.
+			continue
+		}
 		for _, id := range g.Removed {
 			removed[id] = true
 		}
@@ -364,9 +372,8 @@ func (r *Repository) effective(op string) (Config, error) {
 	})
 	cfg.Version = formatVersion
 	if len(cfg.Keys) == 0 {
-		// Concurrent removals took every slot. The key objects stay in the
-		// store; see RemoveKey.
-		return Config{}, newError(op, r.layout.prefix+keyringDir, ErrKeyConflict, ErrNoKey)
+		// Only a config and generations that never named a slot get here.
+		return Config{}, newError(op, r.layout.prefix+keyringDir, ErrCorrupt, ErrNoKey)
 	}
 	return cfg, nil
 }
@@ -401,6 +408,14 @@ func configSealID(l Layout, name string) []byte {
 		return configID
 	}
 	return []byte(name[len(l.prefix):])
+}
+
+// newSlotID returns a random key slot ID. A slot's ID only names its key
+// object, so it is drawn at random and derives nothing from the wrapped key.
+func newSlotID() (seal.ID, error) {
+	var id seal.ID
+	_, err := rand.Read(id[:])
+	return id, err
 }
 
 // keyringName names key generation n; the hex width keeps List order
@@ -465,8 +480,7 @@ func (r *Repository) slots() []seal.ID {
 // The change is a new key generation recording the added slot. A slot
 // another client removes concurrently stays removed, and the added slot
 // stays until a later change removes it. AddKey re-reads after its commit
-// and fails with ErrKeyConflict if its slot is not in the set it then sees,
-// or if concurrent removals left no slot (see RemoveKey).
+// and fails with ErrKeyConflict if its slot is not in the set it then sees.
 func (r *Repository) AddKey(ctx context.Context, p keyseam.Provider) (seal.ID, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -498,12 +512,12 @@ func (r *Repository) current(ctx context.Context) ([]seal.ID, error) {
 // No later key change, from this or another client, brings the slot back.
 //
 // The last-slot guard sees only the slots committed when RemoveKey reads
-// them: two clients removing the last two slots at the same time both pass
-// it and leave no slot. RemoveKey re-reads after its commit and fails with
-// ErrKeyConflict (wrapping ErrNoKey) when no slot is left, and Open then
-// fails the same way. The key objects stay in the store: deleting the
-// generation that removed a slot, with a delete-capable identity, restores
-// that slot.
+// them, so two clients may each remove one of the last two slots at the
+// same time. Key generations apply in name order, and a generation whose
+// removals would leave no slot has its removals ignored by every reader:
+// the repository always keeps a slot that opens it. RemoveKey re-reads
+// after its commit and fails with ErrKeyConflict (wrapping ErrLastKey) when
+// its removal was ignored; the slot then stays.
 func (r *Repository) RemoveKey(ctx context.Context, id seal.ID) error {
 	const op = "remove key"
 	r.mu.Lock()
@@ -529,22 +543,17 @@ func (r *Repository) RemoveKey(ctx context.Context, id seal.ID) error {
 // It is an add of the new slot plus a removal of the old one, so two
 // concurrent ChangeKey calls on one slot keep both new slots and drop the
 // old. Like AddKey, it fails with ErrKeyConflict when its new slot is not
-// in the set it re-reads after the commit or no slot is left (see
-// RemoveKey); the handle then keeps its old slot.
+// in the set it re-reads after the commit; the handle then keeps its old
+// slot.
 func (r *Repository) ChangeKey(ctx context.Context, p keyseam.Provider) (seal.ID, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	keys, err := r.current(ctx)
-	if err != nil {
+	if _, err := r.current(ctx); err != nil {
 		return seal.ID{}, err
 	}
 	id, err := r.putKey(ctx, p)
 	if err != nil {
 		return seal.ID{}, err
-	}
-	if slices.Contains(keys, id) {
-		// The same wrapped key again cannot replace the opening slot.
-		return seal.ID{}, newError("change key", r.layout.Name(KindKey, id), ErrKeyConflict, nil)
 	}
 	if err := r.writeKeys(ctx, []seal.ID{id}, []seal.ID{r.slot}); err != nil {
 		return seal.ID{}, err
@@ -560,7 +569,10 @@ func (r *Repository) putKey(ctx context.Context, p keyseam.Provider) (seal.ID, e
 	if err != nil {
 		return seal.ID{}, newError(op, "", ErrKeys, err)
 	}
-	id := seal.ID(sha256.Sum256(wrapped))
+	id, err := newSlotID()
+	if err != nil {
+		return seal.ID{}, newError(op, "", ErrKeys, err)
+	}
 	name := r.layout.Name(KindKey, id)
 	if err := r.st.Put(ctx, name, wrapped); err != nil {
 		return seal.ID{}, fromStore(op, name, err)
@@ -572,9 +584,9 @@ func (r *Repository) putKey(ctx context.Context, p keyseam.Provider) (seal.ID, e
 // that already exists means another client changed the keys meanwhile.
 func (r *Repository) writeKeys(ctx context.Context, add, remove []seal.ID) error {
 	const op = "write keys"
-	if r.cfg.Version < formatVersion {
+	if r.cfg.Version < formatVersion && !slices.Contains(remove, r.slot) {
 		// No generation yet on a format 1 repository: the first one adds
-		// the slot that opened it, its only slot.
+		// the slot that opened it, its only slot, unless it removes it.
 		add = append([]seal.ID{r.slot}, add...)
 	}
 	g := generation{Config: r.cfg, Added: add, Removed: remove}
@@ -614,6 +626,12 @@ func (r *Repository) writeKeys(ctx context.Context, add, remove []seal.ID) error
 	for _, id := range add {
 		if !slices.Contains(r.cfg.Keys, id) {
 			return newError(op, r.layout.Name(KindKey, id), ErrKeyConflict, ErrKeyRemoved)
+		}
+	}
+	for _, id := range remove {
+		if slices.Contains(r.cfg.Keys, id) {
+			// The removal would have left no slot, so readers ignore it.
+			return newError(op, r.layout.Name(KindKey, id), ErrKeyConflict, ErrLastKey)
 		}
 	}
 	return nil
