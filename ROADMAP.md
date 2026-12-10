@@ -47,6 +47,12 @@ None.
 - **qrdb-storage-provider** — go-objstore backends serve as a go-qrdb backend storage provider, configured per backend by go-quicbaas; waits on a Software-seated lane (P2) — [docs/architecture](docs/architecture/storage-layer.md) — open
 - **public-surface-stability** — the interface, the server APIs, the CLI, the C library, the SDKs and the stored forms listed with versions; additive-only from the platform's version 1 freeze; guarded by API and protobuf diffs, the conformance suite and golden stored objects — [docs/SPEC.md](docs/SPEC.md#features) — open
 - **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas — [docs/SPEC.md](docs/SPEC.md#features) — open
+- **provider-capabilities** — one capability descriptor per provider, agreeing with the optional interfaces it implements — [docs/provider-capabilities](docs/provider-capabilities/README.md) — open
+- **provider-errors** — every provider's SDK errors mapped to the `common` sentinels; no provider SDK type in an exported identifier — [docs/provider-errors](docs/provider-errors/README.md) — open
+- **provider-registration** — a provider added from another Go module with no edit here; concurrent-safe registry, a disabled tag named in the error — [docs/provider-registration](docs/provider-registration/README.md) — open
+- **provider-conformance** — one exported conformance suite: emulators on every pull request, a separately named cloud acceptance when an account is configured — [docs/provider-conformance](docs/provider-conformance/README.md) — open
+- **provider-credential-source** — every provider takes its credential from a source the embedding application supplies; no static key needed — [docs/provider-credential-source](docs/provider-credential-source/README.md) — open
+- **crypto-parameters** — certificate key type, AEAD, KDF and TLS floor as parameters; hybrid groups by default — [docs/crypto-parameters](docs/crypto-parameters/README.md) — blocked: built when a project that depends on it needs it
 
 ## Future
 
