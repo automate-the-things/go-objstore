@@ -154,19 +154,61 @@ func TestKeyChangeRaceEmptySet(t *testing.T) {
 		func() error { return hs[0].RemoveKey(ctx, second) },
 		func() error { return hs[1].RemoveKey(ctx, first) },
 	)
-	failed := 0
-	for _, err := range errs {
+	// Exactly one slot is left, and its passphrase opens the repository:
+	// the removal that sorts later is ignored by every reader.
+	opened := 0
+	var left seal.ID
+	for _, pass := range []string{"correct horse", "second key"} {
+		o, err := Open(ctx, st, testPrefix, passphrase(t, pass))
 		if err != nil {
-			failed++
-			assertRepoError(t, err, ErrKeyConflict, ErrNoKey)
+			assertRepoError(t, err, ErrNoKey, ErrKeyRemoved)
+			continue
+		}
+		opened++
+		left = o.Slot()
+		if keys, err := o.Keys(ctx); err != nil || len(keys) != 1 || keys[0] != o.Slot() {
+			t.Fatalf("Keys = %v, %v; want only %s", keys, err, o.Slot())
+		}
+		_ = o.Close()
+	}
+	if opened != 1 {
+		t.Fatalf("%d passphrases open the repository, want 1", opened)
+	}
+	// A removal reported as failed is the ignored one; its slot is the one
+	// left. (Both may report success when one verifies before the other
+	// commits; the slot set is still the one every reader computes.)
+	targets := []seal.ID{second, first}
+	for i, err := range errs {
+		if err != nil {
+			assertRepoError(t, err, ErrKeyConflict, ErrLastKey)
+			if targets[i] != left {
+				t.Fatalf("removal %d failed, but slot %s is left, not %s", i, left, targets[i])
+			}
 		}
 	}
-	if failed == 0 {
-		t.Fatal("both removals of the last two slots succeeded")
+	if errs[0] != nil && errs[1] != nil {
+		t.Fatalf("both removals failed: %v", errs)
 	}
-	for _, pass := range []string{"correct horse", "second key"} {
-		_, err := Open(ctx, st, testPrefix, passphrase(t, pass))
-		assertRepoError(t, err, ErrKeyConflict, ErrNoKey)
+}
+
+func TestEffectiveIgnoresEmptyingRemoval(t *testing.T) {
+	ctx := context.Background()
+	r, _ := newRepo(t)
+	first := r.Slot()
+	second, err := r.AddKey(ctx, passphrase(t, "second key"))
+	if err != nil {
+		t.Fatalf("AddKey: %v", err)
+	}
+	// Two generations committed from the same view, each removing one of
+	// the last two slots: whichever sorts later is ignored.
+	r.gens[r.keyringName(2, "aa")] = generation{Config: Config{Generation: 2}, Removed: []seal.ID{second}}
+	r.gens[r.keyringName(2, "bb")] = generation{Config: Config{Generation: 2}, Removed: []seal.ID{first}}
+	cfg, err := r.effective("test")
+	if err != nil {
+		t.Fatalf("effective: %v", err)
+	}
+	if len(cfg.Keys) != 1 || cfg.Keys[0] != first || cfg.Generation != 2 {
+		t.Fatalf("effective config %+v, want only %s at generation 2", cfg, first)
 	}
 }
 
