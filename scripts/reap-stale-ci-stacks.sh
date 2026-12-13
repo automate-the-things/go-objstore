@@ -16,7 +16,7 @@
 #     networks and volumes (same label);
 #   - a container outside compose whose name starts with <prefix>, when stale,
 #     with its anonymous volumes.
-# v2 (ci-template v1.23, Company Agent m674 item 3, 2026-10-18; the go-qrdb
+# v2 (ci-template v1.23, Tenant Agent m674 item 3, 2026-10-18; the go-qrdb
 # #814 pattern): images too. The integration image is named by its content,
 # <prefix>it:<hash> (`make -s it-image`, ci-standard.md §9), and every job and
 # run of that tree on this runner reuses it, so no job removes it. This
@@ -71,6 +71,19 @@
 # gives its compose project, without the run id. Never a prefix another repo's
 # projects could start with.
 #
+# v6 (ci-template v1.83.1, from go-xkms merge queue runs 48243503866,
+# 48242085749 and 48270619089): the reaper is bounded. `docker inspect` waits
+# on a container's lock, and in-toolchain-image.sh holds a <prefix>tc-*
+# container's lock for the whole `docker cp` of the checkout into it, which
+# took up to 40 minutes on a runner host under I/O pressure; the inspect
+# blocked that long and the step hit its 15-minute timeout, failing the job.
+# Now every docker call runs under REAP_CMD_TIMEOUT seconds (default 30), and
+# the reaper starts no new item, and stops waiting for the image lock, once
+# REAP_BUDGET seconds (default 300) have passed since it started. A container
+# whose inspect does not answer in time is kept, like a live one, and so is an
+# image whose id, creation time or tag time cannot be read; an item the
+# budget leaves is the next job's reap. Either is a warning, never a failure.
+#
 # A failed removal is reported and skipped: the reaper never fails the job.
 # REAP_DRY_RUN=1 prints what would be removed and removes nothing.
 set -u
@@ -93,17 +106,45 @@ case $lock_wait in
   '' | *[!0-9]*) echo "REAP_LOCK_WAIT must be a number: $lock_wait" >&2; exit 2 ;;
 esac
 
+cmd_timeout=${REAP_CMD_TIMEOUT:-30}
+case $cmd_timeout in
+  '' | 0 | *[!0-9]*) echo "REAP_CMD_TIMEOUT must be a positive number: $cmd_timeout" >&2; exit 2 ;;
+esac
+budget=${REAP_BUDGET:-300}
+case $budget in
+  '' | *[!0-9]*) echo "REAP_BUDGET must be a number: $budget" >&2; exit 2 ;;
+esac
+
 now=$(date +%s)
+
+# dk <args...>: docker under the per-call bound (v6); a call that does not
+# answer in time fails like any other failed call.
+dk() { timeout -k 5 "$cmd_timeout" docker "$@"; }
+
+# in_budget: 0 while REAP_BUDGET lasts; else a warning, once, and 1.
+budget_spent=0
+in_budget() {
+  [ "$SECONDS" -lt "$budget" ] && return 0
+  if [ "$budget_spent" = 0 ]; then
+    echo "::warning::reaper: the ${budget}s budget is spent; what is left goes on the next job's reap"
+    budget_spent=1
+  fi
+  return 1
+}
 
 # run <command...>: the command, or only its echo under REAP_DRY_RUN=1.
 run() {
-  if [ "${REAP_DRY_RUN:-0}" = 1 ]; then echo "dry   $*"; else "$@" >/dev/null; fi
+  if [ "${REAP_DRY_RUN:-0}" = 1 ]; then echo "dry   $*"; else timeout -k 5 "$cmd_timeout" "$@" >/dev/null; fi
 }
 
 # stale <container>: 0 when the container is stale (as above), 1 otherwise.
 stale() {
-  local state finished created t
-  read -r state finished created < <(docker inspect -f '{{.State.Status}} {{.State.FinishedAt}} {{.Created}}' "$1" 2>/dev/null) || return 1
+  local out state finished created t
+  if ! out=$(dk inspect -f '{{.State.Status}} {{.State.FinishedAt}} {{.Created}}' "$1" 2>/dev/null); then
+    echo "warn  container $1 kept (inspect failed or did not answer within ${cmd_timeout}s)"
+    return 1
+  fi
+  read -r state finished created <<<"$out" || return 1
   case $state in
     exited | dead) t=$finished ;;
     created) t=$created ;;
@@ -120,14 +161,15 @@ lock_id=
 image_lock() {
   local base="$lock:base" held at t i
   for ((i = 0; i < lock_wait; i++)); do
-    docker image inspect "$base" >/dev/null 2>&1 ||
-      head -c 1024 /dev/zero | docker import - "$base" >/dev/null 2>&1
-    lock_id=$(docker create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
+    in_budget || return 1
+    dk image inspect "$base" >/dev/null 2>&1 ||
+      head -c 1024 /dev/zero | dk import - "$base" >/dev/null 2>&1
+    lock_id=$(dk create --pull never --name "$lock" "$base" true 2>/dev/null) && return 0
     lock_id=
-    if read -r held at < <(docker inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
+    if read -r held at < <(dk inspect -f '{{.Id}} {{.Created}}' "$lock" 2>/dev/null) &&
       t=$(date -d "$at" +%s 2>/dev/null) && [ $(($(date +%s) - t)) -ge 600 ]; then
       echo "lock  removing the stale $lock (created $at)"
-      docker rm "$held" >/dev/null 2>&1
+      dk rm "$held" >/dev/null 2>&1
       continue
     fi
     sleep 1
@@ -135,7 +177,7 @@ image_lock() {
   return 1
 }
 image_unlock() {
-  [ -z "$lock_id" ] || docker rm "$lock_id" >/dev/null 2>&1
+  [ -z "$lock_id" ] || dk rm "$lock_id" >/dev/null 2>&1
   lock_id=
 }
 trap image_unlock EXIT
@@ -143,12 +185,15 @@ trap image_unlock EXIT
 reaped=0
 
 # Compose projects.
-for project in $(docker ps -a --filter label=com.docker.compose.project \
+for project in $(dk ps -a --filter label=com.docker.compose.project \
     --format '{{.Label "com.docker.compose.project"}}' | sort -u); do
   case $project in "$prefix"*) ;; *) continue ;; esac
-  ids=$(docker ps -aq --filter "label=com.docker.compose.project=$project")
+  in_budget || break
+  ids=$(dk ps -aq --filter "label=com.docker.compose.project=$project") || continue
   keep=0
-  for id in $ids; do stale "$id" || { keep=1; break; }; done
+  for id in $ids; do
+    if ! in_budget || ! stale "$id"; then keep=1; break; fi
+  done
   if [ "$keep" = 1 ]; then
     echo "keep  $project (a container is live or stopped within ${min_age}s)"
     continue
@@ -157,39 +202,40 @@ for project in $(docker ps -a --filter label=com.docker.compose.project \
   set -- $ids
   echo "reap  $project: $# container(s)"
   run docker rm -v "$@" || echo "warn  $project: container removal failed"
-  for net in $(docker network ls -q --filter "label=com.docker.compose.project=$project"); do
+  for net in $(dk network ls -q --filter "label=com.docker.compose.project=$project"); do
     run docker network rm "$net" || echo "warn  $project: network $net not removed"
   done
-  for vol in $(docker volume ls -q --filter "label=com.docker.compose.project=$project"); do
+  for vol in $(dk volume ls -q --filter "label=com.docker.compose.project=$project"); do
     run docker volume rm "$vol" || echo "warn  $project: volume $vol not removed"
   done
   reaped=$((reaped + 1))
 done
 
 # Containers outside compose.
-docker ps -a --filter "name=^$prefix" \
-    --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}' |
-  while read -r id name project; do
-    [ -z "$project" ] || continue
-    case $name in "$prefix"*) ;; *) continue ;; esac
-    if stale "$id"; then
-      echo "reap  container $name"
-      run docker rm -v "$id" || echo "warn  container $name not removed"
-    fi
-  done
+while read -r id name project; do
+  [ -z "$project" ] || continue
+  case $name in "$prefix"*) ;; *) continue ;; esac
+  in_budget || break
+  if stale "$id"; then
+    echo "reap  container $name"
+    run docker rm -v "$id" || echo "warn  container $name not removed"
+  fi
+done < <(dk ps -a --filter "name=^$prefix" \
+  --format '{{.ID}} {{.Names}} {{.Label "com.docker.compose.project"}}')
 
 # Content-addressed integration images (v2, above), under the image lock (v5).
 images=0
 refs=
 if [ "${REAP_DRY_RUN:-0}" = 1 ] || image_lock; then
-  refs=$(docker images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}')
+  refs=$(dk images --filter "reference=${prefix}it" --format '{{.Repository}}:{{.Tag}}')
 else
   echo "keep  every ${prefix}it image (the image lock was not free within ${lock_wait}s)"
 fi
 for ref in $refs; do
   case $ref in "${prefix}it:"*) ;; *) continue ;; esac
+  in_budget || break
   id='' created=''
-  read -r id created < <(docker image inspect -f '{{.Id}} {{.Created}}' "$ref" 2>/dev/null)
+  read -r id created < <(dk image inspect -f '{{.Id}} {{.Created}}' "$ref" 2>/dev/null)
   if [ -z "$id" ] || [ -z "$created" ]; then
     echo "keep  image $ref (docker image inspect gave no id)"
     continue
@@ -198,7 +244,15 @@ for ref in $refs; do
   # Go prints the tag time as "2026-10-21 00:35:47.26 +0000 UTC"; date -d
   # takes it without the fraction and the zone name. A never-tagged image
   # reports the zero time, a large negative number.
-  tagged=$(docker image inspect -f '{{.Metadata.LastTagTime}}' "$ref" 2>/dev/null | sed -E 's/\.[0-9]+//; s/ [A-Z]+$//')
+  # v6: the inspect's own exit status decides. Behind a pipe its failure was
+  # hidden, and `date -d ""` is today's midnight, so an image whose tag-time
+  # inspect timed out was aged from midnight and removed (Tenant 12:41Z, B1).
+  # A tag time that cannot be read keeps the image.
+  if ! tagged=$(dk image inspect -f '{{.Metadata.LastTagTime}}' "$ref" 2>/dev/null) || [ -z "$tagged" ]; then
+    echo "keep  image $ref (its tag time could not be read within ${cmd_timeout}s)"
+    continue
+  fi
+  tagged=$(printf '%s\n' "$tagged" | sed -E 's/\.[0-9]+//; s/ [A-Z]+$//')
   tagged=$(date -d "$tagged" +%s 2>/dev/null) || tagged=
   case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
   if [ $((now - t)) -lt "$image_min_age" ]; then
@@ -206,7 +260,7 @@ for ref in $refs; do
     continue
   fi
   # v4: a container on the id (a lease or a stack) keeps every tag of it.
-  if ! users=$(docker ps -a -q --filter "ancestor=$id" 2>/dev/null); then
+  if ! users=$(dk ps -a -q --filter "ancestor=$id" 2>/dev/null); then
     echo "keep  image $ref (could not list the containers on $id)"
     continue
   fi
