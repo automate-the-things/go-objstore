@@ -10,11 +10,11 @@ replace (
 )
 
 require (
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha
-	github.com/jeremyhahn/go-objstore v0.9.1-alpha
+	github.com/jeremyhahn/go-enclave v0.13.0-alpha
+	github.com/jeremyhahn/go-objstore v0.9.2-alpha
 	github.com/jeremyhahn/go-objstore/api/sdks/go v0.9.0-alpha // held: replaced by the in-repo module ../api/sdks/go; its latest is the current main commit
 	golang.org/x/sys v0.51.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 )
 
 require (
