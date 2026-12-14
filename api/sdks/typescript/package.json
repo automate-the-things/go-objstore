@@ -20,8 +20,8 @@
     "clean": "rm -rf dist coverage node_modules",
     "clean:dist": "rm -rf dist",
     "test": "jest --coverage",
-    "test:unit": "jest --testPathPattern=tests/unit --coverage",
-    "test:integration": "jest --testPathPattern=tests/integration --runInBand --passWithNoTests",
+    "test:unit": "jest --testPathPatterns=tests/unit --coverage",
+    "test:integration": "jest --testPathPatterns=tests/integration --runInBand --passWithNoTests",
     "lint": "eslint src/**/*.ts",
     "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\"",
     "proto:generate": "npm run proto:clean && npm run proto:compile",
@@ -53,18 +53,19 @@
     "access": "public"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.12",
     "@typescript-eslint/eslint-plugin": "^8.75.0",
-    "@typescript-eslint/parser": "^8.60.1",
+    "@typescript-eslint/parser": "^8.75.0",
     "eslint": "^10.16.0",
     "grpc_tools_node_protoc_ts": "^5.3.3",
     "grpc-tools": "^1.12.4",
     "jest": "^30.5.2",
-    "nock": "^15.0.7",
+    "nock": "^14.0.17",
     "prettier": "^3.10.2",
     "ts-jest": "^29.4.15",
-    "typescript": "^7.0.2"
+    "typescript": "^6.0.3"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.7",

@@ -57,6 +57,11 @@ import {
   ConnectionError,
 } from '../errors';
 
+// The headers object of an axios response. The class is named through its
+// value: under package exports resolution axios's CommonJS typings export
+// AxiosHeaders as a value only, so it cannot be used as a type directly.
+type AxiosHeadersInstance = InstanceType<typeof AxiosHeaders>;
+
 export class RestClient implements IObjectStoreClient {
   private client: AxiosInstance;
 
@@ -120,7 +125,7 @@ export class RestClient implements IObjectStoreClient {
         responseType: 'arraybuffer',
       });
 
-      const headers = response.headers as AxiosHeaders;
+      const headers = response.headers as AxiosHeadersInstance;
       const metadata: Metadata = {
         contentType: this.headerString(headers.get('content-type')),
         contentEncoding: this.headerString(headers.get('content-encoding')),
@@ -201,7 +206,7 @@ export class RestClient implements IObjectStoreClient {
 
       // Custom metadata is carried as a JSON object in the X-Object-Metadata
       // response header; prefer it over the JSON body when present.
-      const metaHeaders = response.headers as AxiosHeaders;
+      const metaHeaders = response.headers as AxiosHeadersInstance;
       const headerCustom = this.parseCustomMetadataHeader(
         this.headerString(metaHeaders.get('x-object-metadata'))
       );
