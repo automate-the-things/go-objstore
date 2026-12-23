@@ -125,6 +125,39 @@ func TestAtRestReadUsesRecordedKeyID(t *testing.T) {
 	}
 }
 
+
+// A put that fails on its metadata after an at-rest key rotation leaves the
+// old bytes and the old key ID: the new ciphertext is never published with
+// the old key ID in the sidecar (#243).
+func TestAtRestFailedPutKeepsOldVersion(t *testing.T) {
+	f := newRotatingFactory("A", "A", "B")
+	l := newAtRestLocal(t, f)
+	if err := l.Put("obj.txt", strings.NewReader("under A")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+
+	f.def = "B"
+	bad := &common.Metadata{Custom: map[string]string{"": "invalid"}}
+	if err := l.PutWithMetadata(context.Background(), "obj.txt", strings.NewReader("under B"), bad); err == nil {
+		t.Fatal("put with invalid metadata succeeded")
+	}
+
+	got, err := readAll(t, l, "obj.txt")
+	if err != nil {
+		t.Fatalf("get after failed put: %v", err)
+	}
+	if got != "under A" {
+		t.Fatalf("get = %q, want %q", got, "under A")
+	}
+	md, err := l.GetMetadata(context.Background(), "obj.txt")
+	if err != nil {
+		t.Fatalf("metadata: %v", err)
+	}
+	if id := md.Custom["at_rest_encryption_key_id"]; id != "A" {
+		t.Fatalf("key id = %q, want A", id)
+	}
+}
+
 // TestAtRestReadUnknownKeyIDFails: a recorded key id the factory does not
 // know fails the read instead of falling back to the default key.
 func TestAtRestReadUnknownKeyIDFails(t *testing.T) {
