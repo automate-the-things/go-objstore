@@ -94,19 +94,23 @@ Read operations return `io.ReadCloser` interfaces. Callers must close readers to
 All context-aware operations honor context cancellation and deadlines. This allows proper timeout handling and request cancellation across network boundaries.
 
 ### Error Handling
-Backends return, or wrap, the sentinel errors of `pkg/common/errors.go`; a caller matches them with `errors.Is`:
-- `ErrKeyNotFound` - the object does not exist
-- `ErrMetadataNotFound` - the object has no stored metadata
-- `ErrAlreadyExists` - the object or resource already exists
-- `ErrInvalidArgument` - a key, setting or parameter is invalid
-- `ErrPermissionDenied` - the backend refused the operation
-- `ErrUnauthenticated` - the credentials were missing or rejected
-- `ErrResourceExhausted` - a quota or rate limit was reached
-- `ErrUnavailable` - the backend could not be reached; the call may be retried
-- `ErrNotSupported` - the backend does not implement the operation
-- `ErrNotConfigured` - the backend was used before `Configure` succeeded
+Where a backend normalizes a failure, it returns or wraps a sentinel of `pkg/common/errors.go`, which a caller matches with `errors.Is`. The `local`, `memory`, `s3`, `gcs` and `azure` backends normalize only these:
 
-Other failures come back as backend-specific errors, wrapped with context.
+| Sentinel | Returned by | When |
+|----------|-------------|------|
+| `ErrKeyNotFound` | all five | a read or metadata update names a missing object |
+| `ErrMetadataNotFound` | `local`, `memory` | `GetMetadata` finds none; `s3`, `gcs` and `azure` return `ErrKeyNotFound` for a missing object |
+| `ErrInvalidArgument` | all five | a key, bucket name or multipart parameter is invalid, or a credential is in the settings map |
+| `ErrBucketNotFound` | all five | the bucket does not exist |
+| `ErrAlreadyExists` | all five | a bucket being created already exists |
+| `ErrBucketNotEmpty` | all five | a bucket being deleted still holds objects or uploads |
+| `ErrUploadNotFound` | all five | the multipart upload is unknown, finished or expired |
+| `ErrNotSupported` | `gcs`, `azure` | the backend's client lacks a bucket or multipart capability |
+| `ErrNotConfigured` | `azure` | `Put`, `Get`, `Delete` or `List` is called before `Configure` succeeds |
+
+A missing required setting has its own sentinel, such as `ErrPathNotSet` or `ErrBucketNotSet`, which does not match `ErrInvalidArgument`.
+
+No backend maps its failures to `ErrPermissionDenied`, `ErrUnauthenticated`, `ErrResourceExhausted` or `ErrUnavailable`. Those, and every other failure, may surface as the SDK or filesystem error: an `s3` `AccessDenied` passes through, and `local` can return an error matching `fs.ErrPermission`. Deleting a missing key is not uniform: `s3` succeeds, `local` and `memory` return `ErrKeyNotFound`, and `Delete` on `gcs` and `azure` returns the SDK error.
 
 ## Thread Safety
 
