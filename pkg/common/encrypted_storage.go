@@ -16,6 +16,7 @@ package common
 import (
 	"context"
 	"io"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -61,8 +62,18 @@ type wrapperKeyLock struct {
 	refs int
 }
 
+// lockName is the name a key is locked under: the key cleaned the way the
+// local backend resolves it, so "obj" and "./obj", which name one file
+// there, share one lock (#243). Backends that keep the spellings apart only
+// serialize a little more.
+func lockName(key string) string {
+	sep := string(filepath.Separator)
+	return strings.TrimLeft(filepath.Clean(sep+filepath.FromSlash(key)), sep)
+}
+
 // lock takes the lock of key and returns the function that releases it.
 func (k *wrapperKeyLocks) lock(key string) func() {
+	key = lockName(key)
 	k.mu.Lock()
 	if k.m == nil {
 		k.m = make(map[string]*wrapperKeyLock)
