@@ -233,8 +233,8 @@ func (s *stubReplicationManager) SetDestinationEncrypterFactory(_ string, _ comm
 }
 func (s *stubReplicationManager) Run(_ context.Context) {}
 
-// TestGCS_GetMetadata_AttrsError covers the Attrs-failure branch of GetMetadata
-// which returns an empty *common.Metadata (not nil) when Attrs fails.
+// TestGCS_GetMetadata_AttrsError: an Attrs failure is returned, not hidden
+// behind empty metadata (#243).
 func TestGCS_GetMetadata_AttrsError(t *testing.T) {
 	objs := map[string]*fakeObj{
 		"key": {attrsErr: true},
@@ -244,11 +244,8 @@ func TestGCS_GetMetadata_AttrsError(t *testing.T) {
 	ctx := context.Background()
 
 	meta, err := g.GetMetadata(ctx, "key")
-	if err != nil {
-		t.Fatalf("expected no error (empty struct returned on attrs failure), got %v", err)
-	}
-	if meta == nil {
-		t.Fatal("expected non-nil metadata even on attrs error")
+	if err == nil {
+		t.Fatalf("expected the Attrs error, got metadata %+v", meta)
 	}
 }
 

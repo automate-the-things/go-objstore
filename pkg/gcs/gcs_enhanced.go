@@ -77,28 +77,16 @@ func (g *GCS) GetWithContext(ctx context.Context, key string) (io.ReadCloser, er
 	return r, nil
 }
 
-// GetMetadata retrieves only the metadata for an object.
-// It performs a best-effort Attrs call to populate Size and ContentType;
-// callers are guaranteed a non-nil *common.Metadata on success. A missing key
-// returns an error that wraps common.ErrKeyNotFound.
+// GetMetadata retrieves only the metadata for an object. A missing key
+// returns an error that wraps common.ErrKeyNotFound (and the SDK's
+// storage.ErrObjectNotExist); any other lookup failure is returned too, never
+// empty metadata, so a caller that merges fields (the encryption wrapper's
+// UpdateMetadata) cannot drop the stored key ID (#243).
 func (g *GCS) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	if err := common.ValidateKey(key); err != nil {
-		return nil, err
-	}
-	meta, err := g.attrsMetadata(ctx, key)
-	if errors.Is(err, storage.ErrObjectNotExist) {
-		return nil, err
-	}
-	if err != nil {
-		// Return the empty struct rather than nil so callers never dereference nil.
-		return &common.Metadata{}, nil
-	}
-	return meta, nil
+	return g.attrsMetadata(ctx, key)
 }
 
-// attrsMetadata is GetMetadata without the fallback to empty metadata when
-// the attributes cannot be read: Archive must know whether the object
-// carries client-side encryption metadata (#243).
+// attrsMetadata reads the metadata held in an object's attributes.
 func (g *GCS) attrsMetadata(ctx context.Context, key string) (*common.Metadata, error) {
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
