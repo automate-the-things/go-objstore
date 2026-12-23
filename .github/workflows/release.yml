@@ -20,12 +20,14 @@ jobs:
   create-release:
     name: Create Release
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}
+    # ci-template v1.83 preflight `Runner labels (ruling 633)`: a job that can name `release` runs only for a tag push.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
     outputs:
       version: ${{ steps.get_version.outputs.version }}
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@v6
       with:
         fetch-depth: 0
 
@@ -98,7 +100,7 @@ jobs:
         cat CHANGELOG.md
 
     - name: Create GitHub Release
-      uses: softprops/action-gh-release@v3
+      uses: softprops/action-gh-release@v2
       with:
         body_path: CHANGELOG.md
         draft: false
@@ -108,6 +110,8 @@ jobs:
   build-binaries:
     name: Build Binaries
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}
+    # ci-template v1.83 preflight `Runner labels (ruling 633)`: a job that can name `release` runs only for a tag push.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
     needs: create-release
     strategy:
       matrix:
@@ -138,15 +142,15 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@v6
 
     - name: Set up Go
-      uses: actions/setup-go@v7
+      uses: actions/setup-go@v6
       with:
         go-version: ${{ env.GO_VERSION }}
 
     - name: Cache Go modules
-      uses: actions/cache@v6
+      uses: actions/cache@v5
       with:
         path: |
           ~/.cache/go-build
@@ -230,7 +234,7 @@ jobs:
         rm ${FILES}
 
     - name: Upload release assets
-      uses: softprops/action-gh-release@v3
+      uses: softprops/action-gh-release@v2
       with:
         files: |
           go-objstore-${{ needs.create-release.outputs.version }}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.fips && '-fips' || '' }}.*
@@ -238,6 +242,8 @@ jobs:
   build-libraries:
     name: Build Shared Libraries
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}
+    # ci-template v1.83 preflight `Runner labels (ruling 633)`: a job that can name `release` runs only for a tag push.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
     needs: create-release
     strategy:
       matrix:
@@ -245,10 +251,10 @@ jobs:
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@v6
 
     - name: Set up Go
-      uses: actions/setup-go@v7
+      uses: actions/setup-go@v6
       with:
         go-version: ${{ env.GO_VERSION }}
 
@@ -308,7 +314,7 @@ jobs:
           libobjstore.h
 
     - name: Upload release assets
-      uses: softprops/action-gh-release@v3
+      uses: softprops/action-gh-release@v2
       with:
         files: |
           libobjstore-${{ needs.create-release.outputs.version }}-linux-${{ matrix.goarch }}.so.tar.gz
@@ -321,14 +327,15 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}
     needs: create-release
     # Skip prerelease versions (alpha/beta/rc) so only stable releases hit npm.
-    if: ${{ !contains(needs.create-release.outputs.version, 'alpha') && !contains(needs.create-release.outputs.version, 'beta') && !contains(needs.create-release.outputs.version, 'rc') }}
+    # ci-template v1.83 preflight `Runner labels (ruling 633)`: a job that can name `release` runs only for a tag push.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && !contains(needs.create-release.outputs.version, 'alpha') && !contains(needs.create-release.outputs.version, 'beta') && !contains(needs.create-release.outputs.version, 'rc') }}
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@v6
 
     - name: Set up Node.js
-      uses: actions/setup-node@v7
+      uses: actions/setup-node@v6
       with:
         node-version: 20
         registry-url: 'https://registry.npmjs.org'
@@ -354,23 +361,24 @@ jobs:
     # ghcr.io and the GITHUB_TOKEN that authenticates to it exist only on
     # GitHub; elsewhere the login is denied and the release fails after the
     # binaries have already published. Skipped rather than failed off GitHub.
-    if: github.server_url == 'https://github.com'
+    # ci-template v1.83 preflight `Runner labels (ruling 633)`: a job that can name `release` runs only for a tag push.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.server_url == 'https://github.com' }}
     permissions:
       contents: read
       packages: write
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@v6
 
     - name: Set up QEMU
-      uses: docker/setup-qemu-action@v4
+      uses: docker/setup-qemu-action@v3
 
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v4
+      uses: docker/setup-buildx-action@v3
 
     - name: Log in to GitHub Container Registry
-      uses: docker/login-action@v4
+      uses: docker/login-action@v3
       with:
         registry: ${{ env.REGISTRY }}
         username: ${{ github.actor }}
@@ -401,7 +409,7 @@ jobs:
 
     - name: Extract metadata for CLI
       id: meta
-      uses: docker/metadata-action@v6
+      uses: docker/metadata-action@v5
       with:
         images: ${{ env.REGISTRY }}/jeremyhahn/objstore-cli
         tags: |
@@ -414,7 +422,7 @@ jobs:
     # loaded into the local daemon so Trivy can read it; the multi-arch push
     # below reuses the same cache scope, so this costs a load, not a rebuild.
     - name: Build CLI image for scanning
-      uses: docker/build-push-action@v7
+      uses: docker/build-push-action@v5
       with:
         context: .
         file: Dockerfile.cli
@@ -439,7 +447,7 @@ jobs:
         REGISTRY: ${{ env.REGISTRY }}
 
     - name: Build and push CLI image
-      uses: docker/build-push-action@v7
+      uses: docker/build-push-action@v5
       with:
         context: .
         file: Dockerfile.cli
@@ -457,23 +465,24 @@ jobs:
     # ghcr.io and the GITHUB_TOKEN that authenticates to it exist only on
     # GitHub; elsewhere the login is denied and the release fails after the
     # binaries have already published. Skipped rather than failed off GitHub.
-    if: github.server_url == 'https://github.com'
+    # ci-template v1.83 preflight `Runner labels (ruling 633)`: a job that can name `release` runs only for a tag push.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') && github.server_url == 'https://github.com' }}
     permissions:
       contents: read
       packages: write
 
     steps:
     - name: Checkout code
-      uses: actions/checkout@v7
+      uses: actions/checkout@v6
 
     - name: Set up QEMU
-      uses: docker/setup-qemu-action@v4
+      uses: docker/setup-qemu-action@v3
 
     - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@v4
+      uses: docker/setup-buildx-action@v3
 
     - name: Log in to GitHub Container Registry
-      uses: docker/login-action@v4
+      uses: docker/login-action@v3
       with:
         registry: ${{ env.REGISTRY }}
         username: ${{ github.actor }}
@@ -504,7 +513,7 @@ jobs:
 
     - name: Extract metadata for Server
       id: meta
-      uses: docker/metadata-action@v6
+      uses: docker/metadata-action@v5
       with:
         images: ${{ env.REGISTRY }}/jeremyhahn/objstore-server
         tags: |
@@ -516,7 +525,7 @@ jobs:
     # devops.md §8: no image reaches a registry unscanned. See the CLI job for
     # why this builds amd64-only and loads rather than pushing.
     - name: Build Server image for scanning
-      uses: docker/build-push-action@v7
+      uses: docker/build-push-action@v5
       with:
         context: .
         file: Dockerfile.server
@@ -541,7 +550,7 @@ jobs:
         REGISTRY: ${{ env.REGISTRY }}
 
     - name: Build and push Server image
-      uses: docker/build-push-action@v7
+      uses: docker/build-push-action@v5
       with:
         context: .
         file: Dockerfile.server
@@ -556,9 +565,11 @@ jobs:
     name: Create Master Checksums
     needs: [create-release, build-binaries, build-libraries]
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'release' }}
+    # ci-template v1.83 preflight `Runner labels (ruling 633)`: a job that can name `release` runs only for a tag push.
+    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/') }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v6
 
       - name: Download release assets
         env:
@@ -584,6 +595,6 @@ jobs:
           cat checksums.txt
 
       - name: Upload master checksums to release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@v2
         with:
           files: checksums.txt
