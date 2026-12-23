@@ -14,6 +14,10 @@
 package common
 
 import (
+	"context"
+	"fmt"
+	"log/slog"
+	"math"
 	"time"
 )
 
@@ -28,7 +32,8 @@ type LifecyclePolicy struct {
 	ID string
 	// Prefix is the prefix of the objects to which the policy applies.
 	Prefix string
-	// Retention is the duration for which the object is retained.
+	// Retention is the duration for which the object is retained. It must be
+	// greater than zero.
 	Retention time.Duration
 	// Action is the action to be taken after the retention period.
 	// It can be "delete" or "archive".
@@ -38,9 +43,55 @@ type LifecyclePolicy struct {
 	Destination Archiver
 }
 
+// ValidateRetention returns ErrInvalidRetention when the policy's retention is
+// not greater than zero, whatever its action.
+func (p *LifecyclePolicy) ValidateRetention() error {
+	if p.Retention <= 0 {
+		return fmt.Errorf("%w: got %v", ErrInvalidRetention, p.Retention)
+	}
+	return nil
+}
+
+// RetentionFromSeconds converts a retention in seconds to a duration. It
+// returns ErrInvalidRetention for a value that is zero, negative or too large
+// for a time.Duration.
+func RetentionFromSeconds(seconds int64) (time.Duration, error) {
+	return retentionFrom(seconds, time.Second)
+}
+
+// RetentionFromDays is RetentionFromSeconds for a retention in days.
+func RetentionFromDays(days int64) (time.Duration, error) {
+	return retentionFrom(days, 24*time.Hour)
+}
+
+func retentionFrom(n int64, unit time.Duration) (time.Duration, error) {
+	if n <= 0 || n > math.MaxInt64/int64(unit) {
+		return 0, ErrInvalidRetention
+	}
+	return time.Duration(n) * unit, nil
+}
+
+// EnforceablePolicies returns the policies an expiry pass may apply. AddPolicy
+// refuses a policy without a positive retention, but a policy file written
+// earlier or by hand can still hold one: it is left out, and an error with its
+// ID is logged.
+func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []LifecyclePolicy {
+	valid := make([]LifecyclePolicy, 0, len(policies))
+	for i := range policies {
+		if err := policies[i].ValidateRetention(); err != nil {
+			slog.ErrorContext(ctx, "Lifecycle policy skipped",
+				slog.String("policy_id", policies[i].ID), slog.Any("error", err))
+			continue
+		}
+		valid = append(valid, policies[i])
+	}
+	return valid
+}
+
 // LifecycleManager is the interface for managing lifecycle policies.
 type LifecycleManager interface {
-	// AddPolicy adds a new lifecycle policy.
+	// AddPolicy adds a new lifecycle policy. A policy whose retention is not
+	// greater than zero is refused with ErrInvalidRetention.
 	AddPolicy(policy LifecyclePolicy) error
 	// RemovePolicy removes a lifecycle policy.
 	RemovePolicy(id string) error

@@ -343,6 +343,8 @@ policy := common.LifecyclePolicy{
 err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 ```
 
+`Retention` must be greater than zero: `AddPolicy` and every server and client refuse a zero, negative or overflowing value (`common.ErrInvalidRetention`), and a pass skips an already stored policy that has one and logs an error with its ID.
+
 ## Best Practices
 
 1. **Use specific prefixes**: Narrow scopes reduce unintended deletions

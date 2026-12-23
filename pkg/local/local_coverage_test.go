@@ -462,7 +462,7 @@ func TestLifecycle_Process_WalkError(t *testing.T) {
 	if err := s.AddPolicy(common.LifecyclePolicy{
 		ID:        "wp",
 		Prefix:    "sub/",
-		Retention: 0,
+		Retention: 1,
 		Action:    "delete",
 	}); err != nil {
 		t.Fatal(err)

@@ -581,6 +581,10 @@ func AddPolicy(backendName string, policy common.LifecyclePolicy) error {
 		}
 	}
 
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
+
 	return storage.AddPolicy(policy)
 }
 
@@ -650,13 +654,15 @@ type PolicyActionError func(key, action string, err error)
 // policy's retention, and then deletes or archives it. Actions run after the
 // listing so a delete never moves the continuation point of a backend that
 // pages by key. A failed action is passed to onError (when non-nil) and
-// skipped; listing and policy errors are returned.
+// skipped; listing and policy errors are returned. A stored policy without a
+// positive retention is skipped and logged.
 func ApplyPolicies(ctx context.Context, backendName string, onError PolicyActionError) (*ApplyPoliciesResult, error) {
 	policies, err := GetPolicies(backendName)
 	if err != nil {
 		return nil, err
 	}
 	result := &ApplyPoliciesResult{PoliciesCount: len(policies)}
+	policies = common.EnforceablePolicies(ctx, policies)
 	if len(policies) == 0 {
 		return result, nil
 	}

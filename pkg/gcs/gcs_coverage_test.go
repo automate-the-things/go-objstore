@@ -566,7 +566,7 @@ func TestGCS_AddPolicy_ShortRetention(t *testing.T) {
 	policy := common.LifecyclePolicy{
 		ID:        "short",
 		Prefix:    "tmp/",
-		Retention: 0, // zero duration -> should be rounded up to 1 day
+		Retention: time.Hour, // less than a day -> should be rounded up to 1 day
 		Action:    "delete",
 	}
 	if err := g.AddPolicy(policy); err != nil {

@@ -376,6 +376,9 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
 
 	// Check if management client is available
 	if a.mgmtClient == nil {

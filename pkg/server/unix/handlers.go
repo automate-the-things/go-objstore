@@ -444,10 +444,14 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 	}
 
 	// retention_seconds takes precedence over after_days when positive,
-	// allowing sub-day retention over the unix transport.
-	retention := time.Duration(params.AfterDays) * 24 * time.Hour
-	if params.RetentionSeconds > 0 {
-		retention = time.Duration(params.RetentionSeconds) * time.Second
+	// allowing sub-day retention over the unix transport. A negative
+	// retention_seconds is refused, not ignored.
+	retention, err := common.RetentionFromDays(int64(params.AfterDays))
+	if params.RetentionSeconds != 0 {
+		retention, err = common.RetentionFromSeconds(params.RetentionSeconds)
+	}
+	if err != nil {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, err.Error())
 	}
 
 	policy := common.LifecyclePolicy{

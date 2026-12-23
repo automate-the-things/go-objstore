@@ -220,6 +220,9 @@ func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
 	if policy.ID == "" {
 		return ErrInvalidPolicy
 	}
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
 
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
