@@ -64,10 +64,9 @@ type Local struct {
 	rootMu sync.Mutex
 	root   *os.Root
 
-	// keyLocks keeps a key's data and its at-rest metadata from two writers
-	// apart (see keyLocks). It is shared by every handle on the directory
-	// (see keyLocksFor).
-	keyLocks *keyLocks
+	// lockRoot is the absolute store directory the key locks are taken
+	// under (see lockKey), so every handle on one directory shares them.
+	lockRoot string
 }
 
 // fsRoot returns the store's root, opening it on first use for a Local built
@@ -165,7 +164,7 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		}
 	}
 	l.setRoot(root)
-	l.keyLocks = keyLocksFor(l.path)
+	l.lockRoot = lockRootOf(l.path)
 
 	l.buckets = nil
 	if settings[settingBucketRoot] != "" {
