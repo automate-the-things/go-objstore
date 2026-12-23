@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -202,6 +203,30 @@ func TestAtRestArchiveOverlappingDelete(t *testing.T) {
 				t.Fatalf("iteration %d: archived %q", i, d)
 			}
 		}
+	}
+}
+
+// Closing an encrypted Get closes the object file too (#243).
+func TestAtRestGetCloseClosesFile(t *testing.T) {
+	l := newAtRestLocal(t, newRotatingFactory("A", "A"))
+	if err := l.Put("obj.txt", strings.NewReader("under A")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	openFDs := func() int {
+		fds, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			t.Skipf("no /proc/self/fd: %v", err)
+		}
+		return len(fds)
+	}
+	before := openFDs()
+	for i := 0; i < 20; i++ {
+		if got, err := readAll(t, l, "obj.txt"); err != nil || got != "under A" {
+			t.Fatalf("get = %q, %v", got, err)
+		}
+	}
+	if after := openFDs(); after-before >= 10 {
+		t.Fatalf("open files grew from %d to %d over 20 closed gets", before, after)
 	}
 }
 

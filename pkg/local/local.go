@@ -481,6 +481,21 @@ func (l *Local) openObject(root *os.Root, key string, withMetadata bool) (*os.Fi
 
 // readObject returns the plaintext of the data file opened by openObject,
 // decrypting it with the at-rest key md records. It takes ownership of file.
+// decryptedFile is a decrypt reader over an open object file; Close closes
+// both.
+type decryptedFile struct {
+	io.ReadCloser
+	file *os.File
+}
+
+func (d *decryptedFile) Close() error {
+	err := d.ReadCloser.Close()
+	if ferr := d.file.Close(); err == nil && !errors.Is(ferr, os.ErrClosed) {
+		err = ferr
+	}
+	return err
+}
+
 func (l *Local) readObject(ctx context.Context, key string, file *os.File, md *common.Metadata) (io.ReadCloser, error) {
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
@@ -510,7 +525,6 @@ func (l *Local) readObject(ctx context.Context, key string, file *os.File, md *c
 			_ = file.Close()
 			return nil, fmt.Errorf("decryption failed: %w", err)
 		}
-		// Note: file will be closed when decryptedData is closed
 		// Get file size for logging
 		info, err := file.Stat()
 		if err == nil {
@@ -519,7 +533,9 @@ func (l *Local) readObject(ctx context.Context, key string, file *os.File, md *c
 		} else {
 			log.Printf("[LOCAL] ✓ GET '%s' ← %s (decrypted)", key, path)
 		}
-		return decryptedData, nil
+		// Close closes the decrypt reader and the file: a decrypter need not
+		// close the reader it was given (#243).
+		return &decryptedFile{ReadCloser: decryptedData, file: file}, nil
 	}
 
 	// Get file size for logging
