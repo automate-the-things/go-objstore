@@ -183,7 +183,7 @@ storage.AddPolicy(archivePolicy)
 
 ### Prerequisites
 
-- Go 1.27.4 or higher
+- Go 1.27.5 or higher
 - For S3 examples: Floci, a local AWS emulator (optional)
 - For C examples: GCC compiler
 

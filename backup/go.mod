@@ -1,6 +1,6 @@
 module github.com/jeremyhahn/go-objstore/backup
 
-go 1.27.4
+go 1.27.5
 
 // The backup agent lives in the go-objstore repository and is built and tested
 // against the in-tree Go client SDK and, through it, the in-tree parent module.
@@ -20,8 +20,8 @@ require (
 require (
 	github.com/quic-go/qpack v0.6.0 // indirect
 	github.com/quic-go/quic-go v0.66.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
