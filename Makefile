@@ -99,17 +99,19 @@ DOCKER_COMPOSE := docker compose
 # SDK compose files read the gomodauth secret from GOMODAUTH_SECRET, a file
 # outside the build context, and bake refuses that without an fs.read
 # entitlement ("additional privileges requested: pass --allow=fs.read=...").
-# The classic path reads the secret file without one, so no job has to turn
-# bake's entitlement checks off (BUILDX_BAKE_ENTITLEMENTS_FS=0).
+# The classic path reads the secret file without one.
 export COMPOSE_BAKE := false
 # Newer Compose/buildx (runner image ubuntu-26.04 20261111.196) still build
 # `run --build` and `up --build` through bake whatever COMPOSE_BAKE says, and
 # bake then refuses the secret file with "additional privileges requested: pass
-# --allow=fs.read=<dir>". Compose has no --allow flag, so lift bake's
-# filesystem entitlement check, the same variable ci.yml sets on its other
-# jobs. The only path outside the context is the gomodauth secret file the
-# integration and SDK compose files name (empty /dev/null when none is staged).
-export BUILDX_BAKE_ENTITLEMENTS_FS := 0
+# --allow=fs.read=<dir>". Compose has no --allow flag, so in CI, and only
+# there, the default is to lift bake's filesystem entitlement check, the same
+# variable ci.yml sets on its other jobs. A value already in the environment
+# wins. Outside CI the check stays on: a local run that stages a secret file
+# bake refuses sets BUILDX_BAKE_ENTITLEMENTS_FS=0 itself.
+ifneq ($(CI),)
+export BUILDX_BAKE_ENTITLEMENTS_FS ?= 0
+endif
 
 # Compose project prefix for the integration targets. Concurrent CI jobs share
 # one Docker host, and compose's default project name (the directory) made one
@@ -829,13 +831,13 @@ it-image:
 	@echo $(IT_CI_IMAGE)
 
 .PHONY: deps-check
-## deps-check: Fail on a module requirement behind its latest release (scripts/deps-check.sh)
+## deps-check: Fail on a module requirement behind its latest release (scripts/depscheck)
 # deps-check and deps-bump: the shared depscheck v1.0.0 (handbook
 # templates/deps/depscheck, ruling 640). With DEPS_CHECK_BASE (ci.yml passes
 # the PR base or the push's before) a lag fails only on a go.mod line the
 # change adds or bumps; -vuln fails a vulnerable version of a go.mod
 # requirement. deps-bump moves every failing requirement to latest; the
-# daily deps-bump.yml PR carries it.
+# scheduled scans.yml PR carries it.
 DEPS_CHECK_MODULES ?= . backup api/sdks/go examples/encryption
 GOVULNCHECK ?= govulncheck
 

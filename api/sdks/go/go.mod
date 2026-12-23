@@ -1,6 +1,8 @@
 module github.com/jeremyhahn/go-objstore/api/sdks/go
 
-go 1.27.5
+go 1.27.4
+
+toolchain go1.27.5
 
 require (
 	github.com/jeremyhahn/go-objstore v0.9.1-alpha

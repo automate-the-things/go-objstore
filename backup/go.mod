@@ -1,6 +1,8 @@
 module github.com/jeremyhahn/go-objstore/backup
 
-go 1.27.5
+go 1.27.4
+
+toolchain go1.27.5
 
 // The backup agent lives in the go-objstore repository and is built and tested
 // against the in-tree Go client SDK and, through it, the in-tree parent module.
@@ -10,7 +12,7 @@ replace (
 )
 
 require (
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha
+	github.com/jeremyhahn/go-enclave v0.12.0-alpha // held: the move to the current go-enclave alpha is a separate change, #334
 	github.com/jeremyhahn/go-objstore v0.9.1-alpha
 	github.com/jeremyhahn/go-objstore/api/sdks/go v0.9.0-alpha // held: replaced by the in-repo module ../api/sdks/go; its latest is the current main commit
 	golang.org/x/sys v0.51.0

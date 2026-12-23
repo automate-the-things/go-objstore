@@ -6,7 +6,7 @@
 [![Go Report Card](https://goreportcard.com/badge/github.com/jeremyhahn/go-objstore)](https://goreportcard.com/report/github.com/jeremyhahn/go-objstore)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-Go client for a go-objstore server over REST, gRPC, QUIC/HTTP3, MCP and a Unix socket. Requires Go 1.27.5 or later.
+Go client for a go-objstore server over REST, gRPC, QUIC/HTTP3, MCP and a Unix socket. Requires Go 1.27.4 or later.
 
 ## Installation
 
