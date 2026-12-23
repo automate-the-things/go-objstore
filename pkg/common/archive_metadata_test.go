@@ -158,10 +158,10 @@ func TestArchiveCopyPlainObjectUsesPut(t *testing.T) {
 }
 
 func TestHasClientEncryptionCanonicalKeys(t *testing.T) {
-	if !HasClientEncryption(&Metadata{Custom: map[string]string{"Encryption_key_id": "dek-1"}}) {
+	if !hasClientEncryption(&Metadata{Custom: map[string]string{"Encryption_key_id": "dek-1"}}) {
 		t.Fatal("canonicalised S3 key Encryption_key_id not detected")
 	}
-	if HasClientEncryption(&Metadata{Custom: map[string]string{"At_rest_encryption_key_id": "r"}}) {
+	if hasClientEncryption(&Metadata{Custom: map[string]string{"At_rest_encryption_key_id": "r"}}) {
 		t.Fatal("at-rest key mistaken for client-side encryption")
 	}
 }
