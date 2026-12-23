@@ -572,7 +572,7 @@ async fn test_apply_policies(
         .add_policy(LifecyclePolicy {
             id: id.clone(),
             prefix: "integration/apply-policies/".to_string(),
-            retention_seconds: 0,
+            retention_seconds: 1,
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
