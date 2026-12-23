@@ -1,52 +1,34 @@
 # Go-ObjStore Python SDK
 
-A comprehensive Python SDK for [go-objstore](https://github.com/jeremyhahn/go-objstore) with support for REST, gRPC, QUIC/HTTP3, MCP (Model Context Protocol), and Unix domain socket protocols.
+> **Status: NORMATIVE** · Scope: go-objstore Python SDK · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Transport Summary
+Python client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, MCP and a Unix socket. Requires Python 3.9 or later.
 
-| Protocol | Class | Default address | Auth headers |
+## Transports
+
+Every transport is reached through the `ObjectStoreClient` facade.
+
+| Protocol | Class | Default address | Credentials sent |
 |----------|-------|----------------|-------------|
-| REST | `RestClient` | `http://localhost:8080` | `Authorization: Bearer`, `X-Tenant-ID`, custom |
-| gRPC | `GrpcClient` | `localhost:50051` | gRPC call metadata: `authorization`, `x-tenant-id`, custom |
-| QUIC/HTTP3 | `QuicClient` | `https://localhost:4433` | `Authorization: Bearer`, `X-Tenant-ID`, custom |
-| MCP HTTP | `McpClient` | `http://localhost:8081` | `Authorization: Bearer`, `X-Tenant-ID`, custom |
-| Unix socket | `UnixClient` | `/tmp/objstore.sock` | OS peer credentials (server-side only) |
+| REST | `RestClient` | `http://localhost:8080` | `Authorization: Bearer`, `X-Tenant-ID`, custom headers |
+| gRPC | `GrpcClient` | `localhost:50051` | `authorization`, `x-tenant-id`, custom metadata |
+| QUIC/HTTP3 | `QuicClient` | `https://localhost:4433` | `MISSING`: the class sends HTTP/2 over TCP, and the server's QUIC listener is UDP only |
+| MCP over HTTP | `McpClient` | `http://localhost:8081` | `Authorization: Bearer`, `X-Tenant-ID`, custom headers |
+| Unix socket | `UnixClient` | `/tmp/objstore.sock` | none; the server reads the peer's user ID |
 
-All transports share the same `ObjectStoreClient` facade.
+The server's default socket is `/var/run/objstore.sock`, so pass `socket_path` unless the server was started with `--unix-socket /tmp/objstore.sock`.
 
-## Features
-
-- **Multi-Protocol Support**: REST, gRPC, QUIC/HTTP3, MCP, and Unix domain sockets
-- **Unified API**: Consistent interface across all protocols
-- **Type Safety**: Full type hints and Pydantic models
-- **Async Support**: Async operations for QUIC/HTTP3
-- **Streaming**: `get_stream` and `put_stream` for efficient large-object I/O
-- **App-Layer Auth**: Pass `token`, `tenant_id`, and `headers` to any client
-- **Retry Logic**: Automatic retry with exponential backoff
-- **Comprehensive Testing**: 92%+ code coverage
-- **Well Documented**: Detailed docstrings and examples
+The gRPC client connects without TLS. No transport takes a client certificate.
 
 ## Installation
 
-### Using pip
-
-```bash
-pip install go-objstore-sdk
-```
-
-### Using poetry
-
-```bash
-poetry add go-objstore-sdk
-```
-
-### From source
-
 ```bash
 git clone https://github.com/jeremyhahn/go-objstore.git
-cd go-objstore/api/sdks/python
-pip install -e ".[dev]"
+pip install ./go-objstore/api/sdks/python
 ```
+
+The distribution is named `go-objstore-sdk`; the import name is `objstore`.
 
 ## Quick Start
 
@@ -105,8 +87,10 @@ with client:
 
     # Health check
     health = client.health()
-    print(f"Server status: {health.status}")
+    print(f"Server version or message: {health.message}")
 ```
+
+`health()` returns `HealthStatus.SERVING` over gRPC, MCP and the Unix socket. Over REST it returns `HealthStatus.UNKNOWN` for a healthy server, because the server's `healthy` is not mapped; a call that does not raise means the server answered.
 
 ### gRPC Client
 
@@ -122,25 +106,6 @@ client = ObjectStoreClient(
 
 with client:
     # Same API as REST
-    client.put("my-key", b"my-data")
-    data, metadata = client.get("my-key")
-    client.delete("my-key")
-```
-
-### QUIC/HTTP3 Client
-
-```python
-from objstore import ObjectStoreClient, Protocol
-
-# Create QUIC client
-client = ObjectStoreClient(
-    protocol=Protocol.QUIC,
-    base_url="https://localhost:4433",
-    verify_ssl=False  # For development
-)
-
-with client:
-    # Same API as REST and gRPC
     client.put("my-key", b"my-data")
     data, metadata = client.get("my-key")
     client.delete("my-key")
@@ -180,7 +145,7 @@ from objstore.client import Protocol
 
 client = ObjectStoreClient(
     protocol=Protocol.UNIX,
-    socket_path="/tmp/objstore.sock",
+    socket_path="/var/run/objstore.sock",
 )
 
 with client:
@@ -191,13 +156,13 @@ with client:
 
 ### Application-Layer Auth
 
-Pass `token`, `tenant_id`, and/or `headers` to any HTTP/gRPC client:
+Pass `token`, `tenant_id` and `headers` to a REST, MCP or gRPC client. The go-objstore server binaries authenticate by client certificate and do not read a bearer token, so these fields serve a proxy in front of the server, or a server that embeds its own authenticator.
 
 ```python
 from objstore import ObjectStoreClient
 from objstore.client import Protocol
 
-# Bearer token + tenant ID + custom header — works for REST, QUIC, MCP
+# Bearer token + tenant ID + custom header, works for REST and MCP
 client = ObjectStoreClient(
     protocol=Protocol.REST,
     base_url="http://localhost:8080",
@@ -218,29 +183,24 @@ grpc_client = ObjectStoreClient(
 
 ### Advanced Usage
 
-#### Custom Retry Configuration
+#### Timeouts and retries
 
-```python
-client = ObjectStoreClient(
-    protocol=Protocol.REST,
-    base_url="http://localhost:8080",
-    timeout=60,
-    max_retries=5
-)
-```
+`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts with exponential backoff, on any error. gRPC and Unix socket calls are not retried. `max_retries` is accepted but has no effect.
 
 #### Working with Large Files
 
 ```python
-# Streaming upload
+# Upload from a file
 with open("large-file.bin", "rb") as f:
-    client.put("large-file", f)
+    client.put_stream("large-file", f)
 
 # Streaming download
 with open("downloaded-file.bin", "wb") as f:
     for chunk in client.get_stream("large-file"):
         f.write(chunk)
 ```
+
+REST streams in both directions. gRPC streams downloads and buffers uploads. MCP and the Unix socket hold the whole object in memory.
 
 #### Pagination
 
@@ -320,83 +280,11 @@ except TimeoutError:
     print("Request timed out")
 ```
 
-## Development
-
-### Setup Development Environment
-
-```bash
-# Clone repository
-git clone https://github.com/jeremyhahn/go-objstore.git
-cd go-objstore/api/sdks/python
-
-# Install dependencies
-make install
-
-# Generate gRPC code (optional, for gRPC support)
-make generate-proto
-```
-
-### Running Tests
-
-```bash
-# Run unit tests
-make test
-
-# Run integration tests
-make integration-test
-
-# Run Docker integration tests (tests all protocols)
-make docker-test
-
-# Generate coverage report
-make coverage
-```
-
-### Code Quality
-
-```bash
-# Format code
-make format
-
-# Run linters
-make lint
-```
-
-## Testing
-
-The SDK includes comprehensive tests:
-
-- **Unit Tests**: Mock-based tests with 90%+ coverage
-- **Integration Tests**: Tests against real go-objstore server
-- **Docker Tests**: Automated tests with Docker Compose
-- **Protocol Tests**: Tests for REST, gRPC, and QUIC
-
-### Running Integration Tests
-
-Integration tests require a running go-objstore server:
-
-```bash
-# Start server (in separate terminal)
-docker run -p 8080:8080 -p 50051:50051 -p 4433:4433 \
-    ghcr.io/jeremyhahn/go-objstore:latest
-
-# Run integration tests
-pytest tests/integration/ -v
-```
-
-### Docker Integration Tests
-
-The SDK includes Docker Compose configuration for automated testing:
-
-```bash
-cd tests/integration
-docker-compose up --build --abort-on-container-exit
-docker-compose down -v
-```
+## More operations
 
 ### Archive Operations
 
-Archive objects to cold storage backends like Glacier or Azure Archive.
+Copy an object to an archive backend. The server must be built with the `glacier` or `azurearchive` build tag to use that type.
 The server refuses a `local` destination unless `archive.allow_client_local_destinations` is true.
 
 ```python
@@ -419,7 +307,7 @@ with client:
         destination_type="glacier",
         settings={
             "region": "us-east-1",
-            "vault": "my-backup-vault"
+            "vaultName": "my-backup-vault"
         }
     )
 
@@ -428,15 +316,15 @@ with client:
         "logs/2024/january.log",
         destination_type="azurearchive",
         settings={
-            "account": "mystorageaccount",
-            "container": "archive-container"
+            "accountName": "mystorageaccount",
+            "containerName": "archive-container"
         }
     )
 ```
 
 ### Lifecycle Policies
 
-Automatically manage object retention and archival with lifecycle policies:
+A policy deletes or archives objects under a prefix once they are older than `retention_seconds`.
 
 #### Add a Lifecycle Policy
 
@@ -464,7 +352,7 @@ with client:
         retention_seconds=90 * 24 * 60 * 60,  # 90 days
         action="archive",
         destination_type="glacier",
-        destination_settings={"region": "us-west-2"}
+        destination_settings={"region": "us-west-2", "vaultName": "my-backup-vault"}
     )
     client.add_policy(archive_policy)
 ```
@@ -493,7 +381,7 @@ print(f"Removed: {response.success}")
 
 #### Apply Policies
 
-Manually trigger policy evaluation and execution:
+The server binaries do not run policies on a schedule. Run them with:
 
 ```python
 response = client.apply_policies()
@@ -503,7 +391,7 @@ print(f"Processed {response.objects_processed} objects")
 
 ### Replication Policies
 
-Set up cross-backend data replication for disaster recovery or multi-region deployments:
+A replication policy copies objects from one backend to another. The server refuses credentials in `source_settings` and `destination_settings`.
 
 #### Add a Replication Policy
 
@@ -529,7 +417,7 @@ with client:
         },
         check_interval_seconds=3600,  # Check every hour
         enabled=True,
-        replication_mode="TRANSPARENT"
+        replication_mode="transparent"
     )
     response = client.add_replication_policy(policy)
     print(f"Replication policy added: {response.success}")
@@ -553,7 +441,7 @@ print(f"Check interval: {policy.check_interval_seconds}s")
 
 #### Trigger Replication
 
-Manually trigger replication sync:
+The server binaries do not run replication on a schedule. `check_interval_seconds` is stored, and a sync runs only when triggered:
 
 ```python
 from objstore.models import TriggerReplicationOptions
@@ -607,18 +495,20 @@ print(f"Removed: {response.success}")
 
 ### ObjectStoreClient
 
-Main client class with unified API across protocols.
+One class for every transport: `ObjectStoreClient(protocol=Protocol.REST, base_url=None, host=None, port=None, api_version="v1", timeout=30, max_retries=3, verify_ssl=True, socket_path=None, token=None, headers=None, tenant_id=None)`.
 
 **Core Methods:**
 - `put(key, data, metadata=None)` - Upload object
 - `get(key)` - Download object
-- `get_stream(key)` - Stream download
+- `get_stream(key)` - Iterate over the object in chunks
+- `put_stream(key, data, metadata=None)` - Upload from bytes or a binary file
 - `delete(key)` - Delete object
 - `list(prefix='', delimiter='', max_results=100, continue_from=None)` - List objects
 - `exists(key)` - Check existence
 - `get_metadata(key)` - Get metadata
 - `update_metadata(key, metadata)` - Update metadata
 - `health()` - Health check
+- `close()` - Close the connection; leaving the `with` block does this
 
 **Archive Methods:**
 - `archive(key, destination_type, settings)` - Archive object to cold storage
@@ -670,48 +560,21 @@ Main client class with unified API across protocols.
 - `ServerError` - Server error (5xx)
 - `TimeoutError` - Request timeout
 
-## Configuration
+## Development
 
-### Environment Variables
+Run from `api/sdks/python`. The test targets need Docker.
 
-The SDK respects the following environment variables for integration tests:
+| Target | Action |
+|---|---|
+| `make install` | Install the package in editable mode |
+| `make generate-proto` | Regenerate the gRPC code from the proto file |
+| `make test` | Unit tests |
+| `make integration-test` | Tests against a server built from this repository |
+| `make coverage` | Coverage report |
+| `make lint`, `make format` | Check and format the code |
 
-- `OBJSTORE_REST_URL` - REST API URL (default: http://localhost:8080)
-- `OBJSTORE_GRPC_HOST` - gRPC host (default: localhost)
-- `OBJSTORE_GRPC_PORT` - gRPC port (default: 50051)
-- `OBJSTORE_QUIC_URL` - QUIC URL (default: https://localhost:4433)
-
-## Contributing
-
-Contributions are welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch
-3. Add tests for new functionality
-4. Ensure all tests pass
-5. Submit a pull request
+The integration tests read `OBJSTORE_REST_URL` (default `http://localhost:8080`), `OBJSTORE_GRPC_HOST` (`localhost`), `OBJSTORE_GRPC_PORT` (`50051`) and `OBJSTORE_QUIC_URL` (`https://localhost:4433`). The client itself reads no environment variable.
 
 ## License
 
-AGPL-3.0 - See LICENSE file for details
-
-## Support
-
-- GitHub Issues: https://github.com/jeremyhahn/go-objstore/issues
-- Documentation: https://github.com/jeremyhahn/go-objstore
-
-## Changelog
-
-### 0.2.0
-
-- Go toolchain updated to 1.26.4
-- API parity across all SDKs
-
-### 0.1.0 (2025-11-23)
-
-- Initial release
-- REST, gRPC, and QUIC/HTTP3 support
-- Comprehensive test suite
-- Full API coverage
-- Streaming support
-- Retry logic with exponential backoff
+AGPL-3.0. See [LICENSE](../../../LICENSE).

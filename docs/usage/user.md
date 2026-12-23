@@ -1,6 +1,6 @@
 # Usage: Getting Things Done
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Task-oriented guide to storing and retrieving objects with go-objstore.
@@ -8,7 +8,7 @@ Task-oriented guide to storing and retrieving objects with go-objstore.
 ## Prerequisites
 
 - Go, to use the library or build the CLI.
-- A backend: the local filesystem for development, or S3, GCS, Azure or MinIO with credentials from the provider's usual sources.
+- A backend: the local filesystem for development, or S3 (including S3-compatible stores such as MinIO), GCS or Azure. A cloud backend needs its build tag; see [storage-backends.md](storage-backends.md).
 
 ## First run
 
@@ -28,9 +28,9 @@ err := objstore.Initialize(&objstore.FacadeConfig{
 From a shell:
 
 ```bash
-go install ./cmd/objstore
-echo "hello" | objstore put - hello.txt
-objstore get hello.txt
+make build-cli
+echo "hello" | bin/objstore put - hello.txt
+bin/objstore get hello.txt
 ```
 
 ## Common tasks
@@ -41,24 +41,25 @@ objstore get hello.txt
 | Fetch | `objstore.Get(key)`, then close the reader | `objstore get <key> [output-file]` (stdout when omitted) |
 | List | `objstore.List(prefix)` | `objstore list <prefix>` |
 | Delete | `objstore.Delete(key)` | `objstore delete <key>` |
-| Use a specific backend | key reference `backend:key` | see [cli.md](cli.md) |
-| Archive | `objstore.Archive(keyRef, archiver)` | `objstore archive <key> <type>` |
+| Use a specific backend | `objstore.PutWithContext(ctx, "backend:key", reader)`, `GetWithContext`, `DeleteWithContext` | `objstore --backend <type>` |
+| Archive | `objstore.Archive(keyRef, archiver)` | `objstore archive <key> local --destination-path <dir>` |
 
 More: [getting-started.md](getting-started.md), [storage-backends.md](storage-backends.md), [cli.md](cli.md), [deployment.md](deployment.md). Settings for each backend and server: [../configuration/](../configuration/README.md). Working programs are in `examples/`.
 
 ## Run a server
 
 ```bash
-objstore-server -backend local -path /var/lib/objstore
+make build-server
+bin/objstore-server -backend local -path /var/lib/objstore
 ```
 
-This serves gRPC, REST, QUIC and MCP; see [../configuration/servers.md](../configuration/servers.md) for ports and how to switch transports off.
+This serves gRPC on `127.0.0.1:50051` and REST on `127.0.0.1:8080`, without authentication. QUIC, MCP and the Unix socket are off until enabled; see [../configuration/servers.md](../configuration/servers.md) and [../configuration/auth.md](../configuration/auth.md).
 
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| `not initialized` error | Call `objstore.Initialize` once at startup before any other call. |
+| `objstore facade not initialized` | Call `objstore.Initialize` once at startup before any other call. |
 | `backend not found` | The name before the colon in `backend:key` is not a configured backend. |
 | `invalid key` or `invalid prefix` | The key was rejected by validation; see the message for the rule. |
 | Reads leak file handles or connections | Close the reader returned by `Get`. |
