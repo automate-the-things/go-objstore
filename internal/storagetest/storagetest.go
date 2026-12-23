@@ -236,12 +236,9 @@ func Run(t *testing.T, newStorage StoreFactory) {
 	t.Run("invalid keys are refused", func(t *testing.T) {
 		s := newStorage(t)
 		for _, key := range []string{"../x", ""} {
-			if err := s.Put(key, strings.NewReader("x")); err == nil {
-				t.Errorf("Put(%q) succeeded", key)
-			}
-			if _, err := s.Get(key); err == nil {
-				t.Errorf("Get(%q) succeeded", key)
-			}
+			isErr(t, s.Put(key, strings.NewReader("x")), common.ErrInvalidArgument, fmt.Sprintf("Put(%q)", key))
+			_, err := s.Get(key)
+			isErr(t, err, common.ErrInvalidArgument, fmt.Sprintf("Get(%q)", key))
 		}
 	})
 }
