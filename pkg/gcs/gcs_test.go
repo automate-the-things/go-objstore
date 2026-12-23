@@ -849,7 +849,6 @@ func TestGCS_Archive_GivesUpWhenAlwaysReplaced(t *testing.T) {
 	}
 }
 
-
 // ctxAttrsObj is a fakeObj whose attrs writer behaves like the SDK's: the
 // data is buffered and published on Close, unless the writer's context was
 // cancelled first.
@@ -910,6 +909,35 @@ func TestGCS_PutWithMetadata_CopyErrorKeepsObject(t *testing.T) {
 	}
 	if got := string(objs["k"].data); got != "valid" {
 		t.Fatalf("object = %q after a failed put, want %q", got, "valid")
+	}
+}
+
+// TestGCS_GetMetadata_Errors: a missing key wraps common.ErrKeyNotFound, and
+// a failed lookup stops the encryption wrapper's UpdateMetadata(nil) before
+// it writes metadata without the stored key ID (#243).
+// noKeyFactory is an EncrypterFactory with no keys; UpdateMetadata needs none.
+type noKeyFactory struct{}
+
+func (noKeyFactory) GetEncrypter(string) (common.Encrypter, error) { return nil, errReadError }
+func (noKeyFactory) DefaultKeyID() string                          { return "" }
+func (noKeyFactory) Close() error                                  { return nil }
+
+func TestGCS_GetMetadata_Errors(t *testing.T) {
+	objs := map[string]*fakeObj{
+		"gone":   {},
+		"broken": {data: []byte("d"), attrsErr: true, meta: map[string]string{"encryption_key_id": "k1"}},
+	}
+	g := &GCS{client: fakeClient{b: fakeBucket{objs: objs}}, bucket: "b"}
+	ctx := context.Background()
+	if _, err := g.GetMetadata(ctx, "gone"); !errors.Is(err, common.ErrKeyNotFound) || !errors.Is(err, storage.ErrObjectNotExist) {
+		t.Fatalf("missing key err = %v, want ErrKeyNotFound and ErrObjectNotExist", err)
+	}
+	wrapped := common.NewEncryptedStorage(g, noKeyFactory{})
+	if err := wrapped.UpdateMetadata(ctx, "broken", nil); err == nil {
+		t.Fatal("UpdateMetadata succeeded after a failed lookup")
+	}
+	if objs["broken"].updated != nil {
+		t.Fatalf("metadata updated after a failed lookup: %+v", objs["broken"].updated)
 	}
 }
 
