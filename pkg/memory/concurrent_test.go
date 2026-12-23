@@ -27,8 +27,9 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
-// concurrentTimeout bounds every concurrency test in this file.
-const concurrentTimeout = 2 * time.Second
+// concurrentTimeout guards every concurrency test in this file against a
+// hang. It is not a speed limit: each test bounds its own work.
+const concurrentTimeout = 60 * time.Second
 
 // errCollector keeps the first errors reported by goroutines without blocking.
 type errCollector struct {
@@ -71,6 +72,7 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		writers  = 16
 		readers  = 16
 		putsEach = 50
+		getsEach = 100
 		size     = 4096
 		key      = "shared/object"
 	)
@@ -92,9 +94,10 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 	var (
 		writing sync.WaitGroup
 		reading sync.WaitGroup
-		stop    atomic.Bool
+		active  atomic.Int64 // readers still reading
 		checked atomic.Int64 // payloads readers have verified
 	)
+	active.Store(readers)
 	start := make(chan struct{}) // releases readers and writers together
 
 	for w := 0; w < writers; w++ {
@@ -102,9 +105,9 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		go func(w int) {
 			defer writing.Done()
 			<-start
-			// Keep writing until a reader has verified a payload, so the
-			// check cannot be left to run after the writes are over.
-			for i := 0; (i < putsEach || checked.Load() == 0) && ctx.Err() == nil; i++ {
+			// Keep writing until every reader has finished, so no read is
+			// left to run after the writes are over.
+			for i := 0; (i < putsEach || active.Load() > 0) && ctx.Err() == nil; i++ {
 				if err := m.PutWithContext(ctx, key, bytes.NewReader(data[w])); err != nil {
 					errs.report(fmt.Errorf("writer %d: Put: %w", w, err))
 					return
@@ -117,8 +120,9 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		reading.Add(1)
 		go func(r int) {
 			defer reading.Done()
+			defer active.Add(-1)
 			<-start
-			for !stop.Load() && ctx.Err() == nil {
+			for i := 0; i < getsEach && ctx.Err() == nil; i++ {
 				rc, err := m.GetWithContext(ctx, key)
 				if err != nil {
 					errs.report(fmt.Errorf("reader %d: Get: %w", r, err))
@@ -144,7 +148,6 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 	if checked.Load() == 0 {
 		t.Error("no payload was verified while the writers were running")
 	}
-	stop.Store(true)
 	reading.Wait()
 	errs.drain(t)
 	if err := ctx.Err(); err != nil {

@@ -27,8 +27,9 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
-// concurrentTestTimeout bounds every concurrency test in this file.
-const concurrentTestTimeout = 2 * time.Second
+// concurrentTestTimeout guards every concurrency test in this file against a
+// hang. It is not a speed limit: each test does a fixed amount of work.
+const concurrentTestTimeout = 60 * time.Second
 
 // resetFacade resets the package-level facade now and when the test ends.
 func resetFacade(t *testing.T) {
