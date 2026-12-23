@@ -164,7 +164,10 @@ func (v vulnFinding) note() string {
 }
 
 // requiredModules is the set of module paths with a require line, direct
-// or // indirect, in the go.mod of dir.
+// or // indirect, in the go.mod of dir, and the path of the module version
+// that replaces each: a scan reports a replaced module under either path. A
+// replace of the required version wins over one of every version, as in the
+// go command, and a local-directory replace adds no path.
 func requiredModules(dir string) (map[string]bool, error) {
 	file := filepath.Join(dir, "go.mod")
 	data, err := os.ReadFile(file) //#nosec G304 -- the go.mod of a module directory the Makefile names
@@ -175,10 +178,24 @@ func requiredModules(dir string) (map[string]bool, error) {
 	if err != nil {
 		return nil, err
 	}
+	replaces := make(map[string]directive)
+	for _, d := range directives {
+		if d.Kind == kindReplace {
+			replaces[d.Path+"@"+d.Version] = d
+		}
+	}
 	out := make(map[string]bool)
 	for _, d := range directives {
-		if d.Kind == kindRequire {
-			out[d.Path] = true
+		if d.Kind != kindRequire {
+			continue
+		}
+		out[d.Path] = true
+		rep, ok := replaces[d.Path+"@"+d.Version]
+		if !ok {
+			rep = replaces[d.Path+"@"]
+		}
+		if rep.NewVersion != "" {
+			out[rep.NewPath] = true
 		}
 	}
 	return out, nil

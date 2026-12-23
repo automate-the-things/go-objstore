@@ -479,6 +479,41 @@ func TestRequiredModules(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestRequiredModulesReplaced: an advisory keyed by the path of the module
+// that replaces a requirement counts as required only when that replace is
+// the active one.
+func TestRequiredModulesReplaced(t *testing.T) {
+	const fork = "example.com/fork"
+	for _, tc := range []struct {
+		name     string
+		replaces string
+		want     bool
+	}{
+		{"every version", "replace example.com/a => example.com/fork v1.0.1", true},
+		{"the required version", "replace example.com/a v1.0.0 => example.com/fork v1.0.1", true},
+		{"another version", "replace example.com/a v1.1.0 => example.com/fork v1.0.1", false},
+		{"no require line", "replace example.com/b => example.com/fork v1.0.1", false},
+		{"local directory", "replace example.com/a => ./fork", false},
+		{"the required version wins", "replace example.com/a => example.com/fork v1.0.1\nreplace example.com/a v1.0.0 => example.com/other v1.0.1", false},
+		{"a local directory for the required version wins", "replace example.com/a => example.com/fork v1.0.1\nreplace example.com/a v1.0.0 => ./fork", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			gomod := "module example.com/app\n\nrequire example.com/a v1.0.0\n\n" + tc.replaces + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o600))
+
+			required, err := requiredModules(dir)
+			require.NoError(t, err)
+			assert.True(t, required["example.com/a"], "the required path itself always counts")
+			assert.False(t, required["./fork"], "a directory is not a module path")
+
+			got := vulnFindings(dir, map[string][]advisory{fork + "@v1.0.1": {{ID: "GO-2026-0001"}}}, required)
+			require.Len(t, got, 1)
+			assert.Equal(t, tc.want, got[0].Required)
+		})
+	}
+}
+
 // TestScanDir: a module scan runs in a package directory of the module,
 // because govulncheck -scan module takes no pattern and fails with "no Go
 // files" in a root that has none.
