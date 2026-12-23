@@ -463,15 +463,15 @@ import (
 auditLog := audit.NewDefaultAuditLogger()
 
 // Log authentication events
-auditLog.LogAuthFailure(ctx, "user-123", "alice", "192.168.1.1", "req-456", "invalid credentials")
-auditLog.LogAuthSuccess(ctx, "user-123", "alice", "192.168.1.1", "req-456")
+auditLog.LogAuthFailure(ctx, "user-123", "alice", "192.0.2.1", "req-456", "invalid credentials")
+auditLog.LogAuthSuccess(ctx, "user-123", "alice", "192.0.2.1", "req-456")
 
 // Log object operations
 auditLog.LogObjectMutation(
     ctx,
     auditlog.EventObjectCreated,
     "user-123", "alice", "bucket", "file.txt",
-    "192.168.1.1", "req-456",
+    "192.0.2.1", "req-456",
     1024, // bytes transferred
     auditlog.ResultSuccess,
     nil,  // error
@@ -479,11 +479,11 @@ auditLog.LogObjectMutation(
 
 // Log access
 auditLog.LogObjectAccess(ctx, "user-123", "alice", "bucket", "file.txt",
-    "192.168.1.1", "req-456", auditlog.ResultSuccess, nil)
+    "192.0.2.1", "req-456", auditlog.ResultSuccess, nil)
 
 // Log policy changes
 auditLog.LogPolicyChange(ctx, "user-123", "alice", "bucket", "policy-1",
-    "192.168.1.1", "req-456", auditlog.ResultSuccess, nil)
+    "192.0.2.1", "req-456", auditlog.ResultSuccess, nil)
 ```
 
 **Event types:** AUTH_FAILURE, AUTH_SUCCESS, OBJECT_CREATED, OBJECT_DELETED, OBJECT_ACCESSED, OBJECT_METADATA_UPDATED, OBJECT_ARCHIVED, POLICY_CHANGED, LIST_OBJECTS
@@ -925,7 +925,7 @@ Run all five server protocols simultaneously with a single binary:
 # Every setting is also an OBJSTORE_* environment variable or a key in an
 # optional YAML file (flags > env > file > defaults); see
 # docs/configuration/servers.md and configs/objstore-server.yaml.example
-OBJSTORE_REST_HOST=10.0.0.5 ./bin/objstore-server --config /etc/objstore/server.yaml
+OBJSTORE_REST_HOST=192.0.2.5 ./bin/objstore-server --config /etc/objstore/server.yaml
 
 # With production TLS for QUIC
 ./bin/objstore-server \
