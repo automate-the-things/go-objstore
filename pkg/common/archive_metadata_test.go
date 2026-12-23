@@ -166,6 +166,15 @@ func TestHasClientEncryptionCanonicalKeys(t *testing.T) {
 	}
 }
 
+
+// TestArchiveMetadataUnsupportedClassify: the refusal is a missing
+// capability of the destination, not an internal error.
+func TestArchiveMetadataUnsupportedClassify(t *testing.T) {
+	if got := Classify(ErrArchiveMetadataUnsupported); got != CodeUnimplemented {
+		t.Fatalf("Classify = %v, want CodeUnimplemented", got)
+	}
+}
+
 func TestArchiveCopyNilDestination(t *testing.T) {
 	if err := ArchiveCopy(context.Background(), "k", strings.NewReader("x"), nil, nil); !errors.Is(err, ErrArchiveDestinationNil) {
 		t.Fatalf("err = %v", err)
