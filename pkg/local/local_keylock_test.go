@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -117,6 +118,29 @@ func TestKeyLocksReleaseEntries(t *testing.T) {
 	<-done
 	if len(k.m) != 0 {
 		t.Fatalf("entries left after release: %d", len(k.m))
+	}
+}
+
+// Operations on many store directories leave no lock entry behind: the
+// table holds an entry only while a key is locked (#243).
+func TestKeyLockRegistryEmptyAfterManyBuckets(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		l := newAtRestLocal(t, newRotatingFactory("A", "A"))
+		if err := l.Put("dir/obj.txt", strings.NewReader("x")); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+		if _, err := readAll(t, l, "dir/obj.txt"); err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		if err := l.Delete("dir/obj.txt"); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+	}
+	objectLocks.mu.Lock()
+	n := len(objectLocks.m)
+	objectLocks.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("lock table holds %d entries after the operations, want 0", n)
 	}
 }
 

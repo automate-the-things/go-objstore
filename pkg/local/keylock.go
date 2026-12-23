@@ -60,30 +60,27 @@ func (k *keyLocks) lock(key string) func() {
 	}
 }
 
-// rootKeyLocks holds one lock table per store directory, keyed by its
-// absolute path, so every handle on one directory (a Buckets.Bucket call
-// builds a new Local each time) serializes on the same locks (#243).
-var rootKeyLocks sync.Map
+// objectLocks is the one lock table of every local store in the process,
+// keyed by store directory and root name: every handle on one directory (a
+// Buckets.Bucket call builds a new Local each time) serializes on the same
+// locks, and an entry lives only while someone holds or waits for it, so
+// the table does not keep one entry per directory ever used (#243).
+var objectLocks keyLocks
 
-// keyLocksFor returns the lock table of the store directory path.
-func keyLocksFor(path string) *keyLocks {
+// lockRootOf returns the absolute, cleaned store directory path.
+func lockRootOf(path string) string {
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
-	k, _ := rootKeyLocks.LoadOrStore(filepath.Clean(path), &keyLocks{})
-	locks, ok := k.(*keyLocks)
-	if !ok { // rootKeyLocks only ever stores *keyLocks
-		locks = &keyLocks{}
-	}
-	return locks
+	return filepath.Clean(path)
 }
 
-// lockKey takes the lock of the root name key in the store's lock table and
+// lockKey takes the lock of the root name key in the store directory and
 // returns the function that releases it.
 func (l *Local) lockKey(name string) func() {
-	k := l.keyLocks
-	if k == nil { // a store built without configure
-		k = keyLocksFor(l.path)
+	root := l.lockRoot
+	if root == "" { // a store built without configure
+		root = lockRootOf(l.path)
 	}
-	return k.lock(name)
+	return objectLocks.lock(root + "\x00" + name)
 }
