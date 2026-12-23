@@ -373,6 +373,19 @@ type fakeObj struct {
 	// onRead, when set, runs once right after NewReader opens a reader: a
 	// test replaces the object there, between the read and its metadata.
 	onRead func(f *fakeObj)
+	// encoding is the object's content encoding; plain, when set, is what a
+	// decompressing read returns instead of data.
+	encoding string
+	plain    []byte
+	metagen  int64 // the object's current metageneration
+}
+
+// NewRawReader reads the stored bytes, without decompression.
+func (f *fakeObj) NewRawReader(ctx context.Context) (io.ReadCloser, error) {
+	if f.err {
+		return nil, errReadError
+	}
+	return io.NopCloser(bytes.NewReader(f.data)), nil
 }
 
 func (f *fakeObj) NewWriter(ctx context.Context) io.WriteCloser {
@@ -396,7 +409,11 @@ func (f *fakeObj) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	if f.err {
 		return nil, errReadError
 	}
-	r := &fakeReader{ReadCloser: io.NopCloser(bytes.NewReader(f.data)), gen: f.gen}
+	read := f.data
+	if f.plain != nil {
+		read = f.plain
+	}
+	r := &fakeReader{ReadCloser: io.NopCloser(bytes.NewReader(read)), gen: f.gen, metagen: f.metagen}
 	if hook := f.onRead; hook != nil {
 		f.onRead = nil
 		hook(f)
@@ -411,8 +428,10 @@ func (f *fakeObj) Generation(gen int64) gcsObject {
 // fakeReader is a reader of one generation of a fakeObj.
 type fakeReader struct {
 	io.ReadCloser
-	gen int64
+	gen, metagen int64
 }
+
+func (r *fakeReader) Metageneration() int64 { return r.metagen }
 
 func (r *fakeReader) Generation() int64 { return r.gen }
 
@@ -445,7 +464,8 @@ func (f *fakeObj) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	if f.data == nil {
 		return nil, errObjectNotExist
 	}
-	return &storage.ObjectAttrs{Name: "test", Size: int64(len(f.data)), Generation: f.gen, Metadata: f.meta}, nil
+	return &storage.ObjectAttrs{Name: "test", Size: int64(len(f.data)), Generation: f.gen, Metageneration: f.metagen,
+		ContentEncoding: f.encoding, Metadata: f.meta}, nil
 }
 
 func (f *fakeObj) Update(ctx context.Context, uattrs storage.ObjectAttrsToUpdate) (*storage.ObjectAttrs, error) {
@@ -938,6 +958,46 @@ func TestGCS_GetMetadata_Errors(t *testing.T) {
 	}
 	if objs["broken"].updated != nil {
 		t.Fatalf("metadata updated after a failed lookup: %+v", objs["broken"].updated)
+	}
+}
+
+// TestGCS_Archive_GzipKeepsStoredBytes: a client-encrypted, gzip-encoded
+// object is archived with its stored bytes, since the copy carries the gzip
+// content encoding (#243).
+func TestGCS_Archive_GzipKeepsStoredBytes(t *testing.T) {
+	obj := &fakeObj{data: []byte("gzipped"), plain: []byte("inflated"), encoding: "gzip",
+		meta: map[string]string{"encryption_key_id": "k1"}}
+	g := &GCS{client: fakeClient{b: fakeBucket{objs: map[string]*fakeObj{"k": obj}}}, bucket: "b"}
+	dest := &recordingArchiver{}
+	if err := g.Archive("k", dest); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	if string(dest.data) != "gzipped" || dest.md == nil || dest.md.ContentEncoding != "gzip" {
+		t.Fatalf("archived %q with %+v, want the stored gzip bytes", dest.data, dest.md)
+	}
+}
+
+// TestGCS_Archive_RetriesOnMetagenerationChange: a metadata update between
+// opening the data and reading its attributes makes Archive start over, so
+// the copy never pairs the data with metadata of another metageneration
+// (#243).
+func TestGCS_Archive_RetriesOnMetagenerationChange(t *testing.T) {
+	obj := &fakeObj{data: []byte("d"), gen: 1, metagen: 1, meta: map[string]string{"encryption_key_id": "k1"}}
+	rereads := 0
+	obj.onRead = func(f *fakeObj) {
+		f.metagen, f.meta = 2, map[string]string{"encryption_key_id": "k2"}
+		f.onRead = func(*fakeObj) { rereads++ }
+	}
+	g := &GCS{client: fakeClient{b: fakeBucket{objs: map[string]*fakeObj{"k": obj}}}, bucket: "b"}
+	dest := &recordingArchiver{}
+	if err := g.Archive("k", dest); err != nil {
+		t.Fatalf("Archive: %v", err)
+	}
+	if rereads != 1 {
+		t.Fatalf("Archive read %d more times after the metadata update, want 1", rereads)
+	}
+	if dest.md == nil || dest.md.Custom["encryption_key_id"] != "k2" {
+		t.Fatalf("archived metadata %+v, want key k2", dest.md)
 	}
 }
 
