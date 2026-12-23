@@ -12,7 +12,8 @@ make lib
 ### 2. Write Your Code
 
 ```c
-#include "objstore.h"
+#include <stdio.h>
+#include "libobjstore.h"
 
 int main(void) {
     // Configure and create storage
@@ -26,6 +27,7 @@ int main(void) {
     // Get data
     char buf[256];
     int len = ObjstoreGet(h, "file.txt", buf, 256);
+    printf("Read %d bytes\n", len);
 
     // Cleanup
     ObjstoreDelete(h, "file.txt");
@@ -36,7 +38,8 @@ int main(void) {
 ### 3. Compile
 
 ```bash
-gcc mycode.c /path/to/go-objstore/bin/objstore.so -lpthread -ldl -o myapp
+gcc mycode.c -I/path/to/go-objstore/examples/c_client \
+    -L/path/to/go-objstore/bin -lobjstore -lpthread -ldl -o myapp
 ```
 
 ### 4. Run
@@ -110,8 +113,9 @@ char *k[] = {"accountName", "containerName"};
 char *v[] = {"myaccount", "mycontainer"};
 ```
 
-The C library cannot pass credentials: a credential key in the arrays is
-rejected (issue #16).
+A credential key in the arrays is rejected. Pass credentials with
+`ObjstoreNewStorageWithCredentials`; Azure always needs the account key there. See the
+[API reference](../../docs/c-client/README.md#objstorenewstoragewithcredentials).
 
 ## Common Patterns
 
@@ -154,9 +158,8 @@ make run        # Full test suite
 
 ## Full Documentation
 
-- **API Reference**: `../../docs/c_api.md`
-- **Detailed Guide**: `README.md`
-- **Future Features**: `../../docs/c_api_improvements.md`
+- [API reference](../../docs/c-client/README.md)
+- [Detailed guide](README.md)
 
 ## Troubleshooting
 
@@ -201,4 +204,4 @@ if (err) {
 1. Check `simple_example.c` for minimal working code
 2. Check `test_objstore.c` for comprehensive examples
 3. Read `README.md` for detailed guide
-4. Read `../../docs/c_api.md` for full API reference
+4. Read `../../docs/c-client/README.md` for full API reference

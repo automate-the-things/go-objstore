@@ -21,6 +21,19 @@ The build generates the gRPC code and needs `protoc` on the `PATH`. See [INSTALL
 
 ## Quick start
 
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
+### Put and get an object
+
 ```rust
 use bytes::Bytes;
 use go_objstore::{ListRequest, ObjectStore, ObjectStoreClient};
@@ -174,11 +187,11 @@ client.archive(
 | `glacier` | `vaultName`, `region` |
 | `azurearchive` | `accountName`, `containerName` |
 
-The server refuses credentials in settings, and serves a destination only when it was built with that backend's tag.
+The server refuses a `local` destination unless `archive.allow_client_local_destinations` is true, so the example above needs that setting. It refuses credentials in settings. `glacier` and `azurearchive` need a server built with that backend's tag.
 
 ### Replication
 
-`check_interval_seconds` is required by the server.
+`check_interval_seconds` must be positive. The server refuses a policy with a `local` source or destination unless `replication.allow_client_local_backends` is true, so this example needs that setting:
 
 ```rust
 use go_objstore::{ReplicationMode, ReplicationPolicy};

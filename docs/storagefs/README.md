@@ -1,6 +1,6 @@
 # StorageFS - Filesystem Abstraction
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 StorageFS provides a filesystem-like interface on top of any storage backend, allowing you to use familiar file operations with cloud storage.
@@ -11,12 +11,26 @@ StorageFS wraps any `Storage` backend and provides a filesystem interface simila
 
 ## Features
 
-- **Familiar API**: Works like `os` package
+- **Familiar API**: Shaped like the `os` package, with the known problems below
 - **Standard file operations**: Create, Open, Read, Write, Seek
-- **Directory support**: MkdirAll, Remove, RemoveAll
+- **Directory support**: MkdirAll, Remove
 - **Metadata tracking**: File size, modification time, permissions
-- **Cross-backend**: Works with any storage backend
-- **No external dependencies**: Pure Go implementation
+- **Cross-backend**: Accepts any storage backend
+
+## Known problems
+
+These affect StorageFS on every real backend.
+
+- **Creating a new file fails.** `Create`, and `OpenFile` with `os.O_RDWR|os.O_CREATE`, first read the object. The backends return a wrapped "key not found" error that StorageFS does not recognize, so the call returns that error. `OpenFile` with `os.O_WRONLY|os.O_CREATE|os.O_TRUNC` skips the read.
+- **`RemoveAll` deletes nothing and returns `nil`.** It cannot list keys on any real backend. To delete a tree, list the prefix and delete each key through the storage backend.
+- **Renaming a directory leaves its files behind.** `Rename` moves only the directory's marker object, so the files keep their old keys.
+- **`Remove` does not refuse a directory that still has files.** It deletes the marker and leaves the files.
+- **A write that keeps old content can lose it.** `OpenFile` with `os.O_WRONLY` and `os.O_APPEND`, or with `os.O_CREATE` but not `os.O_TRUNC`, reads the object first. When that read fails for any reason, the file counts as empty and `Close` overwrites the object.
+- **`os.O_WRONLY` alone replaces the file.** Without `os.O_APPEND`, `os.O_CREATE` or `os.O_TRUNC`, the file starts empty, so `Close` stores only what you wrote. It also creates a missing file.
+- **`Remove` can fail after it deletes the file.** This happens on `local`, `memory` and `gcs` when the object has no StorageFS metadata, for example when it was stored directly through the backend.
+- **The root directory does not list its files.** Reading it returns only names that begin with `.`.
+- **Directory listings stop after the first page.** `Readdir` and `Readdirnames` return at most the first page of the backend's listing. On `azure` they leave out subdirectories.
+- **A directory without a marker does not open.** `Mkdir` and `MkdirAll` create the marker. A prefix that only holds objects is not a directory.
 
 ## Quick Start
 
@@ -26,8 +40,11 @@ package main
 import (
     "io"
     "log"
-    "go-objstore/pkg/factory"
-    "go-objstore/pkg/storagefs"
+    "os"
+
+    "github.com/jeremyhahn/go-objstore/pkg/common"
+    "github.com/jeremyhahn/go-objstore/pkg/factory"
+    "github.com/jeremyhahn/go-objstore/pkg/storagefs"
 )
 
 func main() {
@@ -43,7 +60,10 @@ func main() {
     fs := storagefs.New(storage)
 
     // Now use like a regular filesystem
-    file, _ := fs.Create("docs/readme.txt")
+    file, err := fs.OpenFile("docs/readme.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+    if err != nil {
+        log.Fatal(err)
+    }
     file.WriteString("Hello, StorageFS!")
     file.Close()
 
@@ -69,7 +89,10 @@ fs := storagefs.New(storage)
 #### Create a File
 
 ```go
-file, err := fs.Create("path/to/file.txt")
+file, err := fs.OpenFile("path/to/file.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+if err != nil {
+    return err
+}
 defer file.Close()
 
 file.WriteString("content")
@@ -81,14 +104,14 @@ file.WriteString("content")
 // Read-only
 file, err := fs.Open("path/to/file.txt")
 
-// With specific flags
-file, err := fs.OpenFile("path/to/file.txt", os.O_RDWR|os.O_CREATE, 0644)
+// Read and write an existing file
+file, err := fs.OpenFile("path/to/file.txt", os.O_RDWR, 0644)
 ```
 
 #### Write to File
 
 ```go
-file, _ := fs.Create("file.txt")
+file, _ := fs.OpenFile("file.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 defer file.Close()
 
 // Write bytes
@@ -149,10 +172,10 @@ err := fs.MkdirAll("path/to/nested/dir", 0755)
 #### Remove Files/Directories
 
 ```go
-// Remove file or empty directory
+// Remove a file, or a directory marker without its contents
 err := fs.Remove("file.txt")
 
-// Remove recursively (like rm -rf)
+// Remove recursively; see Known gaps in engineering.md
 err := fs.RemoveAll("path/to/dir")
 ```
 
@@ -287,7 +310,7 @@ err := file.Truncate(100) // Set file size to 100 bytes
 #### Sync to Storage
 
 ```go
-file, _ := fs.Create("file.txt")
+file, _ := fs.OpenFile("file.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 file.WriteString("data")
 err := file.Sync() // Flush to storage
 file.Close()
@@ -315,7 +338,7 @@ fs := storagefs.New(storage)
 
 // Use S3 like a filesystem
 fs.MkdirAll("reports/2024", 0755)
-file, _ := fs.Create("reports/2024/summary.txt")
+file, _ := fs.OpenFile("reports/2024/summary.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
 file.WriteString("Q4 Summary")
 file.Close()
 ```
@@ -378,11 +401,13 @@ All paths are normalized:
 
 ## Error Handling
 
-StorageFS uses standard `os` package errors:
+Which calls return these errors on a real backend is in [Known gaps](engineering.md#known-gaps).
+
+StorageFS returns some standard `os` errors. For a missing object, check the backend's error too:
 
 ```go
 file, err := fs.Open("nonexistent.txt")
-if errors.Is(err, os.ErrNotExist) {
+if errors.Is(err, os.ErrNotExist) || errors.Is(err, common.ErrKeyNotFound) {
     // Handle file not found
 }
 
@@ -398,9 +423,10 @@ StorageFS operations are thread-safe when the underlying storage backend is thre
 
 ## Complete Example
 
-See [examples/storagefs/main.go](../../examples/storagefs/main.go) for a comprehensive example demonstrating all features.
+See [examples/storagefs/main.go](../../examples/storagefs/main.go) for a program that shows most of the calls. It does not run to completion: it passes `basePath`, and the `local` backend reads `path`. Its `Create` and `RemoveAll` calls also meet the [known problems](#known-problems).
 
 ## See Also
 
 - [Storage Backends](../backends/README.md)
-- [Implementation Details](./implementation.md)
+- [Architecture](architecture.md)
+- [Engineering](engineering.md)

@@ -19,6 +19,17 @@ bundle install
 
 ## Quick Start
 
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
 ### Basic Usage
 
 ```ruby
@@ -83,7 +94,7 @@ client.switch_protocol(:unix)
 
 The server's default socket is `/var/run/objstore.sock`, which differs from the client's default. Pass `socket_path`.
 
-The constructor is `ObjectStore::Client.new(protocol: :rest, host: "localhost", port: nil, use_ssl: false, timeout: 30, token: nil, headers: {}, tenant_id: nil, socket_path: "/tmp/objstore.sock")`. `timeout` is in seconds. Certificates are verified against the system trust store; no transport takes a client certificate. Failed calls are not retried; the MCP and Unix socket clients reconnect once when the server has closed an idle connection.
+The constructor is `ObjectStore::Client.new(protocol: :rest, host: "localhost", port: nil, use_ssl: false, timeout: 30, token: nil, headers: {}, tenant_id: nil, socket_path: "/tmp/objstore.sock")`. `timeout` is in seconds. Certificates are verified against the system trust store; no transport takes a client certificate. Failed calls are not retried, with two exceptions: the MCP client reconnects once when the server has closed an idle connection, and REST `get_stream` requests the object again after an error. Over the Unix socket, the first call after the server closed an idle connection raises `ObjectStore::ConnectionError`, and the call after it reconnects.
 
 ### App-Layer Authentication
 
@@ -118,6 +129,8 @@ client = ObjectStore::Client.new(
 ### Streaming Operations
 
 `get_stream` over REST and gRPC passes chunks to the block as they arrive. `put_stream` on every transport, and `get_stream` over MCP and the Unix socket, hold the whole object in memory.
+
+When REST `get_stream` fails part way, it requests the object again and passes it to the block from the start, so the block can receive data twice. The body of an error response also reaches the block. Compare the received size with the returned metadata.
 
 #### Streaming Upload
 
@@ -195,6 +208,8 @@ response = client.put("documents/report.pdf", pdf_data, metadata)
 ```
 
 #### Get Object
+
+Over REST, an object with content type `application/json` is parsed: `response.data` is then a Hash or an Array, not the stored text.
 
 ```ruby
 response = client.get("documents/report.pdf")
@@ -298,6 +313,8 @@ end
 
 ### Archive Operations
 
+The server must be built with the `glacier` or `azurearchive` build tag to use that type. It refuses a `local` destination unless `archive.allow_client_local_destinations` is true.
+
 ```ruby
 response = client.archive(
   "old-documents/archive.zip",
@@ -378,6 +395,8 @@ puts "Processed #{response[:objects_processed]} objects"
 ```
 
 ### Replication Policies
+
+The server refuses credentials in `source_settings` and `destination_settings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
 
 #### Add Replication Policy
 

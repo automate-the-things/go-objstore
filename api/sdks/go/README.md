@@ -16,6 +16,17 @@ go get github.com/jeremyhahn/go-objstore/api/sdks/go
 
 ## Quick Start
 
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
 ### gRPC Client
 
 ```go
@@ -25,7 +36,6 @@ import (
     "context"
     "fmt"
     "log"
-    "time"
 
     objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 )
@@ -33,10 +43,8 @@ import (
 func main() {
     // Create gRPC client
     config := &objstore.ClientConfig{
-        Protocol:          objstore.ProtocolGRPC,
-        Address:           "localhost:50051",
-        ConnectionTimeout: 10 * time.Second,
-        RequestTimeout:    30 * time.Second,
+        Protocol: objstore.ProtocolGRPC,
+        Address:  "localhost:50051",
     }
 
     client, err := objstore.NewClient(config)
@@ -373,10 +381,10 @@ Available error constants:
 - `ErrConnectionFailed`
 - `ErrObjectNotFound`
 - `ErrInvalidConfig`
-- `ErrStreamingNotSupported`
-- `ErrPolicyNotFound`
+- `ErrStreamingNotSupported` - Declared, not returned by any client
+- `ErrPolicyNotFound` - Declared, not returned by any client
 - `ErrOperationFailed`
-- `ErrNotSupported`
+- `ErrNotSupported` - Declared, not returned by any client
 - `ErrInvalidKey` - Key cannot be empty
 - `ErrInvalidData` - Data cannot be nil for Put operations
 - `ErrInvalidPolicyID` - Policy ID cannot be empty
@@ -484,6 +492,8 @@ if streamer, ok := client.(objstore.Streamer); ok {
 }
 ```
 
+Over gRPC, `GetStream` returns `nil` metadata. Call `GetMetadata` for it.
+
 The MCP and Unix clients do not implement `Streamer`.
 
 ## App-layer Auth
@@ -527,7 +537,7 @@ config := &objstore.ClientConfig{
 
 ## Retry Configuration
 
-`Retry` applies to the gRPC client only; the REST, QUIC, MCP and Unix clients ignore it. Backoff is exponential, and retries are **disabled by default**.
+`Retry` applies to the gRPC client only; the REST, QUIC, MCP and Unix clients ignore it. `Health`, `Archive`, `GetPolicies`, `ApplyPolicies`, `GetReplicationPolicies`, `TriggerReplication`, `GetStream` and `PutStream` are never retried. Backoff is exponential, and retries are **disabled by default**.
 
 ### Enable Retry with Default Settings
 
@@ -596,11 +606,11 @@ The retry logic automatically handles:
 - `KeyFile`: Path to client private key
 - `CAFile`: Path to CA certificate
 - `InsecureSkipVerify`: Skip TLS verification (testing only)
-- `ConnectionTimeout`: Timeout for establishing connection
-- `RequestTimeout`: Timeout for individual requests
+- `ConnectionTimeout`: Dial timeout (Unix) or idle timeout of the connection (QUIC); ignored by REST, gRPC and MCP
+- `RequestTimeout`: Timeout for individual requests (REST, QUIC, MCP, Unix); ignored by gRPC, where the context sets the limit
 - `MaxRecvMsgSize`: Maximum receive message size (gRPC)
 - `MaxSendMsgSize`: Maximum send message size (gRPC)
-- `MaxStreams`: Maximum concurrent streams (QUIC)
+- `MaxStreams`: Maximum concurrent streams that the server may open (QUIC); it does not limit requests
 - `Retry`: Retry configuration (optional, disabled by default)
 - `Token`: Bearer token sent as `Authorization: Bearer <token>` (REST/QUIC/MCP) or `authorization` metadata (gRPC); ignored by Unix client
 - `TenantID`: Sent as `X-Tenant-ID` header (REST/QUIC/MCP) or `x-tenant-id` metadata (gRPC); ignored by Unix client

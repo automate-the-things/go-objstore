@@ -1,0 +1,115 @@
+# Facade: Engineering
+
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+Contract of the `pkg/objstore` facade, the entry point for applications and the only way the servers reach storage. It validates every key, routes a call to a named backend and classifies errors. Design is in [architecture.md](architecture.md).
+
+## Initialize
+
+```go
+err := objstore.Initialize(&objstore.FacadeConfig{
+    BackendConfigs: map[string]objstore.BackendConfig{
+        "local": {
+            Type:     "local",
+            Settings: map[string]string{"path": "/var/lib/objstore"},
+        },
+        "cloud": {
+            Type:     "s3",
+            Settings: map[string]string{"bucket": "my-bucket", "region": "us-east-1"},
+        },
+    },
+    DefaultBackend: "local",
+})
+```
+
+| Field | Purpose |
+|---|---|
+| `BackendConfigs` | Backends the facade creates through `pkg/factory`: `Type`, `Settings` and `Credentials` ([storage backends](../backends/user.md)) |
+| `Backends` | Ready `common.Storage` values, such as an encrypted wrapper. One replaces a `BackendConfigs` entry of the same name. |
+| `DefaultBackend` | Backend used when a call names none. Always set it: when it is empty, the choice is arbitrary. |
+
+`Initialize` takes effect once per process (`sync.Once`). Later calls return the first result. A failure wraps `ErrInitializationFailed`, and the facade stays uninitialized until `Reset`, which is for tests. Initialization fails for a nil config, no backends, a backend that cannot be created, or a default backend that is not registered.
+
+## Name a backend
+
+Object calls take a key reference, split at the first colon:
+
+| Reference | Backend | Key |
+|---|---|---|
+| `logs/app.log` | default | `logs/app.log` |
+| `cloud:logs/app.log` | `cloud` | `logs/app.log` |
+
+Calls that act on a backend rather than one object take the backend name as an argument; the empty string is the default backend.
+
+## Functions
+
+| Group | Functions |
+|---|---|
+| Objects | `Put`, `PutWithContext`, `PutWithMetadata`, `Get`, `GetWithContext`, `Delete`, `DeleteWithContext`, `Exists` |
+| Metadata | `GetMetadata`, `UpdateMetadata` |
+| Listing | `List`, `ListWithContext`, `ListWithOptions` |
+| Archive and lifecycle | `Archive`, `AddPolicy`, `RemovePolicy`, `GetPolicies` ([lifecycle](../lifecycle/user.md)) |
+| Buckets and multipart | See [Buckets and Multipart Upload](../buckets/README.md#facade) |
+| Replication | `EnableReplication`, `GetReplicationManager` ([replication](../replication/README.md)) |
+| Facade | `Initialize`, `IsInitialized`, `Reset`, `Backend`, `DefaultBackend`, `Backends` |
+
+`Put`, `Get`, `Delete` and `List` take a plain key or prefix on the default backend. `ListWithOptions(ctx, backendName, *common.ListOptions)` and the policy functions take a backend name. `GetReplicationManager` and `EnableReplication` need a backend that supports replication.
+
+```go
+if err := objstore.PutWithContext(ctx, "cloud:reports/q1.pdf", file); err != nil {
+    return err
+}
+
+reader, err := objstore.GetWithContext(ctx, "cloud:reports/q1.pdf")
+if err != nil {
+    return err
+}
+defer func() { _ = reader.Close() }()
+```
+
+## Validation
+
+| Input | Limit |
+|---|---|
+| Object key | 1024 bytes; letters, digits, `-`, `_`, `.` and `/`; no path traversal or absolute path |
+| Backend name | 64 characters: lowercase letters, digits, hyphen |
+| Metadata | 100 entries; key 256 bytes, value 2048 bytes |
+
+The facade passes reserved names on, and the backend refuses them: keys ending in `.metadata.json`, names starting with `.tmp-`, `.lifecycle-policies.json`, `.replication-policies.json`, and the prefix `.objstore-multipart/`.
+
+Keys, prefixes, backend names and metadata are validated before the backend is called; metadata `Custom` values go through `common.ValidateMetadata`. The facade does not check these:
+
+- `AddPolicy`: the policy's ID, action and retention. The backend may ([policy validation](../lifecycle/README.md#policy-validation)).
+- `RemovePolicy`: the policy ID.
+- `EnableReplication`: the replication settings.
+
+## Invariants
+
+- The facade guards its backend map with a read-write mutex and is safe for concurrent use.
+- `Get` returns an `io.ReadCloser` the caller must close.
+
+## Error semantics
+
+| Error | Returned when |
+|---|---|
+| `ErrNotInitialized` | A call before `Initialize`. |
+| `ErrInitializationFailed` | `Initialize` failed (wraps the cause). Later `Initialize` calls return the same error; other calls return `ErrNotInitialized`. |
+| `ErrNoDefaultBackend` | No default backend is set. A successful `Initialize` always sets one. |
+| `ErrBackendNotFound` | A named backend is not registered (wrapped, so test with `errors.Is`). |
+| `common.ErrReplicationNotSupported` | `GetReplicationManager` on a backend without replication support, or before `EnableReplication`. |
+| Wrapped validation errors (`invalid key`, `invalid key reference`, `invalid prefix`, `invalid backend name`, `invalid metadata`) | Input rejected before the backend is called. |
+
+Backend errors match the sentinels in `pkg/common` with `errors.Is`.
+
+## Configuration
+
+Backend `Settings` keys per type: [Storage backends](../backends/user.md#settings). Replication defaults: policy file `.replication-policies.json`, interval 5 minutes, no-op logger and audit logger when unset; background sync runs only when `RunInBackground` is set.
+
+## Test strategy
+
+Unit tests sit beside the code in `pkg/objstore`; `facade_integration_test.go` drives real backends. In the `Makefile`, `test-servers` covers the servers and `integration-test-cli` the CLI. Call `Reset` between tests.
+
+## Observability
+
+The facade does not log. Server transports emit audit records; replication takes the caller's `adapters.Logger` and `auditlog.AuditLogger` (package `pkg/auditlog`).

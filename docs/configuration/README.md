@@ -5,53 +5,35 @@
 
 How each go-objstore component takes its settings.
 
-## Feature documents
-
-[Architecture](architecture.md) · [Engineering](engineering.md) · [CLI](cli.md) · [API](api.md) · [User guide](user.md)
-
 ## Configuration methods
 
 | Component | Sources, highest precedence first | Reference |
 |---|---|---|
-| Server binaries (`objstore-server`, `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server`, `objstore-mcp-server`) | flags, `OBJSTORE_*` environment, YAML file named by `-config` or `OBJSTORE_CONFIG`, defaults | [servers.md](servers.md) |
-| `objstore` CLI | flags, `OBJECTSTORE_*` environment, `.objstore.yaml`, defaults | [cli.md](cli.md) |
-| Embedding applications | Go structs and functional options in `pkg/objstore` and `pkg/server/*` | [api.md](api.md) |
+| Server binaries (`objstore-server`, `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server`, `objstore-mcp-server`) | flags, `OBJSTORE_*` environment, YAML file named by `-config` or `OBJSTORE_CONFIG`, defaults | [Servers](../servers/README.md) |
+| `objstore` CLI | flags, `OBJECTSTORE_*` environment, `.objstore.yaml`, defaults | [CLI](../cli/cli.md#configuration-file) |
+| Embedding applications | Go structs and functional options in `pkg/objstore` and `pkg/server/*` | [Facade](../facade/engineering.md#initialize), [Servers](../servers/engineering.md#embedding) |
 
 ## Server backends
 
-The server binaries pass only `path` to the backend. They serve `local` and `memory`. `-backend s3`, `gcs` and `azure` are accepted, but no setting carries the bucket or account name, so the backend fails to initialize and the server exits. To serve a cloud backend, embed a server package from `pkg/server/*` over a facade configured with that backend ([storage-backends.md](storage-backends.md)).
+The server binaries pass only `path` to the backend. They serve `local` and `memory`. `-backend s3`, `gcs` and `azure` are accepted, but no setting carries the bucket or account name, so the backend fails to initialize and the server exits. To serve a cloud backend, embed a server package from `pkg/server/*` over a facade configured with that backend ([Storage backends](../backends/user.md#create-a-backend)).
 
-## Flags common to every server binary
+## Settings pages
 
-| Flag | Default | Description |
-|---|---|---|
-| `-backend` | `local` | Storage backend (see above) |
-| `-path` | none, required for `local` (`./data` for `objstore-quic-server`) | Storage path |
-| `-config` | none | YAML configuration file |
-| `-rate-limit` | `false` | Enable rate limiting |
-| `-rate-limit-rps` | `100` | Requests per second |
-| `-rate-limit-burst` | `200` | Burst size |
-| `-rate-limit-per-client` | `false` | Limit each client instead of the whole server |
-| `-audit` | `true` | Audit logging |
-| `-allow-client-local-archive` | `false` | Let clients name `local` archive destinations |
-| `-replication-allow-client-local-backends` | `false` | Let client replication policies name `local` backends |
-
-Flags may be written with one or two dashes.
-
-## Component pages
-
-- [Storage backends](storage-backends.md)
-- [Server keys, environment variables and flags](servers.md)
+- [Storage backends](../backends/user.md#settings)
+- [Server keys, environment variables and flags](../servers/README.md#keys), and notes for [gRPC](../servers/README.md#grpc), [REST](../servers/README.md#rest), [QUIC](../servers/README.md#quic) and [MCP](../servers/README.md#mcp)
 - [Server authentication: mutual TLS and roles](auth.md)
-- [gRPC server](grpc-server.md) · [REST server](rest-server.md) · [QUIC server](quic-server.md) · [MCP server](mcp-server.md)
-- Unix socket server: `unix.*` keys in [servers.md](servers.md)
-- [Encryption](encryption.md)
-- [Lifecycle policies](lifecycle.md)
+- [CLI](../cli/cli.md#configuration-file)
+- [Encryption](../encryption/engineering.md)
+- [Lifecycle policies](../lifecycle/user.md)
+- [Replication](../replication/README.md)
+- [Backup agent](../backup-agent/README.md#configuration-file)
+
+Lifecycle and replication policies are runtime data, not startup configuration. They are managed through each transport's [API](../servers/api.md).
 
 ## Credentials
 
-- Credentials are never settings of a backend: a credential key in the settings map is rejected. Go callers pass a `common.Credentials` handle; see [Protected Memory](../architecture/protected-memory.md).
-- With no handle, the S3 and GCS backends use the provider's own credential chain.
+- Credentials are never settings of a backend: a credential key in the settings map is rejected. Go callers pass a `common.Credentials` handle; see [Protected Memory](../protected-memory/architecture.md).
+- `gcs` authenticates with the provider's own credential chain. `s3` does so when no handle is given.
 - Do not commit credentials to a configuration file.
 
 ## Validation

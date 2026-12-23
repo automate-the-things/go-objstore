@@ -12,8 +12,8 @@ C# client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server 
 | REST | `RestClient` | `http://localhost:8080` | `Authorization: Bearer`, `X-Tenant-ID`, custom headers | Yes |
 | gRPC | `GrpcClient` | `http://localhost:50051` | Same, as call metadata | Buffered in memory |
 | QUIC/HTTP3 | `QuicClient` | `https://localhost:4433` | Same as REST | Yes |
-| MCP | `McpClient` | `http://localhost:8081` | Same as REST | Buffered, limited by `MaxBufferSize` |
-| Unix socket | `UnixClient` | `/var/run/objstore.sock` | None; the server reads the peer credential | Buffered, limited by `MaxBufferSize` |
+| MCP | `McpClient` | `http://localhost:8081` | Same as REST | Buffered; `MaxBufferSize` limits uploads |
+| Unix socket | `UnixClient` | `/var/run/objstore.sock` | None; the server reads the peer credential | Buffered; `MaxBufferSize` limits uploads |
 
 The server turns REST and gRPC on by default. QUIC, MCP and the Unix socket are off until configured. `QuicClient` needs HTTP/3 support in the .NET runtime (`libmsquic` on Linux). `MaxBufferSize` defaults to 64 MiB.
 
@@ -27,6 +27,17 @@ dotnet add MyApp.csproj reference go-objstore/api/sdks/csharp/ObjStore.SDK.cspro
 ```
 
 ## Quick Start
+
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
 
 ### Using REST Client
 
@@ -117,7 +128,8 @@ var health = await client.HealthAsync();
 The REST, QUIC, MCP and gRPC clients accept an optional token, tenant and headers. The server binaries
 do not read bearer tokens: they authenticate a client certificate, or the peer credential on the Unix
 socket. A token is useful behind a proxy, or with a server that embeds its own authenticator. For a
-client certificate, pass your own `HttpClient` or `GrpcChannel` to the constructor.
+client certificate, pass your own `HttpClient` or `GrpcChannel` to the constructor. The same holds for a server with a
+self-signed certificate.
 
 ```csharp
 // Bearer token
@@ -287,7 +299,7 @@ ObjectStoreException                  base type, optional StatusCode
 ├── AuthenticationException           missing/invalid credentials (401, gRPC Unauthenticated, JSON-RPC -32002)
 ├── AuthorizationException            permission denied (403, gRPC PermissionDenied, JSON-RPC -32001)
 ├── ObjectNotFoundException           object missing (404, gRPC NotFound, JSON-RPC -32004); carries Key
-├── PolicyNotFoundException           lifecycle/replication policy missing (404, REST only); carries PolicyId, PolicyType
+├── PolicyNotFoundException           replication policy missing (404, REST only); carries PolicyId, PolicyType
 ├── AlreadyExistsException            resource already exists (409, gRPC AlreadyExists, JSON-RPC -32005)
 ├── RateLimitException                rate limited (429, gRPC ResourceExhausted, JSON-RPC -32029)
 ├── ConnectionException               transport-level connection failure; carries Endpoint
