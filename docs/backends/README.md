@@ -182,22 +182,32 @@ storage, err := factory.NewStorage(backendType, settings, creds)
 switch {
 case errors.Is(err, factory.ErrUnknownBackend):
     // backend ID not registered (unknown, or built without its tag)
+    return err
 case errors.Is(err, factory.ErrArchiveOnlyBackend):
     // glacier and azurearchive are archive destinations, not storage
+    return err
 case errors.Is(err, common.ErrCredentialInSettings):
     // a credential was put in the settings map; pass it in common.Credentials
+    return err
 case errors.Is(err, common.ErrPathNotSet),
     errors.Is(err, common.ErrBucketNotSet),
     errors.Is(err, common.ErrAccountNotSet):
     // a required setting (or the Azure account key) is missing
+    return err
 case err != nil:
     // other configuration or client error
+    return err
 }
 
 reader, err := storage.Get("path/to/file.txt")
 if errors.Is(err, common.ErrKeyNotFound) {
     // no object at this key
+    return err
 }
+if err != nil {
+    return err
+}
+defer reader.Close()
 ```
 
 ## Thread Safety
