@@ -153,3 +153,33 @@ func TestArchiveRacingPutsKeepsKeyIDWithData(t *testing.T) {
 		}
 	}
 }
+
+// The store keeps its own copy of the metadata: a caller that changes its
+// map after Put or UpdateMetadata does not change the stored key ID (#243).
+func TestMetadataNotAliasedWithCaller(t *testing.T) {
+	ctx := context.Background()
+	m := New()
+	in := &common.Metadata{Custom: map[string]string{"encryption_key_id": "k1"}}
+	if err := m.PutWithMetadata(ctx, "obj", strings.NewReader("d"), in); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	in.Custom["encryption_key_id"] = "k2"
+	up := &common.Metadata{Custom: map[string]string{"encryption_key_id": "k3"}}
+	if err := m.UpdateMetadata(ctx, "other", up); err == nil {
+		t.Fatal("update of a missing key succeeded")
+	}
+	md, err := m.GetMetadata(ctx, "obj")
+	if err != nil {
+		t.Fatalf("metadata: %v", err)
+	}
+	if got := md.Custom["encryption_key_id"]; got != "k1" {
+		t.Fatalf("key id after the caller changed its map = %q, want k1", got)
+	}
+	if err := m.UpdateMetadata(ctx, "obj", up); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	up.Custom["encryption_key_id"] = "k4"
+	if md, _ = m.GetMetadata(ctx, "obj"); md.Custom["encryption_key_id"] != "k3" {
+		t.Fatalf("key id after the caller changed its update map = %q, want k3", md.Custom["encryption_key_id"])
+	}
+}
