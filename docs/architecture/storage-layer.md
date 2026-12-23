@@ -217,3 +217,5 @@ A consumer may rely on the following, for every backend:
 - **Context cancellation**: the `...WithContext` methods and `ListWithOptions` fail when the context passed in is already cancelled or past its deadline before work starts. Cancellation is not a rollback: a write already in flight may still publish (`local` checks the context only before it copies), so a caller must not assume that a cancelled write left nothing behind.
 - **Concurrent use**: a configured backend is safe for use from multiple goroutines (see [Thread Safety](#thread-safety)).
 - **Readers it must close**: `Get` and `GetWithContext` return an `io.ReadCloser`; the consumer closes it to release the connection or file handle.
+
+The contract suite in `internal/storagetest` runs on `local` and `memory` only. It does not run on `s3`, `gcs` or `azure`, so these guarantees are not verified by it there. In particular, `gcs` and `azure` do not yet persist the custom metadata passed to `PutWithMetadata`; that lands with SPEC row 8 (PR #277).
