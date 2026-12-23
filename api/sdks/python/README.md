@@ -32,6 +32,17 @@ The distribution is named `go-objstore-sdk`; the import name is `objstore`.
 
 ## Quick Start
 
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
 ### REST Client
 
 ```python
@@ -60,12 +71,12 @@ with client:
     data, metadata = client.get("my-key")
     print(f"Downloaded {len(data)} bytes")
 
-    # Stream large objects
-    for chunk in client.get_stream("large-file"):
-        process_chunk(chunk)
+    # Stream an object
+    for chunk in client.get_stream("my-key"):
+        print(f"Received {len(chunk)} bytes")
 
     # List objects
-    result = client.list(prefix="documents/", max_results=100)
+    result = client.list(prefix="my-", max_results=100)
     for obj in result.objects:
         print(f"Key: {obj.key}, Size: {obj.metadata.size}")
 
@@ -87,7 +98,7 @@ with client:
 
     # Health check
     health = client.health()
-    print(f"Server version or message: {health.message}")
+    print(f"Health: {health.status}")
 ```
 
 `health()` returns `HealthStatus.SERVING` over gRPC, MCP and the Unix socket. Over REST it returns `HealthStatus.UNKNOWN` for a healthy server, because the server's `healthy` is not mapped; a call that does not raise means the server answered.
@@ -135,8 +146,8 @@ with client:
 
 The Unix client maintains a single persistent connection to a local Unix
 socket and sends newline-delimited JSON-RPC 2.0 requests over it. The server
-closes idle connections after about 30 seconds; the client transparently
-reconnects on the next call. Authentication is handled server-side via OS
+closes idle connections after about 30 seconds. The first call after that
+raises `ConnectionError`, and the call after it reconnects. Authentication is handled server-side via OS
 peer credentials; no token is required.
 
 ```python
@@ -185,7 +196,7 @@ grpc_client = ObjectStoreClient(
 
 #### Timeouts and retries
 
-`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts with exponential backoff, on any error. gRPC and Unix socket calls are not retried. `max_retries` is accepted but has no effect.
+`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts with exponential backoff, on any error. REST `get_stream` is not retried, and gRPC and Unix socket calls are not retried. A retried REST `put_stream` does not rewind the file, so it can store an object without its first part. A retried REST or MCP `put` of a file can store an empty object for the same reason. MCP `put_stream` reads the file once and is not affected. For a file that must be complete, compare the stored size, or pass bytes. `max_retries` is accepted but has no effect, and `verify_ssl` applies only to the QUIC class: REST and MCP always verify certificates.
 
 #### Working with Large Files
 
@@ -391,7 +402,7 @@ print(f"Processed {response.objects_processed} objects")
 
 ### Replication Policies
 
-A replication policy copies objects from one backend to another. The server refuses credentials in `source_settings` and `destination_settings`.
+A replication policy copies objects from one backend to another. The server refuses credentials in `source_settings` and `destination_settings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
 
 #### Add a Replication Policy
 
@@ -447,7 +458,7 @@ The server binaries do not run replication on a schedule. `check_interval_second
 from objstore.models import TriggerReplicationOptions
 
 # Trigger all policies
-response = client.trigger_replication(TriggerReplicationOptions())
+response = client.trigger_replication(TriggerReplicationOptions(policy_id=""))
 
 # Trigger specific policy
 opts = TriggerReplicationOptions(policy_id="s3-to-gcs-replication")
@@ -467,7 +478,7 @@ print(f"Synced: {result.synced}")
 print(f"Deleted: {result.deleted}")
 print(f"Failed: {result.failed}")
 print(f"Bytes: {result.bytes_total}")
-print(f"Duration: {result.duration_ms}ms")
+print(f"Duration: {result.duration_ms}ms")  # set over gRPC
 ```
 
 #### Get Replication Status
@@ -480,7 +491,7 @@ print(f"Total objects synced: {status.total_objects_synced}")
 print(f"Total objects deleted: {status.total_objects_deleted}")
 print(f"Total bytes synced: {status.total_bytes_synced}")
 print(f"Total errors: {status.total_errors}")
-print(f"Average duration: {status.average_sync_duration_ms}ms")
+print(f"Average duration: {status.average_sync_duration_ms}ms")  # set over gRPC
 print(f"Sync count: {status.sync_count}")
 ```
 
@@ -573,7 +584,7 @@ Run from `api/sdks/python`. The test targets need Docker.
 | `make coverage` | Coverage report |
 | `make lint`, `make format` | Check and format the code |
 
-The integration tests read `OBJSTORE_REST_URL` (default `http://localhost:8080`), `OBJSTORE_GRPC_HOST` (`localhost`), `OBJSTORE_GRPC_PORT` (`50051`) and `OBJSTORE_QUIC_URL` (`https://localhost:4433`). The client itself reads no environment variable.
+The integration tests read `OBJSTORE_REST_URL` (default `http://localhost:8080`), `OBJSTORE_GRPC_HOST` (`localhost`), `OBJSTORE_GRPC_PORT` (`50051`) and `OBJSTORE_QUIC_URL` (`https://localhost:4433`). The client itself reads no `OBJSTORE_*` variable.
 
 ## License
 

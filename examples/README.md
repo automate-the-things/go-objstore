@@ -45,7 +45,7 @@ Then, in another shell:
 go run ./examples/grpc-client
 ```
 
-The programs write under `/tmp`.
+Built without tags, the programs write only under `/tmp`.
 
 ## S3 and Glacier parts
 
@@ -64,24 +64,23 @@ AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test \
   aws --endpoint-url http://localhost:4566 --region us-east-1 s3 mb s3://demo-bucket
 ```
 
-`lifecycle-policies/` connects to AWS, with credentials from the AWS SDK default chain.
+`lifecycle-policies/` connects to AWS, with credentials from the AWS SDK default chain. It writes lifecycle rules to the buckets named in `main.go`, `my-active-bucket` and `active-data`, and creates the directory `/mnt/warm-storage`. Change these names to your own before you run it with the tags.
 
 ## C library
 
 ```bash
 make lib
 cd examples/c_client
-make
-./simple_example
+make example
 ```
 
 ## Related pages
 
-- [Storage backends](../docs/usage/storage-backends.md): settings and build tags for each backend
-- [Go API](../docs/usage/api.md)
+- [Storage backends](../docs/backends/user.md): settings and build tags for each backend
+- [Go API](../docs/facade/engineering.md)
 - [StorageFS](../docs/storagefs/README.md)
 - [Lifecycle](../docs/lifecycle/README.md)
-- [Encryption](../docs/configuration/encryption.md)
+- [Encryption](../docs/encryption/engineering.md)
 
 ## License
 

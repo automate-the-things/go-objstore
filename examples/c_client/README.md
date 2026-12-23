@@ -22,7 +22,7 @@ cd /path/to/go-objstore
 make lib
 ```
 
-This creates `objstore.so` in `bin/` and `objstore.h` in `examples/c_client/`.
+This creates `libobjstore.so` in `bin/` and `libobjstore.h` in `examples/c_client/`.
 
 ## Building the Example
 
@@ -32,7 +32,7 @@ From this directory:
 make
 ```
 
-This compiles `test_objstore.c` and links it against the shared library.
+This compiles `test_objstore.c` and `simple_example.c` and links them against the shared library.
 
 ## Running the Example
 
@@ -54,7 +54,7 @@ LD_LIBRARY_PATH=../../bin:$LD_LIBRARY_PATH ./test_objstore
 char* ObjstoreVersion(void);
 ```
 
-Returns the library version string. The returned string must be freed using `ObjstoreFreeString()`.
+Returns the string `go-objstore v0.1.0`. It does not follow the release version. The returned string must be freed using `ObjstoreFreeString()`.
 
 ### Error Handling
 
@@ -80,7 +80,7 @@ int ObjstoreNewStorage(
 Creates a new storage backend. Returns a handle (>= 0) on success, or -1 on error.
 
 Parameters:
-- `backendType`: Type of backend ("local", "s3", "gcs", "azure")
+- `backendType`: Type of backend ("local", "memory", "s3", "gcs", "azure")
 - `settingsKeys`: Array of setting key strings
 - `settingsValues`: Array of setting value strings
 - `settingsCount`: Number of settings in the arrays
@@ -91,6 +91,23 @@ char *keys[] = {"path"};
 char *values[] = {"/tmp/storage"};
 int handle = ObjstoreNewStorage("local", keys, values, 1);
 ```
+
+#### Create Storage Backend with Credentials
+
+```c
+int ObjstoreNewStorageWithCredentials(
+    char* backendType,
+    char** settingsKeys,
+    char** settingsValues,
+    int settingsCount,
+    char* key,
+    int keyLen,
+    char* secret,
+    int secretLen
+);
+```
+
+Like `ObjstoreNewStorage`, and takes a credential in two byte buffers. The [API reference](../../docs/c-client/README.md#objstorenewstoragewithcredentials) has the details.
 
 #### Put Data
 
@@ -140,7 +157,7 @@ Parameters:
 void ObjstoreClose(int handle);
 ```
 
-Closes the storage backend and releases resources. Always call this when done.
+Removes the handle from the library. Always call this when done.
 
 Parameters:
 - `handle`: Storage handle to close
@@ -159,7 +176,7 @@ Frees a string returned by objstore functions (e.g., from `ObjstoreVersion()` or
 
 Settings:
 - `path`: Base directory path for storage (required)
-- `runLifecycle`: "true" to enable lifecycle management (optional)
+- `runLifecycle`: "true" to apply lifecycle policies in the background (optional)
 
 Example:
 ```c
@@ -174,20 +191,21 @@ Settings:
 - `region`: AWS region (required)
 - `bucket`: S3 bucket name (required)
 - `endpoint`: Custom endpoint URL (optional, for S3-compatible services)
-- Credentials: not accepted here. The C library has no protected-memory credential channel (issue #16), so S3 uses the AWS credentials chain; a credential key in the arrays is rejected
+- Credentials: a credential key in the arrays is rejected. Pass the access key and secret key to `ObjstoreNewStorageWithCredentials`. Without them, S3 uses the AWS credentials chain
 
 ### Google Cloud Storage
 
 Settings:
 - `bucket`: GCS bucket name (required)
-- `credentialsJSON`: Service account credentials as JSON string (optional)
+
+Credentials come from Google Application Default Credentials.
 
 ### Azure Blob Storage
 
 Settings:
 - `accountName`: Azure storage account name (required)
-- Account key: not accepted here (issue #16); the C library has no protected-memory credential channel yet
 - `containerName`: Blob container name (required)
+- Account key: required. Pass it as the secret of `ObjstoreNewStorageWithCredentials`; a credential key in the arrays is rejected
 
 ## Error Handling Pattern
 
@@ -230,7 +248,7 @@ The library uses internal locking to protect the storage handle registry. Multip
 - Create different storage backends
 - Perform operations on different handles
 
-However, concurrent operations on the same handle should be synchronized by the caller if the underlying backend requires it.
+Several threads can also use the same handle: the backends are safe for concurrent use. The last error is shared by the whole process, so a thread can read an error from another thread.
 
 ## Testing
 
@@ -244,7 +262,8 @@ The test program includes comprehensive tests:
 6. Delete operation
 7. Error handling (invalid handle)
 8. Error handling (buffer too small)
-9. Binary data handling
+9. Error handling (negative lengths)
+10. Binary data handling
 
 Run tests:
 ```bash

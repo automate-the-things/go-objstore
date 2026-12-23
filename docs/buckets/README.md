@@ -28,7 +28,7 @@ type MultipartUploader interface {
 
 | Type | Fields |
 |---|---|
-| `BucketInfo` | `Name`, `Created` (zero when the provider does not report it) |
+| `BucketInfo` | `Name`, `Created` (zero when the provider does not report it; on `local` and `azure`, the time the directory or container last changed) |
 | `PartInfo` | `PartNumber`, `ETag`, `Size` |
 | `CompletedPart` | `PartNumber`, `ETag` |
 | `MultipartUploadInfo` | `Key`, `UploadID`, `Initiated` |
@@ -50,9 +50,9 @@ A store wrapped by `common.NewEncryptedStorage` offers neither capability. The a
 
 | Setting | Backends | Meaning |
 |---|---|---|
-| `bucketRoot` | `local` | Directory that holds the buckets. Without it, bucket calls fail with `ErrBucketRootNotSet`. |
-| `project` | `gcs` | Project that owns the buckets. Without it, creating and listing fail with `ErrProjectNotSet`. |
-| `multipartExpiry` | all | Go duration after which an open upload counts as aborted. Default `168h`. |
+| `bucketRoot` | `local` | Directory that holds the buckets. Without it, bucket calls and `factory.NewBucketManager` fail with `ErrBucketRootNotSet`. |
+| `project` | `gcs` | Project that owns the buckets. Without it, creating and listing buckets and `factory.NewBucketManager` fail with `ErrProjectNotSet`. |
+| `multipartExpiry` | `local`, `memory`, `s3`, `gcs`, `azure` | Positive Go duration after which an open upload counts as aborted. Default `168h`. |
 
 ## Rules
 
@@ -60,6 +60,7 @@ A store wrapped by `common.NewEncryptedStorage` offers neither capability. The a
 
 - A name has 3 to 63 characters: lowercase letters, digits and single hyphens, with a letter or digit at each end. Anything else is `ErrInvalidBucketName`. The provider can add rules of its own.
 - `DeleteBucket` fails with `ErrBucketNotEmpty` while the bucket holds an object or an open upload.
+- On `azure`, `DeleteBucket` checks for blobs and then deletes the container in a second call. A blob written between the two is deleted too, so stop writers first.
 - `ListBuckets` returns names in sorted order.
 
 **Uploads**
@@ -67,17 +68,19 @@ A store wrapped by `common.NewEncryptedStorage` offers neither capability. The a
 | Limit | Constant | Value |
 |---|---|---|
 | Smallest part, except the last | `MinPartSize` | 5 MiB |
-| Largest part | `MaxPartSize` | 5 GiB |
+| Largest part | `MaxPartSize` | 5 GiB; 4000 MiB on `azure` |
 | Parts in an upload | `MaxParts` | 10000 |
 
 - `size` is the exact length of `data`. A different length is `ErrInvalidArgument`.
 - Uploading a part number again replaces the part.
 - `CompleteMultipartUpload` makes the whole object appear, or nothing.
 - An upload ID is valid only on the backend that issued it.
-- An expired or aborted upload is `ErrUploadNotFound`.
+- An expired or aborted upload is `ErrUploadNotFound`. On `s3`, only completion checks the expiry; `UploadPart` still accepts a part.
+- An object on `azure` holds at most 50000 blocks of 100 MiB. A larger upload is `ErrPartTooLarge`.
+- On `s3`, a part from a reader that cannot seek needs an `https` endpoint. Without one it is `ErrInvalidArgument`.
 - Object keys under the reserved prefix `.objstore-multipart/` are refused.
 
-**Cleanup.** Call `AbortExpiredMultipartUploads` periodically. The `local` lifecycle pass also removes expired uploads.
+**Cleanup.** Call `AbortExpiredMultipartUploads` periodically. The `local` lifecycle pass also removes expired uploads; it runs in the background only with `runLifecycle` set to `true` and the `memory` lifecycle manager. A `local` store returned by `Bucket` never runs that background pass.
 
 ## Factory
 
@@ -89,7 +92,7 @@ manager, err := factory.NewBucketManager("s3", map[string]string{
 }, common.Credentials{})
 ```
 
-An archive-only backend returns an error that matches `common.ErrNotSupported`.
+A backend without bucket management returns `common.ErrNotSupported`. The archive-only backends `glacier` and `azurearchive` return `factory.ErrArchiveOnlyBackend`, which does not match it.
 
 ## Facade
 

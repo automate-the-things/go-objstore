@@ -1,16 +1,17 @@
 # Lifecycle Policies
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Lifecycle policies define rules for automatic deletion or archival of objects based on age or other criteria.
+Lifecycle policies define rules for automatic deletion or archival of objects based on key prefix and age.
 
 ## Overview
 
-All storage backends support lifecycle policies that can:
+The `local`, `memory`, `s3`, `gcs` and `azure` backends support lifecycle policies that can:
 - **Delete** objects after a certain age
 - **Archive** objects to long-term storage
-- **Manage retention** periods automatically
+
+`glacier` and `azurearchive` are archive destinations and hold no policies.
 
 ## Policy Structure
 
@@ -21,7 +22,7 @@ type LifecyclePolicy struct {
     ID          string        // Unique policy identifier
     Prefix      string        // Key prefix to match
     Action      string        // "delete" or "archive"
-    Destination Storage       // Archive destination (if action is "archive")
+    Destination Archiver      // Archive destination (if action is "archive")
     Retention   time.Duration // Age after which action is taken
 }
 ```
@@ -45,13 +46,13 @@ err := storage.AddPolicy(policy)
 
 ### Archive Policy
 
-Move objects to Glacier after 90 days:
+Copy objects older than 90 days from a `local` or `memory` backend to Glacier. The original stays, and every later pass copies it again:
 
 ```go
 // Create archive destination
 glacier, _ := factory.NewArchiver("glacier", map[string]string{
     "region": "us-east-1",
-    "vault":  "long-term-archive",
+    "vaultName": "long-term-archive",
 }, common.Credentials{})
 
 // Create policy
@@ -82,7 +83,7 @@ The persistent manager saves policies to disk and is **automatically used by the
 
 **CLI Usage** (uses persistent manager automatically):
 ```bash
-# Add a policy - saved to storage/.lifecycle-policies.json
+# Add a policy - saved to ./storage/.lifecycle-policies.json (change with --backend-path)
 objstore policy add cleanup tmp/ 7 delete
 
 # List policies - reads from disk
@@ -94,10 +95,12 @@ objstore policy apply
 # Policies persist across CLI invocations
 ```
 
+Each `policy apply` examines only the first 1000 objects of the store, across all prefixes.
+
 **Cron Job Example:**
 ```bash
 # Run policy enforcement daily at 2 AM
-0 2 * * * /usr/local/bin/objstore policy apply
+0 2 * * * /usr/local/bin/objstore --backend-path /var/lib/objstore policy apply
 ```
 
 **Programmatic Usage**:
@@ -125,7 +128,7 @@ local.AddPolicy(policy)
 The in-memory manager is available for programmatic use when you don't need persistence:
 - Tracks policies in memory
 - **Policies are lost on process restart**
-- Automatically applies policies on a schedule
+- Applies policies on a schedule only when the `local` setting `runLifecycle` is `"true"`; for the other ways, see [Applying policies](architecture.md#applying-policies)
 - Best for testing and development
 
 ```go
@@ -144,13 +147,14 @@ policy := common.LifecyclePolicy{
 local.AddPolicy(policy)
 ```
 
-**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. After a restart, you must re-register archive destinations before archive policies will work.
+**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. A reloaded archive policy is skipped without an error. After a restart, add the policy again with the same `ID` and its `Destination`. The CLI cannot do this for a later `objstore policy apply`: use `objstore archive` ([CLI](../cli/cli.md#archive)).
 
 ### Amazon S3
 
 S3 policies are **stored in S3 configuration** using native S3 lifecycle rules:
 - Policies persist across restarts
 - Managed by S3 service
+- `archive` moves the object to the Glacier storage class and ignores `Destination`
 - May take up to 24 hours to apply
 
 ```go
@@ -173,6 +177,8 @@ s3.AddPolicy(policy)
 GCS policies use **native GCS lifecycle management**:
 - Policies stored in GCS bucket configuration
 - Applied automatically by GCS
+- `archive` moves the object to the Archive storage class and ignores `Destination`
+- The policy `ID` is not stored: `GetPolicies` returns `rule-0`, `rule-1` and so on, and `RemovePolicy` takes that ID
 - May take up to 24 hours
 
 ```go
@@ -193,13 +199,16 @@ gcs.AddPolicy(policy)
 
 Azure policies use **blob lifecycle management**:
 - Policies configured in Azure Blob service
-- Supports tiered storage (Hot, Cool, Archive)
+- `archive` moves the blob to the Archive tier and ignores `Destination`
 - Applied automatically
+- Needs an Azure AD credential from the default credential chain, and the settings `subscriptionID` and `resourceGroup`; without these settings the call fails with `ErrLifecycleNotAvailable`
 
 ```go
 azure, _ := factory.NewStorage("azure", map[string]string{
-    "accountName":   "myaccount",
-    "containerName": "data",
+    "accountName":    "myaccount",
+    "containerName":  "data",
+    "subscriptionID": "00000000-0000-0000-0000-000000000000",
+    "resourceGroup":  "my-resource-group",
 }, common.Credentials{Secret: accountKey}) // accountKey is an enclave.ByteAccess
 
 policy := common.LifecyclePolicy{
@@ -242,7 +251,7 @@ for _, p := range policies {
 
 ## Archive Destinations
 
-Policies with `action: "archive"` require a destination:
+On the `local` and `memory` backends, a policy with the action `archive` needs a `Destination`. The other backends ignore it. Archiving copies the object and keeps the source.
 
 ### Local Storage
 
@@ -265,16 +274,16 @@ policy := common.LifecyclePolicy{
 
 **Use cases for local archiver:**
 - Archive from local storage to NFS network drive
-- Move files to cheaper/slower storage on a different mount
+- Copy files to cheaper/slower storage on a different mount
 - Archive to external USB drives or network-attached storage
-- Transfer files to backup servers over mounted filesystems
+- Copy files to backup servers over mounted filesystems
 
 ### AWS Glacier
 
 ```go
 glacier, _ := factory.NewArchiver("glacier", map[string]string{
     "region": "us-east-1",
-    "vault":  "archive-vault",
+    "vaultName": "archive-vault",
 }, common.Credentials{})
 
 policy := common.LifecyclePolicy{
@@ -286,10 +295,12 @@ policy := common.LifecyclePolicy{
 }
 ```
 
-### Azure Archive Tier
+### Azure Blob container (`azurearchive`)
+
+Blobs get the account's default access tier, not the Archive tier. Set the tier in Azure if you need it.
 
 ```go
-azureArchive, _ := factory.NewArchiver("azure-archive", map[string]string{
+azureArchive, _ := factory.NewArchiver("azurearchive", map[string]string{
     "accountName":   "myaccount",
     "containerName": "archive",
 }, common.Credentials{Secret: accountKey}) // accountKey is an enclave.ByteAccess
@@ -305,32 +316,15 @@ policy := common.LifecyclePolicy{
 
 ## Policy Validation
 
-Policies are validated when added:
+What `AddPolicy` refuses with `ErrInvalidPolicy` depends on the backend:
 
-```go
-// Invalid: missing ID
-policy := common.LifecyclePolicy{
-    Prefix: "data/",
-    Action: "delete",
-    Retention: 30 * 24 * time.Hour,
-}
-err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
+| Backend | Empty `ID` | `Action` other than `delete` or `archive` |
+|---|---|---|
+| `s3`, `gcs`, `azure` | Refused | Refused |
+| `local` with the persistent manager | Refused | Accepted |
+| `local` with the in-memory manager (default), `memory` | Accepted | Accepted |
 
-// Invalid: unsupported action
-policy := common.LifecyclePolicy{
-    ID:     "bad",
-    Action: "compress", // Not supported
-}
-err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
-
-// Invalid: archive without destination
-policy := common.LifecyclePolicy{
-    ID:     "bad-archive",
-    Action: "archive",
-    // Missing Destination
-}
-err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
-```
+The `local` manager skips a policy whose action it does not know, and an archive policy with no `Destination`, without an error. Check a policy before you add it.
 
 ## Best Practices
 
@@ -338,7 +332,7 @@ err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 2. **Test policies**: Verify on test data before production
 3. **Monitor execution**: Track what gets deleted/archived
 4. **Document policies**: Keep records of what policies do
-5. **Use appropriate MaxAge**: Balance cost vs. data retention needs
+5. **Use appropriate `Retention`**: Balance cost vs. data retention needs
 6. **Archive before delete**: Consider archiving valuable data first
 
 ## Examples
@@ -349,18 +343,16 @@ err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 // Hot data: keep for 30 days
 s3, _ := factory.NewStorage("s3", ...)
 
-// Archive to Glacier after 30 days
-glacier, _ := factory.NewArchiver("glacier", ...)
+// Move to the Glacier storage class after 30 days
 archivePolicy := common.LifecyclePolicy{
-    ID:          "to-glacier",
-    Prefix:      "data/",
-    Action:      "archive",
-    Destination: glacier,
-    Retention:      30 * 24 * time.Hour,
+    ID:        "to-glacier",
+    Prefix:    "data/",
+    Action:    "archive",
+    Retention: 30 * 24 * time.Hour,
 }
 s3.AddPolicy(archivePolicy)
 
-// Delete from S3 after archiving (35 days total)
+// Delete after 35 days in total
 deletePolicy := common.LifecyclePolicy{
     ID:     "cleanup-archived",
     Prefix: "data/",
@@ -388,7 +380,7 @@ local.AddPolicy(policy)
 ### Compliance Retention
 
 ```go
-// Keep for 7 years for compliance
+// Delete after 7 years. The policy does not prevent an earlier deletion.
 s3, _ := factory.NewStorage("s3", ...)
 
 policy := common.LifecyclePolicy{
@@ -406,48 +398,30 @@ For advanced use cases, you can create a persistent lifecycle manager with a cus
 
 ### Using StorageFS
 
-The most flexible approach is to use the storagefs abstraction, which works with any storage backend:
-
-```go
-import (
-    "github.com/jeremyhahn/go-objstore/pkg/common"
-    "github.com/jeremyhahn/go-objstore/pkg/factory"
-    "github.com/jeremyhahn/go-objstore/pkg/storagefs"
-)
-
-// Create storage backend for lifecycle policies (can be S3, GCS, Azure, etc.)
-policyStorage, _ := factory.NewStorage("s3", map[string]string{
-    "region": "us-east-1",
-    "bucket": "my-lifecycle-policies",
-}, common.Credentials{})
-
-// Wrap with storagefs
-fs := storagefs.New(policyStorage)
-
-// Create filesystem adapter for lifecycle manager
-fsAdapter := common.NewFileSystemAdapter(fs)
-
-// Create persistent lifecycle manager
-lifecycleManager, _ := common.NewPersistentLifecycleManager(fsAdapter, "policies.json")
-
-// Now you can use this manager with any storage backend
-// This allows policies to be stored in S3 while data is stored locally, for example
-```
+Do not use `storagefs.StorageFS` as the policy filesystem. It does not recognize a missing object on the `local`, `memory` or `s3` backend, so `NewPersistentLifecycleManager` fails when the policy file does not exist yet ([known gaps](../storagefs/engineering.md#known-gaps)).
 
 ### Custom FileSystem Implementation
 
-You can also implement your own `common.FileSystem` interface:
+The manager only stores policies. No backend accepts it as a setting, so your application reads `GetPolicies` and applies the policies itself.
+
+Implement the `common.FileSystem` interface:
 
 ```go
 type MyCustomFileSystem struct {
     // Your implementation
 }
 
+// OpenFile returns an error that matches os.ErrNotExist when the file does not exist.
 func (fs *MyCustomFileSystem) OpenFile(name string, flag int, perm os.FileMode) (common.LifecycleFile, error) {
     // Your custom implementation
 }
 
 func (fs *MyCustomFileSystem) Remove(name string) error {
+    // Your custom implementation
+}
+
+// Rename atomically replaces dst with src.
+func (fs *MyCustomFileSystem) Rename(src, dst string) error {
     // Your custom implementation
 }
 
@@ -466,10 +440,10 @@ This allows you to:
 ## Implementation Notes
 
 - **CLI (local backend)**: Automatically uses persistent lifecycle manager, policies saved to `.lifecycle-policies.json`
-- **Local backend (programmatic)**: Defaults to in-memory for backwards compatibility, use `lifecycleManagerType: "persistent"` for disk persistence
+- **Local backend (programmatic)**: Defaults to in-memory; use `lifecycleManagerType: "persistent"` for disk persistence
 - **Cloud backends**: Policies persisted in cloud provider configuration
-- **Archive operations**: Atomic - object copied then original deleted
-- **Error handling**: Failed policy actions logged but don't stop execution
+- **Archive operations** (`local` and `memory` backends): the object is copied to the destination and the original is kept, so each later pass copies it again
+- **Error handling** (local backend): a failed action does not stop the pass, and its error is not returned
 - **Custom implementations**: Users can provide their own FileSystem implementation for persistent lifecycle storage
 
 ## See Also

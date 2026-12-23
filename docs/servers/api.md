@@ -1,0 +1,112 @@
+# Servers: API
+
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
+The operations an application can perform and their form on each transport. A capability a transport lacks is `MISSING`. The REST schema is [objstore.yaml](../../api/openapi/objstore.yaml); the gRPC contract is [objstore.proto](../../api/proto/objstore.proto); the embedded Go calls are in [Facade: Engineering](../facade/engineering.md).
+
+## Capabilities by transport
+
+| Capability | Embedded Go (`pkg/objstore`) | REST (`/api/v1`) | gRPC (`objstore.v1.ObjectStore`) | QUIC (HTTP/3, root path) | MCP tool | Unix socket method |
+|---|---|---|---|---|---|---|
+| Put | `Put`, `PutWithContext`, `PutWithMetadata` | `PUT /objects/{key}` | `Put`, `PutStream` (client stream) | `PUT /objects/{key}` | `objstore_put` | `put` |
+| Get | `Get`, `GetWithContext` | `GET /objects/{key}` | `Get` (server stream) | `GET /objects/{key}` | `objstore_get` | `get` |
+| Delete | `Delete`, `DeleteWithContext` | `DELETE /objects/{key}` | `Delete` | `DELETE /objects/{key}` | `objstore_delete` | `delete` |
+| List | `List`, `ListWithContext`, `ListWithOptions` | `GET /objects?prefix=` | `List` | `GET /objects?prefix=` | `objstore_list` | `list` |
+| Exists | `Exists` | `HEAD /objects/{key}`, `HEAD /exists/{key}` | `Exists` | `HEAD /objects/{key}`, `HEAD /exists/{key}` | `objstore_exists` | `exists` |
+| Get metadata | `GetMetadata` | `GET /metadata/{key}` | `GetMetadata` | `GET /metadata/{key}` | `objstore_get_metadata` | `get_metadata` |
+| Update metadata | `UpdateMetadata` | `PUT /metadata/{key}` | `UpdateMetadata` | `PATCH /objects/{key}` | `objstore_update_metadata` | `update_metadata` |
+| Health | MISSING | `GET /health` | `Health` | `GET /health` | `objstore_health` | `health` |
+| Archive | `Archive` | `POST /archive` | `Archive` | `POST /archive` | `objstore_archive` | `archive` |
+| Add lifecycle policy | `AddPolicy` | `POST /policies` | `AddPolicy` | `POST /policies` | `objstore_add_policy` | `add_policy` |
+| Remove lifecycle policy | `RemovePolicy` | `DELETE /policies/{id}` | `RemovePolicy` | `DELETE /policies/{id}` | `objstore_remove_policy` | `remove_policy` |
+| List lifecycle policies | `GetPolicies` | `GET /policies` | `GetPolicies` | `GET /policies` | `objstore_get_policies` | `get_policies` |
+| Apply lifecycle policies | MISSING | `POST /policies/apply` | `ApplyPolicies` | `POST /policies/apply` | `objstore_apply_policies` | `apply_policies` |
+| Add replication policy | `EnableReplication` and the replication manager | `POST /replication/policies` | `AddReplicationPolicy` | `POST /replication/policies` | `objstore_add_replication_policy` | `add_replication_policy` |
+| Remove replication policy | replication manager | `DELETE /replication/policies/{id}` | `RemoveReplicationPolicy` | `DELETE /replication/policies/{id}` | `objstore_remove_replication_policy` | `remove_replication_policy` |
+| List replication policies | replication manager | `GET /replication/policies` | `GetReplicationPolicies` | `GET /replication/policies` | `objstore_list_replication_policies` | `get_replication_policies` |
+| Get replication policy | replication manager | `GET /replication/policies/{id}` | `GetReplicationPolicy` | `GET /replication/policies/{id}` | `objstore_get_replication_policy` | `get_replication_policy` |
+| Trigger replication | replication manager | `POST /replication/trigger` | `TriggerReplication` | `POST /replication/trigger` | `objstore_trigger_replication` | `trigger_replication` |
+| Replication status | replication manager | `GET /replication/status/{id}` | `GetReplicationStatus` | `GET /replication/status/{id}` | `objstore_get_replication_status` | `get_replication_status` |
+
+REST routes in the table are served under `/api/v1` and at the root path; `/health`, `/metrics` and `/swagger/*` exist at the root path only. `GET /metrics` needs authorization unless `rest.metrics_public` is set. The Unix socket also has a `ping` method.
+
+## Request and response differences
+
+The REST schemas are also served at `/swagger/*`.
+
+| Item | REST | gRPC | QUIC | MCP | Unix socket |
+|---|---|---|---|---|---|
+| Page size of a list | `limit` (default 100, maximum 1000) | `max_results` | `max` | `max_results` | `max_results` |
+| Continue a list | `token` | `continue_from` | `continue` | `continue_from` | `continue_from` |
+| Next page in the answer | `next_token`, `truncated` | `next_token`, `truncated` | `next_token`, `truncated` | `next_token`, `truncated` | `next_cursor`, `is_truncated` |
+| Custom metadata on put and get | `X-Object-Metadata` header, a JSON object | `Metadata` message | one `X-Meta-<name>` header per key | `metadata` argument on put; `objstore_get` does not return it, `objstore_get_metadata` does | `metadata` parameter on put, `metadata` field in the answer |
+| Object data | body | bytes | body | base64 string | base64 string |
+
+QUIC serves the root paths only, without `/api/v1`. Its settings are in [README.md](README.md#quic). A metadata name put over QUIC is stored in canonical header case: `X-Meta-author` is stored as `Author`.
+
+REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. `GET /policies` takes `prefix`. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
+
+## Status codes
+
+| Condition | REST, QUIC | gRPC | MCP, Unix socket (JSON-RPC) |
+|---|---|---|---|
+| Not found | `404` | `NotFound` | `-32004` |
+| Already exists | `409` | `AlreadyExists` | `-32005` |
+| Invalid argument | `400` | `InvalidArgument` | `-32602` |
+| Permission denied | `403` | `PermissionDenied` | `-32001` |
+| Unauthenticated | `401` | `Unauthenticated` | `-32002` |
+| Rate limit exceeded | `429` | `ResourceExhausted` | `-32029` |
+| Unavailable | `503` | `Unavailable` | `-32003` |
+| Canceled | `499` | `Canceled` | `-32603` |
+| Deadline exceeded | `504` | `DeadlineExceeded` | `-32603` |
+| Not implemented by the backend | `501` | `Unimplemented` | `-32006` |
+| Precondition failed | `412` | `FailedPrecondition` | `-32007` |
+| Any other error | `500` | `Internal` | `-32603` |
+
+Success on REST and QUIC answers `200`, except `201` for an object put, a policy add and a replication policy add, and `204` for an object delete. A REST error body is `{"error", "code", "message"}`.
+
+## Streaming and validation
+
+- A gRPC `Get` streams chunks; metadata arrives in the first message and `is_last` marks the final one.
+- A gRPC `PutStream` is the upload counterpart: the first message is a `PutStreamHeader` (key, metadata), every later message a data `chunk`. The server sends its response headers once it accepts the header, stores the object when the client closes the stream, and stores nothing if the stream is cancelled. A missing header or empty key is `InvalidArgument`. Authorization is that of `Put`. Only the unary `Put` is bound by the server's receive limit; the `objstore` CLI and the Go SDK's `PutStream` send chunks of 1 MiB less 1 KiB (so a chunk fits the smallest allowed receive limit), falling back to `Put` against a server without `PutStream`.
+- Keys, prefixes and metadata are validated on every transport; a rejected input is a client error, not a backend call.
+
+## MCP
+
+- **stdio**: JSON-RPC 2.0 over standard input and output. Each message has a `Content-Length` header before the JSON, not one JSON message per line, so a client that expects line-delimited messages cannot connect. Logs and audit records go to standard error.
+- **http**: JSON-RPC 2.0 over HTTP `POST`, request body at most 100 MB. `GET /health` returns `OK` without authentication.
+
+Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`.
+
+Object data is base64-encoded in both directions. `objstore_put` rejects data that is not base64.
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "tools/call",
+  "params": {
+    "name": "objstore_get",
+    "arguments": { "key": "path/to/object" }
+  }
+}
+```
+
+The result is one `text` content item that holds a JSON document:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "content": [
+      { "type": "text", "text": "{\"key\":\"path/to/object\",\"data\":\"aGVsbG8=\"}" }
+    ]
+  }
+}
+```
+
+## Versioning
+
+REST routes are versioned by the `/api/v1` prefix and gRPC by the `objstore.v1` package. The project is pre-1.0, so routes, server keys and flags may change between releases; changes are recorded in `CHANGELOG.md`.

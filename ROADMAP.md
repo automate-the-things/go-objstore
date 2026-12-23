@@ -11,12 +11,12 @@ Its only first-party dependency is go-enclave.
 
 ## Milestones
 
-- [Dev complete](../../milestone/1) — release candidate; tagged only after go-trusted-platform and every lower library are dev complete, `-alpha` until then — projected date set by the department plan; open release item: public release readiness, [#113](../../issues/113), needs info
+- [Dev complete](../../milestone/1) — release candidate; tagged only after go-trusted-platform and every lower library are dev complete, `-alpha` until then; open release item: public release readiness, [#113](../../issues/113), needs info
 
 ## Complete
 
 - **local-provider** — listing tolerates concurrent writes and deletes — [#130](../../issues/130) — done
-- **cloud-providers** — MinIO provider removed; S3-compatible endpoints use `s3` — [#127](../../issues/127) — done
+- **cloud-providers** — `s3`, `gcs` and `azure` providers; S3-compatible endpoints use `s3` — [#127](../../issues/127) — done
 - **archive-providers** — Glacier and Azure Archive as archive destinations — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **facade** — single validated entry point — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **servers** — one viper-based configuration layer for every server binary — [#96](../../issues/96) — done
@@ -43,9 +43,10 @@ Its only first-party dependency is go-enclave.
 ## Later
 
 - **object-catalog** — one record per object with its copies, rules, key id and queries; lifecycle, replication, verify and re-encrypt act on it; records kept through a store the embedder supplies — [#342](../../issues/342) — open
-- **qrdb-storage-provider** — go-objstore backends serve as a go-qrdb backend storage provider, configured per backend by go-quicbaas; waits on a Software-seated lane (P2) — [#329](../../issues/329) — open
+- **qrdb-storage-provider** — go-objstore backends serve as a go-qrdb backend storage provider, configured per backend by go-quicbaas — [#329](../../issues/329) — open
 - **public-surface-stability** — the interface, the server APIs, the CLI, the C library, the SDKs and the stored forms listed with versions; additive-only from the platform's version 1 freeze; guarded by API and protobuf diffs, the conformance suite and golden stored objects — [#325](../../issues/325) — open
 - **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas — [#324](../../issues/324) — open
+- **docs-match-main** — the SPEC statuses, feature folders, README, API and SDK reference and operator guides describe what main does today — [#351](../../issues/351) — open
 
 ## Future
 
@@ -53,6 +54,6 @@ None.
 
 ## Dependencies
 
-- Upstream: go-enclave v0.11.1-alpha and Go 1.27.4 adopted; go-enclave v0.13.5-alpha to adopt ([#334](../../issues/334)).
+- Upstream: go-enclave v0.11.1-alpha and Go 1.27.4 adopted; go-enclave v0.13.16-alpha to adopt ([#334](../../issues/334)).
 - Downstream: go-xkms, go-trusted-ca, go-quicbaas and go-qrdb consume this library; go-qrdb waits on **qrdb-storage-provider**.
 - Standards watch: none pinned.
