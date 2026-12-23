@@ -15,6 +15,8 @@ package local
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -146,4 +148,176 @@ func TestLifecycle_Process_Archive(t *testing.T) {
 	if len(ma.keys) != 1 || ma.keys[0] != key {
 		t.Fatalf("expected archived key %s, got %v", key, ma.keys)
 	}
+}
+
+// staleSidecar leaves key as a PUT that failed to save its metadata does,
+// or one that has not saved it yet: put publishes the data "new", and the
+// sidecar of the expired object it replaced stays, last written at when.
+func staleSidecar(t *testing.T, put *Local, dir, key string, when time.Time) {
+	t.Helper()
+	if err := os.Chtimes(filepath.Join(dir, key)+metadataSuffix, when, when); err != nil {
+		t.Fatal(err)
+	}
+	// An empty custom key is refused when the metadata is saved, after the
+	// data file is in place.
+	err := put.PutWithMetadata(context.Background(), key, bytes.NewBufferString("new"),
+		&common.Metadata{Custom: map[string]string{"": "refused"}})
+	if err == nil {
+		t.Fatal("PutWithMetadata saved invalid metadata, want an error")
+	}
+}
+
+// wantContent checks that key is still stored with the data want.
+func wantContent(t *testing.T, l *Local, key, want string) {
+	t.Helper()
+	rc, err := l.Get(key)
+	if err != nil {
+		t.Fatalf("Get(%s): %v; want the object kept", key, err)
+	}
+	defer func() { _ = rc.Close() }()
+	got, err := io.ReadAll(rc)
+	if err != nil || string(got) != want {
+		t.Fatalf("Get(%s) = %q, %v; want %q", key, got, err, want)
+	}
+}
+
+// New data under an older sidecar, as a failed metadata save leaves it, is
+// aged by its data file: the scheduled pass neither deletes nor archives it,
+// and a manual pass, which ages objects by the listing and deletes with
+// DeleteIfUnmodified, keeps it too (#224).
+func TestLifecycle_StaleSidecarKeepsNewData(t *testing.T) {
+	const key = "logs/old.txt"
+	old := time.Now().Add(-48 * time.Hour)
+	setup := func(t *testing.T) (*Local, string) {
+		t.Helper()
+		dir := t.TempDir()
+		l := new(Local)
+		if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(l.Close)
+		if err := l.PutWithMetadata(context.Background(), key, bytes.NewBufferString("old"),
+			&common.Metadata{Custom: map[string]string{"owner": "ops"}}); err != nil {
+			t.Fatal(err)
+		}
+		ageObject(t, l, dir, key, old)
+		staleSidecar(t, l, dir, key, old)
+		return l, dir
+	}
+
+	t.Run("scheduled delete", func(t *testing.T) {
+		l, _ := setup(t)
+		if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
+			t.Fatal(err)
+		}
+		l.processLifecycle()
+		wantContent(t, l, key, "new")
+	})
+
+	t.Run("scheduled archive", func(t *testing.T) {
+		l, _ := setup(t)
+		ma := &mockArchiver{}
+		if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "archive", Destination: ma}); err != nil {
+			t.Fatal(err)
+		}
+		l.processLifecycle()
+		if len(ma.keys) != 0 {
+			t.Fatalf("archived %v, want nothing", ma.keys)
+		}
+	})
+
+	t.Run("manual", func(t *testing.T) {
+		l, _ := setup(t)
+		listed, err := l.ListWithOptions(context.Background(), &common.ListOptions{Prefix: "logs/"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(listed.Objects) != 1 {
+			t.Fatalf("listed %d objects, want 1", len(listed.Objects))
+		}
+		md := listed.Objects[0].Metadata
+		if age := time.Since(md.LastModified); age > time.Hour {
+			t.Errorf("listed age = %v, want the age of the new data", age)
+		}
+		if md.Custom["owner"] != "ops" {
+			t.Errorf("listed custom metadata = %v, want the sidecar's", md.Custom)
+		}
+		// The revision an earlier listing showed is no longer the object.
+		if err := l.DeleteIfUnmodified(context.Background(), key, old); !errors.Is(err, common.ErrObjectChanged) {
+			t.Errorf("DeleteIfUnmodified(old revision) = %v, want ErrObjectChanged", err)
+		}
+		wantContent(t, l, key, "new")
+	})
+
+	t.Run("expires by the data file's age", func(t *testing.T) {
+		l, dir := setup(t)
+		if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
+			t.Fatal(err)
+		}
+		// Newer than the sidecar, and past the retention as well.
+		when := old.Add(time.Hour)
+		if err := os.Chtimes(filepath.Join(dir, key), when, when); err != nil {
+			t.Fatal(err)
+		}
+		l.processLifecycle()
+		if _, err := os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
+			t.Fatalf("expected %s deleted, got err=%v", key, err)
+		}
+	})
+}
+
+// A sidecar with the same modification time as the data file is current:
+// its LastModified is the object's age.
+func TestLifecycle_SidecarWithEqualTimeIsCurrent(t *testing.T) {
+	dir := t.TempDir()
+	l := new(Local)
+	if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	key := "logs/old.txt"
+	if err := l.Put(key, bytes.NewBufferString("data")); err != nil {
+		t.Fatal(err)
+	}
+	ageObject(t, l, dir, key, time.Now().Add(-48*time.Hour))
+	now := time.Now()
+	for _, p := range []string{key, key + metadataSuffix} {
+		if err := os.Chtimes(filepath.Join(dir, p), now, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+	l.processLifecycle()
+	if _, err := os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
+		t.Fatalf("expected %s deleted, got err=%v", key, err)
+	}
+}
+
+// An object with no sidecar expires by its data file's age.
+func TestLifecycle_NoSidecarExpiresByDataAge(t *testing.T) {
+	dir := t.TempDir()
+	l := new(Local)
+	if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	old := time.Now().Add(-48 * time.Hour)
+	for _, name := range []string{"old.txt", "new.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(filepath.Join(dir, "old.txt"), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: time.Hour, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+	l.processLifecycle()
+	if _, err := os.Stat(filepath.Join(dir, "old.txt")); !os.IsNotExist(err) {
+		t.Errorf("expected old.txt deleted, got err=%v", err)
+	}
+	wantContent(t, l, "new.txt", "data")
 }

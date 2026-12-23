@@ -75,6 +75,41 @@ func TestLifecycle_Run_DeletesOldFiles(t *testing.T) {
 	}
 }
 
+// Two stores on one directory do not share a key lock. When the second has
+// published new data and not yet its metadata while the first runs its pass,
+// the first's re-check sees data newer than the sidecar and keeps it (#224).
+func TestLifecycle_SecondInstanceDataBeforeMetadataSurvives(t *testing.T) {
+	dir := t.TempDir()
+	first, second := new(Local), new(Local)
+	for _, l := range []*Local{first, second} {
+		if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+	}
+	key := "logs/old.txt"
+	if err := first.Put(key, bytes.NewBufferString("old")); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	ageObject(t, first, dir, key, old)
+	if err := first.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+
+	judged := false
+	first.expiryHook = func(string) {
+		judged = true
+		staleSidecar(t, second, dir, key, old)
+	}
+	first.processLifecycle()
+
+	if !judged {
+		t.Fatal("lifecycle never decided to expire the old object")
+	}
+	wantContent(t, first, key, "new")
+}
+
 // TestLocal_RunLifecycle_PersistentPolicySurvivesRestart adds a persistent
 // policy, closes the store, reopens it on the same root with runLifecycle,
 // and checks that one scheduled pass deletes an expired object (#224).

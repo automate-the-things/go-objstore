@@ -665,7 +665,9 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
-	current, err := l.objectMetadata(filepath.FromSlash(key), fs.FileInfoToDirEntry(info))
+	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
+		return root.Stat(rootName(key))
+	})
 	if err != nil {
 		return err
 	}
@@ -701,7 +703,9 @@ func (l *Local) ObservedMetadata(ctx context.Context, key string) (*common.Metad
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
-	current, err := l.objectMetadata(filepath.FromSlash(key), fs.FileInfoToDirEntry(info))
+	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
+		return root.Stat(rootName(key))
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -946,7 +950,7 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 			return fs.SkipAll
 		}
 
-		metadata, err := l.objectMetadata(normalizedRel, d)
+		metadata, err := l.objectMetadata(normalizedRel, d.Info)
 		if err != nil {
 			return err
 		}
@@ -1080,29 +1084,46 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 
 // loadMetadata loads metadata from a sidecar file.
 func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
+	metadata, _, err := l.loadSidecar(key)
+	return metadata, err
+}
+
+// loadSidecar loads key's metadata and the modification time of the sidecar
+// file it came from. Both are read from one open file, so a sidecar replaced
+// meanwhile never lends its time to the older contents.
+func (l *Local) loadSidecar(key string) (*common.Metadata, time.Time, error) {
 	if err := l.validateKey(key); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
 	root, err := l.fsRoot()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	data, err := root.ReadFile(rootName(key) + metadataSuffix)
+	f, err := root.Open(rootName(key) + metadataSuffix)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// If metadata file doesn't exist, return error
-			return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+			return nil, time.Time{}, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
 		}
-		return nil, err
+		return nil, time.Time{}, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, time.Time{}, err
 	}
 
 	var metadata common.Metadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
-	return &metadata, nil
+	return &metadata, info.ModTime(), nil
 }
 
 // tmpFilePrefix is the name prefix of the in-flight files writeFileAtomic
@@ -1121,18 +1142,28 @@ const tmpFilePrefix = common.TempFilePrefix
 // result with no error means the object was removed since its directory was
 // read. Listing and the scheduled lifecycle pass both age an object by the
 // LastModified this returns, so they agree on which objects are expired.
-func (l *Local) objectMetadata(name string, d fs.DirEntry) (*common.Metadata, error) {
+//
+// A PUT writes the data file first and its sidecar after it, so a data file
+// newer than the sidecar file holds data the sidecar does not describe: the
+// save failed, or another process has not reached it yet. LastModified is
+// then the data file's modification time; the other fields stay the
+// sidecar's. stat reports the data file and is called after the sidecar is
+// read, so data published in between is seen as newer.
+func (l *Local) objectMetadata(name string, stat func() (fs.FileInfo, error)) (*common.Metadata, error) {
 	l.metadataReads.Add(1)
-	metadata, err := l.loadMetadata(name)
-	if err == nil {
-		return metadata, nil
-	}
-	info, ierr := d.Info()
+	metadata, saved, err := l.loadSidecar(name)
+	info, ierr := stat()
 	if ierr != nil {
 		if errors.Is(ierr, fs.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, ierr
+	}
+	if err == nil {
+		if info.ModTime().After(saved) {
+			metadata.LastModified = info.ModTime()
+		}
+		return metadata, nil
 	}
 	return &common.Metadata{
 		Size:         info.Size(),
