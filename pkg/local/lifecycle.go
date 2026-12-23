@@ -179,15 +179,15 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 
 	for _, policy := range policies {
 		// walkObjects visits only objects (no sidecars, temp files, staged
-		// uploads or reserved names), and an object's age is its metadata
-		// LastModified, the same age ApplyPolicies uses, so the schedule and
-		// a manual pass expire the same objects.
+		// uploads or reserved names), and an object's age is the
+		// LastModified objectMetadata gives it, the same age ApplyPolicies
+		// uses, so the schedule and a manual pass expire the same objects.
 		walkFn := func(relPath string, d fs.DirEntry) error {
 			key := filepath.ToSlash(relPath)
 			if !strings.HasPrefix(key, policy.Prefix) {
 				return nil
 			}
-			metadata, err := l.objectMetadata(relPath, d)
+			metadata, err := l.objectMetadata(relPath, d.Info)
 			if err != nil || metadata == nil {
 				return nil
 			}
@@ -205,6 +205,11 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 // judged. It holds the key's write lock and re-reads the object's age
 // under it, and does nothing when the object changed since the judgement:
 // a replacement written after the decision is never deleted or archived.
+//
+// The key lock belongs to this Local. Another process, or another Local on
+// the same directory, can still publish data between the last check here and
+// the action; that data is then deleted or archived. The check makes the
+// window small, and only a lock shared between processes would close it.
 func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy common.LifecyclePolicy) {
 	if l.expiryHook != nil {
 		l.expiryHook(key)
@@ -216,7 +221,11 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 	if err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	current, err := l.objectMetadata(filepath.FromSlash(key), fs.FileInfoToDirEntry(info))
+	// The data file is stat'ed again after the sidecar is read, as the last
+	// step before the action.
+	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
+		return root.Stat(rootName(key))
+	})
 	if err != nil || current == nil || !current.LastModified.Equal(judged) {
 		return
 	}
