@@ -14,12 +14,30 @@
 package storagetest_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/internal/storagetest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
+
+// silentDelete is memory with the S3 behavior for an absent key: Delete
+// succeeds instead of reporting ErrKeyNotFound.
+type silentDelete struct{ common.Storage }
+
+func (s silentDelete) Delete(key string) error {
+	if err := s.Storage.Delete(key); !errors.Is(err, common.ErrKeyNotFound) {
+		return err
+	}
+	return nil
+}
+
+func TestSilentDeleteContract(t *testing.T) {
+	storagetest.Run(t, func(t *testing.T) common.Storage {
+		return silentDelete{memory.New()}
+	})
+}
 
 func TestMemoryContract(t *testing.T) {
 	storagetest.Run(t, func(t *testing.T) common.Storage {
