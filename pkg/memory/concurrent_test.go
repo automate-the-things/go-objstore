@@ -93,13 +93,18 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		writing sync.WaitGroup
 		reading sync.WaitGroup
 		stop    atomic.Bool
+		checked atomic.Int64 // payloads readers have verified
 	)
+	start := make(chan struct{}) // releases readers and writers together
 
 	for w := 0; w < writers; w++ {
 		writing.Add(1)
 		go func(w int) {
 			defer writing.Done()
-			for i := 0; i < putsEach && ctx.Err() == nil; i++ {
+			<-start
+			// Keep writing until a reader has verified a payload, so the
+			// check cannot be left to run after the writes are over.
+			for i := 0; (i < putsEach || checked.Load() == 0) && ctx.Err() == nil; i++ {
 				if err := m.PutWithContext(ctx, key, bytes.NewReader(data[w])); err != nil {
 					errs.report(fmt.Errorf("writer %d: Put: %w", w, err))
 					return
@@ -112,6 +117,7 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 		reading.Add(1)
 		go func(r int) {
 			defer reading.Done()
+			<-start
 			for !stop.Load() && ctx.Err() == nil {
 				rc, err := m.GetWithContext(ctx, key)
 				if err != nil {
@@ -128,11 +134,16 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 					errs.report(fmt.Errorf("reader %d: torn or unknown payload of %d bytes", r, len(got)))
 					return
 				}
+				checked.Add(1)
 			}
 		}(r)
 	}
 
+	close(start)
 	writing.Wait()
+	if checked.Load() == 0 {
+		t.Error("no payload was verified while the writers were running")
+	}
 	stop.Store(true)
 	reading.Wait()
 	errs.drain(t)
