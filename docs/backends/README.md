@@ -113,8 +113,10 @@ storage, err := factory.NewStorage("azure", map[string]string{
 Credentials are go-enclave handles (`enclave.ByteAccess`), never settings
 values: an `accessKey`, `secretKey` or `accountKey` entry in the map is rejected
 with `common.ErrCredentialInSettings`. S3 reads `Key` (access key) and `Secret`
-(secret key), and a nil field uses the SDK's default credential chain; Azure
-and Azure Archive read `Secret` (account key) and require it. See
+(secret key): with both nil it uses the SDK's default credential chain, and with
+only one of them set it returns `common.ErrAccessKeyNotSet` or
+`common.ErrSecretKeyNotSet`. Azure and Azure Archive read `Secret` (account key)
+and require it. See
 [Protected Memory](../architecture/protected-memory.md).
 
 The handle is the credential path wherever a credential is accepted:
