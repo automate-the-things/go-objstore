@@ -51,15 +51,60 @@ type BlobProperties struct {
 }
 
 // Small internal interfaces for testability without network.
-type BlobAPI interface {
-	UploadFromReader(ctx context.Context, r io.Reader) error
+// blobMetadataAPI is a BlobAPI that also stores a blob's headers and
+// metadata in the upload that creates it, and reads a blob together with the
+// properties of the same response. The SDK-backed blob implements it; the
+// exported BlobAPI stays as it was, and a BlobAPI without these methods gets
+// the fallbacks in uploadWithMetadata and readWithProperties (#243).
+type blobMetadataAPI interface {
+	BlobAPI
 	// UploadWithMetadata uploads r as the blob's content with these HTTP
 	// headers and metadata, in the upload that creates the blob.
 	UploadWithMetadata(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error
-	NewReader(ctx context.Context) (io.ReadCloser, error)
 	// NewReaderWithProperties downloads the blob once and returns its body
 	// with the properties of the same response: both describe one version.
 	NewReaderWithProperties(ctx context.Context) (io.ReadCloser, *BlobProperties, error)
+}
+
+// errNoAtomicMetadataUpload reports a BlobAPI that cannot store headers or
+// metadata in the upload that creates the blob.
+var errNoAtomicMetadataUpload = fmt.Errorf("azure: blob API cannot upload headers and metadata with the data: %w", common.ErrNotSupported)
+
+// uploadWithMetadata uploads r with headers and metadata in one upload. A
+// BlobAPI without UploadWithMetadata uploads plain data only: storing the
+// metadata in a second call could pair the data with another version's
+// encryption metadata.
+func uploadWithMetadata(ctx context.Context, b BlobAPI, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error {
+	if m, ok := b.(blobMetadataAPI); ok {
+		return m.UploadWithMetadata(ctx, r, headers, metadata)
+	}
+	if len(metadata) > 0 || headers.ContentType != "" || headers.ContentEncoding != "" {
+		return errNoAtomicMetadataUpload
+	}
+	return b.UploadFromReader(ctx, r)
+}
+
+// readWithProperties returns the blob's body and its properties. A BlobAPI
+// without NewReaderWithProperties reads the properties in a second call.
+func readWithProperties(ctx context.Context, b BlobAPI) (io.ReadCloser, *BlobProperties, error) {
+	if m, ok := b.(blobMetadataAPI); ok {
+		return m.NewReaderWithProperties(ctx)
+	}
+	rc, err := b.NewReader(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	props, err := b.GetProperties(ctx)
+	if err != nil {
+		_ = rc.Close()
+		return nil, nil, err
+	}
+	return rc, props, nil
+}
+
+type BlobAPI interface {
+	UploadFromReader(ctx context.Context, r io.Reader) error
+	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	GetProperties(ctx context.Context) (*BlobProperties, error)
 	SetMetadata(ctx context.Context, metadata map[string]string) error
@@ -407,7 +452,7 @@ func (a *Azure) Archive(key string, destination common.Archiver) error {
 	// data and its metadata come from one Download response, so a concurrent
 	// overwrite cannot pair one version's data with another's key ID (#243).
 	ctx := context.TODO()
-	rc, props, err := a.container.NewBlockBlob(key).NewReaderWithProperties(ctx)
+	rc, props, err := readWithProperties(ctx, a.container.NewBlockBlob(key))
 	if err != nil {
 		return mapNotFound(err, key)
 	}

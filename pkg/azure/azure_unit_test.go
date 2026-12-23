@@ -130,6 +130,55 @@ func (c memContainer) ListBlobsFlat(ctx context.Context, prefix string) ([]strin
 	return keys, nil
 }
 
+// mainShapedBlob exposes only the exported BlobAPI methods, as a BlobAPI
+// written against main's interface does.
+type mainShapedBlob struct{ BlobAPI }
+
+type mainShapedContainer struct{ memContainer }
+
+func (c mainShapedContainer) NewBlockBlob(name string) BlobAPI {
+	return mainShapedBlob{c.memContainer.NewBlockBlob(name)}
+}
+
+// TestBlobAPI_MainShapedFake: a BlobAPI with only main's methods still
+// satisfies the exported interface and serves Put, Get and Archive; a put
+// that must store metadata with the data is refused, not split in two
+// calls (#243).
+func TestBlobAPI_MainShapedFake(t *testing.T) {
+	var _ BlobAPI = mainShapedBlob{}
+	a := &Azure{container: mainShapedContainer{memContainer{blobs: map[string]*memBlob{}}}}
+	ctx := context.Background()
+	if err := a.PutWithContext(ctx, "k", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	rc, err := a.GetWithContext(ctx, "k")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "data" {
+		t.Fatalf("get = %q", got)
+	}
+	dest := &memArchiver{}
+	if err := a.Archive("k", dest); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	md := &common.Metadata{Custom: map[string]string{"encryption_key_id": "k1"}}
+	if err := a.PutWithMetadata(ctx, "k", strings.NewReader("new"), md); !errors.Is(err, common.ErrNotSupported) {
+		t.Fatalf("put with metadata err = %v, want ErrNotSupported", err)
+	}
+}
+
+// memArchiver records the archived data.
+type memArchiver struct{ data []byte }
+
+func (m *memArchiver) Put(_ string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	m.data = b
+	return err
+}
+
 // mockManagementPoliciesClient mocks the ARM SDK ManagementPoliciesClient for testing
 type mockManagementPoliciesClient struct {
 	policy    *armstorage.ManagementPolicy

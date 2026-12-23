@@ -58,7 +58,7 @@ func (a *Azure) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		headers.ContentEncoding = metadata.ContentEncoding
 		custom = maps.Clone(metadata.Custom)
 	}
-	return a.container.NewBlockBlob(key).UploadWithMetadata(ctx, data, headers, custom)
+	return uploadWithMetadata(ctx, a.container.NewBlockBlob(key), data, headers, custom)
 }
 
 // GetWithContext retrieves an object from the backend with context support.
