@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -346,19 +347,88 @@ func readGeneration(ctx context.Context, obj gcsObject, key string) ([]byte, *co
 	if err != nil {
 		return nil, nil, err
 	}
-	attrs, err := obj.Generation(gen).Attrs(ctx)
+	pinned := obj.Generation(gen)
+	attrs, err := pinned.Attrs(ctx)
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return nil, nil, fmt.Errorf("%w: %s generation %d: %w", errGenerationReplaced, key, gen, err)
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to read object attributes for %s: %w", key, err)
 	}
+	// A metadata update between opening the reader and reading the
+	// attributes changes the encryption fields without a new generation:
+	// start over unless both saw one metageneration (#243).
+	if mg, ok := readerMetageneration(rc); ok && mg != attrs.Metageneration {
+		return nil, nil, fmt.Errorf("%w: %s generation %d metageneration %d, now %d", errGenerationReplaced, key, gen, mg, attrs.Metageneration)
+	}
+	md := metadataOf(attrs)
+	var src io.Reader = rc
+	// The copy carries the object's content encoding when it carries its
+	// metadata (client-side encryption, see common.ArchiveCopy), so it must
+	// hold the stored bytes, not the ones GCS decompressed on read (#243).
+	if strings.EqualFold(attrs.ContentEncoding, "gzip") && clientEncrypted(md) {
+		raw, ok := pinned.(rawReaderObject)
+		if !ok {
+			return nil, nil, fmt.Errorf("%w: %s is gzip-encoded and %T cannot read it compressed", errNoRawReader, key, pinned)
+		}
+		rr, err := raw.NewRawReader(ctx)
+		if errors.Is(err, storage.ErrObjectNotExist) {
+			return nil, nil, fmt.Errorf("%w: %s generation %d: %w", errGenerationReplaced, key, gen, err)
+		}
+		if err != nil {
+			return nil, nil, objectError(err, key)
+		}
+		defer func() { _ = rr.Close() }()
+		src = rr
+	}
 	// Buffer the data to ensure compatibility with destinations that require Content-Length
-	data, err := io.ReadAll(rc)
+	data, err := io.ReadAll(src)
 	if err != nil {
 		return nil, nil, err
 	}
-	return data, metadataOf(attrs), nil
+	return data, md, nil
+}
+
+// errNoRawReader reports an object handle that cannot read the stored
+// (compressed) bytes of an object.
+var errNoRawReader = errors.New("object cannot be read without decompression")
+
+// rawReaderObject is an object handle that reads the stored bytes of a
+// gzip-encoded object, without decompressive transcoding.
+type rawReaderObject interface {
+	NewRawReader(ctx context.Context) (io.ReadCloser, error)
+}
+
+// NewRawReader reads the object with ReadCompressed(true).
+func (o objectWrapper) NewRawReader(ctx context.Context) (io.ReadCloser, error) {
+	return gcsNewReaderFn(o.ObjectHandle.ReadCompressed(true), ctx)
+}
+
+// clientEncrypted reports whether md carries client-side encryption
+// metadata (encryption_* in any case), which the archived copy keeps.
+func clientEncrypted(md *common.Metadata) bool {
+	for k := range md.Custom {
+		if strings.HasPrefix(strings.ToLower(k), "encryption_") {
+			return true
+		}
+	}
+	return false
+}
+
+// metagenerationReader is a reader that reports the metageneration of the
+// object it reads.
+type metagenerationReader interface{ Metageneration() int64 }
+
+// readerMetageneration returns the metageneration of the object that r
+// reads, when r reports it.
+func readerMetageneration(r io.Reader) (int64, bool) {
+	switch r := r.(type) {
+	case *storage.Reader:
+		return r.Attrs.Metageneration, true
+	case metagenerationReader:
+		return r.Metageneration(), true
+	}
+	return 0, false
 }
 
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
