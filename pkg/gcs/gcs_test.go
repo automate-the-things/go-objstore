@@ -849,6 +849,70 @@ func TestGCS_Archive_GivesUpWhenAlwaysReplaced(t *testing.T) {
 	}
 }
 
+
+// ctxAttrsObj is a fakeObj whose attrs writer behaves like the SDK's: the
+// data is buffered and published on Close, unless the writer's context was
+// cancelled first.
+type ctxAttrsObj struct{ *fakeObj }
+
+type ctxWriter struct {
+	ctx context.Context
+	buf []byte
+	obj *fakeObj
+}
+
+func (w *ctxWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	return len(p), nil
+}
+
+func (w *ctxWriter) Close() error {
+	if err := w.ctx.Err(); err != nil {
+		return err
+	}
+	w.obj.data = w.buf
+	return nil
+}
+
+func (o ctxAttrsObj) NewAttrsWriter(ctx context.Context, _ storage.ObjectAttrs) io.WriteCloser {
+	return &ctxWriter{ctx: ctx, obj: o.fakeObj}
+}
+
+type ctxObjBucket struct{ fakeBucket }
+
+func (b ctxObjBucket) Object(name string) gcsObject {
+	return ctxAttrsObj{b.fakeBucket.Object(name).(*fakeObj)}
+}
+
+type ctxObjClient struct{ b ctxObjBucket }
+
+func (c ctxObjClient) Bucket(string) gcsBucket { return c.b }
+
+// failAfterReader returns its data, then an error.
+type failAfterReader struct{ r io.Reader }
+
+func (f *failAfterReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err == io.EOF {
+		return n, errReadError
+	}
+	return n, err
+}
+
+// TestGCS_PutWithMetadata_CopyErrorKeepsObject: a source that fails
+// mid-stream does not finalize its prefix over the existing object (#243).
+func TestGCS_PutWithMetadata_CopyErrorKeepsObject(t *testing.T) {
+	objs := map[string]*fakeObj{"k": {data: []byte("valid")}}
+	g := &GCS{client: ctxObjClient{b: ctxObjBucket{fakeBucket{objs: objs}}}, bucket: "b"}
+	err := g.PutWithMetadata(context.Background(), "k", &failAfterReader{r: bytes.NewReader([]byte("pre"))}, nil)
+	if err == nil {
+		t.Fatal("put from a failing reader succeeded")
+	}
+	if got := string(objs["k"].data); got != "valid" {
+		t.Fatalf("object = %q after a failed put, want %q", got, "valid")
+	}
+}
+
 func TestReaderGeneration(t *testing.T) {
 	if gen, err := readerGeneration(&storage.Reader{Attrs: storage.ReaderObjectAttrs{Generation: 7}}); err != nil || gen != 7 {
 		t.Fatalf("storage.Reader: gen %d, err %v", gen, err)
