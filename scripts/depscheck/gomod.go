@@ -23,9 +23,10 @@ type directive struct {
 	NewPath    string
 	NewVersion string
 	Indirect   bool
-	// Comment is the text of the comment lines directly above the line plus
-	// its trailing comment, without the "indirect" marker.
-	Comment string
+	// Reason is the text of the line's "held: <reason>" comment, which
+	// trails the line (after the "indirect;" marker, if any) or is the
+	// comment line directly above it. Any other comment is no reason.
+	Reason string
 }
 
 // parseGoMod reads the require and replace directives of a go.mod file, in
@@ -35,7 +36,7 @@ type directive struct {
 func parseGoMod(file string, data []byte) ([]directive, error) {
 	var (
 		directives []directive
-		above      []string
+		above      string
 		block      string
 		blockLine  int
 	)
@@ -43,11 +44,11 @@ func parseGoMod(file string, data []byte) ([]directive, error) {
 		lineNo := i + 1
 		text := strings.TrimSpace(raw)
 		if text == "" {
-			above = nil
+			above = ""
 			continue
 		}
 		if strings.HasPrefix(text, "//") {
-			above = append(above, strings.TrimSpace(strings.TrimPrefix(text, "//")))
+			above = strings.TrimSpace(strings.TrimPrefix(text, "//"))
 			continue
 		}
 		body, trailing := splitComment(text)
@@ -57,11 +58,11 @@ func parseGoMod(file string, data []byte) ([]directive, error) {
 		switch {
 		case block != "" && body == ")":
 			block = ""
-			above = nil
+			above = ""
 			continue
 		case block == "" && len(fields) == 2 && fields[1] == "(":
 			block, blockLine = fields[0], lineNo
-			above = nil
+			above = ""
 			continue
 		case block == "":
 			kind, args = fields[0], fields[1:]
@@ -72,10 +73,12 @@ func parseGoMod(file string, data []byte) ([]directive, error) {
 		}
 		if ok {
 			d.Indirect, trailing = splitIndirect(trailing)
-			d.Comment = strings.TrimSpace(strings.Join(append(above, trailing), " "))
+			if d.Reason = heldReason(trailing); d.Reason == "" {
+				d.Reason = heldReason(above)
+			}
 			directives = append(directives, d)
 		}
-		above = nil
+		above = ""
 	}
 	if block != "" {
 		return nil, &ParseError{File: file, Line: blockLine, Text: block + " ( has no closing )"}
@@ -149,6 +152,16 @@ func splitIndirect(comment string) (bool, string) {
 	return false, comment
 }
 
+// heldReason returns the reason a "held: <reason>" comment gives, or ""
+// for any other comment, a bare "held:" among them.
+func heldReason(comment string) string {
+	reason, ok := strings.CutPrefix(comment, "held:")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(reason)
+}
+
 // unquote returns a go.mod path written as a Go string literal unquoted.
 func unquote(path string) (string, error) {
 	if !strings.HasPrefix(path, `"`) {
@@ -157,8 +170,8 @@ func unquote(path string) (string, error) {
 	return strconv.Unquote(path)
 }
 
-// dependency is a module version a go.mod file holds, with the comment that
-// would justify holding it below latest.
+// dependency is a module version a go.mod file holds, with the "held:"
+// reason that would justify holding it below latest.
 type dependency struct {
 	File string
 	Kind string
@@ -171,10 +184,10 @@ type dependency struct {
 	Reason  string
 }
 
-// dependencies selects what deps-check compares: every direct require that
-// no replace overrides, and every replace onto a module version. Indirect
-// requires follow from the direct ones, and a local-directory replace (the
-// intra-repo sdk/go reference) has no published version to be behind.
+// dependencies selects what deps-check compares: every require, direct or
+// "// indirect", that no replace overrides, and every replace onto a module
+// version. A local-directory replace (the intra-repo sdk/go reference) has
+// no published version to be behind.
 func dependencies(file string, directives []directive) []dependency {
 	replaced := make(map[string]bool)
 	var deps []dependency
@@ -184,14 +197,14 @@ func dependencies(file string, directives []directive) []dependency {
 		}
 		replaced[d.Path+"@"+d.Version] = true
 		if d.NewVersion != "" {
-			deps = append(deps, dependency{File: file, Kind: kindReplace, Line: d.Line, Module: d.Path, Path: d.NewPath, Version: d.NewVersion, Reason: d.Comment})
+			deps = append(deps, dependency{File: file, Kind: kindReplace, Line: d.Line, Module: d.Path, Path: d.NewPath, Version: d.NewVersion, Reason: d.Reason})
 		}
 	}
 	for _, d := range directives {
-		if d.Kind != kindRequire || d.Indirect || replaced[d.Path+"@"] || replaced[d.Path+"@"+d.Version] {
+		if d.Kind != kindRequire || replaced[d.Path+"@"] || replaced[d.Path+"@"+d.Version] {
 			continue
 		}
-		deps = append(deps, dependency{File: file, Kind: kindRequire, Line: d.Line, Module: d.Path, Path: d.Path, Version: d.Version, Reason: d.Comment})
+		deps = append(deps, dependency{File: file, Kind: kindRequire, Line: d.Line, Module: d.Path, Path: d.Path, Version: d.Version, Reason: d.Reason})
 	}
 	return deps
 }

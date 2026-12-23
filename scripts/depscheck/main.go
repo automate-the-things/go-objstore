@@ -7,19 +7,23 @@
 //	depscheck [-go <go command>] [-first-party <prefix>] [-base <commit>]
 //	          [-vuln [-govulncheck <command>] [-vuln-tags <tags>]] [-bump] <module dir>...
 //
-// Without -base the full gate applies: a direct dependency behind its
-// latest version, with no go.mod reason comment and a latest release older
-// than 7 days, fails. With -base <commit> (CI passes the merge base on a
+// Without -base the full gate applies: a dependency, direct or indirect,
+// behind its latest version, with no "// held: <reason>" comment on or
+// directly above its go.mod line and a latest release older than 7 days,
+// fails. So does a first-party or replaced module at an unpublished version
+// above its highest release. With -base <commit> (CI passes the merge base on a
 // pull request and the previous tip on a push) that lag fails only for a
 // line the change adds or whose version it changes; a lag the change did
 // not touch is reported, not failed. -vuln also runs govulncheck at module
 // level and fails any version it reports vulnerable of a module go.mod
 // requires, touched or not; a finding on the standard library, the
-// toolchain or a module with no require line is reported, not failed. -bump moves every failing lag to latest with `go get`, runs
-// `go mod tidy`, prints what moved and exits 0; the caller then re-runs
-// the check.
+// toolchain or a module with no require line is reported, not failed.
 //
-// Exit status: 0 pass, 1 an undocumented lag, 2 a lookup, git or
+// -bump moves every failing lag to latest with `go get`, runs `go mod
+// tidy`, prints what moved and exits 0; the caller then re-runs the check.
+// It edits nothing in a module with a failed lookup and exits 2.
+//
+// Exit status: 0 pass, 1 an undocumented lag or unpublished version, 2 a lookup, git or
 // govulncheck failure (GOPROXY=off among them: an offline check never
 // passes silently), 3 the report could not be written, 4 a vulnerable
 // version of a required module.
@@ -204,7 +208,16 @@ func checkModule(src moduleSource, dir, firstParty string, now time.Time) ([]fin
 	findings := make([]finding, 0, len(deps))
 	for _, dep := range deps {
 		mod, listed := listing[dep.Module]
-		findings = append(findings, assess(dep, mod, listed, firstParty, now))
+		f := assess(dep, mod, listed, firstParty, now)
+		if needsReleaseTime(f, firstParty) {
+			released, err := src.ReleaseTime(dir, dep.Path, f.Latest)
+			if err != nil {
+				f.Lookup = &LookupError{Module: dep.Path + "@" + f.Latest, Reason: "its release time: " + err.Error()}
+			} else {
+				f.release(released, now)
+			}
+		}
+		findings = append(findings, f)
 	}
 	return findings, nil
 }
@@ -225,7 +238,7 @@ func report(findings []finding, vulns []vulnFinding, stdout, stderr io.Writer) i
 // verdict's exit code: a lookup failure first, then a vulnerability, then
 // an undocumented lag.
 func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWriter) int {
-	lookups, undocumented := 0, 0
+	lookups, undocumented, untagged := 0, 0, 0
 	for i := range findings {
 		f := &findings[i]
 		d := f.Dep
@@ -235,13 +248,18 @@ func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWri
 			lookups++
 		case f.Unused:
 			out.printf("%s:%d: note: replace of %s applies to no module in the build list\n", d.File, d.Line, d.Module)
-		case !f.Behind:
+		case f.Untagged && d.Reason == "" && f.Untouched:
+			out.printf("%s:%d: not a published release, untouched by this change: %s %s, highest release %s: reported, not failed (ruling 640)\n", d.File, d.Line, d.Path, d.Version, f.Latest)
+		case f.Untagged && d.Reason == "":
+			errOut.printf("%s:%d: %s %s is not a published release and is above the highest one, %s: require a tagged release, or give its %s line a held: <reason> comment\n", d.File, d.Line, d.Path, d.Version, f.Latest, d.Kind)
+			untagged++
+		case !f.Behind && !f.Untagged:
 		case d.Reason == "" && f.Fresh:
 			out.printf("%s:%d: fresh: %s %s, latest %s released %s, under 7 days: reported, not failed\n", d.File, d.Line, d.Path, d.Version, f.Latest, f.Released.UTC().Format(time.DateOnly))
 		case d.Reason == "" && f.Untouched:
 			out.printf("%s:%d: behind, untouched by this change: %s %s, latest %s: reported, not failed (ruling 640)\n", d.File, d.Line, d.Path, d.Version, f.Latest)
 		case d.Reason == "":
-			errOut.printf("%s:%d: %s %s is behind latest %s and its %s line carries no reason comment\n", d.File, d.Line, d.Path, d.Version, f.Latest, d.Kind)
+			errOut.printf("%s:%d: %s %s is behind latest %s and its %s line carries no held: <reason> comment\n", d.File, d.Line, d.Path, d.Version, f.Latest, d.Kind)
 			undocumented++
 		default:
 			out.printf("%s:%d: held: %s %s, latest %s: %s\n", d.File, d.Line, d.Path, d.Version, f.Latest, d.Reason)
@@ -263,8 +281,13 @@ func writeReport(findings []finding, vulns []vulnFinding, out, errOut *reportWri
 	case vulnerable > 0:
 		errOut.printf("deps-check: FAILED: %d required module version(s) govulncheck reports vulnerable (ruling 640)\n", vulnerable)
 		return exitVulnerable
-	case undocumented > 0:
-		errOut.printf("deps-check: FAILED: %d module(s) behind latest without a go.mod reason comment (devops.md §9)\n", undocumented)
+	case undocumented > 0 || untagged > 0:
+		if undocumented > 0 {
+			errOut.printf("deps-check: FAILED: %d module(s) behind latest without a go.mod held: <reason> comment (devops.md §9)\n", undocumented)
+		}
+		if untagged > 0 {
+			errOut.printf("deps-check: FAILED: %d module(s) at an unpublished version without a go.mod held: <reason> comment (devops.md §9)\n", untagged)
+		}
 		return exitUndocumented
 	}
 	out.printf("%s\n", "deps-check: every dependency is at its latest version or documents why it is held, or the change did not touch it")

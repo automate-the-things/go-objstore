@@ -16,6 +16,18 @@ const firstParty = "github.com/jeremyhahn/"
 // list.json in place of `go list -m -u -versions -json` output.
 type fixtureSource struct {
 	goproxy string
+	// released answers ReleaseTime; nil gives every version oldRelease.
+	released func(path, version string) (time.Time, error)
+}
+
+// oldRelease is a release time far past the fresh window.
+var oldRelease = testNow.Add(-30 * 24 * time.Hour)
+
+func (s fixtureSource) ReleaseTime(_, path, version string) (time.Time, error) {
+	if s.released == nil {
+		return oldRelease, nil
+	}
+	return s.released(path, version)
 }
 
 func (s fixtureSource) GoProxy(string) (string, error) { return s.goproxy, nil }
@@ -47,13 +59,13 @@ func TestParseGoMod(t *testing.T) {
 	require.NoError(t, err)
 
 	want := []directive{
-		{Kind: kindReplace, Line: 6, Path: "example.com/held", NewPath: "example.com/held", NewVersion: "v1.2.0", Comment: "held: v2 drops the streaming API"},
+		{Kind: kindReplace, Line: 6, Path: "example.com/held", NewPath: "example.com/held", NewVersion: "v1.2.0", Reason: "v2 drops the streaming API"},
 		{Kind: kindReplace, Line: 8, Path: "example.com/local", NewPath: "./local"},
 		{Kind: kindRequire, Line: 13, Path: "example.com/direct", Version: "v1.0.0"},
-		{Kind: kindRequire, Line: 14, Path: "example.com/trailing", Version: "v1.1.0", Comment: "v1.2 breaks the wire format"},
-		{Kind: kindRequire, Line: 16, Path: "example.com/above", Version: "v0.3.0", Comment: "a comment line directly above the line"},
+		{Kind: kindRequire, Line: 14, Path: "example.com/trailing", Version: "v1.1.0", Reason: "v1.2 breaks the wire format"},
+		{Kind: kindRequire, Line: 16, Path: "example.com/above", Version: "v0.3.0", Reason: "a comment line directly above the line"},
 		{Kind: kindRequire, Line: 17, Path: "example.com/dep", Version: "v1.0.0", Indirect: true},
-		{Kind: kindRequire, Line: 18, Path: "example.com/why", Version: "v2.0.0", Indirect: true, Comment: "pinned by the parent"},
+		{Kind: kindRequire, Line: 18, Path: "example.com/why", Version: "v2.0.0", Indirect: true, Reason: "pinned by the parent"},
 		{Kind: kindRequire, Line: 19, Path: "example.com/quoted", Version: "v0.1.0"},
 		{Kind: kindRequire, Line: 22, Path: "example.com/single", Version: "v0.9.0"},
 		{Kind: kindReplace, Line: 24, Path: "example.com/one", Version: "v1.0.0", NewPath: "example.com/one", NewVersion: "v1.0.1"},
@@ -95,14 +107,16 @@ func TestDependencies(t *testing.T) {
 		got = append(got, d.Kind+" "+d.Module+" "+d.Path+"@"+d.Version)
 	}
 
-	// Indirect requires and the local-directory replace are not compared;
-	// version replaces are, as the version they put in effect.
+	// The local-directory replace is not compared; indirect requires are,
+	// and version replaces are, as the version they put in effect.
 	assert.Equal(t, []string{
 		"replace example.com/held example.com/held@v1.2.0",
 		"replace example.com/one example.com/one@v1.0.1",
 		"require example.com/direct example.com/direct@v1.0.0",
 		"require example.com/trailing example.com/trailing@v1.1.0",
 		"require example.com/above example.com/above@v0.3.0",
+		"require example.com/dep example.com/dep@v1.0.0",
+		"require example.com/why example.com/why@v2.0.0",
 		"require example.com/quoted example.com/quoted@v0.1.0",
 		"require example.com/single example.com/single@v0.9.0",
 	}, got)
@@ -195,10 +209,11 @@ func TestAssess(t *testing.T) {
 	update := func(v string) *moduleUpdate { return &moduleUpdate{Version: v} }
 
 	cases := map[string]struct {
-		dep    dependency
-		mod    listedModule
-		latest string
-		behind bool
+		dep      dependency
+		mod      listedModule
+		latest   string
+		behind   bool
+		untagged bool
 	}{
 		"third-party require at latest": {
 			dep: require3, mod: listedModule{Version: "v1.2.0", Versions: []string{"v1.2.0", "v1.3.0-rc.1"}},
@@ -224,7 +239,26 @@ func TestAssess(t *testing.T) {
 		"first-party at an untagged commit": {
 			dep:    dependency{Kind: kindRequire, Module: "github.com/jeremyhahn/go-a", Path: "github.com/jeremyhahn/go-a", Version: "v0.3.1-0.20260101000000-abcdefabcdef"},
 			mod:    listedModule{Version: "v0.3.1-0.20260101000000-abcdefabcdef", Versions: []string{"v0.3.0-alpha"}},
-			latest: "v0.3.0-alpha", behind: true,
+			latest: "v0.3.0-alpha", untagged: true,
+		},
+		"first-party at an untagged commit below a later tag": {
+			dep:    dependency{Kind: kindRequire, Module: "github.com/jeremyhahn/go-a", Path: "github.com/jeremyhahn/go-a", Version: "v0.3.1-0.20260101000000-abcdefabcdef"},
+			mod:    listedModule{Version: "v0.3.1-0.20260101000000-abcdefabcdef", Versions: []string{"v0.3.0-alpha", "v0.4.0-alpha"}},
+			latest: "v0.4.0-alpha", behind: true,
+		},
+		"third-party at an untagged commit above its highest tag": {
+			dep:    dependency{Kind: kindRequire, Module: "example.com/a", Path: "example.com/a", Version: "v1.3.1-0.20260101000000-abcdefabcdef"},
+			mod:    listedModule{Version: "v1.3.1-0.20260101000000-abcdefabcdef", Versions: []string{"v1.2.0", "v1.3.0"}},
+			latest: "v1.3.1-0.20260101000000-abcdefabcdef",
+		},
+		"replace at a published prerelease above the highest release": {
+			dep:    dependency{Kind: kindReplace, Module: "example.com/a", Path: "example.com/a", Version: "v1.4.0-rc.1"},
+			mod:    listedModule{Version: "v1.0.0", Versions: []string{"v1.3.0", "v1.4.0-rc.1"}},
+			latest: "v1.3.0",
+		},
+		"the order of the listing does not matter": {
+			dep: first, mod: listedModule{Version: "v0.3.0-alpha", Versions: []string{"v0.10.0-alpha", "v0.9.0-alpha", "v0.3.0-alpha"}},
+			latest: "v0.10.0-alpha", behind: true,
 		},
 		"replace behind the highest release, prerelease ignored": {
 			dep: replace, mod: listedModule{Version: "v1.0.0", Versions: []string{"v1.2.0", "v1.3.0", "v1.4.0-rc.1"}},
@@ -247,6 +281,7 @@ func TestAssess(t *testing.T) {
 			assert.False(t, f.Unused)
 			assert.Equal(t, tc.latest, f.Latest)
 			assert.Equal(t, tc.behind, f.Behind)
+			assert.Equal(t, tc.untagged, f.Untagged)
 		})
 	}
 }
@@ -275,10 +310,10 @@ func TestRunFailsOnUndocumentedLag(t *testing.T) {
 
 	assert.Equal(t, exitUndocumented, code)
 	file := filepath.Join("testdata", "fail", "go.mod")
-	assert.Contains(t, stderr, file+":14: example.com/behind v1.2.0 is behind latest v1.3.0 and its require line carries no reason comment")
+	assert.Contains(t, stderr, file+":14: example.com/behind v1.2.0 is behind latest v1.3.0 and its require line carries no held: <reason> comment")
 	assert.Contains(t, stderr, "example.com/pseudo v0.0.0-20250101000000-abcdefabcdef is behind latest v0.0.0-20260101000000-123456123456")
 	assert.Contains(t, stderr, "github.com/jeremyhahn/go-lib v0.3.0-alpha is behind latest v0.4.0-alpha")
-	assert.Contains(t, stderr, "deps-check: FAILED: 3 module(s) behind latest without a go.mod reason comment")
+	assert.Contains(t, stderr, "deps-check: FAILED: 3 module(s) behind latest without a go.mod held: <reason> comment")
 	assert.NotContains(t, stderr, "example.com/current")
 	assert.NotContains(t, stdout, "fresh:", "a release older than 7 days still fails")
 	assert.NotContains(t, stderr, "go-latest")
@@ -440,6 +475,87 @@ func TestAssessReleaseAge(t *testing.T) {
 	}
 }
 
+func TestHeldReason(t *testing.T) {
+	cases := map[string]string{
+		"held: v2 drops Foo": "v2 drops Foo",
+		"held:v2 drops Foo":  "v2 drops Foo",
+		"held:":              "",
+		"held:   ":           "",
+		"held":               "",
+		"v2 drops Foo":       "",
+		"not held: v2":       "",
+		"":                   "",
+	}
+	for comment, want := range cases {
+		assert.Equal(t, want, heldReason(comment), "comment %q", comment)
+	}
+}
+
+// TestRunPolicy checks what holds a line and what does not, on direct and
+// indirect requires, and the message for an unpublished first-party version.
+func TestRunPolicy(t *testing.T) {
+	code, stdout, stderr := runFixture(t, fixtureSource{goproxy: "direct"}, "testdata/policy")
+
+	assert.Equal(t, exitUndocumented, code)
+	for _, module := range []string{"free", "bare", "apart", "lagging"} {
+		assert.Contains(t, stderr, "example.com/"+module+" v1.0.0 is behind latest v1.1.0")
+	}
+	assert.Contains(t, stderr, "FAILED: 4 module(s) behind latest")
+	assert.Contains(t, stderr, "github.com/jeremyhahn/go-commit v0.3.1-0.20261001000000-abcdefabcdef is not a published release and is above the highest one, v0.3.0-alpha")
+	assert.Contains(t, stderr, "FAILED: 1 module(s) at an unpublished version")
+	assert.NotContains(t, stderr, "go-pinned")
+	assert.Contains(t, stdout, "held: example.com/above v1.0.0, latest v1.1.0: v1.1 drops the Foo API")
+	assert.Contains(t, stdout, "held: example.com/parent v1.0.0, latest v1.1.0: example.com/above needs v1.0")
+	assert.Contains(t, stdout, "held: github.com/jeremyhahn/go-pinned v0.3.1-0.20261001000000-abcdefabcdef, latest v0.3.0-alpha: the fix has no tag yet")
+}
+
+// TestRunLooksUpTheReleaseTime: go-lib's highest tag is no Update answer,
+// so its age comes from a look-up of that exact version.
+func TestRunLooksUpTheReleaseTime(t *testing.T) {
+	const lib = "github.com/jeremyhahn/go-lib"
+	answer := func(released time.Time, err error, asked *[]string) fixtureSource {
+		return fixtureSource{goproxy: "direct", released: func(path, version string) (time.Time, error) {
+			*asked = append(*asked, path+"@"+version)
+			return released, err
+		}}
+	}
+
+	t.Run("fresh", func(t *testing.T) {
+		var asked []string
+		code, stdout, stderr := runFixture(t, answer(testNow.Add(-6*24*time.Hour), nil, &asked), "testdata/fail")
+		assert.Equal(t, exitUndocumented, code)
+		assert.Equal(t, []string{lib + "@v0.4.0-alpha"}, asked)
+		assert.Contains(t, stdout, "fresh: "+lib+" v0.3.0-alpha, latest v0.4.0-alpha released 2026-10-14")
+		assert.NotContains(t, stderr, lib)
+	})
+	t.Run("old", func(t *testing.T) {
+		var asked []string
+		_, _, stderr := runFixture(t, answer(oldRelease, nil, &asked), "testdata/fail")
+		assert.Contains(t, stderr, lib+" v0.3.0-alpha is behind latest v0.4.0-alpha")
+	})
+	t.Run("failed", func(t *testing.T) {
+		var asked []string
+		code, _, stderr := runFixture(t, answer(time.Time{}, errors.New("410 Gone"), &asked), "testdata/fail")
+		assert.Equal(t, exitLookup, code)
+		assert.Contains(t, stderr, "cannot look up the latest version of "+lib+"@v0.4.0-alpha: its release time: 410 Gone")
+		assert.NotContains(t, stderr, lib+" v0.3.0-alpha is behind")
+	})
+}
+
+func TestDecodeReleaseTime(t *testing.T) {
+	got, err := decodeReleaseTime("dir", []byte(`{"Path": "example.com/a", "Version": "v1.0.0", "Time": "2026-09-01T12:00:00Z"}`))
+	require.NoError(t, err)
+	assert.True(t, time.Date(2026, time.September, 1, 12, 0, 0, 0, time.UTC).Equal(got))
+
+	for name, out := range map[string]string{"no time": `{"Path": "example.com/a"}`, "garbage": "not json"} {
+		t.Run(name, func(t *testing.T) {
+			_, err := decodeReleaseTime("dir", []byte(out))
+			var listErr *ListOutputError
+			require.ErrorAs(t, err, &listErr)
+		})
+	}
+}
+
 func TestReportFreshRelease(t *testing.T) {
 	sixDays := testNow.Add(-6 * 24 * time.Hour)
 	dep := dependency{Kind: kindRequire, File: "go.mod", Line: 7, Module: "example.com/a", Path: "example.com/a", Version: "v1.2.0"}
@@ -460,7 +576,7 @@ func TestReportFreshRelease(t *testing.T) {
 		"old with no reason fails": {
 			finding: finding{Dep: dep, Latest: "v1.3.0", Behind: true, Released: testNow.Add(-freshWindow)},
 			code:    exitUndocumented,
-			stderr:  "go.mod:7: example.com/a v1.2.0 is behind latest v1.3.0 and its require line carries no reason comment",
+			stderr:  "go.mod:7: example.com/a v1.2.0 is behind latest v1.3.0 and its require line carries no held: <reason> comment",
 		},
 		"fresh with a reason stays held": {
 			finding: finding{Dep: held, Latest: "v1.3.0", Behind: true, Fresh: true, Released: sixDays},
