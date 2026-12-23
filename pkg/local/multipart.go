@@ -439,29 +439,23 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	// Same per-key hold as PutWithMetadata: the data and its at-rest key ID
 	// are saved together (#243).
 	defer l.lockKey(name)()
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, in)
-		size = n
-		return werr
-	}); err != nil {
-		return err
-	}
-
-	md := multipart.CloneMetadata(rec.Metadata)
-	md.Size = size
-	md.LastModified = time.Now()
-	if info, err := root.Stat(name); err == nil {
-		md.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
-	}
-	if enc != nil {
-		if md.Custom == nil {
-			md.Custom = make(map[string]string)
+	md, err := l.writeObjectAndMetadata(root, key, func(w io.Writer) (int64, error) {
+		return io.Copy(w, in)
+	}, func(size int64, modTime time.Time) *common.Metadata {
+		md := multipart.CloneMetadata(rec.Metadata)
+		md.Size = size
+		md.LastModified = time.Now()
+		md.ETag = fmt.Sprintf("%d-%d", modTime.Unix(), size)
+		if enc != nil {
+			if md.Custom == nil {
+				md.Custom = make(map[string]string)
+			}
+			md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
+			md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
 		}
-		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
-		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
-	}
-	if err := l.saveMetadata(key, md); err != nil {
+		return md
+	})
+	if err != nil {
 		return err
 	}
 

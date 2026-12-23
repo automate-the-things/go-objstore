@@ -358,41 +358,36 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	// write's at-rest key ID (#243).
 	defer l.lockKey(name)()
 
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, dataToWrite)
-		size = n
-		return werr
-	}); err != nil {
-		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
-		return err
-	}
-
-	// Create or update metadata
+	// The data and its sidecar are published together, after the metadata
+	// validates, so a failure leaves the old version and its key ID intact.
 	if metadata == nil {
 		metadata = &common.Metadata{}
 	}
-	metadata.Size = size
-	metadata.LastModified = time.Now()
-
-	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
-	if err == nil {
-		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
-	}
-
-	// Add at-rest encryption metadata if encrypted
-	// Use separate field names to avoid conflict with client-side DEK encryption
-	if encrypter != nil {
-		if metadata.Custom == nil {
-			metadata.Custom = make(map[string]string)
+	if metadata.Custom != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return err
 		}
-		metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
-		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
 	}
-
-	if err := l.saveMetadata(key, metadata); err != nil {
-		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
+	var size int64
+	if _, err := l.writeObjectAndMetadata(root, key, func(w io.Writer) (int64, error) {
+		return io.Copy(w, dataToWrite)
+	}, func(n int64, modTime time.Time) *common.Metadata {
+		size = n
+		metadata.Size = n
+		metadata.LastModified = time.Now()
+		metadata.ETag = fmt.Sprintf("%d-%d", modTime.Unix(), n)
+		// Add at-rest encryption metadata if encrypted. Separate field
+		// names avoid a conflict with client-side DEK encryption.
+		if encrypter != nil {
+			if metadata.Custom == nil {
+				metadata.Custom = make(map[string]string)
+			}
+			metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
+			metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
+		}
+		return metadata
+	}); err != nil {
+		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
 
@@ -1221,53 +1216,85 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 }
 
 func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
-	// A target that is a symlink leading out of the root is refused. The
-	// rename below would only replace the link, but the caller asked to
-	// write through it, which the root forbids.
-	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-
-	dir := filepath.Dir(name)
-	tmp, tmpName, err := createObjectTemp(root, mu, dir, makeDirs)
+	st, err := stageAtomic(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
 	}
+	defer st.discard()
+	if err := st.publish(); err != nil {
+		return err
+	}
+	return syncDir(root, filepath.Dir(name))
+}
 
-	// Ensure the temp file is cleaned up unless it was successfully renamed.
-	committed := false
+// stagedFile is a temp file written and synced next to its target and not
+// yet published under the target name.
+type stagedFile struct {
+	root      *os.Root
+	tmp, name string
+	done      bool
+}
+
+// stageAtomic writes a temp file next to name with write, sets its mode,
+// syncs and closes it. publish renames it over name; discard removes it.
+func stageAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (*stagedFile, error) {
+	// A target that is a symlink leading out of the root is refused. The
+	// rename would only replace the link, but the caller asked to write
+	// through it, which the root forbids.
+	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	tmp, tmpName, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
 	defer func() {
-		if !committed {
+		if !ok {
 			_ = tmp.Close()
 			_ = root.Remove(tmpName)
 		}
 	}()
 
 	if err := write(tmp); err != nil {
-		return err
+		return nil, err
 	}
-
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return err
+		return nil, err
 	}
-
 	// Flush file contents to stable storage before the rename so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return err
+		return nil, err
 	}
-
 	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	ok = true
+	return &stagedFile{root: root, tmp: tmpName, name: name}, nil
+}
+
+// publish renames the staged file over its target.
+func (s *stagedFile) publish() error {
+	if err := s.root.Rename(s.tmp, s.name); err != nil {
 		return err
 	}
+	s.done = true
+	return nil
+}
 
-	if err := root.Rename(tmpName, name); err != nil {
-		return err
+// discard removes the staged file unless it was published.
+func (s *stagedFile) discard() {
+	if !s.done {
+		_ = s.root.Remove(s.tmp)
 	}
-	committed = true
+}
 
-	// Fsync the parent directory so the rename is durable on the inode level.
+// syncDir fsyncs the directory dir so a rename in it is durable on the
+// inode level.
+func syncDir(root *os.Root, dir string) error {
 	d, err := root.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// A concurrent delete removed the renamed file and pruned the now
@@ -1282,6 +1309,69 @@ func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode,
 		return err
 	}
 	return d.Close()
+}
+
+// writeObjectAndMetadata replaces the data file of key and its sidecar as
+// one version: the data and the sidecar are both staged first, so a write,
+// validation or marshal failure leaves the old version untouched. Then the
+// sidecar is published and the data after it; if the data cannot be
+// published the old sidecar is put back. So the stored at-rest key ID always
+// belongs to the bytes on disk (#243). metadataFor builds the metadata from
+// the size and modification time of the staged data. The caller holds the
+// key's lock.
+func (l *Local) writeObjectAndMetadata(root *os.Root, key string, write func(io.Writer) (int64, error), metadataFor func(size int64, modTime time.Time) *common.Metadata) (*common.Metadata, error) {
+	name := rootName(key)
+	var size int64
+	data, err := stageAtomic(root, &l.pruneMu, name, 0644, true, func(w io.Writer) error {
+		n, werr := write(w)
+		size = n
+		return werr
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer data.discard()
+
+	modTime := time.Now()
+	if info, err := root.Stat(data.tmp); err == nil {
+		modTime = info.ModTime()
+	}
+	md := metadataFor(size, modTime)
+	if md.Custom != nil {
+		if err := common.ValidateMetadata(md.Custom); err != nil {
+			return nil, err
+		}
+	}
+	buf, err := json.Marshal(md)
+	if err != nil {
+		return nil, err
+	}
+	sidecar, err := stageAtomic(root, &l.pruneMu, name+metadataSuffix, 0600, true, func(w io.Writer) error {
+		_, werr := w.Write(buf)
+		return werr
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer sidecar.discard()
+
+	old, oldErr := root.ReadFile(sidecar.name)
+	if err := sidecar.publish(); err != nil {
+		return nil, err
+	}
+	if err := data.publish(); err != nil {
+		switch {
+		case oldErr == nil:
+			_ = writeFileAtomic(root, sidecar.name, 0600, func(w io.Writer) error {
+				_, werr := w.Write(old)
+				return werr
+			})
+		case errors.Is(oldErr, fs.ErrNotExist):
+			_ = root.Remove(sidecar.name)
+		}
+		return nil, err
+	}
+	return md, syncDir(root, filepath.Dir(name))
 }
 
 // formatBytes formats a byte count as a human-readable string
