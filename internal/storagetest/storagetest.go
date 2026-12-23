@@ -111,7 +111,18 @@ func Run(t *testing.T, newStorage StoreFactory) {
 		isErr(t, err, common.ErrKeyNotFound, "GetWithContext")
 		err = s.UpdateMetadata(ctx, "missing", &common.Metadata{ContentType: "text/plain"})
 		isErr(t, err, common.ErrKeyNotFound, "UpdateMetadata")
-		isErr(t, s.Delete("missing"), common.ErrKeyNotFound, "Delete")
+	})
+
+	// Object stores delete an absent key silently, filesystem-like backends
+	// report it; a caller can rely only on the key being absent afterwards.
+	t.Run("delete of a missing key leaves it absent", func(t *testing.T) {
+		s := newStorage(t)
+		if err := s.Delete("missing"); err != nil {
+			isErr(t, err, common.ErrKeyNotFound, "Delete")
+		}
+		ok, err := s.Exists(ctx, "missing")
+		noErr(t, err, "exists")
+		equal(t, ok, false, "Exists after Delete")
 	})
 
 	t.Run("exists", func(t *testing.T) {
