@@ -72,6 +72,12 @@ func ArchiveCopy(ctx context.Context, key string, data io.Reader, metadata *Meta
 	if !hasClientEncryption(metadata) {
 		return destination.Put(key, data)
 	}
+	// The encryption wrapper would encrypt the ciphertext again under its own
+	// key and replace encryption_key_id with that key, so the copy could
+	// never be decrypted (#243).
+	if _, wrapped := destination.(*encryptedStorage); wrapped {
+		return fmt.Errorf("%w: %s (destination is an encrypted storage wrapper)", ErrArchiveMetadataUnsupported, key)
+	}
 	md, ok := destination.(metadataArchiver)
 	if !ok {
 		return fmt.Errorf("%w: %s (destination %T)", ErrArchiveMetadataUnsupported, key, destination)

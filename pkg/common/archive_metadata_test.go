@@ -175,6 +175,23 @@ func TestArchiveMetadataUnsupportedClassify(t *testing.T) {
 	}
 }
 
+
+// TestArchiveCopyRefusesEncryptedWrapperDestination: client-encrypted data is
+// not written through another encryption wrapper, which would encrypt it again
+// and overwrite its key ID (#243).
+func TestArchiveCopyRefusesEncryptedWrapperDestination(t *testing.T) {
+	under := newMockUnderlyingStorage()
+	dest := NewEncryptedStorage(under, newKeyedFactory("keyB"))
+	md := &Metadata{Custom: map[string]string{"encryption_key_id": "keyA", "encryption_algorithm": "test-keyed"}}
+	err := ArchiveCopy(context.Background(), "obj", strings.NewReader("ENC[keyA]:x"), md, dest)
+	if !errors.Is(err, ErrArchiveMetadataUnsupported) {
+		t.Fatalf("err = %v, want ErrArchiveMetadataUnsupported", err)
+	}
+	if len(under.data) != 0 {
+		t.Fatalf("destination written: %v", under.data)
+	}
+}
+
 func TestArchiveCopyNilDestination(t *testing.T) {
 	if err := ArchiveCopy(context.Background(), "k", strings.NewReader("x"), nil, nil); !errors.Is(err, ErrArchiveDestinationNil) {
 		t.Fatalf("err = %v", err)
