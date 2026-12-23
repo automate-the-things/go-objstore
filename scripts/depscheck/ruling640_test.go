@@ -398,6 +398,26 @@ func TestBump(t *testing.T) {
 		code, _, _ := runTools(t, toolset{src: fixtureSource{goproxy: "off"}}, "-bump", "testdata/fail")
 		assert.Equal(t, exitLookup, code)
 	})
+	t.Run("a module with a failed lookup is not edited", func(t *testing.T) {
+		edit := &fakeEditor{}
+		code, stdout, stderr := runTools(t, toolset{src: fixtureSource{goproxy: "direct"}, edit: edit}, "-bump", "testdata/lookup")
+		assert.Equal(t, exitLookup, code)
+		assert.Empty(t, edit.gets, "example.com/behind lags, but the module is not edited")
+		assert.Equal(t, 0, edit.tidy)
+		assert.Empty(t, stdout)
+		assert.Contains(t, stderr, "cannot look up the latest version of github.com/jeremyhahn/go-private: git ls-remote -q origin: exit status 128")
+	})
+	t.Run("an unpublished version above the highest tag stays", func(t *testing.T) {
+		edit := &fakeEditor{}
+		code, _, stderr := runTools(t, toolset{src: fixtureSource{goproxy: "direct"}, edit: edit}, "-bump", "testdata/policy")
+		assert.Equal(t, exitOK, code, stderr)
+		assert.Equal(t, []string{
+			"testdata/policy example.com/free@v1.1.0",
+			"testdata/policy example.com/bare@v1.1.0",
+			"testdata/policy example.com/apart@v1.1.0",
+			"testdata/policy example.com/lagging@v1.1.0",
+		}, edit.gets)
+	})
 	for _, extra := range [][]string{{"-base", "abc"}, {"-vuln"}} {
 		t.Run("-bump with "+extra[0], func(t *testing.T) {
 			code, _, stderr := runTools(t, toolset{}, append(append([]string{"-bump"}, extra...), "testdata/fail")...)
@@ -435,6 +455,15 @@ func TestReportUntouchedVersusFresh(t *testing.T) {
 	code := report([]finding{{Dep: dep, Behind: true, Latest: "v1.1.0", Untouched: true}}, nil, &stdout, &stderr)
 	assert.Equal(t, exitOK, code)
 	assert.Equal(t, "go.mod:3: behind, untouched by this change: m v1.0.0, latest v1.1.0: reported, not failed (ruling 640)\n", strings.SplitAfter(stdout.String(), "\n")[0])
+	assert.Empty(t, stderr.String())
+}
+
+func TestReportUntouchedUntagged(t *testing.T) {
+	dep := dependency{File: "go.mod", Line: 3, Kind: kindRequire, Module: "m", Path: "m", Version: "v1.0.1-0.20260101000000-abcdefabcdef"}
+	var stdout, stderr bytes.Buffer
+	code := report([]finding{{Dep: dep, Untagged: true, Latest: "v1.0.0", Untouched: true}}, nil, &stdout, &stderr)
+	assert.Equal(t, exitOK, code)
+	assert.Contains(t, stdout.String(), "go.mod:3: not a published release, untouched by this change: m v1.0.1-0.20260101000000-abcdefabcdef, highest release v1.0.0")
 	assert.Empty(t, stderr.String())
 }
 

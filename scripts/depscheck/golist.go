@@ -32,10 +32,13 @@ type moduleUpdate struct {
 	Time    time.Time
 }
 
-// moduleSource answers the two questions deps-check asks the go command.
+// moduleSource answers the questions deps-check asks the go command.
 type moduleSource interface {
 	GoProxy(dir string) (string, error)
 	List(dir string, modules []string) (map[string]listedModule, error)
+	// ReleaseTime is when path@version was released. A version whose time
+	// is unknown is an error, never a zero time.
+	ReleaseTime(dir, path, version string) (time.Time, error)
 }
 
 // goCommand is the moduleSource that runs the go command.
@@ -59,6 +62,27 @@ func (g goCommand) List(dir string, modules []string) (map[string]listedModule, 
 		return nil, err
 	}
 	return decodeList(dir, bytes.NewReader(out))
+}
+
+// ReleaseTime runs `go list -m -json path@version`.
+func (g goCommand) ReleaseTime(dir, path, version string) (time.Time, error) {
+	out, err := g.run(dir, "list", "-m", "-json", path+"@"+version)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return decodeReleaseTime(dir, out)
+}
+
+// decodeReleaseTime reads the Time of one `go list -m -json` entry.
+func decodeReleaseTime(dir string, out []byte) (time.Time, error) {
+	var m struct{ Time time.Time }
+	if err := json.Unmarshal(out, &m); err != nil {
+		return time.Time{}, &ListOutputError{Dir: dir, Err: err}
+	}
+	if m.Time.IsZero() {
+		return time.Time{}, &ListOutputError{Dir: dir, Err: errNoReleaseTime}
+	}
+	return m.Time, nil
 }
 
 func (g goCommand) run(dir string, args ...string) ([]byte, error) {

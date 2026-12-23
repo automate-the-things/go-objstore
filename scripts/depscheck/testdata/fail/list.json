@@ -1,4 +1,9 @@
 {
+	"Path": "example.com/dep",
+	"Version": "v1.0.0",
+	"Versions": ["v1.0.0"]
+}
+{
 	"Path": "example.com/forked",
 	"Version": "v1.0.0",
 	"Replace": {
