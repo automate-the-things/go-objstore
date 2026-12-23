@@ -126,7 +126,6 @@ func TestAtRestReadUsesRecordedKeyID(t *testing.T) {
 	}
 }
 
-
 // A put that fails on its metadata after an at-rest key rotation leaves the
 // old bytes and the old key ID: the new ciphertext is never published with
 // the old key ID in the sidecar (#243).
@@ -158,7 +157,6 @@ func TestAtRestFailedPutKeepsOldVersion(t *testing.T) {
 		t.Fatalf("key id = %q, want A", id)
 	}
 }
-
 
 // dataArchiver records what Archive copies.
 type dataArchiver struct {

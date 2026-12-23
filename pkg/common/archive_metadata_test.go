@@ -166,7 +166,6 @@ func TestHasClientEncryptionCanonicalKeys(t *testing.T) {
 	}
 }
 
-
 // TestArchiveMetadataUnsupportedClassify: the refusal is a missing
 // capability of the destination, not an internal error.
 func TestArchiveMetadataUnsupportedClassify(t *testing.T) {
@@ -174,7 +173,6 @@ func TestArchiveMetadataUnsupportedClassify(t *testing.T) {
 		t.Fatalf("Classify = %v, want CodeUnimplemented", got)
 	}
 }
-
 
 // TestArchiveCopyRefusesEncryptedWrapperDestination: client-encrypted data is
 // not written through another encryption wrapper, which would encrypt it again
