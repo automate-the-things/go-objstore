@@ -71,8 +71,11 @@ with the factory only when the binary is built with their tag:
 | `glacier` | `glacier` |
 | `azurearchive` | `azurearchive` |
 
-A backend whose tag was not set is unknown to the factory:
-`factory.NewStorage` returns `factory.ErrUnknownBackend` for it.
+`factory.NewStorage` returns `factory.ErrUnknownBackend` for `s3`, `gcs` or
+`azure` when its tag was not set. `glacier` and `azurearchive` are archive-only:
+`factory.NewStorage` returns `factory.ErrArchiveOnlyBackend` for them whatever
+the tags, and `factory.NewArchiver` returns `factory.ErrUnknownArchiver` for one
+whose tag was not set.
 
 ## Usage Examples
 
