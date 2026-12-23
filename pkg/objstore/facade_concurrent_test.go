@@ -199,7 +199,9 @@ func TestConcurrentRoutedOperations(t *testing.T) {
 	const workers = 16
 	errCh := make(chan error, workers*16)
 	report := func(n int, op string, err error) {
-		if err != nil && !errors.Is(err, common.ErrKeyNotFound) {
+		// Every goroutine works on its own keys, so no operation may fail:
+		// a not-found error means a call was routed to the wrong backend.
+		if err != nil {
 			errCh <- fmt.Errorf("goroutine %d %s: %w", n, op, err)
 		}
 	}
@@ -278,8 +280,8 @@ func TestConcurrentRoutedOperations(t *testing.T) {
 			t.Errorf("key %s found on the other backend (exists=%v, err=%v)", key, ok, err)
 		}
 		_, deleted, _ := keyRef(n, "")
-		if ok, _ := want.Exists(ctx, deleted); ok {
-			t.Errorf("key %s still exists after DeleteWithContext", deleted)
+		if ok, err := want.Exists(ctx, deleted); err != nil || ok {
+			t.Errorf("key %s not deleted by DeleteWithContext (exists=%v, err=%v)", deleted, ok, err)
 		}
 	}
 }
