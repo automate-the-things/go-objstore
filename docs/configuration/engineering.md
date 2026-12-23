@@ -1,6 +1,6 @@
 # Configuration: Engineering
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Implementation contract for `internal/serverconfig`. Design is in [architecture.md](architecture.md); the keys are in [servers.md](servers.md).
@@ -9,12 +9,15 @@ Implementation contract for `internal/serverconfig`. Design is in [architecture.
 
 | Symbol | File | Role |
 |---|---|---|
-| `Config` | `config.go` | Root struct: `GRPCConfig`, `RESTConfig`, `QUICConfig`, `MCPConfig`, `UnixConfig`, `RateLimitConfig`, `AuditConfig`, plus backend and path. |
+| `Config` | `config.go` | Root struct: `GRPCConfig`, `RESTConfig`, `QUICConfig`, `MCPConfig`, `UnixConfig`, `RateLimitConfig`, `AuditConfig`, `ArchiveConfig`, `AuthConfig`, `ReplicationConfig`, plus backend and path. |
 | `Defaults`, `RESTServerDefaults`, `QUICServerDefaults` | `config.go` | Defaults layers for the combined binary and the standalone REST and QUIC binaries. |
 | `Config.RESTAddr`, `Config.MCPMode`, `Config.Validate` | `config.go` | Joined REST address (IPv6 literals bracketed), MCP mode, cross-field validation. |
+| `Config.Middleware`, `Config.RESTServerConfig`, `Config.QUICOptions`, `Config.GRPCTLSEnabled` | `options.go` | Transport options built from the resolved `Config`. |
+| `Config.Authorizer`, `Config.CertAuthenticator`, `AuthConfig.Enabled` | `auth.go` | Mutual TLS authenticator and role authorizer built from `auth.*`. |
+| `Config.EnableReplication` | `replication.go` | Turns replication on for the server's backend. |
 | `Load(name, args, defaults, bind)` | `loader.go` | Resolves flags, environment and file into a validated `*Config`. |
 | `BindFunc` | `loader.go` | Registers a binary's flags on a `flag.FlagSet`. |
-| `EnvPrefix`, `EnvVar` | `loader.go` | `OBJSTORE_` and key-to-variable mapping (upper case, `.` to `_`). |
+| `EnvPrefix`, `EnvVar` | `loader.go` | `OBJSTORE` and key-to-variable mapping (upper case, `.` to `_`). |
 | `BindServerFlags`, `BindGRPCServerFlags`, `BindRESTServerFlags`, `BindQUICServerFlags`, `BindMCPServerFlags` | `flags.go` | Per-binary flag sets. |
 
 ## Invariants
@@ -32,7 +35,7 @@ Implementation contract for `internal/serverconfig`. Design is in [architecture.
 | `*FlagError` | Command-line parse failure. |
 | `*ConfigFileError` | The named file cannot be read or parsed. |
 | `*DecodeError` | Unknown key or mistyped value. |
-| `*InvalidSettingError` | A validation failure; several are joined so all are reported at once (port outside 0-65535, address not `host:port`, TLS certificate without key or key without certificate, MCP mode other than `stdio` or `http`). `Validate` does not require a QUIC key pair or `self_signed`: with neither, it passes, the combined server logs a warning and skips QUIC, and the standalone QUIC server exits in `main`. |
+| `*InvalidSettingError` | A validation failure; several are joined so all are reported at once (port outside 0-65535, address not `host:port`, TLS certificate without key or key without certificate, MCP mode other than `stdio` or `http`, gRPC message size outside 1 MiB-2147483647, `local` backend without a path, inconsistent `auth` section). `Validate` does not require a QUIC key pair or `self_signed`: with neither, it passes, the combined server logs a warning and skips QUIC, and the standalone QUIC server exits in `main`. |
 | `*TLSCredentialsError` | A configured TLS key pair cannot be loaded; the transport does not start. |
 | `flag.ErrHelp` | `-h` or `-help`, returned unwrapped. |
 
