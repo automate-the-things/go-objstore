@@ -1,6 +1,6 @@
 # Usage: Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 How applications consume go-objstore: as a Go library, through the `objstore` CLI, or through a server binary. Deeper design is in [../architecture/](../architecture/README.md).
@@ -22,7 +22,7 @@ Every mode ends at the same `common.Storage` interface, so a backend behaves the
 1. The caller supplies a key, or a `backend:key` reference naming a backend (a bare key uses the default backend).
 2. The facade validates the key, prefix or backend name (`validation` package) before any backend call.
 3. The facade resolves the backend and calls its `common.Storage` method.
-4. The backend talks to its store (local filesystem, S3, GCS, Azure, MinIO, Glacier); see [../backends/](../backends/README.md).
+4. The backend talks to its store (memory, local filesystem, S3 or an S3-compatible endpoint, GCS, Azure Blob); see [../backends/](../backends/README.md).
 
 The facade is a process-wide singleton guarded by a mutex; `Initialize` runs once, `Reset` clears it for tests.
 
