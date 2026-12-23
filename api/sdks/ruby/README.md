@@ -1,38 +1,20 @@
 # ObjectStore Ruby SDK
 
-A comprehensive Ruby SDK for go-objstore supporting REST, gRPC, QUIC/HTTP3, MCP, and Unix socket transports.
+> **Status: NORMATIVE** · Scope: go-objstore Ruby SDK · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Features
-
-- Support for multiple transports: REST, gRPC, QUIC/HTTP3, MCP (Model Context Protocol), and Unix domain socket
-- App-layer authentication: `token` (Bearer), `tenant_id` (X-Tenant-ID), and arbitrary `headers` on REST/QUIC/MCP; gRPC metadata on gRPC; peer-cred on Unix
-- Unified client interface with runtime protocol switching
-- **Streaming support for large files** - Memory-efficient uploads and downloads
-- Complete API coverage for all go-objstore operations
-- Comprehensive error handling with input validation
-- **Full YARD documentation** - Complete API reference with examples
-- Full test coverage (95%+)
-- Docker-based integration tests
-- Type-safe models for requests and responses
+Ruby client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, MCP and a Unix socket. Requires Ruby 2.7 or later.
 
 ## Installation
 
-Add this line to your application's Gemfile:
+Add the gem to your Gemfile from the repository:
 
 ```ruby
-gem 'objstore'
+gem 'objstore', git: 'https://github.com/jeremyhahn/go-objstore.git', glob: 'api/sdks/ruby/*.gemspec'
 ```
-
-And then execute:
 
 ```bash
 bundle install
-```
-
-Or install it yourself as:
-
-```bash
-gem install objstore
 ```
 
 ## Quick Start
@@ -75,11 +57,11 @@ puts "Deleted: #{response.success?}"
 
 | Protocol | Symbol | Default Port | Notes |
 |----------|--------|-------------|-------|
-| REST (HTTP/1.1) | `:rest` | 8080 | Default |
-| gRPC | `:grpc` | 50051 | Requires grpc gem |
-| QUIC/HTTP3 | `:quic` | 4433 | Falls back to HTTP/1.1 |
+| REST | `:rest` | 8080 | Default |
+| gRPC | `:grpc` | 50051 | TLS with `use_ssl: true` |
+| QUIC/HTTP3 | `:quic` | 4433 | `MISSING`: the class sends HTTP/1.1 over TCP, and the server's QUIC listener is UDP only |
 | MCP (HTTP JSON-RPC) | `:mcp` | 8081 | Model Context Protocol |
-| Unix socket (JSON-RPC) | `:unix` | — | Local socket only |
+| Unix socket (JSON-RPC) | `:unix` | none | Path in `socket_path`, default `/tmp/objstore.sock` |
 
 ```ruby
 # REST (default)
@@ -88,32 +70,34 @@ client = ObjectStore::Client.new(protocol: :rest, port: 8080)
 # gRPC
 client = ObjectStore::Client.new(protocol: :grpc, port: 50051)
 
-# QUIC/HTTP3 (defaults to port 4433 with SSL)
-client = ObjectStore::Client.new(protocol: :quic)
-
-# MCP — HTTP POST JSON-RPC 2.0
+# MCP: HTTP POST JSON-RPC 2.0
 client = ObjectStore::Client.new(protocol: :mcp, port: 8081)
 
-# Unix domain socket — newline-delimited JSON-RPC 2.0
-client = ObjectStore::Client.new(protocol: :unix, socket_path: "/tmp/objstore.sock")
+# Unix domain socket: newline-delimited JSON-RPC 2.0
+client = ObjectStore::Client.new(protocol: :unix, socket_path: "/var/run/objstore.sock")
 
 # Switch transport at runtime
 client.switch_protocol(:mcp, port: 8081)
 client.switch_protocol(:unix)
 ```
 
+The server's default socket is `/var/run/objstore.sock`, which differs from the client's default. Pass `socket_path`.
+
+The constructor is `ObjectStore::Client.new(protocol: :rest, host: "localhost", port: nil, use_ssl: false, timeout: 30, token: nil, headers: {}, tenant_id: nil, socket_path: "/tmp/objstore.sock")`. `timeout` is in seconds. Certificates are verified against the system trust store; no transport takes a client certificate. Failed calls are not retried; the MCP and Unix socket clients reconnect once when the server has closed an idle connection.
+
 ### App-Layer Authentication
 
 When a `token`, `tenant_id`, or custom `headers` are provided they are
-threaded into every request automatically.
+sent with every request. The go-objstore server binaries authenticate by client
+certificate and do not read a bearer token, so these fields serve a proxy in front
+of the server, or a server that embeds its own authenticator.
 
 | Transport | Token | Tenant ID | Custom Headers |
 |-----------|-------|-----------|----------------|
 | REST | `Authorization: Bearer <token>` | `X-Tenant-ID` | HTTP headers |
-| QUIC | `Authorization: Bearer <token>` | `X-Tenant-ID` | HTTP headers |
 | MCP | `Authorization: Bearer <token>` | `X-Tenant-ID` | HTTP headers |
 | gRPC | `authorization` metadata | `x-tenant-id` metadata | gRPC metadata |
-| Unix | — (peer credential, server-side) | — | — |
+| Unix | none; the server reads the peer's user ID | none | none |
 
 ```ruby
 # All three auth params may be combined
@@ -129,23 +113,11 @@ client = ObjectStore::Client.new(
 )
 ```
 
-### Advanced Configuration
-
-```ruby
-client = ObjectStore::Client.new(
-  protocol: :rest,
-  host: "objstore.example.com",
-  port: 8080,
-  use_ssl: true,
-  timeout: 60
-)
-```
-
 ## API Reference
 
-### Streaming Operations (New!)
+### Streaming Operations
 
-For large files, use streaming operations to minimize memory usage:
+`get_stream` over REST and gRPC passes chunks to the block as they arrive. `put_stream` on every transport, and `get_stream` over MCP and the Unix socket, hold the whole object in memory.
 
 #### Streaming Upload
 
@@ -320,10 +292,9 @@ if response.healthy?
 else
   puts "Server is not healthy"
 end
-
-# Check specific service
-response = client.health(service: "storage")
 ```
+
+`healthy?` is true for `SERVING` (gRPC) and `healthy` (REST, MCP). Over the Unix socket the server answers `ok`, for which `healthy?` is false: compare `status` instead.
 
 ### Archive Operations
 
@@ -333,7 +304,7 @@ response = client.archive(
   destination_type: "glacier",
   destination_settings: {
     "region" => "us-east-1",
-    "vault" => "my-vault"
+    "vaultName" => "my-vault"
   }
 )
 
@@ -366,7 +337,8 @@ policy = ObjectStore::Models::LifecyclePolicy.new(
   action: "archive",
   destination_type: "glacier",
   destination_settings: {
-    "region" => "us-west-2"
+    "region" => "us-west-2",
+    "vaultName" => "my-vault"
   }
 )
 
@@ -425,7 +397,7 @@ policy = ObjectStore::Models::ReplicationPolicy.new(
   },
   check_interval_seconds: 3600, # Check every hour
   enabled: true,
-  replication_mode: "TRANSPARENT"
+  replication_mode: "transparent"
 )
 
 response = client.add_replication_policy(policy)
@@ -477,8 +449,11 @@ puts "Synced: #{result[:synced]}"
 puts "Deleted: #{result[:deleted]}"
 puts "Failed: #{result[:failed]}"
 puts "Bytes: #{result[:bytes_total]}"
-puts "Duration: #{result[:duration_ms]}ms"
 ```
+
+These keys apply to REST and gRPC. The elapsed time is `result[:duration_ms]`, an integer, over gRPC and `result[:duration]`, a string such as `"2.5s"`, over REST. The Unix socket client returns `:objects_synced`, `:objects_failed`, `:bytes_transferred` and `:errors`. The MCP and Unix socket clients do not send `parallel` or `worker_count`.
+
+The server binaries run neither lifecycle policies nor replication on a schedule. A sync happens only when triggered.
 
 #### Get Replication Status
 
@@ -491,7 +466,7 @@ puts "Total objects deleted: #{status.total_objects_deleted}"
 puts "Total bytes synced: #{status.total_bytes_synced}"
 puts "Total errors: #{status.total_errors}"
 puts "Last sync: #{status.last_sync_time}"
-puts "Average duration: #{status.average_sync_duration_ms}ms"
+puts "Average duration: #{status.average_sync_duration_ms}ms" # gRPC only; 0 elsewhere
 puts "Sync count: #{status.sync_count}"
 ```
 
@@ -503,8 +478,6 @@ puts "Removed: #{response[:success]}"
 ```
 
 ## Error Handling
-
-The SDK provides comprehensive error handling with input validation and descriptive error messages.
 
 ### Exception Types
 
@@ -553,9 +526,9 @@ rescue ObjectStore::Error => e
 end
 ```
 
-### Input Validation (New!)
+### Input Validation
 
-The SDK now validates inputs before making API calls:
+Inputs are validated before the call is sent:
 
 ```ruby
 # Invalid key - raises ArgumentError
@@ -600,198 +573,21 @@ rescue ArgumentError => e
 end
 ```
 
-### Best Practices
-
-```ruby
-# Validate user input before calling SDK methods
-def safe_get_object(client, key)
-  return nil if key.nil? || key.strip.empty?
-
-  begin
-    client.get(key)
-  rescue ObjectStore::NotFoundError
-    nil
-  rescue ObjectStore::Error => e
-    logger.error("Failed to get object: #{e.message}")
-    nil
-  end
-end
-
-# Use specific error handling for different scenarios
-def upload_with_retry(client, key, data, max_retries: 3)
-  retries = 0
-
-  begin
-    client.put(key, data)
-  rescue ObjectStore::TimeoutError, ObjectStore::ConnectionError => e
-    retries += 1
-    if retries < max_retries
-      sleep(2 ** retries)  # Exponential backoff
-      retry
-    else
-      raise
-    end
-  rescue ObjectStore::ValidationError => e
-    # Don't retry validation errors
-    logger.error("Validation failed: #{e.message}")
-    raise
-  end
-end
-```
-
 ## Development
 
-### Setup
+Run from `api/sdks/ruby`. The test targets need Docker.
 
-```bash
-# Install dependencies
-make install
-
-# Or manually
-bundle install
-```
-
-### Running Tests
-
-```bash
-# Run unit tests
-make test
-
-# Run tests with coverage
-make coverage
-
-# Run integration tests (requires Docker)
-make integration-test
-
-# Run all tests
-make test && make integration-test
-
-# Run linter
-make lint
-
-# Auto-fix linting issues
-make format
-```
-
-### Integration Tests with Docker
-
-The integration tests use Docker Compose to start go-objstore servers with all five transports (REST, gRPC, QUIC, MCP, Unix):
-
-```bash
-# Start Docker containers
-make docker-up
-
-# Run integration tests
-make integration-test
-
-# Stop containers
-make docker-down
-
-# View logs
-make docker-logs
-```
-
-### Building the Gem
-
-```bash
-make build
-```
-
-### Interactive Console
-
-```bash
-make console
-```
-
-## Documentation
-
-### YARD Documentation (New!)
-
-The SDK now includes comprehensive YARD documentation for all public methods:
-
-```bash
-# Generate documentation
-yard doc
-
-# Start documentation server
-yard server
-
-# Then open http://localhost:8808 in your browser
-```
-
-Documentation includes:
-- Method signatures with parameter types
-- Return value descriptions
-- Possible exceptions
-- Usage examples
-- Cross-references between related methods
-
-### API Reference
-
-See the inline YARD documentation in the source code for detailed API reference.
-
-## Test Coverage
-
-The SDK maintains 95%+ code coverage across all components:
-
-- Models: 100%
-- REST Client: 95%+
-- gRPC Client: 95%+
-- QUIC Client: 95%+
-- MCP Client: 95%+
-- Unix Client: 95%+
-- Unified Client: 100%
-- Streaming: 95%+
-- Validation: 100%
-
-Run `make coverage` to generate a detailed coverage report.
-
-## Requirements
-
-- Ruby >= 2.7.0
-- For integration tests: Docker and Docker Compose
-
-## Contributing
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/amazing-feature`)
-3. Write tests for your changes
-4. Ensure tests pass (`make test && make integration-test`)
-5. Ensure linting passes (`make lint`)
-6. Commit your changes (`git commit -am 'Add amazing feature'`)
-7. Push to the branch (`git push origin feature/amazing-feature`)
-8. Open a Pull Request
+| Target | Action |
+|---|---|
+| `make install` | Install the dependencies |
+| `make test` | Unit tests |
+| `make coverage` | Unit tests with a coverage report, without Docker |
+| `make integration-test` | Tests against a server built from this repository; see [spec/integration](spec/integration/README.md) |
+| `make lint`, `make format` | Check and correct the code style |
+| `make build` | Build the gem |
+| `make console` | Interactive console with the SDK loaded |
+| `make docs` | Generate the YARD reference |
 
 ## License
 
-AGPL-3.0 - see LICENSE file for details
-
-## Support
-
-For issues and questions:
-- GitHub Issues: https://github.com/jeremyhahn/go-objstore/issues
-- Documentation: https://github.com/jeremyhahn/go-objstore
-
-## Changelog
-
-### 0.2.0
-
-- Go toolchain updated to 1.26.4
-- API parity across all SDKs
-
-### 0.1.0 (2025-11-23)
-
-- Initial release
-- Support for REST, gRPC, and QUIC/HTTP3 protocols
-- Complete API coverage
-- Comprehensive test suite
-
-### 0.3.0
-
-- MCP transport client: HTTP POST JSON-RPC 2.0 over `/` with `tools/call`, all 19 operations
-- Unix socket transport client: newline-delimited JSON-RPC 2.0, all 19 operations, base64 binary data
-- App-layer auth: `token` / `tenant_id` / `headers` on REST, QUIC, MCP (HTTP headers) and gRPC (metadata)
-- `switch_protocol` extended to `:mcp` and `:unix`
-- New unit specs: `mcp_client_spec.rb`, `unix_client_spec.rb`
-- New example: `examples/mcp_unix_example.rb`
-- Docker-based integration tests
+AGPL-3.0. See [LICENSE](LICENSE).
