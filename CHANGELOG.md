@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- deps: the TypeScript, C#, Rust, Ruby and Python SDK dependencies move to newer releases (Ruby `google-protobuf >= 3.25, < 5.0`, Python `pytest-timeout >=2.4.0`, C# `Microsoft.Extensions.*` and `System.Text.Json` 10.0.15), and every `uses:` in `release.yml` is pinned by full commit SHA at its latest release; new majors taken include TypeScript `@types/node` 26, `@grpc/proto-loader` 0.8, `google-protobuf` 4, `typescript` 7, `eslint` 10, `jest` 30 and `nock` 15, and Rust `reqwest` 0.13, `thiserror` 2, `base64` 0.23, `wiremock` 0.6 and `testcontainers` 0.28; the .NET 11 packages and Rust `tonic`, `prost`, `tonic-build` and `rcgen` are held back (#214)
 - **Upgrade:** replication: a replication policy file that holds a `local` source or destination now fails to load at start, so replication stays off until `replication.allow_client_local_backends: true` is set or the policy is removed (#230)
 - build: the Go toolchain moves to 1.27.4 (go.mod files, devcontainer and integration images, docs) for GO-2026-6859 in `net/http` (#233)
 - ci: the labstrings gate reads the RELEASABILITY_PATTERNS secret as a 0600 runner temp file and fails on a push to main without it; the loader takes the file's class set (#212)
