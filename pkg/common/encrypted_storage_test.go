@@ -916,6 +916,47 @@ func TestEncryptedStorage_UpdateMetadata_SerializedWithPut(t *testing.T) {
 	}
 }
 
+// "obj" and "./obj" name one local file, so a put through either spelling
+// waits for an UpdateMetadata of the other (#243).
+func TestEncryptedStorage_UpdateMetadata_SerializedAcrossSpellings(t *testing.T) {
+	ctx := context.Background()
+	gated := &gatedMetadataStorage{
+		mockUnderlyingStorage: newMockUnderlyingStorage(),
+		inGet:                 make(chan struct{}),
+		release:               make(chan struct{}),
+	}
+	w := NewEncryptedStorage(gated, newKeyedFactory("keyB"))
+	if err := w.PutWithMetadata(ctx, "obj", bytes.NewReader([]byte("old")), &Metadata{}); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	gated.armed.Store(true)
+	updated := make(chan error, 1)
+	go func() { updated <- w.UpdateMetadata(ctx, "obj", &Metadata{}) }()
+	<-gated.inGet
+
+	put := make(chan error, 1)
+	go func() { put <- w.PutWithMetadata(ctx, "./obj", bytes.NewReader([]byte("new")), &Metadata{}) }()
+	putDone := false
+	select {
+	case <-put:
+		putDone = true
+		t.Error("put of ./obj finished inside UpdateMetadata of obj")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(gated.release)
+	if err := <-updated; err != nil {
+		t.Fatalf("UpdateMetadata: %v", err)
+	}
+	if !putDone {
+		if err := <-put; err != nil {
+			t.Fatalf("put: %v", err)
+		}
+	}
+	if got := lockName("a//b/../c"); got != "a/c" {
+		t.Errorf("lockName = %q, want a/c", got)
+	}
+}
+
 // TestEncryptedStorage_UpdateMetadata_EncryptionFieldsAnyCase covers #245: the
 // encryption_ entries are matched whatever their case, so a caller cannot
 // slip in Encryption_key_id (which S3 stores as encryption_key_id), and a
