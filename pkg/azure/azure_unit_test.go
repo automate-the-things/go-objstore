@@ -130,14 +130,45 @@ func (c memContainer) ListBlobsFlat(ctx context.Context, prefix string) ([]strin
 	return keys, nil
 }
 
-// mainShapedBlob exposes only the exported BlobAPI methods, as a BlobAPI
-// written against main's interface does.
-type mainShapedBlob struct{ BlobAPI }
+// mainShapedBlob has exactly the methods of main's exported BlobAPI, as a
+// BlobAPI written outside this module does. It embeds nothing: an embedded
+// interface would gain any method added to BlobAPI, and the assertion below
+// would hold whatever BlobAPI demands (#243).
+type mainShapedBlob struct{ blob *memBlob }
+
+var _ BlobAPI = mainShapedBlob{}
+
+func (m mainShapedBlob) UploadFromReader(ctx context.Context, r io.Reader) error {
+	return m.blob.UploadFromReader(ctx, r)
+}
+
+func (m mainShapedBlob) NewReader(ctx context.Context) (io.ReadCloser, error) {
+	return m.blob.NewReader(ctx)
+}
+
+func (m mainShapedBlob) Delete(ctx context.Context) error {
+	return m.blob.Delete(ctx)
+}
+
+func (m mainShapedBlob) GetProperties(ctx context.Context) (*BlobProperties, error) {
+	return m.blob.GetProperties(ctx)
+}
+
+func (m mainShapedBlob) SetMetadata(ctx context.Context, metadata map[string]string) error {
+	return m.blob.SetMetadata(ctx, metadata)
+}
+
+func (m mainShapedBlob) SetHTTPHeaders(ctx context.Context, headers azblob.BlobHTTPHeaders) error {
+	return m.blob.SetHTTPHeaders(ctx, headers)
+}
 
 type mainShapedContainer struct{ memContainer }
 
 func (c mainShapedContainer) NewBlockBlob(name string) BlobAPI {
-	return mainShapedBlob{c.memContainer.NewBlockBlob(name)}
+	if c.blobs[name] == nil {
+		c.blobs[name] = &memBlob{}
+	}
+	return mainShapedBlob{c.blobs[name]}
 }
 
 // TestBlobAPI_MainShapedFake: a BlobAPI with only main's methods still
@@ -145,7 +176,6 @@ func (c mainShapedContainer) NewBlockBlob(name string) BlobAPI {
 // that must store metadata with the data is refused, not split in two
 // calls (#243).
 func TestBlobAPI_MainShapedFake(t *testing.T) {
-	var _ BlobAPI = mainShapedBlob{}
 	a := &Azure{container: mainShapedContainer{memContainer{blobs: map[string]*memBlob{}}}}
 	ctx := context.Background()
 	if err := a.PutWithContext(ctx, "k", strings.NewReader("data")); err != nil {
