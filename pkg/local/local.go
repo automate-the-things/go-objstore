@@ -671,10 +671,15 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 		return err
 	}
 
-	// Delete metadata file if it exists
-	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
-
+	// The data and its sidecar are removed under the key lock, so a reader
+	// or Archive never sees the data without its at-rest key ID (#243).
+	unlock := l.lockKey(name)
 	err = root.Remove(name)
+	// Remove the sidecar too when the data is already gone (an orphan).
+	if err == nil || os.IsNotExist(err) {
+		_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
+	}
+	unlock()
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller

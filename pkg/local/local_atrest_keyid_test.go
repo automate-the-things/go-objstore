@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -155,6 +156,54 @@ func TestAtRestFailedPutKeepsOldVersion(t *testing.T) {
 	}
 	if id := md.Custom["at_rest_encryption_key_id"]; id != "A" {
 		t.Fatalf("key id = %q, want A", id)
+	}
+}
+
+
+// dataArchiver records what Archive copies.
+type dataArchiver struct {
+	mu   sync.Mutex
+	data []string
+}
+
+func (d *dataArchiver) Put(_ string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	d.data = append(d.data, string(b))
+	d.mu.Unlock()
+	return nil
+}
+
+// An Archive that overlaps a Delete either copies the plaintext or finds no
+// object: Delete removes the data and its sidecar under the key lock, so
+// Archive never reads the ciphertext without its at-rest key ID (#243).
+func TestAtRestArchiveOverlappingDelete(t *testing.T) {
+	f := newRotatingFactory("A", "A", "B")
+	l := newAtRestLocal(t, f)
+	for i := 0; i < 300; i++ {
+		f.def = "A"
+		if err := l.Put("obj.txt", strings.NewReader("under A")); err != nil {
+			t.Fatalf("put: %v", err)
+		}
+		f.def = "B" // an object read without its key ID decrypts with B and fails
+		dest := &dataArchiver{}
+		var wg sync.WaitGroup
+		var archErr error
+		wg.Add(2)
+		go func() { defer wg.Done(); archErr = l.Archive("obj.txt", dest) }()
+		go func() { defer wg.Done(); _ = l.Delete("obj.txt") }()
+		wg.Wait()
+		if archErr != nil && !errors.Is(archErr, common.ErrKeyNotFound) {
+			t.Fatalf("iteration %d: Archive overlapping Delete: %v", i, archErr)
+		}
+		for _, d := range dest.data {
+			if d != "under A" {
+				t.Fatalf("iteration %d: archived %q", i, d)
+			}
+		}
 	}
 }
 
