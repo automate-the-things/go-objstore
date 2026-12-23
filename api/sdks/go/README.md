@@ -1,30 +1,12 @@
 # Go Client SDK for go-objstore
 
+> **Status: NORMATIVE** · Scope: go-objstore Go SDK · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
 [![Go Report Card](https://goreportcard.com/badge/github.com/jeremyhahn/go-objstore)](https://goreportcard.com/report/github.com/jeremyhahn/go-objstore)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-A comprehensive Go client SDK for [go-objstore](https://github.com/jeremyhahn/go-objstore) supporting REST, gRPC, and QUIC/HTTP3 protocols.
-
-## Features
-
-- **Multi-Protocol Support**: REST, gRPC, QUIC/HTTP3, MCP (JSON-RPC 2.0 over HTTP), and Unix domain socket
-- **Unified Interface**: Single API across all protocols
-- **Full Feature Coverage**: All object storage operations including:
-  - Object CRUD operations (Put, Get, Delete, List)
-  - Metadata management
-  - Lifecycle policies
-  - Replication policies
-  - Archive operations
-  - Health checks
-- **Streaming**: `GetStream` / `PutStream` on REST, QUIC, and gRPC clients via the `Streamer` interface
-- **App-layer Auth**: Pass `Token`, `TenantID`, and custom `Headers` through `ClientConfig`; the SDK transmits them without performing any auth logic
-- **Retry Logic with Exponential Backoff**: Configurable retry behavior for transient failures
-- **Input Validation**: Automatic validation of parameters before making requests
-- **Robust Error Handling**: Consistent error wrapping with sentinel errors for easy error checking
-- **TLS Support**: Secure connections with certificate validation
-- **Context Support**: Proper context propagation for timeouts and cancellation
-- **Type Safety**: Strong typing with Go structs and interfaces
-- **Well-Tested**: 90%+ code coverage with unit and integration tests
+Go client for a go-objstore server over REST, gRPC, QUIC/HTTP3, MCP and a Unix socket. Requires Go 1.27.4 or later.
 
 ## Installation
 
@@ -135,7 +117,7 @@ with `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"objstore_<op>","a
 ```go
 config := &objstore.ClientConfig{
     Protocol:       objstore.ProtocolMCP,
-    Address:        "localhost:8090",
+    Address:        "localhost:8081",
     RequestTimeout: 30 * time.Second,
     // Optional auth fields (see App-layer Auth section):
     Token:    "my-bearer-token",
@@ -159,7 +141,7 @@ any credential.
 ```go
 config := &objstore.ClientConfig{
     Protocol:          objstore.ProtocolUnix,
-    Address:           "/var/run/objstore/objstore.sock",
+    Address:           "/var/run/objstore.sock",
     ConnectionTimeout: 5 * time.Second,
     RequestTimeout:    30 * time.Second,
 }
@@ -195,7 +177,7 @@ config := &objstore.ClientConfig{
     Protocol:           objstore.ProtocolGRPC,
     Address:            "localhost:50051",
     UseTLS:             true,
-    InsecureSkipVerify: true, // ⚠️ DO NOT use in production!
+    InsecureSkipVerify: true, // Never in production
 }
 ```
 
@@ -346,8 +328,8 @@ fmt.Printf("Total synced: %d objects, %d bytes\n",
 ```go
 // Archive to Glacier
 err = client.Archive(ctx, "old-data.zip", "glacier", map[string]string{
-    "vault":  "archive-vault",
-    "region": "us-west-2",
+    "vaultName": "archive-vault",
+    "region":    "us-west-2",
 })
 if err != nil {
     log.Fatalf("Failed to archive: %v", err)
@@ -362,10 +344,10 @@ if err != nil {
     log.Fatalf("Health check failed: %v", err)
 }
 
-if health.Status == "SERVING" {
-    fmt.Println("Server is healthy")
-}
+fmt.Println(health.Status)
 ```
+
+A healthy server answers `SERVING` over gRPC and `HEALTHY` over REST and QUIC. Over MCP it answers `healthy`, over the Unix socket `ok`.
 
 ## Error Handling
 
@@ -394,6 +376,7 @@ Available error constants:
 - `ErrStreamingNotSupported`
 - `ErrPolicyNotFound`
 - `ErrOperationFailed`
+- `ErrNotSupported`
 - `ErrInvalidKey` - Key cannot be empty
 - `ErrInvalidData` - Data cannot be nil for Put operations
 - `ErrInvalidPolicyID` - Policy ID cannot be empty
@@ -501,12 +484,14 @@ if streamer, ok := client.(objstore.Streamer); ok {
 }
 ```
 
-MCP and Unix clients buffer internally (the protocols do not stream natively).
+The MCP and Unix clients do not implement `Streamer`.
 
 ## App-layer Auth
 
 Set `Token`, `TenantID`, and/or `Headers` in `ClientConfig`.  The SDK
 transmits the values on every request without performing any auth logic itself.
+The go-objstore server binaries authenticate by client certificate (`CertFile`,
+`KeyFile`); a token needs a proxy or an embedded server that checks it.
 
 | Field | REST / QUIC / MCP | gRPC | Unix |
 |-------|------------------|------|------|
@@ -528,23 +513,21 @@ config := &objstore.ClientConfig{
 
 | Feature | gRPC | REST | QUIC | MCP | Unix |
 |---------|------|------|------|-----|------|
-| Object CRUD | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Metadata | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Lifecycle Policies | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Replication | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Archive | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Streaming (GetStream/PutStream) | ✅ | ✅ | ✅ | ❌ (buffered) | ❌ (buffered) |
-| App-layer Auth (Token/TenantID) | ✅ | ✅ | ✅ | ✅ | ❌ (peercred) |
-| TLS | ✅ | ✅ | ✅ (required) | ✅ | ❌ |
-| HTTP/2 | ✅ | ❌ | ❌ | ❌ | ❌ |
-| HTTP/3 | ❌ | ❌ | ✅ | ❌ | ❌ |
-| Unix socket | ❌ | ❌ | ❌ | ❌ | ✅ |
-
-**Recommendation**: Use gRPC for maximum feature support and performance. Use REST for simple use cases and broad compatibility. Use QUIC for low-latency scenarios and mobile networks. Use MCP for AI-agent tool integrations. Use Unix socket for high-speed local inter-process communication.
+| Object CRUD | yes | yes | yes | yes | yes |
+| Metadata | yes | yes | yes | yes | yes |
+| Lifecycle Policies | yes | yes | yes | yes | yes |
+| Replication | yes | yes | yes | yes | yes |
+| Archive | yes | yes | yes | yes | yes |
+| Streaming (GetStream/PutStream) | yes | yes | yes | no | no |
+| App-layer Auth (Token/TenantID) | yes | yes | yes | yes | no |
+| TLS | yes | yes | required | yes | no |
+| HTTP/2 | yes | no | no | no | no |
+| HTTP/3 | no | no | yes | no | no |
+| Unix socket | no | no | no | no | yes |
 
 ## Retry Configuration
 
-The SDK supports configurable retry logic with exponential backoff for handling transient failures. Retries are **disabled by default** for backwards compatibility.
+`Retry` applies to the gRPC client only; the REST, QUIC, MCP and Unix clients ignore it. Backoff is exponential, and retries are **disabled by default**.
 
 ### Enable Retry with Default Settings
 
@@ -631,15 +614,6 @@ The retry logic automatically handles:
 - `MaxBackoff`: Maximum backoff duration (default: 5s)
 - `RetryableErrors`: Custom list of errors that should trigger retries (optional)
 
-## Contributing
-
-Contributions are welcome! Please ensure:
-
-1. All tests pass: `make test`
-2. Code is formatted: `make fmt`
-3. Code is linted: `make lint`
-4. Coverage remains above 90%: `make coverage`
-
 ## License
 
 This SDK is dual-licensed:
@@ -650,29 +624,8 @@ This SDK is dual-licensed:
 2. **Commercial License**
    - Contact licensing@automatethethings.com for commercial licensing options
 
-## Changelog
-
-### 0.2.0
-
-- Go toolchain updated to 1.26.4
-- API parity across all SDKs
-
-### 0.1.0
-
-- Initial release
-- REST, gRPC, and QUIC/HTTP3 protocol support
-- Comprehensive test suite
-- Full API coverage
-
 ## Support
 
 - Documentation: [https://github.com/jeremyhahn/go-objstore](https://github.com/jeremyhahn/go-objstore)
 - Issues: [https://github.com/jeremyhahn/go-objstore/issues](https://github.com/jeremyhahn/go-objstore/issues)
 - Commercial Support: licensing@automatethethings.com
-
-## Acknowledgments
-
-Built with:
-- [gRPC](https://grpc.io/)
-- [quic-go](https://github.com/quic-go/quic-go)
-- [Protocol Buffers](https://protobuf.dev/)
