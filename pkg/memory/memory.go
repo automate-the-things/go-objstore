@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -93,6 +94,13 @@ func (m *Memory) validateKey(key string) error {
 }
 
 // PutWithMetadata stores an object with associated metadata.
+// cloneMetadata returns a copy of md that shares no map with it.
+func cloneMetadata(md *common.Metadata) *common.Metadata {
+	c := *md
+	c.Custom = maps.Clone(md.Custom)
+	return &c
+}
+
 func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := m.validateKey(key); err != nil {
 		return err
@@ -118,10 +126,12 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
+	// Store a copy: the caller keeps its Metadata and Custom map, and a later
+	// change to them must not change the stored (or archived) key ID (#243).
 	m.mu.Lock()
 	m.objects[key] = &object{
 		data:     dataBytes,
-		metadata: metadata,
+		metadata: cloneMetadata(metadata),
 	}
 	m.mu.Unlock()
 
@@ -220,7 +230,7 @@ func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *commo
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
-	obj.metadata = metadata
+	obj.metadata = cloneMetadata(metadata)
 	return nil
 }
 
