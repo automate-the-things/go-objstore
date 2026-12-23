@@ -48,9 +48,15 @@ func (g *GCS) PutWithMetadata(ctx context.Context, key string, data io.Reader, m
 		attrs.ContentEncoding = metadata.ContentEncoding
 		attrs.Metadata = maps.Clone(metadata.Custom)
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewAttrsWriter(ctx, attrs)
+	// The writer's context is cancelled before Close when the copy fails:
+	// Close on a live context finalizes the upload, which would replace a
+	// valid object with the prefix read so far (#243).
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	w := g.client.Bucket(g.bucket).Object(key).NewAttrsWriter(wctx, attrs)
 	if _, err := io.Copy(w, data); err != nil {
-		// Close to release the GCS write stream; ignore close error.
+		cancel()
+		// Close releases the aborted write stream; its error is the cancel.
 		_ = w.Close()
 		return err
 	}
