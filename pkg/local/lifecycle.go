@@ -54,6 +54,9 @@ func NewLifecycleManager() *LifecycleManager {
 
 // AddPolicy adds a new lifecycle policy.
 func (lm *LifecycleManager) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 	lm.policies[policy.ID] = policy
@@ -177,7 +180,7 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 		return
 	}
 
-	for _, policy := range policies {
+	for _, policy := range common.EnforceablePolicies(context.Background(), policies) {
 		// walkObjects visits only objects (no sidecars, temp files, staged
 		// uploads or reserved names), and an object's age is the
 		// LastModified objectMetadata gives it, the same age ApplyPolicies

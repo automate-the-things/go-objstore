@@ -871,8 +871,9 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.RetentionSeconds < 0 {
-		http.Error(w, "retention_seconds must not be negative", http.StatusBadRequest)
+	retention, err := common.RetentionFromSeconds(req.RetentionSeconds)
+	if err != nil {
+		http.Error(w, "invalid retention_seconds: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -880,7 +881,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	policy := common.LifecyclePolicy{
 		ID:        req.ID,
 		Prefix:    req.Prefix,
-		Retention: time.Duration(req.RetentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    req.Action,
 	}
 
@@ -900,7 +901,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Add policy using facade
-	err := objstore.AddPolicy(h.backend, policy)
+	err = objstore.AddPolicy(h.backend, policy)
 	if err != nil {
 		// Classify maps "policy already exists" to 409 Conflict.
 		writeBackendError(ctx, w, err)

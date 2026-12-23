@@ -20,7 +20,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
@@ -531,8 +530,9 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 		return
 	}
 
-	if req.RetentionSeconds < 0 {
-		RespondWithError(c, http.StatusBadRequest, "retention_seconds must be non-negative")
+	retention, err := common.RetentionFromSeconds(req.RetentionSeconds)
+	if err != nil {
+		RespondWithError(c, http.StatusBadRequest, "invalid retention_seconds: "+err.Error())
 		return
 	}
 
@@ -540,7 +540,7 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 	policy := common.LifecyclePolicy{
 		ID:        req.ID,
 		Prefix:    req.Prefix,
-		Retention: time.Duration(req.RetentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    req.Action,
 	}
 
@@ -559,7 +559,7 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 	}
 
 	// Add policy using facade
-	err := objstore.AddPolicy(h.backend, policy)
+	err = objstore.AddPolicy(h.backend, policy)
 	if err != nil {
 		// Classify maps "policy already exists" to 409 Conflict.
 		RespondWithBackendError(c, err)

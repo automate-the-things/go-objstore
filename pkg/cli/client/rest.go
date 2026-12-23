@@ -350,7 +350,12 @@ func (c *RESTClient) Archive(ctx context.Context, key, destinationType string, d
 func (c *RESTClient) AddPolicy(ctx context.Context, policy common.LifecyclePolicy) error {
 	url := fmt.Sprintf("%s/api/v1/policies", c.baseURL)
 
-	data, err := json.Marshal(policy)
+	data, err := json.Marshal(map[string]any{
+		"id":                policy.ID,
+		"prefix":            policy.Prefix,
+		"retention_seconds": int64(policy.Retention.Seconds()),
+		"action":            policy.Action,
+	})
 	if err != nil {
 		return err
 	}

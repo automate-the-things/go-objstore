@@ -42,9 +42,6 @@ var (
 	// ErrDestinationTypeRequired is returned when destination_type is required for archive action.
 	ErrDestinationTypeRequired = errors.New("destination_type required for archive action")
 
-	// ErrRetentionMustNotBeNegative is returned when retention_seconds is negative.
-	ErrRetentionMustNotBeNegative = errors.New("retention_seconds must not be negative")
-
 	// Server errors
 
 	// ErrUnknownServerMode is returned when an unknown server mode is specified.

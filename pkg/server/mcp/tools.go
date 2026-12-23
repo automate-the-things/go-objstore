@@ -18,8 +18,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
-	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -751,8 +751,9 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 		return "", ErrInvalidParameter
 	}
 
-	if retentionSeconds < 0 {
-		return "", ErrRetentionMustNotBeNegative
+	retention, err := common.RetentionFromSeconds(retentionSeconds)
+	if err != nil {
+		return "", fmt.Errorf("invalid retention_seconds: %w", err)
 	}
 
 	prefix, _ := args[fieldPrefix].(string)
@@ -761,7 +762,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	policy := common.LifecyclePolicy{
 		ID:        id,
 		Prefix:    prefix,
-		Retention: time.Duration(retentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    action,
 	}
 
@@ -792,7 +793,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	}
 
 	// Add policy using facade
-	err := objstore.AddPolicy(e.backend, policy)
+	err = objstore.AddPolicy(e.backend, policy)
 	if err != nil {
 		return "", err
 	}
@@ -854,7 +855,7 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 		policyResults[i] = map[string]any{
 			"id":                policy.ID,
 			fieldPrefix:         policy.Prefix,
-			"retention_seconds": int64(policy.Retention),
+			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
 		}
 	}

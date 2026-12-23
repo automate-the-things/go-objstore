@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
+	"time"
 )
 
 var (
@@ -90,6 +92,12 @@ var (
 
 	// ErrDestinationTypeRequired is returned when destination_type is required for archive action.
 	ErrDestinationTypeRequired = errors.New("destination_type required for archive action")
+
+	// ErrInvalidRetention is returned when a lifecycle policy's retention is
+	// zero, negative or too long for a time.Duration. Such a policy would
+	// expire every object under its prefix on the next pass.
+	ErrInvalidRetention = fmt.Errorf("lifecycle policy retention must be greater than zero and at most %d seconds: %w",
+		int64(math.MaxInt64/time.Second), ErrInvalidArgument)
 
 	// Replication policy errors
 

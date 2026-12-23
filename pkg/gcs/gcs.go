@@ -284,6 +284,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != lifecycleActionArchive {
 		return common.ErrInvalidPolicy
 	}
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
 
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()

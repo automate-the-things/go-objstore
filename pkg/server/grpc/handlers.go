@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
@@ -596,10 +595,15 @@ func protoToLifecyclePolicy(p *objstorepb.LifecyclePolicy, opts factory.WireOpti
 		return nil, common.ErrPolicyNil
 	}
 
+	retention, err := common.RetentionFromSeconds(p.RetentionSeconds)
+	if err != nil {
+		return nil, fmt.Errorf("invalid retention_seconds: %w", err)
+	}
+
 	policy := &common.LifecyclePolicy{
 		ID:        p.Id,
 		Prefix:    p.Prefix,
-		Retention: time.Duration(p.RetentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    p.Action,
 	}
 

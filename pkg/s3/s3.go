@@ -231,6 +231,9 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
 
 	s.policiesMutex.Lock()
 	defer s.policiesMutex.Unlock()

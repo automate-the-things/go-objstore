@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -328,19 +329,19 @@ func (ctx *CommandContext) ArchiveCommandWithSettings(key, destinationBackend st
 // the storage backend region as the region fallback. See newPolicyArchiver
 // for the validation rules.
 func (ctx *CommandContext) AddPolicyCommand(id, prefix, retentionDays, action string) error {
-	// Parse retention days
-	var retentionSeconds int64
-	if _, err := fmt.Sscanf(retentionDays, "%d", &retentionSeconds); err != nil {
-		return err
+	days, err := strconv.ParseInt(retentionDays, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid retention-days: %w", err)
 	}
-
-	// Convert days to seconds
-	retentionSeconds = retentionSeconds * 24 * 60 * 60
+	retention, err := common.RetentionFromDays(days)
+	if err != nil {
+		return fmt.Errorf("invalid retention-days %q: %w", retentionDays, err)
+	}
 
 	policy := common.LifecyclePolicy{
 		ID:        id,
 		Prefix:    prefix,
-		Retention: time.Duration(retentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    action,
 	}
 
@@ -466,7 +467,7 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 	}
 
 	// Apply each policy
-	for _, policy := range policies {
+	for _, policy := range common.EnforceablePolicies(ctxBg, policies) {
 		for _, obj := range result.Objects {
 			// Check if object matches policy prefix
 			if !strings.HasPrefix(obj.Key, policy.Prefix) {

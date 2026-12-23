@@ -14,6 +14,7 @@
 package memory
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ func NewLifecycleManager() *LifecycleManager {
 
 // AddPolicy adds a new lifecycle policy.
 func (lm *LifecycleManager) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 	lm.policies[policy.ID] = policy
@@ -85,7 +89,7 @@ func (lm *LifecycleManager) Process(storage *Memory) {
 	}
 	lm.mutex.RUnlock()
 
-	for _, policy := range policies {
+	for _, policy := range common.EnforceablePolicies(context.Background(), policies) {
 		// Get all keys matching the prefix
 		storage.mu.RLock()
 		var keysToProcess []string
