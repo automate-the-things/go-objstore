@@ -882,12 +882,16 @@ func TestAzure_Archive_DataAndMetadataFromOneResponse(t *testing.T) {
 func TestAzure_Archive_NotFound(t *testing.T) {
 	blob := &mockBlob{
 		readWithPropsFn: func(context.Context) (io.ReadCloser, *BlobProperties, error) {
-			return nil, nil, errTestBlobNotFound
+			return nil, nil, &fakeStorageError{code: azblob.ServiceCodeBlobNotFound}
 		},
 	}
 	a := &Azure{container: &mockContainerEnhanced{newBlockBlobFn: func(string) BlobAPI { return blob }}}
 	dest := &recordingArchiver{}
-	if err := a.Archive("k", dest); err == nil || dest.data != nil {
-		t.Fatalf("Archive err = %v, data = %q; want error and no write", err, dest.data)
+	if err := a.Archive("k", dest); !errors.Is(err, common.ErrKeyNotFound) {
+		t.Fatalf("Archive err = %v, want common.ErrKeyNotFound", err)
+	}
+	// A write of any kind, also of no bytes, leaves data non-nil.
+	if dest.data != nil || dest.md != nil {
+		t.Fatalf("archived data = %q, metadata = %+v; want no write", dest.data, dest.md)
 	}
 }
