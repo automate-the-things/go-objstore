@@ -229,6 +229,8 @@ func Run(t *testing.T, newStorage StoreFactory) {
 		isErr(t, err, context.Canceled, "GetWithContext")
 		_, err = s.ListWithContext(cctx, "")
 		isErr(t, err, context.Canceled, "ListWithContext")
+		_, err = s.ListWithOptions(cctx, &common.ListOptions{MaxResults: 1})
+		isErr(t, err, context.Canceled, "ListWithOptions")
 	})
 
 	t.Run("invalid keys are refused", func(t *testing.T) {

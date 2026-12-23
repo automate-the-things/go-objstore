@@ -214,6 +214,6 @@ SPEC row `qrdb-storage-provider` (planned). When object storage is configured as
 
 A consumer may rely on the following, for every backend:
 - **Typed errors**: the sentinels under [Error Handling](#error-handling), matched with `errors.Is`.
-- **Context cancellation**: the `...WithContext` methods and `ListWithOptions` honor cancellation and deadlines of the context passed in.
+- **Context cancellation**: the `...WithContext` methods and `ListWithOptions` fail when the context passed in is already cancelled or past its deadline before work starts. Cancellation is not a rollback: a write already in flight may still publish (`local` checks the context only before it copies), so a caller must not assume that a cancelled write left nothing behind.
 - **Concurrent use**: a configured backend is safe for use from multiple goroutines (see [Thread Safety](#thread-safety)).
 - **Readers it must close**: `Get` and `GetWithContext` return an `io.ReadCloser`; the consumer closes it to release the connection or file handle.
