@@ -1,619 +1,287 @@
 # go-objstore Rust SDK
 
-A comprehensive Rust SDK for the [go-objstore](https://github.com/jeremyhahn/go-objstore) library, providing unified access to object storage operations via five protocols: REST, gRPC, QUIC/HTTP3, MCP (HTTP JSON-RPC 2.0), and Unix-domain sockets (JSON-RPC 2.0).
+> **Status: NORMATIVE** · Scope: constructors, methods, transports and errors of the `go-objstore` crate · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Features
+Async client for the go-objstore server. The crate is `go-objstore` (imported as `go_objstore`), version 0.9.0-alpha, edition 2021.
 
-- **Multi-protocol support**: REST, gRPC, QUIC/HTTP3, MCP, and Unix socket
-- **Async/await**: Built on Tokio for efficient async operations
-- **Type-safe**: Strong typing with comprehensive error handling
-- **Unified interface**: Common trait for all protocols
-- **App-layer auth**: Optional `Authorization: Bearer`, `X-Tenant-ID`, and custom headers via `AuthConfig`
-- **Streaming**: `get_stream` / `put_stream` on REST, gRPC, and QUIC clients
-- **Advanced features**: Lifecycle policies, replication, archiving
-- **Well-tested**: 300+ tests covering all transports
-- **Production-ready**: Follows Rust best practices
+## Install
 
-## Transport Comparison
-
-| Feature                         | REST | gRPC | QUIC/HTTP3 | MCP | Unix |
-|---------------------------------|------|------|------------|-----|------|
-| Put / Get / Delete              | yes  | yes  | yes        | yes | yes  |
-| List / Exists / Metadata        | yes  | yes  | yes        | yes | yes  |
-| Lifecycle policies              | yes  | yes  | yes        | yes | yes  |
-| Replication policies            | yes  | yes  | yes        | yes | yes  |
-| Archive                         | yes  | yes  | yes        | yes | yes  |
-| Streaming (get\_stream)         | yes  | yes  | yes        | no  | no   |
-| Bearer token auth               | yes  | yes  | yes        | yes | n/a  |
-| X-Tenant-ID                     | yes  | yes  | yes        | yes | n/a  |
-| TLS verification control        | no   | yes  | yes        | no  | n/a  |
-| Auth via peer credential (Unix) | n/a  | n/a  | n/a        | n/a | yes  |
-
-## Installation
-
-Add this to your `Cargo.toml`:
+The crate is not on crates.io. Depend on a checkout of this repository:
 
 ```toml
 [dependencies]
-go-objstore = "0.2"
+go-objstore = { path = "../go-objstore/api/sdks/rust" }
 tokio = { version = "1.35", features = ["full"] }
-bytes = "1.5"
+bytes = "1"
+futures = "0.3"   # only for streaming
 ```
 
-## Quick Start
+The build generates the gRPC code and needs `protoc` on the `PATH`. See [INSTALL.md](INSTALL.md).
+
+## Quick start
 
 ```rust
-use go_objstore::{ObjectStoreClient, ObjectStore};
 use bytes::Bytes;
+use go_objstore::{ListRequest, ObjectStore, ObjectStoreClient};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Create a REST client
-    let mut client = ObjectStoreClient::rest("http://localhost:8080")?;
+    let client = ObjectStoreClient::rest("http://localhost:8080")?;
 
-    // Put an object
-    let data = Bytes::from("Hello, World!");
-    client.put("test.txt", data, None).await?;
+    client.put("test.txt", Bytes::from("Hello, World!"), None).await?;
 
-    // Get the object
     let (data, metadata) = client.get("test.txt").await?;
-    println!("Retrieved {} bytes", metadata.size);
+    println!("{} bytes, etag {:?}", data.len(), metadata.etag);
 
-    // Check if exists
-    if client.exists("test.txt").await? {
-        println!("Object exists!");
+    let page = client.list(ListRequest::default()).await?;
+    for object in page.objects {
+        println!("{}", object.key);
     }
 
-    // Delete the object
     client.delete("test.txt").await?;
-
     Ok(())
 }
 ```
 
-## Protocols
+Import the `ObjectStore` trait to call the eight methods it defines.
 
-### REST Client
+## Constructors
+
+The caller chooses the transport. There is no fallback from one transport to another.
+
+| Transport | Constructor | Server default |
+|---|---|---|
+| REST | `ObjectStoreClient::rest(base_url)?` | `http://localhost:8080` |
+| gRPC | `ObjectStoreClient::grpc(endpoint).await?` | `http://localhost:50051` |
+| QUIC/HTTP3 | `ObjectStoreClient::quic(socket_addr, server_name).await?` | UDP 4433, off by default |
+| MCP | `ObjectStoreClient::mcp(base_url)?`, `ObjectStoreClient::mcp_with_auth(base_url, auth)?` | `http://localhost:8081`, off by default |
+| Unix socket | `ObjectStoreClient::unix(path)?` | `/var/run/objstore.sock`, off by default |
+
+`RestClient`, `GrpcClient`, `QuicClient`, `McpClient` and `UnixClient` can also be built directly with `new`.
+
+## Transport support
+
+| Capability | REST | gRPC | QUIC | MCP | Unix |
+|---|---|---|---|---|---|
+| All 19 operations | yes | yes | yes | yes | yes |
+| `get_stream` / `put_stream` | streamed | buffered in memory | buffered in memory | `MISSING` | `MISSING` |
+| TLS | `https://` URL | `MISSING` | always | `https://` URL | not applicable |
+| Skip certificate verification | `MISSING` | `MISSING` | `TlsVerification::Disabled` | `MISSING` | not applicable |
+| Bearer token, tenant and extra headers | `MISSING` | `MISSING` | `MISSING` | `AuthConfig` | `MISSING` |
+| Client certificate | `MISSING` | `MISSING` | `MISSING` | `MISSING` | not applicable |
+
+## Methods
+
+Every method is `async` and returns `go_objstore::Result<T>`.
+
+| Method | Returns |
+|---|---|
+| `put(&str, Bytes, Option<Metadata>)` | `PutResponse` |
+| `get(&str)` | `(Bytes, Metadata)` |
+| `delete(&str)` | `DeleteResponse` |
+| `list(ListRequest)` | `ListResponse` |
+| `exists(&str)` | `bool` |
+| `get_metadata(&str)` | `Metadata` |
+| `update_metadata(&str, Metadata)` | `()` |
+| `health()` | `HealthResponse` |
+| `archive(&str, String, HashMap<String, String>)` | `()` |
+| `add_policy(LifecyclePolicy)` | `()` |
+| `remove_policy(&str)` | `()` |
+| `get_policies(Option<String>)` | `Vec<LifecyclePolicy>` |
+| `apply_policies()` | `(i32, i32)`: policies, objects processed |
+| `add_replication_policy(ReplicationPolicy)` | `()` |
+| `remove_replication_policy(&str)` | `()` |
+| `get_replication_policies()` | `Vec<ReplicationPolicy>` |
+| `get_replication_policy(&str)` | `ReplicationPolicy` |
+| `trigger_replication(Option<String>, bool, i32)` | `SyncResult` |
+| `get_replication_status(&str)` | `ReplicationStatus` |
+| `close()` | `()` |
+
+The first eight are on the `ObjectStore` trait. The rest are on `ObjectStoreClient`.
+
+### List by page
 
 ```rust
-use go_objstore::ObjectStoreClient;
-
-let client = ObjectStoreClient::rest("http://localhost:8080")?;
-```
-
-### gRPC Client
-
-```rust
-use go_objstore::ObjectStoreClient;
-
-let client = ObjectStoreClient::grpc("http://localhost:50051").await?;
-```
-
-### QUIC/HTTP3 Client
-
-```rust
-use go_objstore::ObjectStoreClient;
-use std::net::SocketAddr;
-
-let addr: SocketAddr = "127.0.0.1:4433".parse()?;
-let client = ObjectStoreClient::quic(addr, "localhost").await?;
-```
-
-### MCP Client (HTTP JSON-RPC 2.0)
-
-The MCP client calls the go-objstore MCP server via HTTP POST, using the
-`tools/call` JSON-RPC 2.0 method.  All 19 `objstore_<op>` tool names are
-supported.  Binary data is base64-encoded in transit.
-
-```rust
-use go_objstore::{ObjectStoreClient, AuthConfig};
-
-// Without auth
-let client = ObjectStoreClient::mcp("http://localhost:8081")?;
-
-// With Bearer token and tenant
-let auth = AuthConfig {
-    token: Some("mytoken".to_string()),
-    tenant_id: Some("acme".to_string()),
+let mut request = ListRequest {
+    prefix: Some("logs/".to_string()),
+    max_results: Some(100),
     ..Default::default()
 };
-let client = ObjectStoreClient::mcp_with_auth("http://localhost:8081", auth)?;
+loop {
+    let page = client.list(request.clone()).await?;
+    for object in &page.objects {
+        println!("{}", object.key);
+    }
+    if !page.truncated {
+        break;
+    }
+    request.continue_from = page.next_token;
+}
 ```
 
-### Unix-Socket Client (JSON-RPC 2.0)
-
-The Unix client speaks newline-delimited JSON-RPC 2.0 over a Unix-domain
-socket.  Binary data is base64-encoded.  Authentication is handled by the
-server via peer credentials; the client sends no auth headers.
+### Custom metadata
 
 ```rust
-use go_objstore::ObjectStoreClient;
-
-let client = ObjectStoreClient::unix("/var/run/objstore.sock")?;
-```
-
-## Authentication (`AuthConfig`)
-
-Supply an `AuthConfig` to inject auth headers into REST, gRPC, QUIC, or MCP
-requests.  Unix connections ignore it (the server uses peer credentials).
-
-```rust
-use go_objstore::AuthConfig;
+use go_objstore::Metadata;
 use std::collections::HashMap;
 
-let auth = AuthConfig {
-    // Adds: Authorization: Bearer <token>
-    token: Some("my-bearer-token".to_string()),
-
-    // Adds: X-Tenant-ID: <tenant>
-    tenant_id: Some("acme".to_string()),
-
-    // Any additional headers
-    extra_headers: {
-        let mut h = HashMap::new();
-        h.insert("x-request-id".to_string(), "req-123".to_string());
-        h
-    },
+let metadata = Metadata {
+    content_type: Some("text/plain".to_string()),
+    custom: HashMap::from([("author".to_string(), "example".to_string())]),
+    ..Default::default()
 };
+client.put("doc.txt", Bytes::from("text"), Some(metadata)).await?;
 ```
 
-## Usage Examples
+### Lifecycle policy
 
-### Basic Operations
+`action` is `delete` or `archive`. An `archive` policy also needs `destination_type`.
 
 ```rust
-use go_objstore::{ObjectStoreClient, ObjectStore, Metadata};
-use bytes::Bytes;
+use go_objstore::LifecyclePolicy;
 use std::collections::HashMap;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = ObjectStoreClient::rest("http://localhost:8080")?;
+client.add_policy(LifecyclePolicy {
+    id: "expire-logs".to_string(),
+    prefix: "logs/".to_string(),
+    retention_seconds: 86400,
+    action: "delete".to_string(),
+    destination_type: None,
+    destination_settings: HashMap::new(),
+}).await?;
 
-    // Put with metadata
-    let mut custom = HashMap::new();
-    custom.insert("author".to_string(), "Alice".to_string());
-
-    let metadata = Metadata {
-        content_type: Some("text/plain".to_string()),
-        custom,
-        ..Default::default()
-    };
-
-    let data = Bytes::from("Hello, World!");
-    client.put("hello.txt", data, Some(metadata)).await?;
-
-    // List objects
-    let list_req = go_objstore::ListRequest {
-        prefix: Some("".to_string()),
-        max_results: Some(100),
-        ..Default::default()
-    };
-
-    let response = client.list(list_req).await?;
-    for obj in response.objects {
-        println!("- {} ({} bytes)", obj.key, obj.metadata.size);
-    }
-
-    Ok(())
-}
+let (policies, objects) = client.apply_policies().await?;
 ```
 
-### Lifecycle Policies (gRPC only)
+The server runs policies only when `apply_policies` is called.
+
+### Archive
 
 ```rust
-use go_objstore::{ObjectStoreClient, LifecyclePolicy};
 use std::collections::HashMap;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = ObjectStoreClient::grpc("http://localhost:50051").await?;
-
-    // Add a lifecycle policy
-    let policy = LifecyclePolicy {
-        id: "delete-old-logs".to_string(),
-        prefix: "logs/".to_string(),
-        retention_seconds: 86400 * 7, // 7 days
-        action: "delete".to_string(),
-        destination_type: None,
-        destination_settings: HashMap::new(),
-    };
-
-    client.add_policy(policy).await?;
-
-    // Get all policies
-    let policies = client.get_policies(None).await?;
-    for policy in policies {
-        println!("Policy: {} ({})", policy.id, policy.action);
-    }
-
-    // Apply policies
-    let (policies_count, objects_processed) = client.apply_policies().await?;
-    println!("Applied {} policies to {} objects", policies_count, objects_processed);
-
-    // Remove policy
-    client.remove_policy("delete-old-logs").await?;
-
-    Ok(())
-}
-```
-
-### Archive Operations (gRPC only)
-
-Archive objects to cold storage backends like Glacier or Azure Archive.
-The server refuses a `local` destination unless `archive.allow_client_local_destinations` is true.
-
-```rust
-use go_objstore::ObjectStoreClient;
-use std::collections::HashMap;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = ObjectStoreClient::grpc("http://localhost:50051").await?;
-
-    // Archive to local storage
-    let mut settings = HashMap::new();
-    settings.insert("path".to_string(), "/archive/storage".to_string());
-
-    client.archive("old-documents/archive.zip", "local", settings).await?;
-    println!("Object archived successfully");
-
-    // Archive to Glacier
-    let mut glacier_settings = HashMap::new();
-    glacier_settings.insert("region".to_string(), "us-east-1".to_string());
-    glacier_settings.insert("vault".to_string(), "my-backup-vault".to_string());
-
-    client.archive("backups/database.sql", "glacier", glacier_settings).await?;
-
-    // Archive to Azure Archive Storage
-    let mut azure_settings = HashMap::new();
-    azure_settings.insert("account".to_string(), "mystorageaccount".to_string());
-    azure_settings.insert("container".to_string(), "archive-container".to_string());
-
-    client.archive("logs/2024/january.log", "azurearchive", azure_settings).await?;
-
-    Ok(())
-}
-```
-
-### Replication Policies (gRPC only)
-
-Set up cross-backend data replication for disaster recovery or multi-region deployments:
-
-#### Add a Replication Policy
-
-```rust
-use go_objstore::{ObjectStoreClient, ReplicationPolicy, ReplicationMode};
-use std::collections::HashMap;
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut client = ObjectStoreClient::grpc("http://localhost:50051").await?;
-
-    // Configure S3 to GCS replication
-    let mut source_settings = HashMap::new();
-    source_settings.insert("bucket".to_string(), "my-s3-bucket".to_string());
-    source_settings.insert("region".to_string(), "us-east-1".to_string());
-
-    let mut dest_settings = HashMap::new();
-    dest_settings.insert("bucket".to_string(), "my-gcs-bucket".to_string());
-    dest_settings.insert("project".to_string(), "my-project".to_string());
-
-    let policy = ReplicationPolicy {
-        id: "s3-to-gcs-replication".to_string(),
-        source_backend: "s3".to_string(),
-        source_settings,
-        source_prefix: "data/".to_string(),
-        destination_backend: "gcs".to_string(),
-        destination_settings: dest_settings,
-        check_interval_seconds: 3600, // Check every hour
-        last_sync_time: None,
-        enabled: true,
-        encryption: None,
-        replication_mode: ReplicationMode::Transparent,
-    };
-
-    client.add_replication_policy(policy).await?;
-    println!("Replication policy added");
-
-    Ok(())
-}
-```
-
-#### Get Replication Policies
-
-```rust
-// Get all replication policies
-let policies = client.get_replication_policies().await?;
-for policy in policies {
-    println!("Policy: {}", policy.id);
-    println!("  Source: {}", policy.source_backend);
-    println!("  Destination: {}", policy.destination_backend);
-    println!("  Enabled: {}", policy.enabled);
-}
-
-// Get a specific policy
-let policy = client.get_replication_policy("s3-to-gcs-replication").await?;
-println!("Check interval: {}s", policy.check_interval_seconds);
-```
-
-#### Trigger Replication
-
-```rust
-// Trigger all policies
-let result = client.trigger_replication(None, false, 1).await?;
-
-// Trigger specific policy
-let result = client.trigger_replication(
-    Some("s3-to-gcs-replication".to_string()),
-    false,
-    1
+client.archive(
+    "old.txt",
+    "local".to_string(),
+    HashMap::from([("path".to_string(), "/srv/archive".to_string())]),
 ).await?;
+```
 
-// Parallel replication with custom workers
-let result = client.trigger_replication(
-    Some("s3-to-gcs-replication".to_string()),
-    true,  // parallel
-    8      // worker_count
+| Destination | Settings |
+|---|---|
+| `local` | `path` |
+| `glacier` | `vaultName`, `region` |
+| `azurearchive` | `accountName`, `containerName` |
+
+The server refuses credentials in settings, and serves a destination only when it was built with that backend's tag.
+
+### Replication
+
+`check_interval_seconds` is required by the server.
+
+```rust
+use go_objstore::{ReplicationMode, ReplicationPolicy};
+use std::collections::HashMap;
+
+client.add_replication_policy(ReplicationPolicy {
+    id: "mirror".to_string(),
+    source_backend: "local".to_string(),
+    source_settings: HashMap::from([("path".to_string(), "/srv/a".to_string())]),
+    source_prefix: String::new(),
+    destination_backend: "local".to_string(),
+    destination_settings: HashMap::from([("path".to_string(), "/srv/b".to_string())]),
+    check_interval_seconds: 3600,
+    last_sync_time: None,
+    enabled: true,
+    encryption: None,
+    replication_mode: ReplicationMode::Transparent,
+}).await?;
+
+let result = client.trigger_replication(Some("mirror".to_string()), false, 1).await?;
+println!("synced {}, failed {}", result.synced, result.failed);
+```
+
+The server replicates only when `trigger_replication` is called.
+
+## Streaming
+
+`get_stream` and `put_stream` are on `RestClient`, `GrpcClient` and `QuicClient`, not on `ObjectStoreClient`. Only `RestClient` moves data without holding the whole object in memory. `RestClient::get_stream` returns the stream and the metadata:
+
+```rust
+use futures::StreamExt;
+use go_objstore::RestClient;
+
+let client = RestClient::new("http://localhost:8080")?;
+let (stream, _metadata) = client.get_stream("large.bin").await?;
+futures::pin_mut!(stream);
+while let Some(chunk) = stream.next().await {
+    println!("{} bytes", chunk?.len());
+}
+```
+
+## Authentication
+
+`AuthConfig` applies to the MCP client only. It sends `Authorization: Bearer <token>`, `X-Tenant-ID` and any extra headers. The server binaries in this repository do not check bearer tokens, so the token is for a proxy or an embedding server that does.
+
+```rust
+use go_objstore::{AuthConfig, ObjectStoreClient};
+
+let client = ObjectStoreClient::mcp_with_auth(
+    "https://objstore.example.com",
+    AuthConfig {
+        token: std::env::var("OBJSTORE_TOKEN").ok(),
+        ..Default::default()
+    },
+)?;
+```
+
+## QUIC certificates
+
+`QuicClient::new` and `ObjectStoreClient::quic` verify the server certificate against the system roots. For a self-signed test server:
+
+```rust
+use go_objstore::{QuicClient, TlsVerification};
+
+let client = QuicClient::new_with_tls(
+    "127.0.0.1:4433".parse()?,
+    "localhost",
+    TlsVerification::Disabled,
 ).await?;
-
-println!("Synced: {}, Deleted: {}, Failed: {}",
-    result.synced, result.deleted, result.failed);
-println!("Bytes: {}, Duration: {}ms",
-    result.bytes_total, result.duration_ms);
 ```
 
-#### Get Replication Status
+`TlsVerification::Disabled` accepts any certificate. Do not use it outside tests.
+
+## Errors
 
 ```rust
-let status = client.get_replication_status("s3-to-gcs-replication").await?;
+use go_objstore::{Error, ObjectStore, ObjectStoreClient};
 
-println!("Total objects synced: {}", status.total_objects_synced);
-println!("Total objects deleted: {}", status.total_objects_deleted);
-println!("Total bytes synced: {}", status.total_bytes_synced);
-println!("Total errors: {}", status.total_errors);
-println!("Average duration: {}ms", status.average_sync_duration_ms);
-println!("Sync count: {}", status.sync_count);
-```
-
-#### Remove a Replication Policy
-
-```rust
-client.remove_replication_policy("s3-to-gcs-replication").await?;
-println!("Replication policy removed");
-```
-
-### Using the Trait
-
-The `ObjectStore` trait allows for protocol-agnostic code:
-
-```rust
-use go_objstore::{ObjectStore, ObjectStoreClient};
-use bytes::Bytes;
-
-async fn store_data(
-    client: &mut impl ObjectStore,
-    key: &str,
-    data: Bytes
-) -> Result<(), Box<dyn std::error::Error>> {
-    client.put(key, data, None).await?;
-    println!("Stored {}", key);
-    Ok(())
-}
-
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut rest_client = ObjectStoreClient::rest("http://localhost:8080")?;
-    let mut grpc_client = ObjectStoreClient::grpc("http://localhost:50051").await?;
-
-    let data = Bytes::from("test data");
-
-    // Same function works with both protocols
-    store_data(&mut rest_client, "rest-test.txt", data.clone()).await?;
-    store_data(&mut grpc_client, "grpc-test.txt", data).await?;
-
-    Ok(())
+match client.get("missing.txt").await {
+    Ok((data, _)) => println!("{} bytes", data.len()),
+    Err(Error::NotFound(message)) => println!("not found: {message}"),
+    Err(error) => return Err(error.into()),
 }
 ```
 
-## Building
+`Error` has these variants:
 
-```bash
-# Build the project
-make build
+- Server answer: `NotFound`, `AlreadyExists`, `InvalidArgument`, `Unauthenticated`, `Forbidden`, `RateLimited`, `OperationFailed`, `InvalidResponse`.
+- Transport: `Http`, `GrpcTransport`, `GrpcStatus`, `QuicConnection`, `QuicRead`, `QuicWrite`, `H3`, `Tls`, `Io`.
+- Client: `Configuration`, `InvalidUrl`, `Serialization`, `Generic`.
 
-# Or use cargo directly
-cargo build --release
-```
+The client does not retry failed calls. `UnixClient` reconnects and sends the call once more when the server closed an idle connection.
 
-## Testing
+## Health
 
-### Unit Tests
+`health()` returns `HealthStatus::Serving`, `NotServing` or `Unknown`. The Unix client reports `NotServing` for a healthy server, because it does not recognise the server's `ok` status. Treat `Ok(_)` as reachable on that transport.
 
-```bash
-# Run unit tests
-make test
+## Examples and tests
 
-# Or use cargo
-cargo test --lib
-```
+`examples/` holds `rest_client`, `grpc_client`, `quic_client`, `unified_client`, `mcp_unix_client` and `e2e_smoke`. Run one with `cargo run --example rest_client` against a running server.
 
-### Integration Tests
-
-Integration tests require a running go-objstore server:
-
-```bash
-# Run integration tests with Docker
-make docker-test
-
-# Or manually start the server and run tests
-cargo test --test integration_test -- --ignored
-```
-
-### Code Coverage
-
-```bash
-# Generate coverage report with llvm-cov
-make coverage
-
-# Or with tarpaulin
-make coverage-tarpaulin
-```
-
-## Examples
-
-Run the provided examples:
-
-```bash
-# REST client example
-make example-rest
-
-# gRPC client example
-make example-grpc
-
-# QUIC client example
-make example-quic
-
-# Unified client example
-make example-unified
-```
-
-Or with cargo:
-
-```bash
-cargo run --example rest_client
-cargo run --example grpc_client
-cargo run --example quic_client
-cargo run --example unified_client
-```
-
-## Error Handling
-
-The SDK uses a comprehensive error type:
-
-```rust
-use go_objstore::{Error, Result};
-
-async fn example() -> Result<()> {
-    let mut client = ObjectStoreClient::rest("http://localhost:8080")?;
-
-    match client.get("nonexistent.txt").await {
-        Ok((data, _)) => println!("Got data: {} bytes", data.len()),
-        Err(Error::NotFound(key)) => println!("Object not found: {}", key),
-        Err(Error::Forbidden(msg)) => println!("Forbidden: {}", msg),
-        Err(Error::Unauthenticated(msg)) => println!("Unauthenticated: {}", msg),
-        Err(Error::AlreadyExists(key)) => println!("Already exists: {}", key),
-        Err(Error::RateLimited(msg)) => println!("Rate limited: {}", msg),
-        Err(Error::InvalidArgument(msg)) => println!("Invalid argument: {}", msg),
-        Err(Error::Http(e)) => println!("HTTP error: {}", e),
-        Err(e) => println!("Other error: {}", e),
-    }
-
-    Ok(())
-}
-```
-
-Server-side failures map to the same `Error` variant on every transport
-(canonical across all go-objstore SDKs):
-
-| Error variant     | HTTP (REST/QUIC) | JSON-RPC (MCP/Unix) | gRPC                |
-| ----------------- | ---------------- | ------------------- | ------------------- |
-| `InvalidArgument` | 400              | -32602              | `InvalidArgument`   |
-| `Unauthenticated` | 401              | -32002              | `Unauthenticated`   |
-| `Forbidden`       | 403              | -32001              | `PermissionDenied`  |
-| `NotFound`        | 404              | -32004              | `NotFound`          |
-| `AlreadyExists`   | 409              | -32005              | `AlreadyExists`     |
-| `RateLimited`     | 429              | -32029              | `ResourceExhausted` |
-| `OperationFailed` | other failures   | other codes         | --                  |
-
-gRPC codes without a dedicated variant surface as `Error::GrpcStatus` with
-the original `tonic::Status` preserved.
-
-## Development
-
-### Prerequisites
-
-- Rust 1.70 or later
-- Go 1.27.5 or later (for running the server)
-- protoc (Protocol Buffers compiler)
-
-### Setup
-
-```bash
-# Install development dependencies
-make install-dev
-
-# Format code
-make fmt
-
-# Run linter
-make clippy
-
-# Run all checks
-make ci
-```
-
-### Project Structure
-
-```
-rust/
-├── src/
-│   ├── lib.rs              # Main library entry point
-│   ├── client.rs           # Unified client implementation
-│   ├── error.rs            # Error types
-│   ├── types.rs            # Common types
-│   ├── rest_client.rs      # REST client
-│   ├── grpc_client.rs      # gRPC client
-│   ├── quic_client.rs      # QUIC client
-│   └── proto/              # Generated protobuf code
-├── tests/
-│   └── integration_test.rs # Integration tests
-├── examples/               # Usage examples
-├── scripts/
-│   └── docker-test.sh      # Docker integration test script
-├── Cargo.toml              # Dependencies and metadata
-├── build.rs                # Build script for protobuf
-├── Makefile                # Build and test targets
-└── README.md               # This file
-```
-
-## Performance
-
-- **Async/await**: Non-blocking I/O for high concurrency
-- **Connection pooling**: Efficient connection reuse
-- **Streaming**: Large file support with streaming APIs
-- **Zero-copy**: Efficient data handling with `Bytes`
+`make test` and `make integration-test` run in Docker. See [tests/README.md](tests/README.md).
 
 ## License
 
-AGPL-3.0 - See LICENSE file for details
-
-## Contributing
-
-Contributions are welcome! Please:
-
-1. Fork the repository
-2. Create a feature branch
-3. Add tests for new functionality
-4. Ensure all tests pass (`make ci`)
-5. Submit a pull request
-
-## Support
-
-- **Issues**: [GitHub Issues](https://github.com/jeremyhahn/go-objstore/issues)
-- **Documentation**: Run `cargo doc --open` for detailed API docs
-
-## Changelog
-
-### v0.2.0
-
-- Go toolchain updated to 1.26.4
-- API parity across all SDKs
-
-### v0.1.2 (2025-11-23)
-
-- Initial release
-- REST, gRPC, and QUIC/HTTP3 support
-- Comprehensive test coverage
-- Full API implementation
-- Examples and documentation
+AGPL-3.0 or a commercial license. See [LICENSE](../../../LICENSE) and [LICENSE-COMMERCIAL.md](../../../LICENSE-COMMERCIAL.md).
