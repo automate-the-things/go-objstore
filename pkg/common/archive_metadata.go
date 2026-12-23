@@ -15,7 +15,6 @@ package common
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -24,7 +23,9 @@ import (
 // ErrArchiveMetadataUnsupported is returned by Archive when the object carries
 // client-side encryption metadata (encryption_*) and the destination cannot
 // store object metadata: the archived ciphertext could never be decrypted.
-var ErrArchiveMetadataUnsupported = errors.New("archive destination cannot store the object's encryption metadata")
+//
+// It wraps ErrNotSupported, so Classify reports CodeUnimplemented.
+var ErrArchiveMetadataUnsupported = fmt.Errorf("archive destination cannot store the object's encryption metadata: %w", ErrNotSupported)
 
 // MetadataArchiver is an Archiver that can also store object metadata.
 // Storage backends satisfy it through PutWithMetadata.
