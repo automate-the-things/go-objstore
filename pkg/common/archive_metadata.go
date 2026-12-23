@@ -27,9 +27,9 @@ import (
 // It wraps ErrNotSupported, so Classify reports CodeUnimplemented.
 var ErrArchiveMetadataUnsupported = fmt.Errorf("archive destination cannot store the object's encryption metadata: %w", ErrNotSupported)
 
-// MetadataArchiver is an Archiver that can also store object metadata.
+// metadataArchiver is an Archiver that can also store object metadata.
 // Storage backends satisfy it through PutWithMetadata.
-type MetadataArchiver interface {
+type metadataArchiver interface {
 	Archiver
 	PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *Metadata) error
 }
@@ -39,9 +39,9 @@ const (
 	atRestEncryptionPrefix = "at_rest_encryption_"
 )
 
-// HasClientEncryption reports whether metadata records client-side
+// hasClientEncryption reports whether metadata records client-side
 // encryption (the encryption_* keys written by the encrypted storage wrapper).
-func HasClientEncryption(metadata *Metadata) bool {
+func hasClientEncryption(metadata *Metadata) bool {
 	if metadata == nil {
 		return false
 	}
@@ -53,15 +53,6 @@ func HasClientEncryption(metadata *Metadata) bool {
 		}
 	}
 	return false
-}
-
-// HasMetadataFields reports whether metadata carries anything a backend must
-// store with the object: a content type or encoding, or a custom key.
-func HasMetadataFields(metadata *Metadata) bool {
-	if metadata == nil {
-		return false
-	}
-	return metadata.ContentType != "" || metadata.ContentEncoding != "" || len(metadata.Custom) > 0
 }
 
 // ArchiveCopy writes data, the content of key as read from the source
@@ -78,10 +69,10 @@ func ArchiveCopy(ctx context.Context, key string, data io.Reader, metadata *Meta
 	if destination == nil {
 		return ErrArchiveDestinationNil
 	}
-	if !HasClientEncryption(metadata) {
+	if !hasClientEncryption(metadata) {
 		return destination.Put(key, data)
 	}
-	md, ok := destination.(MetadataArchiver)
+	md, ok := destination.(metadataArchiver)
 	if !ok {
 		return fmt.Errorf("%w: %s (destination %T)", ErrArchiveMetadataUnsupported, key, destination)
 	}
