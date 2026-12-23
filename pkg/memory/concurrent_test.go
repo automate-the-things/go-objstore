@@ -141,12 +141,9 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 	}
 }
 
-// TestConcurrentMixedOperations runs metadata, existence, delete and list
-// operations over an overlapping key set from many goroutines. The only
-// error allowed is the not-found error a concurrent Delete can cause.
-// UpdateMetadata is not part of the mix yet: GetMetadata dereferences the
-// stored metadata pointer after releasing the lock, and UpdateMetadata swaps
-// that pointer, which races until memory.go is fixed.
+// TestConcurrentMixedOperations runs metadata, metadata update, existence,
+// delete and list operations over an overlapping key set from many goroutines.
+// The only error allowed is the not-found error a concurrent Delete can cause.
 func TestConcurrentMixedOperations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), concurrentTimeout)
 	defer cancel()
@@ -171,7 +168,7 @@ func TestConcurrentMixedOperations(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
-		wg.Add(6)
+		wg.Add(7)
 
 		go func(w int) { // PutWithMetadata
 			defer wg.Done()
@@ -198,6 +195,20 @@ func TestConcurrentMixedOperations(t *testing.T) {
 				}
 				if err == nil && meta == nil {
 					errs.report(fmt.Errorf("GetMetadata(%q): nil metadata without error", key))
+					return
+				}
+			}
+		}(w)
+
+		go func(w int) { // UpdateMetadata, on the keys GetMetadata reads
+			defer wg.Done()
+			for i := 0; i < rounds && ctx.Err() == nil; i++ {
+				key := keyName(w + i + 1)
+				meta := &common.Metadata{
+					ContentType: "text/plain",
+					Custom:      map[string]string{"updater": fmt.Sprint(w)},
+				}
+				if !check("UpdateMetadata", key, m.UpdateMetadata(ctx, key, meta)) {
 					return
 				}
 			}
