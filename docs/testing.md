@@ -466,7 +466,7 @@ jobs:
       - uses: actions/checkout@v3
       - uses: actions/setup-go@v4
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
       - name: Run unit tests
         run: make test
       - name: Check coverage
