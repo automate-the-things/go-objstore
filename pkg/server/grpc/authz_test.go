@@ -453,7 +453,8 @@ func (a uncomparableAuthorizer) Authorize(_ context.Context, _ *adapters.Princip
 }
 
 // TestMayOverwrite_Grants: each authorizer is asked about the principal it
-// authorized, and one that Go cannot compare does no harm.
+// authorized, the server's authorizer about the caller as well, and one that Go
+// cannot compare does no harm.
 func TestMayOverwrite_Grants(t *testing.T) {
 	const key = "snap"
 	first := &adapters.Principal{ID: "first", Roles: []string{"a"}}
@@ -461,13 +462,22 @@ func TestMayOverwrite_Grants(t *testing.T) {
 	forA := adapters.NewRBACAuthorizer(map[string][]string{"a": {adapters.ActionOverwrite}})
 	forB := adapters.NewRBACAuthorizer(map[string][]string{"b": {adapters.ActionOverwrite}})
 
-	server := &Server{opts: &ServerOptions{Authorizer: forA}}
-	ctx := withAuthzGrant(ctxWithPrincipal(second), nil, forA, first)
+	forBoth := adapters.NewRBACAuthorizer(map[string][]string{
+		"a": {adapters.ActionOverwrite}, "b": {adapters.ActionOverwrite},
+	})
+
+	server := &Server{opts: &ServerOptions{Authorizer: forBoth}}
+	ctx := withAuthzGrant(ctxWithPrincipal(second), nil, forBoth, first)
 	if !server.mayOverwrite(withAuthzGrant(ctx, nil, forB, &second), key) {
-		t.Error("each authorizer grants its own principal; want true")
+		t.Error("each authorizer grants its own principal, and the server's the caller; want true")
 	}
 	if server.mayOverwrite(withAuthzGrant(ctx, nil, forB, first), key) {
 		t.Error("the second authorizer refuses its principal; want false")
+	}
+
+	server = &Server{opts: &ServerOptions{Authorizer: forA}}
+	if server.mayOverwrite(withAuthzGrant(ctxWithPrincipal(second), nil, forA, first), key) {
+		t.Error("the server's authorizer grants another principal and refuses the caller; want false")
 	}
 
 	authz := uncomparableAuthorizer{actions: []string{adapters.ActionOverwrite}}
