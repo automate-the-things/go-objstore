@@ -260,8 +260,8 @@ func (l *Local) applyLifecycle(manager common.LifecycleManager) {
 // the action; that data is then deleted or archived. The check makes the
 // window small, and only a lock shared between processes would close it.
 func (l *Local) expireObject(root *os.Root, key string, judged time.Time, manager common.LifecycleManager, policy *common.LifecyclePolicy) error {
-	if l.expiryHook != nil {
-		l.expiryHook(key)
+	if l.afterJudge != nil {
+		l.afterJudge(key)
 	}
 	unlock := l.keyMu.lock(key)
 	defer unlock()

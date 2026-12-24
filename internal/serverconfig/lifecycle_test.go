@@ -18,6 +18,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 func TestLifecycleConfig_Defaults(t *testing.T) {
@@ -81,6 +83,7 @@ func TestLifecycleConfig_Validate(t *testing.T) {
 		{name: "zero interval", mutate: func(c *Config) { c.Lifecycle.Interval = 0 }, wantKey: "lifecycle.interval"},
 		{name: "negative interval", mutate: func(c *Config) { c.Lifecycle.Interval = -time.Second }, wantKey: "lifecycle.interval"},
 		{name: "zero interval, not run", mutate: func(c *Config) { c.Lifecycle.Run = false; c.Lifecycle.Interval = 0 }},
+		{name: "policy file with a parent segment", mutate: func(c *Config) { c.Lifecycle.PolicyFile = "sub/../policies.json" }, wantKey: "lifecycle.policy_file"},
 		{name: "bad manager, other backend", mutate: func(c *Config) { c.Backend = "s3"; c.Lifecycle.Manager = "disk" }},
 	}
 	for _, c := range cases {
@@ -261,10 +264,10 @@ func TestLifecycleLayers_EveryBinary(t *testing.T) {
 	}
 }
 
-// Two spellings of one policy file reserve the same key, and a path that
-// leaves the storage path is refused (#224).
+// Two spellings of one policy file reserve the same key, and a path the store
+// would refuse is refused (#224).
 func TestConfig_PolicyFileCanonical(t *testing.T) {
-	for _, spelling := range []string{"policies/life.json", "./policies/life.json", "a/../policies/life.json", "policies//life.json", "policies/./life.json"} {
+	for _, spelling := range []string{"policies/life.json", "./policies/life.json", "/policies/life.json", "policies//life.json", "policies/./life.json"} {
 		cfg := Defaults()
 		cfg.Path = testPath
 		cfg.Lifecycle.PolicyFile = spelling
@@ -276,16 +279,9 @@ func TestConfig_PolicyFileCanonical(t *testing.T) {
 		}
 	}
 
-	for bad, want := range map[string]error{
-		"..":                   ErrPolicyPathEscapes,
-		"../life.json":         ErrPolicyPathEscapes,
-		"a/../../life.json":    ErrPolicyPathEscapes,
-		"/etc/life.json":       ErrPolicyPathNotRelative,
-		".":                    ErrPolicyPathNoFile,
-		"./":                   ErrPolicyPathNoFile,
-		"a/..":                 ErrPolicyPathNoFile,
-		"logs.metadata.json":   ErrPolicyPathSidecar,
-		"a/LOGS.Metadata.JSON": ErrPolicyPathSidecar,
+	for _, bad := range []string{
+		"..", "../life.json", "a/../../life.json", "a/../policies/life.json", "a/..",
+		".", "./", "/", "logs.metadata.json", "a/LOGS.Metadata.JSON",
 	} {
 		cfg := Defaults()
 		cfg.Path = testPath
@@ -294,8 +290,8 @@ func TestConfig_PolicyFileCanonical(t *testing.T) {
 		if err := cfg.Validate(); !errors.As(err, &ise) || ise.Key != "lifecycle.policy_file" {
 			t.Fatalf("Validate() with %q = %v, want an InvalidSettingError for lifecycle.policy_file", bad, err)
 		}
-		if _, err := CanonicalPolicyFile(bad); !errors.Is(err, want) {
-			t.Fatalf("CanonicalPolicyFile(%q) = %v, want %v", bad, err, want)
+		if _, err := CanonicalPolicyFile(bad); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Fatalf("CanonicalPolicyFile(%q) = %v, want ErrInvalidArgument", bad, err)
 		}
 	}
 }
