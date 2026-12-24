@@ -1337,7 +1337,7 @@ func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool
 		release := holdDirs(mu)
 		if makeDirs {
 			made, err := mkdirAllPruneSafe(root, dir)
-			created = append(created, made...)
+			created = recordMade(created, made)
 			if err != nil {
 				release()
 				return nil, "", created, err
@@ -1355,65 +1355,97 @@ func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool
 // sequence that a prune by another process interrupted.
 const pruneRetryAttempts = 100
 
-// mkdirAllPruneSafe is Root.MkdirAll that survives a prune removing the
-// directory, or one of its parents, while the path is being created. Within
-// a store the caller excludes pruneEmptyDirs with holdDirs; this retry covers
-// a prune by another process sharing the same root, which no in-process lock
-// can order. Each retry follows a prune that has already completed, and the
-// number of prunes is bounded by the deletes in flight, but the bound is not
-// a guarantee. EEXIST is retried too: MkdirAll reports it when the directory
-// it found was pruned again before its follow-up stat. A caller still has to
-// retry its own create step after this returns, since a prune can land
-// between the two.
+// mkdirAllPruneSafe makes the directory dir and its missing parents, as
+// Root.MkdirAll does, and survives a prune removing one of them while the path
+// is being created. Within a store the caller excludes pruneEmptyDirs with
+// holdDirs; this retry covers a prune by another process sharing the same
+// root, which no in-process lock can order. Each retry follows a prune that has
+// already completed, and the number of prunes is bounded by the deletes in
+// flight, but the bound is not a guarantee. A caller still has to retry its own
+// create step after this returns, since a prune can land between the two.
 //
 // It returns the directories it made itself, parents first, also on an error.
+// Every directory is made by mkdirEach, which tells them from those of another
+// writer, and never by Root.MkdirAll, which does not say what it made.
 func mkdirAllPruneSafe(root *os.Root, dir string) (created []string, err error) {
 	if dir == "." || dir == "" {
 		return nil, nil
 	}
 	for attempt := 1; ; attempt++ {
-		created = append(created, mkdirMissing(root, dir)...)
-		err := root.MkdirAll(dir, 0750)
-		if err == nil || !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
+		missing, err := missingDirs(root, dir)
+		if err != nil || len(missing) == 0 {
+			return created, err
+		}
+		made, err := mkdirEach(root, missing)
+		created = recordMade(created, made)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return created, err
+		}
+		if err == nil && len(made) > 0 && made[len(made)-1] == dir {
+			return created, nil
+		}
+		if attempt == pruneRetryAttempts {
+			if err == nil {
+				// The name is taken, and yet no directory is found under it: a
+				// symbolic link to nothing, for one.
+				err = &fs.PathError{Op: "mkdir", Path: dir, Err: syscall.EEXIST}
+			}
 			return created, err
 		}
 	}
 }
 
-// mkdirMissing makes the missing directories of the path dir one by one, so
-// that it can tell its own from those of another writer, and returns its own,
-// parents first.
-func mkdirMissing(root *os.Root, dir string) (created []string) {
-	return mkdirEach(root, missingDirs(root, dir))
+// recordMade adds the directories made, parents first, to those that an
+// earlier attempt at the same path created. The first of made was missing, so
+// what created holds from there down was pruned and is dropped. This way no
+// directory is in the result twice, and parents stay first.
+func recordMade(created, made []string) []string {
+	if len(made) == 0 {
+		return created
+	}
+	created = slices.DeleteFunc(created, func(d string) bool { return len(d) >= len(made[0]) })
+	return append(created, made...)
 }
 
 // missingDirs returns the directories of the path dir that do not exist, dir
-// itself first.
-func missingDirs(root *os.Root, dir string) (missing []string) {
+// itself first. A file in the way is an error, and so is a failed lookup.
+func missingDirs(root *os.Root, dir string) (missing []string, err error) {
 	for d := dir; d != "." && d != string(filepath.Separator); d = filepath.Dir(d) {
-		if _, err := root.Stat(d); !errors.Is(err, fs.ErrNotExist) {
-			break
+		info, err := root.Stat(d)
+		if errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, d)
+			continue
 		}
-		missing = append(missing, d)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			cause := syscall.ENOTDIR
+			if d == dir {
+				cause = syscall.EEXIST
+			}
+			return nil, &fs.PathError{Op: "mkdir", Path: d, Err: cause}
+		}
+		break
 	}
-	return missing
+	return missing, nil
 }
 
 // mkdirEach makes the directories dirs, given parents last, and returns those
-// it made, parents first. One that exists by now belongs to another writer and
-// is passed over. Any other failure ends it; Root.MkdirAll reports it.
-func mkdirEach(root *os.Root, dirs []string) (created []string) {
+// it made, parents first, also on an error. One that exists by now belongs to
+// another writer and is passed over. Any other failure ends it.
+func mkdirEach(root *os.Root, dirs []string) (created []string, err error) {
 	for _, d := range slices.Backward(dirs) {
 		err := root.Mkdir(d, 0750)
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
 		if err != nil {
-			break
+			return created, err
 		}
 		created = append(created, d)
 	}
-	return created
+	return created, nil
 }
 
 // writeAtomic stages the file name and renames it into place. A check that is

@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -403,15 +404,104 @@ func TestMkdirEachPassesOverExisting(t *testing.T) {
 		t.Run("between="+tt.between, func(t *testing.T) {
 			dir := t.TempDir()
 			root := openTestRoot(t, dir)
-			missing := missingDirs(root, "a/b/c")
+			missing, err := missingDirs(root, "a/b/c")
+			if err != nil {
+				t.Fatal(err)
+			}
 			if err := root.MkdirAll(filepath.Join(".", tt.between), 0750); err != nil {
 				t.Fatal(err)
 			}
-			if got := mkdirEach(root, missing); !slices.Equal(got, tt.want) {
-				t.Errorf("created = %q, want %q", got, tt.want)
+			if got, err := mkdirEach(root, missing); err != nil || !slices.Equal(got, tt.want) {
+				t.Errorf("created = %q, %v, want %q", got, err, tt.want)
 			}
 			requireFiles(t, dir, "a", "a/b", "a/b/c")
 		})
+	}
+}
+
+func TestRecordMade(t *testing.T) {
+	for _, tt := range []struct{ created, made, want []string }{
+		{nil, []string{"a", "a/b"}, []string{"a", "a/b"}},
+		{[]string{"a", "a/b"}, nil, []string{"a", "a/b"}},
+		{[]string{"a", "a/b"}, []string{"a/b"}, []string{"a", "a/b"}},
+		{[]string{"a", "a/b", "a/b/c"}, []string{"a/b"}, []string{"a", "a/b"}},
+		{[]string{"a/b"}, []string{"a", "a/b"}, []string{"a", "a/b"}},
+	} {
+		if got := recordMade(slices.Clone(tt.created), tt.made); !slices.Equal(got, tt.want) {
+			t.Errorf("recordMade(%q, %q) = %q, want %q", tt.created, tt.made, got, tt.want)
+		}
+	}
+}
+
+// TestPutIfAbsentFailureAfterPrune: another process prunes a directory of the
+// create right after it was made. The create makes it again, and when it fails
+// it removes every directory it made. The prune runs once, at the first moment
+// it can.
+func TestPutIfAbsentFailureAfterPrune(t *testing.T) {
+	for _, pruned := range []string{"a", "a/b"} {
+		t.Run(pruned, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			for range 100 {
+				var stop atomic.Bool
+				started, done := make(chan struct{}), make(chan struct{})
+				go func() {
+					defer close(done)
+					close(started)
+					for !stop.Load() {
+						if os.Remove(filepath.Join(dir, pruned)) == nil {
+							// As every prune does, it goes on with the parents.
+							for d := filepath.Dir(pruned); d != "." && os.Remove(filepath.Join(dir, d)) == nil; d = filepath.Dir(d) {
+							}
+							return
+						}
+					}
+				}()
+				<-started
+				err := l.PutIfAbsent(context.Background(), "a/b/key", conditionaltest.FailingReader(10), nil)
+				stop.Store(true)
+				<-done
+				if !errors.Is(err, conditionaltest.ErrReader) {
+					t.Fatalf("PutIfAbsent = %v, want %v", err, conditionaltest.ErrReader)
+				}
+				if left := filesBelow(t, dir); len(left) != 0 {
+					t.Fatalf("the failed create left %q", left)
+				}
+			}
+		})
+	}
+}
+
+// TestMkdirAllPruneSafeErrors: what is not a prune reaches the caller, and
+// nothing is made.
+func TestMkdirAllPruneSafeErrors(t *testing.T) {
+	dir := t.TempDir()
+	root := openTestRoot(t, dir)
+	if err := errors.Join(
+		root.WriteFile("file", nil, 0600), root.Symlink("none", "dangling"),
+		root.Mkdir("closed", 0500),
+	); err != nil {
+		t.Fatal(err)
+	}
+	before := filesBelow(t, dir)
+	for name, want := range map[string]error{
+		"file": fs.ErrExist, "file/a": syscall.ENOTDIR, "file/a/b": syscall.ENOTDIR,
+		"dangling": fs.ErrExist, "dangling/a": fs.ErrNotExist,
+		"closed/a": fs.ErrPermission, "closed/a/b": fs.ErrPermission,
+	} {
+		if errors.Is(want, fs.ErrPermission) && os.Getuid() == 0 {
+			continue // root may write there
+		}
+		created, err := mkdirAllPruneSafe(root, filepath.FromSlash(name))
+		if !errors.Is(err, want) || len(created) != 0 {
+			t.Errorf("mkdirAllPruneSafe(%q) = %q, %v, want %v", name, created, err, want)
+		}
+	}
+	requireFiles(t, dir, before...)
+	for _, name := range []string{".", "", "closed"} {
+		if created, err := mkdirAllPruneSafe(root, name); err != nil || len(created) != 0 {
+			t.Errorf("mkdirAllPruneSafe(%q) = %q, %v", name, created, err)
+		}
 	}
 }
 
