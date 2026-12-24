@@ -32,3 +32,5 @@
 
 - `local`: a put or a delete of a key below a symlink to a directory of the
   store no longer removes the symlink (#238).
+- `local`: a create on a dangling symlink, or one whose lookup of the taken name
+  fails, returns an error of its own and not "already exists" (#238).

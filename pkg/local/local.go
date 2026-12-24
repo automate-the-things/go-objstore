@@ -555,7 +555,7 @@ var errKeyIsDirectory = errors.New("local: key names a directory of the store")
 // directory is not an object: other keys lie below it, and this one cannot be
 // stored at all.
 func keyTaken(key string, info fs.FileInfo) error {
-	if info != nil && info.IsDir() {
+	if info.IsDir() {
 		return fmt.Errorf("%w: %s", errKeyIsDirectory, key)
 	}
 	return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
@@ -618,25 +618,55 @@ func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
 	if l.linkFile != nil {
 		link = l.linkFile
 	}
-	err := link(root, staged, name)
-	switch {
-	case err == nil:
-		return nil
-	case errors.Is(err, fs.ErrExist):
+	for attempt := 1; ; attempt++ {
+		err := link(root, staged, name)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, fs.ErrExist):
+			info, statErr := root.Lstat(name)
+			if errors.Is(statErr, fs.ErrNotExist) && attempt < linkAttempts {
+				continue // the object was deleted since; the name is free again
+			}
+			return linkRefused(root, key, staged, name, info, statErr)
+		case errors.Is(err, errors.ErrUnsupported), errors.Is(err, fs.ErrPermission):
+			return fmt.Errorf("%w: create-only put needs a file system with hard links: %w", common.ErrNotSupported, err)
+		default:
+			return err
+		}
+	}
+}
+
+// linkAttempts bounds how often a create repeats a link whose name was taken
+// and then gone.
+const linkAttempts = 100
+
+// errNoObject refuses a create whose name is taken by something no reader can
+// open as an object.
+var errNoObject = errors.New("local: the name of the key is taken, but not by an object")
+
+// linkRefused is the outcome of a link that found name taken. info and err are
+// the answer of Lstat for name. Only an object that is there gives
+// ErrAlreadyExists.
+func linkRefused(root *os.Root, key, staged, name string, info fs.FileInfo, err error) error {
+	if err == nil {
 		// A network file system may repeat a request whose answer was lost;
 		// the name it then finds taken is the one this create made.
-		info, statErr := root.Lstat(name)
-		if statErr != nil {
-			return keyTaken(key, nil)
-		}
 		if own, ownErr := root.Lstat(staged); ownErr == nil && os.SameFile(info, own) {
 			return nil
 		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			info, err = root.Stat(name)
+		}
+	}
+	switch {
+	case err == nil:
 		return keyTaken(key, info)
-	case errors.Is(err, errors.ErrUnsupported), errors.Is(err, fs.ErrPermission):
-		return fmt.Errorf("%w: create-only put needs a file system with hard links: %w", common.ErrNotSupported, err)
+	case errors.Is(err, fs.ErrNotExist):
+		// Not wrapped: "not found" is no answer to a put.
+		return fmt.Errorf("%w: %s", errNoObject, key)
 	default:
-		return err
+		return fmt.Errorf("local: look up the taken name of %q: %w", key, err)
 	}
 }
 
