@@ -20,8 +20,11 @@
 #
 # A program that had an old file open can write to it at any time, also after the
 # last check. So a run that replaces or removes a file keeps the old one as the
-# .live file in a directory .deps-latest.* of its own, and names it. Such a
-# directory can be deleted. A run that changes neither file leaves none.
+# .live file in a directory .deps-latest.* of its own, and names it. A run that
+# puts a file back keeps the new one, which was in place for a moment, in the same
+# way, and the error names it: it is the .live or the .edit file. Such a directory
+# can be deleted. A run that puts no new file in place and removes none leaves no
+# directory, but for a file that the error names.
 #
 # One run at a time: the directory .deps-latest.lock is the lock. A killed run can
 # leave it behind; remove it by hand when no run is active. If only one of the two
@@ -200,17 +203,26 @@ remove() {
 }
 
 # put_back FILE: undoes what the script did to FILE, but leaves an edit or a
-# deletion by another program. It adds to kept what is then only in $tmp.
+# deletion by another program. It adds to kept what is then only in $tmp. That is
+# also the new file it takes away: a program that opened it can still write to it.
+# An exchange leaves that file under the name of the copy, .live; remove, also as
+# the first step of a replace without an exchange, moves it to .edit.
 put_back() {
   case $placed in *" $1 "*) ;; *) return 0 ;; esac
   if in_place "$1" "$1"; then
+    displaced=$tmp/$1.edit
     if [ ! -f "$tmp/$1" ]; then
+      displaced=
       ln "$tmp/$1.live" "$1"
     elif [ -f "$tmp/$1.live" ]; then
+      [ -z "$exchange" ] || displaced=$tmp/$1.live
       replace "$1.live" "$1" in_place
     else
       remove "$1" in_place
-    fi && return 0
+    fi && {
+      [ -z "$displaced" ] || kept="$kept; the replaced new $1 is $displaced"
+      return 0
+    }
     ! in_place "$1" "$1" || kept="$kept; the new $1 is in place"
   fi
   [ ! -f "$tmp/$1.live" ] || kept="$kept; the old $1 is $tmp/$1.live"
