@@ -424,7 +424,7 @@ func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Read
 		err := objstore.PutIfAbsent(ctx, e.keyRef(key), data, metadata)
 		if errors.Is(err, common.ErrNotSupported) && e.logger != nil {
 			e.logger.Warn(ctx, "MCP put without the overwrite permission refused",
-				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: fieldError, Value: err.Error()},
 				adapters.Field{Key: fieldKey, Value: key},
 			)
 		}

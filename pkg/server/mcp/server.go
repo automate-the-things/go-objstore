@@ -368,7 +368,7 @@ func (s *Server) authenticationMiddleware(next http.Handler) http.Handler {
 		}
 		if err != nil {
 			s.config.Logger.Warn(r.Context(), "MCP HTTP authentication failed",
-				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: fieldError, Value: err.Error()},
 				adapters.Field{Key: "path", Value: r.URL.Path},
 				adapters.Field{Key: "method", Value: r.Method},
 			)
@@ -393,7 +393,7 @@ func (s *Server) authenticationMiddleware(next http.Handler) http.Handler {
 		action, resource, body, err := s.deriveMCPActionResource(r)
 		if err != nil {
 			reqLogger.Warn(ctx, "MCP HTTP request body not read",
-				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: fieldError, Value: err.Error()},
 				adapters.Field{Key: "path", Value: r.URL.Path},
 			)
 			var tooLarge *http.MaxBytesError
@@ -407,7 +407,7 @@ func (s *Server) authenticationMiddleware(next http.Handler) http.Handler {
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if err := s.config.Authorizer.Authorize(ctx, principal, action, resource); err != nil {
 			reqLogger.Warn(ctx, "MCP HTTP authorization denied",
-				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: fieldError, Value: err.Error()},
 				adapters.Field{Key: "path", Value: r.URL.Path},
 				adapters.Field{Key: "action", Value: action},
 			)
