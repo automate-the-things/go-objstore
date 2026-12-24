@@ -645,7 +645,6 @@ func TestLifecycle_ArchiveKeepsSourceWhenDestinationHasOnlyPut(t *testing.T) {
 	requireSource(t, l, keys[0], true)
 }
 
-
 // TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass checks that the
 // scheduled pass leaves out an archive policy without a destination with one
 // warning, also when the policy loses its destination during the pass, and that
