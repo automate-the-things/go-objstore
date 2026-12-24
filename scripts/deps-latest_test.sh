@@ -40,8 +40,9 @@ ln -s "$here/deps-check.sh" "$here/deps-latest.sh" "$tree/scripts/"
 # $tmp/tidied those after go mod tidy, as path@version. go get and go mod tidy
 # are logged, write to the module files they are given, as the real ones do also
 # before a failure, and fail when $tmp/fail-get or $tmp/fail-mod exists. The list
-# of versions fails with $tmp/fail-list and is empty with $tmp/no-versions. During
-# go mod tidy it runs the script $tmp/during in the tree, if there is one.
+# of versions fails with $tmp/fail-list and is empty with $tmp/no-versions. With
+# $tmp/no-change nothing is written to the module files. During go mod tidy it
+# runs the script $tmp/during in the tree, if there is one.
 cat >"$tmp/latest/go" <<EOF
 #!/bin/sh
 for arg; do
@@ -62,8 +63,10 @@ case "\$*" in
     ;;
   'get '* | 'mod tidy')
     echo "\$*" >>"$tmp/calls"
-    echo "// \$*" >>"\$modfile"
-    echo "\$*" >>"\${modfile%.mod}.sum"
+    [ -e "$tmp/no-change" ] || {
+      echo "// \$*" >>"\$modfile"
+      echo "\$*" >>"\${modfile%.mod}.sum"
+    }
     [ ! -e "$tmp/fail-\$1" ] || exit 1
     [ "\$1" = get ] || [ ! -e "$tmp/during" ] || sh "$tmp/during"
     ;;
@@ -205,13 +208,17 @@ calls "deps-latest with every module at its latest release" "mod tidy"
 # mv and ln fail when $tmp/fail-<command>-<name> exists, with the name of the file
 # they are to move or link. Before the command they run the script
 # $tmp/before-<command>-<name> once in the tree, if there is one, and after it the
-# script $tmp/after-<command>-<name>.
+# script $tmp/after-<command>-<name>. At both times they add to $tmp/missing which
+# of the two files is not there.
 for command in mv ln; do
 	cat >"$tmp/latest/$command" <<EOF
 #!/bin/sh
 for arg; do from=\$to; to=\$arg; done
 step=$command-\${from##*/}
 hook() {
+	for file in go.mod go.sum; do
+		[ -e "\$file" ] || echo "\$file \$1 \$step" >>"$tmp/missing"
+	done
 	[ -e "$tmp/\$1-\$step" ] || return 0
 	$(command -v mv) "$tmp/\$1-\$step" "$tmp/hook"
 	. "$tmp/hook"
@@ -226,10 +233,9 @@ done
 printf '%s\n' "$held@v1.0.0@false" "$free@v1.0.0@false" >"$tmp/modules"
 printf '%s\n' "$held@v1.0.0" "$free@v1.1.0" >"$tmp/tidied"
 for before in "a go.sum" "no go.sum"; do
-	had_sum=
-	[ "$before" = "no go.sum" ] || had_sum=yes
-	for fails in list get mod ln-go.mod mv-go.mod ln-go.sum.new ln-go.mod.new \
-		${had_sum:+ln-go.sum mv-go.sum}; do
+	sum_steps="ln-go.sum mv-go.sum.new"
+	[ "$before" = "a go.sum" ] || sum_steps=ln-go.sum.new
+	for fails in list get mod ln-go.mod mv-go.mod.new $sum_steps; do
 		rm -f "$tree/go.sum"
 		[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
 		name="deps-latest with $before when $fails fails"
@@ -286,19 +292,22 @@ echo "old sum" >"$tree/go.sum"
 edited "go.sum is removed" go.sum "rm go.sum"
 edited "go.sum is created" go.sum "echo 'an edit' >go.sum"
 
-# before-ln-<file>.new is between the comparison and the replacement.
+# before-mv-<file>.new is between the comparison and the replacement. A go.sum that
+# was not there is put in place with ln.
 for before in "a go.sum" "no go.sum"; do
-	for hook in before-mv-go.mod after-mv-go.mod before-ln-go.sum.new \
-		after-ln-go.sum.new before-ln-go.mod.new; do
+	put=mv
+	[ "$before" = "a go.sum" ] || put=ln
+	for hook in before-ln-go.mod after-ln-go.mod "before-$put-go.sum.new" \
+		"after-$put-go.sum.new" before-mv-go.mod.new; do
 		[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
 		edited "go.mod is edited beside $before" go.mod "echo 'module edited' >go.mod" "$hook"
 	done
-	for hook in before-mv-go.mod after-mv-go.mod before-ln-go.sum.new; do
+	for hook in before-ln-go.mod after-ln-go.mod "before-$put-go.sum.new"; do
 		[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
 		edited "go.sum is edited beside $before" go.sum "echo 'an edit' >go.sum" "$hook"
 	done
 done
-for hook in before-mv-go.sum after-mv-go.sum; do
+for hook in before-ln-go.sum after-ln-go.sum; do
 	echo "old sum" >"$tree/go.sum"
 	edited "go.sum is edited" go.sum "echo 'an edit' >go.sum" "$hook"
 done
@@ -308,7 +317,7 @@ for old in go.mod go.sum; do
 	name="deps-latest when the old $old is written to after the move"
 	echo "old sum" >"$tree/go.sum"
 	echo "for live in .deps-latest.*/$old.live; do echo '// an edit' >>\"\$live\"; done" \
-		>"$tmp/before-ln-go.mod.new"
+		>"$tmp/after-mv-go.mod.new"
 	latest "// held: waits for #1"
 	check "$name" 2 $?
 	expect "$name" "$tmp/err" "deps-latest: $old changed during the run"
@@ -332,23 +341,19 @@ for link in go.mod go.sum; do
 		rm -f "$tree/$link" "$tree/$target" "$tmp/moved-$link"
 	done
 
-	for hook in "before-mv-$link" "before-ln-$link.new"; do
+	for hook in "before-ln-$link" "before-mv-$link.new"; do
 		echo "old sum" >"$tree/go.sum"
 		edited "$link becomes a link to a missing file" "$link" \
 			"ln -sf missing $link" "$hook"
 		rm -f "$tree/$link"
 	done
 
-	name="deps-latest when the link $link cannot be put back"
-	echo "old sum" >"$tree/go.sum"
-	echo "ln -sf missing $link" >"$tmp/during"
+	# The link is never moved, so nothing has to put it back.
 	: >"$tmp/fail-ln-$link.live"
-	latest "// held: waits for #1"
-	check "$name" 2 $?
-	expect "$name" "$tmp/err" "the old $link is ./.deps-latest."
-	[ "$(readlink "$tree"/.deps-latest.*/"$link.live")" = missing ]
-	check "$name keeps the link" 0 $?
-	rm -rf "$tmp/during" "$tmp/fail-ln-$link.live" "$tree"/.deps-latest.*
+	: >"$tmp/fail-mv-$link.live"
+	echo "old sum" >"$tree/go.sum"
+	edited "$link becomes a link that cannot be put back" "$link" "ln -sf missing $link"
+	rm -f "$tree/$link" "$tmp/fail-ln-$link.live" "$tmp/fail-mv-$link.live"
 done
 edited "go.sum is created as a link to a missing file" go.sum "ln -s missing go.sum"
 
@@ -365,7 +370,7 @@ kept() { # name, the file whose old content is kept
 
 name="deps-latest when the new go.sum is edited"
 echo "old sum" >"$tree/go.sum"
-echo "echo 'an edit' >>go.sum; echo 'module edited' >go.mod" >"$tmp/before-ln-go.mod.new"
+echo "echo 'an edit' >>go.sum; echo 'module edited' >go.mod" >"$tmp/before-mv-go.mod.new"
 latest "// held: waits for #1"
 check "$name" 2 $?
 expect "$name" "$tree/go.sum" "an edit"
@@ -373,7 +378,7 @@ expect "$name" "$tree/go.mod" "module edited"
 kept "$name" go.sum
 
 # The same when go.mod is replaced and only the new go.sum is edited.
-for hook in before-ln-go.mod.new after-ln-go.mod.new; do
+for hook in before-mv-go.mod.new after-mv-go.mod.new; do
 	name="deps-latest when only the new go.sum is edited $hook"
 	echo "old sum" >"$tree/go.sum"
 	echo "echo 'an edit' >>go.sum" >"$tmp/$hook"
@@ -389,7 +394,7 @@ done
 # The same when the new go.sum becomes a link to its own content.
 name="deps-latest when the new go.sum becomes a link"
 echo "old sum" >"$tree/go.sum"
-echo "mv go.sum '$tmp/moved'; ln -s '$tmp/moved' go.sum" >"$tmp/before-ln-go.mod.new"
+echo "mv go.sum '$tmp/moved'; ln -s '$tmp/moved' go.sum" >"$tmp/before-mv-go.mod.new"
 latest "// held: waits for #1"
 check "$name" 2 $?
 expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
@@ -405,7 +410,7 @@ for before in "a go.sum" "no go.sum"; do
 	name="deps-latest with $before when the new go.sum is removed"
 	rm -f "$tree/go.sum"
 	[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
-	echo "rm go.sum" >"$tmp/before-ln-go.mod.new"
+	echo "rm go.sum" >"$tmp/before-mv-go.mod.new"
 	latest "// held: waits for #1"
 	check "$name" 2 $?
 	expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
@@ -416,14 +421,14 @@ done
 rm -f "$tree/go.sum"
 echo "rm .deps-latest.*/go.sum" >"$tmp/during"
 edited "go.sum is created and none is new" go.sum "echo 'an edit' >go.sum" \
-	before-ln-go.mod.new
+	before-mv-go.mod.new
 rm "$tmp/during"
 
 # Two edits of one file, before and after the move: both are kept.
 name="deps-latest when go.mod is edited twice"
 echo "old sum" >"$tree/go.sum"
-echo "echo '// first' >>go.mod" >"$tmp/before-mv-go.mod"
-echo "echo 'module edited' >go.mod" >"$tmp/after-mv-go.mod"
+echo "echo '// first' >>go.mod" >"$tmp/before-mv-go.mod.new"
+echo "echo 'module edited' >go.mod" >"$tmp/after-mv-go.mod.new"
 latest "// held: waits for #1"
 check "$name" 2 $?
 expect "$name" "$tree/go.mod" "module edited"
@@ -481,19 +486,74 @@ for link in go.mod go.sum; do
 done
 rm -r "$tree/shared"
 
-# A file that cannot be put back either is kept.
-: >"$tmp/fail-ln-go.mod.new"
-for old in go.mod go.sum; do
-	name="deps-latest when $old cannot be put back"
+# A file that cannot be put back either is kept. go.mod is replaced last, so only
+# an edit after that makes the script put it back.
+name="deps-latest when go.sum cannot be put back"
+echo "old sum" >"$tree/go.sum"
+: >"$tmp/fail-mv-go.mod.new"
+: >"$tmp/fail-mv-go.sum.live"
+latest "// held: waits for #1"
+check "$name" 2 $?
+expect "$name" "$tmp/err" "deps-latest: cannot replace go.mod"
+kept "$name" go.sum
+rm "$tmp/fail-mv-go.mod.new" "$tmp/fail-mv-go.sum.live"
+
+name="deps-latest when go.mod cannot be put back"
+echo "old sum" >"$tree/go.sum"
+echo "echo 'an edit' >>go.sum" >"$tmp/after-mv-go.mod.new"
+: >"$tmp/fail-mv-go.mod.live"
+latest "// held: waits for #1"
+check "$name" 2 $?
+expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
+kept "$name" go.mod
+rm "$tmp/fail-mv-go.mod.live"
+
+# Both names are there at each step, also when the script puts the files back, and
+# a file with no new content is not replaced.
+present() { # name, the expected exit code, the hook, the edit
 	echo "old sum" >"$tree/go.sum"
-	: >"$tmp/fail-ln-$old.live"
+	[ -z "${3:-}" ] || echo "$4" >"$tmp/$3"
+	rm -f "$tmp/missing"
 	latest "// held: waits for #1"
-	check "$name" 2 $?
-	expect "$name" "$tmp/err" "deps-latest: cannot replace go.mod"
-	kept "$name" "$old"
-	rm "$tmp/fail-ln-$old.live"
+	check "$1" "$2" $?
+	[ ! -e "$tmp/missing" ]
+	check "$1 has both files at each step" 0 $?
+}
+present "deps-latest with new files" 0
+present "deps-latest when it puts both files back" 2 after-mv-go.mod.new \
+	"echo '// an edit' >>\"\$(echo .deps-latest.*/go.mod.live)\""
+expect "deps-latest when it puts both files back" "$tree/go.mod" "// an edit"
+no_copies "deps-latest when it puts both files back"
+
+name="deps-latest without a version change"
+: >"$tmp/no-change"
+echo "ln -f go.mod '$tmp/at-go.mod'; ln -f go.sum '$tmp/at-go.sum'" >"$tmp/during"
+present "$name" 0
+unchanged "$name"
+for file in go.mod go.sum; do
+	[ "$tree/$file" -ef "$tmp/at-$file" ]
+	check "$name leaves $file in place" 0 $?
 done
-rm "$tmp/fail-ln-go.mod.new"
+
+# An edit of a go.mod with no new content stays when only go.sum has a new one.
+echo "old sum" >"$tree/go.sum"
+echo "echo 'new sum' >>\"\$(echo .deps-latest.*/go.sum)\"" >"$tmp/during"
+edited "go.mod has no new content and is edited" go.mod "echo '// an edit' >>go.mod" \
+	before-mv-go.sum.new
+
+# An old go.sum the run no longer needs is removed, but not an edited one.
+echo "rm .deps-latest.*/go.sum" >"$tmp/during"
+name="deps-latest when go.sum is not needed"
+echo "old sum" >"$tree/go.sum"
+latest "// held: waits for #1"
+check "$name" 0 $?
+[ ! -e "$tree/go.sum" ]
+check "$name removes go.sum" 0 $?
+no_copies "$name"
+echo "old sum" >"$tree/go.sum"
+edited "go.sum is not needed and is edited" go.sum "echo 'an edit' >new; mv new go.sum" \
+	after-ln-go.sum
+rm "$tmp/during" "$tmp/no-change"
 
 rm "$tree/go.mod"
 latest_run
