@@ -782,9 +782,12 @@ stage-gomodauth:
 .PHONY: stage-gomodauth-secret
 ## stage-gomodauth-secret: Stage the bare-key secret the root Dockerfile and the compose files read
 stage-gomodauth-secret: stage-gomodauth
-	@umask 077; ( unset GIT_CONFIG_KEY_0; . ./scripts/gomodauth.sh; \
-		load_gomodauth "$(MODULE_ENV_FILE)" && printf '%s' "$${GIT_CONFIG_KEY_0:-}" ) \
-		> "$(GOMODAUTH_SECRET)" || exit 1; \
+	@umask 077; ( unset GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; . ./scripts/gomodauth.sh; \
+		load_gomodauth "$(MODULE_ENV_FILE)" && check_gomodauth_prefix && \
+		printf '%s' "$${GIT_CONFIG_KEY_0:-}" ) > "$(GOMODAUTH_SECRET)" || { \
+		rm -f "$(GOMODAUTH_DIR)/gomodauth.secret"; \
+		[ "$(MODULE_ENV_FILE)" != "$(GOMODAUTH_FILE)" ] || rm -f "$(GOMODAUTH_DIR)/gomodauth.env"; \
+		exit 1; }; \
 	if [ -s "$(GOMODAUTH_SECRET)" ]; then echo "staged the module credential"; \
 	else echo "no module credential staged; builds resolve from the public proxy"; fi
 
