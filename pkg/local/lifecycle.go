@@ -15,8 +15,10 @@ package local
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,9 +105,7 @@ func (lm *LifecycleManager) Run(ctx context.Context, storage *Local) {
 
 // Process runs a single pass applying lifecycle policies to the storage.
 func (lm *LifecycleManager) Process(storage *Local) {
-	// GetPolicies acquires RLock internally and returns a copy; no outer lock needed.
-	policies, _ := lm.GetPolicies()
-	storage.applyLifecycle(policies)
+	storage.applyLifecycle(lm)
 }
 
 // lifecycleIntervalSetting names the setting that sets the time between
@@ -157,18 +157,42 @@ func (l *Local) processLifecycle() {
 		l.expireUploads()
 		return
 	}
-	policies, err := l.lifecycleManager.GetPolicies()
-	if err != nil {
-		l.logger.Warn(context.Background(), "lifecycle: reading policies failed",
-			adapters.Field{Key: "error", Value: err.Error()})
-		policies = nil
+	l.applyLifecycle(l.lifecycleManager)
+}
+
+// errPolicyChanged ends the walk for a policy the manager no longer holds.
+var errPolicyChanged = errors.New("lifecycle policy removed or changed")
+
+// policyReadError ends the whole pass: the policies could not be read again.
+type policyReadError struct{ err error }
+
+func (e *policyReadError) Error() string { return e.err.Error() }
+func (e *policyReadError) Unwrap() error { return e.err }
+
+// logLifecycle reports what a pass could not do. A store no logger was set on
+// reports to slog, as EnforceablePolicies does, and not to its no-op logger.
+func (l *Local) logLifecycle(level slog.Level, msg string, err error, fields ...adapters.Field) {
+	ctx := context.Background()
+	fields = append(fields, adapters.Field{Key: "error", Value: err})
+	if _, noop := l.logger.(*adapters.NoOpLogger); noop || l.logger == nil {
+		attrs := make([]slog.Attr, len(fields))
+		for i, f := range fields {
+			attrs[i] = slog.Any(f.Key, f.Value)
+		}
+		slog.LogAttrs(ctx, level, msg, attrs...)
+		return
 	}
-	l.applyLifecycle(policies)
+	if level >= slog.LevelError {
+		l.logger.Error(ctx, msg, fields...)
+		return
+	}
+	l.logger.Warn(ctx, msg, fields...)
 }
 
 // applyLifecycle drops uploads past their expiry and applies every policy
-// to the objects in the store.
-func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
+// the manager holds to the objects in the store. The pass ends when the
+// policies cannot be read: without them no object is known to be expired.
+func (l *Local) applyLifecycle(manager common.LifecycleManager) {
 	// Uploads past their expiry are dropped on the same schedule as the
 	// retention policies.
 	l.expireUploads()
@@ -177,6 +201,11 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 	// directory below it is never followed.
 	root, err := l.fsRoot()
 	if err != nil {
+		return
+	}
+	policies, err := manager.GetPolicies()
+	if err != nil {
+		l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", err)
 		return
 	}
 
@@ -197,10 +226,15 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 			if time.Since(metadata.LastModified) <= policy.Retention {
 				return nil
 			}
-			l.expireObject(root, key, metadata.LastModified, policy)
-			return nil
+			return l.expireObject(root, key, metadata.LastModified, manager, &policy)
 		}
-		_ = l.walkObjects(context.Background(), root, walkFn)
+		// A walk that failed to read a directory leaves its objects for the
+		// next pass.
+		var unread *policyReadError
+		if err := l.walkObjects(context.Background(), root, walkFn); errors.As(err, &unread) {
+			l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", unread.err)
+			return
+		}
 	}
 }
 
@@ -208,12 +242,14 @@ func (l *Local) applyLifecycle(policies []common.LifecyclePolicy) {
 // judged. It holds the key's write lock and re-reads the object's age
 // under it, and does nothing when the object changed since the judgement:
 // a replacement written after the decision is never deleted or archived.
+// The policy is looked up again under the lock too: the error ends the walk
+// when the manager no longer holds it, or cannot tell.
 //
 // The key lock belongs to this Local. Another process, or another Local on
 // the same directory, can still publish data between the last check here and
 // the action; that data is then deleted or archived. The check makes the
 // window small, and only a lock shared between processes would close it.
-func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy common.LifecyclePolicy) {
+func (l *Local) expireObject(root *os.Root, key string, judged time.Time, manager common.LifecycleManager, policy *common.LifecyclePolicy) error {
 	if l.expiryHook != nil {
 		l.expiryHook(key)
 	}
@@ -222,7 +258,14 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 
 	info, err := root.Stat(rootName(key))
 	if err != nil || !info.Mode().IsRegular() {
-		return
+		return nil
+	}
+	held, ok, err := common.CurrentPolicy(manager, policy)
+	if err != nil {
+		return &policyReadError{err: err}
+	}
+	if !ok {
+		return errPolicyChanged
 	}
 	// The data file is stat'ed again after the sidecar is read, as the last
 	// step before the action.
@@ -230,15 +273,16 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, policy
 		return root.Stat(rootName(key))
 	})
 	if err != nil || current == nil || !current.LastModified.Equal(judged) {
-		return
+		return nil
 	}
-	switch policy.Action {
+	switch held.Action {
 	case actionDelete:
 		// The key lock is held: delete without taking it again.
 		_ = l.deleteLocked(key)
 	case actionArchive:
-		if policy.Destination != nil {
-			_ = l.Archive(key, policy.Destination)
+		if held.Destination != nil {
+			_ = l.Archive(key, held.Destination)
 		}
 	}
+	return nil
 }

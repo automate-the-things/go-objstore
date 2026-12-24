@@ -137,8 +137,8 @@ func TestEnforceablePolicies_LeavesProviderOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lm.AddPolicy(marked); !errors.Is(err, ErrInvalidPolicy) {
-		t.Errorf("AddPolicy error = %v, want ErrInvalidPolicy", err)
+	if err := lm.AddPolicy(marked); !errors.Is(err, ErrProviderOnlyPolicy) {
+		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
 	}
 	if got, err := lm.GetPolicies(); err != nil || len(got) != 0 {
 		t.Errorf("policies = %+v, %v, want none", got, err)
