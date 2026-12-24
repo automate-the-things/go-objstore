@@ -177,6 +177,32 @@ check "the three steps that fetch mount the proxy secret" 0 $?
 ! grep -qE '^[[:space:]]*(ARG|ENV)[[:space:]].*GO_BUILD_PROXY' "$devcontainer/Dockerfile"
 check "the Dockerfile has no build argument for the proxy" 0 $?
 
+# go mod verify fetches what the module cache does not have, so a RUN exports
+# the proxy before it, or gives it on the command itself.
+verify_proxied() { # Dockerfile
+	awk '
+		/^[[:space:]]*#/ { next }
+		{ run = run $0 }
+		sub(/\\$/, "", run) { next }
+		{
+			parts = split(run, part, "go mod verify")
+			before = ""
+			for (i = 1; i < parts; i++) {
+				n++
+				before = before part[i]
+				if (!index(before, "export GOPROXY=\"$proxy\";") && part[i] !~ /GOPROXY="[$]proxy" $/) bad = 1
+			}
+			run = ""
+		}
+		END { exit !(n && !bad) }
+	' "$1"
+}
+verify_proxied "$devcontainer/Dockerfile"
+check "every go mod verify has the proxy" 0 $?
+sed '/export GOPROXY=/d' "$devcontainer/Dockerfile" >"$tmp/Dockerfile"
+verify_proxied "$tmp/Dockerfile"
+check "a go mod verify without the proxy is found" 1 $?
+
 # make docker-build with a docker that records the arguments of each build, one
 # a line, and the value of each goproxy secret, and has no image. The proxies
 # are words, not addresses.

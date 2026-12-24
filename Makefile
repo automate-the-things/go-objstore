@@ -140,7 +140,9 @@ COVERAGE_THRESHOLD ?= 89
 #                     GIT_CONFIG_VALUE_0 as KEY=value lines: the devcontainer's
 #                     secret, and the file ci.yml hands to every make call.
 #                     scripts/gomodauth.sh reads it: one pair of equal quotes
-#                     around a value is removed and nothing is expanded.
+#                     around a value is removed and nothing is expanded. The
+#                     git variables can only rewrite one https address to
+#                     another: the reader refuses any other git option.
 #   GOMODAUTH_SECRET  the bare GIT_CONFIG_KEY_0 value: the secret the root
 #                     Dockerfile and the integration and SDK compose files
 #                     read, through GOMODAUTH_ENV.
