@@ -92,6 +92,49 @@ printf 'module example.com/m\n\nrequire %s v1.0.0 // indirect\n\nreplace %s => .
 run
 check "held on the replace line passes" 0 $?
 
+# A held comment on a replacement counts only for the version that is selected,
+# v1.0.0 here. The requirement itself carries no hold.
+replaced() { # the lines after the requirement
+	printf 'module example.com/m\n\ngo 1.26\n\nrequire %s v1.0.0\n\n%s\n' \
+		"$mod" "$1" >"$tmp/mod/go.mod"
+	run
+}
+
+replace_accepted() { # name, replace lines
+	replaced "$2"
+	check "$1 passes" 0 $?
+	expect "$1" "$tmp/out" "$mod v1.0.0 is held below v1.1.0: a fork"
+}
+
+replace_refused() { # name, replace lines
+	replaced "$2"
+	check "$1 is refused" 1 $?
+	expect "$1" "$tmp/err" "$mod v1.0.0 is behind v1.1.0"
+}
+
+block() { # the lines of a replace block
+	printf 'replace (\n'
+	printf '\t%s\n' "$@"
+	printf ')'
+}
+
+inactive="$mod v0.9.0 => example.com/fork v0.9.1 // held: old fork"
+prefix="$mod v1.0.0-rc.1 => example.com/fork v0.9.1 // held: old fork"
+target="$mod v0.9.0 => $mod v1.0.0 // held: old fork"
+active="$mod v1.0.0 => example.com/fork v1.0.1 // held: a fork"
+every="$mod => ../dep // held: a fork"
+
+replace_refused "a hold on a replacement of another version" "replace $inactive"
+replace_refused "a hold on another version in a block" "$(block "$inactive")"
+replace_refused "a hold on a version the selected one starts" "replace $prefix"
+replace_refused "a hold with the selected version on the right" "replace $target"
+replace_accepted "a hold on the replacement of the selected version" "replace $active"
+replace_accepted "a hold on the selected version in a block" "$(block "$active")"
+replace_accepted "a hold on the selected version after another" \
+	"$(block "$inactive" "$active")"
+replace_accepted "a hold on a replacement of every version" "replace $every"
+replace_accepted "a hold on every version in a block" "$(block "$every")"
+
 : >"$tmp/updates"
 gomod ""
 run

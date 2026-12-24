@@ -15,7 +15,16 @@
 #
 # and the reason is not empty. The second is the form the go command keeps for
 # an indirect requirement. Nothing else counts: not "// indirect" alone, and not
-# the word "held" further on in a comment. It needs the module proxy: with
+# the word "held" further on in a comment.
+#
+# A hold covers the version that is selected. For a replaced module `go list
+# -m -u all` reports the selected version, the one on the left of the =>, and
+# looks for its update under the original path; the replacement's own path and
+# version are only in .Replace. So the comment on "replace M vX => ..." counts
+# only while vX is the selected version of M. The comment on "replace M => ..."
+# counts for every version, and so does the one on a require line.
+#
+# It needs the module proxy: with
 # GOPROXY off, the devcontainer's default, it uses
 # https://proxy.golang.org,direct.
 set -eu
@@ -31,9 +40,10 @@ GOWORK=off
 export GOWORK
 case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org,direct; export GOPROXY ;; esac
 
-# held_reason GOMOD MODULE: prints "held <reason>" when MODULE's require or
-# replace line in GOMOD carries either comment, "listed" when it has a line
-# without one, and nothing when GOMOD does not require MODULE.
+# held_reason GOMOD MODULE VERSION: prints "held <reason>" when MODULE's require
+# or replace line in GOMOD carries either comment, "listed" when it has a line
+# without one, and nothing when GOMOD does not require MODULE. The comment on a
+# replacement of another version than VERSION, the selected one, does not count.
 held_reason() {
   _state=
   while IFS= read -r _line || [ -n "$_line" ]; do
@@ -45,6 +55,15 @@ held_reason() {
         ;;
     esac
     case $_rest in "$2"[[:space:]]*) ;; *) continue ;; esac
+    _state=listed
+    # On a replace line, the word after the module is => or the version replaced.
+    case ${_rest%%//*} in
+      *[[:space:]]'=>'[[:space:]]*)
+        _rest=${_rest#"$2"}
+        _rest=${_rest#"${_rest%%[![:space:]]*}"}
+        case ${_rest%%[[:space:]]*} in '=>' | "$3") ;; *) continue ;; esac
+        ;;
+    esac
     _note=
     case $_line in *//*) _note=${_line#*//} ;; esac
     case $_note in
@@ -57,7 +76,6 @@ held_reason() {
         fi
         ;;
     esac
-    _state=listed
   done <"$1"
   [ -z "$_state" ] || echo "$_state"
 }
@@ -72,7 +90,7 @@ for dir in "$@"; do
     die "go list -m -u all failed in $dir"
   while read -r mod cur latest; do
     [ -n "$mod" ] || continue
-    state=$(held_reason "$gomod" "$mod")
+    state=$(held_reason "$gomod" "$mod" "$cur")
     case $state in
       '') ;;
       held*) echo "$prog: $gomod: $mod $cur is held below $latest: ${state#held }" ;;
