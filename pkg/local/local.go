@@ -378,7 +378,7 @@ func (l *Local) validateKey(key string) error {
 	}
 	if l.policyFile != "" && common.SameKey(key, l.policyFile) {
 		return &common.ValidationError{
-			Field:   "key",
+			Field:   fieldKey,
 			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", key),
 		}
 	}
@@ -1343,7 +1343,7 @@ func (l *Local) listedMetadata(key string, stat func() (fs.FileInfo, error)) (*c
 	if !errors.As(err, &unreadable) {
 		return metadata, err
 	}
-	l.logLifecycle(slog.LevelWarn, "list: the metadata of an object is unreadable", err, adapters.Field{Key: "key", Value: key})
+	l.logLifecycle(slog.LevelWarn, "list: the metadata of an object is unreadable", err, adapters.Field{Key: fieldKey, Value: key})
 	info, err := stat()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
