@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/logcapture"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
@@ -50,10 +51,9 @@ func (a agelessStore) DeleteIfUnmodified(ctx context.Context, key string, _ time
 // modification time has no known age, so no policy acts on it, and one warning
 // names it (#224).
 func TestApplyPolicies_SkipsObjectWithoutAge(t *testing.T) {
+	logcapture.Default(t) // restores the loggers when the test ends
 	var logs bytes.Buffer
-	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
 
 	mem := memory.New()
 	if err := mem.Put("logs/a", strings.NewReader("x")); err != nil {
