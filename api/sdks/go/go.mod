@@ -5,7 +5,7 @@ go 1.27.4
 toolchain go1.27.5
 
 require (
-	github.com/jeremyhahn/go-objstore v0.9.2-alpha // held: replaced by the in-repo module ../../..; the release moves this version
+	github.com/jeremyhahn/go-objstore v0.9.2-alpha.0.20261224155100-77503322a2cb // held: the commit of main with the PutStream call this SDK uses; replaced by the in-repo module ../../.. here; the release moves this version
 	github.com/quic-go/quic-go v0.66.0
 	github.com/stretchr/testify v1.12.1
 	google.golang.org/grpc v1.85.0
