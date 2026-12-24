@@ -15,14 +15,14 @@ mkdir -p "$tmp/bin" "$tmp/mod"
 fail=0
 
 # Stub go: answers `go list -m -u ...` with the lines of $tmp/updates and leaves
-# `go mod edit -print` and `go env GOPROXY` to the real go.
+# `go mod edit -print`, `go env GOPROXY` and `go env GOENV` to the real go.
 cat >"$tmp/bin/go" <<EOF
 #!/bin/sh
 case "\$1 \$2 \$3" in
   'list -m -u')
     echo "\${GOPROXY-unset}" >"$tmp/goproxy"
     exec cat "$tmp/updates" ;;
-  'mod edit -print' | 'env GOPROXY ') exec "$goroot/bin/go" "\$@" ;;
+  'mod edit -print' | 'env GOPROXY ' | 'env GOENV ') exec "$goroot/bin/go" "\$@" ;;
 esac
 echo "stub go: unexpected arguments: \$*" >&2
 exit 1
@@ -368,7 +368,8 @@ run
 check "a module at its latest release passes" 0 $?
 
 # With GOPROXY unset, empty or off, the check asks the public proxy alone, with
-# no direct fetch. Another GOPROXY stays as it is, also one of the go env file.
+# no direct fetch. Another GOPROXY stays as it is, also one of the go env file,
+# and also when that file gives the same text as the built-in default.
 public=https://proxy.golang.org
 private=https://proxy.example.com
 goenv=$tmp/goenv
@@ -394,7 +395,18 @@ proxied "a GOPROXY that names direct" "$public,direct" GOPROXY="$public,direct"
 echo "GOPROXY=$private" >"$tmp/goenv"
 proxied "a private GOPROXY in the go env file" "$private"
 proxied "a private GOPROXY in the go env file, empty in the environment" "$private" GOPROXY=
+echo "GOPROXY=$public,direct" >"$tmp/goenv"
+proxied "a GOPROXY in the go env file that names direct" "$public,direct"
+proxied "a GOPROXY in the go env file that names direct, empty in the environment" \
+	"$public,direct" GOPROXY=
+proxied "GOPROXY unset, with GOENV off" "$public" GOENV=off
 echo "GOPROXY=off" >"$tmp/goenv"
 proxied "GOPROXY off in the go env file" "$public"
+echo "GOPROXY=" >"$tmp/goenv"
+proxied "GOPROXY empty in the go env file" "$public"
+printf '%s\n' "#GOPROXY=$public,direct" "GONOPROXY=none" >"$tmp/goenv"
+proxied "a go env file without GOPROXY" "$public"
+rm -f "${tmp:?}/goenv"
+proxied "no go env file" "$public"
 
 exit $fail
