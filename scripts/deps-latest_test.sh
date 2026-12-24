@@ -159,6 +159,17 @@ calls "deps-latest with a held indirect module" \
 	"get $free@v1.1.0 $held@v1.0.0 $other@v1.0.0
 mod tidy"
 
+# The text of a reason does not matter, also when echo would not print it.
+for reason in -n -e -neE 'a\tb\\c \c d\'; do
+	name="deps-latest with the reason $reason"
+	latest "// held: $reason" "// indirect; held: $reason"
+	check "$name" 0 $?
+	expect "$name" "$tmp/out" "$held stays at v1.0.0, held: $reason"
+	expect "$name" "$tmp/out" "$other stays at v1.0.0, held: $reason"
+	calls "$name" "get $free@v1.1.0 $held@v1.0.0 $other@v1.0.0
+mod tidy"
+done
+
 printf '%s\n' "$held@v1.1.0" "$other@v1.0.0" "$free@v1.1.0" >"$tmp/tidied"
 latest "// held: waits for #1" "// indirect"
 check "deps-latest when go mod tidy moves a held module" 2 $?
