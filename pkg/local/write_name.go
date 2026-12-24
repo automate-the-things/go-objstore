@@ -40,11 +40,23 @@ import (
 //
 // Every write of an object or its metadata calls it twice: before it makes or
 // reads anything, and again right before the step that places the file. The
-// second call and that step are two operations. Between them another process
-// can still move a directory away and leave a link to it under the old name,
-// and the write then goes through that link. In the same window another writer
-// can place a file whose name differs only in case. The root keeps the write
-// inside the store in any case.
+// second call and that step are two operations, and another writer can act
+// between them.
+//
+// Closed: an object whose name was free at the check does not replace one that
+// appears after it. The step is then a hard link, which refuses an existing
+// name, and the check runs again (see publishObject).
+//
+// Not closed:
+//
+//   - A name that exists at the check, and is removed and stored again in other
+//     case before the rename, is still replaced.
+//   - On a file system without hard links a put takes a free name with a rename
+//     too, and replaces a file that appears there in other case.
+//   - The metadata sidecar is always placed with a rename, so one that appears
+//     in other case after the check is replaced.
+//   - A directory can be moved away and a link to it left under the old name.
+//     The write then goes through that link. The root keeps it inside the store.
 func (l *Local) checkWriteName(root *os.Root, name string) error {
 	lstat := (*os.Root).Lstat
 	if l.lstat != nil {
