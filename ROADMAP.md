@@ -48,6 +48,10 @@ Its only first-party dependency is go-enclave.
 - **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas — [#324](../../issues/324) — open
 - **lifecycle-keep-newest** — expiry by age never deletes the newest N objects of a prefix, on every backend or refused — [#367](../../issues/367) — open
 - **object-versioning** — earlier versions of an object kept, listed, restored and expired by age, on every backend or refused — [#364](../../issues/364) — open
+- **dispersal** — an object split, erasure-coded, encrypted per block and spread over several backends — [#331](../../issues/331) — open
+- **dispersal-retention** — lifecycle and retention rules for dispersed objects, with a minimum-retention lock — [#332](../../issues/332) — open
+- **retrievability-proofs** — a backend proves that it still holds a block — [#333](../../issues/333) — open
+- **sbom** — a signed CycloneDX SBOM per released artifact and a licence check on every PR — [#345](../../issues/345) — open
 - **docs-match-main** — the SPEC statuses, feature folders, README, API and SDK reference and operator guides describe what main does today — [#351](../../issues/351) — open
 
 ## Future
