@@ -860,7 +860,7 @@ func (c *GRPCClient) Close() error {
 // buildTLSConfig creates a TLS configuration from the client config.
 func buildTLSConfig(config *ClientConfig) (*tls.Config, error) {
 	tlsConfig := &tls.Config{
-		InsecureSkipVerify: config.InsecureSkipVerify, // #nosec G402 -- explicit caller opt-in (ClientConfig.InsecureSkipVerify), false by default
+		InsecureSkipVerify: config.InsecureSkipVerify,
 		MinVersion:         tls.VersionTLS12,
 	}
 
