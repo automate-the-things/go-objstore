@@ -4,6 +4,8 @@
 # Makefile and scripts and a go.mod of its own, first with a stub go, then with
 # the real go and a module proxy in a local directory, so no network is needed.
 # Run: scripts/deps-latest_test.sh
+# With the argument fallback it runs the cases of the stub go with a mv that has
+# no --exchange. A run without an argument starts that run too.
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -26,6 +28,20 @@ expect() { # name, file, text the file must contain
 		fail=1
 	fi
 }
+
+# fallback is set when the script has to replace a file with a plain rename.
+fallback=${1:-}
+: >"$tmp/one"
+: >"$tmp/two"
+if [ -n "$fallback" ]; then
+	: >"$tmp/no-exchange"
+elif mv -f --exchange -T "$tmp/one" "$tmp/two" 2>/dev/null; then
+	bash "$0" fallback >"$tmp/fallback" 2>&1 &
+	fallback_pid=$!
+else
+	echo "skip: mv has no --exchange; only the cases without it run"
+	fallback=yes
+fi
 
 held=github.com/jeremyhahn/held
 free=github.com/jeremyhahn/free
@@ -208,7 +224,8 @@ calls "deps-latest with every module at its latest release" "mod tidy"
 # mv and ln fail when $tmp/fail-<command>-<name> exists, with the name of the file
 # they are to move or link. Before the command they run the script
 # $tmp/before-<command>-<name> once in the tree, if there is one, and after it the
-# script $tmp/after-<command>-<name>. At both times they add to $tmp/missing which
+# script $tmp/after-<command>-<name>. With $tmp/no-exchange, mv refuses --exchange.
+# At both times they add to $tmp/missing which
 # of the two files is not there.
 for command in mv ln; do
 	cat >"$tmp/latest/$command" <<EOF
@@ -224,6 +241,7 @@ hook() {
 	. "$tmp/hook"
 }
 [ ! -e "$tmp/fail-\$step" ] || exit 1
+case "\$*" in *--exchange*) [ ! -e "$tmp/no-exchange" ] || exit 1 ;; esac
 hook before
 "$(command -v $command)" "\$@" || exit
 hook after
@@ -341,7 +359,13 @@ for link in go.mod go.sum; do
 		rm -f "$tree/$link" "$tree/$target" "$tmp/moved-$link"
 	done
 
-	for hook in "before-ln-$link" "before-mv-$link.new"; do
+	# Without an exchange, the last hook is before the last check of the name.
+	last=before-mv-$link.new
+	case $fallback$link in
+	?*go.mod) last=after-mv-go.sum.new ;;
+	?*go.sum) last=after-ln-go.sum ;;
+	esac
+	for hook in "before-ln-$link" "$last"; do
 		echo "old sum" >"$tree/go.sum"
 		edited "$link becomes a link to a missing file" "$link" \
 			"ln -sf missing $link" "$hook"
@@ -405,17 +429,29 @@ check "$name leaves go.mod as it was" 0 $?
 kept "$name" go.sum
 rm "$tree/go.sum" "$tmp/moved"
 
-# When the new go.sum is removed, the old one is put back.
-for before in "a go.sum" "no go.sum"; do
-	name="deps-latest with $before when the new go.sum is removed"
-	rm -f "$tree/go.sum"
-	[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
-	echo "rm go.sum" >"$tmp/before-mv-go.mod.new"
+# A new file that another program removes stays removed, and the old one is kept.
+removed() { # name, the removed file, the other file, the hook
+	echo "rm $2" >"$tmp/$4"
 	latest "// held: waits for #1"
-	check "$name" 2 $?
-	expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
-	unchanged "$name"
-done
+	check "$1" 2 $?
+	expect "$1" "$tmp/err" "deps-latest: $2 changed during the run"
+	[ ! -e "$tree/$2" ]
+	check "$1 leaves $2 removed" 0 $?
+	same "$3"
+	check "$1 leaves $3 as it was" 0 $?
+}
+name="deps-latest with a go.sum when the new go.sum is removed"
+echo "old sum" >"$tree/go.sum"
+removed "$name" go.sum go.mod before-mv-go.mod.new
+kept "$name" go.sum
+name="deps-latest with no go.sum when the new go.sum is removed"
+removed "$name" go.sum go.mod before-mv-go.mod.new
+no_copies "$name"
+name="deps-latest when the new go.mod is removed"
+echo "old sum" >"$tree/go.sum"
+removed "$name" go.mod go.sum after-mv-go.mod.new
+kept "$name" go.mod
+rm "$tree/go.sum"
 
 # A go.sum made during the run stays, also when the run has no new one.
 rm -f "$tree/go.sum"
@@ -431,9 +467,17 @@ echo "echo '// first' >>go.mod" >"$tmp/before-mv-go.mod.new"
 echo "echo 'module edited' >go.mod" >"$tmp/after-mv-go.mod.new"
 latest "// held: waits for #1"
 check "$name" 2 $?
-expect "$name" "$tree/go.mod" "module edited"
 echo "// first" >>"$tmp/saved/go.mod"
-kept "$name" go.mod
+if [ -n "$fallback" ]; then
+	expect "$name" "$tree/go.mod" "module edited"
+	kept "$name" go.mod
+else
+	same go.mod
+	check "$name keeps the first edit" 0 $?
+	expect "$name" "$tmp/err" "the edited go.mod is ./.deps-latest."
+	expect "$name" "$(echo "$tree"/.deps-latest.*/go.mod.edit)" "module edited"
+	rm -r "$tree"/.deps-latest.*
+fi
 rm "$tree/go.sum"
 
 # A second run is refused while the first has the lock, and leaves the lock.
@@ -508,6 +552,29 @@ expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
 kept "$name" go.mod
 rm "$tmp/fail-mv-go.mod.live"
 
+# While the script puts go.sum back, another program saves a new one.
+save_sum="echo 'an edit' >new; mv new go.sum"
+if [ -z "$fallback" ]; then
+	name="deps-latest when go.sum is edited while it is put back"
+	echo "old sum" >"$tree/go.sum"
+	echo "echo 'module edited' >go.mod" >"$tmp/after-mv-go.sum.new"
+	echo "$save_sum" >"$tmp/before-mv-go.sum.live"
+	latest "// held: waits for #1"
+	check "$name" 2 $?
+	expect "$name" "$tree/go.sum" "an edit"
+	expect "$name" "$tree/go.mod" "module edited"
+	kept "$name" go.sum
+fi
+name="deps-latest when go.sum is edited while it is removed again"
+rm -f "$tree/go.sum"
+echo "echo 'module edited' >go.mod" >"$tmp/after-ln-go.sum.new"
+echo "$save_sum" >"$tmp/before-mv-go.sum"
+latest "// held: waits for #1"
+check "$name" 2 $?
+expect "$name" "$tree/go.sum" "an edit"
+expect "$name" "$tree/go.mod" "module edited"
+no_copies "$name"
+
 # Both names are there at each step, also when the script puts the files back, and
 # a file with no new content is not replaced.
 present() { # name, the expected exit code, the hook, the edit
@@ -550,9 +617,10 @@ check "$name" 0 $?
 [ ! -e "$tree/go.sum" ]
 check "$name removes go.sum" 0 $?
 no_copies "$name"
-echo "old sum" >"$tree/go.sum"
-edited "go.sum is not needed and is edited" go.sum "echo 'an edit' >new; mv new go.sum" \
-	after-ln-go.sum
+for hook in after-ln-go.sum before-mv-go.sum; do
+	echo "old sum" >"$tree/go.sum"
+	edited "go.sum is not needed and is edited" go.sum "$save_sum" "$hook"
+done
 rm "$tmp/during" "$tmp/no-change"
 
 rm "$tree/go.mod"
@@ -561,6 +629,8 @@ check "deps-latest stops when the hold cannot be read" 2 $?
 expect "deps-latest stops when the hold cannot be read" "$tmp/err" \
 	"go.mod: cannot read it"
 calls "deps-latest stops when the hold cannot be read" ""
+
+[ -z "${1:-}" ] || exit $fail
 
 # The same with the real go and a module proxy in a local directory: the update
 # of free requires a newer held, that of plain does not.
@@ -727,4 +797,10 @@ replace $inrepo => ./inrepo
 imports "$solo" >"$tree/main.go"
 tidy_refused "$name" "go mod tidy did not keep the held $inrepo@v1.0.0"
 
+if [ -n "${fallback_pid:-}" ]; then
+	wait "$fallback_pid" || fail=1
+	while IFS= read -r line; do
+		echo "without --exchange: $line"
+	done <"$tmp/fallback"
+fi
 exit $fail
