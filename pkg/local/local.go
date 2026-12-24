@@ -543,12 +543,15 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	return file, nil
 }
 
+// errKeyIsDirectory refuses a create whose key is a prefix of stored keys.
+var errKeyIsDirectory = errors.New("local: key names a directory of the store")
+
 // keyTaken is the answer of a create whose key info's file already has. A
 // directory is not an object: other keys lie below it, and this one cannot be
 // stored at all.
 func keyTaken(key string, info fs.FileInfo) error {
 	if info != nil && info.IsDir() {
-		return fmt.Errorf("key %q names a directory of the store", key)
+		return fmt.Errorf("%w: %s", errKeyIsDirectory, key)
 	}
 	return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
 }

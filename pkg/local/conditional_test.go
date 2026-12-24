@@ -472,7 +472,7 @@ func TestPutIfAbsentDirectoryIsNotAnObject(t *testing.T) {
 	if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("body"), nil); err != nil {
 		t.Fatalf("PutIfAbsent: %v", err)
 	}
-	if err := l.PutIfAbsent(ctx, "dir", strings.NewReader("body"), nil); err == nil || errors.Is(err, common.ErrAlreadyExists) {
-		t.Errorf("PutIfAbsent of a directory = %v, want another error than already exists", err)
+	if err := l.PutIfAbsent(ctx, "dir", strings.NewReader("body"), nil); !errors.Is(err, errKeyIsDirectory) || errors.Is(err, common.ErrAlreadyExists) {
+		t.Errorf("PutIfAbsent of a directory = %v, want %v", err, errKeyIsDirectory)
 	}
 }

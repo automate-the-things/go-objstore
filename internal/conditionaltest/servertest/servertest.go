@@ -18,6 +18,7 @@ package servertest
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -122,7 +123,7 @@ func Run(t *testing.T, want Answers, start func(t *testing.T, store common.Stora
 	t.Run("ConcurrentOneWinner", func(t *testing.T) {
 		store := NewLocal(t, t.TempDir())
 		put := serve(t, store, adapters.ActionWrite)
-		OneWinner(t, store, key, want.Taken, put, put, put, put, put, put, put, put)
+		OneWinner(t, store, key, want.Taken, slices.Repeat([]Put{put}, 8)...)
 	})
 
 	t.Run("UnsupportedBackendRefused", func(t *testing.T) {
