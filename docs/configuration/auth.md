@@ -61,18 +61,29 @@ only matches a local user, never a certificate.
 
 A role grants actions only. It has no bucket, prefix or key scope: an
 identity with `write` may write any key, and one with `delete` may delete
-any key. `write` creates an object and updates an object's metadata. A put to a key
-that already exists needs `overwrite` as well as `write`, so a role without
-`overwrite` cannot replace an object's bytes. `*` includes `overwrite`.
+any key.
 
-The check whether the key exists and the write are one step within one server
-process, on all transports together. Separate server processes on the same
-storage are not covered: a key that one creates between the check and the write
-of another can still be overwritten. A put holds its key until it ends, so
-another put to the same key waits for it.
+`write` creates an object and updates an object's metadata. Replacing an object
+needs `overwrite` as well as `write`; `overwrite` alone permits no put. `*`
+includes both.
 
-`UpdateMetadata` still needs only `write`. MCP over stdio without
-`EnforceStdioAuthz` skips the overwrite check, as it skips the gate.
+A put by an identity with `write` and without `overwrite` is one atomic create
+in the backend. It never replaces an object, also when several server processes
+or two backend names write to the same directory. When the key is taken, the
+put is answered "already exists" (HTTP 409, gRPC `AlreadyExists`, JSON-RPC
+`-32005`), and the object and its metadata stay as they are.
+
+The backend must be able to make that create:
+
+| Backend | Put with `write` and without `overwrite` |
+|---------|------------------------------------------|
+| `local` | served, on a file system with hard links |
+| `local` wrapped with a facade encrypter, every other backend | refused, also for a new key: HTTP 501, gRPC `Unimplemented`, JSON-RPC `-32006`; the server logs the backend's name |
+
+An identity that must write to a backend that refuses needs `overwrite`.
+
+`UpdateMetadata` needs only `write`. MCP over stdio without
+`EnforceStdioAuthz` asks for no permission, so its puts replace objects.
 
 On REST the action comes from the matched route and the HTTP method, never
 from the request path, so an object key such as `a/metadata/b` or
@@ -84,7 +95,7 @@ need the same actions:
 |---------------|--------|
 | `GET /objects` | `list` |
 | `GET`, `HEAD /objects/*key` | `read` |
-| `PUT /objects/*key` | `write`; also `overwrite` when the key exists |
+| `PUT /objects/*key` | `write`; also `overwrite` to replace an object |
 | `DELETE /objects/*key` | `delete` |
 | `HEAD /exists/*key` | `read` |
 | `GET /metadata/*key` | `read` |
@@ -97,7 +108,7 @@ need the same actions:
 | `GET /swagger/*any` | none (authentication only) |
 
 gRPC maps each method by name: `Get`, `GetMetadata` and `Exists` need
-`read`; `Put` and `PutStream` `write`, and `overwrite` when the key exists;
+`read`; `Put` and `PutStream` `write`, and `overwrite` to replace an object;
 `UpdateMetadata` `write`; `Delete` `delete`; `List` `list`; `Archive` and every lifecycle and replication policy method
 `admin`. `Health` needs no action: any authenticated identity may call it,
 whatever its roles. A method not in that list needs `admin`. The standard
@@ -110,7 +121,7 @@ only when the server is built with reflection enabled.
 
 The other transports follow the same rule for a put: QUIC `PUT`, the MCP
 `objstore_put` tool and the Unix socket `Put` need `write`, and `overwrite`
-when the key exists.
+to replace an object.
 
 | gRPC method | Action |
 |-------------|--------|
