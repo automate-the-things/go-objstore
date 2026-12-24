@@ -89,4 +89,8 @@ run "$tmp/bin"
 check "another go release is refused" 1 $?
 expect "another go release" "$tmp/err" "go.mod names go 1.27.4, but this is go version go1.27.40"
 
+# The build reads its module credentials with gomodauth.sh; `make lint-gates`
+# runs that script's tests through this one.
+"$here/gomodauth_test.sh" || fail=1
+
 exit $fail

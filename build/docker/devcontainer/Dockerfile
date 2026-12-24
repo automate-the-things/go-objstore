@@ -40,9 +40,10 @@
 # forge credentials, which reach the build ONLY as the BuildKit secret
 # `gomodauth` (`make stage-gomodauth`): an env file of GOPRIVATE,
 # GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0, `KEY=value` or
-# `export KEY=value` lines. A secret mount is never written to a layer, and
-# the RUN that reads it prints nothing of it. An empty or absent secret means
-# the modules resolve without credentials.
+# `export KEY=value` lines. scripts/gomodauth.sh reads it as data, never as
+# shell code, and refuses any other name. A secret mount is never written to a
+# layer, and the RUN that reads it prints no value of it. An empty or absent
+# secret means the modules resolve without credentials.
 #
 # FETCHING happens only at build time and only through GO_BUILD_PROXY. The
 # images' ENV is GOPROXY=off, so a gate that reaches for a module fails instead
@@ -122,10 +123,10 @@ COPY backup/go.mod backup/go.sum backup/
 COPY api/sdks/go/go.mod api/sdks/go/go.sum api/sdks/go/
 COPY examples/encryption/go.mod examples/encryption/go.sum examples/encryption/
 RUN --mount=type=secret,id=gomodauth \
+    --mount=type=bind,source=scripts/gomodauth.sh,target=/run/gomodauth.sh \
     set -eu; \
-    if [ -s /run/secrets/gomodauth ]; then \
-        set -a; . /run/secrets/gomodauth; set +a; \
-    fi; \
+    . /run/gomodauth.sh; \
+    load_gomodauth /run/secrets/gomodauth; \
     for m in . backup api/sdks/go examples/encryption; do \
         (cd "$m" && GOPROXY="$GO_BUILD_PROXY" go mod download && go mod verify); \
     done; \
@@ -210,10 +211,10 @@ COPY backup/go.mod backup/go.sum backup/
 COPY api/sdks/go/go.mod api/sdks/go/go.sum api/sdks/go/
 COPY examples/encryption/go.mod examples/encryption/go.sum examples/encryption/
 RUN --mount=type=secret,id=gomodauth \
+    --mount=type=bind,source=scripts/gomodauth.sh,target=/run/gomodauth.sh \
     set -eu; \
-    if [ -s /run/secrets/gomodauth ]; then \
-        set -a; . /run/secrets/gomodauth; set +a; \
-    fi; \
+    . /run/gomodauth.sh; \
+    load_gomodauth /run/secrets/gomodauth; \
     for m in . backup api/sdks/go examples/encryption; do \
         (cd "$m" && GOPROXY="$GO_BUILD_PROXY" go mod download && go mod verify); \
     done
