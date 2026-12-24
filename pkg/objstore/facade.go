@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -655,7 +656,8 @@ type PolicyActionError func(key, action string, err error)
 // listing so a delete never moves the continuation point of a backend that
 // pages by key. A failed action is passed to onError (when non-nil) and
 // skipped; listing and policy errors are returned. A stored policy without a
-// positive retention is skipped and logged.
+// positive retention is skipped and logged, and so is an object the listing
+// gives no modification time for.
 func ApplyPolicies(ctx context.Context, backendName string, onError PolicyActionError) (*ApplyPoliciesResult, error) {
 	// The backend is resolved once: every step of the pass uses this value
 	// and the key as listed, so a colon in a key never names another backend.
@@ -698,6 +700,12 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 				p := &policies[i]
 				if !strings.HasPrefix(obj.Key, p.Prefix) {
 					continue
+				}
+				if obj.Metadata.LastModified.IsZero() {
+					slog.WarnContext(ctx, "Object skipped by the lifecycle policies",
+						slog.String("key", obj.Key),
+						slog.String("reason", "the listing gave no modification time, so its age is unknown"))
+					break
 				}
 				if now.Sub(obj.Metadata.LastModified) <= p.Retention {
 					continue
