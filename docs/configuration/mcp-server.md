@@ -1,85 +1,44 @@
 # MCP Server Configuration
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Configuration reference for the Model Context Protocol server.
+Two binaries serve the Model Context Protocol: `objstore-mcp-server`, and `objstore-server`, which also serves gRPC, REST, QUIC and the Unix socket. Keys and environment variables behind the flags: [servers.md](servers.md). Flags every server shares, and which backends a server can use: [README.md](README.md).
 
-The MCP server is configured with command-line flags, `OBJSTORE_*` environment
-variables and an optional YAML file (precedence: flags > environment > file >
-defaults); see [Server Configuration](servers.md) for the config keys and
-environment variables behind every flag below. Two binaries serve MCP:
+## Flags
 
-- `objstore-mcp-server` - standalone MCP server
-- `objstore-server` - combined server (gRPC + REST + QUIC + MCP)
-
-## Standalone Server Flags (objstore-mcp-server)
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--mode` | `http` | Server mode: `stdio` or `http` |
-| `--addr` | `127.0.0.1:8081` | HTTP server address (only for http mode) |
-| `--backend` | `local` | Storage backend (`local`, `s3`, `gcs`, `azure`) |
-| `--path` | none (required) | Storage path for the local backend |
+| `objstore-mcp-server` | `objstore-server` | Default | Description |
+|---|---|---|---|
+| (always on) | `-mcp` | `false` | Enable the MCP server |
+| `-mode` | `-mcp-mode` | `http` | `stdio` or `http` |
+| `-addr` | `-mcp-addr` | `127.0.0.1:8081` | Listen address in `http` mode |
 
 ```bash
-# HTTP mode (default), listening on 127.0.0.1:8081
-objstore-mcp-server --backend local --path /var/lib/objstore
-
-# Stdio mode (for MCP clients that spawn the server as a subprocess)
-objstore-mcp-server --mode stdio --backend local --path /var/lib/objstore
+objstore-mcp-server -path /var/lib/objstore              # HTTP on 127.0.0.1:8081
+objstore-mcp-server -mode stdio -path /var/lib/objstore  # for a client that spawns the server
 ```
 
-## Combined Server Flags (objstore-server)
+TLS has no flag: set `mcp.tls_cert` and `mcp.tls_key` in the file or environment. Mutual TLS and roles are configured with the `auth.*` keys: [auth.md](auth.md).
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--mcp` | `false` | Enable the MCP server |
-| `--mcp-mode` | `http` | MCP mode: `stdio` or `http` |
-| `--mcp-addr` | `127.0.0.1:8081` | MCP HTTP server address |
+## Transports
 
-## Transport Modes
+- **stdio**: JSON-RPC 2.0 over standard input and output. Logs and audit records go to standard error.
+- **http**: JSON-RPC 2.0 over HTTP `POST`, request body at most 100 MB. `GET /health` returns `OK` without authentication.
 
-### Stdio
-JSON-RPC 2.0 over stdin/stdout. Logs go to stderr so stdout stays clean for the
-protocol stream. Use this mode when an MCP client (such as Claude Desktop)
-launches the server as a subprocess.
-
-### HTTP
-JSON-RPC 2.0 over HTTP POST. Endpoints:
-
-- `POST /` - JSON-RPC 2.0 requests
-- `GET /health` - Health check (returns `OK`)
-
-The default request body limit in HTTP mode is 100MB.
+Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`.
 
 ## Tools
 
-The server exposes these MCP tools:
+| Group | Tools |
+|---|---|
+| Objects | `objstore_put`, `objstore_get`, `objstore_delete`, `objstore_list`, `objstore_exists` |
+| Metadata | `objstore_get_metadata`, `objstore_update_metadata` |
+| Service | `objstore_health`, `objstore_archive` |
+| Lifecycle | `objstore_add_policy`, `objstore_remove_policy`, `objstore_get_policies`, `objstore_apply_policies` |
+| Replication | `objstore_add_replication_policy`, `objstore_remove_replication_policy`, `objstore_list_replication_policies`, `objstore_get_replication_policy`, `objstore_trigger_replication`, `objstore_get_replication_status` |
 
-- `objstore_put` - Store an object (data must be base64-encoded)
-- `objstore_get` - Retrieve an object (data returned base64-encoded)
-- `objstore_delete` - Delete an object
-- `objstore_list` - List objects
-- `objstore_exists` - Check object existence
-- `objstore_get_metadata` - Get object metadata
-- `objstore_update_metadata` - Update object metadata
-- `objstore_health` - Backend health check
-- `objstore_archive` - Archive an object
-- `objstore_add_policy` - Add lifecycle policy
-- `objstore_remove_policy` - Remove lifecycle policy
-- `objstore_get_policies` - List lifecycle policies
-- `objstore_apply_policies` - Apply lifecycle policies
+Object data is base64-encoded in both directions. `objstore_put` rejects data that is not base64.
 
-Object data always travels base64-encoded inside the JSON-RPC payload so the
-transport remains binary-safe. Raw (non-base64) data in `objstore_put` is
-rejected.
-
-## Protocol Details
-
-MCP uses JSON-RPC 2.0 over the configured transport.
-
-### Request Format
 ```json
 {
   "jsonrpc": "2.0",
@@ -87,39 +46,33 @@ MCP uses JSON-RPC 2.0 over the configured transport.
   "method": "tools/call",
   "params": {
     "name": "objstore_get",
-    "arguments": {
-      "key": "path/to/object"
-    }
+    "arguments": { "key": "path/to/object" }
   }
 }
 ```
 
-### Response Format
+The result is one `text` content item that holds a JSON document:
+
 ```json
 {
   "jsonrpc": "2.0",
   "id": 1,
   "result": {
     "content": [
-      {
-        "type": "text",
-        "text": "{\"key\":\"path/to/object\",\"data\":\"aGVsbG8=\"}"
-      }
+      { "type": "text", "text": "{\"key\":\"path/to/object\",\"data\":\"aGVsbG8=\"}" }
     ]
   }
 }
 ```
 
-## Authentication and Advanced Settings (Programmatic)
+## Embedding
 
-The binaries do not expose authentication flags. When embedding the server,
-configure adapters through `mcpserver.ServerConfig` (see `pkg/server/mcp`):
+`mcpserver.ServerConfig` (`pkg/server/mcp`) adds what the binaries do not expose:
 
-- `Authenticator` / `Authorizer` - pluggable auth adapters (HTTP mode; always
-  enforced for HTTP, opt-in for stdio via `EnforceStdioAuthz`)
-- `TLSConfig` - TLS/mTLS for HTTP mode
-- `MaxBodySize` - HTTP request body limit (default 100MB)
-- `EnableRateLimit` / `RateLimitConfig` - rate limiting
-- `EnableAudit` / `AuditLogger` - audit logging
-- `ResourcePrefix` - prefix for MCP resource listings
-- `Backend` - named backend to use (empty = default backend)
+| Field | Purpose |
+|---|---|
+| `Authenticator`, `Authorizer` | Custom adapters, enforced in HTTP mode |
+| `EnforceStdioAuthz` | Enforce the authorizer in stdio mode too |
+| `MaxBodySize` | HTTP request body limit |
+| `ResourcePrefix` | Prefix of the listed resources |
+| `Backend` | Facade backend to serve; empty is the default backend |

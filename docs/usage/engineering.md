@@ -1,6 +1,6 @@
 # Usage: Engineering
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Implementation contract of the `pkg/objstore` facade, the library entry point. Design is in [architecture.md](architecture.md).
@@ -9,7 +9,7 @@ Implementation contract of the `pkg/objstore` facade, the library entry point. D
 
 | Symbol | Role |
 |---|---|
-| `FacadeConfig` | `BackendConfigs` (name to `BackendConfig{Type, Settings}`), pre-built `Backends`, `DefaultBackend`. |
+| `FacadeConfig` | `BackendConfigs` (name to `BackendConfig{Type, Settings, Credentials}`), pre-built `Backends`, `DefaultBackend`. |
 | `Initialize(*FacadeConfig) error` | One-time setup. Builds backends with `factory.NewStorage`, merges pre-built `Backends` (they win on a name clash). |
 | `Reset()`, `IsInitialized()` | Clear (tests) and query the singleton. |
 | `Backend(name)`, `DefaultBackend()`, `Backends()` | Look up backends. |
@@ -46,7 +46,7 @@ Backend `Settings` keys per type: [../configuration/storage-backends.md](../conf
 
 ## Test strategy
 
-Unit tests sit beside the code (`pkg/objstore/facade_test.go`, `coverage_gaps_test.go`); `facade_integration_test.go` drives real backends. Server and CLI parity is covered by the `Makefile` integration targets. Call `Reset` between tests.
+Unit tests sit beside the code in `pkg/objstore`; `facade_integration_test.go` drives real backends. Server and CLI parity is covered by the `integration-test-*` targets of the `Makefile`. Call `Reset` between tests.
 
 ## Observability
 
