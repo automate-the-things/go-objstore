@@ -117,7 +117,7 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 `action` is `delete` or `archive`. Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` without a server fails if the backend has a policy.
 
-Without a server, `policy add` with the action `archive` needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The destination is always AWS Glacier. The policy file of the `local` backend does not keep the destination, so `policy apply` without a server archives nothing for such a policy: its objects stay, and the command reports no error for it.
+Without a server, `policy add` with the action `archive` needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The destination is always AWS Glacier. The policy file of the `local` backend does not keep the destination, so `policy apply` without a server archives nothing for such a policy: its objects stay, and the command applies the other policies and then fails with an error that names it.
 
 ```bash
 objstore policy add cleanup-logs logs/ 30 delete
@@ -131,7 +131,7 @@ With `--server`, `policy apply` asks the server to run the pass. Without it, the
 - It works on the `local` backend only.
 - It acts on the first page of the listing only, which holds up to 1000 objects.
 - It deletes an object only if it is still the one it listed.
-- It archives nothing, because the policy file does not keep the destination of an `archive` policy.
+- It archives nothing, because the policy file does not keep the destination of an `archive` policy. It names each such policy in its error and exits with a failure, also when none of the policy's objects is due.
 - If one object cannot be deleted, the pass prints the error, goes on with the next object, and still exits 0.
 - It waits up to ten seconds for the store lock. If another process still holds the lock then, the pass ends with an error. Run it again later.
 

@@ -240,7 +240,7 @@ azure.AddPolicy(policy)
 | Memory | Deletes the object if it is unchanged since the listing | Not supported |
 | S3, GCS, Azure | Not supported. The provider's own lifecycle rules delete | Not supported |
 
-`ApplyPolicies` leaves out a policy that the backend does not support. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#policy) for its limits.
+`ApplyPolicies` leaves out a policy that the backend does not support, and an archive policy without a destination. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#policy) for its limits.
 
 A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
 
@@ -262,6 +262,7 @@ What follows from this:
 - An archive is not atomic. If a pass stops between the copy and the removal, the object is in both places, and the next pass copies it again.
 - An object that is replaced during the copy stays. The destination then holds the old revision.
 - The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
+- The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass skips it without a warning.
 - The destination must not be the store itself.
 
 A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object.
