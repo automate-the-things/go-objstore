@@ -29,8 +29,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	"github.com/jeremyhahn/go-objstore/pkg/server"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -154,7 +154,7 @@ func (s *Server) authorizeWrite(ctx context.Context, key string) error {
 // keyRef returns the facade key reference for a key or a list prefix a client
 // sent. A server without a backend name takes plain keys only.
 func (s *Server) keyRef(key string) (string, error) {
-	return server.KeyRef(s.backend, key)
+	return keyref.Ref(s.backend, key)
 }
 
 // storeObject makes the storage call of a put to key (Put and PutStream), if

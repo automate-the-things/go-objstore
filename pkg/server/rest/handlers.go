@@ -29,7 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	"github.com/jeremyhahn/go-objstore/pkg/server"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 	"github.com/jeremyhahn/go-objstore/pkg/validation"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -68,7 +68,7 @@ func NewHandler(backend string) (*Handler, error) {
 // keyRef returns the facade key reference for a key or a list prefix a client
 // sent. A server without a backend name takes plain keys only.
 func (h *Handler) keyRef(key string) (string, error) {
-	return server.KeyRef(h.backend, key)
+	return keyref.Ref(h.backend, key)
 }
 
 // PutObject handles object upload

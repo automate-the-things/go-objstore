@@ -11,7 +11,8 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package server
+// Package keyref builds the facade key references of the servers.
+package keyref
 
 import (
 	"fmt"
@@ -23,7 +24,7 @@ import (
 // backendSeparator ends the backend name in a facade key reference.
 const backendSeparator = ":"
 
-// KeyRef returns the facade key reference for a key, or a list prefix, that a
+// Ref returns the facade key reference for a key, or a list prefix, that a
 // client sent to a server which serves backend (empty = the default backend).
 //
 // The facade reads the text before the first colon as a backend name. A server
@@ -31,7 +32,7 @@ const backendSeparator = ":"
 // server's own backend. A server without one takes plain keys only: a key with a
 // colon is refused with common.ErrInvalidArgument. The key a server authorizes
 // is thus always the key the storage sees.
-func KeyRef(backend, key string) (string, error) {
+func Ref(backend, key string) (string, error) {
 	if backend != "" {
 		return backend + backendSeparator + key, nil
 	}

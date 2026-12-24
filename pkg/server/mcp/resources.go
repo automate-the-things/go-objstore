@@ -22,7 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	"github.com/jeremyhahn/go-objstore/pkg/server"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 )
 
 // Resource represents an MCP resource
@@ -50,7 +50,7 @@ func NewResourceManager(backend string, prefix string) *ResourceManager {
 // keyRef returns the facade key reference for a key or a list prefix. A server
 // without a backend name takes plain keys only.
 func (m *ResourceManager) keyRef(key string) (string, error) {
-	return server.KeyRef(m.backend, key)
+	return keyref.Ref(m.backend, key)
 }
 
 // ListResources lists available resources
