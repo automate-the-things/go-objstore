@@ -22,23 +22,28 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
-// TestPolicyFileName: the policy file setting has one cleaned spelling, and a
-// setting the store could not reserve under the name it opens is refused.
+// TestPolicyFileName: the policy file setting has one cleaned name that no
+// object can have, and a setting without one is refused.
 func TestPolicyFileName(t *testing.T) {
 	accepted := map[string]string{
-		"":                         common.LifecyclePolicyFile,
-		common.LifecyclePolicyFile: common.LifecyclePolicyFile,
-		"policies.json":            "policies.json",
-		"./conf//policies.json":    "conf/policies.json",
-		`conf\policies.json`:       "conf/policies.json",
-		"/policies.json":           "policies.json",
-		"conf/..policies.json":     "conf/..policies.json",
-		".objstore.lock":           ".objstore.lock",
+		"":                           common.LifecyclePolicyFile,
+		common.LifecyclePolicyFile:   common.LifecyclePolicyFile,
+		"./.Lifecycle-Policies.json": ".Lifecycle-Policies.json",
+		"policies.json":              ".tmp-lifecycle/policies.json",
+		"./conf//policies.json":      ".tmp-lifecycle/conf/policies.json",
+		`conf\policies.json`:         ".tmp-lifecycle/conf/policies.json",
+		"/policies.json":             ".tmp-lifecycle/policies.json",
+		"conf/..policies.json":       ".tmp-lifecycle/conf/..policies.json",
+		".objstore.lock":             ".tmp-lifecycle/.objstore.lock",
 	}
 	for setting, want := range accepted {
 		got, err := common.PolicyFileName(setting)
 		if err != nil || got != want {
 			t.Errorf("PolicyFileName(%q) = %q, %v, want %q", setting, got, err, want)
+		}
+		// Every instance refuses the name as a key, whatever its settings.
+		if err := common.ValidateKey(got); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("ValidateKey(%q) = %v, want ErrInvalidArgument", got, err)
 		}
 	}
 
@@ -53,6 +58,7 @@ func TestPolicyFileName(t *testing.T) {
 		"a.metadata.json",
 		"A.Metadata.JSON",
 		".tmp-x",
+		".tmp-lifecycle/policies.json",
 		"conf/.tmp-x",
 		common.MultipartPrefix + "policies.json",
 		"./" + strings.ToUpper(common.MultipartPrefix) + "policies.json",

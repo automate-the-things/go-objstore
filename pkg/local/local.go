@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
@@ -41,7 +42,6 @@ const metadataSuffix = common.MetadataSuffix
 // Local is a storage backend that stores files on the local disk.
 type Local struct {
 	path                   string
-	policyFile             string // a non-default lifecyclePolicyFile, refused as a key
 	lifecycleManager       common.LifecycleManager
 	replicationManager     common.ReplicationManager
 	atRestEncrypterFactory common.EncrypterFactory
@@ -154,8 +154,11 @@ func New() common.Storage {
 //   - lifecycleInterval: Go duration between scheduled lifecycle passes
 //     (optional, default "1h"; zero, negative or unparsable is refused)
 //   - lifecycleManagerType: "memory" (default) or "persistent" (optional)
-//   - lifecyclePolicyFile: Path to policy file when using persistent manager (optional, default: ".lifecycle-policies.json");
-//     a name common.PolicyFileName refuses is an error
+//   - lifecyclePolicyFile: Name of the policy file when using persistent manager
+//     (optional, default: ".lifecycle-policies.json"); any other name is a file
+//     below common.LifecyclePolicyDir. A name common.PolicyFileName refuses is
+//     an error, and so is a policy file that an older release left under the
+//     name itself while there is none below that directory
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -183,8 +186,8 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 	}
 	l.multipartExpiry = expiry
 
-	// The policy file is opened and reserved under this one cleaned name. A
-	// name the store cannot reserve is refused before anything is opened.
+	// Every instance refuses the policy file's name as a key. A setting that
+	// has no such name is refused before anything is opened.
 	var policyFile string
 	if settings["lifecycleManagerType"] == "persistent" {
 		policyFile, err = common.PolicyFileName(settings["lifecyclePolicyFile"])
@@ -229,19 +232,15 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		managerType = "memory" // Default to in-memory for backwards compatibility
 	}
 
-	l.policyFile = ""
 	switch managerType {
 	case "memory":
 		// Use in-memory lifecycle manager (default)
 		l.lifecycleManager = NewLifecycleManager()
 	case "persistent":
 		// Use persistent lifecycle manager with storagefs
-		if !common.SameKey(policyFile, common.LifecyclePolicyFile) {
-			// The default name is refused by ValidateKey; a custom one
-			// is refused by this store's validateKey.
-			l.policyFile = policyFile
+		if err := requirePolicyFileMoved(root, policyFile); err != nil {
+			return err
 		}
-
 		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
 		persistentManager, err := common.NewPersistentLifecycleManager(fs, policyFile)
 		if err != nil {
@@ -274,6 +273,41 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 	}
 
 	return nil
+}
+
+// requirePolicyFileMoved returns an error when the lifecycle policy file
+// policyFile does not exist but there is a file under the name that releases
+// before common.LifecyclePolicyDir used for it. Such a file is not read: an
+// instance with other settings may have let a client write it. It is not
+// passed over in silence either, because the store would then run without the
+// policies the operator expects.
+func requirePolicyFileMoved(root *os.Root, policyFile string) error {
+	former, ok := strings.CutPrefix(policyFile, common.LifecyclePolicyDir+"/")
+	if !ok {
+		return nil // the default name, which did not change
+	}
+	if exists, err := fileExists(root, policyFile); err != nil || exists {
+		return err
+	}
+	exists, err := fileExists(root, former)
+	if err != nil || !exists {
+		return err
+	}
+	return fmt.Errorf("%w: the lifecycle policy file is %q now, but only %q exists: check that no client wrote it and move it there",
+		common.ErrInvalidArgument, policyFile, former)
+}
+
+// fileExists reports whether name, slash-separated and below root, is
+// something other than a directory. A symlink counts and is not followed.
+func fileExists(root *os.Root, name string) (bool, error) {
+	info, err := root.Lstat(filepath.FromSlash(name))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("looking for the lifecycle policy file: %w", err)
+	}
+	return !info.IsDir(), nil
 }
 
 // SetAtRestEncrypterFactory sets the encryption factory for at-rest encryption.
@@ -373,16 +407,7 @@ func (l *Local) PutWithContext(ctx context.Context, key string, data io.Reader) 
 
 // validateKey checks if a key is safe to use (no path traversal attacks)
 func (l *Local) validateKey(key string) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	if l.policyFile != "" && common.SameKey(key, l.policyFile) {
-		return &common.ValidationError{
-			Field:   fieldKey,
-			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", key),
-		}
-	}
-	return nil
+	return common.ValidateKey(key)
 }
 
 // PutWithMetadata stores an object with associated metadata.
@@ -1400,8 +1425,8 @@ func (l *Local) walkObjectsAfter(ctx context.Context, root *os.Root, after strin
 			return nil
 		}
 
-		// A name Get, Put and Delete refuse (a reserved policy file, the
-		// store's custom lifecycle policy file) is never listed either.
+		// A name Get, Put and Delete refuse (a policy file) is never listed
+		// either.
 		if l.validateKey(filepath.ToSlash(name)) != nil {
 			return nil
 		}

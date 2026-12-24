@@ -75,7 +75,7 @@ func TestLocalStorage_PersistentLifecycleManager(t *testing.T) {
 	}
 
 	// Verify policy file was created
-	policyFilePath := filepath.Join(dir, "test-policies.json")
+	policyFilePath := filepath.Join(dir, common.LifecyclePolicyDir, "test-policies.json")
 	if _, err := os.Stat(policyFilePath); os.IsNotExist(err) {
 		t.Fatal("Policy file was not created")
 	}

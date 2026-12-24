@@ -144,8 +144,9 @@ type LifecycleConfig struct {
 	// Manager is the lifecycle manager type: "persistent" keeps policies
 	// across restarts in PolicyFile; "memory" loses them on exit.
 	Manager string `mapstructure:"manager"`
-	// PolicyFile is the file, relative to path, that holds the persistent
-	// policies. Empty uses the backend's default (.lifecycle-policies.json).
+	// PolicyFile names the file that holds the persistent policies. Empty
+	// uses the backend's default, .lifecycle-policies.json in path; any other
+	// name is a file below .tmp-lifecycle in path.
 	PolicyFile string `mapstructure:"policy_file"`
 	// Interval is the time between scheduled lifecycle passes.
 	Interval time.Duration `mapstructure:"interval"`
@@ -172,14 +173,9 @@ func (c *Config) StorageSettings() map[string]string {
 		settings["lifecycleManagerType"] = c.Lifecycle.Manager
 	}
 	if c.Lifecycle.PolicyFile != "" {
-		// The store reserves the policy file's name as a key, so it gets
-		// the canonical spelling: "./p" and "/p" reserve the key "p".
-		// Validate refuses a path that has none.
-		policyFile, err := CanonicalPolicyFile(c.Lifecycle.PolicyFile)
-		if err != nil {
-			policyFile = c.Lifecycle.PolicyFile
-		}
-		settings["lifecyclePolicyFile"] = policyFile
+		// The setting goes on as it was given: the store maps it to the
+		// file it opens.
+		settings["lifecyclePolicyFile"] = c.Lifecycle.PolicyFile
 	}
 	if c.Lifecycle.Interval > 0 {
 		settings["lifecycleInterval"] = c.Lifecycle.Interval.String()
@@ -203,7 +199,9 @@ func (c *Config) validateLifecycle() []error {
 		})
 	}
 	if c.Lifecycle.PolicyFile != "" {
-		if _, err := CanonicalPolicyFile(c.Lifecycle.PolicyFile); err != nil {
+		// The store makes the same check when it opens; made here, it names
+		// the configuration key.
+		if _, err := common.PolicyFileName(c.Lifecycle.PolicyFile); err != nil {
 			errs = append(errs, &InvalidSettingError{
 				Key: "lifecycle.policy_file", Value: c.Lifecycle.PolicyFile, Reason: err.Error(),
 			})
@@ -215,13 +213,6 @@ func (c *Config) validateLifecycle() []error {
 		})
 	}
 	return errs
-}
-
-// CanonicalPolicyFile returns the spelling of a lifecycle policy file path
-// that the store opens and reserves as a key. It is common.PolicyFileName, so
-// a server refuses at start what the store would refuse.
-func CanonicalPolicyFile(p string) (string, error) {
-	return common.PolicyFileName(p)
 }
 
 // LoopbackHost is the host the server's listeners bind by default. Exposing
