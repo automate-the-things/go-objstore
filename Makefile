@@ -1284,7 +1284,8 @@ export GOWORK=off
 # mk/release.mk (release-versioning.md P2). deps-latest runs before compiling in a
 # consumer repo. deps-latest picks the highest tag INCLUDING -alpha
 # prereleases — bare 'go get @latest' ignores prereleases and would downgrade
-# to legacy v0.0.0.
+# to legacy v0.0.0. A module go.mod holds with a reason (scripts/deps-check.sh)
+# stays at its version.
 
 .PHONY: deps-latest
 
@@ -1302,6 +1303,9 @@ deps-latest:
 	SELF=$$(go list -m); \
 	for m in $$(go list -m -f "{{if not .Indirect}}{{.Path}}{{end}}" all 2>/dev/null | grep "^github.com/jeremyhahn/" | grep -vx "$$SELF"); do \
 	  case "$$(go list -m -f "{{if .Replace}}{{.Replace.Path}}{{end}}" "$$m" 2>/dev/null)" in .*|/*) continue;; esac; \
+	  CUR=$$(go list -m -f "{{.Version}}" "$$m") || exit 1; \
+	  WHY=$$(./scripts/deps-check.sh --held go.mod "$$m" "$$CUR") || exit 1; \
+	  if [ -n "$$WHY" ]; then echo "deps-latest: $$m stays at $$CUR, held: $$WHY"; continue; fi; \
 	  V=$$(go list -m -versions "$$m" 2>/dev/null | tr " " "\n" | tail -1); \
 	  if [ -n "$$V" ] && [ "$$V" != "$$m" ]; then go get "$$m@$$V" || exit 1; fi; \
 	done; go mod tidy'

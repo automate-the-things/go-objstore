@@ -140,4 +140,68 @@ gomod ""
 run
 check "a module at its latest release passes" 0 $?
 
+# make deps-latest leaves a held module alone. It runs on a tree with the real
+# Makefile and scripts and a go.mod of its own; the stub go logs each go get.
+held=github.com/jeremyhahn/held
+free=github.com/jeremyhahn/free
+root=$(dirname "$here")
+tree=$tmp/tree
+mkdir -p "$tree/scripts" "$tmp/latest"
+ln -s "$root/Makefile" "$root/mk" "$root/VERSION" "$tree/"
+ln -s "$script" "$tree/scripts/deps-check.sh"
+
+cat >"$tmp/latest/go" <<EOF
+#!/bin/sh
+case "\$*" in
+  'list -m') echo github.com/jeremyhahn/m ;;
+  'list -m -f {{if not .Indirect}}'*' all')
+    printf '%s\n' github.com/jeremyhahn/m $held example.com/other $free ;;
+  'list -m -f {{if .Replace}}'*) ;;
+  'list -m -f {{.Version}} '*) echo v1.0.0 ;;
+  'list -m -versions '*) echo "\$4 v1.0.0 v1.1.0" ;;
+  'get '* | 'mod tidy') echo "\$*" >>"$tmp/calls" ;;
+  *) echo "stub go: unexpected arguments: \$*" >&2; exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/latest/go"
+
+latest() { # the held module's trailing comment, may be empty
+	printf 'module github.com/jeremyhahn/m\n\nrequire (\n\t%s v1.0.0%s\n\t%s v1.0.0\n)\n' \
+		"$held" "${1:+ $1}" "$free" >"$tree/go.mod"
+	latest_run
+}
+
+latest_run() {
+	: >"$tmp/calls"
+	env -i HOME="$tmp" PATH="$tmp/latest:/usr/bin:/bin" \
+		make -C "$tree" deps-latest >"$tmp/out" 2>"$tmp/err"
+}
+
+calls() { # name, the go get and go mod calls expected
+	if [ "$(cat "$tmp/calls")" != "$2" ]; then
+		echo "FAIL: $1 ran: $(cat "$tmp/calls")"
+		fail=1
+	fi
+}
+
+latest "// held: waits for #1"
+check "deps-latest with a held module" 0 $?
+expect "deps-latest with a held module" "$tmp/out" \
+	"$held stays at v1.0.0, held: waits for #1"
+calls "deps-latest with a held module" "get $free@v1.1.0
+mod tidy"
+
+latest ""
+check "deps-latest without a hold" 0 $?
+calls "deps-latest without a hold" "get $held@v1.1.0
+get $free@v1.1.0
+mod tidy"
+
+rm "$tree/go.mod"
+latest_run
+check "deps-latest stops when the hold cannot be read" 2 $?
+expect "deps-latest stops when the hold cannot be read" "$tmp/err" \
+	"go.mod: cannot read it"
+calls "deps-latest stops when the hold cannot be read" ""
+
 exit $fail

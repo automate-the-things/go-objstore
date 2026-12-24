@@ -4,6 +4,11 @@
 #
 # Usage: scripts/deps-check.sh [module-dir ...]   (from the repository root;
 #        default: every module in the tree)
+#        scripts/deps-check.sh --held GOMOD MODULE VERSION
+#
+# The second form is the query `make deps-latest` uses. It prints the reason
+# when GOMOD holds MODULE at VERSION, the selected version, and nothing when it
+# does not. It fails when it cannot read GOMOD, and it needs no network.
 #
 # Every module each go.mod requires, direct and indirect, first-party and
 # third-party, is compared with its latest release by `go list -m -u`. One held
@@ -79,6 +84,14 @@ held_reason() {
   done <"$1"
   [ -z "$_state" ] || echo "$_state"
 }
+
+if [ "${1:-}" = --held ]; then
+  [ $# -eq 4 ] && [ -n "$3" ] && [ -n "$4" ] || die "usage: $prog --held GOMOD MODULE VERSION"
+  [ -f "$2" ] && [ -r "$2" ] || die "$2: cannot read it"
+  state=$(held_reason "$2" "$3" "$4") || die "$2: cannot parse it"
+  case $state in held*) echo "${state#held }" ;; esac
+  exit 0
+fi
 
 [ $# -gt 0 ] || set -- . backup api/sdks/go examples/encryption
 bad=0
