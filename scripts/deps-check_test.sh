@@ -187,6 +187,39 @@ for excluded in "$single" "$exclusions" "$tight"; do
 	query "an excluded module that is not required ($form)" ""
 done
 
+# go.mod allows double quotes or backquotes around a module path and a version.
+for q in '"' '`'; do
+	path=$q$mod$q
+	for note in "" " // held: quoted"; do
+		reason=${note#" // held: "}
+		want=1
+		[ -z "$reason" ] || want=0
+
+		printf 'module example.com/m\n\nrequire %s v1.0.0%s\n' \
+			"$path" "$note" >"$tmp/mod/go.mod"
+		run
+		check "a single-line require of $path$note" "$want" $?
+		query "a single-line require of $path$note" "$reason"
+
+		printf 'module example.com/m\n\nrequire (\n\t%s v1.0.0%s\n)\n' \
+			"$path" "$note" >"$tmp/mod/go.mod"
+		run
+		check "a require of $path in a block$note" "$want" $?
+		query "a require of $path in a block$note" "$reason"
+
+		for form in lines block; do
+			for version in "" " v1.0.0" " ${q}v1.0.0$q"; do
+				replaced "$($form "$path$version => ../dep$note")"
+				check "a replacement of $path$version ($form)$note" "$want" $?
+				query "a replacement of $path$version ($form)$note" "$reason"
+			done
+			replaced "$($form "$path ${q}v0.9.0$q => ../dep$note")"
+			check "a replacement of another version of $path ($form)$note" 1 $?
+			query "a replacement of another version of $path ($form)$note" ""
+		done
+	done
+done
+
 : >"$tmp/updates"
 gomod ""
 run
