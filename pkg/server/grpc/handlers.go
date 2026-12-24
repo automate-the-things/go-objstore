@@ -101,19 +101,21 @@ func (s *Server) askedOwnAuthorizer(g authzGrant) bool {
 // authorizer that let the request pass must allow it, for the principal it
 // authorized: an application can install AuthorizationUnaryInterceptor and
 // AuthorizationStreamInterceptor with a policy of its own, next to the server's
-// or on its own grpc.Server. The server's authorizer is asked in any case, and
-// not a second time if askedOwnAuthorizer finds its grant for a put. A grant
-// for another action does not replace the question about the caller.
+// or on its own grpc.Server. The server's authorizer is asked about the caller,
+// the principal of ctx, in any case, and not a second time if askedOwnAuthorizer
+// finds its grant of a put to the caller. A grant for another action or another
+// principal does not replace that question.
 func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
+	principal := principalFromContext(ctx)
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
 	asked := false
 	for _, g := range grants {
 		if !adapters.MayOverwrite(ctx, g.authorizer, g.principal, key) {
 			return false
 		}
-		asked = asked || (g.coversPut() && s.askedOwnAuthorizer(g))
+		asked = asked || (g.coversPut() && s.askedOwnAuthorizer(g) && reflect.DeepEqual(g.principal, principal))
 	}
-	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principalFromContext(ctx), key)
+	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principal, key)
 }
 
 // errAuthorizationDenied is the answer of the authorization interceptors to a
