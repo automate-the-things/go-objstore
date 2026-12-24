@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"io"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -742,6 +743,10 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	var retentionSeconds int64
 	switch v := retentionRaw.(type) {
 	case float64:
+		// A fraction would be truncated to a shorter retention.
+		if v != math.Trunc(v) {
+			return "", fmt.Errorf("invalid retention_seconds: %w", ErrRetentionMustNotBeNegative)
+		}
 		retentionSeconds = int64(v)
 	case int64:
 		retentionSeconds = v
@@ -753,7 +758,9 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 
 	retention, err := common.RetentionFromSeconds(retentionSeconds)
 	if err != nil {
-		return "", fmt.Errorf("invalid retention_seconds: %w", err)
+		// RetentionFromSeconds only refuses with common.ErrInvalidRetention,
+		// which ErrRetentionMustNotBeNegative wraps.
+		return "", fmt.Errorf("invalid retention_seconds: %w", ErrRetentionMustNotBeNegative)
 	}
 
 	prefix, _ := args[fieldPrefix].(string)
