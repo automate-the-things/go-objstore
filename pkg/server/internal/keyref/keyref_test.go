@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package server
+package keyref
 
 import (
 	"errors"
@@ -20,9 +20,9 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
-// TestKeyRef: a server with a backend name puts it in front of every key, and a
+// TestRef: a server with a backend name puts it in front of every key, and a
 // server without one takes plain keys only.
-func TestKeyRef(t *testing.T) {
+func TestRef(t *testing.T) {
 	for _, tt := range []struct {
 		name, backend, key, want string
 		refused                  bool
@@ -36,12 +36,12 @@ func TestKeyRef(t *testing.T) {
 		{name: "backend name, colon", backend: "main", key: "other:a/b", want: "main:other:a/b"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := KeyRef(tt.backend, tt.key)
+			got, err := Ref(tt.backend, tt.key)
 			if errors.Is(err, common.ErrInvalidArgument) != tt.refused || (err != nil) != tt.refused {
-				t.Fatalf("KeyRef error = %v, refused want %v", err, tt.refused)
+				t.Fatalf("Ref error = %v, refused want %v", err, tt.refused)
 			}
 			if got != tt.want {
-				t.Errorf("KeyRef = %q, want %q", got, tt.want)
+				t.Errorf("Ref = %q, want %q", got, tt.want)
 			}
 		})
 	}

@@ -30,8 +30,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	"github.com/jeremyhahn/go-objstore/pkg/server"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
@@ -101,7 +101,7 @@ func NewHandler(backend string, maxRequestBodySize int64, readTimeout, writeTime
 // keyRef returns the facade key reference for a key or a list prefix a client
 // sent. A server without a backend name takes plain keys only.
 func (h *Handler) keyRef(key string) (string, error) {
-	return server.KeyRef(h.backend, key)
+	return keyref.Ref(h.backend, key)
 }
 
 // setCORSHeaders applies CORS response headers based on the handler's allowed

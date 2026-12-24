@@ -28,7 +28,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	"github.com/jeremyhahn/go-objstore/pkg/server"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -358,7 +358,7 @@ func NewToolExecutor(backend string) *ToolExecutor {
 // keyRef returns the facade key reference for a key or a list prefix a client
 // sent. A server without a backend name takes plain keys only.
 func (e *ToolExecutor) keyRef(key string) (string, error) {
-	return server.KeyRef(e.backend, key)
+	return keyref.Ref(e.backend, key)
 }
 
 // Execute executes a tool call
