@@ -39,7 +39,8 @@ ln -s "$here/deps-check.sh" "$here/deps-latest.sh" "$tree/scripts/"
 # Stub go: $tmp/modules has the modules go lists, as path@version@kind, and
 # $tmp/tidied those after go mod tidy, as path@version. go get and go mod tidy
 # are logged, write to the module files they are given, as the real ones do also
-# before a failure, and fail when $tmp/fail-get or $tmp/fail-mod exists.
+# before a failure, and fail when $tmp/fail-get or $tmp/fail-mod exists. The list
+# of versions fails with $tmp/fail-list and is empty with $tmp/no-versions.
 cat >"$tmp/latest/go" <<EOF
 #!/bin/sh
 for arg; do
@@ -53,7 +54,11 @@ modfile=\${modfile:-go.mod}
 case "\$*" in
   'list -m -f {{if not .Main}}'*' all') exec cat "$tmp/modules" ;;
   'list -m -f {{.Path}}@{{.Version}} all') exec cat "$tmp/tidied" ;;
-  'list -m -versions '*) echo "\$4 v1.0.0 v1.1.0" ;;
+  'list -m -versions '*)
+    [ ! -e "$tmp/fail-list" ] || { echo "stub go: no network" >&2; exit 1; }
+    [ ! -e "$tmp/no-versions" ] || { echo "\$4"; exit 0; }
+    echo "\$4 v1.0.0 v1.1.0"
+    ;;
   'get '* | 'mod tidy')
     echo "\$*" >>"$tmp/calls"
     echo "// \$*" >>"\$modfile"
@@ -180,7 +185,7 @@ chmod +x "$tmp/latest/mv"
 printf '%s\n' "$held@v1.0.0@false" "$free@v1.0.0@false" >"$tmp/modules"
 printf '%s\n' "$held@v1.0.0" "$free@v1.1.0" >"$tmp/tidied"
 for before in "a go.sum" "no go.sum"; do
-	for fails in get mod mv-go.sum mv-go.mod; do
+	for fails in list get mod mv-go.sum mv-go.mod; do
 		rm -f "$tree/go.sum"
 		[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
 		name="deps-latest with $before when $fails fails"
@@ -194,6 +199,21 @@ for before in "a go.sum" "no go.sum"; do
 	check "deps-latest with $before" 0 $?
 	changed "deps-latest with $before"
 done
+
+# A failed list of versions names the module and is not an empty one.
+: >"$tmp/fail-list"
+latest "// held: waits for #1"
+check "deps-latest when the versions cannot be listed" 2 $?
+expect "deps-latest when the versions cannot be listed" "$tmp/err" \
+	"deps-latest: cannot list the versions of $free"
+expect "deps-latest when the versions cannot be listed" "$tmp/err" "no network"
+calls "deps-latest when the versions cannot be listed" ""
+rm "$tmp/fail-list"
+: >"$tmp/no-versions"
+latest "// held: waits for #1"
+check "deps-latest with a module without versions" 0 $?
+calls "deps-latest with a module without versions" "mod tidy"
+rm "$tmp/no-versions"
 
 # When go.sum cannot be put back either, its old content is kept.
 echo "old sum" >"$tree/go.sum"
