@@ -35,6 +35,9 @@ import (
 const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
+
+	// fieldKey names an object key in log fields and validation errors.
+	fieldKey = "key"
 )
 
 // LifecycleManager is an in-memory lifecycle manager for the local storage backend.
@@ -205,7 +208,7 @@ func (l *Local) logLifecycle(level slog.Level, msg string, err error, fields ...
 // logUnknownAge reports an object the pass leaves alone because its metadata
 // cannot be read.
 func (l *Local) logUnknownAge(key string, err error) {
-	l.logLifecycle(slog.LevelWarn, "lifecycle: object skipped, its age is unknown", err, adapters.Field{Key: "key", Value: key})
+	l.logLifecycle(slog.LevelWarn, "lifecycle: object skipped, its age is unknown", err, adapters.Field{Key: fieldKey, Value: key})
 }
 
 // applyLifecycle drops uploads past their expiry and applies every policy
@@ -279,7 +282,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			return
 		case errors.As(err, &unlocked):
 			l.logLifecycle(slog.LevelError, "lifecycle: expired objects kept, the store lock was not obtained", unlocked.err,
-				adapters.Field{Key: "key", Value: unlocked.key})
+				adapters.Field{Key: fieldKey, Value: unlocked.key})
 			return
 		case errors.As(err, &noReadBack):
 			// The policy got this destination after the pass began.
@@ -377,7 +380,7 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 		l.logUnknownAge(key, err)
 	default:
 		l.logLifecycle(slog.LevelError, "lifecycle: object not archived, it stays in the store", err,
-			adapters.Field{Key: "key", Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
+			adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
 	}
 	return nil
 }
@@ -422,6 +425,10 @@ func (l *Local) logNoReadBack(policyID string, err error) {
 // errArchiveNotVerified reports a copy that was not read back as it was sent.
 // The source stays.
 var errArchiveNotVerified = errors.New("archived copy not verified")
+
+// errArchiveCopyFailed reports a destination that took no copy, for a reason
+// copyError does not wrap. The source stays.
+var errArchiveCopyFailed = errors.New("archive copy failed")
 
 // contextReader reads from r until ctx ends, and returns the context's error
 // from then on. An error of r stays too, so a caller that reads on after one
@@ -580,11 +587,12 @@ func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, des
 }
 
 // copyError reports a failed copy of key. It wraps err, except where err would
-// be taken for an answer about the source or this store.
+// be taken for an answer about the source or this store: that cause is in the
+// message only.
 func copyError(key string, err error) error {
 	for _, answer := range []error{common.ErrObjectChanged, common.ErrKeyNotFound, common.ErrNotSupported, common.ErrUnavailable} {
 		if errors.Is(err, answer) {
-			return fmt.Errorf("archiving %s: %v", key, err)
+			return fmt.Errorf("%w: %s: %v", errArchiveCopyFailed, key, err)
 		}
 	}
 	return fmt.Errorf("archiving %s: %w", key, err)
