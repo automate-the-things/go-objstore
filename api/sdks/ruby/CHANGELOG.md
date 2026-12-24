@@ -57,7 +57,7 @@ All notable changes to the Ruby SDK will be documented in this file.
 ### Changed
 
 #### QUIC Client Port Default
-- **BREAKING**: Changed default QUIC port from `8080` to `8443`
+- **BREAKING**: Changed default QUIC port from `8080` to `4433`
   - Aligns with standard QUIC/HTTP3 port convention
   - More secure by default (assumes TLS)
   - Override by passing `port:` parameter if needed
@@ -110,7 +110,7 @@ client = ObjectStore::Client.new(protocol: :quic)
 
 After:
 ```ruby
-# Now uses port 8443 by default
+# Now uses port 4433 by default
 client = ObjectStore::Client.new(protocol: :quic)
 
 # To use the old port:
