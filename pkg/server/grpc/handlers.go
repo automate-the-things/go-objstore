@@ -111,18 +111,21 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 // refused request.
 var errAuthorizationDenied = status.Error(codes.PermissionDenied, "authorization denied")
 
-// authorizeWrite asks the server's authorizer whether a put to key is allowed,
-// unless an interceptor asked it already: the server's own interceptor always
-// did. On an application's own grpc.Server only the interceptors of the
-// application run, and they may ask another authorizer. There, a server's
-// authorizer that Go cannot compare is asked about the key in any case.
+// authorizeWrite asks the server's authorizer whether a put is allowed, unless
+// an interceptor asked it already: the server's own interceptor always did. On
+// an application's own grpc.Server only the interceptors of the application run,
+// and they may ask another authorizer. There, a server's authorizer that Go
+// cannot compare is asked in any case. The question is the one the interceptors
+// ask for Put and PutStream: write on the object category, not on the key. The
+// key is for the log only.
 func (s *Server) authorizeWrite(ctx context.Context, key string) error {
 	authorizer := s.opts.Authorizer
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
 	if authorizer == nil || slices.ContainsFunc(grants, s.askedOwnAuthorizer) {
 		return nil
 	}
-	err := authorizer.Authorize(ctx, principalFromContext(ctx), adapters.ActionWrite, key)
+	action, resource := actionForMethod(objstorepb.ObjectStore_Put_FullMethodName)
+	err := authorizer.Authorize(ctx, principalFromContext(ctx), action, resource)
 	if err == nil {
 		return nil
 	}
