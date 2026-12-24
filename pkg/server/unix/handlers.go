@@ -101,14 +101,15 @@ var methodAuthz = map[string]struct {
 }
 
 // authorize authenticates the (credential-less) unix request and enforces
-// authorization for the given method. It returns an error response on denial,
-// or nil to proceed. Health/ping are public.
-func (h *Handler) authorize(ctx context.Context, req *Request) *Response {
+// authorization for the given method. It returns the principal, for further
+// checks of the same request, or an error response on denial. Health/ping are
+// public and have no principal.
+func (h *Handler) authorize(ctx context.Context, req *Request) (*adapters.Principal, *Response) {
 	mapping, needsAuthz := methodAuthz[req.Method]
 	if !needsAuthz {
 		// Health, ping, and unknown methods are not gated here; unknown methods
 		// are rejected later by the dispatch switch.
-		return nil
+		return nil, nil
 	}
 
 	// Prefer a peer-credential principal injected at the connection layer
@@ -118,7 +119,7 @@ func (h *Handler) authorize(ctx context.Context, req *Request) *Response {
 	// preserves backward compatibility and lets consumers inject a custom one.
 	principal, errResp := h.resolvePrincipal(ctx, req)
 	if errResp != nil {
-		return errResp
+		return nil, errResp
 	}
 
 	if err := h.authorizer.Authorize(ctx, principal, mapping.action, mapping.resource); err != nil {
@@ -126,9 +127,9 @@ func (h *Handler) authorize(ctx context.Context, req *Request) *Response {
 			adapters.Field{Key: fieldError, Value: err.Error()},
 			adapters.Field{Key: "method", Value: req.Method},
 		)
-		return h.errorResponse(req.ID, ErrCodeForbidden, "forbidden")
+		return nil, h.errorResponse(req.ID, ErrCodeForbidden, "forbidden")
 	}
-	return nil
+	return principal, nil
 }
 
 // keyRef builds a key reference with optional backend prefix.
@@ -143,13 +144,14 @@ func (h *Handler) keyRef(key string) string {
 func (h *Handler) Handle(ctx context.Context, req *Request) *Response {
 	// Enforce authentication + authorization before dispatch. Health/ping are
 	// public and pass through. The default NoOpAuthorizer allows everything.
-	if denied := h.authorize(ctx, req); denied != nil {
+	principal, denied := h.authorize(ctx, req)
+	if denied != nil {
 		return denied
 	}
 
 	switch req.Method {
 	case MethodPut:
-		return h.handlePut(ctx, req)
+		return h.handlePut(ctx, req, principal)
 	case MethodGet:
 		return h.handleGet(ctx, req)
 	case MethodDelete:
@@ -191,7 +193,6 @@ func (h *Handler) Handle(ctx context.Context, req *Request) *Response {
 	}
 }
 
-// handlePut handles the put method
 // resolvePrincipal returns the peer-credential principal stored in ctx or,
 // when there is none, the principal the authenticator derives from a
 // credential-less request (the unix transport carries no credentials).
@@ -214,11 +215,7 @@ func (h *Handler) resolvePrincipal(ctx context.Context, req *Request) (*adapters
 // may overwrite (#238). It runs before the payload is decoded or stored. A
 // denial uses the gate's forbidden code; a failed existence lookup fails
 // closed with an internal error.
-func (h *Handler) authorizeOverwrite(ctx context.Context, req *Request, key string) *Response {
-	principal, errResp := h.resolvePrincipal(ctx, req)
-	if errResp != nil {
-		return errResp
-	}
+func (h *Handler) authorizeOverwrite(ctx context.Context, req *Request, principal *adapters.Principal, key string) *Response {
 	err := adapters.AuthorizeOverwrite(ctx, h.authorizer, principal, key, func(ctx context.Context) (bool, error) {
 		return objstore.Exists(ctx, h.keyRef(key))
 	})
@@ -240,7 +237,8 @@ func (h *Handler) authorizeOverwrite(ctx context.Context, req *Request, key stri
 	return h.errorResponse(req.ID, ErrCodeInternalError, "failed to check whether the object exists")
 }
 
-func (h *Handler) handlePut(ctx context.Context, req *Request) *Response {
+// handlePut handles the put method for the principal Handle authorized.
+func (h *Handler) handlePut(ctx context.Context, req *Request, principal *adapters.Principal) *Response {
 	var params PutParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
@@ -258,7 +256,7 @@ func (h *Handler) handlePut(ctx context.Context, req *Request) *Response {
 	}
 	defer unlock()
 
-	if denied := h.authorizeOverwrite(ctx, req, params.Key); denied != nil {
+	if denied := h.authorizeOverwrite(ctx, req, principal, params.Key); denied != nil {
 		return denied
 	}
 

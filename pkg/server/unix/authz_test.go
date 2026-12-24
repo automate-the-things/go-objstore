@@ -147,3 +147,46 @@ func TestUnixPutOverwriteAction(t *testing.T) {
 		})
 	}
 }
+
+// changingAuthenticator returns a principal with the write role on its first
+// call and one with the overwrite role on every later call.
+type changingAuthenticator struct {
+	readerAuthenticator
+	calls int
+}
+
+func (a *changingAuthenticator) AuthenticateHTTP(_ context.Context, _ *http.Request) (*adapters.Principal, error) {
+	a.calls++
+	if a.calls == 1 {
+		return &adapters.Principal{ID: "writer", Roles: []string{"writer"}}, nil
+	}
+	return &adapters.Principal{ID: "overwriter", Roles: []string{"overwriter"}}, nil
+}
+
+// TestUnixPutUsesOnePrincipal verifies the write and the overwrite check of a
+// put use the same principal: the authenticator runs once per request.
+func TestUnixPutUsesOnePrincipal(t *testing.T) {
+	storage := NewMockStorage()
+	_ = createTestHandler(t, storage)
+	storage.objects["snap"] = []byte("original")
+	authn := &changingAuthenticator{}
+	handler := NewHandler("", &mockLogger{}, authn, adapters.NewRBACAuthorizer(map[string][]string{
+		"writer":     {adapters.ActionWrite},
+		"overwriter": {adapters.ActionOverwrite},
+	}))
+	params, err := json.Marshal(PutParams{Key: "snap", Data: base64.StdEncoding.EncodeToString([]byte("replaced"))})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+
+	resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodPut, Params: params, ID: 1})
+	if resp.Error == nil || resp.Error.Code != ErrCodeForbidden {
+		t.Errorf("put = %+v, want forbidden", resp.Error)
+	}
+	if authn.calls != 1 {
+		t.Errorf("authenticator calls = %d, want 1", authn.calls)
+	}
+	if got := string(storage.objects["snap"]); got != "original" {
+		t.Errorf("stored bytes = %q, want %q", got, "original")
+	}
+}
