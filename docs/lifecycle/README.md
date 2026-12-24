@@ -124,7 +124,17 @@ local.AddPolicy(policy)
 
 `ApplyPolicies` makes the same check before each action on a local backend. On other backends, and on a store wrapped for client-side encryption, it uses the policies it read at the start of the pass.
 
-**Policy file name**: `lifecyclePolicyFile` is relative to the storage directory. The store does not open when the name has a parent segment (`..`), or is one the store keeps for something else: a metadata sidecar, a temporary file, the multipart staging directory, the replication policy file or the store lock. The file's name is reserved, so no object can have it.
+**Policy file name**: the default file is `.lifecycle-policies.json` in the storage directory. Any other `lifecyclePolicyFile` is a file below `.tmp-lifecycle` in the storage directory: `conf/policies.json` is stored as `.tmp-lifecycle/conf/policies.json`. Both names are reserved in every store, also in one with other settings, so no object can have them. The store does not open when the name has a parent segment (`..`), or is one the store keeps for something else: a metadata sidecar, a temporary file, the multipart staging directory or the replication policy file.
+
+**Move a policy file with a custom name**: an older release stored `conf/policies.json` under that name in the storage directory. A server with other settings may have let a client write there, so the file is not read. When it exists and `.tmp-lifecycle/conf/policies.json` does not, the store does not open, and the error names both paths. Stop every process that uses the directory, read the file, and move it if its policies are yours:
+
+```bash
+cd /var/data
+mkdir -p .tmp-lifecycle/conf
+mv conf/policies.json .tmp-lifecycle/conf/policies.json
+```
+
+If the file is an object that a client stored, leave it and create `.tmp-lifecycle/conf/policies.json` with the content `{"policies":[]}`. Once the new file exists, the old name is an ordinary object key.
 
 **Servers**: every server binary (`objstore-server` and the single-transport
 `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server` and

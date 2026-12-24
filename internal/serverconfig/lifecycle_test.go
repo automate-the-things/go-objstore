@@ -264,9 +264,10 @@ func TestLifecycleLayers_EveryBinary(t *testing.T) {
 	}
 }
 
-// Two spellings of one policy file reserve the same key, and a path the store
-// would refuse is refused (#224).
-func TestConfig_PolicyFileCanonical(t *testing.T) {
+// The policy file setting reaches the store as it was given, because the store
+// maps it to a file and would refuse one that is mapped already. A setting the
+// store would refuse is refused (#224).
+func TestConfig_PolicyFileMappedOnce(t *testing.T) {
 	for _, spelling := range []string{"policies/life.json", "./policies/life.json", "/policies/life.json", "policies//life.json", "policies/./life.json"} {
 		cfg := Defaults()
 		cfg.Path = testPath
@@ -274,8 +275,13 @@ func TestConfig_PolicyFileCanonical(t *testing.T) {
 		if err := cfg.Validate(); err != nil {
 			t.Fatalf("Validate() with %q = %v, want nil", spelling, err)
 		}
-		if got := cfg.StorageSettings()["lifecyclePolicyFile"]; got != "policies/life.json" {
-			t.Fatalf("lifecyclePolicyFile for %q = %q, want %q", spelling, got, "policies/life.json")
+		got := cfg.StorageSettings()["lifecyclePolicyFile"]
+		if got != spelling {
+			t.Fatalf("lifecyclePolicyFile for %q = %q, want it unchanged", spelling, got)
+		}
+		name, err := common.PolicyFileName(got)
+		if want := ".tmp-lifecycle/policies/life.json"; err != nil || name != want {
+			t.Fatalf("PolicyFileName(%q) = %q, %v, want %q", got, name, err, want)
 		}
 	}
 
@@ -289,9 +295,6 @@ func TestConfig_PolicyFileCanonical(t *testing.T) {
 		var ise *InvalidSettingError
 		if err := cfg.Validate(); !errors.As(err, &ise) || ise.Key != "lifecycle.policy_file" {
 			t.Fatalf("Validate() with %q = %v, want an InvalidSettingError for lifecycle.policy_file", bad, err)
-		}
-		if _, err := CanonicalPolicyFile(bad); !errors.Is(err, common.ErrInvalidArgument) {
-			t.Fatalf("CanonicalPolicyFile(%q) = %v, want ErrInvalidArgument", bad, err)
 		}
 	}
 }
