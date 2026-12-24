@@ -8,7 +8,7 @@
 #
 # The second form is the query `make deps-latest` uses. It prints the reason
 # when GOMOD holds MODULE at VERSION, the selected version, and nothing when it
-# does not. It fails when it cannot read GOMOD, and it needs no network.
+# does not. It fails when it cannot read or parse GOMOD, and it needs no network.
 #
 # Every module each go.mod requires, direct and indirect, first-party and
 # third-party, is compared with its latest release by `go list -m -u`. One held
@@ -46,24 +46,20 @@ GOWORK=off
 export GOWORK
 case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org,direct; export GOPROXY ;; esac
 
-# unquote TOKEN: sets _token to TOKEN without the double quotes or backquotes
-# that go.mod allows around a module path or a version.
-unquote() {
-  _token=$1
-  case $_token in
-    '"'*'"' | '`'*'`')
-      _token=${_token#?}
-      _token=${_token%?}
-      ;;
-  esac
+# parsed GOMOD: prints GOMOD as the go command parses it, with its comments. A
+# module path or a version that GOMOD writes as a quoted string, with or without
+# escapes, is a plain word there. It fails when go cannot parse GOMOD. The go
+# command in use reads the file, so that it does not download another toolchain.
+parsed() {
+  GOTOOLCHAIN=local "$go" mod edit -print "$1"
 }
 
-# held_reason GOMOD MODULE VERSION: prints "held <reason>" when MODULE's require
-# or replace line in GOMOD carries either comment, "listed" when it has a line
-# without one, and nothing when it has no line. Of the replacements, only the
-# one go uses is a line of MODULE: that of VERSION, the selected version, or
-# without one that of every version. Lines of other directives, such as exclude,
-# are ignored.
+# held_reason TEXT MODULE VERSION: prints "held <reason>" when MODULE's require
+# or replace line in TEXT, a go.mod that parsed printed, carries either comment,
+# "listed" when it has a line without one, and nothing when it has no line. Of
+# the replacements, only the one go uses is a line of MODULE: that of VERSION,
+# the selected version, or without one that of every version. Lines of other
+# directives, such as exclude, are ignored.
 held_reason() {
   _block=
   _state=
@@ -71,7 +67,7 @@ held_reason() {
   _exact=
   _exact_why=
   _every_why=
-  while IFS= read -r _line || [ -n "$_line" ]; do
+  while IFS= read -r _line; do
     _rest=${_line%%//*}
     _rest=${_rest#"${_rest%%[![:space:]]*}"}
     if [ -n "$_block" ]; then
@@ -88,8 +84,7 @@ held_reason() {
     fi
     case $_directive in require | replace) ;; *) continue ;; esac
     _word=${_rest%%[[:space:]]*}
-    unquote "$_word"
-    [ "$_token" = "$2" ] || continue
+    [ "$_word" = "$2" ] || continue
     _why=
     case $_line in
       *//*)
@@ -107,15 +102,16 @@ held_reason() {
       replace)
         _rest=${_rest#"$_word"}
         _rest=${_rest#"${_rest%%[![:space:]]*}"}
-        unquote "${_rest%%[[:space:]]*}"
-        case $_token in
+        case ${_rest%%[[:space:]]*} in
           '=>') _state=listed _every_why=$_why ;;
           "$3") _state=listed _exact=yes _exact_why=$_why ;;
         esac
         ;;
       *) _state=listed _required=${_required:-$_why} ;;
     esac
-  done <"$1"
+  done <<EOF
+$1
+EOF
   if [ -n "$_required" ]; then
     _why=$_required
   elif [ -n "$_exact" ]; then
@@ -133,7 +129,8 @@ held_reason() {
 if [ "${1:-}" = --held ]; then
   [ $# -eq 4 ] && [ -n "$3" ] && [ -n "$4" ] || die "usage: $prog --held GOMOD MODULE VERSION"
   [ -f "$2" ] && [ -r "$2" ] || die "$2: cannot read it"
-  state=$(held_reason "$2" "$3" "$4") || die "$2: cannot parse it"
+  text=$(parsed "$2") || die "$2: cannot parse it"
+  state=$(held_reason "$text" "$3" "$4")
   case $state in held*) echo "${state#held }" ;; esac
   exit 0
 fi
@@ -143,12 +140,13 @@ bad=0
 for dir in "$@"; do
   gomod=$dir/go.mod
   [ -f "$gomod" ] || die "$gomod: no such file"
+  text=$(parsed "$gomod") || die "$gomod: cannot parse it"
   behind=$(cd "$dir" && "$go" list -m -u \
     -f '{{if and (not .Main) .Update}}{{.Path}} {{.Version}} {{.Update.Version}}{{end}}' all) ||
     die "go list -m -u all failed in $dir"
   while read -r mod cur latest; do
     [ -n "$mod" ] || continue
-    state=$(held_reason "$gomod" "$mod" "$cur")
+    state=$(held_reason "$text" "$mod" "$cur")
     case $state in
       '') ;;
       held*) echo "$prog: $gomod: $mod $cur is held below $latest: ${state#held }" ;;

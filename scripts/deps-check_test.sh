@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for deps-check.sh: a module behind its latest release passes only with a
-# held comment that gives a reason. A stub go reports the update, so no network
-# is needed. Run: scripts/deps-check_test.sh
+# held comment that gives a reason. A stub go reports the update and the real go
+# parses go.mod, so no network is needed. Run: scripts/deps-check_test.sh
 set -u
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,14 +10,17 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 mod=example.com/dep
+goroot=$(go env GOROOT)
 mkdir -p "$tmp/bin" "$tmp/mod"
 fail=0
 
-# Stub go: answers `go list -m -u ...` with the lines of $tmp/updates.
+# Stub go: answers `go list -m -u ...` with the lines of $tmp/updates and leaves
+# `go mod edit -print` to the real go.
 cat >"$tmp/bin/go" <<EOF
 #!/bin/sh
 case "\$1 \$2 \$3" in
   'list -m -u') exec cat "$tmp/updates" ;;
+  'mod edit -print') exec "$goroot/bin/go" "\$@" ;;
 esac
 echo "stub go: unexpected arguments: \$*" >&2
 exit 1
@@ -211,9 +214,9 @@ for form in lines block; do
 	done
 done
 
-# go.mod allows double quotes or backquotes around a module path and a version.
-for q in '"' '`'; do
-	path=$q$mod$q
+# go.mod allows a module path and a version as a Go string in double quotes, which
+# may have escapes.
+for path in "\"$mod\"" '"example.com/\x64ep"' '"\u0065xample.com/\144ep"'; do
 	for note in "" " // held: quoted"; do
 		reason=${note#" // held: "}
 		want=1
@@ -232,16 +235,56 @@ for q in '"' '`'; do
 		query "a require of $path in a block$note" "$reason"
 
 		for form in lines block; do
-			for version in "" " v1.0.0" " ${q}v1.0.0$q"; do
+			for version in "" ' v1.0.0' ' "v1.0.0"' ' "\x761.0.0"'; do
 				replaced "$($form "$path$version => ../dep$note")"
 				check "a replacement of $path$version ($form)$note" "$want" $?
 				query "a replacement of $path$version ($form)$note" "$reason"
 			done
-			replaced "$($form "$path ${q}v0.9.0$q => ../dep$note")"
+			replaced "$($form "$path \"v0.9.0\" => ../dep$note")"
 			check "a replacement of another version of $path ($form)$note" 1 $?
 			query "a replacement of another version of $path ($form)$note" ""
 		done
 	done
+done
+
+# Reading go.mod leaves it as it is, also one that go would format in another way.
+printf 'module example.com/m\nrequire(\n%s   v1.0.0 // held: quoted\n)\n' \
+	"$path" >"$tmp/mod/go.mod"
+cp "$tmp/mod/go.mod" "$tmp/before"
+run
+check "a go.mod that is not formatted passes" 0 $?
+query "a go.mod that is not formatted" "quoted"
+cmp "$tmp/before" "$tmp/mod/go.mod"
+check "the check leaves go.mod as it was" 0 $?
+
+# --held needs no network, also for a go.mod of a later Go release than this one.
+printf 'module example.com/m\n\ngo 1.999\n\nrequire %s v1.0.0 // held: later\n' \
+	"$mod" >"$tmp/mod/go.mod"
+got=$(cd "$tmp/mod" && GOTOOLCHAIN=auto GOPROXY=off GOFLAGS='' \
+	sh "$script" --held go.mod "$mod" v1.0.0)
+check "--held with a go.mod of a later Go release" 0 $?
+if [ "$got" != later ]; then
+	echo "FAIL: --held with a go.mod of a later Go release printed: $got"
+	fail=1
+fi
+
+# A go.mod that go cannot parse fails, whether or not a module has an update.
+unparsed() { # name, a line go refuses
+	printf 'module example.com/m\n\nrequire %s v1.0.0 // held: a fork\n\n%s\n' \
+		"$mod" "$2" >"$tmp/mod/go.mod"
+	run
+	check "$1 is refused" 1 $?
+	expect "$1" "$tmp/err" "go.mod: cannot parse it"
+	sh "$script" --held "$tmp/mod/go.mod" "$mod" v1.0.0 >"$tmp/out" 2>"$tmp/err"
+	check "$1: --held is refused" 1 $?
+	expect "$1: --held" "$tmp/err" "go.mod: cannot parse it"
+}
+for updates in "$mod v1.0.0 v1.1.0" ""; do
+	echo "$updates" >"$tmp/updates"
+	unparsed "a path with an unknown escape" 'require "example.com/\q" v1.0.0'
+	unparsed "a path in backquotes" "require \`example.com/other\` v1.0.0"
+	unparsed "a block without an end" 'require ('
+	unparsed "an unknown directive" 'unknown example.com/other'
 done
 
 : >"$tmp/updates"
@@ -268,6 +311,7 @@ case "\$*" in
   'list -m -f {{.Path}}@{{.Version}} all') exec cat "$tmp/tidied" ;;
   'list -m -versions '*) echo "\$4 v1.0.0 v1.1.0" ;;
   'get '* | 'mod tidy') echo "\$*" >>"$tmp/calls" ;;
+  'mod edit -print '*) exec "$goroot/bin/go" "\$@" ;;
   *) echo "stub go: unexpected arguments: \$*" >&2; exit 1 ;;
 esac
 EOF
@@ -345,7 +389,6 @@ calls "deps-latest stops when the hold cannot be read" ""
 # of free requires a newer held, that of plain does not.
 plain=github.com/jeremyhahn/plain
 inrepo=github.com/jeremyhahn/inrepo
-goroot=$(go env GOROOT)
 gocache=$(go env GOCACHE)
 mkdir -p "$tmp/publish" "$tree/inrepo"
 
