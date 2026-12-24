@@ -98,8 +98,8 @@ func TestKeyRefWithBackendPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := h.keyRef("k1"); got != "mybackend:k1" {
-		t.Errorf("keyRef with backend = %q, want %q", got, "mybackend:k1")
+	if got, err := h.keyRef("k1"); err != nil || got != "mybackend:k1" {
+		t.Errorf("keyRef with backend = %q, %v, want %q", got, err, "mybackend:k1")
 	}
 }
 
