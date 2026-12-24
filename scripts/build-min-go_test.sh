@@ -9,9 +9,13 @@ script=$here/build-min-go.sh
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-goroot=$(go env GOROOT)
-gocache=$(go env GOCACHE)
-have=$(cd "$tmp" && GOTOOLCHAIN=local go env GOVERSION)
+# One go, asked once: in the repository the toolchain line of go.mod could
+# answer for another release.
+{
+	read -r goroot
+	read -r gocache
+	read -r have
+} < <(cd "$tmp" && GOTOOLCHAIN=local go env GOROOT GOCACHE GOVERSION)
 have=${have#go}
 tree=$tmp/tree
 mkdir -p "$tree/nested" "$tmp/bin"
