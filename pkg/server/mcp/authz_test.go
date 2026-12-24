@@ -18,12 +18,16 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
@@ -50,15 +54,15 @@ func (readerOnlyAuth) AuthenticateMTLS(_ context.Context, _ *tls.ConnectionState
 	return &adapters.Principal{ID: "reader-1", Roles: []string{"reader"}}, nil
 }
 
-// newMCPHandlerWithAuthz builds the authenticated + authorized HTTP handler
-// chain (the same chain wired by startHTTP) for the given auth/authz.
+// newMCPHandlerWithAuthz builds the HTTP handler, mounted directly, for the
+// given auth/authz.
 func newMCPHandlerWithAuthz(t *testing.T, auth adapters.Authenticator, authz adapters.Authorizer) http.Handler {
 	t.Helper()
 	storage := NewMockStorage()
 	server := createTestServer(t, storage, ModeHTTP)
 	server.config.Authenticator = auth
 	server.config.Authorizer = authz
-	return server.authenticationMiddleware(NewHTTPHandler(server))
+	return NewHTTPHandler(server)
 }
 
 func mcpToolCall(tool string) string {
@@ -209,7 +213,7 @@ func mcpStoredBytes(t *testing.T, storage common.Storage, key string) string {
 	return string(b)
 }
 
-// TestMCPPut_WriteOnly: over HTTP, only a caller with write and
+// TestMCPPut_WriteOnly: on a directly mounted HTTP handler, only a caller with write and
 // overwrite can replace an object with objstore_put.
 func TestMCPPut_WriteOnly(t *testing.T) {
 	want := servertest.Answers{
@@ -221,7 +225,7 @@ func TestMCPPut_WriteOnly(t *testing.T) {
 		server := createTestServer(t, store, ModeHTTP)
 		server.config.Authenticator = rolesAuth{roles: []string{servertest.Role}}
 		server.config.Authorizer = authz
-		handler := server.authenticationMiddleware(NewHTTPHandler(server))
+		handler := NewHTTPHandler(server)
 		return func(key, body string) string {
 			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(mcpPutCall(key, body)))
 			w := httptest.NewRecorder()
@@ -288,6 +292,145 @@ func TestMCPStdioPutOverwrite(t *testing.T) {
 
 // writeOnlyAuthorizer allows every action except overwrite.
 type writeOnlyAuthorizer struct{}
+
+// countingAuth is a rolesAuth that counts the HTTP requests it authenticates.
+type countingAuth struct {
+	rolesAuth
+	calls atomic.Int32
+}
+
+func (a *countingAuth) AuthenticateHTTP(ctx context.Context, r *http.Request) (*adapters.Principal, error) {
+	a.calls.Add(1)
+	return a.rolesAuth.AuthenticateHTTP(ctx, r)
+}
+
+// TestMCPHTTPAuthenticatesOnce: one request is authenticated once, on a directly
+// mounted handler and on the one Server.Start mounts. The server also has
+// EnforceStdioAuthz, which must not authorize the anonymous principal over HTTP.
+func TestMCPHTTPAuthenticatesOnce(t *testing.T) {
+	newServer := func(t *testing.T) (*Server, *countingAuth) {
+		auth := &countingAuth{rolesAuth: rolesAuth{roles: []string{servertest.Role}}}
+		server := createTestServer(t, servertest.NewLocal(t, t.TempDir()), ModeHTTP)
+		server.config.Authenticator = auth
+		server.config.Authorizer = servertest.Authorizer(adapters.ActionWrite)
+		server.config.EnforceStdioAuthz = true
+		return server, auth
+	}
+	put := func(t *testing.T, url string, auth *countingAuth) {
+		t.Helper()
+		resp, err := http.Post(url, "application/json", strings.NewReader(mcpPutCall("snap", "data")))
+		if err != nil {
+			t.Fatalf("post: %v", err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatalf("read answer: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK || strings.Contains(string(body), `"error"`) {
+			t.Fatalf("put = %d %s, want stored", resp.StatusCode, body)
+		}
+		if n := auth.calls.Load(); n != 1 {
+			t.Fatalf("authenticator ran %d times for one request, want 1", n)
+		}
+	}
+
+	t.Run("mounted directly", func(t *testing.T) {
+		server, auth := newServer(t)
+		ts := httptest.NewServer(NewHTTPHandler(server))
+		defer ts.Close()
+		put(t, ts.URL, auth)
+	})
+
+	t.Run("mounted by Start", func(t *testing.T) {
+		server, auth := newServer(t)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		server.config.HTTPAddress = ln.Addr().String()
+		_ = ln.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		stopped := make(chan error, 1)
+		go func() { stopped <- server.Start(ctx) }()
+		defer func() {
+			cancel()
+			<-stopped
+		}()
+		url := "http://" + server.config.HTTPAddress
+		for i := 0; ; i++ {
+			resp, err := http.Get(url + "/health")
+			if err == nil {
+				_ = resp.Body.Close()
+				break
+			}
+			if i == 200 {
+				t.Fatalf("server did not start: %v", err)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		put(t, url, auth)
+	})
+}
+
+// noPrincipalAuth accepts every HTTP request but returns no principal.
+type noPrincipalAuth struct{ rolesAuth }
+
+func (noPrincipalAuth) AuthenticateHTTP(context.Context, *http.Request) (*adapters.Principal, error) {
+	return nil, nil
+}
+
+// TestMCPMissingPrincipal: a call without a principal is never exempt from
+// authorization; only the stdio transport without EnforceStdioAuthz is.
+func TestMCPMissingPrincipal(t *testing.T) {
+	newServer := func(t *testing.T) (*Server, common.Storage) {
+		storage := servertest.NewLocal(t, t.TempDir())
+		server := createTestServer(t, storage, ModeHTTP)
+		server.config.Authorizer = writeOnlyAuthorizer{}
+		if err := storage.PutWithContext(context.Background(), "snap", strings.NewReader("original")); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		return server, storage
+	}
+	requireOriginal := func(t *testing.T, storage common.Storage) {
+		t.Helper()
+		if got := mcpStoredBytes(t, storage, "snap"); got != "original" {
+			t.Fatalf("stored bytes = %q, want the original", got)
+		}
+	}
+
+	t.Run("authenticator returns none", func(t *testing.T) {
+		server, storage := newServer(t)
+		server.config.Authenticator = noPrincipalAuth{}
+		w := httptest.NewRecorder()
+		NewHTTPHandler(server).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(mcpPutCall("snap", "new"))))
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("answer = %d, want 401", w.Code)
+		}
+		requireOriginal(t, storage)
+	})
+
+	t.Run("HTTP call past the gate", func(t *testing.T) {
+		server, _ := newServer(t)
+		_, err := NewHTTPHandler(server).handler.Handle(context.Background(), nil, &jsonrpc2.Request{Method: "ping"})
+		var rpcErr *jsonrpc2.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeForbidden {
+			t.Fatalf("answer = %v, want forbidden", err)
+		}
+	})
+
+	t.Run("direct CallTool", func(t *testing.T) {
+		server, storage := newServer(t)
+		_, err := server.CallTool(context.Background(), "objstore_put", map[string]any{
+			"key": "snap", "data": base64.StdEncoding.EncodeToString([]byte("new")),
+		})
+		if !errors.Is(err, common.ErrAlreadyExists) {
+			t.Fatalf("put existing key = %v, want already exists", err)
+		}
+		requireOriginal(t, storage)
+	})
+}
 
 func (writeOnlyAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, action, _ string) error {
 	if action == adapters.ActionOverwrite {

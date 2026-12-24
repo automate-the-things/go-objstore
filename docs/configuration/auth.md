@@ -83,7 +83,11 @@ The backend must be able to make that create:
 An identity that must write to a backend that refuses needs `overwrite`.
 
 `UpdateMetadata` needs only `write`. MCP over stdio without
-`EnforceStdioAuthz` asks for no permission, so its puts replace objects.
+`EnforceStdioAuthz` asks for no permission, so its puts replace objects. This
+is the only exemption. The MCP HTTP handler of an embedding application
+(`mcp.NewHTTPHandler`) authenticates and authorizes every request itself, also
+when the application mounts it without `Server.Start`, and refuses a request
+that has no principal.
 
 On REST the action comes from the matched route and the HTTP method, never
 from the request path, so an object key such as `a/metadata/b` or

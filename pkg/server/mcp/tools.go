@@ -431,14 +431,21 @@ func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Read
 // mayOverwrite reports whether a put to key may replace an object. The principal
 // is the one the transport gate authorized: HTTP stores the authenticated
 // principal in the context, stdio with EnforceStdioAuthz stores the anonymous
-// principal. With no principal in the context no gate ran (stdio without
-// enforcement), so the put is not restricted either.
+// principal. Only the stdio handler of a server without EnforceStdioAuthz marks
+// its calls as exempt. A missing principal exempts nothing: it is the anonymous
+// principal, as for a direct call of Server.CallTool.
 func (e *ToolExecutor) mayOverwrite(ctx context.Context, key string) bool {
 	if e.authorizer == nil {
 		return true
 	}
-	principal, ok := ctx.Value(principalContextKey).(*adapters.Principal)
-	return !ok || adapters.MayOverwrite(ctx, e.authorizer(), principal, key)
+	if exempt, _ := ctx.Value(authzExemptContextKey).(bool); exempt {
+		return true
+	}
+	principal := principalFromContext(ctx)
+	if principal == nil {
+		principal = anonymousMCPPrincipal()
+	}
+	return adapters.MayOverwrite(ctx, e.authorizer(), principal, key)
 }
 
 // executePut executes the objstore_put tool
