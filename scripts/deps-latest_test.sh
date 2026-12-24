@@ -97,7 +97,8 @@ printf '%s\n' "$held@v1.0.0@false" "$other@v1.0.0@true" "$free@v1.0.0@false" \
 	>"$tmp/modules"
 
 # save keeps go.mod and go.sum as they are; unchanged and changed compare the two
-# files with that state. No copy may be left in the tree.
+# files with that state. No copy may be left in the tree, but for the old files
+# that old_kept checks and removes.
 save() {
 	rm -rf "$tmp/saved"
 	mkdir "$tmp/saved"
@@ -137,6 +138,34 @@ changed() { # name
 	no_copies "$1"
 }
 
+# old_kept checks what a run that succeeds leaves in the tree: one directory with
+# only the old file for each one it replaced or removed, which one line names, and
+# nothing when there is none. The script $late, if set, is what a program did to
+# the old files during the run.
+old_kept() {
+	local dir file want="" paths="" at="the run of line ${BASH_LINENO[-2]}"
+	[ -z "${late:-}" ] || (cd "$tmp/saved" && eval "$late")
+	dir=$(find "$tree" -maxdepth 1 -name '.deps-latest*')
+	for file in go.mod go.sum; do
+		if [ -e "$tmp/saved/$file" ] && ! same "$file"; then
+			want="$want$file.live "
+			paths="$paths ./${dir##*/}/$file.live"
+			cmp "$tmp/saved/$file" "$dir/$file.live"
+			check "$at keeps the old $file" 0 $?
+		fi
+	done
+	if [ -z "$want" ]; then
+		[ -z "$dir" ] && ! grep -qF .live "$tmp/out"
+		check "$at keeps nothing" 0 $?
+		return
+	fi
+	[ "$(find "$dir" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ')" = "$want" ]
+	check "$at keeps no other file" 0 $?
+	[ "$(grep -F .live "$tmp/out")" = "deps-latest: the old files are kept for a late write by another program and can be deleted:$paths" ]
+	check "$at names the old files" 0 $?
+	[ -z "$dir" ] || rm -rf "${dir:?}"
+}
+
 latest() { # the trailing comments of the held, the other and the free module
 	printf 'module github.com/jeremyhahn/m\n\nrequire (\n\t%s v1.0.0%s\n\t%s v1.0.0%s\n\t%s v1.0.0%s\n)\n' \
 		"$held" "${1:+ $1}" "$other" "${2:+ $2}" "$free" "${3:+ $3}" >"$tree/go.mod"
@@ -148,6 +177,9 @@ latest_run() {
 	save
 	env -i HOME="$tmp" PATH="$tmp/latest:/usr/bin:/bin" \
 		make -C "$tree" deps-latest >"$tmp/out" 2>"$tmp/err"
+	local rc=$?
+	[ "$rc" != 0 ] || old_kept
+	return "$rc"
 }
 
 calls() { # name, the go get and go mod calls expected
@@ -400,6 +432,36 @@ for old in go.mod go.sum; do
 	echo "// an edit" >>"$tmp/saved/$old"
 	unchanged "$name"
 done
+
+# The same during the last comparison, that of the new go.sum: it is too late to
+# stop, but what the program writes is still in the kept file. Descriptor 8 is
+# the one the program has open; the stub cmp inherits it.
+cat >"$tmp/latest/cmp" <<EOF
+#!/bin/sh
+case "\$*" in
+  *"/go.sum go.sum") [ ! -e "$tmp/last-check" ] || {
+    rm "$tmp/last-check"
+    echo "// late" >&8
+  } ;;
+esac
+exec "$(command -v cmp)" "\$@"
+EOF
+chmod +x "$tmp/latest/cmp"
+for old in go.mod go.sum; do
+	name="deps-latest when the old $old is written to during the last check"
+	echo "old sum" >"$tree/go.sum"
+	exec 8>>"${tree:?}/${old:?}"
+	: >"$tmp/last-check"
+	late="echo '// late' >>$old"
+	latest "// held: waits for #1"
+	check "$name" 0 $?
+	late=
+	exec 8>&-
+	[ ! -e "$tmp/last-check" ]
+	check "$name writes to it" 0 $?
+	changed "$name"
+done
+rm -f "${tree:?}/go.sum"
 
 # A symbolic link made during the run stays too, with its target, wherever that
 # is: missing, beside the link, or at a path that is also right in the directory
@@ -811,6 +873,7 @@ check "the go.mod without a conflict is tidy" 0 $?
 save
 real make deps-latest
 check "deps-latest with an update beside a held module" 0 $?
+old_kept
 changed "deps-latest with an update beside a held module"
 updated v1.1.0 | cmp - "$tree/go.mod"
 check "deps-latest moves only the module that is not held" 0 $?
