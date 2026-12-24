@@ -140,43 +140,73 @@ as_before() {
   fi
 }
 
-# untouched FILE: succeeds when FILE is as at the start, and still the file that
-# .live links to, if there is a .live.
+# untouched FILE PATH: succeeds when PATH is FILE as at the start, and still the
+# file that .live links to, if there is a .live.
 untouched() {
-  as_before "$1" "$1" || return 1
-  ! present "$tmp/$1.live" || [ "$1" -ef "$tmp/$1.live" ]
+  as_before "$1" "$2" || return 1
+  ! present "$tmp/$1.live" || [ "$2" -ef "$tmp/$1.live" ]
 }
 
-# in_place FILE: succeeds when FILE is as the script leaves it.
+# in_place FILE PATH: succeeds when PATH is FILE as the script leaves it.
 in_place() {
   if [ -f "$tmp/$1" ]; then
-    [ ! -L "$1" ] && cmp -s "$tmp/$1" "$1"
+    [ ! -L "$2" ] && cmp -s "$tmp/$1" "$2"
   else
-    ! present "$1"
+    ! present "$2"
   fi
 }
 
-# put_back FILE: undoes what the script did to FILE, but leaves an edit in it. It
-# adds to kept what is then only in $tmp.
+# replace COPY FILE TEST: puts COPY, a file in $tmp, in place as FILE. The caller
+# has just checked FILE with TEST, which is untouched or in_place. An exchange
+# also shows which file was replaced: another than the checked one goes back. What
+# a program puts under the name before that is kept as .edit.
+replace() {
+  if [ -z "$exchange" ]; then
+    # A file that a program puts under the name after the check is lost here.
+    mv -f "$tmp/$1" "$2"
+    return
+  fi
+  cp -p "$tmp/$1" "$tmp/$1.at" && mv -f --exchange -T "$tmp/$1" "$2" || return 1
+  ! "$3" "$2" "$tmp/$1" || return 0
+  mv -f --exchange -T "$tmp/$1" "$2" || :
+  if [ -L "$tmp/$1" ] || ! cmp -s "$tmp/$1.at" "$tmp/$1"; then
+    mv -f "$tmp/$1" "$tmp/$2.edit"
+    mv -f "$tmp/$1.at" "$tmp/$1"
+    kept="$kept; the edited $2 is $tmp/$2.edit"
+  fi
+  return 1
+}
+
+# remove FILE TEST: moves FILE away, and back when it is not the checked one. Some
+# ln follow a symbolic link; such a link is kept as .edit.
+remove() {
+  mv -f "$1" "$tmp/$1.edit" || return 1
+  ! "$2" "$1" "$tmp/$1.edit" || return 0
+  if ! ln "$tmp/$1.edit" "$1" || { [ -L "$tmp/$1.edit" ] && [ ! -L "$1" ]; }; then
+    kept="$kept; the edited $1 is $tmp/$1.edit"
+  fi
+  return 1
+}
+
+# put_back FILE: undoes what the script did to FILE, but leaves an edit or a
+# deletion by another program. It adds to kept what is then only in $tmp.
 put_back() {
   case $placed in *" $1 "*) ;; *) return 0 ;; esac
-  if in_place "$1"; then
-    if [ -f "$tmp/$1.live" ]; then
-      mv -f "$tmp/$1.live" "$1"
+  if in_place "$1" "$1"; then
+    if [ ! -f "$tmp/$1" ]; then
+      ln "$tmp/$1.live" "$1"
+    elif [ -f "$tmp/$1.live" ]; then
+      replace "$1.live" "$1" in_place
     else
-      rm -f "$1"
+      remove "$1" in_place
     fi && return 0
-    kept="$kept; the new $1 is in place"
-  elif ! present "$1"; then
-    [ -f "$tmp/$1.live" ] || return 0
-    ! ln "$tmp/$1.live" "$1" || return 0
+    ! in_place "$1" "$1" || kept="$kept; the new $1 is in place"
   fi
   [ ! -f "$tmp/$1.live" ] || kept="$kept; the old $1 is $tmp/$1.live"
 }
 
 # undo MESSAGE: puts both files back and stops.
 undo() {
-  kept=
   put_back go.sum
   put_back go.mod
   [ -z "$kept" ] || trap 'rm -rf "$lock"' EXIT
@@ -193,32 +223,38 @@ edited() {
 # first is replaced. From here a signal must not stop the script between the two.
 trap '' HUP INT TERM
 placed=
+kept=
+# Not every mv, kernel and file system can exchange two names.
+exchange=
+echo new >"$tmp/one"
+: >"$tmp/two"
+if mv -f --exchange -T "$tmp/one" "$tmp/two" 2>/dev/null &&
+  [ -e "$tmp/one" ] && [ -s "$tmp/two" ]; then
+  exchange=yes
+fi
 for file in go.mod go.sum; do
   if [ -f "$tmp/$file.old" ] && changes "$file"; then
     ln "$file" "$tmp/$file.live" || {
-      untouched "$file" || edited "$file"
+      untouched "$file" "$file" || edited "$file"
       undo "cannot replace $file"
     }
   fi
 done
 for file in go.mod go.sum; do
-  untouched "$file" || edited "$file"
+  untouched "$file" "$file" || edited "$file"
 done
-# A short time remains between the last check of a name and its replacement or
-# removal, here and in put_back. A file that another program puts under the name
-# in that time is lost. A write to the old file is not: it is in .live.
 for file in go.sum go.mod; do
   changes "$file" || continue
-  untouched "$file" || edited "$file"
+  untouched "$file" "$file" || edited "$file"
   if [ ! -f "$tmp/$file" ]; then
-    rm -f "$file"
+    remove "$file" untouched
   elif [ -f "$tmp/$file.old" ]; then
-    mv -f "$tmp/$file.new" "$file"
+    replace "$file.new" "$file" untouched
   else
     # Without an old file, ln refuses one made meanwhile.
     ln "$tmp/$file.new" "$file"
   fi || {
-    untouched "$file" || edited "$file"
+    untouched "$file" "$file" || edited "$file"
     undo "cannot replace $file"
   }
   placed="$placed $file "
@@ -229,5 +265,5 @@ for file in go.mod go.sum; do
   if [ -f "$tmp/$file.live" ]; then
     as_before "$file" "$tmp/$file.live" || edited "$file"
   fi
-  in_place "$file" || edited "$file"
+  in_place "$file" "$file" || edited "$file"
 done
