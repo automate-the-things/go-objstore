@@ -655,15 +655,11 @@ func (l *Local) publishNew(ctx context.Context, root *os.Root, key, staged strin
 // linkNew links staged to name, which must be free. There is no fallback: a
 // rename would replace an object that appeared in the meantime.
 func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
-	link := (*os.Root).Link
-	if l.linkFile != nil {
-		link = l.linkFile
-	}
 	for attempt := 1; ; attempt++ {
 		if err := l.checkWriteName(root, name); err != nil {
 			return err
 		}
-		err := link(root, staged, name)
+		err := l.link(root, staged, name)
 		switch {
 		case err == nil:
 			return nil
@@ -673,7 +669,7 @@ func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
 				continue // the object was deleted since; the name is free again
 			}
 			return linkRefused(root, key, staged, name, info, statErr)
-		case errors.Is(err, errors.ErrUnsupported), errors.Is(err, fs.ErrPermission):
+		case noHardLinks(err):
 			return fmt.Errorf("%w: create-only put needs a file system with hard links: %w", common.ErrNotSupported, err)
 		default:
 			return err
@@ -681,9 +677,78 @@ func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
 	}
 }
 
-// linkAttempts bounds how often a create repeats a link whose name was taken
-// and then gone.
+// link is Root.Link, or its replacement in a test.
+func (l *Local) link(root *os.Root, oldname, newname string) error {
+	if l.linkFile != nil {
+		return l.linkFile(root, oldname, newname)
+	}
+	return root.Link(oldname, newname)
+}
+
+// noHardLinks reports whether err, the error of a link to a file this process
+// has just made, says that the file system has no hard links.
+func noHardLinks(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, fs.ErrPermission)
+}
+
+// linkAttempts bounds how often a put or a create repeats a link whose name was
+// taken and then gone.
 const linkAttempts = 100
+
+// errNameUnsettled ends a put whose name was taken at every link and gone at
+// every look.
+var errNameUnsettled = errors.New("local: the name of the key is taken and freed again and again")
+
+// publishObject gives the staged body the name of an object, which may exist.
+// An existing name in the spelling of the key is replaced with a rename. A free
+// name is taken with a link, which refuses a name that appeared after the look:
+// a rename would replace it, also when the file system ignores letter case and
+// the name is that of another key. After such a refusal the name is looked at
+// again. The staged name is gone when it returns nil.
+//
+// Two windows stay, both between the look and the rename. An existing name can
+// be removed and stored again in other case. On a file system without hard
+// links a free name is taken with the rename too, so an object that appears
+// there in other case is replaced.
+func (l *Local) publishObject(root *os.Root, staged, name string) error {
+	lstat := (*os.Root).Lstat
+	if l.lstat != nil {
+		lstat = l.lstat
+	}
+	for attempt := 1; ; attempt++ {
+		// The look comes before the check. The other way round, a name that
+		// appears between the two would be replaced without a check.
+		info, statErr := lstat(root, name)
+		if err := l.checkWriteName(root, name); err != nil {
+			return err
+		}
+		if statErr == nil {
+			// A network file system may repeat a link whose answer was lost and
+			// then find the name taken by this put. A rename between two names
+			// of one file does nothing, and would leave the staged one.
+			if own, err := root.Lstat(staged); err == nil && os.SameFile(info, own) {
+				_ = root.Remove(staged)
+				return nil
+			}
+			return root.Rename(staged, name)
+		}
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			return statErr
+		}
+		err := l.link(root, staged, name)
+		switch {
+		case err == nil:
+			_ = root.Remove(staged)
+			return nil
+		case noHardLinks(err):
+			return root.Rename(staged, name)
+		case !errors.Is(err, fs.ErrExist):
+			return err
+		case attempt == linkAttempts:
+			return fmt.Errorf("%w: %s", errNameUnsettled, filepath.ToSlash(name))
+		}
+	}
+}
 
 // errNoObject refuses a create whose name is taken by something that is not an
 // object: a dangling symbolic link, or a file that is not a regular one.
@@ -1255,7 +1320,8 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
 func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, nil, name, mode, false, nil, write)
+	rename := func(staged string) error { return root.Rename(staged, name) }
+	return writeAtomic(root, nil, name, mode, false, rename, write)
 }
 
 // writeObject is writeFileAtomic for file, which is the object of the root
@@ -1263,10 +1329,19 @@ func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io
 // object prunes the directories it leaves empty, so the directory is created,
 // and the temp file made in it, while holding off the prune of the store (see
 // createObjectTemp). The caller has checked name with checkWriteName; the
-// check runs again before the file gets its name.
+// check runs again before the file gets its name. The object gets it from
+// publishObject, the sidecar from a rename.
 func (l *Local) writeObject(root *os.Root, name, file string, mode os.FileMode, write func(io.Writer) error) error {
-	check := func() error { return l.checkWriteName(root, name) }
-	return writeAtomic(root, &l.pruneMu, file, mode, true, check, write)
+	publish := func(staged string) error {
+		if file == name {
+			return l.publishObject(root, staged, name)
+		}
+		if err := l.checkWriteName(root, name); err != nil {
+			return err
+		}
+		return root.Rename(staged, file)
+	}
+	return writeAtomic(root, &l.pruneMu, file, mode, true, publish, write)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1448,20 +1523,15 @@ func mkdirEach(root *os.Root, dirs []string) (created []string, err error) {
 	return created, nil
 }
 
-// writeAtomic stages the file name and renames it into place. A check that is
-// not nil runs right before the rename, and its error stops the write.
-func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, check func() error, write func(io.Writer) error) error {
+// writeAtomic stages the file name and calls publish with the staged name, which
+// puts the file into place. An error of publish stops the write, and the staged
+// file is removed.
+func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, publish func(staged string) error, write func(io.Writer) error) error {
 	tmpName, _, err := stageFile(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
 	}
-	if check != nil {
-		if err := check(); err != nil {
-			_ = root.Remove(tmpName)
-			return err
-		}
-	}
-	if err := root.Rename(tmpName, name); err != nil {
+	if err := publish(tmpName); err != nil {
 		_ = root.Remove(tmpName)
 		return err
 	}
