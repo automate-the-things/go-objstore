@@ -1,5 +1,8 @@
 # Audit logging
 
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+
 Audit logging is split across two packages so that importing a storage backend
 never links the server-side stacks.
 
@@ -10,7 +13,7 @@ never links the server-side stacks.
 
 ## Backends
 
-A backend that supports auditing (today `pkg/local`) imports `pkg/auditlog`
+A backend that supports auditing (`pkg/local`) imports `pkg/auditlog`
 only. It holds an `auditlog.AuditLogger`, defaulting to
 `auditlog.NewNoOpAuditLogger()`, and the consumer injects a real logger with
 `SetAuditLogger`:
@@ -33,11 +36,11 @@ the mongo bson codec or ugorji.
 The REST, gRPC, QUIC, unix and MCP servers, and `pkg/replication`, name the
 types through `pkg/auditlog` (`auditlog.AuditLogger`, `auditlog.EventObjectCreated`,
 `auditlog.ResultSuccess`, ...) and obtain the implementation and middleware from
-`pkg/audit`. Behaviour is unchanged.
+`pkg/audit`.
 
 ## Pinned by a test
 
 `internal/depguard` runs `go list -deps` for every backend package (`local`,
-`memory`, `s3`, `gcs`, `azure`, `glacier`, `azurearchive`, `minio`) and fails if
+`memory`, `s3`, `gcs`, `azure`, `glacier`, `azurearchive`) and fails if
 the graph includes `github.com/gin-gonic/gin`, `go.mongodb.org/mongo-driver`,
 `github.com/ugorji/go`, `pkg/audit` or `pkg/server`.

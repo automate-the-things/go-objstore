@@ -1,6 +1,6 @@
 # CLI Configuration
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Configuration reference for the objstore command-line interface.
@@ -92,8 +92,8 @@ Configuration keys can be overridden with environment variables using the
 - `OBJECTSTORE_BACKEND` - Backend type
 - `OBJECTSTORE_SERVER` - Server URL
 
-Keys containing dashes (e.g. `backend-path`) are easiest to set via the config
-file or flags.
+A key that contains a dash (`backend-path`, `output-format` and the rest) has no
+environment variable. Set it in the config file or with its flag.
 
 ## Configuration Precedence
 
