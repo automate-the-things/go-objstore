@@ -1128,7 +1128,10 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 	return result, nil
 }
 
-// Archive copies an object to another backend for archival.
+// Archive copies an object with its metadata to another backend for archival.
+// The source stays, and the copy is not read back. A destination that takes no
+// metadata gets the bytes alone, but no object with an encryption key ID: that
+// ID is needed to decrypt the copy.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -1136,12 +1139,65 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 	if destination == nil {
 		return common.ErrArchiveDestinationNil
 	}
-	r, err := l.Get(key)
+	ctx := context.Background()
+	file, metadata, err := l.openToArchive(ctx, key)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = r.Close() }()
-	return destination.Put(key, r)
+	defer func() { _ = file.Close() }()
+
+	writer, writes := destination.(metadataWriter)
+	if metadata.Custom[encryptionKeyID] != "" && !writes {
+		return fmt.Errorf("%w: %s: destination %T cannot store the ID of the key that decrypts it",
+			errArchiveNotVerified, key, destination)
+	}
+	reader, err := l.objectReader(ctx, key, keptOpen{file})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reader.Close() }()
+	if writes {
+		return writer.PutWithMetadata(ctx, key, reader, metadata)
+	}
+	return destination.Put(key, reader)
+}
+
+// openToArchive opens the data file of key and returns the metadata its copy
+// is archived with. Both are taken under the key's lock and the exclusive store
+// lock, so no write lands in between and lends its key ID to other data. A
+// store that cannot have the store lock, because of its platform or because it
+// is read-only, is read without it.
+func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *common.Metadata, error) {
+	release, err := l.lockRevision(ctx, key)
+	switch {
+	case err == nil:
+		defer release()
+	case errors.Is(err, common.ErrNotSupported), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+	default:
+		return nil, nil, err
+	}
+
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, nil, err
+	}
+	file, err := root.Open(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	metadata, err := l.loadMetadata(key)
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		// An object without a sidecar has no metadata to lose.
+		return file, &common.Metadata{}, nil
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, &sidecarError{err: err}
+	}
+	return file, archivedMetadata(metadata), nil
 }
 
 // AddPolicy adds a new lifecycle policy.
