@@ -813,8 +813,8 @@ func (l *Local) pruneEmptyDirs(dir string) {
 }
 
 // removeCreatedDirs removes the directories a failed create made, given
-// parents first. One that another writer uses by now is not empty and stays.
-// It holds pruneMu as pruneEmptyDirs does.
+// parents first. One that another writer uses by now is not empty and stays,
+// and with it its parents. It holds pruneMu as pruneEmptyDirs does.
 func (l *Local) removeCreatedDirs(root *os.Root, created []string) {
 	if len(created) == 0 {
 		return
@@ -822,7 +822,9 @@ func (l *Local) removeCreatedDirs(root *os.Root, created []string) {
 	l.pruneMu.Lock()
 	defer l.pruneMu.Unlock()
 	for _, dir := range slices.Backward(created) {
-		_ = removeDir(root, dir)
+		if err := removeDir(root, dir); err != nil {
+			return
+		}
 	}
 }
 
