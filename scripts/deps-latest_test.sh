@@ -98,7 +98,8 @@ printf '%s\n' "$held@v1.0.0@false" "$other@v1.0.0@true" "$free@v1.0.0@false" \
 
 # save keeps go.mod and go.sum as they are; unchanged and changed compare the two
 # files with that state. No copy may be left in the tree, but for the old files
-# that old_kept checks and removes.
+# that old_kept checks and removes, and the new files of a rollback, which
+# no_copies does.
 save() {
 	rm -rf "$tmp/saved"
 	mkdir "$tmp/saved"
@@ -117,7 +118,20 @@ same() { # file
 	fi
 }
 
+# A rollback keeps each new file it takes away, and its error names that file. With
+# no other file in the error, the directory has nothing else to keep.
 no_copies() { # name
+	local new file path dir=""
+	new=$(grep -oE '; the replaced new go\.(mod|sum) is \./\.deps-latest\.[^/;]+/go\.(mod|sum)\.(live|edit)' "$tmp/err")
+	if [ -n "$new" ] && ! grep -qE '; the (old|new|edited|removed) ' "$tmp/err"; then
+		while read -r _ _ _ _ file _ path; do
+			[ -s "$tree/$path" ] && ! cmp -s "$tmp/saved/$file" "$tree/$path"
+			check "$1 keeps the new $file" 0 $?
+			dir=${path#./}
+			dir=${dir%%/*}
+		done <<<"$new"
+		rm -rf "${tree:?}/${dir:?}"
+	fi
 	[ -z "$(find "$tree" -maxdepth 1 -name '.deps-latest*')" ]
 	check "$1 leaves no copy" 0 $?
 }
@@ -494,6 +508,58 @@ for link in go.mod go.sum; do
 	rm -f "$tree/$link" "$tmp/fail-ln-$link.live" "$tmp/fail-mv-$link.live"
 done
 edited "go.sum is created as a link to a missing file" go.sum "ln -s missing go.sum"
+
+# A program opens a new file while it is in place, and writes to it after the
+# script has put the old one back: the write is in the file the error names. The
+# hook opens descriptor 8, and a process it leaves behind writes to it when
+# $tmp/write exists.
+opened() { # name, the file, the hook, what else the hook does
+	local path n=0
+	rm -f "$tmp/write" "$tmp/written"
+	cat >"${tmp:?}/${3:?}" <<EOF
+exec 8>>$2
+(
+	n=0
+	while [ ! -e "$tmp/write" ] && [ \$n -lt 600 ]; do n=\$((n + 1)); sleep 0.1; done
+	echo '// late' >&8
+	: >"$tmp/written"
+) >/dev/null 2>&1 &
+exec 8>&-
+${4:-}
+EOF
+	latest "// held: waits for #1"
+	check "$1" 2 $?
+	: >"$tmp/write"
+	while [ ! -e "$tmp/written" ] && [ "$n" -lt 100 ]; do
+		n=$((n + 1))
+		sleep 0.1
+	done
+	[ -e "$tmp/written" ]
+	check "$1 has a late write" 0 $?
+	path=$(grep -oE "the replaced new $2 is \./\.deps-latest\.[^/;]+/$2\.(live|edit)" "$tmp/err")
+	check "$1 names the new $2" 0 $?
+	path=${path##* }
+	[ -n "$path" ] && [ "$(tail -n 1 "$tree/$path")" = "// late" ]
+	check "$1 keeps the late write" 0 $?
+}
+: >"$tmp/fail-mv-go.mod.new"
+echo "old sum" >"$tree/go.sum"
+name="deps-latest with a go.sum when a program has the new go.sum open"
+opened "$name" go.sum after-mv-go.sum.new
+unchanged "$name"
+rm -f "${tree:?}/go.sum"
+name="deps-latest with no go.sum when a program has the new go.sum open"
+opened "$name" go.sum after-ln-go.sum.new
+unchanged "$name"
+rm "$tmp/fail-mv-go.mod.new"
+# Here a write to the old go.sum stops the run after go.mod is in place.
+echo "old sum" >"$tree/go.sum"
+name="deps-latest when a program has the new go.mod open"
+opened "$name" go.mod after-mv-go.mod.new \
+	"for live in .deps-latest.*/go.sum.live; do echo 'an edit' >>\"\$live\"; done"
+echo "an edit" >>"$tmp/saved/go.sum"
+unchanged "$name"
+rm -f "${tree:?}/go.sum"
 
 # An edit of the new go.sum stays when go.mod then cannot be replaced, and the
 # old go.sum is kept.
