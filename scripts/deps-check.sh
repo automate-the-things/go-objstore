@@ -26,8 +26,9 @@
 # -m -u all` reports the selected version, the one on the left of the =>, and
 # looks for its update under the original path; the replacement's own path and
 # version are only in .Replace. So the comment on "replace M vX => ..." counts
-# only while vX is the selected version of M. The comment on "replace M => ..."
-# counts for every version, and so does the one on a require line.
+# only while vX is the selected version of M. Go then uses that replacement and
+# not "replace M => ...", whose comment counts only when no replacement names the
+# selected version. The comment on a require line always counts.
 #
 # It needs the module proxy: with
 # GOPROXY off, the devcontainer's default, it uses
@@ -47,10 +48,15 @@ case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org,direct; export GOPROX
 
 # held_reason GOMOD MODULE VERSION: prints "held <reason>" when MODULE's require
 # or replace line in GOMOD carries either comment, "listed" when it has a line
-# without one, and nothing when GOMOD does not require MODULE. The comment on a
-# replacement of another version than VERSION, the selected one, does not count.
+# without one, and nothing when GOMOD does not require MODULE. Of the
+# replacements, only the one go uses counts: that of VERSION, the selected
+# version, or without one that of every version.
 held_reason() {
   _state=
+  _required=
+  _exact=
+  _exact_why=
+  _every_why=
   while IFS= read -r _line || [ -n "$_line" ]; do
     _rest=${_line#"${_line%%[![:space:]]*}"}
     case $_rest in
@@ -61,28 +67,43 @@ held_reason() {
     esac
     case $_rest in "$2"[[:space:]]*) ;; *) continue ;; esac
     _state=listed
+    _why=
+    case $_line in
+      *//*)
+        _note=${_line#*//}
+        case $_note in
+          ' held:'* | ' indirect; held:'*)
+            _why=${_note#*held:}
+            _why=${_why#"${_why%%[![:space:]]*}"}
+            ;;
+        esac
+        ;;
+    esac
     # On a replace line, the word after the module is => or the version replaced.
     case ${_rest%%//*} in
       *[[:space:]]'=>'[[:space:]]*)
         _rest=${_rest#"$2"}
         _rest=${_rest#"${_rest%%[![:space:]]*}"}
-        case ${_rest%%[[:space:]]*} in '=>' | "$3") ;; *) continue ;; esac
+        case ${_rest%%[[:space:]]*} in
+          '=>') _every_why=$_why ;;
+          "$3") _exact=yes _exact_why=$_why ;;
+        esac
         ;;
-    esac
-    _note=
-    case $_line in *//*) _note=${_line#*//} ;; esac
-    case $_note in
-      ' held:'* | ' indirect; held:'*)
-        _why=${_note#*held:}
-        _why=${_why#"${_why%%[![:space:]]*}"}
-        if [ -n "$_why" ]; then
-          echo "held $_why"
-          return 0
-        fi
-        ;;
+      *) _required=${_required:-$_why} ;;
     esac
   done <"$1"
-  [ -z "$_state" ] || echo "$_state"
+  if [ -n "$_required" ]; then
+    _why=$_required
+  elif [ -n "$_exact" ]; then
+    _why=$_exact_why
+  else
+    _why=$_every_why
+  fi
+  if [ -n "$_why" ]; then
+    echo "held $_why"
+  elif [ -n "$_state" ]; then
+    echo "$_state"
+  fi
 }
 
 if [ "${1:-}" = --held ]; then

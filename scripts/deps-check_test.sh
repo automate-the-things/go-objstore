@@ -135,6 +135,27 @@ replace_accepted "a hold on the selected version after another" \
 replace_accepted "a hold on a replacement of every version" "replace $every"
 replace_accepted "a hold on every version in a block" "$(block "$every")"
 
+# With a replacement of the selected version and one of every version, go uses
+# the first, so only its comment counts, whichever comes first in go.mod.
+exact="$mod v1.0.0 => example.com/fork v1.0.1"
+wildcard="$mod => ../dep"
+unused="// held: not in use"
+lines() { # the replacements, one single-line directive each
+	printf 'replace %s\n' "$@"
+}
+for form in lines block; do
+	replace_refused "a hold on every version before the selected one ($form)" \
+		"$($form "$wildcard $unused" "$exact")"
+	replace_refused "a hold on every version after the selected one ($form)" \
+		"$($form "$exact" "$wildcard $unused")"
+	replace_accepted "a hold on the selected version after every version ($form)" \
+		"$($form "$wildcard $unused" "$active")"
+	replace_accepted "a hold on the selected version before every version ($form)" \
+		"$($form "$active" "$wildcard $unused")"
+	replace_accepted "a hold on every version after another version ($form)" \
+		"$($form "$inactive" "$every")"
+done
+
 : >"$tmp/updates"
 gomod ""
 run
