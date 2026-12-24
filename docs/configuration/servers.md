@@ -131,7 +131,7 @@ it.
 Several servers, and the CLI, may use one `path` with the `local` backend. Every
 process must run a release with the store lock, and run as the same user. They
 must be on one host, or on a file system that carries `flock` locks between
-hosts. The lock file is `.objstore.lock` in `path`; do not remove it while a
+hosts. The lock file is `.tmp-objstore.lock` in `path`; do not remove it while a
 server runs. A put or a pass that waits longer than ten seconds for the lock
 fails as unavailable. On a platform without the lock, such as Windows, a pass
 deletes and archives nothing. See

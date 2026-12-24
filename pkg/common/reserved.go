@@ -41,8 +41,9 @@ const (
 
 	// StoreLockName is the name of the lock file in the local store's root.
 	// Processes that share a directory lock it to order the moment an object
-	// is published against a lifecycle expiry.
-	StoreLockName = ".objstore.lock"
+	// is published against a lifecycle expiry. TempFilePrefix reserves the
+	// name in every instance, also in one of an older release.
+	StoreLockName = TempFilePrefix + "objstore.lock"
 )
 
 // PolicyFileName returns the name the lifecycle policy file given by setting
@@ -80,7 +81,7 @@ func PolicyFileName(setting string) (string, error) {
 		return refuse("is in the multipart staging directory")
 	}
 	name := strings.Join(segments, "/")
-	if SameKey(name, ReplicationPolicyFile) || SameKey(name, StoreLockName) {
+	if SameKey(name, ReplicationPolicyFile) {
 		return refuse("is a name the store keeps for another file")
 	}
 	return name, nil
@@ -125,14 +126,12 @@ func SameKey(a, b string) bool {
 }
 
 // reservedName returns a message when key names a file the backend keeps for
-// itself: a metadata sidecar or an in-flight temp file at any depth, or one
-// of the policy files or the store's lock file at the top level.
+// itself: a metadata sidecar or a name with TempFilePrefix, such as the
+// store's lock file, at any depth, or one of the policy files at the top
+// level.
 func reservedName(key string) string {
 	if SameKey(key, LifecyclePolicyFile) || SameKey(key, ReplicationPolicyFile) {
 		return fmt.Sprintf("key %q is a reserved policy file name", key)
-	}
-	if SameKey(key, StoreLockName) {
-		return fmt.Sprintf("key %q is the reserved name of the store's lock file", key)
 	}
 	for _, seg := range keySegments(key) {
 		if msg := reservedSegment(seg); msg != "" {
