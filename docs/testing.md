@@ -260,10 +260,14 @@ credential for that. For a private module, name a credential file in
 `MODULE_ENV_FILE`, one `NAME=value` per line:
 
 ```bash
+GOPRIVATE=github.com/jeremyhahn/*
 GIT_CONFIG_COUNT=1
 GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/<owner>/.insteadOf
 GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/
 ```
+
+The devcontainer images load the file as written, so without the `GOPRIVATE` line
+go asks the public proxy for the private module.
 
 ```bash
 make integration-test-local MODULE_ENV_FILE=/path/to/gomodauth.env
