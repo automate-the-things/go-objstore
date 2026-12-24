@@ -29,7 +29,7 @@ expect() { # name, file, text the file must contain
 	fi
 }
 
-# fallback is set when the script has to replace a file with a plain rename.
+# fallback is set when the script has to replace a file without an exchange.
 fallback=${1:-}
 : >"$tmp/one"
 : >"$tmp/two"
@@ -225,26 +225,41 @@ calls "deps-latest with every module at its latest release" "mod tidy"
 # they are to move or link. Before the command they run the script
 # $tmp/before-<command>-<name> once in the tree, if there is one, and after it the
 # script $tmp/after-<command>-<name>. With $tmp/no-exchange, mv refuses --exchange.
-# At both times they add to $tmp/missing which
-# of the two files is not there.
+# The script then moves a file away with mv and puts its copy in place with ln; the
+# names before-mv-<copy>, fail-mv-<copy> and after-mv-<copy> stand for these steps too.
+# Before and after the command they add to $tmp/missing which of the two files is
+# not there.
 for command in mv ln; do
 	cat >"$tmp/latest/$command" <<EOF
 #!/bin/sh
 for arg; do from=\$to; to=\$arg; done
 step=$command-\${from##*/}
+early=\$step
+late=\$step
+if [ -e "$tmp/no-exchange" ]; then
+	case \$step in
+	mv-go.mod | mv-go.sum)
+		early=\$step.live
+		[ ! "\$from" -ef .deps-latest.*/"\$from.live" ] || early=\$step.new
+		;;
+	ln-*.new | ln-*.live) late=mv-\${step#ln-} ;;
+	esac
+fi
 hook() {
 	for file in go.mod go.sum; do
 		[ -e "\$file" ] || echo "\$file \$1 \$step" >>"$tmp/missing"
 	done
-	[ -e "$tmp/\$1-\$step" ] || return 0
-	$(command -v mv) "$tmp/\$1-\$step" "$tmp/hook"
-	. "$tmp/hook"
+	for name in "\$step" "\$2"; do
+		[ -e "$tmp/\$1-\$name" ] || continue
+		$(command -v mv) "$tmp/\$1-\$name" "${tmp:?}/hook"
+		. "$tmp/hook"
+	done
 }
-[ ! -e "$tmp/fail-\$step" ] || exit 1
+[ ! -e "$tmp/fail-\$step" ] && [ ! -e "$tmp/fail-\$late" ] || exit 1
 case "\$*" in *--exchange*) [ ! -e "$tmp/no-exchange" ] || exit 1 ;; esac
-hook before
+hook before "\$early"
 "$(command -v $command)" "\$@" || exit
-hook after
+hook after "\$late"
 EOF
 	chmod +x "$tmp/latest/$command"
 done
@@ -253,6 +268,7 @@ printf '%s\n' "$held@v1.0.0" "$free@v1.1.0" >"$tmp/tidied"
 for before in "a go.sum" "no go.sum"; do
 	sum_steps="ln-go.sum mv-go.sum.new"
 	[ "$before" = "a go.sum" ] || sum_steps=ln-go.sum.new
+	[ -z "$fallback" ] || sum_steps="$sum_steps mv-go.mod"
 	for fails in list get mod ln-go.mod mv-go.mod.new $sum_steps; do
 		rm -f "$tree/go.sum"
 		[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
@@ -330,6 +346,48 @@ for hook in before-ln-go.sum after-ln-go.sum; do
 	edited "go.sum is edited" go.sum "echo 'an edit' >go.sum" "$hook"
 done
 
+# An editor saves by a rename: its new file is not the checked one. Without an
+# exchange the name is absent for a moment, and the editor can also save then.
+hooks=before-mv
+[ -z "$fallback" ] || hooks="before-mv after-mv before-ln"
+for target in go.mod go.sum; do
+	for hook in $hooks; do
+		copy=.new
+		[ "$hook" != after-mv ] || copy=
+		echo "old sum" >"${tree:?}/go.sum"
+		edited "$target is saved as a new file" "$target" \
+			"echo 'an edit' >new; mv new $target" "$hook-$target$copy"
+	done
+done
+
+# A signal does not stop the script while a name is absent, and a file that does
+# not go back under its name is kept.
+if [ -n "$fallback" ]; then
+	for target in go.mod go.sum; do
+		name="deps-latest when a signal comes while $target is absent"
+		echo "old sum" >"${tree:?}/go.sum"
+		echo 'kill -TERM $PPID' >"${tmp:?}/after-mv-$target"
+		latest "// held: waits for #1"
+		check "$name" 0 $?
+		[ ! -e "$tmp/after-mv-$target" ]
+		check "$name runs the hook" 0 $?
+		changed "$name"
+
+		name="deps-latest when $target is moved away and cannot go back"
+		echo "old sum" >"${tree:?}/go.sum"
+		: >"${tmp:?}/fail-ln-$target.new"
+		: >"${tmp:?}/fail-ln-$target.edit"
+		latest "// held: waits for #1"
+		check "$name" 2 $?
+		expect "$name" "$tmp/err" "the removed $target is ./.deps-latest."
+		cmp "$tmp/saved/$target" "$tree"/.deps-latest.*/"$target.edit"
+		check "$name keeps $target" 0 $?
+		rm -rf "${tree:?}"/.deps-latest.*
+		rm -f "${tmp:?}/fail-ln-$target.new" "${tmp:?}/fail-ln-$target.edit"
+	done
+	rm -f "${tree:?}/go.sum"
+fi
+
 # A program that has the old file open writes to it after the move.
 for old in go.mod go.sum; do
 	name="deps-latest when the old $old is written to after the move"
@@ -359,13 +417,7 @@ for link in go.mod go.sum; do
 		rm -f "$tree/$link" "$tree/$target" "$tmp/moved-$link"
 	done
 
-	# Without an exchange, the last hook is before the last check of the name.
-	last=before-mv-$link.new
-	case $fallback$link in
-	?*go.mod) last=after-mv-go.sum.new ;;
-	?*go.sum) last=after-ln-go.sum ;;
-	esac
-	for hook in "before-ln-$link" "$last"; do
+	for hook in "before-ln-$link" "before-mv-$link.new"; do
 		echo "old sum" >"$tree/go.sum"
 		edited "$link becomes a link to a missing file" "$link" \
 			"ln -sf missing $link" "$hook"
@@ -460,25 +512,29 @@ edited "go.sum is created and none is new" go.sum "echo 'an edit' >go.sum" \
 	before-mv-go.mod.new
 rm "$tmp/during"
 
-# Two edits of one file, before and after the move: both are kept.
+# Two edits of one file, before and after the move: both are kept. Without an
+# exchange, the second one is made while the name is absent.
 name="deps-latest when go.mod is edited twice"
 echo "old sum" >"$tree/go.sum"
 echo "echo '// first' >>go.mod" >"$tmp/before-mv-go.mod.new"
-echo "echo 'module edited' >go.mod" >"$tmp/after-mv-go.mod.new"
+second=after-mv-go.mod.new
+[ -z "$fallback" ] || second=after-mv-go.mod
+echo "echo 'module edited' >go.mod" >"${tmp:?}/${second:?}"
 latest "// held: waits for #1"
 check "$name" 2 $?
 echo "// first" >>"$tmp/saved/go.mod"
+expect "$name" "$tmp/err" "the edited go.mod is ./.deps-latest."
+edit=$(echo "$tree"/.deps-latest.*/go.mod.edit)
 if [ -n "$fallback" ]; then
 	expect "$name" "$tree/go.mod" "module edited"
-	kept "$name" go.mod
+	cmp "$tmp/saved/go.mod" "$edit"
 else
+	expect "$name" "$edit" "module edited"
 	same go.mod
-	check "$name keeps the first edit" 0 $?
-	expect "$name" "$tmp/err" "the edited go.mod is ./.deps-latest."
-	expect "$name" "$(echo "$tree"/.deps-latest.*/go.mod.edit)" "module edited"
-	rm -r "$tree"/.deps-latest.*
 fi
-rm "$tree/go.sum"
+check "$name keeps the first edit" 0 $?
+rm -rf "${tree:?}"/.deps-latest.*
+rm -f "${tmp:?}/${second:?}" "${tree:?}/go.sum"
 
 # A second run is refused while the first has the lock, and leaves the lock.
 cat >"$tmp/during" <<EOF
@@ -554,17 +610,20 @@ rm "$tmp/fail-mv-go.mod.live"
 
 # While the script puts go.sum back, another program saves a new one.
 save_sum="echo 'an edit' >new; mv new go.sum"
-if [ -z "$fallback" ]; then
-	name="deps-latest when go.sum is edited while it is put back"
+hooks=before-mv-go.sum.live
+[ -z "$fallback" ] || hooks="$hooks before-ln-go.sum.live"
+for hook in $hooks; do
+	name="deps-latest when go.sum is edited while it is put back $hook"
 	echo "old sum" >"$tree/go.sum"
 	echo "echo 'module edited' >go.mod" >"$tmp/after-mv-go.sum.new"
-	echo "$save_sum" >"$tmp/before-mv-go.sum.live"
+	echo "$save_sum" >"${tmp:?}/${hook:?}"
 	latest "// held: waits for #1"
 	check "$name" 2 $?
 	expect "$name" "$tree/go.sum" "an edit"
 	expect "$name" "$tree/go.mod" "module edited"
 	kept "$name" go.sum
-fi
+	rm -f "${tmp:?}/${hook:?}"
+done
 name="deps-latest when go.sum is edited while it is removed again"
 rm -f "$tree/go.sum"
 echo "echo 'module edited' >go.mod" >"$tmp/after-ln-go.sum.new"
@@ -576,14 +635,20 @@ expect "$name" "$tree/go.mod" "module edited"
 no_copies "$name"
 
 # Both names are there at each step, also when the script puts the files back, and
-# a file with no new content is not replaced.
+# a file with no new content is not replaced. Without an exchange, a name is absent
+# only from the move of its file to the link of the copy.
+absent='^(go\.mod|go\.sum) (after mv-\1|before ln-\1\.(new|live))$'
 present() { # name, the expected exit code, the hook, the edit
 	echo "old sum" >"$tree/go.sum"
 	[ -z "${3:-}" ] || echo "$4" >"$tmp/$3"
 	rm -f "$tmp/missing"
 	latest "// held: waits for #1"
 	check "$1" "$2" $?
-	[ ! -e "$tmp/missing" ]
+	if [ -n "$fallback" ] && [ -e "$tmp/missing" ]; then
+		! grep -qvE "$absent" "$tmp/missing"
+	else
+		[ ! -e "$tmp/missing" ]
+	fi
 	check "$1 has both files at each step" 0 $?
 }
 present "deps-latest with new files" 0

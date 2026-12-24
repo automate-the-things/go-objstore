@@ -15,11 +15,13 @@
 # the start: an edit made during the run stays, and the run fails. After a failure
 # the two files are as they were, with such an edit. A file that cannot be put
 # back is kept, and the error names its path. A file with no new content is not
-# replaced. A name is never empty: a new file replaces the old one in one step.
+# replaced. A new file replaces the old one in one step. Where mv cannot exchange
+# two names, the old file is moved away first, and its name is absent for a moment.
 #
 # One run at a time: the directory .deps-latest.lock is the lock. A killed run can
 # leave it behind; remove it by hand when no run is active. If only one of the two
-# files is new then, the old one is the .live file in the directory .deps-latest.*.
+# files is new then, or one is absent, the old one is the .live file in the
+# directory .deps-latest.*.
 set -eu
 
 die() {
@@ -159,12 +161,16 @@ in_place() {
 # replace COPY FILE TEST: puts COPY, a file in $tmp, in place as FILE. The caller
 # has just checked FILE with TEST, which is untouched or in_place. An exchange
 # also shows which file was replaced: another than the checked one goes back. What
-# a program puts under the name before that is kept as .edit.
+# a program puts under the name before that is kept as .edit. Without an exchange,
+# FILE is moved away and checked there, and ln refuses a file made meanwhile.
 replace() {
   if [ -z "$exchange" ]; then
-    # A file that a program puts under the name after the check is lost here.
-    mv -f "$tmp/$1" "$2"
-    return
+    remove "$2" "$3" || return 1
+    ! ln "$tmp/$1" "$2" || return 0
+    if ! ln "$tmp/$2.edit" "$2" && { ! present "$2" || ! "$3" "$2" "$tmp/$2.edit"; }; then
+      kept="$kept; the removed $2 is $tmp/$2.edit"
+    fi
+    return 1
   fi
   cp -p "$tmp/$1" "$tmp/$1.at" && mv -f --exchange -T "$tmp/$1" "$2" || return 1
   ! "$3" "$2" "$tmp/$1" || return 0
