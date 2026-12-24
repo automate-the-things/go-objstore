@@ -19,6 +19,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -57,8 +58,8 @@ func NewToolRegistry() *ToolRegistry {
 
 // RegisterDefaultTools registers all default objstore tools
 func (r *ToolRegistry) RegisterDefaultTools() {
-	r.tools["objstore_put"] = Tool{
-		Name:        "objstore_put",
+	r.tools[putTool] = Tool{
+		Name:        putTool,
 		Description: "Upload an object to the object store. Stores data with a given key.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -364,7 +365,7 @@ func (e *ToolExecutor) keyRef(key string) string {
 // Execute executes a tool call
 func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[string]any) (string, error) {
 	switch toolName {
-	case "objstore_put":
+	case putTool:
 		return e.executePut(ctx, args)
 	case "objstore_get":
 		return e.executeGet(ctx, args)
@@ -407,11 +408,18 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 	}
 }
 
-// storeObject makes the storage call of a put to key. A principal that may
+// putTool is the name of the tool that stores an object.
+const putTool = "objstore_put"
+
+// storeObject makes the storage call of a put to key. A call that passed no gate
+// is asked for the write permission first. Then, a principal that may
 // overwrite gets the plain put. Any other gets the create-only put (#238): the
 // backend decides whether the key is free, and refuses if it cannot decide that
 // atomically.
 func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := e.authorizeDirectPut(ctx); err != nil {
+		return err
+	}
 	if !e.mayOverwrite(ctx, key) {
 		err := objstore.PutIfAbsent(ctx, e.keyRef(key), data, metadata)
 		if errors.Is(err, common.ErrNotSupported) && e.logger != nil {
@@ -426,6 +434,30 @@ func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Read
 		return objstore.PutWithMetadata(ctx, e.keyRef(key), data, metadata)
 	}
 	return objstore.PutWithContext(ctx, e.keyRef(key), data)
+}
+
+// passedGate reports whether a transport gate decided about the call: it left
+// the principal it authorized, or it marked a stdio call as exempt. A direct
+// call of Server.CallTool passed none.
+func passedGate(ctx context.Context) bool {
+	exempt, _ := ctx.Value(authzExemptContextKey).(bool)
+	return exempt || principalFromContext(ctx) != nil
+}
+
+// authorizeDirectPut asks the authorizer whether the anonymous principal may
+// write, if no gate asked it before. The question is the one a gate asks.
+func (e *ToolExecutor) authorizeDirectPut(ctx context.Context) error {
+	if e.authorizer == nil || passedGate(ctx) {
+		return nil
+	}
+	authz := e.authorizer()
+	if authz == nil {
+		return nil
+	}
+	if err := authz.Authorize(ctx, anonymousMCPPrincipal(), mcpToolActions[putTool], putTool); err != nil {
+		return fmt.Errorf("%w: %w", common.ErrPermissionDenied, err)
+	}
+	return nil
 }
 
 // mayOverwrite reports whether a put to key may replace an object. The principal
