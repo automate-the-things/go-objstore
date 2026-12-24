@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 // Error variables
@@ -145,6 +147,7 @@ func isNotFoundError(err error) bool {
 		return false
 	}
 	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, common.ErrKeyNotFound) ||
 		err.Error() == "key not found"
 }
 
