@@ -118,6 +118,29 @@ func (l *Local) readUpload(uploadID string) (*uploadRecord, string, error) {
 	return &rec, dir, nil
 }
 
+// completedKey checks the key of a complete and returns the key its object is
+// stored under. That is key itself, unless the upload was recorded before keys
+// had to be in cleaned form: such an upload is completed with the spelling in
+// its record, and the object gets the cleaned form. Any other key that is not
+// in cleaned form is refused as in validateKey.
+func (l *Local) completedKey(key, uploadID string) (string, error) {
+	err := l.validateKey(key)
+	if err == nil {
+		return key, nil
+	}
+	if prefixErr := l.validatePrefix(key); prefixErr != nil {
+		return "", prefixErr
+	}
+	if rec, _, recErr := l.readUpload(uploadID); recErr != nil || rec.Key != key {
+		return "", err
+	}
+	cleaned := filepath.ToSlash(rootName(key))
+	if err := l.validateKey(cleaned); err != nil {
+		return "", err
+	}
+	return cleaned, nil
+}
+
 // liveUpload returns the upload for the ID and key. An upload past its expiry
 // is treated as aborted: it is removed and reported as not found.
 func (l *Local) liveUpload(key, uploadID string) (*uploadRecord, string, error) {
@@ -364,7 +387,8 @@ func (s *partStream) Read(p []byte) (int, error) {
 // CompleteMultipartUpload assembles the parts into the object. The object
 // appears whole or not at all, and the staged parts are dropped on success.
 func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID string, parts []common.CompletedPart) error {
-	if err := l.validateKey(key); err != nil {
+	objectKey, err := l.completedKey(key, uploadID)
+	if err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -378,7 +402,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	if err != nil {
 		return err
 	}
-	name := rootName(key)
+	name := rootName(objectKey)
 	if err := l.checkWriteName(root, name); err != nil {
 		return err
 	}
@@ -442,7 +466,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
 		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
 	}
-	if err := l.saveMetadata(key, md); err != nil {
+	if err := l.saveMetadata(objectKey, md); err != nil {
 		return err
 	}
 
@@ -451,7 +475,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 
 	if l.changeLog != nil {
 		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       key,
+			Key:       objectKey,
 			Operation: "put",
 			Timestamp: time.Now(),
 			ETag:      md.ETag,
@@ -463,22 +487,23 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 
 // AbortMultipartUpload discards an upload and its staged parts. An upload
 // past its expiry is still removed, so the cleanup that lists and aborts
-// expired uploads succeeds.
+// expired uploads succeeds. The key only has to equal the recorded one, so an
+// upload recorded under a key that is refused today can still be aborted.
 func (l *Local) AbortMultipartUpload(ctx context.Context, key, uploadID string) error {
-	if err := l.validateKey(key); err != nil {
-		return err
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	rec, dir, err := l.readUpload(uploadID)
+	if err == nil && rec.Key == key {
+		return l.removeAll(dir)
+	}
+	if keyErr := l.validateKey(key); keyErr != nil {
+		return keyErr
+	}
 	if err != nil {
 		return err
 	}
-	if rec.Key != key {
-		return notFound(uploadID)
-	}
-	return l.removeAll(dir)
+	return notFound(uploadID)
 }
 
 // ListMultipartUploads returns the uploads in progress whose key starts with
