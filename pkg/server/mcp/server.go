@@ -38,7 +38,19 @@ import (
 // contextKey is a custom type for context keys to avoid collisions
 type contextKey string
 
-const principalContextKey contextKey = "principal"
+const (
+	// principalContextKey holds the *adapters.Principal a gate authorized.
+	principalContextKey contextKey = "principal"
+	// authzExemptContextKey marks a stdio call of a server without
+	// EnforceStdioAuthz: the only calls the overwrite check does not restrict.
+	authzExemptContextKey contextKey = "authz-exempt"
+)
+
+// principalFromContext returns the principal a gate authorized, nil if none.
+func principalFromContext(ctx context.Context) *adapters.Principal {
+	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
+	return principal
+}
 
 // ServerMode defines the transport mode for the MCP server
 type ServerMode string
@@ -258,9 +270,8 @@ func (s *Server) startHTTP(ctx context.Context) error {
 		_, _ = w.Write([]byte("OK")) // #nosec G104 -- Error writing to response is non-critical for health check
 	})
 
-	// JSON-RPC handler with authentication
-	jsonrpcHandler := NewHTTPHandler(s)
-	mux.Handle("/", s.authenticationMiddleware(jsonrpcHandler))
+	// JSON-RPC handler; it authenticates and authorizes each request itself.
+	mux.Handle("/", NewHTTPHandler(s))
 
 	// Wrap the mux with the shared middleware stack. Order (outermost first):
 	// request ID → rate limit → audit → mux, matching the REST server.
@@ -352,6 +363,9 @@ func (s *Server) authenticationMiddleware(next http.Handler) http.Handler {
 
 		// Authenticate the request
 		principal, err := s.config.Authenticator.AuthenticateHTTP(r.Context(), r)
+		if err == nil && principal == nil {
+			err = adapters.ErrUnauthorized
+		}
 		if err != nil {
 			s.config.Logger.Warn(r.Context(), "MCP HTTP authentication failed",
 				adapters.Field{Key: "error", Value: err.Error()},
@@ -443,7 +457,9 @@ func (s *Server) ListTools() []Tool {
 	return s.toolRegistry.ListTools()
 }
 
-// CallTool executes a tool
+// CallTool executes a tool. It is a direct call that passed no transport gate:
+// a put replaces an object only when the server's Authorizer grants overwrite to
+// the anonymous principal, as the default one does.
 func (s *Server) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
 	// Verify tool exists
 	if _, ok := s.toolRegistry.GetTool(name); !ok {
