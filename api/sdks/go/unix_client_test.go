@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -569,6 +570,64 @@ func TestUnixClient_ApplyPolicies(t *testing.T) {
 	assert.Equal(t, int32(5), result.ObjectsProcessed)
 }
 
+// checkInt32Counts runs call against a server that answers with counts, once
+// per count field and boundary: the largest int32 arrives unchanged, and one
+// more is an error that names the field. The other fields stay at 1. call
+// returns the decoded counts by wire name, or nil for a nil result.
+func checkInt32Counts(t *testing.T, method string, counts []string,
+	call func(c *UnixClient) (map[string]int32, error),
+) {
+	t.Helper()
+
+	for _, field := range counts {
+		for _, value := range []int64{math.MaxInt32, math.MaxInt32 + 1} {
+			t.Run(fmt.Sprintf("%s=%d", field, value), func(t *testing.T) {
+				_, sockPath := newUnixTestServer(t, func(got string, _ json.RawMessage) (any, error) {
+					assert.Equal(t, method, got)
+					reply := map[string]any{}
+					for _, name := range counts {
+						reply[name] = 1
+					}
+					reply[field] = value
+					return reply, nil
+				})
+
+				client := newUnixClientForTest(t, sockPath)
+				defer client.Close()
+
+				got, err := call(client)
+				if value > math.MaxInt32 {
+					require.ErrorContains(t, err, field)
+					assert.Nil(t, got)
+					return
+				}
+
+				want := map[string]int32{}
+				for _, name := range counts {
+					want[name] = 1
+				}
+				want[field] = math.MaxInt32
+				require.NoError(t, err)
+				assert.Equal(t, want, got)
+			})
+		}
+	}
+}
+
+func TestUnixClient_ApplyPolicies_CountRange(t *testing.T) {
+	checkInt32Counts(t, "apply_policies", []string{"policies_count", "objects_processed"},
+		func(c *UnixClient) (map[string]int32, error) {
+			result, err := c.ApplyPolicies(context.Background())
+			if result == nil {
+				return nil, err
+			}
+			return map[string]int32{
+				"policies_count":    result.PoliciesCount,
+				"objects_processed": result.ObjectsProcessed,
+			}, err
+		})
+}
+
 // TestUnixClient_AddReplicationPolicy exercises add_replication_policy.
 func TestUnixClient_AddReplicationPolicy(t *testing.T) {
 	_, sockPath := newUnixTestServer(t, func(method string, _ json.RawMessage) (any, error) {
@@ -672,6 +731,20 @@ func TestUnixClient_TriggerReplication(t *testing.T) {
 	assert.Equal(t, int32(10), result.Synced)
 	assert.Equal(t, int32(1), result.Failed)
 	assert.Equal(t, int64(1024), result.BytesTotal)
+}
+
+func TestUnixClient_TriggerReplication_CountRange(t *testing.T) {
+	checkInt32Counts(t, "trigger_replication", []string{"objects_synced", "objects_failed"},
+		func(c *UnixClient) (map[string]int32, error) {
+			result, err := c.TriggerReplication(context.Background(), &TriggerReplicationOptions{PolicyID: "rp1"})
+			if result == nil {
+				return nil, err
+			}
+			return map[string]int32{
+				"objects_synced": result.Synced,
+				"objects_failed": result.Failed,
+			}, err
+		})
 }
 
 // TestUnixClient_GetReplicationStatus exercises get_replication_status.
