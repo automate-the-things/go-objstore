@@ -150,20 +150,23 @@ func TestLifecycle_Process_Archive(t *testing.T) {
 	}
 }
 
-// staleSidecar leaves key as a PUT that failed to save its metadata does,
-// or one that has not saved it yet: put publishes the data "new", and the
-// sidecar of the expired object it replaced stays, last written at when.
+// staleSidecar leaves key as a PUT that ended between its two renames does:
+// put publishes the data "new", and the sidecar of the expired object it
+// replaced stays, last written at when.
 func staleSidecar(t *testing.T, put *Local, dir, key string, when time.Time) {
 	t.Helper()
 	if err := os.Chtimes(filepath.Join(dir, key)+metadataSuffix, when, when); err != nil {
 		t.Fatal(err)
 	}
-	// An empty custom key is refused when the metadata is saved, after the
-	// data file is in place.
-	err := put.PutWithMetadata(context.Background(), key, bytes.NewBufferString("new"),
-		&common.Metadata{Custom: map[string]string{"": "refused"}})
-	if err == nil {
-		t.Fatal("PutWithMetadata saved invalid metadata, want an error")
+	root, err := put.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(root, rootName(key), 0644, func(w io.Writer) error {
+		_, werr := io.WriteString(w, "new")
+		return werr
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -210,7 +213,7 @@ func TestLifecycle_StaleSidecarKeepsNewData(t *testing.T) {
 		if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
 			t.Fatal(err)
 		}
-		l.processLifecycle()
+		l.processLifecycle(t.Context())
 		wantContent(t, l, key, "new")
 	})
 
@@ -220,7 +223,7 @@ func TestLifecycle_StaleSidecarKeepsNewData(t *testing.T) {
 		if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "archive", Destination: ma}); err != nil {
 			t.Fatal(err)
 		}
-		l.processLifecycle()
+		l.processLifecycle(t.Context())
 		if len(ma.keys) != 0 {
 			t.Fatalf("archived %v, want nothing", ma.keys)
 		}
@@ -259,7 +262,7 @@ func TestLifecycle_StaleSidecarKeepsNewData(t *testing.T) {
 		if err := os.Chtimes(filepath.Join(dir, key), when, when); err != nil {
 			t.Fatal(err)
 		}
-		l.processLifecycle()
+		l.processLifecycle(t.Context())
 		if _, err := os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
 			t.Fatalf("expected %s deleted, got err=%v", key, err)
 		}
@@ -289,7 +292,7 @@ func TestLifecycle_SidecarWithEqualTimeIsCurrent(t *testing.T) {
 	if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
 		t.Fatal(err)
 	}
-	l.processLifecycle()
+	l.processLifecycle(t.Context())
 	if _, err := os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
 		t.Fatalf("expected %s deleted, got err=%v", key, err)
 	}
@@ -315,7 +318,7 @@ func TestLifecycle_NoSidecarExpiresByDataAge(t *testing.T) {
 	if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: time.Hour, Action: "delete"}); err != nil {
 		t.Fatal(err)
 	}
-	l.processLifecycle()
+	l.processLifecycle(t.Context())
 	if _, err := os.Stat(filepath.Join(dir, "old.txt")); !os.IsNotExist(err) {
 		t.Errorf("expected old.txt deleted, got err=%v", err)
 	}

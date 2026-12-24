@@ -85,7 +85,7 @@ func TestProcessLifecycle_FollowsOtherStore(t *testing.T) {
 					}
 				}
 			}
-			server.processLifecycle()
+			server.processLifecycle(t.Context())
 			wantExists(t, server, map[string]bool{"logs/a": false, "logs/b": true, "logs/c": true})
 		})
 	}
@@ -103,7 +103,7 @@ func TestProcessLifecycle_PolicyRemovedBetweenPasses(t *testing.T) {
 	if err := other.RemovePolicy("p"); err != nil {
 		t.Fatal(err)
 	}
-	server.processLifecycle()
+	server.processLifecycle(t.Context())
 	wantExists(t, server, map[string]bool{"logs/a": true})
 }
 
@@ -131,7 +131,7 @@ func TestProcessLifecycle_UnreadablePolicyFile(t *testing.T) {
 			} else {
 				damage()
 			}
-			l.processLifecycle()
+			l.processLifecycle(t.Context())
 			wantExists(t, l, map[string]bool{"logs/a": true, "logs/b": true})
 			if !logs.HasError("reading policies failed") {
 				t.Error("the failed read was not logged")
@@ -195,7 +195,7 @@ func TestPolicyLock_FileIsNotAnObject(t *testing.T) {
 	}
 	name := ".tmp-" + common.LifecyclePolicyFile + ".lock"
 	time.Sleep(time.Millisecond)
-	l.processLifecycle()
+	l.processLifecycle(t.Context())
 	if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 		t.Errorf("lock file: %v", err)
 	}

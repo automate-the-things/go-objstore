@@ -102,7 +102,7 @@ func TestUnreadableSidecar_IsNotActedOn(t *testing.T) {
 			if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: time.Hour, Action: "delete"}); err != nil {
 				t.Fatal(err)
 			}
-			l.processLifecycle()
+			l.processLifecycle(t.Context())
 			wantExists(t, l, map[string]bool{"logs/a": false, "logs/b": true, "logs/c": false})
 			if !logged(logs, "lifecycle: object skipped, its age is unknown", "logs/b") {
 				t.Error("the pass did not log the object")
@@ -130,7 +130,7 @@ func TestUnreadableSidecar_DuringPass(t *testing.T) {
 					}
 				}
 			}
-			l.processLifecycle()
+			l.processLifecycle(t.Context())
 			wantExists(t, l, map[string]bool{"logs/a": true, "logs/b": false})
 			if !logged(logs, "lifecycle: object skipped, its age is unknown", "logs/a") {
 				t.Error("the pass did not log the object")
@@ -151,6 +151,6 @@ func TestMissingSidecar_UsesFileTime(t *testing.T) {
 	if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: time.Hour, Action: "delete"}); err != nil {
 		t.Fatal(err)
 	}
-	l.processLifecycle()
+	l.processLifecycle(t.Context())
 	wantExists(t, l, map[string]bool{"logs/a": false})
 }

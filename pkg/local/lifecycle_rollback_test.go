@@ -47,7 +47,15 @@ func ageObject(t *testing.T, l *Local, dir, key string, when time.Time) {
 		md = &common.Metadata{}
 	}
 	md.LastModified = when
-	if err := l.saveMetadata(key, md); err != nil {
+	root, err := l.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmp, err := l.stageMetadata(key, md)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Rename(tmp, rootName(key)+metadataSuffix); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -79,7 +87,7 @@ func TestLocal_ScheduledPassSkipsPolicyThatFailedToPersist(t *testing.T) {
 		t.Fatal("AddPolicy succeeded although the policy file cannot be written")
 	}
 
-	l.processLifecycle()
+	l.processLifecycle(t.Context())
 
 	if _, err := os.Stat(filepath.Join(dir, key)); err != nil {
 		t.Fatalf("the scheduled pass applied a policy that failed to persist: %s err=%v", key, err)

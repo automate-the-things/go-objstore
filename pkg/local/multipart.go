@@ -410,27 +410,22 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		in = sealed
 	}
 
-	name := rootName(key)
-	// As in PutWithMetadata, the key stays locked until the metadata is
-	// saved, so lifecycle expiry never sees the new data with the old age.
-	unlock, err := l.keyMu.lockCtx(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer unlock()
+	// As in PutWithMetadata, the object and its sidecar are staged with no
+	// lock held and published together.
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	dataTmp, err := stageFile(root, &l.pruneMu, rootName(key), 0644, true, func(w io.Writer) error {
 		n, werr := io.Copy(w, in)
 		size = n
 		return werr
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
 	md := multipart.CloneMetadata(rec.Metadata)
 	md.Size = size
 	md.LastModified = time.Now()
-	if info, err := root.Stat(name); err == nil {
+	if info, err := root.Stat(dataTmp); err == nil {
 		md.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
 	}
 	if enc != nil {
@@ -440,7 +435,12 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
 		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
 	}
-	if err := l.saveMetadata(key, md); err != nil {
+	metaTmp, err := l.stageMetadata(key, md)
+	if err != nil {
+		_ = root.Remove(dataTmp)
+		return err
+	}
+	if err := l.publishStaged(ctx, root, key, dataTmp, metaTmp); err != nil {
 		return err
 	}
 
