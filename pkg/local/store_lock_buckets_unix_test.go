@@ -30,8 +30,8 @@ import (
 )
 
 // TestLifecycle_NoStoreLockDeletesNothing: without the lock nobody can tell
-// whether another process is replacing the object, so nothing is deleted,
-// while writers go on.
+// whether another process is replacing the object, so nothing is deleted or
+// archived, while writers go on.
 func TestLifecycle_NoStoreLockDeletesNothing(t *testing.T) {
 	old := lockStoreFile
 	lockStoreFile = func(*Local, context.Context, bool) (func(), error) {
@@ -48,7 +48,8 @@ func TestLifecycle_NoStoreLockDeletesNothing(t *testing.T) {
 	}
 	second := expirePolicy
 	second.ID = "expire-logs-again"
-	for _, policy := range []common.LifecyclePolicy{expirePolicy, second} {
+	destination := &archiveStore{}
+	for _, policy := range []common.LifecyclePolicy{expirePolicy, second, archivePolicy(destination)} {
 		if err := l.AddPolicy(policy); err != nil {
 			t.Fatal(err)
 		}
@@ -62,6 +63,12 @@ func TestLifecycle_NoStoreLockDeletesNothing(t *testing.T) {
 	}
 	if err := l.DeleteIfUnmodified(t.Context(), "logs/a", listed.LastModified); !errors.Is(err, common.ErrNotSupported) {
 		t.Errorf("DeleteIfUnmodified() = %v, want ErrNotSupported", err)
+	}
+	if err := l.ArchiveIfUnmodified(t.Context(), "logs/a", listed.LastModified, destination); !errors.Is(err, common.ErrNotSupported) {
+		t.Errorf("ArchiveIfUnmodified() = %v, want ErrNotSupported", err)
+	}
+	if len(destination.puts) != 0 {
+		t.Errorf("Put for %v, want no copy", destination.puts)
 	}
 	wantContent(t, l, "logs/a", "old")
 	wantContent(t, l, "logs/b", "old")
