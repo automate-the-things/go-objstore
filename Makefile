@@ -5,6 +5,18 @@
 # Configuration
 # ==============================================================================
 
+# The caller's module proxies are data, never make syntax: a password in one can
+# hold a "$", and a make function in one would run here. make expands a variable
+# of the command line also when it exports it, to a recipe or to $(shell), so both
+# get their raw value here, before the first $(shell). What the caller wrote is
+# what every recipe gets.
+ifneq ($(value GO_BUILD_PROXY),)
+override export GO_BUILD_PROXY := $(value GO_BUILD_PROXY)
+endif
+ifneq ($(value GOPROXY),)
+override export GOPROXY := $(value GOPROXY)
+endif
+
 # Optional storage backend features (set to 1 to enable)
 # Default: All backends enabled for production builds and releases
 WITH_LOCAL ?= 1
@@ -185,8 +197,8 @@ IT_CI_IMAGE = $(PROJECT_NAME)-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git d
 # the caller's GO_BUILD_PROXY, else its GOPROXY, else no secret, and then the
 # Dockerfile's default holds. It is a BuildKit secret because the image history
 # records a build argument. Both variables come from the environment or the make
-# command line, which make exports to the recipe; docker reads the value there
-# by name, so make never echoes it.
+# command line, and hold the raw value (see the top of this file) that make exports
+# to the recipe; docker reads it there by name, so make never expands or echoes it.
 DEVCONTAINER_ARGS := $(file < $(DEVCONTAINER_DIR)/Dockerfile)
 GO_IMAGE ?= $(patsubst GO_IMAGE=%,%,$(filter GO_IMAGE=%,$(DEVCONTAINER_ARGS)))
 GO_GLIBC_IMAGE ?= $(patsubst GO_GLIBC_IMAGE=%,%,$(filter GO_GLIBC_IMAGE=%,$(DEVCONTAINER_ARGS)))
@@ -870,6 +882,8 @@ lint-gates: version-check
 	@./scripts/deps-latest_test.sh
 	@echo "$(CYAN)→ scripts/build-min-go_test.sh$(RESET)"
 	@./scripts/build-min-go_test.sh
+	@echo "$(CYAN)→ scripts/build-proxy_test.sh$(RESET)"
+	@./scripts/build-proxy_test.sh
 	@echo "$(CYAN)→ scripts/gomodauth_test.sh$(RESET)"
 	@./scripts/gomodauth_test.sh
 	@for m in . $(NESTED_MODULES); do \
