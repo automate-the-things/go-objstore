@@ -207,7 +207,9 @@ func (c *Config) validateLifecycle() []error {
 			})
 		}
 	}
-	if c.Lifecycle.Run && c.Lifecycle.Interval <= 0 {
+	// Checked with run off too: StorageSettings drops such an interval, so it
+	// would be ignored without a word.
+	if c.Lifecycle.Interval <= 0 {
 		errs = append(errs, &InvalidSettingError{
 			Key: "lifecycle.interval", Value: c.Lifecycle.Interval.String(), Reason: "must be a positive duration",
 		})

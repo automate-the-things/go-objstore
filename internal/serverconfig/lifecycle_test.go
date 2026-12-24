@@ -45,6 +45,11 @@ func TestLifecycleConfig_Layers(t *testing.T) {
 			want: LifecycleConfig{Run: false, Manager: "memory", PolicyFile: "policies/life.json", Interval: 5 * time.Minute},
 		},
 		{
+			name: "file that only stops the schedule",
+			yaml: "lifecycle:\n  run: false\n",
+			want: LifecycleConfig{Run: false, Manager: "persistent", Interval: time.Hour},
+		},
+		{
 			name: "env",
 			env:  map[string]string{"OBJSTORE_LIFECYCLE_RUN": "false", "OBJSTORE_LIFECYCLE_INTERVAL": "30s"},
 			want: LifecycleConfig{Run: false, Manager: "persistent", Interval: 30 * time.Second},
@@ -82,7 +87,10 @@ func TestLifecycleConfig_Validate(t *testing.T) {
 		{name: "bad manager", mutate: func(c *Config) { c.Lifecycle.Manager = "disk" }, wantKey: "lifecycle.manager"},
 		{name: "zero interval", mutate: func(c *Config) { c.Lifecycle.Interval = 0 }, wantKey: "lifecycle.interval"},
 		{name: "negative interval", mutate: func(c *Config) { c.Lifecycle.Interval = -time.Second }, wantKey: "lifecycle.interval"},
-		{name: "zero interval, not run", mutate: func(c *Config) { c.Lifecycle.Run = false; c.Lifecycle.Interval = 0 }},
+		{name: "zero interval, not run", mutate: func(c *Config) { c.Lifecycle.Run = false; c.Lifecycle.Interval = 0 }, wantKey: "lifecycle.interval"},
+		{name: "negative interval, not run", mutate: func(c *Config) { c.Lifecycle.Run = false; c.Lifecycle.Interval = -time.Second }, wantKey: "lifecycle.interval"},
+		{name: "default interval, not run", mutate: func(c *Config) { c.Lifecycle.Run = false }},
+		{name: "zero interval, other backend", mutate: func(c *Config) { c.Backend = "s3"; c.Lifecycle.Interval = 0 }},
 		{name: "policy file with a parent segment", mutate: func(c *Config) { c.Lifecycle.PolicyFile = "sub/../policies.json" }, wantKey: "lifecycle.policy_file"},
 		{name: "bad manager, other backend", mutate: func(c *Config) { c.Backend = "s3"; c.Lifecycle.Manager = "disk" }},
 	}
