@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 // TestLinkStopsWithContext: a put whose link finds the name taken, and then
@@ -63,4 +64,48 @@ func TestLinkStopsWithContext(t *testing.T) {
 			requireFiles(t, filepath.Join(dir, "dir"))
 		})
 	}
+}
+
+// TestCompleteStopsWithContext: the completion of a multipart upload makes no
+// second attempt to link the object once its context is done. No object stays,
+// and the upload can still be completed with a new context.
+func TestCompleteStopsWithContext(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	// The directory is there before, so that the completion leaves it.
+	if err := os.Mkdir(filepath.Join(dir, "dir"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	id, err := l.InitiateMultipartUpload(context.Background(), condKey, textMeta("text/new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := l.UploadPart(context.Background(), condKey, id, 1, strings.NewReader("new"), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	links := 0
+	l.linkFile = func(_ *os.Root, oldname, newname string) error {
+		links++
+		cancel()
+		return linkError(oldname, newname, syscall.EEXIST)
+	}
+	if err := l.CompleteMultipartUpload(ctx, condKey, id, parts); !errors.Is(err, context.Canceled) {
+		t.Errorf("CompleteMultipartUpload = %v, want %v", err, context.Canceled)
+	}
+	if links != 1 {
+		t.Errorf("links = %d, want 1", links)
+	}
+	conditionaltest.RequireAbsent(t, l, condKey)
+	requireFiles(t, filepath.Join(dir, "dir"))
+
+	l.linkFile = nil
+	if err := l.CompleteMultipartUpload(context.Background(), condKey, id, parts); err != nil {
+		t.Fatalf("CompleteMultipartUpload with a new context: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, condKey, "new", "text/new")
 }
