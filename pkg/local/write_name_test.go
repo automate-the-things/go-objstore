@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
@@ -205,6 +206,59 @@ func TestWriteInOtherCaseRefused(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestWriteStopsOnFailedCaseLookup: an error of the lookup in the other case
+// leaves open under which name the file is stored, so nothing is written.
+func TestWriteStopsOnFailedCaseLookup(t *testing.T) {
+	for name, write := range writeCalls {
+		for _, cause := range []syscall.Errno{syscall.EACCES, syscall.EIO} {
+			for _, swapped := range []string{"DIR", "dir/KEY"} {
+				t.Run(name+"/"+cause.Error()+"/"+swapped, func(t *testing.T) {
+					dir := t.TempDir()
+					l := newConfigured(t, dir)
+					if err := l.PutWithMetadata(context.Background(), condKey, strings.NewReader("old"), textMeta("text/old")); err != nil {
+						t.Fatal(err)
+					}
+					before := filesBelow(t, dir)
+					l.lstat = func(root *os.Root, name string) (fs.FileInfo, error) {
+						if filepath.ToSlash(name) == swapped {
+							return nil, &fs.PathError{Op: "lstat", Path: name, Err: cause}
+						}
+						return root.Lstat(name)
+					}
+
+					if err := write(l, condKey, strings.NewReader("new")); !errors.Is(err, cause) {
+						t.Errorf("err = %v, want %v", err, cause)
+					}
+					requireFiles(t, dir, before...)
+					conditionaltest.RequireObject(t, l, condKey, "old", "text/old")
+				})
+			}
+		}
+	}
+}
+
+// TestWriteOfNameTooLongInOtherCase: the swapped spelling of the name takes
+// more bytes than a file name can have. The stored name is accepted, and one
+// that differs from it in case is still found.
+func TestWriteOfNameTooLongInOtherCase(t *testing.T) {
+	long := strings.Repeat("\u0250", 100)
+	if swapped := swapCase(long); len(swapped) <= 255 {
+		t.Fatalf("the swapped name has %d bytes, want more than 255", len(swapped))
+	}
+	l := newConfigured(t, t.TempDir())
+	ctx := context.Background()
+	for _, body := range []string{"old", "new"} {
+		if err := l.PutWithMetadata(ctx, long+"\u00e9", strings.NewReader(body), textMeta("text/a")); err != nil {
+			t.Fatalf("PutWithMetadata: %v", err)
+		}
+		conditionaltest.RequireObject(t, l, long+"\u00e9", body, "text/a")
+	}
+
+	l.lstat = ignoreCase
+	requireRefusedKey(t, l.Put(long+"\u00c9", strings.NewReader("other")))
+	conditionaltest.RequireObject(t, l, long+"\u00e9", "new", "text/a")
 }
 
 // TestWriteInStoredCase: with a lookup that ignores case, the stored names and

@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -115,8 +116,10 @@ func swapCase(name string) string {
 // storedName returns the name under which the directory dir holds the file that
 // info, the answer of lstat for name, describes. It differs from name at most
 // in case. The directory is read only when lstat finds the same file under the
-// swapped name too, so not on a file system that distinguishes case; a lookup
-// that fails counts as a name that is not there.
+// swapped name too, so not on a file system that distinguishes case, or when
+// the swapped name is too long to look up. Any other error of that lookup,
+// except that the name does not exist, is returned: it leaves open whether the
+// file is stored in another case.
 //
 // An exact match wins, as two hard links to one file can differ in case. With
 // no match the answer is name: the file is gone again, or the file system
@@ -126,7 +129,16 @@ func storedName(root *os.Root, lstat func(*os.Root, string) (fs.FileInfo, error)
 	if swapped == name {
 		return name, nil
 	}
-	if other, err := lstat(root, filepath.Join(dir, swapped)); err != nil || !os.SameFile(info, other) {
+	other, err := lstat(root, filepath.Join(dir, swapped))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return name, nil
+	case errors.Is(err, syscall.ENAMETOOLONG):
+		// Some letters take more bytes in the other case. The swapped name can
+		// then not exist, and only the directory tells the stored one.
+	case err != nil:
+		return "", err
+	case !os.SameFile(info, other):
 		return name, nil
 	}
 	d, err := root.Open(dir)
