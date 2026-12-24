@@ -376,7 +376,7 @@ func (lm *PersistentLifecycleManager) readPolicyFile() ([]byte, bool, error) {
 		}
 		return nil, false, err
 	}
-	defer func() { _ = f.Close() }() //nolint:errcheck // read-only file
+	defer func() { _ = f.Close() }() // read-only file
 	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, false, err
@@ -393,7 +393,7 @@ func (lm *PersistentLifecycleManager) replacePolicyFile(data []byte) error {
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
-		_ = f.Close() //nolint:errcheck // already failing; the caller restores
+		_ = f.Close() // already failing; the caller restores
 		return err
 	}
 	return f.Close()
