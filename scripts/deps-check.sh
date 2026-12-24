@@ -8,12 +8,16 @@
 # Every module each go.mod requires, direct and indirect, first-party and
 # third-party, is compared with its latest release by `go list -m -u`. One held
 # below latest passes only when its require or replace line in that go.mod ends
-# in the comment
+# in one of the comments
 #
 #     // held: <reason>
+#     // indirect; held: <reason>
 #
-# and the reason is not empty. It needs the module proxy: with GOPROXY off, the
-# devcontainer's default, it uses https://proxy.golang.org,direct.
+# and the reason is not empty. The second is the form the go command keeps for
+# an indirect requirement. Nothing else counts: not "// indirect" alone, and not
+# the word "held" further on in a comment. It needs the module proxy: with
+# GOPROXY off, the devcontainer's default, it uses
+# https://proxy.golang.org,direct.
 set -eu
 
 prog=${0##*/}
@@ -28,7 +32,7 @@ export GOWORK
 case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org,direct; export GOPROXY ;; esac
 
 # held_reason GOMOD MODULE: prints "held <reason>" when MODULE's require or
-# replace line in GOMOD carries the comment, "listed" when it has a line
+# replace line in GOMOD carries either comment, "listed" when it has a line
 # without one, and nothing when GOMOD does not require MODULE.
 held_reason() {
   _state=
@@ -41,9 +45,11 @@ held_reason() {
         ;;
     esac
     case $_rest in "$2"[[:space:]]*) ;; *) continue ;; esac
-    case $_line in
-      *'// held:'*)
-        _why=${_line#*// held:}
+    _note=
+    case $_line in *//*) _note=${_line#*//} ;; esac
+    case $_note in
+      ' held:'* | ' indirect; held:'*)
+        _why=${_note#*held:}
         _why=${_why#"${_why%%[![:space:]]*}"}
         if [ -n "$_why" ]; then
           echo "held $_why"
@@ -71,7 +77,7 @@ for dir in "$@"; do
       '') ;;
       held*) echo "$prog: $gomod: $mod $cur is held below $latest: ${state#held }" ;;
       *)
-        echo "$prog: $gomod: $mod $cur is behind $latest, with no '// held: <reason>' comment" >&2
+        echo "$prog: $gomod: $mod $cur is behind $latest, with no '// held: <reason>' or '// indirect; held: <reason>' comment" >&2
         bad=$((bad + 1))
         ;;
     esac
