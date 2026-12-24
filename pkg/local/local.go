@@ -276,6 +276,10 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 	return nil
 }
 
+// errFormerPolicyFileIsObject is logged when an object has the name that
+// former releases used for the lifecycle policy file.
+var errFormerPolicyFileIsObject = errors.New("the file with the former policy file name is an object and is not read")
+
 // requirePolicyFileMoved returns an error when the lifecycle policy file
 // policyFile does not exist but there is a file under the name that releases
 // before common.LifecyclePolicyDir used for it. Such a file is not read: an
@@ -304,7 +308,8 @@ func (l *Local) requirePolicyFileMoved(root *os.Root, policyFile string) error {
 	}
 	if isObject {
 		l.logLifecycle(slog.LevelWarn, "lifecycle: no policy file yet, and an object has its former name",
-			fmt.Errorf("the lifecycle policy file is %q now, and %q is not read: it has metadata, so a client stored it", policyFile, former))
+			fmt.Errorf("%w: the lifecycle policy file is %q now, and %q has metadata, so a client stored it",
+				errFormerPolicyFileIsObject, policyFile, former))
 		return nil
 	}
 	return fmt.Errorf("%w: the lifecycle policy file is %q now, but only %q exists: check that no client wrote it and move it there",
