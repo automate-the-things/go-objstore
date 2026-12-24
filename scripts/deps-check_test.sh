@@ -187,6 +187,30 @@ for excluded in "$single" "$exclusions" "$tight"; do
 	query "an excluded module that is not required ($form)" ""
 done
 
+# Without a require line, a replacement makes go.mod list the module only when go
+# uses it for the selected version.
+unrequired() { # the replacements
+	printf 'module example.com/m\n\ngo 1.26\n\n%s\n' "$1" >"$tmp/mod/go.mod"
+	run
+}
+for form in lines block; do
+	name="a replacement of another version, not required ($form)"
+	for replacement in "$mod v0.9.0 => example.com/fork v0.9.1" "$inactive"; do
+		unrequired "$($form "$replacement")"
+		check "$name passes" 0 $?
+		query "$name" ""
+	done
+	for replacement in "$exact" "$wildcard"; do
+		name="an active replacement, not required ($form): $replacement"
+		unrequired "$($form "$replacement")"
+		check "$name is refused" 1 $?
+		expect "$name" "$tmp/err" "$mod v1.0.0 is behind v1.1.0"
+		unrequired "$($form "$replacement // held: a fork")"
+		check "$name with a hold passes" 0 $?
+		query "$name with a hold" "a fork"
+	done
+done
+
 # go.mod allows double quotes or backquotes around a module path and a version.
 for q in '"' '`'; do
 	path=$q$mod$q
