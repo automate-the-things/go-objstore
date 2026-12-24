@@ -140,12 +140,14 @@ func SameKey(a, b string) bool {
 // reservedName returns a message when key names a file the backend keeps for
 // itself: a metadata sidecar or a name with TempFilePrefix, such as the
 // store's lock file, at any depth, or one of the policy files at the top
-// level.
+// level. A key below a policy file's name is refused too: storing it would
+// make a directory where the policy file belongs.
 func reservedName(key string) string {
-	if SameKey(key, LifecyclePolicyFile) || SameKey(key, ReplicationPolicyFile) {
-		return fmt.Sprintf("key %q is a reserved policy file name", key)
+	segments := keySegments(key)
+	if len(segments) > 0 && (SameKey(segments[0], LifecyclePolicyFile) || SameKey(segments[0], ReplicationPolicyFile)) {
+		return fmt.Sprintf("key %q uses a reserved policy file name", key)
 	}
-	for _, seg := range keySegments(key) {
+	for _, seg := range segments {
 		if msg := reservedSegment(seg); msg != "" {
 			return msg
 		}
