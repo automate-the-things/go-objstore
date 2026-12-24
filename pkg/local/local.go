@@ -544,7 +544,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 // objectReader returns the content of key from its open data file, decrypted
 // when the store encrypts at rest. Closing the reader closes the file; after
 // an error the caller closes it.
-func (l *Local) objectReader(ctx context.Context, key string, file *os.File) (io.ReadCloser, error) {
+func (l *Local) objectReader(ctx context.Context, key string, file fs.File) (io.ReadCloser, error) {
 	path := filepath.Join(l.path, rootName(key))
 
 	// Get at-rest encrypter if factory is set
