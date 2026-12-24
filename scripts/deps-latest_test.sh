@@ -179,6 +179,18 @@ expect "deps-latest when go mod tidy moves a held module" "$tmp/err" \
 	"go mod tidy did not keep the held $held@v1.0.0"
 unchanged "deps-latest when go mod tidy moves a held module"
 
+# Another module selects a higher version than the one the comment is on.
+name="deps-latest with a hold below the selected version"
+cp "$tmp/modules" "$tmp/modules.at"
+printf '%s\n' "$held@v1.1.0@false" "$other@v1.0.0@true" "$free@v1.0.0@false" \
+	>"$tmp/modules"
+latest "// held: waits for #1" "// indirect"
+check "$name" 2 $?
+expect "$name" "$tmp/err" "$held is held at v1.0.0, but v1.1.0 is selected"
+calls "$name" ""
+unchanged "$name"
+mv "$tmp/modules.at" "$tmp/modules"
+
 printf '%s\n' "$held@v1.0.0" "$other@v1.0.0" "$free@v1.0.0" >"$tmp/tidied"
 latest "// held: waits for #1" "// indirect" "// held: waits for #3"
 check "deps-latest with every module held" 0 $?

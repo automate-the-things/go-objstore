@@ -5,7 +5,7 @@
 # Usage: scripts/deps-latest.sh   (from the repository root)
 #
 # A module go.mod holds with a reason (scripts/deps-check.sh) stays at its
-# version. One go get names every update and every held module at its current
+# version. A hold on another version than the selected one stops the script. One go get names every update and every held module at its current
 # version, so go refuses an update that needs a newer held module. A module
 # replaced by a local directory is not updated.
 #

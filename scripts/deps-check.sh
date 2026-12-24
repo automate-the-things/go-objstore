@@ -8,7 +8,8 @@
 #
 # The second form is the query `make deps-latest` uses. It prints the reason
 # when GOMOD holds MODULE at VERSION, the selected version, and nothing when it
-# does not. It fails when it cannot read or parse GOMOD, and it needs no network.
+# does not. It fails when it cannot read or parse GOMOD, or when a require line
+# holds MODULE at another version, and it needs no network.
 #
 # Every module each go.mod requires, direct and indirect, first-party and
 # third-party, is compared with its latest release by `go list -m -u`. One held
@@ -28,7 +29,10 @@
 # version are only in .Replace. So the comment on "replace M vX => ..." counts
 # only while vX is the selected version of M. Go then uses that replacement and
 # not "replace M => ...", whose comment counts only when no replacement names the
-# selected version. The comment on a require line always counts.
+# selected version. The comment on a require line counts only while the version on
+# that line is the selected one. When another module selects a higher version, the
+# reason was given for a version that is not in use: that is an error, also when
+# the selected version is the latest.
 #
 # It needs the module proxy: with
 # GOPROXY off, the devcontainer's default, it uses
@@ -76,14 +80,16 @@ split_comment() {
 
 # held_reason TEXT MODULE VERSION: prints "held <reason>" when MODULE's require
 # or replace line in TEXT, a go.mod that parsed printed, carries either comment,
-# "listed" when it has a line without one, and nothing when it has no line. Of
-# the replacements, only the one go uses is a line of MODULE: that of VERSION,
-# the selected version, or without one that of every version. Lines of other
-# directives, such as exclude, are ignored.
+# "listed" when it has a line without one, and nothing when it has no line. It
+# prints "stale <version>" when a require line with either comment has another
+# version than VERSION, the selected version. Of the replacements, only the one go
+# uses is a line of MODULE: that of VERSION, or without one that of every version.
+# Lines of other directives, such as exclude, are ignored.
 held_reason() {
   _block=
   _state=
   _required=
+  _stale=
   _exact=
   _exact_why=
   _every_why=
@@ -113,21 +119,33 @@ held_reason() {
         _why=${_why#"${_why%%[![:space:]]*}"}
         ;;
     esac
-    # On a replace line, the word after the module is => or the version replaced.
+    # The word after the module is the version, or => on a replace line without one.
+    _rest=${_rest#"$_word"}
+    _rest=${_rest#"${_rest%%[![:space:]]*}"}
+    _version=${_rest%%[[:space:]]*}
     case $_directive in
       replace)
-        _rest=${_rest#"$_word"}
-        _rest=${_rest#"${_rest%%[![:space:]]*}"}
-        case ${_rest%%[[:space:]]*} in
+        case $_version in
           '=>') _state=listed _every_why=$_why ;;
           "$3") _state=listed _exact=yes _exact_why=$_why ;;
         esac
         ;;
-      *) _state=listed _required=${_required:-$_why} ;;
+      *)
+        _state=listed
+        if [ "$_version" = "$3" ]; then
+          _required=${_required:-$_why}
+        elif [ -n "$_why" ]; then
+          _stale=$_version
+        fi
+        ;;
     esac
   done <<EOF
 $1
 EOF
+  if [ -n "$_stale" ]; then
+    printf '%s\n' "stale $_stale"
+    return 0
+  fi
   if [ -n "$_required" ]; then
     _why=$_required
   elif [ -n "$_exact" ]; then
@@ -147,7 +165,10 @@ if [ "${1:-}" = --held ]; then
   [ -f "$2" ] && [ -r "$2" ] || die "$2: cannot read it"
   text=$(parsed "$2") || die "$2: cannot parse it"
   state=$(held_reason "$text" "$3" "$4")
-  case $state in held*) printf '%s\n' "${state#held }" ;; esac
+  case $state in
+    stale*) die "$2: $3 is held at ${state#stale }, but $4 is selected" ;;
+    held*) printf '%s\n' "${state#held }" ;;
+  esac
   exit 0
 fi
 
@@ -157,12 +178,25 @@ for dir in "$@"; do
   gomod=$dir/go.mod
   [ -f "$gomod" ] || die "$gomod: no such file"
   text=$(parsed "$gomod") || die "$gomod: cannot parse it"
-  behind=$(cd "$dir" && "$go" list -m -u \
-    -f '{{if and (not .Main) .Update}}{{.Path}} {{.Version}} {{.Update.Version}}{{end}}' all) ||
+  modules=$(cd "$dir" && "$go" list -m -u \
+    -f '{{if not .Main}}{{.Path}} {{.Version}}{{if .Update}} {{.Update.Version}}{{end}}{{end}}' all) ||
     die "go list -m -u all failed in $dir"
   while read -r mod cur latest; do
     [ -n "$mod" ] || continue
+    # A module without an update needs no hold, but it must not have a stale one.
+    # Most are not in go.mod.
+    if [ -z "$latest" ]; then
+      case $text in *"$mod v"*) ;; *) continue ;; esac
+    fi
     state=$(held_reason "$text" "$mod" "$cur")
+    case $state in
+      stale*)
+        echo "$prog: $gomod: $mod is held at ${state#stale }, but $cur is selected" >&2
+        bad=$((bad + 1))
+        continue
+        ;;
+    esac
+    [ -n "$latest" ] || continue
     case $state in
       '') ;;
       held*) printf '%s\n' "$prog: $gomod: $mod $cur is held below $latest: ${state#held }" ;;
@@ -172,8 +206,8 @@ for dir in "$@"; do
         ;;
     esac
   done <<EOF
-$behind
+$modules
 EOF
 done
-[ "$bad" -eq 0 ] || die "$bad module(s) behind their latest release without a documented reason"
+[ "$bad" -eq 0 ] || die "$bad module(s) behind their latest release without a documented reason, or held at another version"
 echo "$prog: every required module is at its latest release or held with a reason"

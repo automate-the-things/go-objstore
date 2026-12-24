@@ -177,6 +177,47 @@ for reason in -n -e -neE "a\\tb\\\\c \\c d\\"; do
 	query "the reason $reason" "$reason"
 done
 
+# A held require below the selected version, v1.0.0, is an error, with or without
+# an update of the module and beside a replacement with a hold of its own.
+stale() { # name, the go.mod lines
+	for updates in "$mod v1.0.0 v1.1.0" "$mod v1.0.0"; do
+		echo "$updates" >"$tmp/updates"
+		printf 'module example.com/m\n\n%s\n' "$2" >"$tmp/mod/go.mod"
+		run
+		check "$1 is refused ($updates)" 1 $?
+		expect "$1 ($updates)" "$tmp/err" \
+			"go.mod: $mod is held at v0.9.0, but v1.0.0 is selected"
+	done
+	echo "$mod v1.0.0 v1.1.0" >"$tmp/updates"
+	sh "$script" --held "$tmp/mod/go.mod" "$mod" v1.0.0 >"$tmp/out" 2>"$tmp/err"
+	check "$1: --held is refused" 1 $?
+	expect "$1: --held" "$tmp/err" \
+		"go.mod: $mod is held at v0.9.0, but v1.0.0 is selected"
+	[ ! -s "$tmp/out" ]
+	check "$1: --held prints no reason" 0 $?
+}
+for note in "// held: waits for #1" "// indirect; held: waits for #1"; do
+	stale "a require below the selected version $note" "require $mod v0.9.0 $note"
+	stale "a require below the selected version in a block $note" \
+		"$(printf 'require (\n\t%s v0.9.0 %s\n)' "$mod" "$note")"
+	stale "a require below the selected version beside a replacement $note" \
+		"$(printf 'require %s v0.9.0 %s\n\nreplace %s' "$mod" "$note" "$active")"
+done
+
+# Without a hold on the require line, its version does not matter.
+printf 'module example.com/m\n\nrequire %s v0.9.0\n\nreplace %s\n' \
+	"$mod" "$active" >"$tmp/mod/go.mod"
+run
+check "a replacement with a hold above the required version passes" 0 $?
+query "a replacement with a hold above the required version" "a fork"
+
+# A module at its latest release may keep its hold.
+echo "$mod v1.0.0" >"$tmp/updates"
+gomod "// held: waits for #1"
+run
+check "a hold at the latest release passes" 0 $?
+echo "$mod v1.0.0 v1.1.0" >"$tmp/updates"
+
 old="$mod v0.9.0 // held: a bad release"
 single="exclude $old"
 exclusions="$(printf 'exclude (\n\t%s\n)' "$old")"
