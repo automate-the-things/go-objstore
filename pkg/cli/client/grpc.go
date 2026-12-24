@@ -327,6 +327,12 @@ func (c *GRPCClient) Archive(ctx context.Context, key, destinationType string, d
 
 // AddPolicy adds a lifecycle policy
 func (c *GRPCClient) AddPolicy(ctx context.Context, policy common.LifecyclePolicy) error {
+	// No wire message carries the ProviderOnly mark, so the server could not
+	// refuse such a policy itself.
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
+
 	req := &objstorepb.AddPolicyRequest{
 		Policy: lifecyclePolicyToProto(&policy),
 	}

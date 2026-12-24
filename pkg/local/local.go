@@ -158,7 +158,8 @@ func New() common.Storage {
 //     (optional, default: ".lifecycle-policies.json"); any other name is a file
 //     below common.LifecyclePolicyDir. A name common.PolicyFileName refuses is
 //     an error, and so is a policy file that an older release left under the
-//     name itself while there is none below that directory
+//     name itself while there is none below that directory. An object that a
+//     client stored under that name is only logged
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -238,7 +239,7 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		l.lifecycleManager = NewLifecycleManager()
 	case "persistent":
 		// Use persistent lifecycle manager with storagefs
-		if err := requirePolicyFileMoved(root, policyFile); err != nil {
+		if err := l.requirePolicyFileMoved(root, policyFile); err != nil {
 			return err
 		}
 		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
@@ -281,7 +282,11 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 // instance with other settings may have let a client write it. It is not
 // passed over in silence either, because the store would then run without the
 // policies the operator expects.
-func requirePolicyFileMoved(root *os.Root, policyFile string) error {
+//
+// A file with a metadata sidecar is an object: this store writes one beside
+// every object, and never wrote one beside a policy file. A client may store
+// such an object at any time, so it is logged and does not stop the store.
+func (l *Local) requirePolicyFileMoved(root *os.Root, policyFile string) error {
 	former, ok := strings.CutPrefix(policyFile, common.LifecyclePolicyDir+"/")
 	if !ok {
 		return nil // the default name, which did not change
@@ -292,6 +297,15 @@ func requirePolicyFileMoved(root *os.Root, policyFile string) error {
 	exists, err := fileExists(root, former)
 	if err != nil || !exists {
 		return err
+	}
+	isObject, err := fileExists(root, former+metadataSuffix)
+	if err != nil {
+		return err
+	}
+	if isObject {
+		l.logLifecycle(slog.LevelWarn, "lifecycle: no policy file yet, and an object has its former name",
+			fmt.Errorf("the lifecycle policy file is %q now, and %q is not read: it has metadata, so a client stored it", policyFile, former))
+		return nil
 	}
 	return fmt.Errorf("%w: the lifecycle policy file is %q now, but only %q exists: check that no client wrote it and move it there",
 		common.ErrInvalidArgument, policyFile, former)
@@ -1114,7 +1128,10 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 	return result, nil
 }
 
-// Archive copies an object to another backend for archival.
+// Archive copies an object with its metadata to another backend for archival.
+// The source stays, and the copy is not read back. A destination that takes no
+// metadata gets the bytes alone, but no object with an encryption key ID: that
+// ID is needed to decrypt the copy.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -1122,12 +1139,65 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 	if destination == nil {
 		return common.ErrArchiveDestinationNil
 	}
-	r, err := l.Get(key)
+	ctx := context.Background()
+	file, metadata, err := l.openToArchive(ctx, key)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = r.Close() }()
-	return destination.Put(key, r)
+	defer func() { _ = file.Close() }()
+
+	writer, writes := destination.(metadataWriter)
+	if metadata.Custom[encryptionKeyID] != "" && !writes {
+		return fmt.Errorf("%w: %s: destination %T cannot store the ID of the key that decrypts it",
+			errArchiveNotVerified, key, destination)
+	}
+	reader, err := l.objectReader(ctx, key, keptOpen{file})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reader.Close() }()
+	if writes {
+		return writer.PutWithMetadata(ctx, key, reader, metadata)
+	}
+	return destination.Put(key, reader)
+}
+
+// openToArchive opens the data file of key and returns the metadata its copy
+// is archived with. Both are taken under the key's lock and the exclusive store
+// lock, so no write lands in between and lends its key ID to other data. A
+// store that cannot have the store lock, because of its platform or because it
+// is read-only, is read without it.
+func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *common.Metadata, error) {
+	release, err := l.lockRevision(ctx, key)
+	switch {
+	case err == nil:
+		defer release()
+	case errors.Is(err, common.ErrNotSupported), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+	default:
+		return nil, nil, err
+	}
+
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, nil, err
+	}
+	file, err := root.Open(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	metadata, err := l.loadMetadata(key)
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		// An object without a sidecar has no metadata to lose.
+		return file, &common.Metadata{}, nil
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, &sidecarError{err: err}
+	}
+	return file, archivedMetadata(metadata), nil
 }
 
 // AddPolicy adds a new lifecycle policy.

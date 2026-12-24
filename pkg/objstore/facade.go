@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -651,13 +652,19 @@ type PolicyActionError func(key, action string, err error)
 
 // ApplyPolicies applies every lifecycle policy of the backend once. It pages
 // through the whole listing (following the continuation token until the
-// result says there is no more), records each object older than a matching
-// policy's retention, and then deletes or archives it. Actions run after the
-// listing so a delete never moves the continuation point of a backend that
-// pages by key. A failed action is passed to onError (when non-nil) and
-// skipped; listing and policy errors are returned. A stored policy without a
-// positive retention is skipped and logged, and so is an object the listing
+// result says there is no more), and deletes or archives the objects of a page
+// that are older than a matching policy's retention before it lists the next
+// page, so it holds the matches of one page however large the store is. Only
+// the object a continuation token names waits until the next page is read,
+// since a backend may look that key up to resume. Every age is judged against
+// the time the pass began. A failed action is passed to onError (when non-nil)
+// and skipped; listing and policy errors are returned. A stored policy without
+// a positive retention is skipped and logged, and so is an object the listing
 // gives no modification time for.
+//
+// A listing that does not advance returns ErrListingStalled with the result so
+// far, since the pass has already acted on the earlier pages. The page that
+// shows it is not acted on.
 //
 // A delete policy needs a backend that is a common.ConditionalDeleter, an
 // archive policy one that is a common.ConditionalArchiver. On any other backend
@@ -689,64 +696,108 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		return result, leftOutError(backendName, leftOut)
 	}
 
-	// An action keeps the revision the listing showed, so it acts only on
-	// that revision: an object replaced while later pages were listed is
-	// left alone.
-	type action struct {
-		key    string
-		policy *common.LifecyclePolicy
-		seen   common.Metadata
+	pass := &policyPass{
+		backend: backend,
+		onError: onError,
+		result:  result,
+		ended:   make(map[string]bool),
+		leftOut: leftOut,
 	}
-	var actions []action
+	var held []policyAction // of the object the last continuation token names
 	now := time.Now()
 	opts := &common.ListOptions{MaxResults: applyPoliciesPageSize}
-	seen := make(map[string]bool)
+	tokens := make(map[string]bool)
 	for {
 		page, err := backend.ListWithOptions(ctx, opts)
 		if err != nil {
 			return nil, err
 		}
-		for _, obj := range page.Objects {
-			if obj == nil || obj.Metadata == nil {
-				continue
-			}
-			for i := range policies {
-				p := &policies[i]
-				if !strings.HasPrefix(obj.Key, p.Prefix) {
-					continue
-				}
-				if obj.Metadata.LastModified.IsZero() {
-					slog.WarnContext(ctx, "Object skipped by the lifecycle policies",
-						slog.String("key", obj.Key),
-						slog.String("reason", "the listing gave no modification time, so its age is unknown"))
-					break
-				}
-				if now.Sub(obj.Metadata.LastModified) <= p.Retention {
-					continue
-				}
-				actions = append(actions, action{key: obj.Key, policy: p, seen: *obj.Metadata})
-			}
-		}
-		if !page.Truncated {
-			break
-		}
 		// A truncated page that does not advance would loop forever or,
 		// if the pass stopped there, leave the rest of the store unseen.
-		if page.NextToken == "" || seen[page.NextToken] || page.NextToken == opts.ContinueFrom {
-			return nil, fmt.Errorf("%w: listing backend %q reported a truncated page without a new continuation token",
+		if page.Truncated && (page.NextToken == "" || tokens[page.NextToken]) {
+			return result, fmt.Errorf("%w: listing backend %q reported a truncated page without a new continuation token",
 				ErrListingStalled, backendName)
 		}
-		seen[page.NextToken] = true
-		opts = &common.ListOptions{MaxResults: applyPoliciesPageSize, ContinueFrom: page.NextToken}
-	}
-
-	reader, rereads := backend.(currentPolicyReader)
-	ended := make(map[string]bool)
-	for _, a := range actions {
-		if err := ctx.Err(); err != nil {
+		due := slices.Concat(held, dueActions(ctx, page.Objects, policies, now))
+		held = nil
+		if page.Truncated {
+			// A backend that resumes by looking up the token's key would
+			// start again from the first object if that key were gone.
+			cut := len(due)
+			for cut > 0 && due[cut-1].key == page.NextToken {
+				cut--
+			}
+			due, held = due[:cut], slices.Clone(due[cut:])
+		}
+		if err := pass.act(ctx, due); err != nil {
+			if errors.Is(err, common.ErrUnavailable) {
+				return result, err
+			}
 			return nil, err
 		}
-		if ended[a.policy.ID] {
+		if !page.Truncated {
+			return result, leftOutError(backendName, pass.leftOut)
+		}
+		tokens[page.NextToken] = true
+		opts = &common.ListOptions{MaxResults: applyPoliciesPageSize, ContinueFrom: page.NextToken}
+	}
+}
+
+// policyAction is an object a policy is due to act on. It keeps the revision
+// the listing showed, so the action applies only to that revision: an object
+// replaced since then is left alone.
+type policyAction struct {
+	key    string
+	policy *common.LifecyclePolicy
+	seen   common.Metadata
+}
+
+// dueActions returns what policies are due to do to objects at now, in the
+// order of the listing.
+func dueActions(ctx context.Context, objects []*common.ObjectInfo, policies []common.LifecyclePolicy, now time.Time) []policyAction {
+	var due []policyAction
+	for _, obj := range objects {
+		if obj == nil || obj.Metadata == nil {
+			continue
+		}
+		for i := range policies {
+			p := &policies[i]
+			if !strings.HasPrefix(obj.Key, p.Prefix) {
+				continue
+			}
+			if obj.Metadata.LastModified.IsZero() {
+				slog.WarnContext(ctx, "Object skipped by the lifecycle policies",
+					slog.String("key", obj.Key),
+					slog.String("reason", "the listing gave no modification time, so its age is unknown"))
+				break
+			}
+			if now.Sub(obj.Metadata.LastModified) <= p.Retention {
+				continue
+			}
+			due = append(due, policyAction{key: obj.Key, policy: p, seen: *obj.Metadata})
+		}
+	}
+	return due
+}
+
+// policyPass is what one ApplyPolicies call keeps from page to page.
+type policyPass struct {
+	backend common.Storage
+	onError PolicyActionError
+	result  *ApplyPoliciesResult
+	ended   map[string]bool // IDs of the policies that act no more
+	leftOut []string
+}
+
+// act carries out actions. The error it returns stops the pass.
+func (p *policyPass) act(ctx context.Context, actions []policyAction) error {
+	reader, rereads := p.backend.(currentPolicyReader)
+	for i := range actions {
+		a := &actions[i]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.ended[a.policy.ID] {
 			continue
 		}
 		// A policy removed or changed since the pass began stops acting. One
@@ -755,7 +806,7 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		if rereads {
 			current, held, err := reader.CurrentPolicy(a.policy)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if !held {
 				continue
@@ -765,13 +816,13 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		var actErr error
 		switch policy.Action {
 		case "delete":
-			actErr = deleteIfUnmodified(ctx, backend, a.key, &a.seen)
+			actErr = deleteIfUnmodified(ctx, p.backend, a.key, &a.seen)
 		case "archive":
 			if policy.Destination == nil {
 				actErr = errNoArchiveDestination
 				break
 			}
-			actErr = archiveIfUnmodified(ctx, backend, a.key, &a.seen, policy.Destination)
+			actErr = archiveIfUnmodified(ctx, p.backend, a.key, &a.seen, policy.Destination)
 		default:
 			continue
 		}
@@ -781,23 +832,23 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 			continue
 		}
 		if errors.Is(actErr, common.ErrUnavailable) {
-			return result, fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, actErr)
+			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, actErr)
 		}
 		if errors.Is(actErr, common.ErrNotSupported) {
 			warnNotApplied(ctx, a.policy.ID, actErr)
-			ended[a.policy.ID] = true
-			leftOut = append(leftOut, a.policy.ID)
+			p.ended[a.policy.ID] = true
+			p.leftOut = append(p.leftOut, a.policy.ID)
 			continue
 		}
 		if actErr != nil {
-			if onError != nil {
-				onError(a.key, policy.Action, actErr)
+			if p.onError != nil {
+				p.onError(a.key, policy.Action, actErr)
 			}
 			continue
 		}
-		result.ObjectsProcessed++
+		p.result.ObjectsProcessed++
 	}
-	return result, leftOutError(backendName, leftOut)
+	return nil
 }
 
 // currentPolicyReader is a backend that can look a policy up again without a

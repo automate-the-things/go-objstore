@@ -85,8 +85,8 @@ func TestRESTClient_AddPolicy_RetentionRoundTrip(t *testing.T) {
 	}
 }
 
-// TestRESTClient_AddPolicy_RefusedRetention checks that a retention the server
-// refuses comes back as an error and stores nothing.
+// TestRESTClient_AddPolicy_RefusedRetention checks that a retention no store
+// takes comes back as an error and stores nothing.
 func TestRESTClient_AddPolicy_RefusedRetention(t *testing.T) {
 	c, store := newPolicyRESTClient(t)
 	for _, retention := range []time.Duration{0, -time.Hour} {
