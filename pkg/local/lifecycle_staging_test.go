@@ -41,9 +41,9 @@ func TestLocal_PutToPolicyStagingKeyRefused(t *testing.T) {
 		if err := l.AddPolicy(common.LifecyclePolicy{ID: "keep", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
 			t.Fatal(err)
 		}
-		file := policyFile
-		if file == "" {
-			file = common.LifecyclePolicyFile
+		file, err := common.PolicyFileName(policyFile)
+		if err != nil {
+			t.Fatal(err)
 		}
 		staging := common.PolicyStagingName(file)
 		if err := l.Put(staging, bytes.NewBufferString(`{"policies":[]}`)); err == nil {

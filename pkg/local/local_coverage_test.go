@@ -593,7 +593,10 @@ func TestLocal_Configure_PersistentManagerError(t *testing.T) {
 	// Write an invalid JSON policy file so that load() inside
 	// NewPersistentLifecycleManager returns a non-ErrNotExist error.
 	policyFile := "bad-policies.json"
-	policyPath := filepath.Join(dir, policyFile)
+	policyPath := filepath.Join(dir, common.LifecyclePolicyDir, policyFile)
+	if err := os.MkdirAll(filepath.Dir(policyPath), 0750); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(policyPath, []byte("{invalid json{{"), 0600); err != nil {
 		t.Fatal(err)
 	}
