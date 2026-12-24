@@ -31,6 +31,10 @@ check=${0%/*}/deps-check.sh
 GOWORK=off
 export GOWORK
 
+# A relative link would break when it is moved into the directory of the copies.
+for file in go.mod go.sum; do
+  [ ! -L "$file" ] || die "$file is a symbolic link; replace it with a regular file"
+done
 [ -f go.mod ] && [ -r go.mod ] || die "go.mod: cannot read it"
 
 # The lock and the copies are beside the originals, so that mv and ln move a file

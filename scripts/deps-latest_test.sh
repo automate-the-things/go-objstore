@@ -362,6 +362,27 @@ rmdir "$tree/.deps-latest.lock"
 check "$name leaves the lock" 0 $?
 unchanged "$name"
 
+# A symbolic link is refused and stays as it is, also one to a missing file.
+mkdir "$tree/shared"
+for link in go.mod go.sum; do
+	for target in "shared/$link" shared/missing; do
+		name="deps-latest when $link is a link to $target"
+		echo "module github.com/jeremyhahn/m" >"$tree/go.mod"
+		echo "old sum" >"$tree/go.sum"
+		mv "$tree/$link" "$tree/shared/$link"
+		ln -s "$target" "$tree/$link"
+		latest_run
+		check "$name" 2 $?
+		expect "$name" "$tmp/err" "deps-latest: $link is a symbolic link"
+		calls "$name" ""
+		[ "$(readlink "$tree/$link")" = "$target" ]
+		check "$name leaves the link" 0 $?
+		unchanged "$name"
+		rm -f "$tree/$link"
+	done
+done
+rm -r "$tree/shared"
+
 # A file that cannot be put back either is kept.
 : >"$tmp/fail-ln-go.mod.new"
 for old in go.mod go.sum; do
