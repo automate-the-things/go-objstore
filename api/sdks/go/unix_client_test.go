@@ -571,16 +571,22 @@ func TestUnixClient_ApplyPolicies(t *testing.T) {
 }
 
 // checkInt32Counts runs call against a server that answers with counts, once
-// per count field and boundary: the largest int32 arrives unchanged, and one
-// more is an error that names the field. The other fields stay at 1. call
-// returns the decoded counts by wire name, or nil for a nil result.
+// per count field and value: a count in the int32 range arrives unchanged, and
+// one outside it as the nearest int32, without an error. The other fields stay
+// at 1. call returns the decoded counts by wire name, or nil for a nil result.
 func checkInt32Counts(t *testing.T, method string, counts []string,
 	call func(c *UnixClient) (map[string]int32, error),
 ) {
 	t.Helper()
 
 	for _, field := range counts {
-		for _, value := range []int64{math.MaxInt32, math.MaxInt32 + 1} {
+		for value, limited := range map[int64]int32{
+			math.MaxInt32:     math.MaxInt32,
+			math.MaxInt32 + 1: math.MaxInt32,
+			math.MaxInt64:     math.MaxInt32,
+			math.MinInt32:     math.MinInt32,
+			math.MinInt32 - 1: math.MinInt32,
+		} {
 			t.Run(fmt.Sprintf("%s=%d", field, value), func(t *testing.T) {
 				_, sockPath := newUnixTestServer(t, func(got string, _ json.RawMessage) (any, error) {
 					assert.Equal(t, method, got)
@@ -596,17 +602,11 @@ func checkInt32Counts(t *testing.T, method string, counts []string,
 				defer client.Close()
 
 				got, err := call(client)
-				if value > math.MaxInt32 {
-					require.ErrorContains(t, err, field)
-					assert.Nil(t, got)
-					return
-				}
-
 				want := map[string]int32{}
 				for _, name := range counts {
 					want[name] = 1
 				}
-				want[field] = math.MaxInt32
+				want[field] = limited
 				require.NoError(t, err)
 				assert.Equal(t, want, got)
 			})
