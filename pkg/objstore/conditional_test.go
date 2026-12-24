@@ -16,6 +16,7 @@ package objstore_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -95,6 +96,40 @@ func TestPutIfAbsentUnsupportedBackend(t *testing.T) {
 	}
 	conditionaltest.RequireObject(t, store, "key", "original", "text/plain")
 	conditionaltest.RequireAbsent(t, store, "absent")
+}
+
+// refusingStore has the call but cannot decide a create, as a local store on a
+// file system without hard links.
+type refusingStore struct {
+	common.Storage
+	err error
+}
+
+func (s refusingStore) PutIfAbsent(context.Context, string, io.Reader, *common.Metadata) error {
+	return s.err
+}
+
+func TestPutIfAbsentRefusedByBackend(t *testing.T) {
+	cause := errors.New("no hard links")
+	unsupported := fmt.Errorf("%w: %w", common.ErrNotSupported, cause)
+	other := errors.New("disk full")
+	servertest.InitFacade(t, map[string]common.Storage{
+		"main":   refusingStore{err: unsupported},
+		"second": refusingStore{err: unsupported},
+		"third":  refusingStore{err: other},
+	})
+
+	for ref, name := range map[string]string{"key": "main", "main:key": "main", "second:key": "second"} {
+		err := objstore.PutIfAbsent(context.Background(), ref, strings.NewReader("body"), nil)
+		if !errors.Is(err, common.ErrNotSupported) || !errors.Is(err, cause) {
+			t.Errorf("%s: err = %v, want ErrNotSupported and its cause", ref, err)
+		} else if !strings.Contains(err.Error(), "backend "+name+":") {
+			t.Errorf("%s: err = %v, want the name of backend %s in it", ref, err, name)
+		}
+	}
+	if err := objstore.PutIfAbsent(context.Background(), "third:key", strings.NewReader("body"), nil); err != other {
+		t.Errorf("err = %v, want the error of the backend as it is", err)
+	}
 }
 
 func TestPutIfAbsentTwoBackendNamesOneDirectory(t *testing.T) {
