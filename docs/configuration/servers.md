@@ -87,10 +87,10 @@ table notes one.
 | `rate_limit.per_client` | `OBJSTORE_RATE_LIMIT_PER_CLIENT` | `false` | `-rate-limit-per-client` | `-rate-limit-per-client` (all) |
 | `audit.enabled` | `OBJSTORE_AUDIT_ENABLED` | `true` | `-audit` | `-audit` (all) |
 | `archive.allow_client_local_destinations` | `OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS` | `false` | `-allow-client-local-archive` | `-allow-client-local-archive` (all) |
-| `lifecycle.run` | `OBJSTORE_LIFECYCLE_RUN` | `true` | `-lifecycle-run` | — |
-| `lifecycle.manager` | `OBJSTORE_LIFECYCLE_MANAGER` | `persistent` | `-lifecycle-manager` | — |
-| `lifecycle.policy_file` | `OBJSTORE_LIFECYCLE_POLICY_FILE` | `""` (`.lifecycle-policies.json`) | `-lifecycle-policy-file` | — |
-| `lifecycle.interval` | `OBJSTORE_LIFECYCLE_INTERVAL` | `1h` | `-lifecycle-interval` | — |
+| `lifecycle.run` | `OBJSTORE_LIFECYCLE_RUN` | `true` | `-lifecycle-run` | `-lifecycle-run` (all) |
+| `lifecycle.manager` | `OBJSTORE_LIFECYCLE_MANAGER` | `persistent` | `-lifecycle-manager` | `-lifecycle-manager` (all) |
+| `lifecycle.policy_file` | `OBJSTORE_LIFECYCLE_POLICY_FILE` | `""` (`.lifecycle-policies.json`) | `-lifecycle-policy-file` | `-lifecycle-policy-file` (all) |
+| `lifecycle.interval` | `OBJSTORE_LIFECYCLE_INTERVAL` | `1h` | `-lifecycle-interval` | `-lifecycle-interval` (all) |
 | `auth.client_ca` | `OBJSTORE_AUTH_CLIENT_CA` | — | — | — |
 | `auth.roles` | file only | — | — | — |
 | `auth.identities` | file only | — | — | — |
@@ -120,7 +120,8 @@ lifecycle policy once each `lifecycle.interval`; with `false` it starts no
 scheduled pass (`ApplyPolicies` still runs one on request). The `persistent`
 manager keeps policies across restarts in a file in `path`; `memory` loses them
 on exit. `lifecycle.manager` must be `persistent` or
-`memory`, and `lifecycle.interval` a positive duration when `run` is true.
+`memory`, and `lifecycle.interval` a positive duration, also when `run` is
+`false`.
 
 The policy file is `.lifecycle-policies.json` in `path`. With
 `lifecycle.policy_file` set to another name it is a file below `.tmp-lifecycle`
@@ -149,7 +150,9 @@ deletes and archives nothing. See
 MCP and the Unix socket refuse an archive call or lifecycle policy that names a
 `local` (filesystem path) destination, because the client would choose a
 directory the server's user writes into. Turn it on only where every client is
-trusted with the server's filesystem.
+trusted with the server's filesystem. When it is on, `path` is the only setting
+a client may send for a `local` destination; any other is refused as an invalid
+argument.
 
 A replication policy's source and destination backend type and settings come
 from the client, so a backend whose settings take a filesystem path (`local`)

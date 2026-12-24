@@ -78,10 +78,11 @@
 #   manager: persistent
 #   policy_file: ""
 #   interval: 1h0m0s
-# objstore-server only, local backend only (other backends ignore it). With
-# run true a pass applies every lifecycle policy each interval. A persistent
-# manager keeps policies across restarts in policy_file, relative to path
-# (empty means .lifecycle-policies.json); memory loses them on exit.
+# Every server binary, local backend only (other backends ignore it). With
+# run true a pass applies every lifecycle policy each interval, which must be
+# positive even when run is false. A persistent manager keeps policies across
+# restarts in policy_file: empty means .lifecycle-policies.json in path, any
+# other name is a file below .tmp-lifecycle/ in path. memory loses them on exit.
 
 # replication:
 #   allow_client_local_backends: false

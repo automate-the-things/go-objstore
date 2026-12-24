@@ -15,7 +15,7 @@ Delete or archive old objects by prefix and age. How each backend enforces a pol
 | Action, `delete` or `archive` | `<action>` | `action` | `Action` |
 | Archive destination | `archive-vault-name` setting | `destination_type`, `destination_settings` | `Destination` |
 
-`archive` copies the object to the destination and leaves the source in place. `destination_type` is `glacier`, `azurearchive` or `local`. A server refuses `local` unless it runs with `-allow-client-local-archive`.
+`archive` copies the object to the destination and leaves the source in place. `destination_type` is `glacier`, `azurearchive` or `local`. A server refuses `local` unless it runs with `-allow-client-local-archive` (`archive.allow_client_local_destinations`), and then `path` is the only setting a client may send for it.
 
 ## CLI
 
