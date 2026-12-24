@@ -21,13 +21,25 @@
 # The whole file is read and checked before the first export, so a refused file
 # exports nothing. The message gives the line number or the variable, and the
 # expected form, never a part of the line: also the text before a "=" can be a
-# credential, one in base64 for example. An absent or empty file exports nothing.
+# credential, one in base64 for example. A file that cannot be read is refused.
+# An absent or empty file exports nothing.
 
 load_gomodauth() {
 	[ -s "$1" ] || return 0
 	unset gomodauth_private gomodauth_count gomodauth_name gomodauth_address
+	# A loop that reads the file itself ends in the same way at a read error and at
+	# the end of the file. set -e does not help: it is off on the left of a &&.
+	if ! gomodauth_text=$(cat -- "$1" 2>/dev/null); then
+		echo "gomodauth: cannot read the file $1" >&2
+		return 1
+	fi
+	gomodauth_newline='
+'
 	gomodauth_n=0
-	while IFS= read -r gomodauth_line || [ -n "$gomodauth_line" ]; do
+	while [ -n "$gomodauth_text" ]; do
+		gomodauth_line=${gomodauth_text%%"$gomodauth_newline"*}
+		gomodauth_text=${gomodauth_text#"$gomodauth_line"}
+		gomodauth_text=${gomodauth_text#"$gomodauth_newline"}
 		gomodauth_n=$((gomodauth_n + 1))
 		[ -n "$gomodauth_line" ] || continue
 		gomodauth_line=${gomodauth_line#export }
@@ -49,7 +61,7 @@ load_gomodauth() {
 			return 1
 			;;
 		esac
-	done <"$1"
+	done
 
 	if [ -n "${gomodauth_count+set}${gomodauth_name+set}${gomodauth_address+set}" ]; then
 		if [ "${gomodauth_count-}" != 1 ]; then

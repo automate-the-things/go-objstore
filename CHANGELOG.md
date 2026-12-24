@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - ci: the SDK Tests (go) and Integration jobs grant buildx bake the fs read of the out-of-tree module-auth secret (BUILDX_BAKE_ENTITLEMENTS_FS=0 in the job env; the Makefile never sets it); deps: cel.dev/expr v0.26.0
 - labstrings: the releasability rules load from the LABSTRINGS_PATTERNS file at test time; no rule or match is printed (IS-31)
 - deps: `golang.org/x/mod` v0.43.0 and `golang.org/x/text` v0.44.0 in the root module; `golang.org/x/text` v0.44.0 and the in-repo `go-objstore` require at v0.9.1-alpha (still replaced locally) in `backup` and `api/sdks/go`, so `make deps-check` passes
+- **Upgrade:** build: the module credential file (`MODULE_ENV_FILE`, the BuildKit secret `gomodauth`) accepts only a rewrite with https addresses; an earlier release documented a base with `http://`, which sends the token in clear text. Change the base of `GIT_CONFIG_KEY_0` to `https://`, set `GIT_CONFIG_VALUE_0` to the https address of the modules, and check that the server answers on https. For example: `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/.insteadOf`, `GIT_CONFIG_VALUE_0=https://<host>/`, one per line. Without the change the build stops with the message `gomodauth: GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base> that starts with https:// and has no control character` (#293)
 
 ### Fixed
 
