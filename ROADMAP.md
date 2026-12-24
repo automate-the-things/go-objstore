@@ -52,6 +52,7 @@ Its only first-party dependency is go-enclave.
 - **dispersal-retention** — lifecycle and retention rules for dispersed objects, with a minimum-retention lock — [#332](../../issues/332) — open
 - **retrievability-proofs** — a backend proves that it still holds a block — [#333](../../issues/333) — open
 - **sbom** — a signed CycloneDX SBOM per released artifact and a licence check on every PR — [#345](../../issues/345) — open
+- **tls13-only** — every connection is TLS 1.3 and nothing selects a version — [#346](../../issues/346) — open
 - **docs-match-main** — the SPEC statuses, feature folders, README, API and SDK reference and operator guides describe what main does today — [#351](../../issues/351) — open
 
 ## Future
