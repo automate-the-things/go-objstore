@@ -521,9 +521,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	if err != nil {
 		return nil, err
 	}
-	name := rootName(key)
-	path := filepath.Join(l.path, name)
-	file, err := root.Open(name)
+	file, err := root.Open(rootName(key))
 	if err != nil {
 		// Don't log "not found" errors - these are expected during initialization
 		// and should be handled by the caller. Only return a wrapped error.
@@ -535,13 +533,26 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		return nil, err
 	}
 
+	reader, err := l.objectReader(ctx, key, file)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return reader, nil
+}
+
+// objectReader returns the content of key from its open data file, decrypted
+// when the store encrypts at rest. Closing the reader closes the file; after
+// an error the caller closes it.
+func (l *Local) objectReader(ctx context.Context, key string, file *os.File) (io.ReadCloser, error) {
+	path := filepath.Join(l.path, rootName(key))
+
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
 	if l.atRestEncrypterFactory != nil {
 		var err error
 		encrypter, err = l.atRestEncrypterFactory.GetEncrypter("")
 		if err != nil {
-			_ = file.Close()
 			return nil, fmt.Errorf("failed to get encrypter: %w", err)
 		}
 	}
@@ -550,12 +561,11 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	if encrypter != nil {
 		decryptedData, err := encrypter.Decrypt(ctx, file)
 		if err != nil {
-			_ = file.Close()
 			return nil, fmt.Errorf("decryption failed: %w", err)
 		}
 		// Note: file will be closed when decryptedData is closed
 		// Get file size for logging
-		info, err := root.Stat(name)
+		info, err := file.Stat()
 		if err == nil {
 			sizeStr := formatBytes(info.Size())
 			log.Printf("[LOCAL] ✓ GET '%s' ← %s (%s, decrypted)", key, path, sizeStr)
@@ -705,6 +715,17 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	}
 	defer release()
 
+	if err := l.checkRevision(key, lastModified); err != nil {
+		return err
+	}
+	return l.deleteLocked(key)
+}
+
+// checkRevision returns nil when key still is the revision last modified at
+// lastModified, an error that wraps common.ErrKeyNotFound when it is gone, and
+// one that wraps common.ErrObjectChanged when it is another. The caller holds
+// the key's lock and the exclusive store lock.
+func (l *Local) checkRevision(key string, lastModified time.Time) error {
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
@@ -728,7 +749,7 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if current == nil || !current.LastModified.Equal(lastModified) {
 		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
 	}
-	return l.deleteLocked(key)
+	return nil
 }
 
 // ObservedMetadata returns key's metadata as a listing reports it: the

@@ -26,12 +26,27 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
-type mockArchiver struct{ keys []string }
+// mockArchiver keeps what it is given, so an archived object can be read back.
+type mockArchiver struct {
+	keys   []string
+	bodies map[string][]byte
+}
 
 func (m *mockArchiver) Put(key string, r io.Reader) error {
 	m.keys = append(m.keys, key)
-	_, _ = io.Copy(io.Discard, r)
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	if m.bodies == nil {
+		m.bodies = make(map[string][]byte)
+	}
+	m.bodies[key] = data
 	return nil
+}
+
+func (m *mockArchiver) GetWithContext(_ context.Context, key string) (io.ReadCloser, error) {
+	return io.NopCloser(bytes.NewReader(m.bodies[key])), nil
 }
 
 func TestLifecycle_Process_Delete(t *testing.T) {
