@@ -98,6 +98,14 @@ func (s *metadataStorage) Archive(key string, dest common.Archiver) error {
 	return s.mockStorage.Archive(key, dest)
 }
 
+// ArchiveIfUnmodified checks as mockStorage does, then archives as Archive does.
+func (s *metadataStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dest common.Archiver) error {
+	if err := s.mockStorage.ArchiveIfUnmodified(ctx, key, lastModified, dest); err != nil {
+		return err
+	}
+	return s.Archive(key, dest)
+}
+
 func (s *metadataStorage) AddPolicy(policy common.LifecyclePolicy) error {
 	return s.mockStorage.AddPolicy(policy)
 }
