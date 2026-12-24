@@ -405,8 +405,14 @@ func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
 	return func() { _ = file.Close() }, nil
 }
 
+// Rename replaces dst with src and syncs the directory of dst, so the change
+// survives a crash. When only the sync fails, dst is already replaced.
 func (lfs *localFileSystem) Rename(src, dst string) error {
-	return lfs.root.Rename(rootName(src), rootName(dst))
+	name := rootName(dst)
+	if err := lfs.root.Rename(rootName(src), name); err != nil {
+		return err
+	}
+	return syncDir(lfs.root, filepath.Dir(name))
 }
 
 // localFile wraps os.File to implement common.LifecycleFile
