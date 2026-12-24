@@ -239,7 +239,7 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		l.lifecycleManager = NewLifecycleManager()
 	case "persistent":
 		// Use persistent lifecycle manager with storagefs
-		if err := l.requirePolicyFileMoved(root, policyFile); err != nil {
+		if err := l.requirePolicyFileMoved(root, policyFile, settings["lifecyclePolicyFile"]); err != nil {
 			return err
 		}
 		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
@@ -290,14 +290,37 @@ var errFormerPolicyFileIsObject = errors.New("the file with the former policy fi
 // A file with a metadata sidecar is an object: this store writes one beside
 // every object, and never wrote one beside a policy file. A client may store
 // such an object at any time, so it is logged and does not stop the store.
-func (l *Local) requirePolicyFileMoved(root *os.Root, policyFile string) error {
-	former, ok := strings.CutPrefix(policyFile, common.LifecyclePolicyDir+"/")
-	if !ok {
-		return nil // the default name, which did not change
+//
+// setting is the name as configured. Where a backslash does not separate
+// directories, former releases took it as part of the file name, so a setting
+// with one has a second former name.
+func (l *Local) requirePolicyFileMoved(root *os.Root, policyFile, setting string) error {
+	var formerNames []string
+	// The default name did not change.
+	if former, ok := strings.CutPrefix(policyFile, common.LifecyclePolicyDir+"/"); ok {
+		formerNames = append(formerNames, former)
+	}
+	if filepath.Separator != '\\' && strings.Contains(setting, `\`) {
+		formerNames = append(formerNames, rootName(setting))
+	}
+	if len(formerNames) == 0 {
+		return nil
 	}
 	if exists, err := fileExists(root, policyFile); err != nil || exists {
 		return err
 	}
+	for _, former := range formerNames {
+		if err := l.refuseFormerPolicyFile(root, policyFile, former); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseFormerPolicyFile returns an error when a file that is not an object
+// has the former name of the lifecycle policy file policyFile, and logs a
+// warning when an object has it.
+func (l *Local) refuseFormerPolicyFile(root *os.Root, policyFile, former string) error {
 	exists, err := fileExists(root, former)
 	if err != nil || !exists {
 		return err

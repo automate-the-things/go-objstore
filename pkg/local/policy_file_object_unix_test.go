@@ -74,3 +74,51 @@ func TestLocal_ConfigureObjectUnderFormerPolicyName(t *testing.T) {
 		t.Errorf("Configure() without the sidecar = %v, want ErrInvalidArgument", err)
 	}
 }
+
+// TestLocal_ConfigureFormerPolicyNameWithBackslash: a former release took a
+// backslash in the setting as part of the file name. A policy file it left
+// under that name stops the start, and an object there only logs a warning.
+func TestLocal_ConfigureFormerPolicyNameWithBackslash(t *testing.T) {
+	for _, tc := range []struct{ setting, former, moved string }{
+		{`a\b.json`, `a\b.json`, ".tmp-lifecycle/a/b.json"},
+		{`./conf/a\b.json`, `conf/a\b.json`, ".tmp-lifecycle/conf/a/b.json"},
+		{`.\` + common.LifecyclePolicyFile, `.\` + common.LifecyclePolicyFile, common.LifecyclePolicyFile},
+	} {
+		t.Run(tc.setting, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, tc.former)
+			if err := os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(`{"policies":[]}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+
+			refused := new(Local)
+			err := refused.Configure(policySettings(dir, tc.setting), noCreds)
+			refused.Close()
+			if !errors.Is(err, common.ErrInvalidArgument) {
+				t.Fatalf("Configure() = %v, want ErrInvalidArgument", err)
+			}
+			for _, name := range []string{tc.former, tc.moved} {
+				if !strings.Contains(err.Error(), strconv.Quote(name)) {
+					t.Errorf("Configure() = %v, want it to name %q", err, name)
+				}
+			}
+
+			if err := os.WriteFile(path+metadataSuffix, []byte("{}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			logged := newPassRecorder()
+			l := new(Local)
+			l.SetLogger(logged)
+			if err := l.Configure(policySettings(dir, tc.setting), noCreds); err != nil {
+				t.Fatalf("Configure() with an object under the former name = %v", err)
+			}
+			l.Close()
+			if len(logged.warnings) != 1 {
+				t.Errorf("logged warnings %v, want one", logged.warnings)
+			}
+		})
+	}
+}
