@@ -332,6 +332,9 @@ func (c *GRPCClient) AddPolicy(ctx context.Context, policy common.LifecyclePolic
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
+	if err := requireWholeSeconds(policy.Retention); err != nil {
+		return err
+	}
 
 	req := &objstorepb.AddPolicyRequest{
 		Policy: lifecyclePolicyToProto(&policy),
