@@ -172,7 +172,7 @@ query() { # name, the reason --held must print, may be empty
 }
 
 # A reason that echo would take as an option or as an escape is printed as it is.
-for reason in -n -e -neE 'a\tb\\c \c d\'; do
+for reason in -n -e -neE "a\\tb\\\\c \\c d\\"; do
 	accepted "the reason $reason" "// held: $reason" "$reason"
 	query "the reason $reason" "$reason"
 done
