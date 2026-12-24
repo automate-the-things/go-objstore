@@ -833,8 +833,10 @@ deps-check:
 	@./scripts/deps-check.sh
 
 .PHONY: lint-gates
-## lint-gates: The tree-wide gates: VERSION consistency and go mod verify for every module
+## lint-gates: The tree-wide gates: VERSION consistency, the deps-check tests and go mod verify for every module
 lint-gates: version-check
+	@echo "$(CYAN)→ scripts/deps-check_test.sh$(RESET)"
+	@./scripts/deps-check_test.sh
 	@for m in . $(NESTED_MODULES); do \
 		echo "$(CYAN)→ go mod verify in $$m$(RESET)"; \
 		(cd $$m && $(GO) mod verify) || exit 1; \
