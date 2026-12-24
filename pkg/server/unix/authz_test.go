@@ -19,9 +19,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -95,57 +101,39 @@ func TestUnixAuthorizationEnforced(t *testing.T) {
 	})
 }
 
-// TestUnixPutOverwriteAction verifies a put to an existing key needs the
-// overwrite action as well as write (#238), and that a denied overwrite
-// leaves the stored bytes unchanged.
-func TestUnixPutOverwriteAction(t *testing.T) {
-	put := func(t *testing.T, handler *Handler, key, data string) *Response {
-		t.Helper()
-		params, err := json.Marshal(PutParams{Key: key, Data: base64.StdEncoding.EncodeToString([]byte(data))})
-		if err != nil {
-			t.Fatalf("marshal params: %v", err)
-		}
-		return handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodPut, Params: params, ID: 1})
-	}
-	newHandler := func(t *testing.T, actions []string) (*Handler, *MockStorage) {
-		t.Helper()
-		storage := NewMockStorage()
-		_ = createTestHandler(t, storage)
-		authz := adapters.NewRBACAuthorizer(map[string][]string{"reader": actions})
-		return NewHandler("", &mockLogger{}, readerAuthenticator{}, authz), storage
-	}
+// rpcAnswers are the refusals of a put over the Unix socket.
+var rpcAnswers = servertest.Answers{
+	Taken:       strconv.Itoa(int(jsonrpc.CodeAlreadyExists)),
+	Unsupported: strconv.Itoa(int(jsonrpc.CodeUnimplemented)),
+	Forbidden:   strconv.Itoa(int(ErrCodeForbidden)),
+}
 
-	t.Run("write only: new key stored, existing key forbidden", func(t *testing.T) {
-		handler, storage := newHandler(t, []string{adapters.ActionRead, adapters.ActionWrite})
-		if resp := put(t, handler, "snap", "original"); resp.Error != nil {
-			t.Fatalf("first put failed: %+v", resp.Error)
-		}
-		resp := put(t, handler, "snap", "replaced")
-		if resp.Error == nil || resp.Error.Code != ErrCodeForbidden {
-			t.Fatalf("overwrite put = %+v, want forbidden", resp.Error)
-		}
-		if got := string(storage.objects["snap"]); got != "original" {
-			t.Errorf("stored bytes = %q, want %q", got, "original")
+// unixPutRequest returns the request that puts body at key.
+func unixPutRequest(key, body string) *Request {
+	params, err := json.Marshal(PutParams{
+		Key:      key,
+		Data:     base64.StdEncoding.EncodeToString([]byte(body)),
+		Metadata: &MetadataParams{ContentType: servertest.ContentType},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return &Request{JSONRPC: jsonRPCVersion, Method: MethodPut, Params: params, ID: 1}
+}
+
+// TestUnixPut_WriteOnly: only a caller with write and overwrite can
+// replace an object.
+func TestUnixPut_WriteOnly(t *testing.T) {
+	servertest.Run(t, rpcAnswers, func(_ *testing.T, _ common.Storage, authz adapters.Authorizer) servertest.Put {
+		handler := NewHandler("", &mockLogger{}, readerAuthenticator{}, authz)
+		return func(key, body string) string {
+			resp := handler.Handle(context.Background(), unixPutRequest(key, body))
+			if resp.Error == nil {
+				return servertest.Stored
+			}
+			return strconv.Itoa(int(resp.Error.Code))
 		}
 	})
-
-	for name, actions := range map[string][]string{
-		"overwrite granted": {adapters.ActionRead, adapters.ActionWrite, adapters.ActionOverwrite},
-		"wildcard":          {"*"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			handler, storage := newHandler(t, actions)
-			if resp := put(t, handler, "snap", "original"); resp.Error != nil {
-				t.Fatalf("first put failed: %+v", resp.Error)
-			}
-			if resp := put(t, handler, "snap", "replaced"); resp.Error != nil {
-				t.Fatalf("overwrite put failed: %+v", resp.Error)
-			}
-			if got := string(storage.objects["snap"]); got != "replaced" {
-				t.Errorf("stored bytes = %q, want %q", got, "replaced")
-			}
-		})
-	}
 }
 
 // changingAuthenticator returns a principal with the write role on its first
@@ -166,27 +154,24 @@ func (a *changingAuthenticator) AuthenticateHTTP(_ context.Context, _ *http.Requ
 // TestUnixPutUsesOnePrincipal verifies the write and the overwrite check of a
 // put use the same principal: the authenticator runs once per request.
 func TestUnixPutUsesOnePrincipal(t *testing.T) {
-	storage := NewMockStorage()
+	storage := servertest.NewLocal(t, t.TempDir())
 	_ = createTestHandler(t, storage)
-	storage.objects["snap"] = []byte("original")
+	if err := storage.PutWithMetadata(context.Background(), "snap", strings.NewReader("original"),
+		&common.Metadata{ContentType: "text/original"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
 	authn := &changingAuthenticator{}
 	handler := NewHandler("", &mockLogger{}, authn, adapters.NewRBACAuthorizer(map[string][]string{
 		"writer":     {adapters.ActionWrite},
 		"overwriter": {adapters.ActionOverwrite},
 	}))
-	params, err := json.Marshal(PutParams{Key: "snap", Data: base64.StdEncoding.EncodeToString([]byte("replaced"))})
-	if err != nil {
-		t.Fatalf("marshal params: %v", err)
-	}
 
-	resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodPut, Params: params, ID: 1})
-	if resp.Error == nil || resp.Error.Code != ErrCodeForbidden {
-		t.Errorf("put = %+v, want forbidden", resp.Error)
+	resp := handler.Handle(context.Background(), unixPutRequest("snap", "replaced"))
+	if resp.Error == nil || resp.Error.Code != jsonrpc.CodeAlreadyExists {
+		t.Errorf("put = %+v, want already exists", resp.Error)
 	}
 	if authn.calls != 1 {
 		t.Errorf("authenticator calls = %d, want 1", authn.calls)
 	}
-	if got := string(storage.objects["snap"]); got != "original" {
-		t.Errorf("stored bytes = %q, want %q", got, "original")
-	}
+	conditionaltest.RequireObject(t, storage, "snap", "original", "text/original")
 }

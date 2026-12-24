@@ -18,7 +18,9 @@ import (
 	"testing"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -217,36 +219,32 @@ func TestIsPublicAuthzMethod_ExactServicePrefix(t *testing.T) {
 	}
 }
 
-// TestPut_OverwriteNeedsOverwriteAction: the single-request Put to an existing
-// key needs the overwrite action; a write-only role gets PermissionDenied and
-// the stored bytes stay unchanged.
-func TestPut_OverwriteNeedsOverwriteAction(t *testing.T) {
-	cases := []struct {
-		name      string
-		perms     []string
-		overwrite codes.Code
-		want      string
-	}{
-		{"write only", []string{adapters.ActionRead, adapters.ActionWrite}, codes.PermissionDenied, "original"},
-		{"overwrite", []string{adapters.ActionRead, adapters.ActionWrite, adapters.ActionOverwrite}, codes.OK, "replaced"},
-		{"wildcard", []string{"*"}, codes.OK, "replaced"},
+// grpcAnswers are the refusals of a put over gRPC.
+var grpcAnswers = servertest.Answers{
+	Taken:       codes.AlreadyExists.String(),
+	Unsupported: codes.Unimplemented.String(),
+	Forbidden:   codes.PermissionDenied.String(),
+}
+
+// grpcAnswer turns the error of a put into a servertest answer.
+func grpcAnswer(err error) string {
+	if err == nil {
+		return servertest.Stored
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			client := startPutStreamServer(t, newMockStorage(),
-				WithAuthenticator(rolesAuthenticator{roles: []string{"r"}}),
-				WithAuthorizer(adapters.NewRBACAuthorizer(map[string][]string{"r": tc.perms})))
-			ctx := context.Background()
-			if _, err := client.Put(ctx, &objstorepb.PutRequest{Key: "snap", Data: []byte("original")}); err != nil {
-				t.Fatalf("Put new key: %v", err)
-			}
-			_, err := client.Put(ctx, &objstorepb.PutRequest{Key: "snap", Data: []byte("replaced")})
-			if status.Code(err) != tc.overwrite {
-				t.Fatalf("Put existing key = %v, want %v", err, tc.overwrite)
-			}
-			if got := string(getAll(t, client, "snap")); got != tc.want {
-				t.Fatalf("stored bytes = %q, want %q", got, tc.want)
-			}
-		})
-	}
+	return status.Code(err).String()
+}
+
+// TestPut_WriteOnly: only a caller with write and overwrite can
+// replace an object with Put.
+func TestPut_WriteOnly(t *testing.T) {
+	servertest.Run(t, grpcAnswers, func(t *testing.T, store common.Storage, authz adapters.Authorizer) servertest.Put {
+		client := startPutStreamServer(t, store,
+			WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}), WithAuthorizer(authz))
+		return func(key, body string) string {
+			_, err := client.Put(context.Background(), &objstorepb.PutRequest{
+				Key: key, Data: []byte(body), Metadata: &objstorepb.Metadata{ContentType: servertest.ContentType},
+			})
+			return grpcAnswer(err)
+		}
+	})
 }

@@ -548,11 +548,11 @@ func TestServers_RESTActionFromRouteNotKey(t *testing.T) {
 
 	t.Run("backup-agent_overwrite_refused", func(t *testing.T) {
 		// /api/v1/objects/a/archive/b addresses the same key as
-		// /objects/a/archive/b: the second PUT overwrites, which backup
-		// does not hold.
+		// /objects/a/archive/b. backup may write but not overwrite, and
+		// the key is taken.
 		for _, key := range []string{"/objects/a/archive/b", "/api/v1/objects/a/archive/b"} {
-			if code := restCall(t, s, "backup-agent", http.MethodPut, key, "replaced"); code != http.StatusForbidden {
-				t.Errorf("overwrite PUT %s as backup-agent = %d, want 403", key, code)
+			if code := restCall(t, s, "backup-agent", http.MethodPut, key, "replaced"); code != http.StatusConflict {
+				t.Errorf("overwrite PUT %s as backup-agent = %d, want 409", key, code)
 			}
 		}
 		req, err := http.NewRequest(http.MethodGet, "https://"+s.rest+"/objects/a/archive/b", nil)

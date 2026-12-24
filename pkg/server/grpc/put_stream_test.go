@@ -24,6 +24,8 @@ import (
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"google.golang.org/grpc"
@@ -285,51 +287,99 @@ func (a rolesAuthenticator) AuthenticateMTLS(context.Context, *tls.ConnectionSta
 	return &adapters.Principal{ID: "client", Roles: a.roles}, nil
 }
 
-// TestPutStream_OverwriteNeedsOverwriteAction checks a PutStream to an
-// existing key needs the overwrite action: a [read, write] role stores a new
-// key but is refused with PermissionDenied on an existing one, whose bytes
-// stay; a role with overwrite, or "*", replaces them.
-func TestPutStream_OverwriteNeedsOverwriteAction(t *testing.T) {
-	putStream := func(client objstorepb.ObjectStoreClient, key string, data []byte) error {
-		stream, err := client.PutStream(context.Background())
-		if err != nil {
-			return err
-		}
-		if err := stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Header{
-			Header: &objstorepb.PutStreamHeader{Key: key},
-		}}); err != nil {
+// TestPutStream_WriteOnly: only a caller with write and overwrite can
+// replace an object with PutStream.
+func TestPutStream_WriteOnly(t *testing.T) {
+	servertest.Run(t, grpcAnswers, func(t *testing.T, store common.Storage, authz adapters.Authorizer) servertest.Put {
+		client := startPutStreamServer(t, store,
+			WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}), WithAuthorizer(authz))
+		return func(key, body string) string {
+			stream, err := client.PutStream(context.Background())
+			if err != nil {
+				return grpcAnswer(err)
+			}
+			// A refusal can end the stream before the sends; CloseAndRecv has it.
+			_ = stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Header{
+				Header: &objstorepb.PutStreamHeader{Key: key, Metadata: &objstorepb.Metadata{ContentType: servertest.ContentType}},
+			}})
+			_ = stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Chunk{Chunk: []byte(body)}})
 			_, err = stream.CloseAndRecv()
-			return err
+			return grpcAnswer(err)
 		}
-		_ = stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Chunk{Chunk: data}})
-		_, err = stream.CloseAndRecv()
-		return err
-	}
+	})
+}
 
-	cases := []struct {
-		name      string
-		perms     []string
-		overwrite codes.Code
-		want      string
-	}{
-		{"write only", []string{adapters.ActionRead, adapters.ActionWrite}, codes.PermissionDenied, "original"},
-		{"overwrite", []string{adapters.ActionRead, adapters.ActionWrite, adapters.ActionOverwrite}, codes.OK, "replaced"},
-		{"wildcard", []string{"*"}, codes.OK, "replaced"},
+// signalCreator reports the end of every create to done, so a test can wait
+// for the handler's backend call.
+type signalCreator struct {
+	common.Storage
+	done chan error
+}
+
+func (s signalCreator) PutIfAbsent(ctx context.Context, key string, data io.Reader, md *common.Metadata) error {
+	err := s.Storage.(common.ConditionalPutter).PutIfAbsent(ctx, key, data, md)
+	s.done <- err
+	return err
+}
+
+// TestPutStream_WriteOnly_StoppedUploadPublishesNothing: a client that ends the
+// stream part way leaves the key absent.
+func TestPutStream_WriteOnly_StoppedUploadPublishesNothing(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	done := make(chan error, 1)
+	client := startPutStreamServer(t, signalCreator{store, done},
+		WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}),
+		WithAuthorizer(servertest.Authorizer(adapters.ActionWrite)))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	stream, err := client.PutStream(ctx)
+	if err != nil {
+		t.Fatalf("PutStream: %v", err)
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			client := startPutStreamServer(t, newMockStorage(),
-				WithAuthenticator(rolesAuthenticator{roles: []string{"r"}}),
-				WithAuthorizer(adapters.NewRBACAuthorizer(map[string][]string{"r": tc.perms})))
-			if err := putStream(client, "snap", []byte("original")); err != nil {
-				t.Fatalf("PutStream new key: %v", err)
-			}
-			if err := putStream(client, "snap", []byte("replaced")); status.Code(err) != tc.overwrite {
-				t.Fatalf("PutStream existing key = %v, want %v", err, tc.overwrite)
-			}
-			if got := string(getAll(t, client, "snap")); got != tc.want {
-				t.Fatalf("stored bytes = %q, want %q", got, tc.want)
-			}
-		})
+	for _, msg := range []*objstorepb.PutStreamRequest{
+		{Payload: &objstorepb.PutStreamRequest_Header{Header: &objstorepb.PutStreamHeader{Key: "dir/key"}}},
+		{Payload: &objstorepb.PutStreamRequest_Chunk{Chunk: testPayload(32 * 1024)}},
+	} {
+		if err := stream.Send(msg); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
 	}
+	// The response headers show that the server accepted the header message.
+	if _, err := stream.Header(); err != nil {
+		t.Fatalf("Header: %v", err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("the create succeeded on a stopped stream")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the create did not end with its stream")
+	}
+	conditionaltest.RequireAbsent(t, store, "dir/key")
+}
+
+// TestPutStream_WriteOnly_UnsupportedBackendLeavesBodyUnread: the refusal
+// arrives while the client has sent the header alone.
+func TestPutStream_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	client := startPutStreamServer(t, servertest.Plain(store),
+		WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}),
+		WithAuthorizer(servertest.Authorizer(adapters.ActionWrite)))
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := client.PutStream(ctx)
+	if err != nil {
+		t.Fatalf("PutStream: %v", err)
+	}
+	if err := stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Header{
+		Header: &objstorepb.PutStreamHeader{Key: "key"},
+	}}); err != nil {
+		t.Fatalf("Send: %v", err)
+	}
+	if err := stream.RecvMsg(&objstorepb.PutResponse{}); status.Code(err) != codes.Unimplemented {
+		t.Errorf("answer = %v, want %v", err, codes.Unimplemented)
+	}
+	conditionaltest.RequireAbsent(t, store, "key")
 }

@@ -204,8 +204,9 @@ func NewServer(config *ServerConfig) (*Server, error) {
 		resourceManager: resourceManager,
 		rateLimiter:     rateLimiter,
 	}
-	// The put tool's overwrite check uses the same authorizer as the gates.
+	// The put tool asks the same authorizer as the gates.
 	toolExecutor.authorizer = func() adapters.Authorizer { return s.config.Authorizer }
+	toolExecutor.logger = config.Logger
 	return s, nil
 }
 

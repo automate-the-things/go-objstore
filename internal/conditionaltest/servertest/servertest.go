@@ -30,7 +30,7 @@ import (
 )
 
 // Role is the role the server's authenticator must give every caller.
-const Role = "caller"
+const Role = "reader"
 
 // ContentType is the content type every put must send.
 const ContentType = "text/plain"
@@ -77,8 +77,11 @@ func InitFacade(t *testing.T, backends map[string]common.Storage) {
 	}
 }
 
-// plainStorage hides every optional capability of the store it wraps.
-type plainStorage struct{ common.Storage }
+// Plain returns store without its optional capabilities, so it has no atomic
+// create.
+func Plain(store common.Storage) common.Storage {
+	return struct{ common.Storage }{store}
+}
 
 // Run tests the put path that start builds. start gets the facade's default
 // backend and must give the server authz as its authorizer and an authenticator
@@ -125,7 +128,7 @@ func Run(t *testing.T, want Answers, start func(t *testing.T, store common.Stora
 	t.Run("UnsupportedBackendRefused", func(t *testing.T) {
 		store := NewLocal(t, t.TempDir())
 		seed(t, store)
-		put := serve(t, plainStorage{store}, adapters.ActionWrite)
+		put := serve(t, Plain(store), adapters.ActionWrite)
 		expect(t, put(key, "new"), want.Unsupported)
 		conditionaltest.RequireObject(t, store, key, "original", "text/original")
 		expect(t, put("absent", "new"), want.Unsupported)
@@ -136,7 +139,7 @@ func Run(t *testing.T, want Answers, start func(t *testing.T, store common.Stora
 		store := NewLocal(t, t.TempDir())
 		seed(t, store)
 		// The plain put needs no capability.
-		put := serve(t, plainStorage{store}, adapters.ActionWrite, adapters.ActionOverwrite)
+		put := serve(t, Plain(store), adapters.ActionWrite, adapters.ActionOverwrite)
 		expect(t, put(key, "new"), Stored)
 		conditionaltest.RequireObject(t, store, key, "new", ContentType)
 	})
