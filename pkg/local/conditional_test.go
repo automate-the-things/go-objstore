@@ -221,6 +221,69 @@ func TestPutIfAbsentStoppedUpload(t *testing.T) {
 	}
 }
 
+// endlessReader never ends. It cancels a context at the third read and fails
+// the test's put, instead of filling the disk, if the reads go on after that.
+type endlessReader struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+var errReadOn = errors.New("read on after the cancel")
+
+func (r *endlessReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads == 3 {
+		r.cancel()
+	}
+	if r.reads > 3 {
+		return 0, errReadOn
+	}
+	return copy(p, "body"), nil
+}
+
+// TestPutCanceledStopsReading: a canceled put or create stops at the next read
+// with the error of the context. What was stored stays, and nothing else is
+// left.
+func TestPutCanceledStopsReading(t *testing.T) {
+	puts := map[string]func(*Local, context.Context, string, io.Reader) error{
+		"put": func(l *Local, ctx context.Context, key string, r io.Reader) error {
+			return l.PutWithMetadata(ctx, key, r, textMeta("text/new"))
+		},
+		"create": func(l *Local, ctx context.Context, key string, r io.Reader) error {
+			return l.PutIfAbsent(ctx, key, r, textMeta("text/new"))
+		},
+	}
+	for name, put := range puts {
+		for _, encrypted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/encrypted=%v", name, encrypted), func(t *testing.T) {
+				dir := t.TempDir()
+				l := newConfigured(t, dir)
+				if encrypted {
+					l.SetAtRestEncrypterFactory(&mockEncrypterFactory{
+						defaultKeyID: "k1",
+						encrypters:   map[string]common.Encrypter{"k1": &mockEncrypter{algorithm: "XOR", keyID: "k1"}},
+					})
+				}
+				if err := l.PutWithMetadata(context.Background(), condKey, strings.NewReader("old"), textMeta("text/old")); err != nil {
+					t.Fatal(err)
+				}
+				// A create of the stored key would not read at all.
+				key := condKey
+				if name == "create" {
+					key = "dir/new"
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if err := put(l, ctx, key, &endlessReader{cancel: cancel}); !errors.Is(err, context.Canceled) {
+					t.Errorf("%s = %v, want %v", name, err, context.Canceled)
+				}
+				conditionaltest.RequireObject(t, l, condKey, "old", "text/old")
+				requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
+			})
+		}
+	}
+}
+
 func TestPutIfAbsentAfterKilledUpload(t *testing.T) {
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
