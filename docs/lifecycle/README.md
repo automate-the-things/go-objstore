@@ -103,6 +103,8 @@ Each `policy apply` examines only the first 1000 objects of the store, across al
 0 2 * * * /usr/local/bin/objstore --backend-path /var/lib/objstore policy apply
 ```
 
+Use this form only when no other process writes to the directory. While a server runs on it, use `--server` instead: see [One writing process per directory](user.md#one-writing-process-per-directory).
+
 **Programmatic Usage**:
 ```go
 local, _ := factory.NewStorage("local", map[string]string{

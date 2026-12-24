@@ -35,6 +35,8 @@ Provider rules count in days, with a minimum of one. `s3` and `gcs` round a rete
 
 For `local` and `memory`, each policy is compared with the objects under its prefix. An object older than `Retention` is deleted, or copied to `Destination`. Archiving copies: the source object stays.
 
+The lock on an object belongs to one `local` backend instance and is not shared between processes. A directory therefore has [one writing process](user.md#one-writing-process-per-directory).
+
 Application happens in three ways:
 
 - An apply request to a server, or `objstore policy apply`. One object's failure does not stop the others.
