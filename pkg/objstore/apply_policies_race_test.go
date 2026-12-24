@@ -91,18 +91,14 @@ func TestApplyPolicies_KeepsReplacementWrittenBeforeDelete(t *testing.T) {
 			result, err := ApplyPolicies(context.Background(), "", func(_, _ string, err error) {
 				failures = append(failures, err)
 			})
-			if err != nil {
-				t.Fatal(err)
+			if errors.Is(err, common.ErrNotSupported) != tt.unsupported || (err != nil && !tt.unsupported) {
+				t.Fatalf("ApplyPolicies error = %v, want ErrNotSupported: %v", err, tt.unsupported)
 			}
 			if result.ObjectsProcessed != 0 {
 				t.Errorf("ObjectsProcessed = %d, want 0", result.ObjectsProcessed)
 			}
-			if !tt.unsupported && len(failures) != 0 {
+			if len(failures) != 0 {
 				t.Errorf("failures = %v, want none", failures)
-			}
-			if tt.unsupported && (len(failures) != 1 || !errors.Is(failures[0], errors.ErrUnsupported) ||
-				!strings.Contains(failures[0].Error(), "cannot delete conditionally")) {
-				t.Errorf("failures = %v, want one that names the missing conditional delete", failures)
 			}
 
 			r, err := mem.Get("a")

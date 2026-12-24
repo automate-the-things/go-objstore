@@ -17,10 +17,7 @@ package s3
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
-	"net/http"
 	"strings"
 	"time"
 
@@ -165,35 +162,6 @@ func (s *S3) DeleteWithContext(ctx context.Context, key string) error {
 		Key:    aws.String(key),
 	})
 	return err
-}
-
-// DeleteIfMatch deletes key only if its ETag is still etag, the value a listing
-// or GetMetadata reported, quotes included. The service checks and deletes in
-// one step (If-Match). An object replaced since returns an error that wraps
-// common.ErrObjectChanged, a missing one common.ErrKeyNotFound, and an empty
-// etag is refused with common.ErrInvalidArgument.
-func (s *S3) DeleteIfMatch(ctx context.Context, key, etag string) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	if etag == "" {
-		return fmt.Errorf("%w: no ETag to delete %s by", common.ErrInvalidArgument, key)
-	}
-	// This SDK version has no IfMatch field on DeleteObjectInput. The header
-	// is set before Send, which signs it.
-	req, _ := s.svc.DeleteObjectRequest(&s3.DeleteObjectInput{
-		Bucket: aws.String(s.bucket),
-		Key:    aws.String(key),
-	})
-	req.SetContext(ctx)
-	req.HTTPRequest.Header.Set("If-Match", etag)
-	err := req.Send()
-	var answer interface{ StatusCode() int }
-	if errors.As(err, &answer) &&
-		(answer.StatusCode() == http.StatusPreconditionFailed || answer.StatusCode() == http.StatusConflict) {
-		return fmt.Errorf("%w: %s: %w", common.ErrObjectChanged, key, err)
-	}
-	return objectError(err, key)
 }
 
 // Exists checks if an object exists in the backend. A missing key gives
