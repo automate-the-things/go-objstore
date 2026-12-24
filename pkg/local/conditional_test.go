@@ -308,7 +308,8 @@ func TestPutIfAbsentAfterKilledUpload(t *testing.T) {
 }
 
 // TestPutIfAbsentThroughDirSymlink: a create below a symlink to a directory of
-// the store keeps the symlink, and so the objects a reader finds through it.
+// the store is refused and changes nothing. A reader still finds the objects
+// through the symlink, and a delete keeps it.
 func TestPutIfAbsentThroughDirSymlink(t *testing.T) {
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
@@ -320,19 +321,16 @@ func TestPutIfAbsentThroughDirSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := l.PutIfAbsent(ctx, "link/key", strings.NewReader("body"), textMeta("text/a")); err != nil {
-		t.Fatalf("PutIfAbsent: %v", err)
-	}
-	conditionaltest.RequireObject(t, l, "link/key", "body", "text/a")
+	requireRefusedKey(t, l.PutIfAbsent(ctx, "link/key", strings.NewReader("body"), textMeta("text/a")))
+	requireRefusedKey(t, l.PutIfAbsent(ctx, "link/a/b/key", conditionaltest.FailingReader(10), nil))
+	requireRefusedKey(t, l.PutIfAbsent(ctx, "link/sibling", strings.NewReader("body"), nil))
+	requireFiles(t, dir, "link", "real", "real/sibling", "real/sibling"+metadataSuffix)
 	conditionaltest.RequireObject(t, l, "link/sibling", "sibling", "text/s")
 
-	// A failed create removes the directories it made and not the symlink.
-	if err := l.PutIfAbsent(ctx, "link/a/b/key", conditionaltest.FailingReader(10), nil); !errors.Is(err, conditionaltest.ErrReader) {
-		t.Fatalf("PutIfAbsent = %v, want %v", err, conditionaltest.ErrReader)
+	// The delete of a key below the symlink does not remove the symlink.
+	if err := l.Put("real/key", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
 	}
-	requireFiles(t, dir, "link", "real", "real/key", "real/key"+metadataSuffix, "real/sibling", "real/sibling"+metadataSuffix)
-
-	// Nor does the delete of a key below the symlink remove it.
 	if err := l.Delete("link/key"); err != nil {
 		t.Fatal(err)
 	}
