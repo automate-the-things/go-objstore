@@ -14,6 +14,7 @@
 package objstore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -28,16 +29,18 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
-// recordingArchiver records the keys archived to it and fails the keys in
-// fail.
+// recordingArchiver records the keys archived to it with their content, gives
+// the content back, and fails the keys in fail.
 type recordingArchiver struct {
-	mu   sync.Mutex
-	keys []string
-	fail map[string]error
+	mu     sync.Mutex
+	keys   []string
+	stored map[string][]byte
+	fail   map[string]error
 }
 
 func (r *recordingArchiver) Put(key string, data io.Reader) error {
-	if _, err := io.Copy(io.Discard, data); err != nil {
+	content, err := io.ReadAll(data)
+	if err != nil {
 		return err
 	}
 	if err := r.fail[key]; err != nil {
@@ -46,7 +49,21 @@ func (r *recordingArchiver) Put(key string, data io.Reader) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.keys = append(r.keys, key)
+	if r.stored == nil {
+		r.stored = make(map[string][]byte)
+	}
+	r.stored[key] = content
 	return nil
+}
+
+func (r *recordingArchiver) GetWithContext(_ context.Context, key string) (io.ReadCloser, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	content, ok := r.stored[key]
+	if !ok {
+		return nil, common.ErrKeyNotFound
+	}
+	return io.NopCloser(bytes.NewReader(content)), nil
 }
 
 // rewritingLister rewrites key, without a sidecar and at the same size,

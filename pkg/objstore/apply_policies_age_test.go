@@ -26,8 +26,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
 
-// agelessStore lists every object without a modification time and deletes
-// whatever a pass asks it to.
+// agelessStore lists every object without a modification time and deletes and
+// archives whatever a pass asks it to.
 type agelessStore struct{ common.Storage }
 
 func (a agelessStore) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
@@ -45,6 +45,10 @@ func (a agelessStore) ListWithOptions(ctx context.Context, opts *common.ListOpti
 
 func (a agelessStore) DeleteIfUnmodified(ctx context.Context, key string, _ time.Time) error {
 	return a.DeleteWithContext(ctx, key)
+}
+
+func (a agelessStore) ArchiveIfUnmodified(_ context.Context, key string, _ time.Time, destination common.Archiver) error {
+	return a.Archive(key, destination)
 }
 
 // TestApplyPolicies_SkipsObjectWithoutAge: an object listed without a

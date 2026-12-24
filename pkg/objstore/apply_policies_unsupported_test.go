@@ -165,27 +165,31 @@ func TestApplyPolicies_AppliesPoliciesTheBackendCan(t *testing.T) {
 	}
 	mem := expiredObjects(t, policies, "logs/a", "data/a")
 
-	result, err := applyTo(t, &contentETagStore{Storage: mem})
-	wantNotSupported(t, err, "expire")
-	if strings.Contains(err.Error(), "keep-copy") {
+	result, err := applyTo(t, mem)
+	wantNotSupported(t, err, "keep-copy")
+	if strings.Contains(err.Error(), "expire") {
 		t.Errorf("error %q names the policy that was applied", err)
 	}
 	if result == nil || result.PoliciesCount != 2 || result.ObjectsProcessed != 1 {
 		t.Errorf("result = %+v, want two policies and one object", result)
 	}
-	if len(archiver.keys) != 1 || archiver.keys[0] != "data/a" {
-		t.Errorf("archived %v, want data/a", archiver.keys)
+	if len(archiver.keys) != 0 {
+		t.Errorf("archived %v, want nothing", archiver.keys)
 	}
-	wantStored(t, mem, map[string]bool{"logs/a": true, "data/a": true})
+	wantStored(t, mem, map[string]bool{"logs/a": false, "data/a": true})
 }
 
 // TestApplyPolicies_EncryptedBackendWithoutConditionalDelete: the encryption
-// wrapper does not hide that the store under it has no conditional delete, so
-// the pass ends before any listing.
+// wrapper does not hide that the store under it has neither a conditional
+// delete nor a conditional archive, so the pass ends before any listing.
 func TestApplyPolicies_EncryptedBackendWithoutConditionalDelete(t *testing.T) {
 	for name, depth := range map[string]int{"wrapped once": 1, "wrapped twice": 2} {
 		t.Run(name, func(t *testing.T) {
-			mem := expiredObjects(t, []common.LifecyclePolicy{{ID: "expire", Retention: 1, Action: "delete"}}, "a")
+			archiver := &recordingArchiver{}
+			mem := expiredObjects(t, []common.LifecyclePolicy{
+				{ID: "expire", Prefix: "logs/", Retention: 1, Action: "delete"},
+				{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver},
+			}, "logs/a", "data/a")
 			inner := &contentETagStore{Storage: mem}
 			var backend common.Storage = inner
 			for range depth {
@@ -194,13 +198,17 @@ func TestApplyPolicies_EncryptedBackendWithoutConditionalDelete(t *testing.T) {
 
 			result, err := applyTo(t, backend)
 			wantNotSupported(t, err, "expire")
-			if result == nil || result.ObjectsProcessed != 0 {
-				t.Errorf("result = %+v, want no object", result)
+			wantNotSupported(t, err, "keep-copy")
+			if result == nil || result.PoliciesCount != 2 || result.ObjectsProcessed != 0 {
+				t.Errorf("result = %+v, want two policies and no object", result)
 			}
 			if inner.listings != 0 {
 				t.Errorf("the store saw %d listings, want none", inner.listings)
 			}
-			wantStored(t, mem, map[string]bool{"a": true})
+			if len(archiver.keys) != 0 {
+				t.Errorf("archived %v, want nothing", archiver.keys)
+			}
+			wantStored(t, mem, map[string]bool{"logs/a": true, "data/a": true})
 		})
 	}
 }
