@@ -2,8 +2,8 @@
 # <Dockerfile>.dockerignore in preference to a root .dockerignore).
 #
 # Everything is excluded, then exactly what the stages read is re-admitted:
-# the toolchain's inputs (every module's go.mod/go.sum and the tool installer
-# with its pins), and for the integration stage the Go sources of the root
+# the toolchain's inputs (every module's go.mod/go.sum, the tool installer
+# with its pins and the credential reader), and for the integration stage the Go sources of the root
 # module's api/proto, cmd, pkg and internal trees and of the integration
 # suite. The min-go stage, which is never an image, also reads the Go sources
 # of the nested modules, examples and tools, and its build script. Each stage
@@ -22,6 +22,7 @@
 !examples/encryption/go.sum
 !scripts/tool-pins.sh
 !scripts/install-tools.sh
+!scripts/gomodauth.sh
 !api/proto/**/*.go
 !cmd/**/*.go
 !cmd/**/*.h
