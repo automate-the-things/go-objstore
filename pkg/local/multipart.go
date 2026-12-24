@@ -446,7 +446,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	}
 
 	var size int64
-	if err := l.writeObject(root, name, name, 0644, func(w io.Writer) error {
+	if err := l.writeObjectContext(ctx, root, name, name, 0644, func(w io.Writer) error {
 		n, werr := io.Copy(w, in)
 		size = n
 		return werr
