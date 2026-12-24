@@ -34,3 +34,6 @@
   store no longer removes the symlink (#238).
 - `local`: a create on a dangling symlink, or one whose lookup of the taken name
   fails, returns an error of its own and not "already exists" (#238).
+- QUIC: an upload without a `Content-Length` that is larger than the limit is
+  refused with 413. Before, the server stored the part up to the limit and
+  answered 201 (#238).

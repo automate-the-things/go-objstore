@@ -393,8 +393,9 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 		return
 	}
 
-	// Limit request body size
-	limitedReader := io.LimitReader(r.Body, h.maxRequestBodySize)
+	// Bound a body of unknown length. Past the limit the reader fails, so the
+	// backend stores nothing; an EOF there would store a prefix.
+	limitedReader := http.MaxBytesReader(w, r.Body, h.maxRequestBodySize)
 
 	// Extract metadata from headers
 	metadata := &common.Metadata{
@@ -413,6 +414,11 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 
 	// Store the object using facade
 	if err := h.storeObject(ctx, key, limitedReader, metadata); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		writeBackendError(ctx, w, err)
 		return
 	}
