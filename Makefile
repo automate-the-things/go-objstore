@@ -179,19 +179,20 @@ IT_CI_IMAGE = $(PROJECT_NAME)-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git d
 	git ls-files -oz --exclude-standard | xargs -0r sha256sum; } 2>/dev/null | sha256sum | cut -c1-16)
 # GO_IMAGE and GO_GLIBC_IMAGE are the Go base images, tag@digest; unset, they
 # are the Dockerfile's ARG defaults, read from it so the pins live in one
-# place. GO_BUILD_PROXY_ARG hands the module proxy to the stages that fetch: the
-# caller's GO_BUILD_PROXY, else its GOPROXY, else no argument, and then the
-# Dockerfile's default holds. Both come from the environment or the make command
-# line, which make exports to the recipe; the shell expands them there, so make
-# never echoes a value.
+# place. GO_BUILD_PROXY_SECRET hands the module proxy to the steps that fetch:
+# the caller's GO_BUILD_PROXY, else its GOPROXY, else no secret, and then the
+# Dockerfile's default holds. It is a BuildKit secret because the image history
+# records a build argument. Both variables come from the environment or the make
+# command line, which make exports to the recipe; docker reads the value there
+# by name, so make never echoes it.
 DEVCONTAINER_ARGS := $(file < $(DEVCONTAINER_DIR)/Dockerfile)
 GO_IMAGE ?= $(patsubst GO_IMAGE=%,%,$(filter GO_IMAGE=%,$(DEVCONTAINER_ARGS)))
 GO_GLIBC_IMAGE ?= $(patsubst GO_GLIBC_IMAGE=%,%,$(filter GO_GLIBC_IMAGE=%,$(DEVCONTAINER_ARGS)))
-GO_BUILD_PROXY_ARG = $(if $(GO_BUILD_PROXY)$(GOPROXY),--build-arg GO_BUILD_PROXY="$${GO_BUILD_PROXY:-$$GOPROXY}")
+GO_BUILD_PROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(COMMA)env=GO_BUILD_PROXY,$(if $(GOPROXY),--secret id=goproxy$(COMMA)env=GOPROXY))
 # DEVCONTAINER_BUILDX names no output; DEVCONTAINER_BUILD loads the image.
 DEVCONTAINER_BUILDX = DOCKER_BUILDKIT=1 docker buildx build \
 	--build-arg GO_IMAGE=$(GO_IMAGE) --build-arg GO_GLIBC_IMAGE=$(GO_GLIBC_IMAGE) \
-	$(GO_BUILD_PROXY_ARG) \
+	$(GO_BUILD_PROXY_SECRET) \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
 DEVCONTAINER_BUILD = $(DEVCONTAINER_BUILDX) --load

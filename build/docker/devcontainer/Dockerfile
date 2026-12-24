@@ -26,8 +26,8 @@
 #                suites under test/integration build their own images through
 #                their compose files.
 #
-# Build with `make docker-build`, which passes GO_IMAGE, GO_GLIBC_IMAGE,
-# GO_BUILD_PROXY and the gomodauth secret.
+# Build with `make docker-build`, which passes GO_IMAGE, GO_GLIBC_IMAGE and the
+# goproxy and gomodauth secrets.
 #
 # THE GO TOOLCHAIN is the one on every go.mod's toolchain line, from the
 # official Alpine image. Raise the tag in the same change that moves go.mod; to
@@ -45,10 +45,13 @@
 # layer, and the RUN that reads it prints no value of it. An empty or absent
 # secret means the modules resolve without credentials.
 #
-# FETCHING happens only at build time and only through GO_BUILD_PROXY. The
-# images' ENV is GOPROXY=off, so a gate that reaches for a module fails instead
-# of fetching it. CI runs `make security` and `make deps-check` with the
-# network on, and they set their own proxy.
+# FETCHING happens only at build time and only through the module proxy, the
+# BuildKit secret `goproxy`: the value of GOPROXY for the steps that fetch. It is
+# a secret because the image history records a build argument, and a proxy
+# address can carry a credential. No step prints it. An empty or absent secret
+# means the public proxy. The images' ENV is GOPROXY=off, so a gate that reaches
+# for a module fails instead of fetching it. CI runs `make security` and `make
+# deps-check` with the network on, and they set their own proxy.
 #
 # There is deliberately no `# syntax=` directive: it would make every build
 # pull a frontend image by a floating tag. BuildKit's built-in frontend
@@ -67,11 +70,9 @@ ARG GO_GLIBC_IMAGE=golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd975138
 # The minimum Go version, for the min-go stage alone. Raise the tag and its
 # digest in the same change that moves the go line of go.mod.
 ARG GO_MIN_IMAGE=golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
-ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
 
 # GOTOOLCHAIN=local: the Go tools are built by THIS toolchain. CGO_ENABLED=0:
 # static binaries.
@@ -84,11 +85,14 @@ RUN apk add --no-cache curl tar xz
 
 WORKDIR /build
 COPY scripts/tool-pins.sh scripts/install-tools.sh scripts/
-RUN GOPROXY="$GO_BUILD_PROXY" sh scripts/install-tools.sh /out
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    proxy=https://proxy.golang.org,direct; \
+    if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
+    GOPROXY="$proxy" sh scripts/install-tools.sh /out
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS base
-ARG GO_BUILD_PROXY
 
 # GOTOOLCHAIN=local makes a go.mod asking for a newer toolchain FAIL rather
 # than download it. CGO_ENABLED=1 is for -race and for the C shared library
@@ -123,12 +127,15 @@ COPY backup/go.mod backup/go.sum backup/
 COPY api/sdks/go/go.mod api/sdks/go/go.sum api/sdks/go/
 COPY examples/encryption/go.mod examples/encryption/go.sum examples/encryption/
 RUN --mount=type=secret,id=gomodauth \
+    --mount=type=secret,id=goproxy \
     --mount=type=bind,source=scripts/gomodauth.sh,target=/run/gomodauth.sh \
     set -eu; \
     . /run/gomodauth.sh; \
     load_gomodauth /run/secrets/gomodauth; \
+    proxy=https://proxy.golang.org,direct; \
+    if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
     for m in . backup api/sdks/go examples/encryption; do \
-        (cd "$m" && GOPROXY="$GO_BUILD_PROXY" go mod download && go mod verify); \
+        (cd "$m" && GOPROXY="$proxy" go mod download && go mod verify); \
     done; \
     chmod -R a+rX /opt/go/mod; \
     find /opt/go/mod/cache -type d -exec chmod a+w {} +
@@ -194,7 +201,6 @@ CMD ["go", "version"]
 # Build-only: nothing copies from this stage, and it is never tagged, run or
 # published. `make docker-build-min-go` builds it to the build cache.
 FROM ${GO_MIN_IMAGE} AS min-go
-ARG GO_BUILD_PROXY
 
 # The base stage's Go settings, on the older release. CGO_ENABLED=1: the C API
 # package is part of the build.
@@ -211,12 +217,15 @@ COPY backup/go.mod backup/go.sum backup/
 COPY api/sdks/go/go.mod api/sdks/go/go.sum api/sdks/go/
 COPY examples/encryption/go.mod examples/encryption/go.sum examples/encryption/
 RUN --mount=type=secret,id=gomodauth \
+    --mount=type=secret,id=goproxy \
     --mount=type=bind,source=scripts/gomodauth.sh,target=/run/gomodauth.sh \
     set -eu; \
     . /run/gomodauth.sh; \
     load_gomodauth /run/secrets/gomodauth; \
+    proxy=https://proxy.golang.org,direct; \
+    if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
     for m in . backup api/sdks/go examples/encryption; do \
-        (cd "$m" && GOPROXY="$GO_BUILD_PROXY" go mod download && go mod verify); \
+        (cd "$m" && GOPROXY="$proxy" go mod download && go mod verify); \
     done
 
 # The whole context, not a list of directories: Dockerfile.dockerignore admits
