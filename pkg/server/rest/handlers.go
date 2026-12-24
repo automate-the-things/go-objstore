@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 	"github.com/jeremyhahn/go-objstore/pkg/validation"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -64,12 +65,10 @@ func NewHandler(backend string) (*Handler, error) {
 	}, nil
 }
 
-// keyRef builds a key reference with optional backend prefix
-func (h *Handler) keyRef(key string) string {
-	if h.backend == "" {
-		return key
-	}
-	return h.backend + ":" + key
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (h *Handler) keyRef(key string) (string, error) {
+	return server.KeyRef(h.backend, key)
 }
 
 // PutObject handles object upload
@@ -83,6 +82,12 @@ func (h *Handler) PutObject(c *gin.Context) {
 	// Remove leading slashes if present
 	for len(key) > 0 && key[0] == '/' {
 		key = key[1:]
+	}
+
+	ref, err := h.keyRef(key)
+	if err != nil {
+		h.putFailed(c, key, err)
+		return
 	}
 
 	var reader io.Reader
@@ -145,7 +150,7 @@ func (h *Handler) PutObject(c *gin.Context) {
 	}
 
 	// Store the object using facade
-	if err := h.storeObject(c, key, reader, metadata); err != nil {
+	if err := h.storeObject(c, key, ref, reader, metadata); err != nil {
 		h.putFailed(c, key, err)
 		return
 	}
@@ -162,7 +167,7 @@ func (h *Handler) PutObject(c *gin.Context) {
 
 	// Get the stored metadata to retrieve the ETag
 	var etag string
-	storedMetadata, metaErr := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	storedMetadata, metaErr := objstore.GetMetadata(c.Request.Context(), ref)
 	if metaErr == nil && storedMetadata != nil && storedMetadata.ETag != "" {
 		etag = storedMetadata.ETag
 		c.Header("ETag", etag)
@@ -182,16 +187,16 @@ func (h *Handler) putFailed(c *gin.Context, key string, err error) {
 	RespondWithBackendError(c, err)
 }
 
-// storeObject makes the storage call of a put to key, whose principal the gate
-// allowed to write. A principal that may overwrite gets the plain put. Any other
+// storeObject makes the storage call of a put to key, whose facade reference is
+// ref and whose principal the gate allowed to write. A principal that may overwrite gets the plain put. Any other
 // gets the create-only put: the backend decides whether the key is free, and
 // refuses if it cannot decide that atomically.
-func (h *Handler) storeObject(c *gin.Context, key string, data io.Reader, metadata *common.Metadata) error {
+func (h *Handler) storeObject(c *gin.Context, key, ref string, data io.Reader, metadata *common.Metadata) error {
 	ctx := c.Request.Context()
 	if mayOverwrite(c, key) {
-		return objstore.PutWithMetadata(ctx, h.keyRef(key), data, metadata)
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
 	}
-	err := objstore.PutIfAbsent(ctx, h.keyRef(key), data, metadata)
+	err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 	if errors.Is(err, common.ErrNotSupported) && h.logger != nil {
 		h.logger.Warn(ctx, "Put without the overwrite permission refused",
 			adapters.Field{Key: "error", Value: err.Error()},
@@ -215,15 +220,21 @@ func (h *Handler) GetObject(c *gin.Context) {
 		key = key[1:]
 	}
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	// Get metadata first to set headers
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := objstore.GetMetadata(c.Request.Context(), ref)
 	if err != nil {
 		RespondWithError(c, http.StatusNotFound, common.SanitizeErrorMessage(err))
 		return
 	}
 
 	// Get the object using facade
-	reader, err := objstore.GetWithContext(c.Request.Context(), h.keyRef(key))
+	reader, err := objstore.GetWithContext(c.Request.Context(), ref)
 	if err != nil {
 		RespondWithError(c, http.StatusNotFound, common.SanitizeErrorMessage(err))
 		return
@@ -281,8 +292,14 @@ func (h *Handler) DeleteObject(c *gin.Context) {
 		key = key[1:]
 	}
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	// Check if object exists using facade
-	exists, err := objstore.Exists(c.Request.Context(), h.keyRef(key))
+	exists, err := objstore.Exists(c.Request.Context(), ref)
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
@@ -294,7 +311,7 @@ func (h *Handler) DeleteObject(c *gin.Context) {
 	}
 
 	// Delete the object using facade
-	err = objstore.DeleteWithContext(c.Request.Context(), h.keyRef(key))
+	err = objstore.DeleteWithContext(c.Request.Context(), ref)
 
 	// Audit logging
 	auditLogger := audit.GetAuditLogger(c.Request.Context())
@@ -330,8 +347,14 @@ func (h *Handler) HeadObject(c *gin.Context) {
 		key = key[1:]
 	}
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	// Check if object exists using facade
-	exists, err := objstore.Exists(c.Request.Context(), h.keyRef(key))
+	exists, err := objstore.Exists(c.Request.Context(), ref)
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
@@ -343,7 +366,7 @@ func (h *Handler) HeadObject(c *gin.Context) {
 	}
 
 	// Get metadata to set headers
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := objstore.GetMetadata(c.Request.Context(), ref)
 	if err == nil {
 		if metadata.ContentType != "" {
 			c.Header("Content-Type", metadata.ContentType)
@@ -379,6 +402,11 @@ func (h *Handler) ListObjects(c *gin.Context) {
 	}
 	token := c.Query("token")
 	delimiter := c.Query("delimiter")
+
+	if _, err := h.keyRef(prefix); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
 
 	limit, err := strconv.Atoi(limitStr)
 	if err != nil || limit < 0 {
@@ -420,7 +448,13 @@ func (h *Handler) GetObjectMetadata(c *gin.Context) {
 		key = key[1:]
 	}
 
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	ref, err := h.keyRef(key)
+	if err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
+	metadata, err := objstore.GetMetadata(c.Request.Context(), ref)
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
@@ -447,8 +481,14 @@ func (h *Handler) UpdateObjectMetadata(c *gin.Context) {
 		key = key[1:]
 	}
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	// Check if object exists using facade
-	exists, err := objstore.Exists(c.Request.Context(), h.keyRef(key))
+	exists, err := objstore.Exists(c.Request.Context(), ref)
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
@@ -467,7 +507,7 @@ func (h *Handler) UpdateObjectMetadata(c *gin.Context) {
 	}
 
 	// Update metadata using facade
-	err = objstore.UpdateMetadata(c.Request.Context(), h.keyRef(key), &metadata)
+	err = objstore.UpdateMetadata(c.Request.Context(), ref, &metadata)
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
@@ -503,6 +543,12 @@ func (h *Handler) Archive(c *gin.Context) {
 		return
 	}
 
+	ref, err := h.keyRef(req.Key)
+	if err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	if req.DestinationType == "" {
 		RespondWithError(c, http.StatusBadRequest, "destination_type is required")
 		return
@@ -516,7 +562,7 @@ func (h *Handler) Archive(c *gin.Context) {
 	}
 
 	// Perform archive operation using facade
-	err = objstore.Archive(h.keyRef(req.Key), archiver)
+	err = objstore.Archive(ref, archiver)
 
 	// Audit logging
 	auditLogger := audit.GetAuditLogger(c.Request.Context())
@@ -662,8 +708,14 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 		return
 	}
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	// Check existence using facade
-	exists, err := objstore.Exists(c.Request.Context(), h.keyRef(key))
+	exists, err := objstore.Exists(c.Request.Context(), ref)
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
@@ -728,16 +780,21 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 				continue
 			}
 
+			ref, err := h.keyRef(obj.Key)
+			if err != nil {
+				continue
+			}
+
 			// Apply action using facade
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						continue
 					}
 					objectsProcessed++
