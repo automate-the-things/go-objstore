@@ -255,9 +255,15 @@ AZURE_STORAGE_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq
 
 ### Module Credentials
 
-The image builds resolve every module from the public proxy, and need no
-credential for that. For a private module, name a credential file in
-`MODULE_ENV_FILE`, one `NAME=value` per line:
+The devcontainer images resolve every module from the public proxy, unless you
+name another one in `GO_BUILD_PROXY` or `GOPROXY`. The root `Dockerfile`,
+`api/sdks/go/Dockerfile` and the Dockerfiles under `test/integration` run
+`go mod download` with Go's own default: it asks the public proxy first, and goes
+to the source host, for example GitHub, when the proxy does not have a module.
+`make integration-test-local` is a target that uses this second kind.
+
+A public module needs no credential in either kind. For a private module, name a
+credential file in `MODULE_ENV_FILE`, one `NAME=value` per line:
 
 ```bash
 GOPRIVATE=github.com/jeremyhahn/*
