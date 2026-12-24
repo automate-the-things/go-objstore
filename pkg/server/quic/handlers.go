@@ -363,9 +363,10 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
 }
 
 // storeObject makes the storage call of a put to key, whose facade reference is
-// ref and whose principal the gate allowed to write. A principal that may overwrite gets the plain put. Any other
-// gets the create-only put (#238): the backend decides whether the key is free,
-// and refuses if it cannot decide that atomically.
+// ref and whose principal the gate allowed to write. A principal that may
+// overwrite gets the plain put. Any other gets the create-only put (#238): the
+// backend decides whether the key is free, and refuses if it cannot decide that
+// atomically.
 func (h *Handler) storeObject(ctx context.Context, key, ref string, data io.Reader, metadata *common.Metadata) error {
 	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
 	if adapters.MayOverwrite(ctx, h.authorizer, principal, key) {

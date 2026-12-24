@@ -211,9 +211,10 @@ func (h *Handler) resolvePrincipal(ctx context.Context, req *Request) (*adapters
 }
 
 // storeObject makes the storage call of a put to key, whose facade reference is
-// ref, by principal, whom the gate allowed to write. A principal that may overwrite gets the plain put. Any other
-// gets the create-only put (#238): the backend decides whether the key is free,
-// and refuses if it cannot decide that atomically.
+// ref, by principal, whom the gate allowed to write. A principal that may
+// overwrite gets the plain put. Any other gets the create-only put (#238): the
+// backend decides whether the key is free, and refuses if it cannot decide that
+// atomically.
 func (h *Handler) storeObject(ctx context.Context, principal *adapters.Principal, key, ref string, data io.Reader, metadata *common.Metadata) error {
 	if !adapters.MayOverwrite(ctx, h.authorizer, principal, key) {
 		err := objstore.PutIfAbsent(ctx, ref, data, metadata)

@@ -188,9 +188,10 @@ func (h *Handler) putFailed(c *gin.Context, key string, err error) {
 }
 
 // storeObject makes the storage call of a put to key, whose facade reference is
-// ref and whose principal the gate allowed to write. A principal that may overwrite gets the plain put. Any other
-// gets the create-only put: the backend decides whether the key is free, and
-// refuses if it cannot decide that atomically.
+// ref and whose principal the gate allowed to write. A principal that may
+// overwrite gets the plain put. Any other gets the create-only put: the backend
+// decides whether the key is free, and refuses if it cannot decide that
+// atomically.
 func (h *Handler) storeObject(c *gin.Context, key, ref string, data io.Reader, metadata *common.Metadata) error {
 	ctx := c.Request.Context()
 	if mayOverwrite(c, key) {
