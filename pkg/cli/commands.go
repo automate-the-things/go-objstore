@@ -454,30 +454,29 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 }
 
 // applyLocalPolicies applies lifecycle policies to local storage. It deletes
-// only the revision it listed, so an object a server replaces meanwhile stays.
-// Delete policies on a storage without common.ConditionalDeleter are left out
-// before the listing and named in the error, which wraps
-// common.ErrNotSupported.
+// and archives only the revision it listed, so an object a server replaces
+// meanwhile stays. A policy whose action the storage cannot do that way, for
+// want of common.ConditionalDeleter or common.ConditionalArchiver, is left out
+// before the listing. One whose action answers common.ErrNotSupported, such as
+// an archive to a destination that cannot be read back, ends there. The error
+// names both and wraps common.ErrNotSupported. An action that answers
+// common.ErrUnavailable stops the pass, which returns that error.
 func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
 	ctxBg := context.Background()
 
-	deleter, deletes := ctx.Storage.(common.ConditionalDeleter)
+	_, deletes := ctx.Storage.(common.ConditionalDeleter)
+	_, archives := ctx.Storage.(common.ConditionalArchiver)
 	var applicable []common.LifecyclePolicy
 	var leftOut []string
 	for _, policy := range common.EnforceablePolicies(ctxBg, policies) {
-		if policy.Action == "delete" && !deletes {
+		if (policy.Action == "delete" && !deletes) || (policy.Action == "archive" && !archives) {
 			leftOut = append(leftOut, policy.ID)
 			continue
 		}
 		applicable = append(applicable, policy)
 	}
-	var leftOutErr error
-	if len(leftOut) > 0 {
-		leftOutErr = fmt.Errorf("%w: backend %q cannot delete an object only while it is the revision listed, so these lifecycle policies were not applied: %q",
-			common.ErrNotSupported, ctx.Config.Backend, leftOut)
-	}
 	if len(applicable) == 0 {
-		return leftOutErr
+		return ctx.leftOutError(leftOut)
 	}
 
 	// List all objects
@@ -490,46 +489,95 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 	}
 
 	// Apply each policy
-	for _, policy := range applicable {
-		for _, obj := range result.Objects {
-			// Check if object matches policy prefix
-			if !strings.HasPrefix(obj.Key, policy.Prefix) {
-				continue
-			}
-
-			// Get metadata to check last modified time
-			if obj.Metadata == nil {
-				continue // Skip objects without metadata
-			}
-
-			// Check if object is older than retention period
-			age := time.Since(obj.Metadata.LastModified)
-			if age <= policy.Retention {
-				continue
-			}
-			if !ctx.ageConfirmed(ctxBg, obj) {
-				continue
-			}
-
-			// Apply action
-			switch policy.Action {
-			case "delete":
-				err := deleter.DeleteIfUnmodified(ctxBg, obj.Key, obj.Metadata.LastModified)
-				if err != nil && !errors.Is(err, common.ErrObjectChanged) {
-					// Log error but continue with other objects
-					fmt.Fprintf(os.Stderr, "Error deleting %s: %v\n", obj.Key, err)
-				}
-			case "archive":
-				if policy.Destination != nil {
-					if err := ctx.Storage.Archive(obj.Key, policy.Destination); err != nil {
-						fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
-					}
-				}
-			}
+	for i := range applicable {
+		err := ctx.applyLocalPolicy(ctxBg, &applicable[i], result.Objects)
+		if errors.Is(err, common.ErrUnavailable) {
+			return errors.Join(err, ctx.leftOutError(leftOut))
+		}
+		if err != nil {
+			leftOut = append(leftOut, applicable[i].ID)
 		}
 	}
 
-	return leftOutErr
+	return ctx.leftOutError(leftOut)
+}
+
+// applyLocalPolicy applies one policy to the objects listed. An action that
+// fails is printed and the next object follows, but two errors end the policy
+// and are returned: common.ErrNotSupported, which every other object would get
+// too, and common.ErrUnavailable, after which the whole pass stops.
+func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.LifecyclePolicy, objects []*common.ObjectInfo) error {
+	for _, obj := range objects {
+		// Check if object matches policy prefix
+		if !strings.HasPrefix(obj.Key, policy.Prefix) {
+			continue
+		}
+
+		// Get metadata to check last modified time
+		if obj.Metadata == nil {
+			continue // Skip objects without metadata
+		}
+
+		// Check if object is older than retention period
+		age := time.Since(obj.Metadata.LastModified)
+		if age <= policy.Retention {
+			continue
+		}
+		if !ctx.ageConfirmed(c, obj) {
+			continue
+		}
+
+		err := ctx.actIfUnmodified(c, policy, obj)
+		switch {
+		case err == nil, errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
+			// Done, or replaced or removed since the listing
+		case errors.Is(err, common.ErrUnavailable):
+			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, obj.Key, err)
+		case errors.Is(err, common.ErrNotSupported):
+			return err
+		default:
+			// Log error but continue with other objects
+			verb := "deleting"
+			if policy.Action == "archive" {
+				verb = "archiving"
+			}
+			fmt.Fprintf(os.Stderr, "Error %s %s: %v\n", verb, obj.Key, err)
+		}
+	}
+	return nil
+}
+
+// actIfUnmodified deletes or archives obj only while it is the revision
+// listed. An archive policy without a destination does nothing.
+func (ctx *CommandContext) actIfUnmodified(c context.Context, policy *common.LifecyclePolicy, obj *common.ObjectInfo) error {
+	switch policy.Action {
+	case "delete":
+		deleter, ok := ctx.Storage.(common.ConditionalDeleter)
+		if !ok {
+			return common.ErrNotSupported
+		}
+		return deleter.DeleteIfUnmodified(c, obj.Key, obj.Metadata.LastModified)
+	case "archive":
+		if policy.Destination == nil {
+			return nil
+		}
+		archiver, ok := ctx.Storage.(common.ConditionalArchiver)
+		if !ok {
+			return common.ErrNotSupported
+		}
+		return archiver.ArchiveIfUnmodified(c, obj.Key, obj.Metadata.LastModified, policy.Destination)
+	}
+	return nil
+}
+
+// leftOutError names the policies a pass did not apply. It is nil when there
+// are none, and otherwise wraps common.ErrNotSupported.
+func (ctx *CommandContext) leftOutError(policyIDs []string) error {
+	if len(policyIDs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: backend %q cannot delete, or archive with a verified copy, only the revision listed, so these lifecycle policies were not applied: %q",
+		common.ErrNotSupported, ctx.Config.Backend, policyIDs)
 }
 
 // ageConfirmed reports whether obj still has the age the listing showed. Local
