@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,7 +263,7 @@ func TestApplyPolicies_ArchiveAction(t *testing.T) {
 func TestApplyPolicies_ArchiveAction_NilDestination(t *testing.T) {
 	base := newMockLifecycleStorage()
 
-	// Archive policy with nil Destination — should be a no-op (not counted).
+	// An archive policy without a destination is named in the error.
 	_ = base.AddPolicy(common.LifecyclePolicy{
 		ID:          "no-dest",
 		Action:      "archive",
@@ -280,12 +281,15 @@ func TestApplyPolicies_ArchiveAction_NilDestination(t *testing.T) {
 		t.Fatalf("NewServer failed: %v", err)
 	}
 
-	resp, err := server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
-	if err != nil {
-		t.Fatalf("ApplyPolicies failed: %v", err)
+	_, err = server.ApplyPolicies(context.Background(), &objstorepb.ApplyPoliciesRequest{})
+	if status.Code(err) != codes.Unimplemented {
+		t.Fatalf("ApplyPolicies error = %v, want code Unimplemented", err)
 	}
-	if resp.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 objects processed for nil destination, got %d", resp.ObjectsProcessed)
+	if message := status.Convert(err).Message(); !strings.Contains(message, `"no-dest"`) {
+		t.Errorf("message %q does not name the policy", message)
+	}
+	if _, ok := base.data["x.txt"]; !ok {
+		t.Error("the object is gone from the store")
 	}
 }
 

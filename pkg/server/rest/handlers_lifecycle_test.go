@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -566,6 +567,8 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 		wantStatusCode int
 		wantProcessed  int
 		wantMessage    string
+		wantNamed      string // policy ID the error message holds
+		wantKept       string // key that is still in the store
 	}{
 		{
 			name: "delete old objects matching prefix",
@@ -645,7 +648,7 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 			wantMessage:    "Lifecycle policies applied successfully",
 		},
 		{
-			name: "skip archive without destination",
+			name: "archive without destination is named",
 			policies: []common.LifecyclePolicy{
 				{
 					ID:          "archive-no-dest",
@@ -663,9 +666,9 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 					},
 				},
 			},
-			wantStatusCode: http.StatusOK,
-			wantProcessed:  0,
-			wantMessage:    "Lifecycle policies applied successfully",
+			wantStatusCode: http.StatusNotImplemented,
+			wantNamed:      "archive-no-dest",
+			wantKept:       "file.txt",
 		},
 		{
 			name: "error listing objects",
@@ -724,6 +727,21 @@ func TestHandler_ApplyPolicies_WithObjects(t *testing.T) {
 				processed, _ := response["objects_processed"].(float64)
 				if int(processed) != tt.wantProcessed {
 					t.Errorf("ApplyPolicies() objects_processed = %d, want %d", int(processed), tt.wantProcessed)
+				}
+			}
+
+			if tt.wantNamed != "" {
+				var response ErrorResponse
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+					t.Fatalf("Failed to unmarshal response: %v", err)
+				}
+				if !strings.Contains(response.Message, `"`+tt.wantNamed+`"`) {
+					t.Errorf("ApplyPolicies() message = %q, does not name policy %q", response.Message, tt.wantNamed)
+				}
+			}
+			if tt.wantKept != "" {
+				if _, ok := storage.objects[tt.wantKept]; !ok {
+					t.Errorf("object %q is gone from the store", tt.wantKept)
 				}
 			}
 		})
