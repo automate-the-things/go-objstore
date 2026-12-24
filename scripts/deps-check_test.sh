@@ -15,14 +15,14 @@ mkdir -p "$tmp/bin" "$tmp/mod"
 fail=0
 
 # Stub go: answers `go list -m -u ...` with the lines of $tmp/updates and leaves
-# `go mod edit -print` to the real go.
+# `go mod edit -print` and `go env GOPROXY` to the real go.
 cat >"$tmp/bin/go" <<EOF
 #!/bin/sh
 case "\$1 \$2 \$3" in
   'list -m -u')
     echo "\${GOPROXY-unset}" >"$tmp/goproxy"
     exec cat "$tmp/updates" ;;
-  'mod edit -print') exec "$goroot/bin/go" "\$@" ;;
+  'mod edit -print' | 'env GOPROXY ') exec "$goroot/bin/go" "\$@" ;;
 esac
 echo "stub go: unexpected arguments: \$*" >&2
 exit 1
@@ -367,16 +367,34 @@ gomod ""
 run
 check "a module at its latest release passes" 0 $?
 
-# With GOPROXY off, the check asks the public proxy alone, with no direct fetch.
-# Another GOPROXY stays as it is.
-proxied() { # name, GOPROXY of the caller, GOPROXY the go command must get
-	env -i HOME="$tmp" PATH="$tmp/bin:/usr/bin:/bin" GOPROXY="$2" \
+# With GOPROXY unset, empty or off, the check asks the public proxy alone, with
+# no direct fetch. Another GOPROXY stays as it is, also one of the go env file.
+public=https://proxy.golang.org
+private=https://proxy.example.com
+goenv=$tmp/goenv
+proxied() { # name, GOPROXY the go command must get, environment of the caller
+	name=$1
+	want=$2
+	shift 2
+	rm -f "${tmp:?}/goproxy"
+	env -i HOME="$tmp" PATH="$tmp/bin:/usr/bin:/bin" GOENV="$goenv" "$@" \
 		sh "$script" "$tmp/mod" >"$tmp/out" 2>"$tmp/err"
-	check "$1 passes" 0 $?
-	[ "$(cat "$tmp/goproxy")" = "$3" ]
-	check "$1 gives $3" 0 $?
+	check "$name passes" 0 $?
+	got=$(cat "$tmp/goproxy")
+	[ "$got" = "$want" ]
+	check "$name gives $want (got $got)" 0 $?
 }
-proxied "GOPROXY off" off https://proxy.golang.org
-proxied "another GOPROXY" https://proxy.example.com https://proxy.example.com
+: >"$tmp/goenv"
+proxied "GOPROXY unset" "$public"
+proxied "GOPROXY empty" "$public" GOPROXY=
+proxied "GOPROXY off" "$public" GOPROXY=off
+proxied "a private GOPROXY" "$private" GOPROXY="$private"
+proxied "a GOPROXY that names direct" "$public,direct" GOPROXY="$public,direct"
+
+echo "GOPROXY=$private" >"$tmp/goenv"
+proxied "a private GOPROXY in the go env file" "$private"
+proxied "a private GOPROXY in the go env file, empty in the environment" "$private" GOPROXY=
+echo "GOPROXY=off" >"$tmp/goenv"
+proxied "GOPROXY off in the go env file" "$public"
 
 exit $fail

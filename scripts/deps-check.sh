@@ -34,8 +34,12 @@
 # reason was given for a version that is not in use: that is an error, also when
 # the selected version is the latest.
 #
-# It needs the module proxy: with GOPROXY off, the devcontainer's default, it
-# uses https://proxy.golang.org alone.
+# It needs the module proxy, and never fetches from a source host unless the
+# caller asks for that. With GOPROXY unset or empty go would use
+# https://proxy.golang.org,direct, so a module the proxy misses would come from
+# its source host; with GOPROXY off, the devcontainer's default, it would find
+# nothing. In these three cases the check uses https://proxy.golang.org alone.
+# Another value stays as it is, from the environment or from the go env file.
 set -eu
 
 prog=${0##*/}
@@ -47,7 +51,6 @@ die() {
 go=${GOCMD:-go}
 GOWORK=off
 export GOWORK
-case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org; export GOPROXY ;; esac
 
 # parsed GOMOD: prints GOMOD as the go command parses it, with its comments. A
 # module path or a version that GOMOD writes as a quoted string, with or without
@@ -170,6 +173,17 @@ if [ "${1:-}" = --held ]; then
   esac
   exit 0
 fi
+
+# go env gives the value of the go env file when the environment has none, and
+# the built-in default when neither has one.
+proxy=${GOPROXY:-}
+if [ -z "$proxy" ]; then
+  proxy=$(GOTOOLCHAIN=local "$go" env GOPROXY) || die "go env GOPROXY failed"
+  case $proxy in https://proxy.golang.org,direct) proxy= ;; esac
+fi
+case $proxy in '' | off) proxy=https://proxy.golang.org ;; esac
+GOPROXY=$proxy
+export GOPROXY
 
 [ $# -gt 0 ] || set -- . backup api/sdks/go examples/encryption
 bad=0
