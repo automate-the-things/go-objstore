@@ -66,11 +66,16 @@ has "quotes" "$tmp/out" "GIT_CONFIG_VALUE_0=https://'a' \"b\" ; touch marker & c
 [ -z "$(ls -A "$tmp/work")" ]
 check "no value is executed" 0 $?
 
-# make stage-gomodauth-secret on the same file, with another key in the
-# environment that must never be the one it writes.
+# The one address the Dockerfiles rewrite with the bare key.
+prefix=https://github.com/jeremyhahn/
+
+# make stage-gomodauth-secret on the same file. The environment has another key,
+# which must never be the one it writes, and the right prefix, which must never
+# stand in for the one of the file.
 staged=$tmp/stage/go-objstore-gomodauth-$(id -u)/gomodauth.secret
 stage_secret() {
-	env -i PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/stage" GIT_CONFIG_KEY_0=from-the-environment \
+	env -i PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/stage" \
+		GIT_CONFIG_KEY_0=from-the-environment GIT_CONFIG_VALUE_0="$prefix" \
 		make -s --no-print-directory -C "$here/.." MODULE_ENV_FILE="$tmp/secret" \
 		stage-gomodauth-secret >"$tmp/out" 2>"$tmp/err"
 }
@@ -79,7 +84,7 @@ stage_secret() {
 # address and the count.
 secret() { # value of GIT_CONFIG_KEY_0, of GIT_CONFIG_VALUE_0, of GIT_CONFIG_COUNT
 	printf 'GIT_CONFIG_COUNT=%s\nexport GIT_CONFIG_KEY_0=%s\nGIT_CONFIG_VALUE_0=%s\n' \
-		"${3-1}" "$1" "${2-https://example.com/}" >"$tmp/secret"
+		"${3-1}" "$1" "${2-$prefix}" >"$tmp/secret"
 }
 
 # Both readers of one file give the same value.
@@ -139,6 +144,57 @@ stage_secret
 check "a file without a key is staged" 0 $?
 [ ! -s "$staged" ]
 check "a file without a key stages no key of the environment" 0 $?
+
+# The secret holds the key alone, so a key for another prefix than the one of the
+# Dockerfiles is refused.
+prefix_form="gomodauth: GIT_CONFIG_VALUE_0 is not $prefix, the prefix the Dockerfiles rewrite"
+for other in https://github.com/ https://github.com/jeremyhahn \
+	"${prefix}go-enclave" https://user:s3cret@example.com/; do
+	secret "$base/.insteadOf"
+	stage_secret
+	check "a credential is staged before the prefix $other" 0 $?
+	secret "$base/.insteadOf" "$other"
+	! stage_secret
+	check "the prefix $other is refused" 0 $?
+	has "the prefix $other" "$tmp/err" "$prefix_form"
+	hasnot "the prefix $other" s3cret
+	hasnot "the prefix $other" "staged the module credential"
+	[ ! -e "$staged" ]
+	check "the prefix $other leaves no secret" 0 $?
+	[ -s "$tmp/secret" ]
+	check "the prefix $other leaves the caller's file" 0 $?
+done
+
+# The same check on the file make writes from the environment.
+stage_environment() { # value of GIT_CONFIG_VALUE_0
+	env -i PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/stage" GIT_CONFIG_COUNT=1 \
+		GIT_CONFIG_KEY_0="$base/.insteadOf" GIT_CONFIG_VALUE_0="$1" \
+		make -s --no-print-directory -C "$here/.." stage-gomodauth-secret \
+		>"$tmp/out" 2>"$tmp/err"
+}
+stage_environment "$prefix"
+check "the right prefix in the environment is staged" 0 $?
+printf '%s' "$base/.insteadOf" | cmp -s - "$staged"
+check "the right prefix in the environment stages the key" 0 $?
+! stage_environment https://github.com/
+check "a host-wide prefix in the environment is refused" 0 $?
+has "a host-wide prefix in the environment" "$tmp/err" "$prefix_form"
+hasnot "a host-wide prefix in the environment" s3cret
+[ -z "$(ls -A "${staged%/*}")" ]
+check "a host-wide prefix in the environment leaves no staged file" 0 $?
+
+: >"$tmp/secret"
+stage_secret
+check "no credential is staged" 0 $?
+[ -f "$staged" ] && [ ! -s "$staged" ]
+check "no credential stages an empty file" 0 $?
+
+# Every Dockerfile that reads the bare key sets that prefix.
+grep -rh --include='Dockerfile*' 'export GIT_CONFIG_VALUE_0=' "$here/../Dockerfile" \
+	"$here/../api/sdks" "$here/../test/integration" >"$tmp/prefixes"
+check "the Dockerfiles that set the prefix were found" 0 $?
+! grep -vF "GIT_CONFIG_VALUE_0='$prefix';" "$tmp/prefixes"
+check "every Dockerfile sets the prefix $prefix" 0 $?
 
 secret "$base/.insteadOf"
 echo s3cret >>"$tmp/secret"
