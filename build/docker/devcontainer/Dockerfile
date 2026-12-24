@@ -41,8 +41,8 @@
 # `gomodauth` (`make stage-gomodauth`): an env file of GOPRIVATE,
 # GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0, `KEY=value` or
 # `export KEY=value` lines. scripts/gomodauth.sh reads it as data, never as
-# shell code, and refuses any other name. A secret mount is never written to a
-# layer, and the RUN that reads it prints no value of it. An empty or absent
+# shell code, and refuses any other name and any git option but the rewrite of an
+# https address. A secret mount is never written to a layer, and the RUN that reads it prints no value of it. An empty or absent
 # secret means the modules resolve without credentials.
 #
 # FETCHING happens only at build time and only through the module proxy, the
