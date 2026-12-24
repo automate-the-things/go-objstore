@@ -583,14 +583,19 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 // errKeyIsDirectory refuses a create whose key is a prefix of stored keys.
 var errKeyIsDirectory = errors.New("local: key names a directory of the store")
 
-// keyTaken is the answer of a create whose key info's file already has. A
-// directory is not an object: other keys lie below it, and this one cannot be
-// stored at all.
+// keyTaken is the answer of a create whose key info's file already has. info
+// must describe the file a symbolic link leads to, not the link. Only a regular
+// file is an object. A directory is not: other keys lie below it, and this one
+// cannot be stored at all. Nor is a socket, a FIFO or a device.
 func keyTaken(key string, info fs.FileInfo) error {
-	if info.IsDir() {
+	switch {
+	case info.Mode().IsRegular():
+		return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
+	case info.IsDir():
 		return fmt.Errorf("%w: %s", errKeyIsDirectory, key)
+	default:
+		return fmt.Errorf("%w: %s", errNoObject, key)
 	}
-	return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
 }
 
 // publishNew gives the staged body the name of key, if that name is free, and
@@ -673,8 +678,8 @@ func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
 // and then gone.
 const linkAttempts = 100
 
-// errNoObject refuses a create whose name is taken by something no reader can
-// open as an object.
+// errNoObject refuses a create whose name is taken by something that is not an
+// object: a dangling symbolic link, or a file that is not a regular one.
 var errNoObject = errors.New("local: the name of the key is taken, but not by an object")
 
 // linkRefused is the outcome of a link that found name taken. info and err are
