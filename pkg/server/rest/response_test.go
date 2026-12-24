@@ -201,6 +201,22 @@ func TestRespondWithListObjects(t *testing.T) {
 	}
 }
 
+// TestRespondWithListObjects_NilMetadata checks that an object whose metadata
+// is unknown is listed by its key, without the metadata fields.
+func TestRespondWithListObjects_NilMetadata(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+
+	RespondWithListObjects(c, &common.ListResult{Objects: []*common.ObjectInfo{{Key: "obj1"}}})
+
+	if w.Code != http.StatusOK {
+		t.Errorf("status = %v, want %v", w.Code, http.StatusOK)
+	}
+	if want := `{"key":"obj1","size":0}`; !contains(w.Body.String(), want) {
+		t.Errorf("body = %s, want it to contain %s", w.Body.String(), want)
+	}
+}
+
 func TestRespondWithListObjectsEmpty(t *testing.T) {
 	result := &common.ListResult{
 		Objects:        []*common.ObjectInfo{},

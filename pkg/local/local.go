@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -973,7 +974,7 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 			return fs.SkipAll
 		}
 
-		metadata, err := l.objectMetadata(normalizedRel, d.Info)
+		metadata, err := l.listedMetadata(normalizedRel, d.Info)
 		if err != nil {
 			return err
 		}
@@ -1167,9 +1168,11 @@ const tmpFilePrefix = common.TempFilePrefix
 // concurrent Put renaming its temp file, a concurrent Delete) are treated as
 // absent rather than failing the whole walk; any other error aborts it.
 // objectMetadata returns the metadata of the object the walk found at name:
-// its sidecar, or, when it has none, one built from the data file. A nil
-// result with no error means the object was removed since its directory was
-// read. Listing and the scheduled lifecycle pass both age an object by the
+// its sidecar, or, when it has none, one built from the data file. A sidecar
+// that cannot be read, does not parse or has no LastModified is a
+// sidecarError: the object's age is unknown, and the data file's time must not
+// stand in for it. A nil result with no error means the object was removed
+// since its directory was read. Listing and the scheduled lifecycle pass both age an object by the
 // LastModified this returns, so they agree on which objects are expired.
 //
 // A PUT writes the data file first and its sidecar after it, so a data file
@@ -1188,17 +1191,60 @@ func (l *Local) objectMetadata(name string, stat func() (fs.FileInfo, error)) (*
 		}
 		return nil, ierr
 	}
-	if err == nil {
-		if info.ModTime().After(saved) {
-			metadata.LastModified = info.ModTime()
-		}
-		return metadata, nil
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		return fileMetadata(info), nil
 	}
+	if err == nil && metadata.LastModified.IsZero() {
+		err = errNoLastModified
+	}
+	if err != nil {
+		return nil, &sidecarError{err: err}
+	}
+	if info.ModTime().After(saved) {
+		metadata.LastModified = info.ModTime()
+	}
+	return metadata, nil
+}
+
+// errNoLastModified marks a sidecar that parses but holds no LastModified.
+var errNoLastModified = errors.New("no last modified time")
+
+// sidecarError reports a sidecar that exists and does not give the object's
+// age.
+type sidecarError struct{ err error }
+
+func (e *sidecarError) Error() string { return "unreadable metadata sidecar: " + e.err.Error() }
+func (e *sidecarError) Unwrap() error { return e.err }
+
+// fileMetadata describes an object by its data file alone.
+func fileMetadata(info fs.FileInfo) *common.Metadata {
 	return &common.Metadata{
 		Size:         info.Size(),
 		LastModified: info.ModTime(),
 		ETag:         fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size()),
-	}, nil
+	}
+}
+
+// listedMetadata is objectMetadata for a listing. One unreadable sidecar does
+// not fail the listing: the object is shown as its data file describes it, and
+// a warning names it. That time is not the object's age, so whoever deletes
+// from a listing rechecks with ObservedMetadata or DeleteIfUnmodified, which
+// refuse such an object.
+func (l *Local) listedMetadata(key string, stat func() (fs.FileInfo, error)) (*common.Metadata, error) {
+	metadata, err := l.objectMetadata(key, stat)
+	var unreadable *sidecarError
+	if !errors.As(err, &unreadable) {
+		return metadata, err
+	}
+	l.logLifecycle(slog.LevelWarn, "list: the metadata of an object is unreadable", err, adapters.Field{Key: "key", Value: key})
+	info, err := stat()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return fileMetadata(info), nil
 }
 
 func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name string, d fs.DirEntry) error) error {

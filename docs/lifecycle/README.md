@@ -161,6 +161,8 @@ local.AddPolicy(policy)
 
 **Object age**: an object's age is the time since its metadata `LastModified`, the value `GetMetadata` and `ListWithOptions` report (an object with no metadata sidecar falls back to the data file's modification time). The scheduled pass and a manual `ApplyPolicies` (`objstore policy apply`) both use it, so they expire the same objects. `UpdateMetadata` sets `LastModified` to the time of the update, so updating an object's metadata restarts its retention period.
 
+**Unreadable metadata**: when an object's metadata sidecar exists but cannot be read, does not parse or has no `LastModified`, the object's age is unknown. The scheduled pass, `ApplyPolicies` and `objstore policy apply` skip the object, and a warning names its key. `ListWithOptions` still lists it, with its file's size and modification time, and logs a warning. Repair the sidecar, or call `UpdateMetadata` on the object to write a new one, and the policies apply to it again.
+
 ### Amazon S3
 
 S3 policies are **stored in S3 configuration** using native S3 lifecycle rules:

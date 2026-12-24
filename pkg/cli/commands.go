@@ -484,6 +484,9 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 			if age <= policy.Retention {
 				continue
 			}
+			if !ctx.ageConfirmed(ctxBg, obj) {
+				continue
+			}
 
 			// Apply action
 			switch policy.Action {
@@ -503,6 +506,27 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 	}
 
 	return nil
+}
+
+// ageConfirmed reports whether obj still has the age the listing showed. Local
+// storage lists an object with an unreadable metadata sidecar by its file's
+// modification time, which is not its age: such an object is left alone.
+func (ctx *CommandContext) ageConfirmed(c context.Context, obj *common.ObjectInfo) bool {
+	store, ok := ctx.Storage.(interface {
+		ObservedMetadata(ctx context.Context, key string) (*common.Metadata, error)
+	})
+	if !ok {
+		return true
+	}
+	current, err := store.ObservedMetadata(c, obj.Key)
+	if errors.Is(err, common.ErrKeyNotFound) {
+		return false // Deleted by an earlier policy
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Skipping %s, its age is unknown: %v\n", obj.Key, err)
+		return false
+	}
+	return current.LastModified.Equal(obj.Metadata.LastModified)
 }
 
 // GetMetadataCommand retrieves metadata for an object.
