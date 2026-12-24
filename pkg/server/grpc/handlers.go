@@ -96,6 +96,35 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principalFromContext(ctx), key)
 }
 
+// errAuthorizationDenied is the answer of the authorization interceptors to a
+// refused request.
+var errAuthorizationDenied = status.Error(codes.PermissionDenied, "authorization denied")
+
+// authorizeWrite asks the server's authorizer whether a put to key is allowed,
+// unless an interceptor asked it already. On an application's own grpc.Server
+// only the interceptors of the application run, and they may ask another
+// authorizer. One that Go cannot compare is asked again, as in mayOverwrite.
+func (s *Server) authorizeWrite(ctx context.Context, key string) error {
+	authorizer := s.opts.Authorizer
+	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
+	if authorizer == nil || slices.ContainsFunc(grants, func(g authzGrant) bool {
+		return sameAuthorizer(g.authorizer, authorizer)
+	}) {
+		return nil
+	}
+	err := authorizer.Authorize(ctx, principalFromContext(ctx), adapters.ActionWrite, key)
+	if err == nil {
+		return nil
+	}
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn(ctx, "Authorization denied",
+			adapters.Field{Key: "resource", Value: key},
+			adapters.Field{Key: fieldError, Value: err.Error()},
+		)
+	}
+	return errAuthorizationDenied
+}
+
 // keyRef builds a key reference with optional backend prefix
 func (s *Server) keyRef(key string) string {
 	if s.backend == "" {
@@ -104,11 +133,14 @@ func (s *Server) keyRef(key string) string {
 	return s.backend + ":" + key
 }
 
-// storeObject makes the storage call of a put to key (Put and PutStream), whose
-// principal the interceptor allowed to write. A principal that may overwrite
+// storeObject makes the storage call of a put to key (Put and PutStream), if
+// the server's authorizer allows the write. A principal that may overwrite
 // gets the plain put. Any other gets the create-only put: the backend decides
 // whether the key is free, and refuses if it cannot decide that atomically.
 func (s *Server) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := s.authorizeWrite(ctx, key); err != nil {
+		return err
+	}
 	if !s.mayOverwrite(ctx, key) {
 		err := objstore.PutIfAbsent(ctx, s.keyRef(key), data, metadata)
 		if errors.Is(err, common.ErrNotSupported) && s.opts.Logger != nil {
@@ -647,6 +679,9 @@ func protoToMetadata(m *objstorepb.Metadata) *common.Metadata {
 // (common.Classify + servererrors.GRPCStatus), so all transports classify the
 // same error identically.
 func mapError(err error) error {
+	if errors.Is(err, errAuthorizationDenied) {
+		return errAuthorizationDenied
+	}
 	return servererrors.GRPCStatus(err)
 }
 

@@ -17,9 +17,12 @@ import (
 	"context"
 	"net"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -288,6 +291,110 @@ func streamPut(client objstorepb.ObjectStoreClient, key, body string) error {
 	return err
 }
 
+// startOwnServer registers the service, with the authorizer server, on a
+// grpc.Server of the application, whose interceptors ask installed.
+func startOwnServer(t *testing.T, store common.Storage, server, installed adapters.Authorizer) objstorepb.ObjectStoreClient {
+	t.Helper()
+	auth := rolesAuthenticator{roles: []string{servertest.Role}}
+	log := adapters.NewNoOpLogger()
+	srv, err := newTestServer(t, store, WithAuthorizer(server))
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	gs := grpc.NewServer(
+		grpc.ChainUnaryInterceptor(AuthenticationUnaryInterceptor(auth, log), AuthorizationUnaryInterceptor(installed, log)),
+		grpc.ChainStreamInterceptor(AuthenticationStreamInterceptor(auth, log), AuthorizationStreamInterceptor(installed, log)))
+	objstorepb.RegisterObjectStoreServer(gs, srv)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	go func() { _ = gs.Serve(ln) }()
+	conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = conn.Close()
+		gs.Stop()
+	})
+	return objstorepb.NewObjectStoreClient(conn)
+}
+
+// puts are the two put calls of the service.
+var puts = map[string]func(objstorepb.ObjectStoreClient, string, string) error{"Put": unaryPut, "PutStream": streamPut}
+
+// TestPut_ServerPolicyRefusesWrite: on the application's own grpc.Server an
+// interceptor that allows everything does not replace the policy of the
+// service. A put that policy refuses stores nothing.
+func TestPut_ServerPolicyRefusesWrite(t *testing.T) {
+	for policyName, policy := range map[string]adapters.Authorizer{
+		"denies everything":   servertest.Authorizer(),
+		"grants overwrite":    servertest.Authorizer(adapters.ActionOverwrite),
+		"cannot be compared":  uncomparableAuthorizer{},
+		"grants another role": adapters.NewRBACAuthorizer(map[string][]string{"other": {adapters.ActionWrite}}),
+	} {
+		for putName, put := range puts {
+			t.Run(policyName+"/"+putName, func(t *testing.T) {
+				store := servertest.NewLocal(t, t.TempDir())
+				if err := store.PutWithMetadata(context.Background(), "old", strings.NewReader("original"),
+					&common.Metadata{ContentType: servertest.ContentType}); err != nil {
+					t.Fatalf("seed: %v", err)
+				}
+				client := startOwnServer(t, store, policy, adapters.NewNoOpAuthorizer())
+				for _, key := range []string{"new", "old"} {
+					err := put(client, key, "replaced")
+					if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "authorization denied" {
+						t.Errorf("put %q = %v, want the refusal of the interceptor", key, err)
+					}
+				}
+				conditionaltest.RequireAbsent(t, store, "new")
+				conditionaltest.RequireObject(t, store, "old", "original", servertest.ContentType)
+			})
+		}
+	}
+}
+
+// countingAuthorizer allows everything and counts the questions about write.
+type countingAuthorizer struct{ writes atomic.Int32 }
+
+func (a *countingAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, action, _ string) error {
+	if action == adapters.ActionWrite {
+		a.writes.Add(1)
+	}
+	return nil
+}
+
+// TestPut_WriteAskedOnce: a put asks the authorizer of the service about write
+// exactly once, whether or not its interceptor runs.
+func TestPut_WriteAskedOnce(t *testing.T) {
+	for name, start := range map[string]func(*testing.T, common.Storage, adapters.Authorizer) objstorepb.ObjectStoreClient{
+		"objstore server": func(t *testing.T, store common.Storage, authz adapters.Authorizer) objstorepb.ObjectStoreClient {
+			return startPutStreamServer(t, store, WithAuthorizer(authz),
+				WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}))
+		},
+		"own server, its interceptor": func(t *testing.T, store common.Storage, authz adapters.Authorizer) objstorepb.ObjectStoreClient {
+			return startOwnServer(t, store, authz, authz)
+		},
+		"own server, another interceptor": func(t *testing.T, store common.Storage, authz adapters.Authorizer) objstorepb.ObjectStoreClient {
+			return startOwnServer(t, store, authz, adapters.NewNoOpAuthorizer())
+		},
+	} {
+		for putName, put := range puts {
+			t.Run(name+"/"+putName, func(t *testing.T) {
+				authz := &countingAuthorizer{}
+				client := start(t, servertest.NewLocal(t, t.TempDir()), authz)
+				if err := put(client, "snap", "body"); err != nil {
+					t.Fatalf("put: %v", err)
+				}
+				if n := authz.writes.Load(); n != 1 {
+					t.Errorf("asked about write %d times, want 1", n)
+				}
+			})
+		}
+	}
+}
+
 // TestPut_TwoAuthorizers: with a server authorizer and an installed interceptor,
 // a put replaces an object only when both grant overwrite. This also holds when
 // the application registers the server on a grpc.Server of its own, where only
@@ -296,40 +403,14 @@ func TestPut_TwoAuthorizers(t *testing.T) {
 	write := servertest.Authorizer(adapters.ActionWrite)
 	both := servertest.Authorizer(adapters.ActionWrite, adapters.ActionOverwrite)
 	auth := rolesAuthenticator{roles: []string{servertest.Role}}
-	log := adapters.NewNoOpLogger()
 
-	ownServer := func(t *testing.T, store common.Storage, server, installed adapters.Authorizer) objstorepb.ObjectStoreClient {
-		srv, err := newTestServer(t, store, WithAuthorizer(server))
-		if err != nil {
-			t.Fatalf("NewServer: %v", err)
-		}
-		gs := grpc.NewServer(
-			grpc.ChainUnaryInterceptor(AuthenticationUnaryInterceptor(auth, log), AuthorizationUnaryInterceptor(installed, log)),
-			grpc.ChainStreamInterceptor(AuthenticationStreamInterceptor(auth, log), AuthorizationStreamInterceptor(installed, log)))
-		objstorepb.RegisterObjectStoreServer(gs, srv)
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatalf("listen: %v", err)
-		}
-		go func() { _ = gs.Serve(ln) }()
-		conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
-		if err != nil {
-			t.Fatalf("dial: %v", err)
-		}
-		t.Cleanup(func() {
-			_ = conn.Close()
-			gs.Stop()
-		})
-		return objstorepb.NewObjectStoreClient(conn)
-	}
 	starts := map[string]func(*testing.T, common.Storage, adapters.Authorizer, adapters.Authorizer) objstorepb.ObjectStoreClient{
 		"objstore server": func(t *testing.T, store common.Storage, server, installed adapters.Authorizer) objstorepb.ObjectStoreClient {
 			return startPutStreamServer(t, store, append(authzInstalls["installed interceptors"](installed),
 				WithAuthorizer(server), WithAuthenticator(auth))...)
 		},
-		"own grpc server": ownServer,
+		"own grpc server": startOwnServer,
 	}
-	puts := map[string]func(objstorepb.ObjectStoreClient, string, string) error{"Put": unaryPut, "PutStream": streamPut}
 
 	for _, tt := range []struct {
 		name              string

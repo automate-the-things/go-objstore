@@ -273,6 +273,16 @@ func parseKeyReference(keyRef string) (backend, key string) {
 	return "", keyRef
 }
 
+// backendName returns the name of the backend keyRef resolves to, for messages.
+func backendName(keyRef string) string {
+	if backend, _ := parseKeyReference(keyRef); backend != "" {
+		return backend
+	}
+	facade.mu.RLock()
+	defer facade.mu.RUnlock()
+	return facade.defaultBackend
+}
+
 // getStorageForKey determines which storage backend to use for a given key reference
 func getStorageForKey(keyRef string) (common.Storage, string, error) {
 	if !IsInitialized() {
@@ -378,16 +388,14 @@ func PutIfAbsent(ctx context.Context, keyRef string, data io.Reader, metadata *c
 
 	putter, ok := storage.(common.ConditionalPutter)
 	if !ok {
-		backend, _ := parseKeyReference(keyRef)
-		if backend == "" {
-			facade.mu.RLock()
-			backend = facade.defaultBackend
-			facade.mu.RUnlock()
-		}
-		return fmt.Errorf("%w: backend %s has no atomic create (put if absent)", common.ErrNotSupported, backend)
+		return fmt.Errorf("%w: backend %s has no atomic create (put if absent)", common.ErrNotSupported, backendName(keyRef))
 	}
 
-	return putter.PutIfAbsent(ctx, key, data, metadata)
+	err = putter.PutIfAbsent(ctx, key, data, metadata)
+	if errors.Is(err, common.ErrNotSupported) {
+		return fmt.Errorf("backend %s: %w", backendName(keyRef), err)
+	}
+	return err
 }
 
 // Get retrieves an object from the default backend
