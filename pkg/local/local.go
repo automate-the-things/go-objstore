@@ -1382,17 +1382,33 @@ func mkdirAllPruneSafe(root *os.Root, dir string) (created []string, err error) 
 
 // mkdirMissing makes the missing directories of the path dir one by one, so
 // that it can tell its own from those of another writer, and returns its own,
-// parents first. It stops at the first failure; Root.MkdirAll reports it.
+// parents first.
 func mkdirMissing(root *os.Root, dir string) (created []string) {
-	var missing []string
+	return mkdirEach(root, missingDirs(root, dir))
+}
+
+// missingDirs returns the directories of the path dir that do not exist, dir
+// itself first.
+func missingDirs(root *os.Root, dir string) (missing []string) {
 	for d := dir; d != "." && d != string(filepath.Separator); d = filepath.Dir(d) {
 		if _, err := root.Stat(d); !errors.Is(err, fs.ErrNotExist) {
 			break
 		}
 		missing = append(missing, d)
 	}
-	for _, d := range slices.Backward(missing) {
-		if err := root.Mkdir(d, 0750); err != nil {
+	return missing
+}
+
+// mkdirEach makes the directories dirs, given parents last, and returns those
+// it made, parents first. One that exists by now belongs to another writer and
+// is passed over. Any other failure ends it; Root.MkdirAll reports it.
+func mkdirEach(root *os.Root, dirs []string) (created []string) {
+	for _, d := range slices.Backward(dirs) {
+		err := root.Mkdir(d, 0750)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
 			break
 		}
 		created = append(created, d)

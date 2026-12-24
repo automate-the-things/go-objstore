@@ -16,6 +16,7 @@ package local
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -25,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
 	"github.com/jeremyhahn/go-objstore/internal/uploadtest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -599,6 +601,93 @@ func TestLocal_CompleteNeedsEncrypterForEncryptedParts(t *testing.T) {
 	}
 	if ok, _ := l.Exists(ctx, "k"); ok {
 		t.Error("a failed complete left an object")
+	}
+}
+
+// recordUpload writes an upload record by hand, as a store did that took keys
+// in any spelling, and stages one part with the content body.
+func recordUpload(t *testing.T, l *Local, dir, key, body string) (id string, parts []common.CompletedPart) {
+	t.Helper()
+	ctx := context.Background()
+	id, err := l.InitiateMultipartUpload(ctx, "placeholder", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := l.UploadPart(ctx, "placeholder", id, 1, strings.NewReader(body), int64(len(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(map[string]any{"key": key, "metadata": textMeta("text/a"), "initiated": l.clock()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, stagingDir, id, uploadFile), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return id, []common.CompletedPart{{PartNumber: 1, ETag: info.ETag}}
+}
+
+func TestLocal_UploadRecordedInUncleanedForm(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range []string{"./dir/key", "dir/./key", "dir/key/"} {
+		t.Run("complete "+key, func(t *testing.T) {
+			l, _, dir := newClockedLocal(t, nil)
+			changes := newMockChangeLog()
+			l.SetChangeLog(changes)
+			id, parts := recordUpload(t, l, dir, key, "body")
+			if err := l.CompleteMultipartUpload(ctx, key, id, parts); err != nil {
+				t.Fatalf("CompleteMultipartUpload: %v", err)
+			}
+			conditionaltest.RequireObject(t, l, condKey, "body", "text/a")
+			if events := changes.getEvents(); len(events) != 1 || events[0].Key != condKey {
+				t.Errorf("changes = %v, want one of %q", events, condKey)
+			}
+			if ups, err := l.ListMultipartUploads(ctx, ""); err != nil || len(ups) != 0 {
+				t.Errorf("uploads after the complete = %v, %v", ups, err)
+			}
+		})
+		t.Run("abort "+key, func(t *testing.T) {
+			l, _, dir := newClockedLocal(t, nil)
+			id, _ := recordUpload(t, l, dir, key, "body")
+			if err := l.AbortMultipartUpload(ctx, key, id); err != nil {
+				t.Fatalf("AbortMultipartUpload: %v", err)
+			}
+			if ups, err := l.ListMultipartUploads(ctx, ""); err != nil || len(ups) != 0 {
+				t.Errorf("uploads after the abort = %v, %v", ups, err)
+			}
+		})
+	}
+}
+
+// TestLocal_UploadRecordedInUncleanedFormChecks: the complete of such an upload
+// passes the checks of a new write, and no other upload takes the spelling.
+func TestLocal_UploadRecordedInUncleanedFormChecks(t *testing.T) {
+	ctx := context.Background()
+	l, _, dir := newClockedLocal(t, nil)
+
+	if err := os.Mkdir(filepath.Join(dir, "real"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	linkDir(t, dir, "real", "link")
+	for _, key := range []string{"link/./key", "./" + stagingDir + "/key", "dir/../key"} {
+		id, parts := recordUpload(t, l, dir, key, "body")
+		requireRefusedKey(t, l.CompleteMultipartUpload(ctx, key, id, parts))
+		if err := l.AbortMultipartUpload(ctx, key, id); err != nil {
+			t.Errorf("AbortMultipartUpload(%q): %v", key, err)
+		}
+	}
+
+	id, err := l.InitiateMultipartUpload(ctx, condKey, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireRefusedKey(t, l.CompleteMultipartUpload(ctx, "dir/./key", id, nil))
+	requireRefusedKey(t, l.AbortMultipartUpload(ctx, "dir/./key", id))
+	if err := l.AbortMultipartUpload(ctx, "dir/other", id); !errors.Is(err, common.ErrUploadNotFound) {
+		t.Errorf("AbortMultipartUpload = %v, want %v", err, common.ErrUploadNotFound)
+	}
+	if err := l.AbortMultipartUpload(ctx, condKey, id); err != nil {
+		t.Errorf("AbortMultipartUpload: %v", err)
 	}
 }
 

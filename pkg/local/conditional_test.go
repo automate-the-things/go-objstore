@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -385,6 +386,33 @@ func TestRemoveDir(t *testing.T) {
 		if _, err := root.Lstat(name); err != nil {
 			t.Errorf("Remove(%q) with a trailing separator removed it: %v", name, err)
 		}
+	}
+}
+
+// TestMkdirEachPassesOverExisting: a directory that another writer made after
+// the lookup is not counted, and the ones below it still are.
+func TestMkdirEachPassesOverExisting(t *testing.T) {
+	for _, tt := range []struct {
+		between string
+		want    []string
+	}{
+		{"", []string{"a", "a/b", "a/b/c"}},
+		{"a", []string{"a/b", "a/b/c"}},
+		{"a/b", []string{"a/b/c"}},
+		{"a/b/c", nil},
+	} {
+		t.Run("between="+tt.between, func(t *testing.T) {
+			dir := t.TempDir()
+			root := openTestRoot(t, dir)
+			missing := missingDirs(root, "a/b/c")
+			if err := root.MkdirAll(filepath.Join(".", tt.between), 0750); err != nil {
+				t.Fatal(err)
+			}
+			if got := mkdirEach(root, missing); !slices.Equal(got, tt.want) {
+				t.Errorf("created = %q, want %q", got, tt.want)
+			}
+			requireFiles(t, dir, "a", "a/b", "a/b/c")
+		})
 	}
 }
 
