@@ -105,6 +105,7 @@ same "a value in double quotes" "\"$base/a b.insteadOf\"" "$base/a b.insteadOf"
 same "a value in single quotes" "'$base/a b.insteadOf'" "$base/a b.insteadOf"
 same "a value with quotes inside" "$base/\"a\"'b'.insteadOf" "$base/\"a\"'b'.insteadOf"
 same "code in quotes" "\"$base/\$(touch marker)\\d.insteadOf\"" "$base/\$(touch marker)\\d.insteadOf"
+same "a base with a user, a key, a port and a path" "$base:8443/a/b.insteadOf" "$base:8443/a/b.insteadOf"
 same "a key in another case" "URL.https://example.com/A.INSTEADOF" "URL.https://example.com/A.INSTEADOF"
 
 # A quote that is not one of a pair stays in the value. GOPRIVATE shows it. No
@@ -242,7 +243,7 @@ env
 EOF
 
 # A git setting that is not the one allowed form is reported by its variable.
-key_form='GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base> that starts with https:// and has no control character'
+key_form='GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base> that starts with https://[<user>:<key>@]<host>/ and has no control character'
 value_form='GIT_CONFIG_VALUE_0 is not an address that starts with https:// and has no control character'
 count_form='GIT_CONFIG_COUNT is not 1'
 unsafe() { # name, message; the file is in place and holds s3cret
@@ -288,6 +289,22 @@ secret "$base/"
 unsafe "a key without an option" "$key_form"
 secret "$base/"$'\t'".insteadOf"
 unsafe "a base with a control character" "$key_form"
+# git puts the rest of the address directly behind the base, so a base without a
+# slash after its host lets that rest extend the host name.
+secret "$base.insteadOf"
+unsafe "a base that is a host with a user and a key" "$key_form"
+secret url.https://s3cret.example.com.insteadOf
+unsafe "a base that is a host only" "$key_form"
+secret url.https:///s3cret.insteadOf
+unsafe "a base without a host" "$key_form"
+secret url.https://u:s3cret@/x.insteadOf
+unsafe "a base with a user and a key and no host" "$key_form"
+secret url.https://u:s3cret@:443/x.insteadOf
+unsafe "a base with a port and no host" "$key_form"
+secret 'url.https://u:s3cret@example.com?/x.insteadOf'
+unsafe "a base with a query directly after the host" "$key_form"
+secret 'url.https://u:s3cret@example.com#/x.insteadOf'
+unsafe "a base with a fragment directly after the host" "$key_form"
 secret "$base/.insteadOf" ssh://s3cret/
 unsafe "a rewritten address that is not https" "$value_form"
 secret "$base/.insteadOf" https://s3cret/$'\r'
