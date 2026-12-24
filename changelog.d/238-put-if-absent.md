@@ -19,9 +19,9 @@
   itself, also when an application mounts it without `Server.Start`. An
   application that wrapped it in its own authentication must now also set the
   server's `Authenticator` and `Authorizer` (#238).
-- A direct call of the MCP `Server.CallTool` replaces an object only when the
-  server's `Authorizer` grants `overwrite` to the anonymous principal, as the
-  default one does (#238).
+- A put by a direct call of the MCP `Server.CallTool` needs `write` from the
+  server's `Authorizer` for the anonymous principal, and `overwrite` to replace
+  an object. The default one grants both (#238).
 - On gRPC, an authorizer installed with `AuthorizationUnaryInterceptor` or
   `AuthorizationStreamInterceptor` also decides about `overwrite`. Next to the
   server's own authorizer, both must allow it (#238).

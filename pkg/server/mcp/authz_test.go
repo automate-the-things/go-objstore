@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -428,6 +429,21 @@ func TestMCPMissingPrincipal(t *testing.T) {
 		if !errors.Is(err, common.ErrAlreadyExists) {
 			t.Fatalf("put existing key = %v, want already exists", err)
 		}
+		requireOriginal(t, storage)
+	})
+
+	t.Run("direct CallTool without write", func(t *testing.T) {
+		server, storage := newServer(t)
+		server.config.Authorizer = servertest.Authorizer() // denies the anonymous principal everything
+		for _, key := range []string{"new", "snap"} {
+			_, err := server.CallTool(context.Background(), "objstore_put", map[string]any{
+				"key": key, "data": base64.StdEncoding.EncodeToString([]byte("new")),
+			})
+			if !errors.Is(err, common.ErrPermissionDenied) {
+				t.Errorf("put %q = %v, want %v", key, err, common.ErrPermissionDenied)
+			}
+		}
+		conditionaltest.RequireAbsent(t, storage, "new")
 		requireOriginal(t, storage)
 	})
 }

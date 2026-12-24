@@ -413,7 +413,7 @@ var mcpToolActions = map[string]string{
 	"objstore_exists":          adapters.ActionRead,
 	"objstore_get_metadata":    adapters.ActionRead,
 	"objstore_list":            adapters.ActionList,
-	"objstore_put":             adapters.ActionWrite,
+	putTool:                    adapters.ActionWrite,
 	"objstore_update_metadata": adapters.ActionWrite,
 	"objstore_delete":          adapters.ActionDelete,
 }
@@ -458,8 +458,9 @@ func (s *Server) ListTools() []Tool {
 }
 
 // CallTool executes a tool. It is a direct call that passed no transport gate:
-// a put replaces an object only when the server's Authorizer grants overwrite to
-// the anonymous principal, as the default one does.
+// a put stores an object only when the server's Authorizer grants write to the
+// anonymous principal, and replaces one only when it grants overwrite too. The
+// default one grants both.
 func (s *Server) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
 	// Verify tool exists
 	if _, ok := s.toolRegistry.GetTool(name); !ok {
