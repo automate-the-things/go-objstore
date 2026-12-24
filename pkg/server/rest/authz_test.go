@@ -16,6 +16,7 @@ package rest
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -193,6 +195,62 @@ func TestRESTPutOverwriteNeedsOverwriteAction(t *testing.T) {
 			}
 			if got := get(t, router, "snap-1"); got != "replaced" {
 				t.Fatalf("stored bytes = %q, want %q", got, "replaced")
+			}
+		})
+	}
+}
+
+// TestRESTEmbeddedRouterChecksOverwrite verifies that a router an embedding
+// program builds from the exported parts, without NewServer, refuses a put to
+// an existing key by a caller with write only.
+func TestRESTEmbeddedRouterChecksOverwrite(t *testing.T) {
+	for name, tc := range map[string]struct {
+		actions []string
+		want    int
+		stored  string
+	}{
+		"write only": {[]string{adapters.ActionWrite}, http.StatusForbidden, "original"},
+		"overwrite":  {[]string{adapters.ActionWrite, adapters.ActionOverwrite}, http.StatusCreated, "replaced"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := NewMockStorage()
+			initTestFacade(t, storage)
+			handler, err := NewHandler("")
+			if err != nil {
+				t.Fatalf("NewHandler: %v", err)
+			}
+			gin.SetMode(gin.TestMode)
+			router := gin.New()
+			logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
+			authz := adapters.NewRBACAuthorizer(map[string][]string{"reader": tc.actions})
+			router.Use(
+				AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false),
+				AuthorizationMiddleware(authz, logger, audit, false),
+			)
+			SetupRoutes(router, handler)
+
+			put := func(body string) int {
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/objects/snap", strings.NewReader(body)))
+				return w.Code
+			}
+			if code := put("original"); code != http.StatusCreated {
+				t.Fatalf("PUT new key = %d, want %d", code, http.StatusCreated)
+			}
+			if code := put("replaced"); code != tc.want {
+				t.Errorf("PUT existing key = %d, want %d", code, tc.want)
+			}
+			rc, err := storage.GetWithContext(context.Background(), "snap")
+			if err != nil {
+				t.Fatalf("read back: %v", err)
+			}
+			defer func() { _ = rc.Close() }()
+			got, err := io.ReadAll(rc)
+			if err != nil {
+				t.Fatalf("read back: %v", err)
+			}
+			if string(got) != tc.stored {
+				t.Errorf("stored bytes = %q, want %q", got, tc.stored)
 			}
 		})
 	}
