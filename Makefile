@@ -139,8 +139,8 @@ COVERAGE_THRESHOLD ?= 89
 #   MODULE_ENV_FILE   GOPRIVATE, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and
 #                     GIT_CONFIG_VALUE_0 as KEY=value lines: the devcontainer's
 #                     secret, and the file ci.yml hands to every make call.
-#                     Each line is taken literally: quotes are part of the
-#                     value and nothing is expanded.
+#                     scripts/gomodauth.sh reads it: one pair of equal quotes
+#                     around a value is removed and nothing is expanded.
 #   GOMODAUTH_SECRET  the bare GIT_CONFIG_KEY_0 value: the secret the root
 #                     Dockerfile and the integration and SDK compose files
 #                     read, through GOMODAUTH_ENV.
@@ -179,12 +179,15 @@ IT_CI_IMAGE = $(PROJECT_NAME)-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git d
 	git ls-files -oz --exclude-standard | xargs -0r sha256sum; } 2>/dev/null | sha256sum | cut -c1-16)
 # GO_IMAGE and GO_GLIBC_IMAGE are the Go base images, tag@digest; unset, they
 # are the Dockerfile's ARG defaults, read from it so the pins live in one
-# place. GO_BUILD_PROXY_ARG hands the caller's GOPROXY to the stages that
-# fetch; the shell expands $$GOPROXY, so make never echoes its value.
+# place. GO_BUILD_PROXY_ARG hands the module proxy to the stages that fetch: the
+# caller's GO_BUILD_PROXY, else its GOPROXY, else no argument, and then the
+# Dockerfile's default holds. Both come from the environment or the make command
+# line, which make exports to the recipe; the shell expands them there, so make
+# never echoes a value.
 DEVCONTAINER_ARGS := $(file < $(DEVCONTAINER_DIR)/Dockerfile)
 GO_IMAGE ?= $(patsubst GO_IMAGE=%,%,$(filter GO_IMAGE=%,$(DEVCONTAINER_ARGS)))
 GO_GLIBC_IMAGE ?= $(patsubst GO_GLIBC_IMAGE=%,%,$(filter GO_GLIBC_IMAGE=%,$(DEVCONTAINER_ARGS)))
-GO_BUILD_PROXY_ARG = $(if $(GOPROXY),--build-arg GO_BUILD_PROXY="$$GOPROXY")
+GO_BUILD_PROXY_ARG = $(if $(GO_BUILD_PROXY)$(GOPROXY),--build-arg GO_BUILD_PROXY="$${GO_BUILD_PROXY:-$$GOPROXY}")
 # DEVCONTAINER_BUILDX names no output; DEVCONTAINER_BUILD loads the image.
 DEVCONTAINER_BUILDX = DOCKER_BUILDKIT=1 docker buildx build \
 	--build-arg GO_IMAGE=$(GO_IMAGE) --build-arg GO_GLIBC_IMAGE=$(GO_GLIBC_IMAGE) \
@@ -776,8 +779,9 @@ stage-gomodauth:
 .PHONY: stage-gomodauth-secret
 ## stage-gomodauth-secret: Stage the bare-key secret the root Dockerfile and the compose files read
 stage-gomodauth-secret: stage-gomodauth
-	@umask 077; sed -n 's/^\(export \)\{0,1\}GIT_CONFIG_KEY_0=//p' "$(MODULE_ENV_FILE)" | \
-		sed "s/^['\"]//; s/['\"]$$//" | tr -d '\n' > "$(GOMODAUTH_SECRET)"; \
+	@umask 077; ( unset GIT_CONFIG_KEY_0; . ./scripts/gomodauth.sh; \
+		load_gomodauth "$(MODULE_ENV_FILE)" && printf '%s' "$${GIT_CONFIG_KEY_0:-}" ) \
+		> "$(GOMODAUTH_SECRET)" || exit 1; \
 	if [ -s "$(GOMODAUTH_SECRET)" ]; then echo "staged the module credential"; \
 	else echo "no module credential staged; builds resolve from the public proxy"; fi
 

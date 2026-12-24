@@ -170,4 +170,54 @@ for m in . "${nested[@]}"; do
 	rm -r "$src/$m/newdir"
 done
 
+# make docker-build with a docker that records the arguments of each build, one
+# a line, and has no image. The proxies are words, not addresses.
+mkdir "$tmp/stub"
+cat >"$tmp/stub/docker" <<EOF
+#!/bin/sh
+[ "\$1" = buildx ] || exit 1
+printf '%s\n' "\$@" >>"$tmp/args"
+EOF
+chmod +x "$tmp/stub/docker"
+: >"$tmp/secret"
+
+docker_build() { # variables of the environment, --, arguments of make
+	local vars=()
+	while [ "$1" != -- ]; do
+		vars+=("$1")
+		shift
+	done
+	shift
+	: >"$tmp/args"
+	env -i PATH="$tmp/stub:$PATH" HOME="$tmp" TMPDIR="$tmp" "${vars[@]}" \
+		make --no-print-directory -C "$here/.." MODULE_ENV_FILE="$tmp/secret" "$@" >"$tmp/out" 2>&1
+}
+
+proxied() { # name, proxy every build must get or nothing, then as docker_build
+	local name=$1 proxy=$2 want=0
+	shift 2
+	docker_build "$@" docker-build
+	check "make docker-build with $name" 0 $?
+	[ "$(grep -cx buildx "$tmp/args")" = 4 ]
+	check "$name: the four images are built" 0 $?
+	[ -z "$proxy" ] || want=4
+	[ "$(grep -c '^GO_BUILD_PROXY=' "$tmp/args")" = "$want" ] &&
+		[ "$(grep -cxF -- "GO_BUILD_PROXY=$proxy" "$tmp/args")" = "$want" ]
+	check "$name: every build gets the proxy it must" 0 $?
+	docker_build "$@" -n docker-build-min-go
+	check "make -n with $name" 0 $?
+	expect "make -n with $name" "$tmp/out" "--target min-go"
+	! grep -qE 'explicit|fallback' "$tmp/out"
+	check "$name: make -n prints no proxy" 0 $?
+}
+
+proxied "both proxy variables" 'explicit|direct' \
+	GO_BUILD_PROXY='explicit|direct' GOPROXY=fallback --
+proxied "GO_BUILD_PROXY on the command line" 'explicit|direct' \
+	GOPROXY=fallback -- GO_BUILD_PROXY='explicit|direct'
+proxied "only GO_BUILD_PROXY" explicit -- GO_BUILD_PROXY=explicit
+proxied "only GOPROXY" 'fallback|direct' GOPROXY='fallback|direct' --
+proxied "an empty GO_BUILD_PROXY" fallback GOPROXY=fallback -- GO_BUILD_PROXY=
+proxied "no proxy variable" '' --
+
 exit $fail
