@@ -13,6 +13,7 @@ go-objstore provides a unified interface for multiple storage backends, letting 
 - **Use Case**: Development, testing, local file storage
 - **Features**: Full feature support including lifecycle policies
 - **Atomic create**: `PutIfAbsent` stores an object only when its key is free, also between processes that share the directory. It needs a file system with hard links; without them it returns `common.ErrNotSupported` and stores nothing. An object is visible for a moment before its metadata, as with a plain put. The tests run on Linux only.
+- **Write names**: a write is refused with a validation error when a directory of the key is a symbolic link inside the root, or when the file system ignores letter case and a directory or the file of the key is stored in another case. Write to the key of the link's target, or in the stored case. Reads follow links, and the root itself may be a link. The comment of `checkWriteName` in `pkg/local/write_name.go` gives the limits of the check.
 
 ### Amazon S3
 - **Backend ID**: `s3`
