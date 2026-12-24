@@ -448,6 +448,54 @@ func TestMCPMissingPrincipal(t *testing.T) {
 	})
 }
 
+// countingAuthorizer allows everything and counts the questions.
+type countingAuthorizer struct{ calls atomic.Int32 }
+
+func (a *countingAuthorizer) Authorize(context.Context, *adapters.Principal, string, string) error {
+	a.calls.Add(1)
+	return nil
+}
+
+// TestMCPHTTPBodyReadFailure: a body that cannot be read to its end is refused
+// before authorization, also when the part before the failure is a whole put.
+func TestMCPHTTPBodyReadFailure(t *testing.T) {
+	call := mcpPutCall("new", "data")
+	tests := []struct {
+		name string
+		body io.Reader
+		want int
+	}{
+		{"past the limit", strings.NewReader(call + strings.Repeat(" ", 10)), http.StatusRequestEntityTooLarge},
+		{"broken", io.MultiReader(strings.NewReader(call), conditionaltest.FailingReader(0)), http.StatusBadRequest},
+		{"at the limit", strings.NewReader(call), http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storage := servertest.NewLocal(t, t.TempDir())
+			server := createTestServer(t, storage, ModeHTTP)
+			authz := &countingAuthorizer{}
+			server.config.Authorizer = authz
+			server.config.MaxBodySize = int64(len(call))
+
+			w := httptest.NewRecorder()
+			NewHTTPHandler(server).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", tt.body))
+			if w.Code != tt.want {
+				t.Errorf("answer = %d %q, want %d", w.Code, w.Body, tt.want)
+			}
+			if tt.want == http.StatusOK {
+				if got := mcpStoredBytes(t, storage, "new"); got != "data" {
+					t.Errorf("stored bytes = %q, want %q", got, "data")
+				}
+				return
+			}
+			if n := authz.calls.Load(); n != 0 {
+				t.Errorf("the authorizer was asked %d times, want 0", n)
+			}
+			conditionaltest.RequireAbsent(t, storage, "new")
+		})
+	}
+}
+
 func (writeOnlyAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, action, _ string) error {
 	if action == adapters.ActionOverwrite {
 		return adapters.ErrInsufficientPermissions

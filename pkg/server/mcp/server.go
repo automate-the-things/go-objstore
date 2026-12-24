@@ -390,7 +390,20 @@ func (s *Server) authenticationMiddleware(next http.Handler) http.Handler {
 		// Authorize the request. Peek at the JSON-RPC body to derive the
 		// MCP method (and tool name for tools/call), then restore the body
 		// for the downstream handler.
-		action, resource, body := s.deriveMCPActionResource(r)
+		action, resource, body, err := s.deriveMCPActionResource(r)
+		if err != nil {
+			reqLogger.Warn(ctx, "MCP HTTP request body not read",
+				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: "path", Value: r.URL.Path},
+			)
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+				return
+			}
+			http.Error(w, "failed to read request body", http.StatusBadRequest)
+			return
+		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		if err := s.config.Authorizer.Authorize(ctx, principal, action, resource); err != nil {
 			reqLogger.Warn(ctx, "MCP HTTP authorization denied",
@@ -420,11 +433,16 @@ var mcpToolActions = map[string]string{
 
 // deriveMCPActionResource reads the request body and maps the MCP JSON-RPC
 // method (and tool name for tools/call) to an (action, resource) pair. It
-// returns the consumed body bytes so the caller can restore r.Body. Read-only
-// protocol methods (initialize, tools/list, resources/*, ping) map to read.
-func (s *Server) deriveMCPActionResource(r *http.Request) (action, resource string, body []byte) {
-	body, _ = io.ReadAll(r.Body) // #nosec G104 -- body re-read errors surface downstream as invalid JSON
+// returns the consumed body bytes so the caller can restore r.Body, or the error
+// of a body it could not read to its end: the part before it can be a valid call.
+// Read-only protocol methods (initialize, tools/list, resources/*, ping) map to
+// read.
+func (s *Server) deriveMCPActionResource(r *http.Request) (action, resource string, body []byte, err error) {
+	body, err = io.ReadAll(r.Body)
 	_ = r.Body.Close()
+	if err != nil {
+		return "", "", nil, err
+	}
 
 	var parsed struct {
 		Method string `json:"method"`
@@ -436,19 +454,19 @@ func (s *Server) deriveMCPActionResource(r *http.Request) (action, resource stri
 
 	if parsed.Method != methodToolsCall {
 		// initialize, tools/list, resources/list, resources/read, ping.
-		return adapters.ActionRead, "", body
+		return adapters.ActionRead, "", body, nil
 	}
 
 	tool := parsed.Params.Name
 	if act, ok := mcpToolActions[tool]; ok {
-		return act, tool, body
+		return act, tool, body, nil
 	}
 	// Lifecycle/replication tools and any unmapped tool require admin.
 	switch {
 	case strings.Contains(tool, "replication"):
-		return adapters.ActionAdmin, adapters.ResourceReplication, body
+		return adapters.ActionAdmin, adapters.ResourceReplication, body, nil
 	default:
-		return adapters.ActionAdmin, adapters.ResourcePolicy, body
+		return adapters.ActionAdmin, adapters.ResourcePolicy, body, nil
 	}
 }
 

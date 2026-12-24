@@ -331,15 +331,11 @@ func (b *binaryMockStorage) RemovePolicy(_ string) error                        
 func (b *binaryMockStorage) GetPolicies() ([]common.LifecyclePolicy, error)     { return nil, nil }
 
 // ---------------------------------------------------------------------------
-// ServeHTTP – non-jsonrpc2.Error error branch
+// ServeHTTP – body read error
 // ---------------------------------------------------------------------------
 
-// TestHTTPHandler_ServeHTTP_NonRPCError triggers the else-branch in ServeHTTP
-// where the returned error is not a *jsonrpc2.Error (plain Go error).
-// We can reach it via tools/call → CallTool → unknown tool returning ErrUnknownTool
-// which is a plain error, but the callTool path wraps it via servererrors.JSONRPCError
-// back into a jsonrpc2.Error. Instead, we verify the body-read-error path which
-// calls writeError directly and returns StatusOK with a JSON error.
+// TestHTTPHandler_ServeHTTP_BodyReadError: a body that cannot be read is a bad
+// request.
 func TestHTTPHandler_ServeHTTP_BodyReadError(t *testing.T) {
 	storage := NewMockStorage()
 	server := createTestServer(t, storage, ModeHTTP)
@@ -350,18 +346,8 @@ func TestHTTPHandler_ServeHTTP_BodyReadError(t *testing.T) {
 	rec := httptest.NewRecorder()
 	httpHandler.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Errorf("expected 200, got %d", rec.Code)
-	}
-	var resp JSONRPCResponse
-	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if resp.Error == nil {
-		t.Fatal("expected error in response body")
-	}
-	if resp.Error.Code != ErrCodeParseError {
-		t.Errorf("expected parse error code %d, got %d", ErrCodeParseError, resp.Error.Code)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400, got %d", rec.Code)
 	}
 }
 
@@ -608,7 +594,10 @@ func TestDeriveMCPActionResource_ReplicationTool(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
-	action, resource, _ := server.deriveMCPActionResource(req)
+	action, resource, _, err := server.deriveMCPActionResource(req)
+	if err != nil {
+		t.Fatalf("deriveMCPActionResource: %v", err)
+	}
 	if action != adapters.ActionAdmin {
 		t.Errorf("action = %q, want %q", action, adapters.ActionAdmin)
 	}
@@ -629,7 +618,10 @@ func TestDeriveMCPActionResource_PolicyTool(t *testing.T) {
 	})
 
 	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
-	action, resource, _ := server.deriveMCPActionResource(req)
+	action, resource, _, err := server.deriveMCPActionResource(req)
+	if err != nil {
+		t.Fatalf("deriveMCPActionResource: %v", err)
+	}
 	if action != adapters.ActionAdmin {
 		t.Errorf("action = %q, want %q", action, adapters.ActionAdmin)
 	}
