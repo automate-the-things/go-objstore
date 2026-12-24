@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1020,8 +1021,8 @@ func TestHandleApplyPoliciesObjectTooNew(t *testing.T) {
 	}
 }
 
-// TestHandleApplyPoliciesArchiveNilDestination verifies the "archive" case
-// where policy.Destination is nil: the object is skipped (lines 556–560).
+// TestHandleApplyPoliciesArchiveNilDestination checks that an archive policy
+// without a destination is named in the error and its object stays.
 func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	storage := NewMockStorage()
 	storage.objects["logs/old.txt"] = []byte("data")
@@ -1040,15 +1041,14 @@ func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	handler := createTestHandler(t, storage)
 
 	resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodApplyPolicies, ID: 1})
-	if resp.Error != nil {
-		t.Fatalf("unexpected error: %+v", resp.Error)
+	if resp.Error == nil || resp.Error.Code != ErrCodeUnimplemented {
+		t.Fatalf("error = %+v, want code %d", resp.Error, ErrCodeUnimplemented)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
-	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+	if !strings.Contains(resp.Error.Message, `"p-arch-nil"`) {
+		t.Errorf("message %q does not name the policy", resp.Error.Message)
 	}
-	if result.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 processed (nil destination), got %d", result.ObjectsProcessed)
+	if _, ok := storage.objects["logs/old.txt"]; !ok {
+		t.Error("the object is gone from the store")
 	}
 }
 
