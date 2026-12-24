@@ -170,13 +170,26 @@ for m in . "${nested[@]}"; do
 	rm -r "$src/$m/newdir"
 done
 
+# The Dockerfile takes the proxy as a secret in the three steps that fetch, and
+# declares no build argument for it.
+[ "$(grep -c -- '--mount=type=secret,id=goproxy' "$devcontainer/Dockerfile")" = 3 ]
+check "the three steps that fetch mount the proxy secret" 0 $?
+! grep -qE '^[[:space:]]*(ARG|ENV)[[:space:]].*GO_BUILD_PROXY' "$devcontainer/Dockerfile"
+check "the Dockerfile has no build argument for the proxy" 0 $?
+
 # make docker-build with a docker that records the arguments of each build, one
-# a line, and has no image. The proxies are words, not addresses.
+# a line, and the value of each goproxy secret, and has no image. The proxies
+# are words, not addresses.
 mkdir "$tmp/stub"
 cat >"$tmp/stub/docker" <<EOF
 #!/bin/sh
 [ "\$1" = buildx ] || exit 1
 printf '%s\n' "\$@" >>"$tmp/args"
+for arg; do
+	case \$arg in
+	id=goproxy,env=*) printenv "\${arg#id=goproxy,env=}" >>"$tmp/proxies" ;;
+	esac
+done
 EOF
 chmod +x "$tmp/stub/docker"
 : >"$tmp/secret"
@@ -189,6 +202,7 @@ docker_build() { # variables of the environment, --, arguments of make
 	done
 	shift
 	: >"$tmp/args"
+	: >"$tmp/proxies"
 	env -i PATH="$tmp/stub:$PATH" HOME="$tmp" TMPDIR="$tmp" "${vars[@]}" \
 		make --no-print-directory -C "$here/.." MODULE_ENV_FILE="$tmp/secret" "$@" >"$tmp/out" 2>&1
 }
@@ -201,9 +215,12 @@ proxied() { # name, proxy every build must get or nothing, then as docker_build
 	[ "$(grep -cx buildx "$tmp/args")" = 4 ]
 	check "$name: the four images are built" 0 $?
 	[ -z "$proxy" ] || want=4
-	[ "$(grep -c '^GO_BUILD_PROXY=' "$tmp/args")" = "$want" ] &&
-		[ "$(grep -cxF -- "GO_BUILD_PROXY=$proxy" "$tmp/args")" = "$want" ]
+	[ "$(grep -c '^id=goproxy' "$tmp/args")" = "$want" ] &&
+		[ "$(grep -c '' "$tmp/proxies")" = "$want" ] &&
+		[ "$(grep -cxF -- "$proxy" "$tmp/proxies")" = "$want" ]
 	check "$name: every build gets the proxy it must" 0 $?
+	! grep -qE '^(--build-arg=)?(GO_BUILD_PROXY|GOPROXY)(=|$)|explicit|fallback' "$tmp/args"
+	check "$name: no build argument carries the proxy" 0 $?
 	docker_build "$@" -n docker-build-min-go
 	check "make -n with $name" 0 $?
 	expect "make -n with $name" "$tmp/out" "--target min-go"
