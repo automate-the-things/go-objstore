@@ -353,6 +353,84 @@ func TestLifecycle_ArchiveRemovesSource(t *testing.T) {
 	})
 }
 
+// closingEncrypter closes the reader it decrypts as soon as it has read it.
+type closingEncrypter struct{ mockEncrypter }
+
+func (c *closingEncrypter) Decrypt(ctx context.Context, data io.Reader) (io.ReadCloser, error) {
+	if closer, ok := data.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	return c.mockEncrypter.Decrypt(ctx, data)
+}
+
+// holdsOpen reports whether this process has the file want open.
+func holdsOpen(t *testing.T, want os.FileInfo) bool {
+	t.Helper()
+	const dir = "/proc/self/fd"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Skipf("no list of open files: %v", err)
+	}
+	return slices.ContainsFunc(entries, func(entry os.DirEntry) bool {
+		// The descriptor ReadDir used is closed by now.
+		info, err := os.Stat(filepath.Join(dir, entry.Name()))
+		return err == nil && os.SameFile(want, info)
+	})
+}
+
+// TestArchiveIfUnmodified_FileOpenUntilRemoval: the archived file is still
+// open when the store lock is taken to remove the source. Closed earlier, the
+// inode of a replaced object could pass to the file that is compared with it.
+func TestArchiveIfUnmodified_FileOpenUntilRemoval(t *testing.T) {
+	const key = "logs/a"
+	tests := map[string]common.EncrypterFactory{
+		"plain":             nil,
+		"encrypted at rest": atRestFactory(),
+		"encrypter that closes its input": &mockEncrypterFactory{
+			defaultKeyID: "key1",
+			encrypters:   map[string]common.Encrypter{"key1": &closingEncrypter{mockEncrypter{keyID: "key1", algorithm: "AES256-TEST"}}},
+		},
+	}
+	for name, factory := range tests {
+		t.Run(name, func(t *testing.T) {
+			l := openStores(t, t.TempDir(), 1)[0]
+			if factory != nil {
+				l.SetAtRestEncrypterFactory(factory)
+			}
+			putOldObject(t, l, key)
+			source, err := os.Stat(filepath.Join(l.path, key))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var open []bool // at each exclusive lock
+			old := lockStoreFile
+			lockStoreFile = func(l *Local, ctx context.Context, exclusive bool) (func(), error) {
+				if exclusive {
+					open = append(open, holdsOpen(t, source))
+				}
+				return old(l, ctx, exclusive)
+			}
+			t.Cleanup(func() { lockStoreFile = old })
+
+			destination := &archiveStore{}
+			if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); err != nil {
+				t.Fatal(err)
+			}
+			if want := []bool{false, true}; !slices.Equal(open, want) {
+				t.Errorf("file open at the exclusive locks: %v, want %v", open, want)
+			}
+			if holdsOpen(t, source) {
+				t.Error("the file is still open after the archive")
+			}
+			if got := destination.bodies[key]; got != "old" {
+				t.Errorf("archived %q, want %q", got, "old")
+			}
+			requireSource(t, l, key, false)
+		})
+	}
+}
+
 // keepsBadCopy runs a pass with two expired objects and a destination that
 // break makes fail for the first. That object stays and is logged once, the
 // second is archived. ArchiveIfUnmodified fails for the first too, and its

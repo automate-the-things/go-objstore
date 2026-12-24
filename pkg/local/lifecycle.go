@@ -478,7 +478,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 	if err != nil {
 		return err
 	}
-	file, opened, err := l.openRevision(ctx, key, judged)
+	file, err := l.openRevision(ctx, key, judged)
 	if err != nil {
 		return err
 	}
@@ -489,7 +489,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 	if err := l.copyRevision(ctx, key, file, destination, readBack); err != nil {
 		return err
 	}
-	return l.removeRevision(ctx, key, judged, opened)
+	return l.removeRevision(ctx, key, judged, file)
 }
 
 // lockRevision takes the key's lock and then the exclusive store lock. An
@@ -512,38 +512,36 @@ func (l *Local) lockRevision(ctx context.Context, key string) (release func(), e
 
 // openRevision opens the data file of key if it is still the revision last
 // modified at judged.
-func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) (*os.File, fs.FileInfo, error) {
+func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) (*os.File, error) {
 	release, err := l.lockRevision(ctx, key)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer release()
 	if l.underStoreLock != nil {
 		l.underStoreLock(key)
 	}
 	if err := l.checkRevision(key, judged); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	root, err := l.fsRoot()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	file, err := root.Open(rootName(key))
-	if err != nil {
-		return nil, nil, err
-	}
-	opened, err := file.Stat()
-	if err != nil {
-		_ = file.Close()
-		return nil, nil, err
-	}
-	return file, opened, nil
+	return root.Open(rootName(key))
 }
 
+// keptOpen is a file that its reader cannot close: Close does nothing, and
+// the owner of the file closes it.
+type keptOpen struct{ *os.File }
+
+// Close implements io.Closer.
+func (keptOpen) Close() error { return nil }
+
 // copyRevision sends the open file to destination, reads the copy back and
-// compares the SHA-256 of both.
+// compares the SHA-256 of both. It leaves the file open.
 func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, destination common.Archiver, readBack archiveReadBack) error {
-	reader, err := l.objectReader(ctx, key, file)
+	reader, err := l.objectReader(ctx, key, keptOpen{file})
 	if err != nil {
 		return err
 	}
@@ -603,9 +601,9 @@ func readCopy(ctx context.Context, key string, readBack archiveReadBack, w io.Wr
 }
 
 // removeRevision deletes key after its copy was verified, if its data file is
-// still the one opened and its age is still judged. Otherwise the store holds
-// a replacement, which stays.
-func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time, opened fs.FileInfo) error {
+// still the open file and its age is still judged. Otherwise the store holds a
+// replacement, which stays.
+func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time, file *os.File) error {
 	release, err := l.lockRevision(ctx, key)
 	if err != nil {
 		return err
@@ -618,6 +616,10 @@ func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time
 		return err
 	}
 	root, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	opened, err := file.Stat()
 	if err != nil {
 		return err
 	}
