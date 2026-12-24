@@ -121,6 +121,7 @@ RUN set -eux; \
 # go.mod and go.sum, at its own path, because the nested modules replace the
 # root module by relative path. The credentials are exported from the secret
 # in this RUN's shell only; nothing echoes them and nothing writes them down.
+# GOPROXY is exported the same way, because go mod verify can fetch too.
 WORKDIR /build
 COPY go.mod go.sum ./
 COPY backup/go.mod backup/go.sum backup/
@@ -134,8 +135,9 @@ RUN --mount=type=secret,id=gomodauth \
     load_gomodauth /run/secrets/gomodauth; \
     proxy=https://proxy.golang.org,direct; \
     if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY="$proxy"; \
     for m in . backup api/sdks/go examples/encryption; do \
-        (cd "$m" && GOPROXY="$proxy" go mod download && go mod verify); \
+        (cd "$m" && go mod download && go mod verify); \
     done; \
     chmod -R a+rX /opt/go/mod; \
     find /opt/go/mod/cache -type d -exec chmod a+w {} +
@@ -210,7 +212,8 @@ ENV GOTOOLCHAIN=local \
 
 RUN apk add --no-cache 'gcc~15.2' 'musl-dev~1.2.6' git
 
-# Dependencies first, as in base, with the credentials in this RUN's shell only.
+# Dependencies first, as in base, with the credentials and GOPROXY in this RUN's
+# shell only.
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY backup/go.mod backup/go.sum backup/
@@ -224,8 +227,9 @@ RUN --mount=type=secret,id=gomodauth \
     load_gomodauth /run/secrets/gomodauth; \
     proxy=https://proxy.golang.org,direct; \
     if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY="$proxy"; \
     for m in . backup api/sdks/go examples/encryption; do \
-        (cd "$m" && GOPROXY="$proxy" go mod download && go mod verify); \
+        (cd "$m" && go mod download && go mod verify); \
     done
 
 # The whole context, not a list of directories: Dockerfile.dockerignore admits
