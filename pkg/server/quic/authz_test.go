@@ -130,16 +130,16 @@ func TestQUICAuthorizationEnforced(t *testing.T) {
 func TestQUICPut_WriteOnly(t *testing.T) {
 	want := servertest.Answers{Taken: "409", Unsupported: "501", Forbidden: "403"}
 	servertest.Run(t, want, func(t *testing.T, _ common.Storage, authz adapters.Authorizer) servertest.Put {
-		put := newQUICPut(t, authz)
+		put := newQUICPut(t, "", authz)
 		return func(key, body string) string { return put(key, strings.NewReader(body)) }
 	})
 }
 
-// newQUICPut returns the put of a handler that serves the facade's default
-// backend to a caller with servertest.Role.
-func newQUICPut(t *testing.T, authz adapters.Authorizer) func(key string, body io.Reader) string {
+// newQUICPut returns the put of a handler that serves the named backend (empty =
+// the facade's default) to a caller with servertest.Role.
+func newQUICPut(t *testing.T, backend string, authz adapters.Authorizer) func(key string, body io.Reader) string {
 	t.Helper()
-	handler, err := NewHandler("", 1024*1024, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(), readerAuthenticator{}, authz, nil)
+	handler, err := NewHandler(backend, 1024*1024, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(), readerAuthenticator{}, authz, nil)
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
@@ -160,7 +160,7 @@ func newQUICPut(t *testing.T, authz adapters.Authorizer) func(key string, body i
 func TestQUICPut_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
 	store := servertest.NewLocal(t, t.TempDir())
 	servertest.InitFacade(t, map[string]common.Storage{"main": servertest.Plain(store)})
-	put := newQUICPut(t, servertest.Authorizer(adapters.ActionWrite))
+	put := newQUICPut(t, "", servertest.Authorizer(adapters.ActionWrite))
 	if got := put("key", conditionaltest.UnreadReader(t)); got != "501" {
 		t.Errorf("answer = %q, want 501", got)
 	}

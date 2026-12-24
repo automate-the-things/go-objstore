@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -354,12 +355,10 @@ func NewToolExecutor(backend string) *ToolExecutor {
 	}
 }
 
-// keyRef builds a key reference with optional backend prefix.
-func (e *ToolExecutor) keyRef(key string) string {
-	if e.backend == "" {
-		return key
-	}
-	return e.backend + ":" + key
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (e *ToolExecutor) keyRef(key string) (string, error) {
+	return server.KeyRef(e.backend, key)
 }
 
 // Execute executes a tool call
@@ -420,8 +419,12 @@ func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Read
 	if err := e.authorizeDirectPut(ctx); err != nil {
 		return err
 	}
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return err
+	}
 	if !e.mayOverwrite(ctx, key) {
-		err := objstore.PutIfAbsent(ctx, e.keyRef(key), data, metadata)
+		err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 		if errors.Is(err, common.ErrNotSupported) && e.logger != nil {
 			e.logger.Warn(ctx, "MCP put without the overwrite permission refused",
 				adapters.Field{Key: fieldError, Value: err.Error()},
@@ -431,9 +434,9 @@ func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Read
 		return err
 	}
 	if metadata != nil {
-		return objstore.PutWithMetadata(ctx, e.keyRef(key), data, metadata)
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
 	}
-	return objstore.PutWithContext(ctx, e.keyRef(key), data)
+	return objstore.PutWithContext(ctx, ref, data)
 }
 
 // passedGate reports whether a transport gate decided about the call: it left
@@ -546,8 +549,13 @@ func (e *ToolExecutor) executeGet(ctx context.Context, args map[string]any) (str
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Get object using facade
-	reader, err := objstore.GetWithContext(ctx, e.keyRef(key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -577,8 +585,13 @@ func (e *ToolExecutor) executeDelete(ctx context.Context, args map[string]any) (
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Delete object using facade
-	err := objstore.DeleteWithContext(ctx, e.keyRef(key))
+	err = objstore.DeleteWithContext(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -596,6 +609,10 @@ func (e *ToolExecutor) executeDelete(ctx context.Context, args map[string]any) (
 // executeList executes the objstore_list tool
 func (e *ToolExecutor) executeList(ctx context.Context, args map[string]any) (string, error) {
 	prefix, _ := args[fieldPrefix].(string)
+
+	if _, err := e.keyRef(prefix); err != nil {
+		return "", err
+	}
 
 	opts := &common.ListOptions{
 		Prefix: prefix,
@@ -640,8 +657,13 @@ func (e *ToolExecutor) executeExists(ctx context.Context, args map[string]any) (
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Check existence using facade
-	exists, err := objstore.Exists(ctx, e.keyRef(key))
+	exists, err := objstore.Exists(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -663,8 +685,13 @@ func (e *ToolExecutor) executeGetMetadata(ctx context.Context, args map[string]a
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, e.keyRef(key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -689,6 +716,11 @@ func (e *ToolExecutor) executeUpdateMetadata(ctx context.Context, args map[strin
 	key, ok := args[fieldKey].(string)
 	if !ok || key == "" {
 		return "", ErrMissingParameter
+	}
+
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
 	}
 
 	metaRaw, ok := args["metadata"]
@@ -719,7 +751,7 @@ func (e *ToolExecutor) executeUpdateMetadata(ctx context.Context, args map[strin
 	}
 
 	// Update metadata using facade
-	err := objstore.UpdateMetadata(ctx, e.keyRef(key), metadata)
+	err = objstore.UpdateMetadata(ctx, ref, metadata)
 	if err != nil {
 		return "", err
 	}
@@ -752,6 +784,11 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	destinationType, ok := args["destination_type"].(string)
 	if !ok || destinationType == "" {
 		return "", ErrMissingParameter
@@ -777,7 +814,7 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 	}
 
 	// Perform archive operation using facade
-	err = objstore.Archive(e.keyRef(key), archiver)
+	err = objstore.Archive(ref, archiver)
 	if err != nil {
 		return "", err
 	}
@@ -992,17 +1029,22 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 				continue
 			}
 
+			ref, err := e.keyRef(obj.Key)
+			if err != nil {
+				continue
+			}
+
 			// Apply action using facade
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, e.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					// Log error but continue
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(e.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						// Log error but continue
 						continue
 					}
