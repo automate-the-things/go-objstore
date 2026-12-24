@@ -45,6 +45,6 @@ An apply request examines one listing page, the first 1000 objects of the store 
 
 ## Policy storage
 
-The `local` backend keeps policies in memory by default. `lifecycleManagerType` set to `persistent` stores them in `lifecyclePolicyFile` (`.lifecycle-policies.json`) under the storage path. An archive destination is not stored in the file, so a reloaded archive policy has none.
+The `local` backend keeps policies in memory by default. `lifecycleManagerType` set to `persistent` stores them in a file: `.lifecycle-policies.json` in the storage path, or, when `lifecyclePolicyFile` gives another name, a file of that name below `.tmp-lifecycle/` in the storage path. An archive destination is not stored in the file, so a reloaded archive policy has none.
 
 The `objstore` CLI selects the persistent manager. The server binaries do not, so their lifecycle policies are lost at restart.
