@@ -1085,3 +1085,43 @@ func (m *mockClient) TriggerReplication(ctx context.Context, policyID string) (*
 func (m *mockClient) GetReplicationStatus(ctx context.Context, policyID string) (*replication.ReplicationStatus, error) {
 	return nil, nil
 }
+
+// TestApplyPoliciesCommand_KeepsUnreadableSidecar checks that the CLI's own
+// pass keeps an object whose sidecar gives no age and still deletes the one
+// beside it.
+func TestApplyPoliciesCommand_KeepsUnreadableSidecar(t *testing.T) {
+	for _, sidecar := range []string{"{", "{}", "null"} {
+		t.Run(sidecar, func(t *testing.T) {
+			dir := t.TempDir()
+			ctx, err := NewCommandContext(&Config{Backend: BackendLocal, BackendPath: dir, OutputFormat: "text"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"logs/a", "logs/b"} {
+				if err := ctx.Storage.Put(key, strings.NewReader("x")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sidecars, err := filepath.Glob(filepath.Join(dir, "logs", "a.*"))
+			if err != nil || len(sidecars) != 1 {
+				t.Fatalf("sidecars of logs/a = %v, %v, want one", sidecars, err)
+			}
+			if err := os.WriteFile(sidecars[0], []byte(sidecar), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := ctx.Storage.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: 1, Action: "delete"}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+
+			if err := ctx.ApplyPoliciesCommand(); err != nil {
+				t.Fatal(err)
+			}
+			for key, want := range map[string]bool{"logs/a": true, "logs/b": false} {
+				if got, err := ctx.Storage.Exists(context.Background(), key); err != nil || got != want {
+					t.Errorf("%s exists = %v, %v, want %v", key, got, err, want)
+				}
+			}
+		})
+	}
+}

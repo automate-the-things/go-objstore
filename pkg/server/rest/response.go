@@ -222,18 +222,18 @@ func RespondWithListObjects(c *gin.Context, result *common.ListResult) {
 	}
 
 	for _, obj := range result.Objects {
-		objResp := ObjectResponse{
-			Key:  obj.Key,
-			Size: obj.Metadata.Size,
-			ETag: obj.Metadata.ETag,
-		}
+		objResp := ObjectResponse{Key: obj.Key}
 
-		if !obj.Metadata.LastModified.IsZero() {
-			objResp.Modified = obj.Metadata.LastModified.Format("2006-01-02T15:04:05Z07:00")
-		}
-
-		if len(obj.Metadata.Custom) > 0 {
-			objResp.Metadata = obj.Metadata.Custom
+		// An object whose metadata is unknown is listed by its key alone.
+		if md := obj.Metadata; md != nil {
+			objResp.Size = md.Size
+			objResp.ETag = md.ETag
+			if !md.LastModified.IsZero() {
+				objResp.Modified = md.LastModified.Format("2006-01-02T15:04:05Z07:00")
+			}
+			if len(md.Custom) > 0 {
+				objResp.Metadata = md.Custom
+			}
 		}
 
 		response.Objects = append(response.Objects, objResp)

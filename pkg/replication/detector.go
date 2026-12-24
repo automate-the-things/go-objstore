@@ -72,6 +72,9 @@ func hasChanged(src, dest *common.Metadata) bool {
 	if dest == nil {
 		return true // Object doesn't exist at destination
 	}
+	if src == nil {
+		return true // Source metadata is unknown: sync rather than miss a change
+	}
 
 	// Compare ETags (most reliable)
 	if src.ETag != "" && dest.ETag != "" && src.ETag != dest.ETag {

@@ -189,6 +189,12 @@ func (l *Local) logLifecycle(level slog.Level, msg string, err error, fields ...
 	l.logger.Warn(ctx, msg, fields...)
 }
 
+// logUnknownAge reports an object the pass leaves alone because its metadata
+// cannot be read.
+func (l *Local) logUnknownAge(key string, err error) {
+	l.logLifecycle(slog.LevelWarn, "lifecycle: object skipped, its age is unknown", err, adapters.Field{Key: "key", Value: key})
+}
+
 // applyLifecycle drops uploads past their expiry and applies every policy
 // the manager holds to the objects in the store. The pass ends when the
 // policies cannot be read: without them no object is known to be expired.
@@ -220,7 +226,11 @@ func (l *Local) applyLifecycle(manager common.LifecycleManager) {
 				return nil
 			}
 			metadata, err := l.objectMetadata(relPath, d.Info)
-			if err != nil || metadata == nil {
+			if err != nil {
+				l.logUnknownAge(key, err)
+				return nil
+			}
+			if metadata == nil {
 				return nil
 			}
 			if time.Since(metadata.LastModified) <= policy.Retention {
@@ -272,7 +282,11 @@ func (l *Local) expireObject(root *os.Root, key string, judged time.Time, manage
 	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
 		return root.Stat(rootName(key))
 	})
-	if err != nil || current == nil || !current.LastModified.Equal(judged) {
+	if err != nil {
+		l.logUnknownAge(key, err)
+		return nil
+	}
+	if current == nil || !current.LastModified.Equal(judged) {
 		return nil
 	}
 	switch held.Action {
