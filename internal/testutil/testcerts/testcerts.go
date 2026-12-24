@@ -127,5 +127,25 @@ func writePair(certPath, keyPath string, der []byte, key *ecdsa.PrivateKey) erro
 	}
 	// 0600: only the user running the tests may read a key. The test containers
 	// run as root and can still read the files mounted into them.
-	return os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
+	return replaceFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}))
+}
+
+// replaceFile writes data to a new file with mode 0600 and renames it to path.
+// os.WriteFile would keep the mode of a file that is already there.
+func replaceFile(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*") // creates with mode 0600
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+	}
+	return err
 }

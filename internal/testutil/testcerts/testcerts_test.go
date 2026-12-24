@@ -1,6 +1,7 @@
 package testcerts
 
 import (
+	"bytes"
 	"crypto/tls"
 	"crypto/x509"
 	"os"
@@ -46,5 +47,53 @@ func TestWriteKeysAreOwnerOnly(t *testing.T) {
 		if mode := info.Mode().Perm(); mode != 0o600 {
 			t.Errorf("%s mode = %#o, want 0600", filepath.Base(key), mode)
 		}
+	}
+}
+
+// TestWriteReplacesReadableKeys verifies that keys left by an earlier run with a
+// wider mode are replaced, content and mode, and that no other file stays behind.
+func TestWriteReplacesReadableKeys(t *testing.T) {
+	dir := t.TempDir()
+	old := []byte("old key")
+	keys := []string{"server.key", "ca.key"}
+	for _, name := range keys {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, old, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := Write(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range keys {
+		path := filepath.Join(dir, name)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := info.Mode().Perm(); mode != 0o600 {
+			t.Errorf("%s mode = %#o, want 0600", name, mode)
+		}
+		got, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(got, old) {
+			t.Errorf("%s still has the old content", name)
+		}
+	}
+	if _, err := tls.LoadX509KeyPair(p.ServerCert, p.ServerKey); err != nil {
+		t.Errorf("server pair: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 6 {
+		t.Errorf("directory has %d files, want the 6 of Paths", len(entries))
 	}
 }
