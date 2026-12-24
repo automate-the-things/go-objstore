@@ -264,13 +264,36 @@ func (f flipFactory) Decrypt(ctx context.Context, stored io.Reader) (io.ReadClos
 	return f.Encrypt(ctx, stored)
 }
 
+// metadataArchiver is a recordingArchiver that also keeps the metadata of an
+// object, as the archive of an encrypted object needs.
+type metadataArchiver struct {
+	recordingArchiver
+	metadata map[string]*common.Metadata
+}
+
+func (m *metadataArchiver) PutWithMetadata(_ context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if m.metadata == nil {
+		m.metadata = make(map[string]*common.Metadata)
+	}
+	m.metadata[key] = metadata
+	return m.Put(key, data)
+}
+
+func (m *metadataArchiver) GetMetadata(_ context.Context, key string) (*common.Metadata, error) {
+	metadata, ok := m.metadata[key]
+	if !ok {
+		return nil, common.ErrKeyNotFound
+	}
+	return metadata, nil
+}
+
 // TestApplyPolicies_EncryptedLocalArchives: a manual pass archives through the
 // encryption wrapper the bytes a direct Archive on the wrapper hands over,
 // which are the stored ones, and removes the objects with their sidecars.
 func TestApplyPolicies_EncryptedLocalArchives(t *testing.T) {
 	dir := t.TempDir()
 	keys := []string{"logs/a", "logs/b"}
-	archiver, direct := &recordingArchiver{}, &recordingArchiver{}
+	archiver, direct := &metadataArchiver{}, &recordingArchiver{}
 	backend := common.NewEncryptedStorage(openLocal(t, dir), flipFactory{})
 	fill(t, backend, []common.LifecyclePolicy{{ID: "p", Retention: 1, Action: "archive", Destination: archiver}}, keys...)
 	for _, key := range keys {
