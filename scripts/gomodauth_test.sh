@@ -66,23 +66,34 @@ has "quotes" "$tmp/out" "GIT_CONFIG_VALUE_0='a' \"b\" ; touch marker & c=\\d "
 [ -z "$(ls -A "$tmp/work")" ]
 check "no value is executed" 0 $?
 
-# A refused line names the key and shows no value.
+# A refused line is reported by its number and the expected form only.
+refused() { # name, number of the refused line, text of it no output may contain
+	load
+	check "$1 is refused" 1 $?
+	[ "$(cat "$tmp/err")" = "gomodauth: line $2 is not [export ]NAME=value with NAME one of GOPRIVATE, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_0" ]
+	check "$1 gives the line number and the form" 0 $?
+	hasnot "$1" "$3"
+	[ ! -s "$tmp/out" ]
+	check "$1 stops the build step" 0 $?
+}
+
 echo 'PATH=/s3cret' >"$tmp/secret"
-load
-check "another name is refused" 1 $?
-has "another name" "$tmp/err" "gomodauth: line 1 sets PATH, which is not a module credential"
-hasnot "another name" s3cret
+refused "another name" 1 s3cret
+hasnot "another name" PATH
 
 printf 'GIT_CONFIG_COUNT=1\ns3cret\n' >"$tmp/secret"
-load
-check "a line that is not KEY=value is refused" 1 $?
-has "a line that is not KEY=value" "$tmp/err" "gomodauth: line 2 is not KEY=value"
-hasnot "a line that is not KEY=value" s3cret
+refused "a line that is not KEY=value" 2 s3cret
 
 echo 'https://u:s3cret@example.com/?a=b' >"$tmp/secret"
-load
-check "a line that starts with no variable name is refused" 1 $?
-hasnot "a line that starts with no variable name" s3cret
+refused "a line that starts with no variable name" 1 s3cret
+
+# The text before the padding of a base64 credential can be a variable name.
+for credential in czNjcmV0czNjcmV0MQ== czNjcmV0czNjcmV0MTI=; do
+	echo "$credential" >"$tmp/secret"
+	refused "a bare credential ($credential)" 1 czNj
+	printf 'GOPRIVATE=a\nexport %s' "$credential" >"$tmp/secret"
+	refused "an exported credential ($credential)" 2 czNj
+done
 
 : >"$tmp/secret"
 load
