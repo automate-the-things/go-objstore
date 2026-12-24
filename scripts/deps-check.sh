@@ -60,10 +60,10 @@ unquote() {
 
 # held_reason GOMOD MODULE VERSION: prints "held <reason>" when MODULE's require
 # or replace line in GOMOD carries either comment, "listed" when it has a line
-# without one, and nothing when GOMOD does not require MODULE. Of the
-# replacements, only the one go uses counts: that of VERSION, the selected
-# version, or without one that of every version. Lines of other directives, such
-# as exclude, are ignored.
+# without one, and nothing when it has no line. Of the replacements, only the
+# one go uses is a line of MODULE: that of VERSION, the selected version, or
+# without one that of every version. Lines of other directives, such as exclude,
+# are ignored.
 held_reason() {
   _block=
   _state=
@@ -90,7 +90,6 @@ held_reason() {
     _word=${_rest%%[[:space:]]*}
     unquote "$_word"
     [ "$_token" = "$2" ] || continue
-    _state=listed
     _why=
     case $_line in
       *//*)
@@ -110,11 +109,11 @@ held_reason() {
         _rest=${_rest#"${_rest%%[![:space:]]*}"}
         unquote "${_rest%%[[:space:]]*}"
         case $_token in
-          '=>') _every_why=$_why ;;
-          "$3") _exact=yes _exact_why=$_why ;;
+          '=>') _state=listed _every_why=$_why ;;
+          "$3") _state=listed _exact=yes _exact_why=$_why ;;
         esac
         ;;
-      *) _required=${_required:-$_why} ;;
+      *) _state=listed _required=${_required:-$_why} ;;
     esac
   done <"$1"
   if [ -n "$_required" ]; then
