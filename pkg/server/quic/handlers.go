@@ -363,40 +363,23 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// authorizeOverwrite refuses a put to an existing key unless the principal
-// may overwrite (#238). It writes the error response and returns false when
-// the put must not proceed: 403 on denial, 500 when the existence lookup
-// fails (fail closed).
-func (h *Handler) authorizeOverwrite(ctx context.Context, w http.ResponseWriter, r *http.Request, key string) bool {
-	principal, _ := r.Context().Value(principalContextKey).(*adapters.Principal)
-	err := adapters.AuthorizeOverwrite(ctx, h.authorizer, principal, key, func(ctx context.Context) (bool, error) {
-		return objstore.Exists(ctx, h.keyRef(key))
-	})
-	if err == nil {
-		return true
+// storeObject makes the storage call of a put to key, whose principal the gate
+// allowed to write. A principal that may overwrite gets the plain put. Any other
+// gets the create-only put (#238): the backend decides whether the key is free,
+// and refuses if it cannot decide that atomically.
+func (h *Handler) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
+	if adapters.MayOverwrite(ctx, h.authorizer, principal, key) {
+		return objstore.PutWithMetadata(ctx, h.keyRef(key), data, metadata)
 	}
-	principalID := ""
-	if principal != nil {
-		principalID = principal.ID
-	}
-	if errors.Is(err, adapters.ErrInsufficientPermissions) {
-		h.logger.Warn(ctx, "QUIC authorization denied",
+	err := objstore.PutIfAbsent(ctx, h.keyRef(key), data, metadata)
+	if errors.Is(err, common.ErrNotSupported) {
+		h.logger.Warn(ctx, "QUIC put without the overwrite permission refused",
 			adapters.Field{Key: fieldError, Value: err.Error()},
-			adapters.Field{Key: fieldPath, Value: r.URL.Path},
-			adapters.Field{Key: fieldMethod, Value: r.Method},
-			adapters.Field{Key: "action", Value: adapters.ActionOverwrite},
-			adapters.Field{Key: "principal_id", Value: principalID},
+			adapters.Field{Key: fieldKey, Value: key},
 		)
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return false
 	}
-	h.logger.Error(ctx, "QUIC overwrite check failed",
-		adapters.Field{Key: fieldError, Value: err.Error()},
-		adapters.Field{Key: fieldPath, Value: r.URL.Path},
-		adapters.Field{Key: "principal_id", Value: principalID},
-	)
-	http.Error(w, "failed to check whether the object exists", http.StatusInternalServerError)
-	return false
+	return err
 }
 
 // handlePut handles PUT requests to store objects.
@@ -407,21 +390,6 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 	// Check content length
 	if r.ContentLength > h.maxRequestBodySize {
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-		return
-	}
-
-	// Hold the key until the write has returned, so that no other put lands
-	// between the overwrite check and the write.
-	unlock, err := objstore.LockKey(ctx, h.keyRef(key))
-	if err != nil {
-		writeBackendError(ctx, w, err)
-		return
-	}
-	defer unlock()
-
-	// A put to an existing key needs overwrite as well as write (#238);
-	// checked before the body is read.
-	if !h.authorizeOverwrite(ctx, w, r, key) {
 		return
 	}
 
@@ -444,8 +412,7 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 	}
 
 	// Store the object using facade
-	err = objstore.PutWithMetadata(ctx, h.keyRef(key), limitedReader, metadata)
-	if err != nil {
+	if err := h.storeObject(ctx, key, limitedReader, metadata); err != nil {
 		writeBackendError(ctx, w, err)
 		return
 	}

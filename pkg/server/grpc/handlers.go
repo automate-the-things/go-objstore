@@ -61,40 +61,26 @@ func (s *Server) keyRef(key string) string {
 	return s.backend + ":" + key
 }
 
-// authorizeOverwrite runs the overwrite check of a put to key (Put and
-// PutStream). It returns PermissionDenied when the key exists and the
-// principal may not overwrite it, Internal when the existence lookup fails,
-// and nil otherwise. A nil authorizer allows everything (auth off).
-func (s *Server) authorizeOverwrite(ctx context.Context, key string) error {
-	principal := principalFromContext(ctx)
-	err := adapters.AuthorizeOverwrite(ctx, s.opts.Authorizer, principal, key, func(ctx context.Context) (bool, error) {
-		return objstore.Exists(ctx, s.keyRef(key))
-	})
-	if err == nil {
-		return nil
-	}
-	principalID := ""
-	if principal != nil {
-		principalID = principal.ID
-	}
-	if errors.Is(err, adapters.ErrInsufficientPermissions) {
-		if s.opts.Logger != nil {
-			s.opts.Logger.Warn(ctx, "Authorization denied",
-				adapters.Field{Key: "action", Value: adapters.ActionOverwrite},
+// storeObject makes the storage call of a put to key (Put and PutStream), whose
+// principal the interceptor allowed to write. A principal that may overwrite
+// gets the plain put. Any other gets the create-only put: the backend decides
+// whether the key is free, and refuses if it cannot decide that atomically. A
+// nil authorizer allows everything (auth off).
+func (s *Server) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if !adapters.MayOverwrite(ctx, s.opts.Authorizer, principalFromContext(ctx), key) {
+		err := objstore.PutIfAbsent(ctx, s.keyRef(key), data, metadata)
+		if errors.Is(err, common.ErrNotSupported) && s.opts.Logger != nil {
+			s.opts.Logger.Warn(ctx, "Put without the overwrite permission refused",
+				adapters.Field{Key: "error", Value: err.Error()},
 				adapters.Field{Key: "resource", Value: key},
-				adapters.Field{Key: "principal_id", Value: principalID},
 			)
 		}
-		return status.Error(codes.PermissionDenied, "authorization denied")
+		return err
 	}
-	if s.opts.Logger != nil {
-		s.opts.Logger.Error(ctx, "Overwrite check failed",
-			adapters.Field{Key: "error", Value: err.Error()},
-			adapters.Field{Key: "resource", Value: key},
-			adapters.Field{Key: "principal_id", Value: principalID},
-		)
+	if metadata != nil {
+		return objstore.PutWithMetadata(ctx, s.keyRef(key), data, metadata)
 	}
-	return status.Error(codes.Internal, "failed to check whether the object exists")
+	return objstore.PutWithContext(ctx, s.keyRef(key), data)
 }
 
 // putFailed records a put to key that stored nothing in the audit log and
@@ -113,20 +99,6 @@ func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstore
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
-	// Hold the key until the write has returned, so that no other put lands
-	// between the overwrite check and the write.
-	unlock, err := objstore.LockKey(ctx, s.keyRef(req.Key))
-	if err != nil {
-		return nil, s.putFailed(ctx, req.Key, err)
-	}
-	defer unlock()
-
-	// A put to an existing key needs the overwrite action as well as write
-	// (the interceptor checked write).
-	if err := s.authorizeOverwrite(ctx, req.Key); err != nil {
-		return nil, err
-	}
-
 	// Convert protobuf metadata to common.Metadata
 	var metadata *common.Metadata
 	if req.Metadata != nil {
@@ -137,12 +109,7 @@ func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstore
 	reader := &bytesReader{data: req.Data}
 
 	// Store the object using facade
-	if metadata != nil {
-		err = objstore.PutWithMetadata(ctx, s.keyRef(req.Key), reader, metadata)
-	} else {
-		err = objstore.PutWithContext(ctx, s.keyRef(req.Key), reader)
-	}
-	if err != nil {
+	if err := s.storeObject(ctx, req.Key, reader, metadata); err != nil {
 		return nil, s.putFailed(ctx, req.Key, err)
 	}
 

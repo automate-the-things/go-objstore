@@ -353,6 +353,43 @@ func PutWithMetadata(ctx context.Context, keyRef string, data io.Reader, metadat
 	return storage.PutWithMetadata(ctx, key, data, metadata)
 }
 
+// PutIfAbsent stores an object only if its key has none, decided by the backend
+// in one step (see common.ConditionalPutter). An existing key gives an error
+// that wraps common.ErrAlreadyExists and leaves the object as it is. A backend
+// without the capability gives an error that wraps common.ErrNotSupported
+// before data is read; no check followed by a put stands in for it.
+func PutIfAbsent(ctx context.Context, keyRef string, data io.Reader, metadata *common.Metadata) error {
+	// Validate key reference to prevent injection attacks
+	if err := validation.ValidateKeyReference(keyRef); err != nil {
+		return fmt.Errorf("invalid key reference: %w", err)
+	}
+
+	// Validate metadata
+	if metadata != nil && metadata.Custom != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return fmt.Errorf("invalid metadata: %w", err)
+		}
+	}
+
+	storage, key, err := getStorageForKey(keyRef)
+	if err != nil {
+		return err
+	}
+
+	putter, ok := storage.(common.ConditionalPutter)
+	if !ok {
+		backend, _ := parseKeyReference(keyRef)
+		if backend == "" {
+			facade.mu.RLock()
+			backend = facade.defaultBackend
+			facade.mu.RUnlock()
+		}
+		return fmt.Errorf("%w: backend %s has no atomic create (put if absent)", common.ErrNotSupported, backend)
+	}
+
+	return putter.PutIfAbsent(ctx, key, data, metadata)
+}
+
 // Get retrieves an object from the default backend
 func Get(key string) (io.ReadCloser, error) {
 	// Validate key to prevent injection attacks

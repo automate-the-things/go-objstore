@@ -14,7 +14,6 @@
 package rest
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -86,21 +85,6 @@ func (h *Handler) PutObject(c *gin.Context) {
 		key = key[1:]
 	}
 
-	// Hold the key until the write has returned, so that no other put lands
-	// between the overwrite check and the write.
-	unlock, err := objstore.LockKey(c.Request.Context(), h.keyRef(key))
-	if err != nil {
-		h.putFailed(c, key, err)
-		return
-	}
-	defer unlock()
-
-	// A put to an existing key needs the overwrite action as well as write
-	// (the gate checked write). Decide before the body is read.
-	if !h.authorizeOverwrite(c, key) {
-		return
-	}
-
 	var reader io.Reader
 	var metadata *common.Metadata
 
@@ -161,8 +145,7 @@ func (h *Handler) PutObject(c *gin.Context) {
 	}
 
 	// Store the object using facade
-	err = objstore.PutWithMetadata(c.Request.Context(), h.keyRef(key), reader, metadata)
-	if err != nil {
+	if err := h.storeObject(c, key, reader, metadata); err != nil {
 		h.putFailed(c, key, err)
 		return
 	}
@@ -199,50 +182,30 @@ func (h *Handler) putFailed(c *gin.Context, key string, err error) {
 	RespondWithBackendError(c, err)
 }
 
-// authorizeOverwrite runs the overwrite check of a put to key. It responds
-// 403 when the key exists and the principal may not overwrite it, 500 when
-// the existence lookup fails, and returns false in both cases; the caller
-// then writes nothing. The authorizer is the one AuthorizationMiddleware
-// applied to this request; without that middleware every put is allowed.
-func (h *Handler) authorizeOverwrite(c *gin.Context, key string) bool {
+// storeObject makes the storage call of a put to key, whose principal the gate
+// allowed to write. A principal that may overwrite gets the plain put. Any other
+// gets the create-only put: the backend decides whether the key is free, and
+// refuses if it cannot decide that atomically. The authorizer is the one
+// AuthorizationMiddleware applied to this request; without that middleware every
+// put may overwrite.
+func (h *Handler) storeObject(c *gin.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	ctx := c.Request.Context()
 	value, _ := c.Get(principalContextKey)
 	principal, _ := value.(*adapters.Principal)
 	value, _ = c.Get(authorizerContextKey)
 	authorizer, _ := value.(adapters.Authorizer)
-	err := adapters.AuthorizeOverwrite(ctx, authorizer, principal, key, func(ctx context.Context) (bool, error) {
-		return objstore.Exists(ctx, h.keyRef(key))
-	})
-	if err == nil {
-		return true
+	if adapters.MayOverwrite(ctx, authorizer, principal, key) {
+		return objstore.PutWithMetadata(ctx, h.keyRef(key), data, metadata)
 	}
-	principalID := ""
-	if principal != nil {
-		principalID = principal.ID
-	}
-	if errors.Is(err, adapters.ErrInsufficientPermissions) {
-		if h.logger != nil {
-			h.logger.Warn(ctx, "Authorization denied",
-				adapters.Field{Key: "error", Value: err.Error()},
-				adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
-				adapters.Field{Key: logKeyMethod, Value: c.Request.Method},
-				adapters.Field{Key: "action", Value: adapters.ActionOverwrite},
-				adapters.Field{Key: "resource", Value: key},
-				adapters.Field{Key: "principal_id", Value: principalID},
-			)
-		}
-		RespondWithError(c, http.StatusForbidden, "Forbidden")
-		return false
-	}
-	if h.logger != nil {
-		h.logger.Error(ctx, "Overwrite check failed",
+	err := objstore.PutIfAbsent(ctx, h.keyRef(key), data, metadata)
+	if errors.Is(err, common.ErrNotSupported) && h.logger != nil {
+		h.logger.Warn(ctx, "Put without the overwrite permission refused",
 			adapters.Field{Key: "error", Value: err.Error()},
+			adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
 			adapters.Field{Key: "resource", Value: key},
-			adapters.Field{Key: "principal_id", Value: principalID},
 		)
 	}
-	RespondWithError(c, http.StatusInternalServerError, "failed to check whether the object exists")
-	return false
+	return err
 }
 
 // GetObject handles object download
