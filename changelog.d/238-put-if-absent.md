@@ -37,3 +37,6 @@
 - QUIC: an upload without a `Content-Length` that is larger than the limit is
   refused with 413. Before, the server stored the part up to the limit and
   answered 201 (#238).
+- MCP over HTTP: a request whose body cannot be read to its end is refused before
+  authorization, with 413 past the size limit and 400 otherwise. Before, the part
+  that was read ran if it was a complete call (#238).
