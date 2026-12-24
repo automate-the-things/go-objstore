@@ -457,10 +457,12 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 // and archives only the revision it listed, so an object a server replaces
 // meanwhile stays. A policy whose action the storage cannot do that way, for
 // want of common.ConditionalDeleter or common.ConditionalArchiver, is left out
-// before the listing. One whose action answers common.ErrNotSupported, such as
-// an archive to a destination that cannot be read back, ends there. The error
-// names both and wraps common.ErrNotSupported. An action that answers
-// common.ErrUnavailable stops the pass, which returns that error.
+// before the listing. So is an archive policy without a destination, which the
+// policy file does not keep. A policy whose action answers
+// common.ErrNotSupported, such as an archive to a destination that cannot be
+// read back, ends there. The error names all of them and wraps
+// common.ErrNotSupported. An action that answers common.ErrUnavailable stops
+// the pass, which returns that error.
 func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
 	ctxBg := context.Background()
 
@@ -469,7 +471,8 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 	var applicable []common.LifecyclePolicy
 	var leftOut []string
 	for _, policy := range common.EnforceablePolicies(ctxBg, policies) {
-		if (policy.Action == "delete" && !deletes) || (policy.Action == "archive" && !archives) {
+		if (policy.Action == "delete" && !deletes) ||
+			(policy.Action == "archive" && (!archives || policy.Destination == nil)) {
 			leftOut = append(leftOut, policy.ID)
 			continue
 		}
@@ -548,7 +551,7 @@ func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.Li
 }
 
 // actIfUnmodified deletes or archives obj only while it is the revision
-// listed. An archive policy without a destination does nothing.
+// listed. An archive policy without a destination gets common.ErrNotSupported.
 func (ctx *CommandContext) actIfUnmodified(c context.Context, policy *common.LifecyclePolicy, obj *common.ObjectInfo) error {
 	switch policy.Action {
 	case "delete":
@@ -558,11 +561,8 @@ func (ctx *CommandContext) actIfUnmodified(c context.Context, policy *common.Lif
 		}
 		return deleter.DeleteIfUnmodified(c, obj.Key, obj.Metadata.LastModified)
 	case "archive":
-		if policy.Destination == nil {
-			return nil
-		}
 		archiver, ok := ctx.Storage.(common.ConditionalArchiver)
-		if !ok {
+		if !ok || policy.Destination == nil {
 			return common.ErrNotSupported
 		}
 		return archiver.ArchiveIfUnmodified(c, obj.Key, obj.Metadata.LastModified, policy.Destination)
@@ -576,7 +576,7 @@ func (ctx *CommandContext) leftOutError(policyIDs []string) error {
 	if len(policyIDs) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: backend %q cannot delete, or archive with a verified copy, only the revision listed, so these lifecycle policies were not applied: %q",
+	return fmt.Errorf("%w: backend %q cannot delete, or archive with a verified copy, only the revision listed, or an archive has no destination, so these lifecycle policies were not applied: %q",
 		common.ErrNotSupported, ctx.Config.Backend, policyIDs)
 }
 

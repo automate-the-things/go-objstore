@@ -224,6 +224,70 @@ func TestApplyPoliciesCommand_LocalArchiveNeedsReadBack(t *testing.T) {
 }
 
 // answeringArchiver is a storage whose conditional archive always answers err.
+// TestApplyPoliciesCommand_LocalArchiveWithoutDestination: the policy file does
+// not keep a destination, so a store opened again leaves the archive policy out
+// and names it, also when none of its objects is due. The other policy is
+// applied.
+func TestApplyPoliciesCommand_LocalArchiveWithoutDestination(t *testing.T) {
+	for name, retention := range map[string]time.Duration{"object due": 1, "no object due": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			open := func() *local.Local {
+				store, ok := local.New().(*local.Local)
+				if !ok {
+					t.Fatal("local.New() is not a *local.Local")
+				}
+				if err := store.Configure(map[string]string{"path": dir, "lifecycleManagerType": "persistent"}, common.Credentials{}); err != nil {
+					t.Fatal(err)
+				}
+				return store
+			}
+			before := open()
+			for _, policy := range []common.LifecyclePolicy{
+				{ID: "keep-copy", Prefix: "data/", Retention: retention, Action: "archive", Destination: &mockArchiver{}},
+				{ID: "expire", Prefix: "logs/", Retention: 1, Action: "delete"},
+			} {
+				if err := before.AddPolicy(policy); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, key := range []string{"data/a", "logs/a"} {
+				if err := before.Put(key, strings.NewReader("old")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			time.Sleep(10 * time.Millisecond)
+
+			store := open()
+			ctx := &CommandContext{Storage: store, Config: &Config{Backend: BackendLocal, BackendPath: dir}}
+			out, err := printedBy(t, ctx.ApplyPoliciesCommand)
+			if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), `["keep-copy"]`) {
+				t.Errorf("error = %v, want ErrNotSupported naming the archive policy only", err)
+			}
+			if out != "" {
+				t.Errorf("printed %q, want nothing beside the returned error", out)
+			}
+			for key, want := range map[string]bool{"data/a": true, "logs/a": false} {
+				if got, err := store.Exists(context.Background(), key); err != nil || got != want {
+					t.Errorf("%s exists = %v, %v, want %v", key, got, err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestActIfUnmodified_ArchiveWithoutDestination: the action itself answers
+// common.ErrNotSupported and does not reach the storage.
+func TestActIfUnmodified_ArchiveWithoutDestination(t *testing.T) {
+	store := &answeringArchiver{metadataStorage: newMetadataStorage()}
+	ctx := &CommandContext{Storage: store, Config: &Config{Backend: BackendLocal}}
+	err := ctx.actIfUnmodified(context.Background(), &common.LifecyclePolicy{ID: "p", Action: "archive"},
+		&common.ObjectInfo{Key: "a", Metadata: &common.Metadata{}})
+	if !errors.Is(err, common.ErrNotSupported) || store.calls != 0 {
+		t.Errorf("error = %v after %d archive calls, want ErrNotSupported after none", err, store.calls)
+	}
+}
+
 type answeringArchiver struct {
 	*metadataStorage
 	err   error
