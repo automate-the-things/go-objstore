@@ -248,7 +248,7 @@ An object whose listing has no modification time is skipped, and a warning names
 
 ### How a pass archives
 
-This holds for the scheduled pass of the local backend and for `ApplyPolicies`. For each expired object the pass:
+This holds for the scheduled pass of the local backend, for `ApplyPolicies` and for `objstore policy apply`. For each expired object the pass:
 
 1. copies the revision it judged to the destination;
 2. reads the copy back from the destination;
@@ -261,7 +261,7 @@ What follows from this:
 - If the copy does not verify, or cannot be read, the object stays and the next pass copies it again.
 - An archive is not atomic. If a pass stops between the copy and the removal, the object is in both places, and the next pass copies it again.
 - An object that is replaced during the copy stays. The destination then holds the old revision.
-- The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` names the policy in its error.
+- The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - The destination must not be the store itself.
 
 A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object.

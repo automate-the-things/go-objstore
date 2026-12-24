@@ -169,9 +169,24 @@ objstore policy add archive-reports reports/ 365 archive
 # List all policies
 objstore policy list
 
+# Apply all policies now
+objstore policy apply
+
 # Remove a policy
 objstore policy remove cleanup-old-logs
 ```
+
+With a server configured, `objstore policy apply` asks the server to run the pass. Without one, the CLI runs the pass itself. This local pass has limits:
+
+- It works on the `local` backend only. On other backends the command fails, because the provider applies the policies.
+- It acts on the first page of the listing only, which holds up to 1000 objects.
+- It deletes or archives an object only if it is still the one it listed.
+- It archives only to a destination it can read back. It reads the copy back, compares the SHA-256, and only then removes the object.
+- AWS Glacier cannot be read back. A policy with such a destination archives nothing, its objects stay, and the error names the policy.
+- `objstore policy add` uses AWS Glacier for every `archive` policy, and the policy file does not keep the destination. So an `archive` policy added with the CLI archives nothing in a local pass.
+- The pass waits up to ten seconds for the store lock. If another process still holds the lock then, the pass ends with an error. Run it again later.
+
+See [Lifecycle Policies](../lifecycle/README.md#how-a-pass-archives) for how a pass archives, and for [several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory).
 
 ## Scripting
 
