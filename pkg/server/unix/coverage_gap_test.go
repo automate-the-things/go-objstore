@@ -84,6 +84,13 @@ func (e *errStorage) DeleteWithContext(ctx context.Context, key string) error {
 	return e.MockStorage.DeleteWithContext(ctx, key)
 }
 
+func (e *errStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if e.deleteErr != nil {
+		return e.deleteErr
+	}
+	return e.MockStorage.DeleteIfUnmodified(ctx, key, lastModified)
+}
+
 func (e *errStorage) Delete(key string) error {
 	return e.DeleteWithContext(context.Background(), key)
 }
@@ -1382,6 +1389,10 @@ type failDeleteStorage struct {
 
 func (f *failDeleteStorage) DeleteWithContext(ctx context.Context, key string) error {
 	return errors.New("delete failed")
+}
+
+func (f *failDeleteStorage) DeleteIfUnmodified(ctx context.Context, key string, _ time.Time) error {
+	return f.DeleteWithContext(ctx, key)
 }
 
 func (f *failDeleteStorage) Delete(key string) error {
