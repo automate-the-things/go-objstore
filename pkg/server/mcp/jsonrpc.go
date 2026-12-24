@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -265,6 +266,11 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 		// Map backend errors through the shared taxonomy so not-found and
 		// permission errors surface with their proper JSON-RPC codes.
 		code, message := servererrors.JSONRPCError(err)
+		// The policies a pass left out are the one message a client gets as is.
+		var leftOut *policiesLeftOutError
+		if errors.As(err, &leftOut) {
+			message = leftOut.Error()
+		}
 		return nil, &jsonrpc2.Error{
 			Code:    int64(code),
 			Message: message,

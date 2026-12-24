@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -33,6 +34,16 @@ const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
 )
+
+// policiesLeftOutError marks the error of a policy pass that left policies out.
+// Its text names only the backend and the policy IDs, so a client may see it.
+type policiesLeftOutError struct {
+	err error
+}
+
+func (e *policiesLeftOutError) Error() string { return e.err.Error() }
+
+func (e *policiesLeftOutError) Unwrap() error { return e.err }
 
 // Tool represents an MCP tool definition
 type Tool struct {
@@ -880,6 +891,12 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string]any) (string, error) {
 	// The facade pages through the whole listing.
 	applied, err := objstore.ApplyPolicies(ctx, e.backend, nil)
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if applied != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		return "", &policiesLeftOutError{err: err}
+	}
 	if err != nil {
 		return "", err
 	}
