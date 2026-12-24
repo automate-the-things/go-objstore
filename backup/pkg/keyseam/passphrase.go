@@ -124,10 +124,16 @@ func (p *PassphraseProvider) WrapKey(ctx context.Context, dataKey enclave.ByteAc
 	if err != nil {
 		return nil, newError(opWrap, ErrInvalidKey, err)
 	}
+	// The gcm AEAD's NonceSize is 0: it draws the 96-bit nonce itself and puts
+	// it in front of the sealed key.
+	nonce := make([]byte, aead.NonceSize())
+	if _, err = rand.Read(nonce); err != nil {
+		return nil, newError(opWrap, ErrInvalidKey, err)
+	}
 	out := make([]byte, passphraseHeaderSize, passphraseWrapSize)
 	copy(out, header)
 	err = dataKey.WithBytes(func(key []byte) error {
-		out = aead.Seal(out, nil, key, header) // #nosec G407 -- the nil nonce is not used: the gcm AEAD draws a random nonce per call
+		out = aead.Seal(out, nonce, key, header)
 		return nil
 	})
 	if err != nil {

@@ -1,6 +1,7 @@
 package keyseam
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -113,6 +114,25 @@ func TestWrapUnwrapRoundTrip(t *testing.T) {
 	}
 	if string(again[:passphraseHeaderSize]) == string(wrapped[:passphraseHeaderSize]) {
 		t.Fatal("rewrap reused the salt")
+	}
+}
+
+// TestWrapDrawsNewNonce wraps one data key twice and compares the nonces, the
+// 12 bytes after the header.
+func TestWrapDrawsNewNonce(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t, testPassphrase)
+	k, first := newDataKey(t, p)
+	second, err := k.Wrap(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Wrap: %v", err)
+	}
+	const nonceEnd = passphraseHeaderSize + 12
+	if bytes.Equal(first[passphraseHeaderSize:nonceEnd], second[passphraseHeaderSize:nonceEnd]) {
+		t.Fatal("rewrap reused the nonce")
+	}
+	if bytes.Equal(first[nonceEnd:], second[nonceEnd:]) {
+		t.Fatal("two wraps of the same data key are equal")
 	}
 }
 

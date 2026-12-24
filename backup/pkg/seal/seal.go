@@ -23,6 +23,7 @@ package seal
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"strconv"
 
@@ -119,7 +120,13 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	return aead.Seal(out, nil, payload, ad), nil // #nosec G407 -- the nil nonce is not used: the gcm AEAD draws a random nonce per call
+	// The gcm AEAD's NonceSize is 0: it draws the 96-bit nonce itself and puts
+	// it in front of the ciphertext.
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, newError(op, ErrInvalidKey, err)
+	}
+	return aead.Seal(out, nonce, payload, ad), nil
 }
 
 // Open authenticates and decrypts sealed as an object of type t named id, and
