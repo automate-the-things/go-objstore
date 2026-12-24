@@ -49,8 +49,10 @@
 # BuildKit secret `goproxy`: the value of GOPROXY for the steps that fetch. It is
 # a secret because the image history records a build argument, and a proxy
 # address can carry a credential. No step prints it. An empty or absent secret
-# means the public proxy. The images' ENV is GOPROXY=off, so a gate that reaches
-# for a module fails instead of fetching it. CI runs `make security` and `make
+# means the public proxy alone: a public module that it does not have fails the
+# step. A private module that GOPRIVATE names does not use the proxy. The
+# images' ENV is GOPROXY=off, so a gate that reaches for a module fails instead
+# of fetching it. CI runs `make security` and `make
 # deps-check` with the network on, and they set their own proxy.
 #
 # There is deliberately no `# syntax=` directive: it would make every build
@@ -87,7 +89,7 @@ WORKDIR /build
 COPY scripts/tool-pins.sh scripts/install-tools.sh scripts/
 RUN --mount=type=secret,id=goproxy \
     set -eu; \
-    proxy=https://proxy.golang.org,direct; \
+    proxy=https://proxy.golang.org; \
     if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
     GOPROXY="$proxy" sh scripts/install-tools.sh /out
 
@@ -133,7 +135,7 @@ RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     . /run/gomodauth.sh; \
     load_gomodauth /run/secrets/gomodauth; \
-    proxy=https://proxy.golang.org,direct; \
+    proxy=https://proxy.golang.org; \
     if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
     export GOPROXY="$proxy"; \
     for m in . backup api/sdks/go examples/encryption; do \
@@ -225,7 +227,7 @@ RUN --mount=type=secret,id=gomodauth \
     set -eu; \
     . /run/gomodauth.sh; \
     load_gomodauth /run/secrets/gomodauth; \
-    proxy=https://proxy.golang.org,direct; \
+    proxy=https://proxy.golang.org; \
     if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
     export GOPROXY="$proxy"; \
     for m in . backup api/sdks/go examples/encryption; do \

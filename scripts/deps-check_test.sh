@@ -19,7 +19,9 @@ fail=0
 cat >"$tmp/bin/go" <<EOF
 #!/bin/sh
 case "\$1 \$2 \$3" in
-  'list -m -u') exec cat "$tmp/updates" ;;
+  'list -m -u')
+    echo "\${GOPROXY-unset}" >"$tmp/goproxy"
+    exec cat "$tmp/updates" ;;
   'mod edit -print') exec "$goroot/bin/go" "\$@" ;;
 esac
 echo "stub go: unexpected arguments: \$*" >&2
@@ -364,5 +366,17 @@ done
 gomod ""
 run
 check "a module at its latest release passes" 0 $?
+
+# With GOPROXY off, the check asks the public proxy alone, with no direct fetch.
+# Another GOPROXY stays as it is.
+proxied() { # name, GOPROXY of the caller, GOPROXY the go command must get
+	env -i HOME="$tmp" PATH="$tmp/bin:/usr/bin:/bin" GOPROXY="$2" \
+		sh "$script" "$tmp/mod" >"$tmp/out" 2>"$tmp/err"
+	check "$1 passes" 0 $?
+	[ "$(cat "$tmp/goproxy")" = "$3" ]
+	check "$1 gives $3" 0 $?
+}
+proxied "GOPROXY off" off https://proxy.golang.org
+proxied "another GOPROXY" https://proxy.example.com https://proxy.example.com
 
 exit $fail

@@ -34,9 +34,8 @@
 # reason was given for a version that is not in use: that is an error, also when
 # the selected version is the latest.
 #
-# It needs the module proxy: with
-# GOPROXY off, the devcontainer's default, it uses
-# https://proxy.golang.org,direct.
+# It needs the module proxy: with GOPROXY off, the devcontainer's default, it
+# uses https://proxy.golang.org alone.
 set -eu
 
 prog=${0##*/}
@@ -48,7 +47,7 @@ die() {
 go=${GOCMD:-go}
 GOWORK=off
 export GOWORK
-case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org,direct; export GOPROXY ;; esac
+case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org; export GOPROXY ;; esac
 
 # parsed GOMOD: prints GOMOD as the go command parses it, with its comments. A
 # module path or a version that GOMOD writes as a quoted string, with or without
