@@ -21,6 +21,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -174,7 +175,6 @@ func TestApplyPolicies_ArchiveDestinationWithOnlyPut(t *testing.T) {
 	wantStored(t, store, map[string]bool{"data/a": true, "data/b": true, "data/c": true, "logs/a": false})
 }
 
-// flipFactory gives an encrypter that inverts every bit.
 // passWarnings runs one pass over backend and returns its result, how many
 // warnings named a policy as not applied, and its error.
 func passWarnings(t *testing.T, backend common.Storage) (*ApplyPoliciesResult, int, error) {
@@ -241,6 +241,7 @@ func TestApplyPolicies_DestinationLostDuringPass(t *testing.T) {
 	wantStored(t, store, map[string]bool{"data/a": true, "data/b": true})
 }
 
+// flipFactory gives an encrypter that inverts every bit.
 type flipFactory struct{}
 
 func (flipFactory) DefaultKeyID() string                          { return "flip" }
@@ -288,12 +289,13 @@ func (m *metadataArchiver) GetMetadata(_ context.Context, key string) (*common.M
 }
 
 // TestApplyPolicies_EncryptedLocalArchives: a manual pass archives through the
-// encryption wrapper the bytes a direct Archive on the wrapper hands over,
-// which are the stored ones, and removes the objects with their sidecars.
+// encryption wrapper the bytes and the metadata a direct Archive on the wrapper
+// hands over, the bytes being the stored ones, and removes the objects with
+// their sidecars.
 func TestApplyPolicies_EncryptedLocalArchives(t *testing.T) {
 	dir := t.TempDir()
 	keys := []string{"logs/a", "logs/b"}
-	archiver, direct := &metadataArchiver{}, &recordingArchiver{}
+	archiver, direct := &metadataArchiver{}, &metadataArchiver{}
 	backend := common.NewEncryptedStorage(openLocal(t, dir), flipFactory{})
 	fill(t, backend, []common.LifecyclePolicy{{ID: "p", Retention: 1, Action: "archive", Destination: archiver}}, keys...)
 	for _, key := range keys {
@@ -320,6 +322,10 @@ func TestApplyPolicies_EncryptedLocalArchives(t *testing.T) {
 		}
 		if !bytes.Equal(got, direct.stored[key]) || string(got) == key {
 			t.Errorf("archived %q for %s, want the stored bytes %q", got, key, direct.stored[key])
+		}
+		sent, copied := archiver.metadata[key], direct.metadata[key]
+		if sent == nil || !reflect.DeepEqual(copied, sent) {
+			t.Errorf("direct copy of %s got metadata %+v, want %+v", key, copied, sent)
 		}
 	}
 	wantStored(t, backend, map[string]bool{"logs/a": false, "logs/b": false})
