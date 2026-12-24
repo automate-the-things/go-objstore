@@ -56,6 +56,14 @@ func (s *Server) PutStream(stream objstorepb.ObjectStore_PutStreamServer) error 
 	}
 	key := header.GetKey()
 
+	// Hold the key until the backend has returned, so that no other put lands
+	// between the overwrite check and the write.
+	unlock, err := objstore.LockKey(ctx, s.keyRef(key))
+	if err != nil {
+		return s.putFailed(ctx, key, err)
+	}
+	defer unlock()
+
 	// A put to an existing key needs the overwrite action as well as write
 	// (the interceptor checked write). Decide before any chunk is received.
 	if err := s.authorizeOverwrite(ctx, key); err != nil {

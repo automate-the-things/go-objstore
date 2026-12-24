@@ -89,6 +89,15 @@ func (h *Handler) PutObject(c *gin.Context) {
 		key = key[1:]
 	}
 
+	// Hold the key until the write has returned, so that no other put lands
+	// between the overwrite check and the write.
+	unlock, err := objstore.LockKey(c.Request.Context(), h.keyRef(key))
+	if err != nil {
+		h.putFailed(c, key, err)
+		return
+	}
+	defer unlock()
+
 	// A put to an existing key needs the overwrite action as well as write
 	// (the gate checked write). Decide before the body is read.
 	if !h.authorizeOverwrite(c, key) {
@@ -155,20 +164,16 @@ func (h *Handler) PutObject(c *gin.Context) {
 	}
 
 	// Store the object using facade
-	err := objstore.PutWithMetadata(c.Request.Context(), h.keyRef(key), reader, metadata)
+	err = objstore.PutWithMetadata(c.Request.Context(), h.keyRef(key), reader, metadata)
+	if err != nil {
+		h.putFailed(c, key, err)
+		return
+	}
 
 	// Audit logging
 	auditLogger := audit.GetAuditLogger(c.Request.Context())
 	principal, userID := extractPrincipal(c)
 	requestID := audit.GetRequestID(c.Request.Context())
-
-	if err != nil {
-		_ = auditLogger.LogObjectMutation(c.Request.Context(), auditlog.EventObjectCreated,
-			userID, principal, h.backend, key, c.ClientIP(), requestID, 0,
-			auditlog.ResultFailure, err)
-		RespondWithBackendError(c, err)
-		return
-	}
 
 	bytesTransferred := metadata.Size
 	_ = auditLogger.LogObjectMutation(c.Request.Context(), auditlog.EventObjectCreated,
@@ -184,6 +189,17 @@ func (h *Handler) PutObject(c *gin.Context) {
 	}
 
 	RespondWithSuccess(c, http.StatusCreated, "object uploaded successfully", gin.H{keyField: key, "etag": etag})
+}
+
+// putFailed records a put to key that stored nothing in the audit log and
+// responds with err.
+func (h *Handler) putFailed(c *gin.Context, key string, err error) {
+	ctx := c.Request.Context()
+	principal, userID := extractPrincipal(c)
+	_ = audit.GetAuditLogger(ctx).LogObjectMutation(ctx, auditlog.EventObjectCreated,
+		userID, principal, h.backend, key, c.ClientIP(), audit.GetRequestID(ctx), 0,
+		auditlog.ResultFailure, err)
+	RespondWithBackendError(c, err)
 }
 
 // authorizeOverwrite runs the overwrite check of a put to key. It responds

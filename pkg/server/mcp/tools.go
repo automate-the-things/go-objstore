@@ -405,7 +405,6 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 	}
 }
 
-// executePut executes the objstore_put tool
 // authorizeOverwrite refuses a put to an existing key unless the principal may
 // overwrite (#238). The principal is the one the transport gate authorized:
 // HTTP stores the authenticated principal in the context, stdio with
@@ -433,6 +432,7 @@ func (e *ToolExecutor) authorizeOverwrite(ctx context.Context, key string) error
 	return fmt.Errorf("failed to check whether the object exists: %w", err)
 }
 
+// executePut executes the objstore_put tool
 func (e *ToolExecutor) executePut(ctx context.Context, args map[string]any) (string, error) {
 	key, ok := args[fieldKey].(string)
 	if !ok || key == "" {
@@ -443,6 +443,14 @@ func (e *ToolExecutor) executePut(ctx context.Context, args map[string]any) (str
 	if !ok {
 		return "", ErrMissingParameter
 	}
+
+	// Hold the key until the write has returned, so that no other put lands
+	// between the overwrite check and the write.
+	unlock, err := objstore.LockKey(ctx, e.keyRef(key))
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
 
 	// A put to an existing key needs overwrite as well as write (#238);
 	// checked before the payload is decoded or stored.

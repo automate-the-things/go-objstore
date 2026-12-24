@@ -97,11 +97,29 @@ func (s *Server) authorizeOverwrite(ctx context.Context, key string) error {
 	return status.Error(codes.Internal, "failed to check whether the object exists")
 }
 
+// putFailed records a put to key that stored nothing in the audit log and
+// returns the status for err.
+func (s *Server) putFailed(ctx context.Context, key string, err error) error {
+	principal, userID := extractGRPCPrincipal(ctx)
+	_ = audit.GetAuditLogger(ctx).LogObjectMutation(ctx, auditlog.EventObjectCreated,
+		userID, principal, s.backend, key, extractGRPCClientIP(ctx), audit.GetRequestID(ctx), 0,
+		auditlog.ResultFailure, err)
+	return mapError(err)
+}
+
 // Put stores an object in the backend.
 func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstorepb.PutResponse, error) {
 	if req.Key == "" {
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
+
+	// Hold the key until the write has returned, so that no other put lands
+	// between the overwrite check and the write.
+	unlock, err := objstore.LockKey(ctx, s.keyRef(req.Key))
+	if err != nil {
+		return nil, s.putFailed(ctx, req.Key, err)
+	}
+	defer unlock()
 
 	// A put to an existing key needs the overwrite action as well as write
 	// (the interceptor checked write).
@@ -119,11 +137,13 @@ func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstore
 	reader := &bytesReader{data: req.Data}
 
 	// Store the object using facade
-	var err error
 	if metadata != nil {
 		err = objstore.PutWithMetadata(ctx, s.keyRef(req.Key), reader, metadata)
 	} else {
 		err = objstore.PutWithContext(ctx, s.keyRef(req.Key), reader)
+	}
+	if err != nil {
+		return nil, s.putFailed(ctx, req.Key, err)
 	}
 
 	// Audit logging
@@ -133,13 +153,6 @@ func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstore
 	ipAddress := extractGRPCClientIP(ctx)
 
 	bytesTransferred := int64(len(req.Data))
-	if err != nil {
-		_ = auditLogger.LogObjectMutation(ctx, auditlog.EventObjectCreated,
-			userID, principal, s.backend, req.Key, ipAddress, requestID, 0,
-			auditlog.ResultFailure, err)
-		return nil, mapError(err)
-	}
-
 	_ = auditLogger.LogObjectMutation(ctx, auditlog.EventObjectCreated,
 		userID, principal, s.backend, req.Key, ipAddress, requestID, bytesTransferred,
 		auditlog.ResultSuccess, nil)

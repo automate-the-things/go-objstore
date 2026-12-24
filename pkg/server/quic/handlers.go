@@ -363,7 +363,6 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handlePut handles PUT requests to store objects.
 // authorizeOverwrite refuses a put to an existing key unless the principal
 // may overwrite (#238). It writes the error response and returns false when
 // the put must not proceed: 403 on denial, 500 when the existence lookup
@@ -400,6 +399,7 @@ func (h *Handler) authorizeOverwrite(ctx context.Context, w http.ResponseWriter,
 	return false
 }
 
+// handlePut handles PUT requests to store objects.
 func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
@@ -409,6 +409,15 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+
+	// Hold the key until the write has returned, so that no other put lands
+	// between the overwrite check and the write.
+	unlock, err := objstore.LockKey(ctx, h.keyRef(key))
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+	defer unlock()
 
 	// A put to an existing key needs overwrite as well as write (#238);
 	// checked before the body is read.
@@ -435,7 +444,7 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 	}
 
 	// Store the object using facade
-	err := objstore.PutWithMetadata(ctx, h.keyRef(key), limitedReader, metadata)
+	err = objstore.PutWithMetadata(ctx, h.keyRef(key), limitedReader, metadata)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
