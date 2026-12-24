@@ -507,7 +507,9 @@ func authorizationUnaryInterceptor(owner *Server, authorizer adapters.Authorizer
 			return nil, status.Error(codes.PermissionDenied, "authorization denied")
 		}
 
-		return handler(withAuthzGrant(ctx, owner, authorizer, principal), req)
+		return handler(addAuthzGrant(ctx, authzGrant{
+			owner: owner, authorizer: authorizer, principal: principal, action: action, resource: resource,
+		}), req)
 	}
 }
 
@@ -549,7 +551,9 @@ func authorizationStreamInterceptor(owner *Server, authorizer adapters.Authorize
 			return status.Error(codes.PermissionDenied, "authorization denied")
 		}
 
-		return handler(srv, &wrappedServerStream{ServerStream: ss, ctx: withAuthzGrant(ctx, owner, authorizer, principal)})
+		return handler(srv, &wrappedServerStream{ServerStream: ss, ctx: addAuthzGrant(ctx, authzGrant{
+			owner: owner, authorizer: authorizer, principal: principal, action: action, resource: resource,
+		})})
 	}
 }
 
