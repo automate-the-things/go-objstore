@@ -10,6 +10,7 @@ The operations an application can perform and their form on each transport. A ca
 | Capability | Embedded Go (`pkg/objstore`) | REST (`/api/v1`) | gRPC (`objstore.v1.ObjectStore`) | QUIC (HTTP/3, root path) | MCP tool | Unix socket method |
 |---|---|---|---|---|---|---|
 | Put | `Put`, `PutWithContext`, `PutWithMetadata` | `PUT /objects/{key}` | `Put`, `PutStream` (client stream) | `PUT /objects/{key}` | `objstore_put` | `put` |
+| Put only when the key is free | `PutIfAbsent` | by permission | by permission | by permission | by permission | by permission |
 | Get | `Get`, `GetWithContext` | `GET /objects/{key}` | `Get` (server stream) | `GET /objects/{key}` | `objstore_get` | `get` |
 | Delete | `Delete`, `DeleteWithContext` | `DELETE /objects/{key}` | `Delete` | `DELETE /objects/{key}` | `objstore_delete` | `delete` |
 | List | `List`, `ListWithContext`, `ListWithOptions` | `GET /objects?prefix=` | `List` | `GET /objects?prefix=` | `objstore_list` | `list` |
@@ -28,6 +29,8 @@ The operations an application can perform and their form on each transport. A ca
 | Get replication policy | replication manager | `GET /replication/policies/{id}` | `GetReplicationPolicy` | `GET /replication/policies/{id}` | `objstore_get_replication_policy` | `get_replication_policy` |
 | Trigger replication | replication manager | `POST /replication/trigger` | `TriggerReplication` | `POST /replication/trigger` | `objstore_trigger_replication` | `trigger_replication` |
 | Replication status | replication manager | `GET /replication/status/{id}` | `GetReplicationStatus` | `GET /replication/status/{id}` | `objstore_get_replication_status` | `get_replication_status` |
+
+"By permission": no request asks for a create. A put by a caller with `write` and without `overwrite` is one, and gets "already exists" when the key is taken and "not implemented" when the backend has no atomic create ([auth](../configuration/auth.md#actions)).
 
 REST routes in the table are served under `/api/v1` and at the root path; `/health`, `/metrics` and `/swagger/*` exist at the root path only. `GET /metrics` needs authorization unless `rest.metrics_public` is set. The Unix socket also has a `ping` method.
 
