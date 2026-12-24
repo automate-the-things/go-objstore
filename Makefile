@@ -104,16 +104,11 @@ export COMPOSE_BAKE := false
 # Newer Compose/buildx (runner image ubuntu-26.04 20261111.196) still build
 # `run --build` and `up --build` through bake whatever COMPOSE_BAKE says, and
 # bake then refuses the secret file with "additional privileges requested: pass
-# --allow=fs.read=<dir>". Compose has no --allow flag, so in CI, and only
-# there, $(DOCKER_COMPOSE) lifts bake's filesystem entitlement check in its own
-# command prefix: no other recipe sees the variable. A value already in the
-# environment wins. The SDK Makefiles call docker compose themselves and take
-# the variable from the ci.yml job env. Outside CI the check stays on: a local
-# run that stages a secret file bake refuses sets BUILDX_BAKE_ENTITLEMENTS_FS=0
-# itself.
-ifneq ($(CI),)
-DOCKER_COMPOSE := BUILDX_BAKE_ENTITLEMENTS_FS="$${BUILDX_BAKE_ENTITLEMENTS_FS-0}" docker compose
-endif
+# --allow=fs.read=<dir>". Compose has no --allow flag; the one way past the
+# refusal is BUILDX_BAKE_ENTITLEMENTS_FS=0, which lifts bake's filesystem
+# entitlement check. This Makefile never sets it, in CI or outside: the check is
+# lifted only where a CI job names the variable in its own env (ci.yml), and a
+# local run that needs it sets it itself. Compose reads it from the environment.
 
 # Compose project prefix for the integration targets. Concurrent CI jobs share
 # one Docker host, and compose's default project name (the directory) made one
