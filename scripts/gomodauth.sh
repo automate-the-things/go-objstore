@@ -8,35 +8,78 @@
 # Each line is KEY=value or export KEY=value, with one of the four names below.
 # One pair of equal quotes, single or double, around the whole value is removed.
 # The rest is data: it is never parsed as shell, so any other quote, a backslash,
-# a space and $(...) reach the environment as they are. A line of another form is
-# an error. The message
-# gives the line number and the expected form, never a part of the line: also the
-# text before a "=" can be a credential, one in base64 for example. An absent or
-# empty file exports nothing.
+# a space and $(...) reach the environment as they are.
+#
+# Some git options run a command, so the file can set one option only: the
+# rewrite of an https address to another https address. The three GIT_CONFIG names
+# come together or not at all:
+#   GIT_CONFIG_COUNT    1
+#   GIT_CONFIG_KEY_0    url.<base>.insteadOf, <base> starts with https://
+#   GIT_CONFIG_VALUE_0  the address that is rewritten, starts with https://
+# Neither address has a control character. GOPRIVATE can stand alone.
+#
+# The whole file is read and checked before the first export, so a refused file
+# exports nothing. The message gives the line number or the variable, and the
+# expected form, never a part of the line: also the text before a "=" can be a
+# credential, one in base64 for example. An absent or empty file exports nothing.
 
 load_gomodauth() {
 	[ -s "$1" ] || return 0
+	unset gomodauth_private gomodauth_count gomodauth_name gomodauth_address
 	gomodauth_n=0
 	while IFS= read -r gomodauth_line || [ -n "$gomodauth_line" ]; do
 		gomodauth_n=$((gomodauth_n + 1))
 		[ -n "$gomodauth_line" ] || continue
 		gomodauth_line=${gomodauth_line#export }
-		gomodauth_key=${gomodauth_line%%=*}
-		case $gomodauth_line in
-		GOPRIVATE=* | GIT_CONFIG_COUNT=* | GIT_CONFIG_KEY_0=* | GIT_CONFIG_VALUE_0=*)
-			gomodauth_value=${gomodauth_line#*=}
-			case $gomodauth_value in
-			\"*\" | \'*\')
-				gomodauth_value=${gomodauth_value#?}
-				gomodauth_value=${gomodauth_value%?}
-				;;
-			esac
-			export "$gomodauth_key=$gomodauth_value"
-			continue
+		gomodauth_value=${gomodauth_line#*=}
+		case $gomodauth_value in
+		\"*\" | \'*\')
+			gomodauth_value=${gomodauth_value#?}
+			gomodauth_value=${gomodauth_value%?}
 			;;
 		esac
-		echo "gomodauth: line $gomodauth_n is not [export ]NAME=value with NAME one of" \
-			"GOPRIVATE, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_0" >&2
-		return 1
+		case $gomodauth_line in
+		GOPRIVATE=*) gomodauth_private=$gomodauth_value ;;
+		GIT_CONFIG_COUNT=*) gomodauth_count=$gomodauth_value ;;
+		GIT_CONFIG_KEY_0=*) gomodauth_name=$gomodauth_value ;;
+		GIT_CONFIG_VALUE_0=*) gomodauth_address=$gomodauth_value ;;
+		*)
+			echo "gomodauth: line $gomodauth_n is not [export ]NAME=value with NAME one of" \
+				"GOPRIVATE, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0, GIT_CONFIG_VALUE_0" >&2
+			return 1
+			;;
+		esac
 	done <"$1"
+
+	if [ -n "${gomodauth_count+set}${gomodauth_name+set}${gomodauth_address+set}" ]; then
+		if [ "${gomodauth_count-}" != 1 ]; then
+			echo "gomodauth: GIT_CONFIG_COUNT is not 1" >&2
+			return 1
+		fi
+		# git ignores the case of the first and the last part of a key.
+		case ${gomodauth_name-} in
+		*[[:cntrl:]]*) gomodauth_name='' ;;
+		[uU][rR][lL].https://*.[iI][nN][sS][tT][eE][aA][dD][oO][fF]) ;;
+		*) gomodauth_name='' ;;
+		esac
+		if [ -z "$gomodauth_name" ]; then
+			echo "gomodauth: GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base>" \
+				"that starts with https:// and has no control character" >&2
+			return 1
+		fi
+		case ${gomodauth_address-} in
+		*[[:cntrl:]]*) gomodauth_address='' ;;
+		https://*) ;;
+		*) gomodauth_address='' ;;
+		esac
+		if [ -z "$gomodauth_address" ]; then
+			echo "gomodauth: GIT_CONFIG_VALUE_0 is not an address" \
+				"that starts with https:// and has no control character" >&2
+			return 1
+		fi
+		export GIT_CONFIG_COUNT=1
+		export GIT_CONFIG_KEY_0="$gomodauth_name"
+		export GIT_CONFIG_VALUE_0="$gomodauth_address"
+	fi
+	[ -z "${gomodauth_private+set}" ] || export GOPRIVATE="$gomodauth_private"
 }

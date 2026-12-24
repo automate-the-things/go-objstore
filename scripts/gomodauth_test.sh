@@ -55,14 +55,14 @@ GOPRIVATE=example.com/one two/*
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=url.https://u:$(touch marker)`touch marker`@example.com/.insteadOf
 EOF
-printf '%s' "GIT_CONFIG_VALUE_0='a' \"b\" ; touch marker & c=\\d " >>"$tmp/secret"
+printf '%s' "GIT_CONFIG_VALUE_0=https://'a' \"b\" ; touch marker & c=\\d " >>"$tmp/secret"
 load
 check "values are read as data" 0 $?
 has "a space" "$tmp/out" 'GOPRIVATE=example.com/one two/*'
 has "the export form" "$tmp/out" 'GIT_CONFIG_COUNT=1'
 grep -xF -- "$(grep GIT_CONFIG_KEY_0 "$tmp/secret" | cut -d' ' -f2-)" "$tmp/out" >/dev/null
 check "a command substitution arrives unchanged" 0 $?
-has "quotes" "$tmp/out" "GIT_CONFIG_VALUE_0='a' \"b\" ; touch marker & c=\\d "
+has "quotes" "$tmp/out" "GIT_CONFIG_VALUE_0=https://'a' \"b\" ; touch marker & c=\\d "
 [ -z "$(ls -A "$tmp/work")" ]
 check "no value is executed" 0 $?
 
@@ -75,9 +75,16 @@ stage_secret() {
 		stage-gomodauth-secret >"$tmp/out" 2>"$tmp/err"
 }
 
+# secret writes a file of the three git variables: the key, the rewritten
+# address and the count.
+secret() { # value of GIT_CONFIG_KEY_0, of GIT_CONFIG_VALUE_0, of GIT_CONFIG_COUNT
+	printf 'GIT_CONFIG_COUNT=%s\nexport GIT_CONFIG_KEY_0=%s\nGIT_CONFIG_VALUE_0=%s\n' \
+		"${3-1}" "$1" "${2-https://example.com/}" >"$tmp/secret"
+}
+
 # Both readers of one file give the same value.
 same() { # name, value in the file, value both readers give
-	printf 'GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=%s\n' "$2" >"$tmp/secret"
+	secret "$2"
 	load
 	check "$1 loads" 0 $?
 	has "$1" "$tmp/out" "GIT_CONFIG_KEY_0=$3"
@@ -88,25 +95,53 @@ same() { # name, value in the file, value both readers give
 	hasnot "$1" "$3"
 }
 
-same "a value in double quotes" '"url.a b"' 'url.a b'
-same "a value in single quotes" "'url.a b'" 'url.a b'
-same "a value with quotes inside" "url.\"a\"'b'.c" "url.\"a\"'b'.c"
-same "a value with a quote only at its start" "'url.a" "'url.a"
-same "a value with a quote only at its end" "url.a'" "url.a'"
-same "a value between different quotes" "\"url.a'" "\"url.a'"
-same "a value that is one quote" '"' '"'
-same "a value in two pairs of quotes" "\"'url.a'\"" "'url.a'"
-same "code in quotes" "\"url.\$(touch marker)\\d\"" "url.\$(touch marker)\\d"
+base=url.https://u:s3cret@example.com
+same "a value in double quotes" "\"$base/a b.insteadOf\"" "$base/a b.insteadOf"
+same "a value in single quotes" "'$base/a b.insteadOf'" "$base/a b.insteadOf"
+same "a value with quotes inside" "$base/\"a\"'b'.insteadOf" "$base/\"a\"'b'.insteadOf"
+same "code in quotes" "\"$base/\$(touch marker)\\d.insteadOf\"" "$base/\$(touch marker)\\d.insteadOf"
+same "a key in another case" "URL.https://example.com/A.INSTEADOF" "URL.https://example.com/A.INSTEADOF"
+
+# A quote that is not one of a pair stays in the value. GOPRIVATE shows it. No
+# key has a quote at its start or end, so both readers refuse it there.
+kept() { # name, value in the file, value the reader gives
+	printf 'GOPRIVATE=%s\n' "$2" >"$tmp/secret"
+	load
+	check "$1 loads" 0 $?
+	has "$1" "$tmp/out" "GOPRIVATE=$3"
+	secret "$2"
+	! load
+	check "$1 is no key" 0 $?
+	! stage_secret
+	check "$1 is not staged" 0 $?
+	[ ! -s "$staged" ]
+	check "$1 stages no credential" 0 $?
+}
+
+kept "a value with a quote only at its start" "'$base/.insteadOf" "'$base/.insteadOf"
+kept "a value with a quote only at its end" "$base/.insteadOf'" "$base/.insteadOf'"
+kept "a value between different quotes" "\"$base/.insteadOf'" "\"$base/.insteadOf'"
+kept "a value that is one quote" '"' '"'
+kept "a value in two pairs of quotes" "\"'$base/.insteadOf'\"" "'$base/.insteadOf'"
+
+secret "$base/.insteadOf"
+stage_secret
+check "a valid key is staged" 0 $?
 [ "$(stat -c %a "$staged")" = 600 ]
 check "the staged secret has mode 0600" 0 $?
 
-echo 'GIT_CONFIG_COUNT=1' >"$tmp/secret"
+echo 'GOPRIVATE=example.com/*' >"$tmp/secret"
+load
+check "GOPRIVATE alone loads" 0 $?
+has "GOPRIVATE alone" "$tmp/out" 'GOPRIVATE=example.com/*'
+hasnot "GOPRIVATE alone" GIT_CONFIG
 stage_secret
 check "a file without a key is staged" 0 $?
 [ ! -s "$staged" ]
 check "a file without a key stages no key of the environment" 0 $?
 
-printf 'GIT_CONFIG_KEY_0=url.a\ns3cret\n' >"$tmp/secret"
+secret "$base/.insteadOf"
+echo s3cret >>"$tmp/secret"
 ! stage_secret
 check "a wrong line stops make stage-gomodauth-secret" 0 $?
 hasnot "a wrong line in make stage-gomodauth-secret" s3cret
@@ -141,6 +176,80 @@ for credential in czNjcmV0czNjcmV0MQ== czNjcmV0czNjcmV0MTI=; do
 	printf 'GOPRIVATE=a\nexport %s' "$credential" >"$tmp/secret"
 	refused "an exported credential ($credential)" 2 czNj
 done
+
+# The driver again, with a shell that goes on after the refusal: env then shows
+# what a refused file exported.
+cat >"$tmp/after" <<'EOF'
+. "$1"
+load_gomodauth "$2" && exit 1
+env
+EOF
+
+# A git setting that is not the one allowed form is reported by its variable.
+key_form='GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base> that starts with https:// and has no control character'
+value_form='GIT_CONFIG_VALUE_0 is not an address that starts with https:// and has no control character'
+count_form='GIT_CONFIG_COUNT is not 1'
+unsafe() { # name, message; the file is in place and holds s3cret
+	# The first line is valid, and is not exported either.
+	{
+		echo 'GOPRIVATE=example.com/s3cret'
+		cat "$tmp/secret"
+	} >"$tmp/whole"
+	mv "$tmp/whole" "$tmp/secret"
+	load
+	check "$1 is refused" 1 $?
+	[ "$(cat "$tmp/err")" = "gomodauth: $2" ]
+	check "$1 gives the variable and the form" 0 $?
+	hasnot "$1" s3cret
+	[ ! -s "$tmp/out" ]
+	check "$1 stops the build step" 0 $?
+	env -i -C "$tmp/work" PATH=/usr/bin:/bin \
+		sh "$tmp/after" "$script" "$tmp/secret" >"$tmp/out" 2>"$tmp/err"
+	check "$1 is refused without set -e" 0 $?
+	hasnot "$1" s3cret
+	! grep -qE '^(GOPRIVATE|GIT_CONFIG_[A-Z0-9_]*)=' "$tmp/out"
+	check "$1 exports nothing" 0 $?
+	! stage_secret
+	check "$1 stops make stage-gomodauth-secret" 0 $?
+	hasnot "$1 in make stage-gomodauth-secret" s3cret
+	[ ! -s "$staged" ]
+	check "$1 stages no credential" 0 $?
+}
+
+secret credential.helper '!echo s3cret'
+unsafe "credential.helper" "$key_form"
+secret core.sshCommand 'echo s3cret'
+unsafe "core.sshCommand" "$key_form"
+secret 'url.ext::sh -c s3cret.insteadOf'
+unsafe "a base that runs a command" "$key_form"
+secret url.ext::sh.insteadOf https://s3cret/
+unsafe "url.ext::sh.insteadOf" "$key_form"
+secret url.http://u:s3cret@example.com/.insteadOf
+unsafe "a base without TLS" "$key_form"
+secret "$base/.pushInsteadOf"
+unsafe "another option of url" "$key_form"
+secret "$base/"
+unsafe "a key without an option" "$key_form"
+secret "$base/"$'\t'".insteadOf"
+unsafe "a base with a control character" "$key_form"
+secret "$base/.insteadOf" ssh://s3cret/
+unsafe "a rewritten address that is not https" "$value_form"
+secret "$base/.insteadOf" https://s3cret/$'\r'
+unsafe "a rewritten address with a control character" "$value_form"
+secret "$base/.insteadOf" ''
+unsafe "an empty rewritten address" "$value_form"
+secret "$base/.insteadOf" https://example.com/ 2
+unsafe "a count of 2" "$count_form"
+secret "$base/.insteadOf" https://example.com/ ''
+unsafe "an empty count" "$count_form"
+printf 'GIT_CONFIG_COUNT=1\nGIT_CONFIG_KEY_0=%s\n' "$base/.insteadOf" >"$tmp/secret"
+unsafe "a key without a value" "$value_form"
+printf 'GIT_CONFIG_COUNT=1\nGIT_CONFIG_VALUE_0=https://s3cret/\n' >"$tmp/secret"
+unsafe "a value without a key" "$key_form"
+printf 'GIT_CONFIG_KEY_0=%s\nGIT_CONFIG_VALUE_0=https://s3cret/\n' "$base/.insteadOf" >"$tmp/secret"
+unsafe "a key and a value without a count" "$count_form"
+echo 'GIT_CONFIG_COUNT=1' >"$tmp/secret"
+unsafe "a count alone" "$key_form"
 
 : >"$tmp/secret"
 load
