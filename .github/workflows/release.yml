@@ -388,7 +388,7 @@ jobs:
       run: |
         cat > Dockerfile.cli << 'EOF'
         # Multi-stage build for go-objstore CLI
-        FROM golang:1.27.3-alpine AS builder
+        FROM golang:1.27.5-alpine AS builder
         RUN apk add --no-cache git ca-certificates make
         WORKDIR /build
         COPY go.mod go.sum ./
@@ -396,8 +396,11 @@ jobs:
         COPY . .
         RUN make build-cli WITH_LOCAL=1 WITH_AWS=1 WITH_GCP=1 WITH_AZURE=1
 
-        FROM alpine:latest
-        RUN apk add --no-cache ca-certificates tzdata
+        # The root Dockerfile, Dockerfile.cli and Dockerfile.server must keep the
+        # same runtime base and the same package upgrade.
+        FROM alpine:3.24
+        RUN apk add --no-cache ca-certificates tzdata \
+            && apk upgrade --no-cache libcrypto3 libssl3 busybox busybox-binsh ssl_client
         RUN adduser -D -u 1000 appuser
         WORKDIR /app
         COPY --from=builder /build/bin/objstore /app/objstore
@@ -492,7 +495,7 @@ jobs:
       run: |
         cat > Dockerfile.server << 'EOF'
         # Multi-stage build for go-objstore server (all protocols)
-        FROM golang:1.27.3-alpine AS builder
+        FROM golang:1.27.5-alpine AS builder
         RUN apk add --no-cache git ca-certificates make
         WORKDIR /build
         COPY go.mod go.sum ./
@@ -500,8 +503,11 @@ jobs:
         COPY . .
         RUN make build-server WITH_LOCAL=1 WITH_AWS=1 WITH_GCP=1 WITH_AZURE=1
 
-        FROM alpine:latest
-        RUN apk add --no-cache ca-certificates tzdata
+        # The root Dockerfile, Dockerfile.cli and Dockerfile.server must keep the
+        # same runtime base and the same package upgrade.
+        FROM alpine:3.24
+        RUN apk add --no-cache ca-certificates tzdata \
+            && apk upgrade --no-cache libcrypto3 libssl3 busybox busybox-binsh ssl_client
         RUN adduser -D -u 1000 appuser
         WORKDIR /app
         COPY --from=builder /build/bin/objstore-server /app/objstore-server
