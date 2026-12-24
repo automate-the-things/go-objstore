@@ -274,6 +274,13 @@ build-server:
 ## build-all: Alias for build (builds library, CLI, and server)
 build-all: build
 
+.PHONY: build-min-go
+## build-min-go: Build every module with exactly the Go version on go.mod's go line
+build-min-go:
+	@echo "$(CYAN)$(BOLD)→ Building every module on the minimum Go version...$(RESET)"
+	@./scripts/build-min-go.sh $(NESTED_MODULES)
+	@echo "$(GREEN)✓ Every module builds on the minimum Go version$(RESET)"
+
 .PHONY: generate-proto
 ## generate-proto: Generate protobuf code for gRPC
 generate-proto:
@@ -833,14 +840,17 @@ deps-check:
 	@./scripts/deps-check.sh
 
 .PHONY: lint-gates
-## lint-gates: The tree-wide gates: VERSION consistency, the deps-check tests and go mod verify for every module
+## lint-gates: The tree-wide gates: VERSION consistency, the script tests, go mod verify for every module and build-min-go
 lint-gates: version-check
 	@echo "$(CYAN)→ scripts/deps-check_test.sh$(RESET)"
 	@./scripts/deps-check_test.sh
+	@echo "$(CYAN)→ scripts/build-min-go_test.sh$(RESET)"
+	@./scripts/build-min-go_test.sh
 	@for m in . $(NESTED_MODULES); do \
 		echo "$(CYAN)→ go mod verify in $$m$(RESET)"; \
 		(cd $$m && $(GO) mod verify) || exit 1; \
 	done
+	@$(MAKE) --no-print-directory build-min-go
 	@echo "$(GREEN)✓ Lint gates passed$(RESET)"
 
 .PHONY: docker-build-release

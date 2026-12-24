@@ -24,10 +24,12 @@
 # Build with `make docker-build`, which passes GO_IMAGE, GO_GLIBC_IMAGE,
 # GO_BUILD_PROXY and the gomodauth secret.
 #
-# THE GO TOOLCHAIN is the one every go.mod declares (`go 1.27.5`), from the
+# THE GO TOOLCHAIN is the one on every go.mod's toolchain line, from the
 # official Alpine image. Raise the tag in the same change that moves go.mod; to
 # pin by digest, `docker buildx imagetools inspect golang:<ver>-alpine<branch>`
-# and append `@sha256:<index digest>` to the tag.
+# and append `@sha256:<index digest>` to the tag. The toolchain image also
+# carries the minimum version, the one on the go line (GO_MIN_IMAGE), for `make
+# build-min-go`.
 #
 # MODULE AUTHENTICATION: github.com/jeremyhahn/go-enclave is fetched with the
 # forge credentials, which reach the build ONLY as the BuildKit secret
@@ -56,6 +58,9 @@ ARG GO_IMAGE=golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144
 # The capi stage's base: the same Go release as GO_IMAGE, on glibc. Raise the
 # two tags, and their digests, together.
 ARG GO_GLIBC_IMAGE=golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
+# The minimum Go version, for `make build-min-go` in the toolchain image. Raise
+# the tag and its digest in the same change that moves the go line of go.mod.
+ARG GO_MIN_IMAGE=golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
 ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
 
 # ---------------------------------------------------------------------------
@@ -136,6 +141,9 @@ RUN rm -rf /build
 ENV GOPROXY=off
 
 # ---------------------------------------------------------------------------
+FROM ${GO_MIN_IMAGE} AS go-min
+
+# ---------------------------------------------------------------------------
 FROM base AS toolchain
 
 ENV HOME=/tmp
@@ -149,6 +157,14 @@ RUN apk add --no-cache \
     git config --system --add safe.directory '*'
 
 COPY --from=tools /out/ /usr/local/bin/
+
+# The minimum Go version beside the image's own. GOTOOLCHAIN=go<version> runs
+# the command of that name in PATH, so nothing is fetched at run time.
+COPY --from=go-min /usr/local/go /usr/local/go-min
+RUN set -eux; \
+    v="$(/usr/local/go-min/bin/go env GOVERSION)"; \
+    ln -s /usr/local/go-min/bin/go "/usr/local/bin/$v"; \
+    test "$(GOTOOLCHAIN="$v" go env GOVERSION)" = "$v"
 
 USER dev:dev
 CMD ["go", "version"]
