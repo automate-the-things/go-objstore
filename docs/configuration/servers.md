@@ -11,9 +11,9 @@ listen host, port, address and socket path, can be set three ways:
 
 | Layer | How | Example (REST bind host) |
 |-------|-----|--------------------------|
-| Flag | the binary's command-line flag | `objstore-server -rest-host 10.0.0.5` |
-| Environment | `OBJSTORE_` + key path, upper case, `.` → `_` | `OBJSTORE_REST_HOST=10.0.0.5` |
-| Config file | YAML named by `-config <file>` or `OBJSTORE_CONFIG` | `rest:` / `  host: 10.0.0.5` |
+| Flag | the binary's command-line flag | `objstore-server -rest-host 192.0.2.5` |
+| Environment | `OBJSTORE_` + key path, upper case, `.` → `_` | `OBJSTORE_REST_HOST=192.0.2.5` |
+| Config file | YAML named by `-config <file>` or `OBJSTORE_CONFIG` | `rest:` / `  host: 192.0.2.5` |
 
 Precedence is **flags > environment > config file > built-in defaults**. A
 flag overrides the lower layers only when it is given on the command line, so a

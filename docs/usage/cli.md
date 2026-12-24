@@ -1,251 +1,181 @@
-# Using the CLI
+# Usage: CLI
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Practical guide for the objstore command-line tool.
+The `objstore` command stores, reads and manages objects, either in a backend it opens itself (local mode) or through a running server (`--server`). The configuration file and precedence are in [../configuration/cli.md](../configuration/cli.md).
 
-## Installation
-
-Build the CLI:
+## Install
 
 ```bash
-go build -o objstore cmd/objstore/main.go
+make build-cli        # bin/objstore, every backend
+go build -tags "awss3 gcpstorage azureblob glacier azurearchive" -o bin/objstore ./cmd/objstore
 ```
 
-Or install:
+A build without tags, including `go install ./cmd/objstore`, has the `local` backend and archiver only.
+
+## Global flags
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--config` | none | Configuration file. Without it, `.objstore.yaml` is searched in `$HOME`, then the current directory. |
+| `--server` | none | Server address. Set, every verb goes to the server and the backend is the server's. |
+| `--server-protocol` | `rest` | `rest`, `grpc` or `quic`. |
+| `--backend` | `local` | `local`, `s3` or `gcs`. |
+| `--backend-path` | `./storage` | Root directory of `local`. |
+| `--backend-bucket` | none | Bucket; required for `s3` and `gcs`. |
+| `--backend-region` | none | Region; required for `s3`. |
+| `--backend-key`, `--backend-secret` | none | Access key pair. Unset, the provider's default credential chain applies. A flag value is visible in the process list. |
+| `--backend-url` | none | Custom endpoint of an S3-compatible store that accepts virtual-hosted requests; the CLI does not set path-style addressing. |
+| `-o`, `--output-format` | `text` | `text`, `json` or `table`. |
+
+The backend settings are validated in server mode too, so leave `--backend` at `local` with `--server`.
+
+`OBJECTSTORE_BACKEND` and `OBJECTSTORE_SERVER` override the configuration file. Set the hyphenated keys by flag or file.
+
+## Verbs
+
+| Verb | Arguments | Local mode |
+|---|---|---|
+| `put` | `<source-file> <destination-key>` | yes |
+| `get` | `<key> [output-file]` | yes |
+| `delete` | `<key>` | yes |
+| `list` | `[prefix]` | yes |
+| `exists` | `<key>` | yes |
+| `archive` | `<key> <destination-backend>` | yes |
+| `policy add` | `<id> <prefix> <retention-days> <action>` | yes |
+| `policy remove` | `<id>` | yes |
+| `policy list` | none | yes |
+| `policy apply` | none | `local` backend only |
+| `replication add` | `<id> <source-backend> <destination-backend>` | no, needs `--server` |
+| `replication remove`, `replication get`, `replication status` | `<id>` | no, needs `--server` |
+| `replication list` | none | no, needs `--server` |
+| `replication trigger` | `[policy-id]` | no, needs `--server` |
+| `health` | none | yes |
+| `config` | none | yes |
+
+### put
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--content-type` | none | MIME type stored with the object. |
+| `--content-encoding` | none | Content encoding stored with the object. |
+| `--custom` | none | Custom metadata, `key=value,key2=value2`. |
+
+A source of `-` reads standard input.
 
 ```bash
-go install ./cmd/objstore
+objstore put report.pdf reports/2026/report.pdf --content-type application/pdf --custom owner=finance
+tar -cz ./data | objstore put - backups/data.tar.gz
 ```
 
-## Basic Commands
+### get
 
-### Put Objects
-Upload objects to storage:
+Writes the object to `output-file`, or to standard output when it is omitted or `-`. `--metadata` (default `false`) prints the metadata instead of the content.
 
 ```bash
-objstore put <key> <file>
+objstore get reports/2026/report.pdf report.pdf
+objstore get reports/2026/report.pdf --metadata -o json
 ```
 
-From stdin:
+### list
+
+The prefix is positional; an omitted prefix lists every key. The verb reads one page and does not report that more follow: up to 1000 objects from the `local` backend, 100 through a REST server. Narrow the prefix, or page with the library or an SDK, for more.
+
+`text` output is a multi-line report. Scripts read `json`: `{"count": n, "objects": [{"key", "size", "last_modified", "storage_class"}]}`.
 
 ```bash
-echo "content" | objstore put - object.txt
+objstore list logs/ -o json | jq -r '.objects[].key'
 ```
 
-### Get Objects
-Download objects:
+### delete, exists
 
 ```bash
-objstore get <key>
+objstore delete logs/old.log
+objstore exists logs/app.log && echo present
 ```
 
-Save to file:
+`exists` exits 0 when the object exists and 1 when it does not.
+
+### archive
+
+Copies an object to an archive destination. Locally, `local` with `--destination-path` is the destination the verb can configure.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--destination-path` | none | Directory of a `local` destination. |
+| `--destination-bucket`, `--destination-region`, `--destination-url` | none | Sent as `bucket`, `region` and `endpoint`. |
+| `--destination-key`, `--destination-secret` | none | Sent as destination credentials; refused in local mode. |
 
 ```bash
-objstore get <key> output.txt
+objstore archive reports/2025.pdf local --destination-path /srv/archive
 ```
 
-### Delete Objects
-Remove objects:
+No flag sets the Glacier vault or the Azure account and container, so `glacier` and `azurearchive` fail in local mode. A server refuses a `local` destination unless `archive.allow_client_local_destinations` is on.
+
+### policy
+
+`action` is `delete` or `archive`. Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` without a server fails if the backend has a policy.
+
+Without a server, `policy add` with the action `archive` needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The destination is always AWS Glacier. The policy file of the `local` backend does not keep the destination, so `policy apply` without a server archives nothing for such a policy: its objects stay, and the command reports no error for it.
 
 ```bash
-objstore delete <key>
-```
-
-### List Objects
-List all objects:
-
-```bash
-objstore list
-```
-
-With prefix filter:
-
-```bash
-objstore list logs/
-```
-
-### Archive Objects
-Archive an object to different storage:
-
-```bash
-# Archive to local directory (e.g., NFS mount)
-objstore archive logs/old.log local --destination-path /mnt/backup
-
-# Archive to AWS Glacier
-objstore archive old-data.zip glacier
-
-# Archive to Azure Archive
-objstore archive backups/2023.tar azurearchive
-```
-
-## Common Workflows
-
-### Backup Files
-```bash
-# Backup directory
-for file in /data/*; do
-  objstore put "backup/$(basename $file)" "$file"
-done
-```
-
-### Restore Files
-```bash
-# Restore all backups
-objstore list --prefix backup/ | while read key; do
-  objstore get "$key" "/restore/$key"
-done
-```
-
-### Sync Directory
-```bash
-# Upload changes
-find /data -type f -newer last-sync | while read file; do
-  objstore put "data/$file" "$file"
-done
-```
-
-### Pipeline Integration
-```bash
-# Process and upload
-cat data.txt | process-data | objstore put - processed/data.txt
-```
-
-## Configuration
-
-### View Configuration
-Check current settings:
-
-```bash
-objstore config
-objstore config -o json
-```
-
-### Override Backend
-```bash
-objstore --backend s3 --backend-region us-west-2 --backend-bucket mybucket list
-```
-
-### Output Formats
-```bash
-# JSON output
-objstore list -o json
-
-# Table format
-objstore list -o table
-
-# Text format (default)
-objstore list -o text
-```
-
-## Advanced Features
-
-### Metadata
-Set metadata on upload:
-
-```bash
-objstore put file.txt data.txt --content-type text/plain --custom author=user,version=1.0
-```
-
-Get metadata only:
-
-```bash
-objstore get file.txt --metadata
-objstore get file.txt --metadata -o json
-```
-
-### Lifecycle Policies
-Manage automatic deletion or archiving:
-
-```bash
-# Delete logs after 30 days
-objstore policy add cleanup-old-logs logs/ 30 delete
-
-# Archive reports after 1 year
-objstore policy add archive-reports reports/ 365 archive
-
-# List all policies
+objstore policy add cleanup-logs logs/ 30 delete
 objstore policy list
-
-# Apply all policies now
 objstore policy apply
-
-# Remove a policy
-objstore policy remove cleanup-old-logs
+objstore policy remove cleanup-logs
 ```
 
-With a server configured, `objstore policy apply` asks the server to run the pass. Without one, the CLI runs the pass itself. This local pass has limits:
+With `--server`, `policy apply` asks the server to run the pass. Without it, the CLI runs the pass itself. This local pass has limits:
 
-- It works on the `local` backend only. On other backends the command fails, because the provider applies the policies.
+- It works on the `local` backend only.
 - It acts on the first page of the listing only, which holds up to 1000 objects.
-- It deletes or archives an object only if it is still the one it listed.
-- It archives only to a destination it can read back. It reads the copy back, compares the SHA-256, and only then removes the object.
-- AWS Glacier cannot be read back. A policy with such a destination archives nothing, its objects stay, and the error names the policy.
-- `objstore policy add` uses AWS Glacier for every `archive` policy, and the policy file does not keep the destination. So an `archive` policy added with the CLI archives nothing in a local pass.
-- The pass waits up to ten seconds for the store lock. If another process still holds the lock then, the pass ends with an error. Run it again later.
+- It deletes an object only if it is still the one it listed.
+- It archives nothing, because the policy file does not keep the destination of an `archive` policy.
+- If one object cannot be deleted, the pass prints the error, goes on with the next object, and still exits 0.
+- It waits up to ten seconds for the store lock. If another process still holds the lock then, the pass ends with an error. Run it again later.
 
-See [Lifecycle Policies](../lifecycle/README.md#how-a-pass-archives) for how a pass archives, and for [several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory).
+See [How a pass archives](../lifecycle/README.md#how-a-pass-archives) for a pass that has a destination, and [Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory) for the store lock.
 
-## Scripting
+### replication
 
-### Error Handling
-```bash
-if ! objstore get file.txt output.txt; then
-  echo "Failed to download file"
-  exit 1
-fi
-```
+| Flag of `replication add` | Default | Meaning |
+|---|---|---|
+| `--source-bucket`, `--source-region`, `--source-path` | none | Source backend settings. |
+| `--dest-bucket`, `--dest-region`, `--dest-path` | none | Destination backend settings. |
+| `--prefix` | none | Replicate only keys under this prefix. |
+| `--interval` | `1h` | Check interval, a Go duration. |
+| `--mode` | `transparent` | `transparent` or `opaque`. |
+| `--backend-key`, `--source-dek`, `--dest-dek` | none | Encryption key IDs for the backend, source and destination layers. |
 
-### Check Existence
-```bash
-if objstore exists file.txt; then
-  echo "File exists"
-fi
-```
-
-### Batch Operations
-```bash
-# Delete all with prefix
-objstore list --prefix old/ | xargs -I {} objstore delete {}
-```
-
-## Troubleshooting
-
-### Check Health
-Verify backend connectivity:
+`trigger` without an ID runs every policy. The server binaries do not replicate in the background: a policy runs when it is triggered, whatever its interval.
 
 ```bash
-objstore health
-objstore health -o json
-objstore --backend s3 health  # Test S3 connection
+objstore --server http://127.0.0.1:8080 replication add to-dr s3 s3 \
+  --source-bucket data --source-region us-east-1 --dest-bucket data-dr --dest-region us-west-2
+objstore --server http://127.0.0.1:8080 replication trigger to-dr
+objstore --server http://127.0.0.1:8080 replication status to-dr
 ```
 
-### Check Configuration
-Review current settings:
+### health, config
+
+`health` with `--server` asks the server. In local mode it does not contact the backend. `config` prints the effective settings with credentials masked.
+
+## Server mode
 
 ```bash
-objstore config
-objstore config -o json
+objstore --server http://127.0.0.1:8080 list logs/
+objstore --server 127.0.0.1:50051 --server-protocol grpc get logs/app.log app.log
+objstore --server https://objstore.example.com:4433 --server-protocol quic health
 ```
 
-### Test Connection
-Try listing objects to verify access:
+The CLI has no flag for a client certificate or token, and its gRPC connection is plaintext, so it cannot reach a server that requires authentication or a gRPC listener that uses TLS. HTTPS and QUIC certificates are verified against the system roots.
 
-```bash
-objstore list
-```
+## Exit codes
 
-## Help and Examples
+| Code | Meaning |
+|---|---|
+| 0 | Success; for `exists`, the object exists. |
+| 1 | Any failure; for `exists`, also an absent object. |
 
-All commands show examples when you need help:
-
-```bash
-# Show help for any command
-objstore put --help
-objstore policy add --help
-
-# Examples are also shown when you make an error
-objstore policy add  # Shows examples automatically
-```
+Errors go to standard error in the selected output format.
