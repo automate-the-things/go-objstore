@@ -402,6 +402,8 @@ func TestPut_WriteAskedOnce(t *testing.T) {
 func TestPut_TwoAuthorizers(t *testing.T) {
 	write := servertest.Authorizer(adapters.ActionWrite)
 	both := servertest.Authorizer(adapters.ActionWrite, adapters.ActionOverwrite)
+	anyWrite := uncomparableAuthorizer{actions: []string{adapters.ActionWrite}}
+	anyBoth := uncomparableAuthorizer{actions: []string{adapters.ActionWrite, adapters.ActionOverwrite}}
 	auth := rolesAuthenticator{roles: []string{servertest.Role}}
 
 	starts := map[string]func(*testing.T, common.Storage, adapters.Authorizer, adapters.Authorizer) objstorepb.ObjectStoreClient{
@@ -420,6 +422,9 @@ func TestPut_TwoAuthorizers(t *testing.T) {
 		{"both grant", both, both, codes.OK},
 		{"server refuses", write, both, codes.AlreadyExists},
 		{"interceptor refuses", both, write, codes.AlreadyExists},
+		{"both grant, cannot be compared", anyBoth, anyBoth, codes.OK},
+		{"server refuses, cannot be compared", anyWrite, anyBoth, codes.AlreadyExists},
+		{"interceptor refuses, cannot be compared", anyBoth, anyWrite, codes.AlreadyExists},
 	} {
 		for startName, start := range starts {
 			for putName, put := range puts {
@@ -469,5 +474,59 @@ func TestMayOverwrite_Grants(t *testing.T) {
 	server = &Server{opts: &ServerOptions{Authorizer: authz}}
 	if !server.mayOverwrite(withAuthzGrant(ctxWithPrincipal(second), nil, authz, &second), key) {
 		t.Error("uncomparable authorizer grants; want true")
+	}
+}
+
+// resourceAuthorizer allows what its function allows. Go cannot compare it.
+type resourceAuthorizer struct {
+	allow func(action, resource string) bool
+}
+
+func (a resourceAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, action, resource string) error {
+	if a.allow(action, resource) {
+		return nil
+	}
+	return adapters.ErrInsufficientPermissions
+}
+
+// writeObjectOnly allows write on the resource the interceptors ask about, and
+// refuses every key.
+func writeObjectOnly(action, resource string) bool {
+	return action == adapters.ActionWrite && resource == resourceObject
+}
+
+// TestPut_OwnGrantCoversKey: the grant of the interceptor covers the write, so
+// an authorizer that refuses the key itself still lets a server create objects,
+// also when Go cannot compare it.
+func TestPut_OwnGrantCoversKey(t *testing.T) {
+	for installName, install := range authzInstalls {
+		for putName, put := range puts {
+			t.Run(installName+"/"+putName, func(t *testing.T) {
+				store := servertest.NewLocal(t, t.TempDir())
+				client := startPutStreamServer(t, store, append(install(resourceAuthorizer{allow: writeObjectOnly}),
+					WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}))...)
+				if err := put(client, "new", "body"); err != nil {
+					t.Fatalf("put: %v", err)
+				}
+				conditionaltest.RequireObject(t, store, "new", "body", servertest.ContentType)
+			})
+		}
+	}
+}
+
+// TestPut_SameTypeOtherPolicy: on the application's own grpc.Server the grant of
+// an installed authorizer does not count for the server's authorizer because
+// both have one Go type.
+func TestPut_SameTypeOtherPolicy(t *testing.T) {
+	for putName, put := range puts {
+		t.Run(putName, func(t *testing.T) {
+			store := servertest.NewLocal(t, t.TempDir())
+			client := startOwnServer(t, store, resourceAuthorizer{allow: writeObjectOnly},
+				resourceAuthorizer{allow: func(string, string) bool { return true }})
+			if err := put(client, "new", "body"); status.Code(err) != codes.PermissionDenied {
+				t.Errorf("put = %v, want PermissionDenied", err)
+			}
+			conditionaltest.RequireAbsent(t, store, "new")
+		})
 	}
 }
