@@ -15,3 +15,13 @@
   JSON-RPC `-32005`), and a backend without an atomic create "not implemented"
   (HTTP 501, gRPC `Unimplemented`, JSON-RPC `-32006`), also for a new key. An
   identity that writes to such a backend needs `overwrite` (#238).
+- The handler of `mcp.NewHTTPHandler` authenticates and authorizes each request
+  itself, also when an application mounts it without `Server.Start`. An
+  application that wrapped it in its own authentication must now also set the
+  server's `Authenticator` and `Authorizer` (#238).
+- A direct call of the MCP `Server.CallTool` replaces an object only when the
+  server's `Authorizer` grants `overwrite` to the anonymous principal, as the
+  default one does (#238).
+- On gRPC, an authorizer installed with `AuthorizationUnaryInterceptor` or
+  `AuthorizationStreamInterceptor` also decides about `overwrite`. Next to the
+  server's own authorizer, both must allow it (#238).
