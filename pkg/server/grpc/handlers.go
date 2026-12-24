@@ -60,20 +60,28 @@ const principalContextKey contextKey = "principal"
 const authzGrantsContextKey contextKey = "authz-grants"
 
 // authzGrant records that an authorization interceptor let principal pass by
-// authorizer. owner is the server whose own interceptor made the grant. It is
-// nil for an interceptor an application installs.
+// authorizer for action on resource. owner is the server whose own interceptor
+// made the grant. It is nil for an interceptor an application installs.
 type authzGrant struct {
 	owner      *Server
 	authorizer adapters.Authorizer
 	principal  *adapters.Principal
+	action     string
+	resource   string
 }
 
-// withAuthzGrant adds a grant to those of the interceptors that ran before.
-// owner is nil unless the interceptor is the server's own.
-func withAuthzGrant(ctx context.Context, owner *Server, authorizer adapters.Authorizer, principal *adapters.Principal) context.Context {
+// addAuthzGrant adds g to the grants of the interceptors that ran before.
+func addAuthzGrant(ctx context.Context, g authzGrant) context.Context {
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
-	return context.WithValue(ctx, authzGrantsContextKey,
-		append(slices.Clone(grants), authzGrant{owner: owner, authorizer: authorizer, principal: principal}))
+	return context.WithValue(ctx, authzGrantsContextKey, append(slices.Clone(grants), g))
+}
+
+// coversPut reports whether g was made for the action and resource of a put. A
+// context can carry the grant of another call, a read for example, when an
+// application calls a handler with the context of a request it serves.
+func (g authzGrant) coversPut() bool {
+	action, resource := actionForMethod(objstorepb.ObjectStore_Put_FullMethodName)
+	return g.action == action && g.resource == resource
 }
 
 // sameAuthorizer reports whether a and b are one authorizer. Values Go cannot
@@ -94,7 +102,8 @@ func (s *Server) askedOwnAuthorizer(g authzGrant) bool {
 // authorized: an application can install AuthorizationUnaryInterceptor and
 // AuthorizationStreamInterceptor with a policy of its own, next to the server's
 // or on its own grpc.Server. The server's authorizer is asked in any case, and
-// not a second time if askedOwnAuthorizer finds its grant.
+// not a second time if askedOwnAuthorizer finds its grant for a put. A grant
+// for another action does not replace the question about the caller.
 func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
 	asked := false
@@ -102,7 +111,7 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 		if !adapters.MayOverwrite(ctx, g.authorizer, g.principal, key) {
 			return false
 		}
-		asked = asked || s.askedOwnAuthorizer(g)
+		asked = asked || (g.coversPut() && s.askedOwnAuthorizer(g))
 	}
 	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principalFromContext(ctx), key)
 }
@@ -112,7 +121,8 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 var errAuthorizationDenied = status.Error(codes.PermissionDenied, "authorization denied")
 
 // authorizeWrite asks the server's authorizer whether a put is allowed, unless
-// an interceptor asked it already: the server's own interceptor always did. On
+// an interceptor asked it already, about a put and for the principal of ctx: the
+// server's own interceptor did so for every put that came through it. On
 // an application's own grpc.Server only the interceptors of the application run,
 // and they may ask another authorizer. There, a server's authorizer that Go
 // cannot compare is asked in any case. The question is the one the interceptors
@@ -120,12 +130,15 @@ var errAuthorizationDenied = status.Error(codes.PermissionDenied, "authorization
 // key is for the log only.
 func (s *Server) authorizeWrite(ctx context.Context, key string) error {
 	authorizer := s.opts.Authorizer
+	principal := principalFromContext(ctx)
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
-	if authorizer == nil || slices.ContainsFunc(grants, s.askedOwnAuthorizer) {
+	if authorizer == nil || slices.ContainsFunc(grants, func(g authzGrant) bool {
+		return g.coversPut() && s.askedOwnAuthorizer(g) && reflect.DeepEqual(g.principal, principal)
+	}) {
 		return nil
 	}
 	action, resource := actionForMethod(objstorepb.ObjectStore_Put_FullMethodName)
-	err := authorizer.Authorize(ctx, principalFromContext(ctx), action, resource)
+	err := authorizer.Authorize(ctx, principal, action, resource)
 	if err == nil {
 		return nil
 	}
