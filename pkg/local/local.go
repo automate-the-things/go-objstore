@@ -68,10 +68,11 @@ type Local struct {
 
 	// Set by tests only. beforePublish runs when a create has staged its files
 	// and has not linked them, afterPublish between the link and the sidecar;
-	// linkFile replaces Root.Link.
+	// linkFile replaces Root.Link, and lstat the Root.Lstat of checkWriteName.
 	beforePublish func()
 	afterPublish  func()
 	linkFile      func(root *os.Root, oldname, newname string) error
+	lstat         func(root *os.Root, name string) (fs.FileInfo, error)
 }
 
 var _ common.ConditionalPutter = (*Local)(nil)
