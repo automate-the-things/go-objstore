@@ -88,7 +88,9 @@ save() {
 }
 
 same() { # file
-	if [ -e "$tmp/saved/$1" ]; then
+	if [ -L "$tmp/saved/$1" ]; then
+		[ "$(readlink "$tmp/saved/$1")" = "$(readlink "$tree/$1")" ]
+	elif [ -e "$tmp/saved/$1" ]; then
 		cmp -s "$tmp/saved/$1" "$tree/$1"
 	else
 		[ ! -e "$tree/$1" ]
@@ -302,6 +304,42 @@ for old in go.mod go.sum; do
 	unchanged "$name"
 done
 
+# A symbolic link made during the run stays too, with its target, wherever that
+# is: missing, beside the link, or at a path that is also right in the directory
+# of the copies. A link to the old content is an edit as well.
+for link in go.mod go.sum; do
+	for target in missing "moved-$link" "$tmp/moved-$link"; do
+		edit="ln -sf '$target' $link"
+		[ "$target" = missing ] || edit="mv $link '$target'; $edit"
+		echo "old sum" >"$tree/go.sum"
+		edited "$link becomes a link to $target" "$link" "$edit"
+		if [ "$target" = "moved-$link" ]; then
+			cmp "$tmp/saved/$target" "$tree/$target"
+			check "deps-latest leaves the target $target as it was" 0 $?
+		fi
+		rm -f "$tree/$link" "$tree/$target" "$tmp/moved-$link"
+	done
+
+	for hook in "before-mv-$link" "before-ln-$link.new"; do
+		echo "old sum" >"$tree/go.sum"
+		edited "$link becomes a link to a missing file" "$link" \
+			"ln -sf missing $link" "$hook"
+		rm -f "$tree/$link"
+	done
+
+	name="deps-latest when the link $link cannot be put back"
+	echo "old sum" >"$tree/go.sum"
+	echo "ln -sf missing $link" >"$tmp/during"
+	: >"$tmp/fail-ln-$link.live"
+	latest "// held: waits for #1"
+	check "$name" 2 $?
+	expect "$name" "$tmp/err" "the old $link is ./.deps-latest."
+	[ "$(readlink "$tree"/.deps-latest.*/"$link.live")" = missing ]
+	check "$name keeps the link" 0 $?
+	rm -rf "$tmp/during" "$tmp/fail-ln-$link.live" "$tree"/.deps-latest.*
+done
+edited "go.sum is created as a link to a missing file" go.sum "ln -s missing go.sum"
+
 # An edit of the new go.sum stays when go.mod then cannot be replaced, and the
 # old go.sum is kept.
 kept() { # name, the file whose old content is kept
@@ -335,6 +373,20 @@ for hook in before-ln-go.mod.new after-ln-go.mod.new; do
 	check "$name leaves go.mod as it was" 0 $?
 	kept "$name" go.sum
 done
+
+# The same when the new go.sum becomes a link to its own content.
+name="deps-latest when the new go.sum becomes a link"
+echo "old sum" >"$tree/go.sum"
+echo "mv go.sum '$tmp/moved'; ln -s '$tmp/moved' go.sum" >"$tmp/before-ln-go.mod.new"
+latest "// held: waits for #1"
+check "$name" 2 $?
+expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
+[ "$(readlink "$tree/go.sum")" = "$tmp/moved" ]
+check "$name leaves the link" 0 $?
+same go.mod
+check "$name leaves go.mod as it was" 0 $?
+kept "$name" go.sum
+rm "$tree/go.sum" "$tmp/moved"
 
 # When the new go.sum is removed, the old one is put back.
 for before in "a go.sum" "no go.sum"; do

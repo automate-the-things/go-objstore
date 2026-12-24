@@ -116,35 +116,49 @@ for file in go.mod go.sum; do
   [ ! -f "$tmp/$file" ] || cp -p "$tmp/$file" "$tmp/$file.new"
 done
 
-# as_before FILE: succeeds when FILE, moved aside to .live, is as at the start.
+# present PATH: succeeds when PATH is there, also as a link to a missing file. A
+# relative link has no target once it is moved into $tmp.
+present() {
+  [ -e "$1" ] || [ -L "$1" ]
+}
+
+# as_before FILE: succeeds when FILE, moved aside to .live, is as at the start. A
+# link is not: the script starts only without one.
 as_before() {
   if [ -f "$tmp/$1.old" ]; then
-    cmp -s "$tmp/$1.old" "$tmp/$1.live"
+    [ ! -L "$tmp/$1.live" ] && cmp -s "$tmp/$1.old" "$tmp/$1.live"
   else
-    [ ! -e "$tmp/$1.live" ]
+    ! present "$tmp/$1.live"
   fi
 }
 
+# link_back COPY FILE: puts COPY, a file or a link in $tmp, in place as FILE.
+link_back() {
+  ln "$tmp/$1" "$2" && { [ ! -L "$tmp/$1" ] || [ -L "$2" ]; }
+}
+
 # put_back FILE: undoes what the script did to FILE, but leaves an edit in it. It
-# adds to kept what is then only in $tmp.
+# adds to kept what is then only in $tmp. The ln of GNU and of BusyBox on Linux
+# links to a symbolic link itself, so a link comes back with its target. Another
+# ln can follow it, and then the link is kept.
 put_back() {
   case $placed in *" $1 "*) _new=yes ;; *) _new= ;; esac
   if [ -n "$_new" ]; then
     if mv -f "$1" "$tmp/$1.undo"; then
-      if ! cmp -s "$tmp/$1" "$tmp/$1.undo"; then
-        ln "$tmp/$1.undo" "$1" || kept="$kept; the edited $1 is $tmp/$1.undo"
+      if [ -L "$tmp/$1.undo" ] || ! cmp -s "$tmp/$1" "$tmp/$1.undo"; then
+        link_back "$1.undo" "$1" || kept="$kept; the edited $1 is $tmp/$1.undo"
       fi
-    elif [ -e "$1" ]; then
+    elif present "$1"; then
       kept="$kept; the new $1 is in place"
     fi
   fi
-  [ -e "$tmp/$1.live" ] || return 0
-  if [ ! -e "$1" ] && ln "$tmp/$1.live" "$1"; then
+  present "$tmp/$1.live" || return 0
+  if ! present "$1" && link_back "$1.live" "$1"; then
     return 0
   fi
   # Another file is there. It replaces the old one, but not an edit of that, and
   # an edit of the new file does not have the old content.
-  if [ ! -e "$1" ] || [ -n "$_new" ] || ! as_before "$1"; then
+  if ! present "$1" || [ -n "$_new" ] || ! as_before "$1"; then
     kept="$kept; the old $1 is $tmp/$1.live"
   fi
 }
@@ -164,7 +178,7 @@ undo() {
 trap '' HUP INT TERM
 placed=
 for file in go.mod go.sum; do
-  if [ -e "$file" ]; then
+  if present "$file"; then
     mv -f "$file" "$tmp/$file.live" || undo "cannot replace $file"
   fi
   as_before "$file" || undo "$file changed during the run; run it again"
@@ -172,7 +186,7 @@ done
 for file in go.sum go.mod; do
   if [ -f "$tmp/$file.new" ] && ln "$tmp/$file.new" "$file"; then
     placed="$placed $file "
-  elif [ -e "$file" ]; then
+  elif present "$file"; then
     undo "$file changed during the run; run it again"
   elif [ -f "$tmp/$file.new" ]; then
     undo "cannot replace $file"
@@ -183,8 +197,8 @@ done
 for file in go.mod go.sum; do
   as_before "$file" || undo "$file changed during the run; run it again"
   if [ -f "$tmp/$file" ]; then
-    cmp -s "$tmp/$file" "$file"
+    [ ! -L "$file" ] && cmp -s "$tmp/$file" "$file"
   else
-    [ ! -e "$file" ] && [ ! -L "$file" ]
+    ! present "$file"
   fi || undo "$file changed during the run; run it again"
 done
