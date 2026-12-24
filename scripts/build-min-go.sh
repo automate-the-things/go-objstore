@@ -7,8 +7,9 @@
 #
 # Run it in the root module's directory. GO_BUILD_TAGS are the root module's
 # build tags. GOTOOLCHAIN=go<version> makes go run exactly that release: the
-# go<version> command in PATH if there is one (the toolchain image has it),
-# else the release go downloads. go refuses a module that needs a newer one.
+# installed go if it is that release, else the one go downloads. go refuses a
+# module that needs a newer one. CI runs it in the min-go stage of
+# build/docker/devcontainer/Dockerfile (make docker-build-min-go).
 set -eu
 
 want=$(awk '$1 == "go" { print $2; exit }' go.mod)
@@ -19,7 +20,7 @@ fi
 
 export GOTOOLCHAIN="go$want"
 if ! version=$(go version); then
-	echo "build-min-go: go$want is not available; the toolchain image takes it from GO_MIN_IMAGE in build/docker/devcontainer/Dockerfile" >&2
+	echo "build-min-go: go$want is not available; the min-go stage takes it from GO_MIN_IMAGE in build/docker/devcontainer/Dockerfile" >&2
 	exit 1
 fi
 echo "$version"

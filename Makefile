@@ -183,11 +183,13 @@ DEVCONTAINER_ARGS := $(file < $(DEVCONTAINER_DIR)/Dockerfile)
 GO_IMAGE ?= $(patsubst GO_IMAGE=%,%,$(filter GO_IMAGE=%,$(DEVCONTAINER_ARGS)))
 GO_GLIBC_IMAGE ?= $(patsubst GO_GLIBC_IMAGE=%,%,$(filter GO_GLIBC_IMAGE=%,$(DEVCONTAINER_ARGS)))
 GO_BUILD_PROXY_ARG = $(if $(GOPROXY),--build-arg GO_BUILD_PROXY="$$GOPROXY")
-DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
+# DEVCONTAINER_BUILDX names no output; DEVCONTAINER_BUILD loads the image.
+DEVCONTAINER_BUILDX = DOCKER_BUILDKIT=1 docker buildx build \
 	--build-arg GO_IMAGE=$(GO_IMAGE) --build-arg GO_GLIBC_IMAGE=$(GO_GLIBC_IMAGE) \
 	$(GO_BUILD_PROXY_ARG) \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
+DEVCONTAINER_BUILD = $(DEVCONTAINER_BUILDX) --load
 
 # The nested modules: each has its own go.mod and replaces the root module by
 # relative path. `make build` builds them; CI tests them in its nested-module
@@ -275,7 +277,7 @@ build-server:
 build-all: build
 
 .PHONY: build-min-go
-## build-min-go: Build every module with exactly the Go version on go.mod's go line
+## build-min-go: Build every module with exactly the Go version on go.mod's go line (CI: docker-build-min-go)
 build-min-go:
 	@echo "$(CYAN)$(BOLD)→ Building every module on the minimum Go version...$(RESET)"
 	@./scripts/build-min-go.sh $(NESTED_MODULES)
@@ -783,8 +785,8 @@ clean-gomodauth:
 	@rm -rf "$(GOMODAUTH_DIR)"
 
 .PHONY: docker-build
-## docker-build: Build the devcontainer's toolchain and integration images
-docker-build: docker-build-toolchain docker-build-capi docker-build-it
+## docker-build: Build the devcontainer's images, and every module on the minimum Go version
+docker-build: docker-build-toolchain docker-build-capi docker-build-it docker-build-min-go
 
 # A present image is reused: its tag is its content. Two jobs that build the
 # same tag at once race to it, and the loser succeeds if the winner's image is
@@ -819,6 +821,14 @@ docker-build-it: stage-gomodauth
 			{ [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; }; \
 	fi
 
+# The min-go stage goes to the build cache alone: no image of the older Go
+# release is loaded, tagged or kept.
+.PHONY: docker-build-min-go
+## docker-build-min-go: Build every module on the minimum Go version in the build-only min-go stage
+docker-build-min-go: stage-gomodauth
+	@$(DEVCONTAINER_BUILDX) --target min-go --output type=cacheonly \
+		--build-arg GO_BUILD_TAGS="$(GO_BUILD_TAGS)" .
+
 .PHONY: toolchain-image
 ## toolchain-image: Print the toolchain image's content-addressed tag
 toolchain-image:
@@ -840,7 +850,7 @@ deps-check:
 	@./scripts/deps-check.sh
 
 .PHONY: lint-gates
-## lint-gates: The tree-wide gates: VERSION consistency, the script tests, go mod verify for every module and build-min-go
+## lint-gates: The tree-wide gates: VERSION consistency, the script tests and go mod verify for every module
 lint-gates: version-check
 	@echo "$(CYAN)→ scripts/deps-check_test.sh$(RESET)"
 	@./scripts/deps-check_test.sh
@@ -850,7 +860,6 @@ lint-gates: version-check
 		echo "$(CYAN)→ go mod verify in $$m$(RESET)"; \
 		(cd $$m && $(GO) mod verify) || exit 1; \
 	done
-	@$(MAKE) --no-print-directory build-min-go
 	@echo "$(GREEN)✓ Lint gates passed$(RESET)"
 
 .PHONY: docker-build-release

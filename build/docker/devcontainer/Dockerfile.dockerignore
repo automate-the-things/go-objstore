@@ -5,7 +5,9 @@
 # the toolchain's inputs (every module's go.mod/go.sum and the tool installer
 # with its pins), and for the integration stage the Go sources of the root
 # module's api/proto, cmd, pkg and internal trees and of the integration
-# suite. Each stage COPYs its own part by name. Neither image can carry .git,
+# suite. The min-go stage, which is never an image, also reads the Go sources
+# of the nested modules, examples and tools, and its build script. Each stage
+# COPYs its own part by name. No image can carry .git,
 # a credentials file, build output or a coverage profile — whatever lands in
 # the checkout tomorrow, it is excluded until someone admits it here on
 # purpose.
@@ -26,3 +28,8 @@
 !pkg/**/*.go
 !internal/**/*.go
 !test/integration/**/*.go
+!scripts/build-min-go.sh
+!api/sdks/go/**/*.go
+!backup/**/*.go
+!examples/**/*.go
+!tools/**/*.go

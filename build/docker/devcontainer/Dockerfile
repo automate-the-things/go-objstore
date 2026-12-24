@@ -16,6 +16,11 @@
 #                the arguments of its ELF constructor, which glibc passes and
 #                musl does not, so on Alpine it segfaults before main.
 #                `make capi-image` prints its tag.
+#   min-go       build-only: every module compiled on the minimum Go version,
+#                the go line of go.mod (scripts/build-min-go.sh). CI builds it
+#                with `make docker-build`, to the build cache alone (`make
+#                docker-build-min-go`): it is never an image, and no stage
+#                copies from it, so no image carries that older release.
 #   integration  base + the Go source, BAKED IN: the image CI names with
 #                `make it-image` and scans with `trivy image`. The integration
 #                suites under test/integration build their own images through
@@ -27,9 +32,9 @@
 # THE GO TOOLCHAIN is the one on every go.mod's toolchain line, from the
 # official Alpine image. Raise the tag in the same change that moves go.mod; to
 # pin by digest, `docker buildx imagetools inspect golang:<ver>-alpine<branch>`
-# and append `@sha256:<index digest>` to the tag. The toolchain image also
-# carries the minimum version, the one on the go line (GO_MIN_IMAGE), for `make
-# build-min-go`.
+# and append `@sha256:<index digest>` to the tag. The minimum
+# version, the one on the go line, is GO_MIN_IMAGE; only the min-go stage uses
+# it.
 #
 # MODULE AUTHENTICATION: github.com/jeremyhahn/go-enclave is fetched with the
 # forge credentials, which reach the build ONLY as the BuildKit secret
@@ -58,8 +63,8 @@ ARG GO_IMAGE=golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144
 # The capi stage's base: the same Go release as GO_IMAGE, on glibc. Raise the
 # two tags, and their digests, together.
 ARG GO_GLIBC_IMAGE=golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
-# The minimum Go version, for `make build-min-go` in the toolchain image. Raise
-# the tag and its digest in the same change that moves the go line of go.mod.
+# The minimum Go version, for the min-go stage alone. Raise the tag and its
+# digest in the same change that moves the go line of go.mod.
 ARG GO_MIN_IMAGE=golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
 ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
 
@@ -141,9 +146,6 @@ RUN rm -rf /build
 ENV GOPROXY=off
 
 # ---------------------------------------------------------------------------
-FROM ${GO_MIN_IMAGE} AS go-min
-
-# ---------------------------------------------------------------------------
 FROM base AS toolchain
 
 ENV HOME=/tmp
@@ -157,14 +159,6 @@ RUN apk add --no-cache \
     git config --system --add safe.directory '*'
 
 COPY --from=tools /out/ /usr/local/bin/
-
-# The minimum Go version beside the image's own. GOTOOLCHAIN=go<version> runs
-# the command of that name in PATH, so nothing is fetched at run time.
-COPY --from=go-min /usr/local/go /usr/local/go-min
-RUN set -eux; \
-    v="$(/usr/local/go-min/bin/go env GOVERSION)"; \
-    ln -s /usr/local/go-min/bin/go "/usr/local/bin/$v"; \
-    test "$(GOTOOLCHAIN="$v" go env GOVERSION)" = "$v"
 
 USER dev:dev
 CMD ["go", "version"]
@@ -194,6 +188,55 @@ COPY --from=base /opt/go/mod /opt/go/mod
 USER 10001:10001
 WORKDIR /src
 CMD ["go", "version"]
+
+# ---------------------------------------------------------------------------
+# Build-only: nothing copies from this stage, and it is never tagged, run or
+# published. `make docker-build-min-go` builds it to the build cache.
+FROM ${GO_MIN_IMAGE} AS min-go
+ARG GO_BUILD_PROXY
+
+# The base stage's Go settings, on the older release. CGO_ENABLED=1: the C API
+# package is part of the build.
+ENV GOTOOLCHAIN=local \
+    CGO_ENABLED=1 \
+    GOFLAGS=-mod=readonly
+
+RUN apk add --no-cache 'gcc~15.2' 'musl-dev~1.2.6' git
+
+# Dependencies first, as in base, with the credentials in this RUN's shell only.
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY backup/go.mod backup/go.sum backup/
+COPY api/sdks/go/go.mod api/sdks/go/go.sum api/sdks/go/
+COPY examples/encryption/go.mod examples/encryption/go.sum examples/encryption/
+RUN --mount=type=secret,id=gomodauth \
+    set -eu; \
+    if [ -s /run/secrets/gomodauth ]; then \
+        set -a; . /run/secrets/gomodauth; set +a; \
+    fi; \
+    for m in . backup api/sdks/go examples/encryption; do \
+        (cd "$m" && GOPROXY="$GO_BUILD_PROXY" go mod download && go mod verify); \
+    done
+
+# Every Go package of the four modules, by name. A new top-level directory with
+# Go code needs a line here and in Dockerfile.dockerignore.
+COPY scripts/build-min-go.sh scripts/
+COPY api/proto/ api/proto/
+COPY api/sdks/go/ api/sdks/go/
+COPY backup/ backup/
+COPY cmd/ cmd/
+COPY examples/ examples/
+COPY internal/ internal/
+COPY pkg/ pkg/
+COPY test/integration/ test/integration/
+COPY tools/ tools/
+
+# GOPROXY=off, so a GO_MIN_IMAGE that is not the go line's version fails the
+# build and go does not fetch the right one. The Makefile passes the root
+# module's build tags.
+ARG GO_BUILD_TAGS
+RUN : "${GO_BUILD_TAGS?use make docker-build-min-go}"; \
+    GOPROXY=off sh scripts/build-min-go.sh backup api/sdks/go examples/encryption
 
 # ---------------------------------------------------------------------------
 FROM base AS integration
