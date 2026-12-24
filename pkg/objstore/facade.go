@@ -731,27 +731,30 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// A policy removed or changed since the pass began stops acting.
+		// A policy removed or changed since the pass began stops acting. One
+		// still held acts as it is now, with its current destination.
+		policy := *a.policy
 		if rereads {
-			_, held, err := reader.CurrentPolicy(a.policy)
+			current, held, err := reader.CurrentPolicy(a.policy)
 			if err != nil {
 				return nil, err
 			}
 			if !held {
 				continue
 			}
+			policy = current
 		}
 		var actErr error
-		switch a.policy.Action {
+		switch policy.Action {
 		case "delete":
 			actErr = deleteIfUnmodified(ctx, backend, a.key, &a.seen)
 		case "archive":
-			if a.policy.Destination == nil {
+			if policy.Destination == nil {
 				continue
 			}
 			actErr = checkUnmodified(ctx, backend, a.key, &a.seen)
 			if actErr == nil {
-				actErr = backend.Archive(a.key, a.policy.Destination)
+				actErr = backend.Archive(a.key, policy.Destination)
 			}
 		default:
 			continue
@@ -763,7 +766,7 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		}
 		if actErr != nil {
 			if onError != nil {
-				onError(a.key, a.policy.Action, actErr)
+				onError(a.key, policy.Action, actErr)
 			}
 			continue
 		}
