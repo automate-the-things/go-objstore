@@ -136,9 +136,9 @@ EOF
     _why=$_every_why
   fi
   if [ -n "$_why" ]; then
-    echo "held $_why"
+    printf '%s\n' "held $_why"
   elif [ -n "$_state" ]; then
-    echo "$_state"
+    printf '%s\n' "$_state"
   fi
 }
 
@@ -147,7 +147,7 @@ if [ "${1:-}" = --held ]; then
   [ -f "$2" ] && [ -r "$2" ] || die "$2: cannot read it"
   text=$(parsed "$2") || die "$2: cannot parse it"
   state=$(held_reason "$text" "$3" "$4")
-  case $state in held*) echo "${state#held }" ;; esac
+  case $state in held*) printf '%s\n' "${state#held }" ;; esac
   exit 0
 fi
 
@@ -165,7 +165,7 @@ for dir in "$@"; do
     state=$(held_reason "$text" "$mod" "$cur")
     case $state in
       '') ;;
-      held*) echo "$prog: $gomod: $mod $cur is held below $latest: ${state#held }" ;;
+      held*) printf '%s\n' "$prog: $gomod: $mod $cur is held below $latest: ${state#held }" ;;
       *)
         echo "$prog: $gomod: $mod $cur is behind $latest, with no '// held: <reason>' or '// indirect; held: <reason>' comment" >&2
         bad=$((bad + 1))

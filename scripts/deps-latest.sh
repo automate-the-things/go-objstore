@@ -20,7 +20,7 @@
 set -eu
 
 die() {
-  echo "deps-latest: $*" >&2
+  printf '%s\n' "deps-latest: $*" >&2
   exit 1
 }
 
@@ -80,7 +80,7 @@ for entry in $entries; do
       ;;
   esac
   if [ -n "$why" ]; then
-    echo "deps-latest: $path stays at $current, held: $why"
+    printf '%s\n' "deps-latest: $path stays at $current, held: $why"
     held="$held $at"
     continue
   fi
@@ -107,7 +107,7 @@ fi
 # module can still be selected at the same version through another module.
 now=$("$go" list -modfile="$mod" -m -f '{{.Path}}@{{.Version}}' all)
 for at in $held $held_local; do
-  echo "$now" | grep -qxF "$at" || die "go mod tidy did not keep the held $at"
+  printf '%s\n' "$now" | grep -qxF "$at" || die "go mod tidy did not keep the held $at"
   before=$("$check" --held "$mod.old" "${at%@*}" "${at##*@}")
   after=$("$check" --held "$mod" "${at%@*}" "${at##*@}")
   [ "$before" = "$after" ] || die "go mod tidy did not keep the hold on $at: $before"
