@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"time"
@@ -337,9 +338,12 @@ func (r *ToolRegistry) GetTool(name string) (Tool, bool) {
 type ToolExecutor struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // How client-supplied archive destinations are treated
-	// authorizer returns the server's authorizer for the put tool's overwrite
-	// check (#238); nil means allow-all, like the NoOp default.
+	// authorizer returns the server's authorizer, which the put tool asks for
+	// the overwrite permission; nil means allow-all, like the NoOp default.
 	authorizer func() adapters.Authorizer
+	// logger records puts refused because the backend has no atomic create
+	// (nil = none).
+	logger adapters.Logger
 }
 
 // NewToolExecutor creates a new tool executor
@@ -409,7 +413,14 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 // atomically.
 func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if !e.mayOverwrite(ctx, key) {
-		return objstore.PutIfAbsent(ctx, e.keyRef(key), data, metadata)
+		err := objstore.PutIfAbsent(ctx, e.keyRef(key), data, metadata)
+		if errors.Is(err, common.ErrNotSupported) && e.logger != nil {
+			e.logger.Warn(ctx, "MCP put without the overwrite permission refused",
+				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: fieldKey, Value: key},
+			)
+		}
+		return err
 	}
 	if metadata != nil {
 		return objstore.PutWithMetadata(ctx, e.keyRef(key), data, metadata)

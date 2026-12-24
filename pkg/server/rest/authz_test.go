@@ -19,12 +19,16 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -144,116 +148,85 @@ func TestRESTAuthorizationEnforced(t *testing.T) {
 	})
 }
 
-// TestRESTPutOverwriteNeedsOverwriteAction verifies a put to an existing key
-// needs the overwrite action: a [read, write] role creates new objects but is
-// refused with 403 on an existing key, which keeps its bytes; a role with
-// overwrite, or "*", replaces them.
-func TestRESTPutOverwriteNeedsOverwriteAction(t *testing.T) {
-	put := func(router http.Handler, key, body string) int {
-		req := httptest.NewRequest(http.MethodPut, "/api/v1/objects/"+key, strings.NewReader(body))
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		return w.Code
-	}
-	get := func(t *testing.T, router http.Handler, key string) string {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/objects/"+key, nil)
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
-		if w.Code != http.StatusOK {
-			t.Fatalf("GET %s = %d, want 200", key, w.Code)
-		}
-		return w.Body.String()
-	}
-
-	t.Run("write only", func(t *testing.T) {
-		router := newRESTServerWithRolePermissions(t, map[string][]string{
-			"reader": {adapters.ActionRead, adapters.ActionWrite},
-		}).Router()
-		if code := put(router, "snap-1", "original"); code != http.StatusCreated {
-			t.Fatalf("PUT new key = %d, want %d", code, http.StatusCreated)
-		}
-		if code := put(router, "snap-1", "replaced"); code != http.StatusForbidden {
-			t.Fatalf("PUT existing key = %d, want %d", code, http.StatusForbidden)
-		}
-		if got := get(t, router, "snap-1"); got != "original" {
-			t.Fatalf("stored bytes = %q, want %q", got, "original")
-		}
+// TestPutObject_WriteOnly: only a caller with write and overwrite can
+// replace an object. The router is built from the exported parts, without
+// NewServer, as an embedding program does it.
+func TestPutObject_WriteOnly(t *testing.T) {
+	want := servertest.Answers{Taken: "409", Unsupported: "501", Forbidden: "403"}
+	servertest.Run(t, want, func(t *testing.T, _ common.Storage, authz adapters.Authorizer) servertest.Put {
+		put := newRESTPut(t, "", authz)
+		return func(key, body string) string { return put(key, strings.NewReader(body)) }
 	})
+}
 
-	for name, perms := range map[string][]string{
-		"overwrite": {adapters.ActionRead, adapters.ActionWrite, adapters.ActionOverwrite},
-		"wildcard":  {"*"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			router := newRESTServerWithRolePermissions(t, map[string][]string{"reader": perms}).Router()
-			if code := put(router, "snap-1", "original"); code != http.StatusCreated {
-				t.Fatalf("PUT new key = %d, want %d", code, http.StatusCreated)
-			}
-			if code := put(router, "snap-1", "replaced"); code != http.StatusCreated {
-				t.Fatalf("PUT existing key = %d, want %d", code, http.StatusCreated)
-			}
-			if got := get(t, router, "snap-1"); got != "replaced" {
-				t.Fatalf("stored bytes = %q, want %q", got, "replaced")
-			}
-		})
+// newRESTPut returns the put of a router that serves the facade's backend
+// named backend ("" is the default) to a caller with servertest.Role.
+func newRESTPut(t *testing.T, backend string, authz adapters.Authorizer) func(key string, body io.Reader) string {
+	t.Helper()
+	handler, err := NewHandler(backend)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
+	router.Use(
+		AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false),
+		AuthorizationMiddleware(authz, logger, audit, false),
+	)
+	SetupRoutes(router, handler)
+	return func(key string, body io.Reader) string {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/objects/"+key, body)
+		req.Header.Set("Content-Type", servertest.ContentType)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code == http.StatusCreated {
+			return servertest.Stored
+		}
+		return strconv.Itoa(w.Code)
 	}
 }
 
-// TestRESTEmbeddedRouterChecksOverwrite verifies that a router an embedding
-// program builds from the exported parts, without NewServer, refuses a put to
-// an existing key by a caller with write only.
-func TestRESTEmbeddedRouterChecksOverwrite(t *testing.T) {
-	for name, tc := range map[string]struct {
-		actions []string
-		want    int
-		stored  string
-	}{
-		"write only": {[]string{adapters.ActionWrite}, http.StatusForbidden, "original"},
-		"overwrite":  {[]string{adapters.ActionWrite, adapters.ActionOverwrite}, http.StatusCreated, "replaced"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			storage := NewMockStorage()
-			initTestFacade(t, storage)
-			handler, err := NewHandler("")
-			if err != nil {
-				t.Fatalf("NewHandler: %v", err)
-			}
-			gin.SetMode(gin.TestMode)
-			router := gin.New()
-			logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
-			authz := adapters.NewRBACAuthorizer(map[string][]string{"reader": tc.actions})
-			router.Use(
-				AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false),
-				AuthorizationMiddleware(authz, logger, audit, false),
-			)
-			SetupRoutes(router, handler)
-
-			put := func(body string) int {
-				w := httptest.NewRecorder()
-				router.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/objects/snap", strings.NewReader(body)))
-				return w.Code
-			}
-			if code := put("original"); code != http.StatusCreated {
-				t.Fatalf("PUT new key = %d, want %d", code, http.StatusCreated)
-			}
-			if code := put("replaced"); code != tc.want {
-				t.Errorf("PUT existing key = %d, want %d", code, tc.want)
-			}
-			rc, err := storage.GetWithContext(context.Background(), "snap")
-			if err != nil {
-				t.Fatalf("read back: %v", err)
-			}
-			defer func() { _ = rc.Close() }()
-			got, err := io.ReadAll(rc)
-			if err != nil {
-				t.Fatalf("read back: %v", err)
-			}
-			if string(got) != tc.stored {
-				t.Errorf("stored bytes = %q, want %q", got, tc.stored)
-			}
-		})
+// TestPutObject_WriteOnly_UnsupportedBackendLeavesBodyUnread: the refusal does
+// not wait for the upload.
+func TestPutObject_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": servertest.Plain(store)})
+	put := newRESTPut(t, "", servertest.Authorizer(adapters.ActionWrite))
+	if got := put("key", conditionaltest.UnreadReader(t)); got != "501" {
+		t.Errorf("answer = %q, want 501", got)
 	}
+	conditionaltest.RequireAbsent(t, store, "key")
+}
+
+// TestPutObject_WriteOnly_StoppedUploadPublishesNothing: a body that ends with
+// an error leaves the key free for a later create.
+func TestPutObject_WriteOnly_StoppedUploadPublishesNothing(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	put := newRESTPut(t, "", servertest.Authorizer(adapters.ActionWrite))
+	if got := put("dir/key", conditionaltest.FailingReader(100_000)); got == servertest.Stored {
+		t.Error("a stopped upload was answered as stored")
+	}
+	conditionaltest.RequireAbsent(t, store, "dir/key")
+	if got := put("dir/key", strings.NewReader("whole")); got != servertest.Stored {
+		t.Errorf("later put = %q, want %q", got, servertest.Stored)
+	}
+	conditionaltest.RequireObject(t, store, "dir/key", "whole", servertest.ContentType)
+}
+
+// TestPutObject_WriteOnly_TwoBackendNamesOneDirectory: two handlers that name
+// one directory by different backend names still have one winner per key.
+func TestPutObject_WriteOnly_TwoBackendNamesOneDirectory(t *testing.T) {
+	dir := t.TempDir()
+	store := servertest.NewLocal(t, dir)
+	servertest.InitFacade(t, map[string]common.Storage{"main": store, "second": servertest.NewLocal(t, dir)})
+	var puts []servertest.Put
+	for i := range 16 {
+		put := newRESTPut(t, []string{"main", "second"}[i%2], servertest.Authorizer(adapters.ActionWrite))
+		puts = append(puts, func(key, body string) string { return put(key, strings.NewReader(body)) })
+	}
+	servertest.OneWinner(t, store, "dir/key", "409", puts...)
 }
 
 // newRESTServerDenyAll builds a server whose authorizer denies every action,

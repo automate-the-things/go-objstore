@@ -21,10 +21,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"github.com/jeremyhahn/go-objstore/pkg/server/middleware"
 	"github.com/sourcegraph/jsonrpc2"
@@ -189,10 +192,10 @@ func (a rolesAuth) AuthenticateMTLS(_ context.Context, _ *tls.ConnectionState) (
 
 func mcpPutCall(key, data string) string {
 	return `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"objstore_put","arguments":{"key":"` +
-		key + `","data":"` + base64.StdEncoding.EncodeToString([]byte(data)) + `"}}}`
+		key + `","data":"` + base64.StdEncoding.EncodeToString([]byte(data)) + `","metadata":{"content_type":"` + servertest.ContentType + `"}}}}`
 }
 
-func mcpStoredBytes(t *testing.T, storage *MockStorage, key string) string {
+func mcpStoredBytes(t *testing.T, storage common.Storage, key string) string {
 	t.Helper()
 	rc, err := storage.GetWithContext(context.Background(), key)
 	if err != nil {
@@ -206,63 +209,48 @@ func mcpStoredBytes(t *testing.T, storage *MockStorage, key string) string {
 	return string(b)
 }
 
-// TestMCPPutOverwriteAction: over HTTP, objstore_put to an existing key needs
-// the overwrite action; a write-only role gets the forbidden JSON-RPC code and
-// the stored bytes stay unchanged.
-func TestMCPPutOverwriteAction(t *testing.T) {
-	cases := []struct {
-		name     string
-		perms    []string
-		wantCode int64 // 0 means the overwrite succeeds
-		want     string
-	}{
-		{"write only", []string{adapters.ActionRead, adapters.ActionWrite}, ErrCodeForbidden, "original"},
-		{"overwrite", []string{adapters.ActionRead, adapters.ActionWrite, adapters.ActionOverwrite}, 0, "replaced"},
-		{"wildcard", []string{"*"}, 0, "replaced"},
+// TestMCPPut_WriteOnly: over HTTP, only a caller with write and
+// overwrite can replace an object with objstore_put.
+func TestMCPPut_WriteOnly(t *testing.T) {
+	want := servertest.Answers{
+		Taken:       strconv.Itoa(int(jsonrpc.CodeAlreadyExists)),
+		Unsupported: strconv.Itoa(int(jsonrpc.CodeUnimplemented)),
+		Forbidden:   strconv.Itoa(http.StatusForbidden), // the HTTP gate refuses the call
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			storage := NewMockStorage()
-			server := createTestServer(t, storage, ModeHTTP)
-			server.config.Authenticator = rolesAuth{roles: []string{"r"}}
-			server.config.Authorizer = adapters.NewRBACAuthorizer(map[string][]string{"r": tc.perms})
-			handler := server.authenticationMiddleware(NewHTTPHandler(server))
-
-			put := func(data string) (int, int64) {
-				req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(mcpPutCall("snap", data)))
-				w := httptest.NewRecorder()
-				handler.ServeHTTP(w, req)
-				var resp struct {
-					Error *struct {
-						Code int64 `json:"code"`
-					} `json:"error"`
-				}
-				_ = json.Unmarshal(w.Body.Bytes(), &resp)
-				if resp.Error == nil {
-					return w.Code, 0
-				}
-				return w.Code, resp.Error.Code
+	servertest.Run(t, want, func(t *testing.T, store common.Storage, authz adapters.Authorizer) servertest.Put {
+		server := createTestServer(t, store, ModeHTTP)
+		server.config.Authenticator = rolesAuth{roles: []string{servertest.Role}}
+		server.config.Authorizer = authz
+		handler := server.authenticationMiddleware(NewHTTPHandler(server))
+		return func(key, body string) string {
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(mcpPutCall(key, body)))
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				return strconv.Itoa(w.Code)
 			}
-
-			if status, code := put("original"); status != http.StatusOK || code != 0 {
-				t.Fatalf("put new key: status %d, rpc code %d", status, code)
+			var resp struct {
+				Error *struct {
+					Code int `json:"code"`
+				} `json:"error"`
 			}
-			if _, code := put("replaced"); code != tc.wantCode {
-				t.Fatalf("put existing key: rpc code %d, want %d", code, tc.wantCode)
+			if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+				return err.Error()
 			}
-			if got := mcpStoredBytes(t, storage, "snap"); got != tc.want {
-				t.Fatalf("stored bytes = %q, want %q", got, tc.want)
+			if resp.Error == nil {
+				return servertest.Stored
 			}
-		})
-	}
+			return strconv.Itoa(resp.Error.Code)
+		}
+	})
 }
 
-// TestMCPStdioPutOverwrite: stdio with EnforceStdioAuthz denies the overwrite
-// with ErrCodeForbidden; without it, stdio skips the check as it skips the gate.
+// TestMCPStdioPutOverwrite: stdio with EnforceStdioAuthz refuses the overwrite
+// with jsonrpc.CodeAlreadyExists; without it, stdio skips the check as it skips the gate.
 func TestMCPStdioPutOverwrite(t *testing.T) {
 	for _, enforce := range []bool{true, false} {
 		t.Run(map[bool]string{true: "enforced", false: "not enforced"}[enforce], func(t *testing.T) {
-			storage := NewMockStorage()
+			storage := servertest.NewLocal(t, t.TempDir())
 			server := createTestServer(t, storage, ModeStdio)
 			server.config.EnforceStdioAuthz = enforce
 			// The anonymous stdio principal has no roles, so an RBAC map cannot
@@ -285,8 +273,8 @@ func TestMCPStdioPutOverwrite(t *testing.T) {
 			if enforce {
 				want = "original"
 				rpcErr, ok := err.(*jsonrpc2.Error)
-				if !ok || rpcErr.Code != ErrCodeForbidden {
-					t.Fatalf("put existing key = %v, want ErrCodeForbidden", err)
+				if !ok || rpcErr.Code != jsonrpc.CodeAlreadyExists {
+					t.Fatalf("put existing key = %v, want already exists", err)
 				}
 			} else if err != nil {
 				t.Fatalf("put existing key without EnforceStdioAuthz: %v", err)

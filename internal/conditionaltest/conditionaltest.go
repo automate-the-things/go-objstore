@@ -40,6 +40,16 @@ type errReader struct{}
 
 func (errReader) Read([]byte) (int, error) { return 0, ErrReader }
 
+// UnreadReader fails the test when it is read.
+func UnreadReader(t *testing.T) io.Reader { return unreadReader{t} }
+
+type unreadReader struct{ t *testing.T }
+
+func (r unreadReader) Read([]byte) (int, error) {
+	r.t.Error("the body was read")
+	return 0, io.EOF
+}
+
 // CancelReader returns body and calls cancel when the first byte is read.
 func CancelReader(body string, cancel context.CancelFunc) io.Reader {
 	return &cancelReader{r: strings.NewReader(body), cancel: cancel}

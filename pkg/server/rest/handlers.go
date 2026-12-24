@@ -49,7 +49,7 @@ type Handler struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // how archiver settings a client sent are treated
 
-	logger adapters.Logger // records denials of the overwrite check (nil = none)
+	logger adapters.Logger // records puts refused because the backend has no atomic create (nil = none)
 }
 
 // NewHandler creates a new Handler instance.
