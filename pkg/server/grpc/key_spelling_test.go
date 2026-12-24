@@ -69,3 +69,85 @@ func TestPut_KeySpelling(t *testing.T) {
 		})
 	}
 }
+
+// TestKeyWithColon_NoBackendName: a server without a backend name takes plain
+// keys only, for every operation.
+func TestKeyWithColon_NoBackendName(t *testing.T) {
+	ctx := context.Background()
+	store := servertest.NewLocal(t, t.TempDir())
+	client := startPutStreamServer(t, store, WithAuthorizer(keepKeyAuthorizer{key: "a/b"}))
+	if err := unaryPut(client, "a/b", "original"); err != nil {
+		t.Fatalf("put new key: %v", err)
+	}
+
+	get := func(key string) error {
+		stream, err := client.Get(ctx, &objstorepb.GetRequest{Key: key})
+		if err == nil {
+			_, err = stream.Recv()
+		}
+		return err
+	}
+	list := func(prefix string) error {
+		_, err := client.List(ctx, &objstorepb.ListRequest{Prefix: prefix})
+		return err
+	}
+	for _, key := range []string{"default:a/b", "other:a/b", ":a/b"} {
+		for name, call := range map[string]func() error{
+			"Put":       func() error { return unaryPut(client, key, "replaced") },
+			"PutStream": func() error { return streamPut(client, key, "replaced") },
+			"Get":       func() error { return get(key) },
+			"List":      func() error { return list(key) },
+			"Delete": func() error {
+				_, err := client.Delete(ctx, &objstorepb.DeleteRequest{Key: key})
+				return err
+			},
+			"Exists": func() error {
+				_, err := client.Exists(ctx, &objstorepb.ExistsRequest{Key: key})
+				return err
+			},
+			"GetMetadata": func() error {
+				_, err := client.GetMetadata(ctx, &objstorepb.GetMetadataRequest{Key: key})
+				return err
+			},
+			"UpdateMetadata": func() error {
+				_, err := client.UpdateMetadata(ctx, &objstorepb.UpdateMetadataRequest{
+					Key: key, Metadata: &objstorepb.Metadata{ContentType: "text/other"}})
+				return err
+			},
+			"Archive": func() error {
+				_, err := client.Archive(ctx, &objstorepb.ArchiveRequest{Key: key, DestinationType: "local"})
+				return err
+			},
+		} {
+			if err := call(); status.Code(err) != codes.InvalidArgument {
+				t.Errorf("%s %q = %v, want InvalidArgument", name, key, err)
+			}
+		}
+	}
+	conditionaltest.RequireObject(t, store, "a/b", "original", servertest.ContentType)
+	if err := get("a/b"); err != nil {
+		t.Errorf("Get plain key: %v", err)
+	}
+	if err := list("a"); err != nil {
+		t.Errorf("List plain prefix: %v", err)
+	}
+}
+
+// TestKeyWithColon_BackendName: a server with a backend name keeps every key in
+// that backend. The text before a colon selects nothing, and the facade allows no
+// colon in the key itself.
+func TestKeyWithColon_BackendName(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	client := startPutStreamServer(t, store, WithBackend("default"))
+	for name, put := range puts {
+		if err := put(client, "a/b", "original"); err != nil {
+			t.Fatalf("%s plain key: %v", name, err)
+		}
+		for _, key := range []string{"default:a/b", "other:a/b"} {
+			if err := put(client, key, "replaced"); status.Code(err) != codes.InvalidArgument {
+				t.Errorf("%s %q = %v, want InvalidArgument", name, key, err)
+			}
+		}
+		conditionaltest.RequireObject(t, store, "a/b", "original", servertest.ContentType)
+	}
+}
