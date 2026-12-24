@@ -379,7 +379,7 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
-	if err := policy.ValidateRetention(); err != nil {
+	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
 

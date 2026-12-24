@@ -718,9 +718,24 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		}
 		return backendName + ":" + key
 	}
+	backend, err := policyBackend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	reader, rereads := backend.(currentPolicyReader)
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		// A policy removed or changed since the pass began stops acting.
+		if rereads {
+			_, held, err := reader.CurrentPolicy(a.policy)
+			if err != nil {
+				return nil, err
+			}
+			if !held {
+				continue
+			}
 		}
 		var actErr error
 		switch a.policy.Action {
@@ -751,6 +766,21 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		result.ObjectsProcessed++
 	}
 	return result, nil
+}
+
+// currentPolicyReader is a backend that can look a policy up again without a
+// provider call. On any other backend a pass uses the policies it read at its
+// start.
+type currentPolicyReader interface {
+	CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error)
+}
+
+// policyBackend returns the named backend, or the default one for no name.
+func policyBackend(backendName string) (common.Storage, error) {
+	if backendName == "" {
+		return DefaultBackend()
+	}
+	return Backend(backendName)
 }
 
 // deleteIfUnmodified deletes keyRef only if it is still the revision seen.

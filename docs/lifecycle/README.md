@@ -120,6 +120,10 @@ local.AddPolicy(policy)
 // After process restart, the policy will be automatically reloaded
 ```
 
+**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again before each delete or archive, so a policy removed during a long pass stops acting. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place. Other platforms have no such lock.
+
+`ApplyPolicies` makes the same check before each action on a local backend. On other backends, and on a store wrapped for client-side encryption, it uses the policies it read at the start of the pass.
+
 **Servers**: every server binary (`objstore-server` and the single-transport
 `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server` and
 `objstore-mcp-server`) passes the `lifecycle` configuration section to a local
@@ -153,7 +157,7 @@ policy := common.LifecyclePolicy{
 local.AddPolicy(policy)
 ```
 
-**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. After a restart, you must re-register archive destinations before archive policies will work.
+**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. After a restart, you must re-register archive destinations before archive policies will work. A registered destination also stops applying when another process changes the policy.
 
 **Object age**: an object's age is the time since its metadata `LastModified`, the value `GetMetadata` and `ListWithOptions` report (an object with no metadata sidecar falls back to the data file's modification time). The scheduled pass and a manual `ApplyPolicies` (`objstore policy apply`) both use it, so they expire the same objects. `UpdateMetadata` sets `LastModified` to the time of the update, so updating an object's metadata restarts its retention period.
 
@@ -224,7 +228,7 @@ azure.AddPolicy(policy)
 
 ### Provider rules a manual pass does not apply
 
-S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule, with `ProviderOnly` set, and the provider goes on applying it. `ApplyPolicies` and `objstore policy apply` do not apply it, and log a warning with its ID. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full.
+S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule, with `ProviderOnly` set, and the provider goes on applying it. `ApplyPolicies` and `objstore policy apply` do not apply it, and log a warning with its ID. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full. `AddPolicy` refuses a `ProviderOnly` policy with `common.ErrProviderOnlyPolicy`, because the stored rule would match more objects.
 
 ## Managing Policies
 

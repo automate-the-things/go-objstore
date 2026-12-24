@@ -15,11 +15,15 @@ package objstore
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
 // TestApplyPolicies_LeavesProviderOnlyRules checks that a manual pass touches
@@ -58,5 +62,75 @@ func TestApplyPolicies_LeavesProviderOnlyRules(t *testing.T) {
 	}
 	if got, err := GetPolicies(""); err != nil || len(got) != 3 {
 		t.Errorf("GetPolicies = %+v, %v, want every rule listed", got, err)
+	}
+}
+
+// listedHook calls listed once the listing has finished: between the start of
+// ApplyPolicies and its actions.
+type listedHook struct {
+	*local.Local
+	listed func()
+}
+
+func (h *listedHook) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	page, err := h.Local.ListWithOptions(ctx, opts)
+	if err == nil && !page.Truncated {
+		h.listed()
+	}
+	return page, err
+}
+
+// TestApplyPolicies_FollowsPolicyFile: a policy another process removes while
+// the pass lists acts on nothing, and a policy file that stops parsing ends
+// the pass with an error.
+func TestApplyPolicies_FollowsPolicyFile(t *testing.T) {
+	for _, damage := range []bool{false, true} {
+		t.Run(fmt.Sprintf("damage=%v", damage), func(t *testing.T) {
+			dir := t.TempDir()
+			open := func() *local.Local {
+				store, ok := local.New().(*local.Local)
+				if !ok {
+					t.Fatal("local.New() is not a *local.Local")
+				}
+				if err := store.Configure(map[string]string{"path": dir, "lifecycleManagerType": "persistent"}, common.Credentials{}); err != nil {
+					t.Fatal(err)
+				}
+				return store
+			}
+			store, other := open(), open()
+			if err := store.Put("logs/a", strings.NewReader("x")); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: 1, Action: "delete"}); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(time.Millisecond)
+
+			Reset()
+			t.Cleanup(Reset)
+			hook := &listedHook{Local: store, listed: func() {
+				err := other.RemovePolicy("p")
+				if damage {
+					err = os.WriteFile(filepath.Join(dir, common.LifecyclePolicyFile), []byte("{"), 0o600)
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}}
+			if err := Initialize(&FacadeConfig{Backends: map[string]common.Storage{"local": hook}, DefaultBackend: "local"}); err != nil {
+				t.Fatal(err)
+			}
+
+			result, err := ApplyPolicies(context.Background(), "", nil)
+			if (err != nil) != damage {
+				t.Errorf("ApplyPolicies error = %v, want an error: %v", err, damage)
+			}
+			if err == nil && result.ObjectsProcessed != 0 {
+				t.Errorf("%d objects processed, want none", result.ObjectsProcessed)
+			}
+			if got, err := store.Exists(context.Background(), "logs/a"); err != nil || !got {
+				t.Errorf("logs/a exists = %v, %v, want it kept", got, err)
+			}
+		})
 	}
 }

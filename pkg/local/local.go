@@ -284,6 +284,14 @@ type localFileSystem struct {
 }
 
 func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (common.LifecycleFile, error) {
+	file, err := lfs.openFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &localFile{File: file}, nil
+}
+
+func (lfs *localFileSystem) openFile(name string, flag int, perm os.FileMode) (*os.File, error) {
 	name = rootName(name)
 	// Ensure parent directory exists
 	var file *os.File
@@ -303,7 +311,7 @@ func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (c
 			return nil, err
 		}
 	}
-	return &localFile{File: file}, nil
+	return file, nil
 }
 
 func (lfs *localFileSystem) Remove(name string) error {
@@ -313,6 +321,21 @@ func (lfs *localFileSystem) Remove(name string) error {
 // ReservesStagingNames reports that the store refuses object keys under the
 // reserved temp prefix, so the policy file can be staged there.
 func (lfs *localFileSystem) ReservesStagingNames() bool { return true }
+
+// LockPolicyFile takes the advisory lock two processes on the same directory
+// share while they change the policy file.
+func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
+	file, err := lfs.openFile(name, os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := lockFile(file); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	// Closing the file releases the lock.
+	return func() { _ = file.Close() }, nil
+}
 
 func (lfs *localFileSystem) Rename(src, dst string) error {
 	return lfs.root.Rename(rootName(src), rootName(dst))
@@ -1043,6 +1066,12 @@ func (l *Local) RemovePolicy(id string) error {
 // GetPolicies returns all the lifecycle policies.
 func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
+}
+
+// CurrentPolicy returns the store's own copy of policy, and false when it was
+// removed or changed. objstore.ApplyPolicies calls it before each action.
+func (l *Local) CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error) {
+	return common.CurrentPolicy(l.lifecycleManager, policy)
 }
 
 // saveMetadata saves metadata to a sidecar file.

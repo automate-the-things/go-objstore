@@ -24,6 +24,8 @@ import (
 var (
 	ErrInvalidPolicy         = ErrPolicyNil // Alias for backward compatibility
 	ErrLifecycleNotSupported = ErrInvalidLifecycleManagerType
+	// ErrProviderOnlyPolicy is returned by AddPolicy for a ProviderOnly policy.
+	ErrProviderOnlyPolicy = fmt.Errorf("%w: only the storage provider can apply this lifecycle policy", ErrInvalidArgument)
 )
 
 // LifecyclePolicy defines a lifecycle policy for an object.
@@ -55,6 +57,40 @@ func (p *LifecyclePolicy) ValidateRetention() error {
 		return fmt.Errorf("%w: got %v", ErrInvalidRetention, p.Retention)
 	}
 	return nil
+}
+
+// ValidateWritable returns the error AddPolicy gives for a policy no backend
+// may store: ErrProviderOnlyPolicy for a ProviderOnly one, since the stored
+// rule would lose the conditions behind the mark and match more objects, and
+// otherwise that of ValidateRetention.
+func (p *LifecyclePolicy) ValidateWritable() error {
+	if p.ProviderOnly {
+		return fmt.Errorf("%w: %q", ErrProviderOnlyPolicy, p.ID)
+	}
+	return p.ValidateRetention()
+}
+
+// sameRule reports whether p and o act on the same objects at the same age in
+// the same way. The Destination is not compared.
+func (p *LifecyclePolicy) sameRule(o *LifecyclePolicy) bool {
+	return p.ID == o.ID && p.Prefix == o.Prefix && p.Retention == o.Retention &&
+		p.Action == o.Action && p.ProviderOnly == o.ProviderOnly
+}
+
+// CurrentPolicy looks policy up in what the manager holds now. It returns the
+// manager's own copy, and false when the policy was removed or changed. A pass
+// calls it before each action, so a policy removed while it runs stops acting.
+func CurrentPolicy(manager LifecycleManager, policy *LifecyclePolicy) (LifecyclePolicy, bool, error) {
+	policies, err := manager.GetPolicies()
+	if err != nil {
+		return LifecyclePolicy{}, false, err
+	}
+	for i := range policies {
+		if policies[i].sameRule(policy) {
+			return policies[i], true, nil
+		}
+	}
+	return LifecyclePolicy{}, false, nil
 }
 
 // RetentionFromSeconds converts a retention in seconds to a duration. It

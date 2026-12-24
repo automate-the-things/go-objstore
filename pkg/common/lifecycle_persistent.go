@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync"
 )
 
@@ -63,10 +64,14 @@ type LifecycleFile interface {
 
 // PersistentLifecycleManager is a persistent lifecycle manager that stores policies
 // using a FileSystem interface, allowing policies to survive process restarts.
+// The policy file is the only copy of the policies: every call reads it, so a
+// change another process saved takes effect at once and is never undone.
 type PersistentLifecycleManager struct {
 	fs         FileSystem
 	policyFile string
-	policies   map[string]LifecyclePolicy
+	// registered holds the policies added here with a Destination, which the
+	// file cannot hold.
+	registered map[string]LifecyclePolicy
 	mutex      sync.RWMutex
 }
 
@@ -97,15 +102,12 @@ func NewPersistentLifecycleManager(fs FileSystem, policyFile string) (*Persisten
 	lm := &PersistentLifecycleManager{
 		fs:         fs,
 		policyFile: policyFile,
-		policies:   make(map[string]LifecyclePolicy),
+		registered: make(map[string]LifecyclePolicy),
 	}
 
-	// Load existing policies from storage
-	if err := lm.load(); err != nil {
-		// If the file doesn't exist, that's okay - we'll create it on first save
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+	// A file that cannot be read is reported now, not at the first pass.
+	if _, err := lm.committed(); err != nil {
+		return nil, err
 	}
 
 	return lm, nil
@@ -215,80 +217,127 @@ func (f *fileAdapter) Sync() error {
 	return ErrNoSync
 }
 
-// AddPolicy adds a new lifecycle policy and persists it to storage.
+// AddPolicy adds a new lifecycle policy and persists it to storage. Nothing
+// changes when the save fails.
 func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
 	if policy.ID == "" {
 		return ErrInvalidPolicy
 	}
-	if policy.ProviderOnly {
-		// The file does not hold the mark, so the stored policy would match
-		// every object under its prefix.
-		return fmt.Errorf("%w: only the storage provider can apply policy %q", ErrInvalidPolicy, policy.ID)
-	}
-	if err := policy.ValidateRetention(); err != nil {
+	// The file does not hold the mark, so the stored policy would match every
+	// object under its prefix.
+	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
 
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 
-	// The live map only keeps the policy once it is on disk: a policy that
-	// failed to persist must never run.
-	prev, had := lm.policies[policy.ID]
-	lm.policies[policy.ID] = policy
-	if err := lm.save(); err != nil {
-		if had {
-			lm.policies[policy.ID] = prev
-		} else {
-			delete(lm.policies, policy.ID)
+	if err := lm.change(func(policies []LifecyclePolicy) []LifecyclePolicy {
+		for i := range policies {
+			if policies[i].ID == policy.ID {
+				policies[i] = policy
+				return policies
+			}
 		}
+		return append(policies, policy)
+	}); err != nil {
 		return err
+	}
+	delete(lm.registered, policy.ID)
+	if policy.Destination != nil {
+		lm.registered[policy.ID] = policy
 	}
 	return nil
 }
 
 // RemovePolicy removes a lifecycle policy and persists the change to storage.
+// A removal that failed to persist leaves the policy in force.
 func (lm *PersistentLifecycleManager) RemovePolicy(id string) error {
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 
-	prev, had := lm.policies[id]
-	delete(lm.policies, id)
-	if err := lm.save(); err != nil {
-		// A removal that failed to persist leaves the policy in force, as
-		// it will be after a restart.
-		if had {
-			lm.policies[id] = prev
-		}
+	if err := lm.change(func(policies []LifecyclePolicy) []LifecyclePolicy {
+		return slices.DeleteFunc(policies, func(p LifecyclePolicy) bool { return p.ID == id })
+	}); err != nil {
 		return err
 	}
+	delete(lm.registered, id)
 	return nil
 }
 
-// GetPolicies returns all the lifecycle policies.
+// GetPolicies returns the policies the policy file holds now: none when there
+// is no file, and an error when it cannot be read or parsed. A policy added
+// here with a Destination keeps it while the file holds the same policy.
 func (lm *PersistentLifecycleManager) GetPolicies() ([]LifecyclePolicy, error) {
 	lm.mutex.RLock()
 	defer lm.mutex.RUnlock()
 
-	policies := make([]LifecyclePolicy, 0, len(lm.policies))
-	for _, policy := range lm.policies {
-		policies = append(policies, policy)
+	policies, err := lm.committed()
+	if err != nil {
+		return nil, err
 	}
-
+	for i := range policies {
+		if own, ok := lm.registered[policies[i].ID]; ok && own.sameRule(&policies[i]) {
+			policies[i].Destination = own.Destination
+		}
+	}
 	return policies, nil
 }
 
-// save persists the current policies to storage.
+// change saves what edit makes of the committed policies. On a
+// PolicyLockFileSystem the policy file is locked from the read to the end of
+// the save, so two processes never undo each other's change.
 // Must be called with mutex locked.
-func (lm *PersistentLifecycleManager) save() error {
-	// Convert policies map to slice for serialization
-	policies := make([]LifecyclePolicy, 0, len(lm.policies))
-	for _, policy := range lm.policies {
-		// Don't serialize the Destination Archiver since it's not serializable
-		// Users will need to re-register archive policies after restart
-		policyCopy := policy
-		policyCopy.Destination = nil
-		policies = append(policies, policyCopy)
+func (lm *PersistentLifecycleManager) change(edit func([]LifecyclePolicy) []LifecyclePolicy) error {
+	if locker, ok := lm.fs.(PolicyLockFileSystem); ok {
+		unlock, err := locker.LockPolicyFile(PolicyLockName(lm.policyFile))
+		if err != nil {
+			return fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, err)
+		}
+		defer unlock()
+	}
+	policies, err := lm.committed()
+	if err != nil {
+		return err
+	}
+	return lm.save(edit(policies))
+}
+
+// committed reads the policies from the policy file, in its order. An ID the
+// file repeats keeps its last policy.
+func (lm *PersistentLifecycleManager) committed() ([]LifecyclePolicy, error) {
+	raw, exists, err := lm.readPolicyFile()
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return []LifecyclePolicy{}, nil
+	}
+	var data persistedPolicies
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, fmt.Errorf("lifecycle policy file %s: %w", lm.policyFile, err)
+	}
+	policies := make([]LifecyclePolicy, 0, len(data.Policies))
+	at := make(map[string]int, len(data.Policies))
+	for i := range data.Policies {
+		policy := data.Policies[i]
+		if n, repeated := at[policy.ID]; repeated {
+			policies[n] = policy
+			continue
+		}
+		at[policy.ID] = len(policies)
+		policies = append(policies, policy)
+	}
+	return policies, nil
+}
+
+// save writes policies to the policy file.
+// Must be called with mutex locked.
+func (lm *PersistentLifecycleManager) save(policies []LifecyclePolicy) error {
+	// Don't serialize the Destination Archiver since it's not serializable.
+	// Users will need to re-register archive policies after restart.
+	for i := range policies {
+		policies[i].Destination = nil
 	}
 
 	data := persistedPolicies{
@@ -442,28 +491,21 @@ type replacesInPlace interface {
 	ReplacesInPlace() bool
 }
 
-// load reads policies from storage.
-func (lm *PersistentLifecycleManager) load() error {
-	file, err := lm.fs.OpenFile(lm.policyFile, os.O_RDONLY, 0)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
+// PolicyLockFileSystem is a FileSystem whose policy file several processes may
+// change. The manager holds the lock while it reads, changes and saves the
+// file; on any other FileSystem only changes made through one manager are
+// safe from each other.
+type PolicyLockFileSystem interface {
+	FileSystem
+	// LockPolicyFile takes the exclusive lock on the file name, creating it
+	// when needed, and returns the function that releases it. The file stays
+	// in place: removing it would let two holders lock different files.
+	LockPolicyFile(name string) (unlock func(), err error)
+}
 
-	jsonData, err := io.ReadAll(file)
-	if err != nil {
-		return err
-	}
-
-	var data persistedPolicies
-	if err := json.Unmarshal(jsonData, &data); err != nil {
-		return err
-	}
-
-	// Load policies into the map
-	for _, policy := range data.Policies {
-		lm.policies[policy.ID] = policy
-	}
-
-	return nil
+// PolicyLockName returns the name of the lock file of policyFile. It sits
+// beside the policy file under the reserved temp prefix, so no object key can
+// name it and no listing shows it.
+func PolicyLockName(policyFile string) string {
+	return PolicyStagingName(policyFile) + ".lock"
 }
