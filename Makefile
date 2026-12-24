@@ -1287,7 +1287,9 @@ export GOWORK=off
 # consumer repo. deps-latest picks the highest tag INCLUDING -alpha
 # prereleases — bare 'go get @latest' ignores prereleases and would downgrade
 # to legacy v0.0.0. A module go.mod holds with a reason (scripts/deps-check.sh)
-# stays at its version.
+# stays at its version: one go get names every update and every held module at
+# its current version, so go refuses an update that needs a newer held module
+# before it writes go.mod. A module replaced by a local directory is left out.
 
 .PHONY: deps-latest
 
@@ -1302,12 +1304,19 @@ include mk/release.mk
 
 deps-latest:
 	@GOWORK=off sh -c ' \
-	SELF=$$(go list -m); \
-	for m in $$(go list -m -f "{{if not .Indirect}}{{.Path}}{{end}}" all 2>/dev/null | grep "^github.com/jeremyhahn/" | grep -vx "$$SELF"); do \
-	  case "$$(go list -m -f "{{if .Replace}}{{.Replace.Path}}{{end}}" "$$m" 2>/dev/null)" in .*|/*) continue;; esac; \
-	  CUR=$$(go list -m -f "{{.Version}}" "$$m") || exit 1; \
+	MODS=$$(go list -m -f "{{if not .Main}}{{if not (and .Replace (not .Replace.Version))}}{{.Path}}@{{.Version}}@{{.Indirect}}{{end}}{{end}}" all) || exit 1; \
+	NEW=; HELD=; \
+	for e in $$MODS; do \
+	  AT=$${e%@*}; m=$${AT%@*}; CUR=$${AT##*@}; \
 	  WHY=$$(./scripts/deps-check.sh --held go.mod "$$m" "$$CUR") || exit 1; \
-	  if [ -n "$$WHY" ]; then echo "deps-latest: $$m stays at $$CUR, held: $$WHY"; continue; fi; \
+	  if [ -n "$$WHY" ]; then echo "deps-latest: $$m stays at $$CUR, held: $$WHY"; HELD="$$HELD $$AT"; continue; fi; \
+	  case "$$e" in github.com/jeremyhahn/*@false) ;; *) continue;; esac; \
 	  V=$$(go list -m -versions "$$m" 2>/dev/null | tr " " "\n" | tail -1); \
-	  if [ -n "$$V" ] && [ "$$V" != "$$m" ]; then go get "$$m@$$V" || exit 1; fi; \
-	done; go mod tidy'
+	  if [ -n "$$V" ] && [ "$$V" != "$$m" ] && [ "$$V" != "$$CUR" ]; then NEW="$$NEW $$m@$$V"; fi; \
+	done; \
+	if [ -n "$$NEW" ]; then go get $$NEW $$HELD || exit 1; fi; \
+	go mod tidy || exit 1; \
+	NOW=$$(go list -m -f "{{.Path}}@{{.Version}}" all) || exit 1; \
+	for h in $$HELD; do \
+	  echo "$$NOW" | grep -qxF "$$h" || { echo "deps-latest: go mod tidy did not keep the held $$h" >&2; exit 1; }; \
+	done'

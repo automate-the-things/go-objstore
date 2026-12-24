@@ -259,14 +259,13 @@ mkdir -p "$tree/scripts" "$tmp/latest"
 ln -s "$root/Makefile" "$root/mk" "$root/VERSION" "$tree/"
 ln -s "$script" "$tree/scripts/deps-check.sh"
 
+# $tmp/modules has the modules go lists, as path@version@indirect, and $tmp/tidied
+# those after go mod tidy, as path@version.
 cat >"$tmp/latest/go" <<EOF
 #!/bin/sh
 case "\$*" in
-  'list -m') echo github.com/jeremyhahn/m ;;
-  'list -m -f {{if not .Indirect}}'*' all')
-    printf '%s\n' github.com/jeremyhahn/m $held example.com/other $free ;;
-  'list -m -f {{if .Replace}}'*) ;;
-  'list -m -f {{.Version}} '*) echo v1.0.0 ;;
+  'list -m -f {{if not .Main}}'*' all') exec cat "$tmp/modules" ;;
+  'list -m -f {{.Path}}@{{.Version}} all') exec cat "$tmp/tidied" ;;
   'list -m -versions '*) echo "\$4 v1.0.0 v1.1.0" ;;
   'get '* | 'mod tidy') echo "\$*" >>"$tmp/calls" ;;
   *) echo "stub go: unexpected arguments: \$*" >&2; exit 1 ;;
@@ -274,9 +273,13 @@ esac
 EOF
 chmod +x "$tmp/latest/go"
 
-latest() { # the held module's trailing comment, may be empty
-	printf 'module github.com/jeremyhahn/m\n\nrequire (\n\t%s v1.0.0%s\n\t%s v1.0.0\n)\n' \
-		"$held" "${1:+ $1}" "$free" >"$tree/go.mod"
+other=example.com/other
+printf '%s\n' "$held@v1.0.0@false" "$other@v1.0.0@true" "$free@v1.0.0@false" \
+	>"$tmp/modules"
+
+latest() { # the trailing comments of the held, the other and the free module
+	printf 'module github.com/jeremyhahn/m\n\nrequire (\n\t%s v1.0.0%s\n\t%s v1.0.0%s\n\t%s v1.0.0%s\n)\n' \
+		"$held" "${1:+ $1}" "$other" "${2:+ $2}" "$free" "${3:+ $3}" >"$tree/go.mod"
 	latest_run
 }
 
@@ -293,18 +296,43 @@ calls() { # name, the go get and go mod calls expected
 	fi
 }
 
-latest "// held: waits for #1"
+printf '%s\n' "$held@v1.0.0" "$other@v1.0.0" "$free@v1.1.0" >"$tmp/tidied"
+latest "// held: waits for #1" "// indirect"
 check "deps-latest with a held module" 0 $?
 expect "deps-latest with a held module" "$tmp/out" \
 	"$held stays at v1.0.0, held: waits for #1"
-calls "deps-latest with a held module" "get $free@v1.1.0
+calls "deps-latest with a held module" "get $free@v1.1.0 $held@v1.0.0
 mod tidy"
 
-latest ""
+latest "" "// indirect"
 check "deps-latest without a hold" 0 $?
-calls "deps-latest without a hold" "get $held@v1.1.0
-get $free@v1.1.0
+calls "deps-latest without a hold" "get $held@v1.1.0 $free@v1.1.0
 mod tidy"
+
+# A hold also counts on a module deps-latest would not update by itself.
+latest "// held: waits for #1" "// indirect; held: waits for #2"
+check "deps-latest with a held indirect module" 0 $?
+expect "deps-latest with a held indirect module" "$tmp/out" \
+	"$other stays at v1.0.0, held: waits for #2"
+calls "deps-latest with a held indirect module" \
+	"get $free@v1.1.0 $held@v1.0.0 $other@v1.0.0
+mod tidy"
+
+printf '%s\n' "$held@v1.1.0" "$other@v1.0.0" "$free@v1.1.0" >"$tmp/tidied"
+latest "// held: waits for #1" "// indirect"
+check "deps-latest when go mod tidy moves a held module" 2 $?
+expect "deps-latest when go mod tidy moves a held module" "$tmp/err" \
+	"go mod tidy did not keep the held $held@v1.0.0"
+
+printf '%s\n' "$held@v1.0.0" "$other@v1.0.0" "$free@v1.0.0" >"$tmp/tidied"
+latest "// held: waits for #1" "// indirect" "// held: waits for #3"
+check "deps-latest with every module held" 0 $?
+calls "deps-latest with every module held" "mod tidy"
+
+printf '%s\n' "$held@v1.1.0@false" "$free@v1.1.0@false" >"$tmp/modules"
+latest ""
+check "deps-latest with every module at its latest release" 0 $?
+calls "deps-latest with every module at its latest release" "mod tidy"
 
 rm "$tree/go.mod"
 latest_run
@@ -312,5 +340,115 @@ check "deps-latest stops when the hold cannot be read" 2 $?
 expect "deps-latest stops when the hold cannot be read" "$tmp/err" \
 	"go.mod: cannot read it"
 calls "deps-latest stops when the hold cannot be read" ""
+
+# The same with the real go and a module proxy in a local directory: the update
+# of free requires a newer held, that of plain does not.
+plain=github.com/jeremyhahn/plain
+inrepo=github.com/jeremyhahn/inrepo
+goroot=$(go env GOROOT)
+gocache=$(go env GOCACHE)
+mkdir -p "$tmp/publish" "$tree/inrepo"
+
+cat >"$tmp/publish/main.go" <<'EOF'
+// Writes module versions to the proxy tree PROXY. Each argument after it is
+// module@version, or module@version=required@version.
+package main
+
+import (
+	"archive/zip"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
+
+func must(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+
+func main() {
+	for _, arg := range os.Args[2:] {
+		name, required, _ := strings.Cut(arg, "=")
+		mod, version, _ := strings.Cut(name, "@")
+		gomod := "module " + mod + "\n\ngo 1.26\n"
+		source := "package " + path.Base(mod) + "\n"
+		if required != "" {
+			dep, depVersion, _ := strings.Cut(required, "@")
+			gomod += "\nrequire " + dep + " " + depVersion + "\n"
+			source += "\nimport _ \"" + dep + "\"\n"
+		}
+
+		dir := filepath.Join(os.Args[1], mod, "@v")
+		must(os.MkdirAll(dir, 0o755))
+		write := func(file, text string) {
+			must(os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644))
+		}
+		write(version+".info", `{"Version":"`+version+`"}`)
+		write(version+".mod", gomod)
+
+		list, _ := os.ReadFile(filepath.Join(dir, "list"))
+		write("list", string(list)+version+"\n")
+
+		out, err := os.Create(filepath.Join(dir, version+".zip"))
+		must(err)
+		archive := zip.NewWriter(out)
+		for file, text := range map[string]string{"go.mod": gomod, "lib.go": source} {
+			w, err := archive.Create(name + "/" + file)
+			must(err)
+			_, err = w.Write([]byte(text))
+			must(err)
+		}
+		must(archive.Close())
+		must(out.Close())
+	}
+}
+EOF
+
+real() { # command, run in the tree with the real go and the local proxy
+	env -i -C "$tree" HOME="$tmp" PATH="$goroot/bin:/usr/bin:/bin" \
+		GOCACHE="$gocache" GOMODCACHE="$tmp/modcache" GOFLAGS=-modcacherw \
+		GOPROXY="file://$tmp/proxy" GOSUMDB=off GOTOOLCHAIN=local GOWORK=off \
+		"$@" >"$tmp/out" 2>"$tmp/err"
+}
+
+real go run "$tmp/publish/main.go" "$tmp/proxy" \
+	"$held@v1.0.0" "$held@v1.1.0" \
+	"$free@v1.0.0" "$free@v1.1.0=$held@v1.1.0" \
+	"$plain@v1.0.0=$held@v1.0.0" "$plain@v1.1.0=$held@v1.0.0"
+check "the local module proxy is written" 0 $?
+
+printf 'package main\n\nimport (\n\t_ "%s"\n\t_ "%s"\n)\n\nfunc main() {}\n' \
+	"$free" "$held" >"$tree/main.go"
+printf 'module github.com/jeremyhahn/m\n\ngo 1.26\n\nrequire (\n\t%s v1.0.0\n\t%s v1.0.0 // held: waits for #1\n)\n' \
+	"$free" "$held" >"$tree/go.mod"
+real go mod tidy
+check "the go.mod with a conflict is tidy" 0 $?
+cp "$tree/go.mod" "$tmp/before"
+real make deps-latest
+check "deps-latest with an update that needs a newer held module" 2 $?
+expect "deps-latest with an update that needs a newer held module" "$tmp/err" \
+	"$free@v1.1.0 requires $held@v1.1.0"
+cmp "$tmp/before" "$tree/go.mod"
+check "deps-latest leaves go.mod as it was" 0 $?
+
+# held is an indirect requirement here. inrepo is held too, at a version that
+# only its replacement by a local directory makes usable.
+printf 'package main\n\nimport (\n\t_ "%s"\n\t_ "%s"\n)\n\nfunc main() {}\n' \
+	"$inrepo" "$plain" >"$tree/main.go"
+printf 'module %s\n\ngo 1.26\n' "$inrepo" >"$tree/inrepo/go.mod"
+echo "package inrepo" >"$tree/inrepo/lib.go"
+updated() { # the version of plain
+	printf 'module github.com/jeremyhahn/m\n\ngo 1.26\n\nrequire (\n\t%s v1.0.0 // held: in-repo\n\t%s %s\n)\n\nrequire %s v1.0.0 // indirect; held: waits for #1\n\nreplace %s => ./inrepo\n' \
+		"$inrepo" "$plain" "$1" "$held" "$inrepo"
+}
+updated v1.0.0 >"$tree/go.mod"
+real go mod tidy
+check "the go.mod without a conflict is tidy" 0 $?
+real make deps-latest
+check "deps-latest with an update beside a held module" 0 $?
+updated v1.1.0 | cmp - "$tree/go.mod"
+check "deps-latest moves only the module that is not held" 0 $?
 
 exit $fail
