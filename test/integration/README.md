@@ -241,9 +241,13 @@ The server test TLS material is generated at test time (`make test-servers`
 does it in a temporary directory). For manual `docker-compose` commands in
 `test/integration/server`, `CERT_DIR` must be exported in the same shell:
 ```bash
-export CERT_DIR=$(mktemp -d) && go run ./internal/testutil/testcerts/cmd/gencerts "$CERT_DIR" && chmod 755 "$CERT_DIR" && chmod 644 "$CERT_DIR"/*
+export CERT_DIR=$(mktemp -d) && go run ./internal/testutil/testcerts/cmd/gencerts "$CERT_DIR"
 ```
 Run it from the repository root, then `cd test/integration/server`.
+
+The directory and the private keys in it are readable by your user only. The
+containers run as root and can read them; each one mounts only the files it
+needs, and none mounts the CA key.
 
 ### Port Conflicts
 
