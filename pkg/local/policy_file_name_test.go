@@ -217,6 +217,37 @@ func TestLocal_ConfigureCustomPolicyFileOnOtherStores(t *testing.T) {
 }
 
 // newMemoryStore returns a store on dir with the memory manager.
+// TestLocal_PutBelowPolicyFileRefused: on a fresh store a key below the name
+// of a policy file would make a directory there, and a persistent manager
+// could not start any more.
+func TestLocal_PutBelowPolicyFileRefused(t *testing.T) {
+	dir := t.TempDir()
+	first := newMemoryStore(t, dir)
+	for _, key := range []string{
+		common.LifecyclePolicyFile + "/x",
+		"./" + common.LifecyclePolicyFile + `\x`,
+		common.ReplicationPolicyFile + "/x",
+	} {
+		if err := first.Put(key, strings.NewReader("an object")); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("Put(%q) = %v, want ErrInvalidArgument", key, err)
+		}
+	}
+	first.Close()
+
+	l := new(Local)
+	if err := l.Configure(policySettings(dir, ""), noCreds); err != nil {
+		t.Fatalf("Configure() with a persistent manager = %v", err)
+	}
+	defer l.Close()
+	if err := l.AddPolicy(common.LifecyclePolicy{ID: "keep", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
+		t.Fatalf("AddPolicy() = %v", err)
+	}
+	policies, err := l.GetPolicies()
+	if err != nil || len(policies) != 1 || policies[0].ID != "keep" {
+		t.Errorf("GetPolicies() = %+v, %v; want the one policy \"keep\"", policies, err)
+	}
+}
+
 func newMemoryStore(t *testing.T, dir string) *Local {
 	t.Helper()
 	l := new(Local)
