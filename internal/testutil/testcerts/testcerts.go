@@ -125,7 +125,7 @@ func writePair(certPath, keyPath string, der []byte, key *ecdsa.PrivateKey) erro
 	if err != nil {
 		return err
 	}
-	// 0644 so a container running as another user can read the bind mount;
-	// the material is throwaway and lives in a temporary directory.
+	// 0600: only the user running the tests may read a key. The test containers
+	// run as root and can still read the files mounted into them.
 	return os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: kb}), 0o600)
 }

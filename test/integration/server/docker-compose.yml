@@ -70,7 +70,8 @@ services:
     volumes:
       - quic-storage:/tmp/objstore
       - quic-archive:/tmp/archive
-      - ${CERT_DIR:?CERT_DIR must point at the generated test certificates (make test-servers)}:/certs:ro
+      - ${CERT_DIR:?CERT_DIR must point at the generated test certificates (make test-servers)}/server.crt:/certs/server.crt:ro
+      - ${CERT_DIR:?CERT_DIR must point at the generated test certificates (make test-servers)}/server.key:/certs/server.key:ro
     environment:
       - STORAGE_BACKEND=local
       - STORAGE_PATH=/tmp/objstore
@@ -129,7 +130,7 @@ services:
         condition: service_started
     volumes:
       - ../../..:/app
-      - ${CERT_DIR:?CERT_DIR must point at the generated test certificates (make test-servers)}:/certs:ro
+      - ${CERT_DIR:?CERT_DIR must point at the generated test certificates (make test-servers)}/ca.crt:/certs/ca.crt:ro
     working_dir: /app
     environment:
       - GRPC_SERVER_ADDR=grpc-server:50051
