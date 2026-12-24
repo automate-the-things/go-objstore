@@ -228,6 +228,20 @@ policy := common.LifecyclePolicy{
 azure.AddPolicy(policy)
 ```
 
+### What a manual pass deletes
+
+`ApplyPolicies` and `objstore policy apply` delete an object only if it is still the one they listed, so an object that is replaced during the pass is kept. A backend that cannot delete on that condition deletes nothing in a manual pass:
+
+| Backend | Expired objects in a manual pass |
+|---------|----------------------------------|
+| Local, memory | Deleted if the object is unchanged since the listing |
+| Amazon S3 and S3-compatible servers | Deleted with an `If-Match` header that holds the listed ETag |
+| GCS, Azure | Not deleted; the pass reports an error for each one. The provider's own lifecycle rules delete them |
+
+An S3-compatible server must support `If-Match` on `DeleteObject`. A server that ignores the header deletes the object even if it was replaced during the pass, so do not run manual delete passes against one.
+
+An object whose listing has no modification time is skipped, and a warning names its key. If a policy gets another archive destination during a pass on the local backend, the rest of the pass archives to the new destination.
+
 ### Provider rules a manual pass does not apply
 
 S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule, with `ProviderOnly` set, and the provider goes on applying it. `ApplyPolicies` and `objstore policy apply` do not apply it, and log a warning with its ID. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full. `AddPolicy` refuses a `ProviderOnly` policy with `common.ErrProviderOnlyPolicy`, because the stored rule would match more objects.
