@@ -511,7 +511,7 @@ policyStorage, _ := factory.NewStorage("s3", map[string]string{
 fs := storagefs.New(policyStorage)
 
 // Create filesystem adapter for lifecycle manager
-fsAdapter := common.NewFileSystemAdapter(fs)
+fsAdapter := storagefs.NewLifecycleFileSystem(fs)
 
 // Create persistent lifecycle manager
 lifecycleManager, _ := common.NewPersistentLifecycleManager(fsAdapter, "policies.json")
