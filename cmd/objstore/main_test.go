@@ -16,9 +16,47 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// TestPolicyApplyNamesPolicyOnce checks that the command prints the error of
+// a pass once, although cobra and run print the error of a command too.
+func TestPolicyApplyNamesPolicyOnce(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "policies were not applied: keep-copy", http.StatusNotImplemented)
+	}))
+	defer server.Close()
+
+	stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := os.Stderr
+	os.Stderr = stderr
+	rootCmd.SetArgs([]string{"policy", "apply", "--server", server.URL})
+	defer func() {
+		os.Stderr = old
+		rootCmd.SetArgs(nil)
+		_ = stderr.Close()
+	}()
+
+	code := run(rootCmd.Execute, func() error { return globalConfig.Destroy() }, stderr)
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	printed, err := os.ReadFile(stderr.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(printed), "keep-copy"); got != 1 {
+		t.Errorf("the policy is named %d times, want once:\n%s", got, printed)
+	}
+}
 
 func TestRun(t *testing.T) {
 	errExec := errors.New("execute failed")
