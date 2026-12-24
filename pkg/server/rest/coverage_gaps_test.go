@@ -388,6 +388,10 @@ func (e *errorOnDeleteStorage) DeleteWithContext(_ context.Context, _ string) er
 	return errors.New("delete failed")
 }
 
+func (e *errorOnDeleteStorage) DeleteIfUnmodified(ctx context.Context, key string, _ time.Time) error {
+	return e.DeleteWithContext(ctx, key)
+}
+
 func TestApplyPoliciesDeleteError(t *testing.T) {
 	inner := newMockLifecycleStorage()
 	inner.policies = []common.LifecyclePolicy{{
