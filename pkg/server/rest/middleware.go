@@ -52,6 +52,11 @@ func MetricsMiddleware() gin.HandlerFunc {
 // principal is stored by AuthenticationMiddleware.
 const principalContextKey = "principal"
 
+// authorizerContextKey is the gin context key under which
+// AuthorizationMiddleware leaves its authorizer for the handler's overwrite
+// check.
+const authorizerContextKey = "authorizer"
+
 // CORSMiddleware handles Cross-Origin Resource Sharing.
 //
 // The allowedOrigins parameter controls which origins may access the API:
@@ -290,6 +295,7 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 			return
 		}
 
+		c.Set(authorizerContextKey, authorizer)
 		c.Next()
 	}
 }

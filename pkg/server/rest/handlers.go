@@ -50,10 +50,7 @@ type Handler struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // how archiver settings a client sent are treated
 
-	// authorizer decides the overwrite check of PutObject (nil = allow-all,
-	// the NoOpAuthorizer default); logger records its denials.
-	authorizer adapters.Authorizer
-	logger     adapters.Logger
+	logger adapters.Logger // records denials of the overwrite check (nil = none)
 }
 
 // NewHandler creates a new Handler instance.
@@ -205,12 +202,15 @@ func (h *Handler) putFailed(c *gin.Context, key string, err error) {
 // authorizeOverwrite runs the overwrite check of a put to key. It responds
 // 403 when the key exists and the principal may not overwrite it, 500 when
 // the existence lookup fails, and returns false in both cases; the caller
-// then writes nothing.
+// then writes nothing. The authorizer is the one AuthorizationMiddleware
+// applied to this request; without that middleware every put is allowed.
 func (h *Handler) authorizeOverwrite(c *gin.Context, key string) bool {
 	ctx := c.Request.Context()
 	value, _ := c.Get(principalContextKey)
 	principal, _ := value.(*adapters.Principal)
-	err := adapters.AuthorizeOverwrite(ctx, h.authorizer, principal, key, func(ctx context.Context) (bool, error) {
+	value, _ = c.Get(authorizerContextKey)
+	authorizer, _ := value.(adapters.Authorizer)
+	err := adapters.AuthorizeOverwrite(ctx, authorizer, principal, key, func(ctx context.Context) (bool, error) {
 		return objstore.Exists(ctx, h.keyRef(key))
 	})
 	if err == nil {
