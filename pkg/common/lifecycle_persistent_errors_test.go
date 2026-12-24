@@ -172,7 +172,9 @@ func TestPersistentLifecycleManager_Save_WriteError(t *testing.T) {
 	fs := &onceOpenFS{
 		openFile: func(n int) (LifecycleFile, error) {
 			callCount++
-			if callCount == 1 {
+			// The constructor and AddPolicy each read the policy file; the
+			// third open is the save.
+			if callCount <= 2 {
 				return nil, os.ErrNotExist
 			}
 			return &writeErrFile{}, nil
@@ -196,7 +198,9 @@ func TestPersistentLifecycleManager_Save_SyncError(t *testing.T) {
 	fs := &onceOpenFS{
 		openFile: func(n int) (LifecycleFile, error) {
 			callCount++
-			if callCount == 1 {
+			// The constructor and AddPolicy each read the policy file; the
+			// third open is the save.
+			if callCount <= 2 {
 				return nil, os.ErrNotExist
 			}
 			return &syncErrFile{}, nil
@@ -220,7 +224,9 @@ func TestPersistentLifecycleManager_Save_CloseError(t *testing.T) {
 	fs := &onceOpenFS{
 		openFile: func(n int) (LifecycleFile, error) {
 			callCount++
-			if callCount == 1 {
+			// The constructor and AddPolicy each read the policy file; the
+			// third open is the save.
+			if callCount <= 2 {
 				return nil, os.ErrNotExist
 			}
 			return &closeErrFile{}, nil
