@@ -16,6 +16,10 @@ package local
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,18 +37,26 @@ func policySettings(dir, policyFile string) map[string]string {
 }
 
 // requirePolicyFileReserved adds a policy to a store configured with
-// policyFile, checks that every object call on key is refused and that no
-// listing shows key, and that a reopened store still holds the policy.
+// policyFile, checks that a second store on the directory, which has the
+// memory manager, refuses every object call on key and lists it nowhere, and
+// that a reopened store still holds the policy.
 func requirePolicyFileReserved(t *testing.T, policyFile, key string) {
 	t.Helper()
 	dir := t.TempDir()
-	l := new(Local)
-	if err := l.Configure(policySettings(dir, policyFile), noCreds); err != nil {
+	owner := new(Local)
+	if err := owner.Configure(policySettings(dir, policyFile), noCreds); err != nil {
 		t.Fatal(err)
 	}
-	if err := l.AddPolicy(common.LifecyclePolicy{ID: "keep", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
+	defer owner.Close()
+	if err := owner.AddPolicy(common.LifecyclePolicy{ID: "keep", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(key))); err != nil {
+		t.Fatalf("policy file: %v", err)
+	}
+
+	// The second store knows nothing of the first one's settings.
+	l := newMemoryStore(t, dir)
 	if err := l.Put("other", bytes.NewBufferString("payload")); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +87,13 @@ func requirePolicyFileReserved(t *testing.T, policyFile, key string) {
 	if len(keys) != 1 || keys[0] != "other" {
 		t.Errorf("List() = %v, want only \"other\"", keys)
 	}
+	page, err := l.ListWithOptions(ctx, &common.ListOptions{Delimiter: "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Objects) != 1 || len(page.CommonPrefixes) != 0 {
+		t.Errorf("ListWithOptions() shows %d objects and the prefixes %v, want one object", len(page.Objects), page.CommonPrefixes)
+	}
 	l.Close()
 
 	reopened := new(Local)
@@ -92,21 +111,21 @@ func requirePolicyFileReserved(t *testing.T, policyFile, key string) {
 }
 
 // TestLocal_ConfigureRefusesPolicyFileWithParentSegment: a policy file named
-// through a parent segment would be opened under one name and reserved under
-// another, so the store does not start with it.
+// through a parent segment could leave the directory that is reserved for it,
+// so the store does not start with it.
 func TestLocal_ConfigureRefusesPolicyFileWithParentSegment(t *testing.T) {
 	l := new(Local)
 	if err := l.Configure(policySettings(t.TempDir(), "sub/../policies.json"), noCreds); !errors.Is(err, common.ErrInvalidArgument) {
 		l.Close()
 		t.Fatalf("Configure() = %v, want ErrInvalidArgument", err)
 	}
-	requirePolicyFileReserved(t, "policies.json", "policies.json")
+	requirePolicyFileReserved(t, "policies.json", ".tmp-lifecycle/policies.json")
 }
 
 // TestLocal_PolicyFileReservedUnderCleanedName: the name a policy file is
 // opened under is the name no key can use, however the setting spells it.
 func TestLocal_PolicyFileReservedUnderCleanedName(t *testing.T) {
-	requirePolicyFileReserved(t, "./conf//policies.json", "conf/policies.json")
+	requirePolicyFileReserved(t, "./conf//policies.json", ".tmp-lifecycle/conf/policies.json")
 }
 
 // TestLocal_ConfigureRefusesSidecarPolicyFile: a policy file named like the
@@ -117,4 +136,93 @@ func TestLocal_ConfigureRefusesSidecarPolicyFile(t *testing.T) {
 		l.Close()
 		t.Fatalf("Configure() = %v, want ErrInvalidArgument", err)
 	}
+}
+
+// TestLocal_ConfigurePolicyFileOfOlderRelease: a policy file under the name an
+// older release gave it is not read, because a client could have written it.
+// The store names both paths and starts once the operator moved the file.
+func TestLocal_ConfigurePolicyFileOfOlderRelease(t *testing.T) {
+	const former, moved = "conf/policies.json", ".tmp-lifecycle/conf/policies.json"
+	dir := t.TempDir()
+	path := func(name string) string { return filepath.Join(dir, filepath.FromSlash(name)) }
+	write := func(name, id string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path(name)), 0750); err != nil {
+			t.Fatal(err)
+		}
+		content := `{"policies":[{"ID":"` + id + `","Prefix":"logs/","Retention":3600000000000,"Action":"delete"}]}`
+		if err := os.WriteFile(path(name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(former, "keep")
+
+	refused := new(Local)
+	err := refused.Configure(policySettings(dir, former), noCreds)
+	refused.Close()
+	if !errors.Is(err, common.ErrInvalidArgument) {
+		t.Fatalf("Configure() = %v, want ErrInvalidArgument", err)
+	}
+	for _, name := range []string{former, moved} {
+		if !strings.Contains(err.Error(), strconv.Quote(name)) {
+			t.Errorf("Configure() = %v, want it to name %q", err, name)
+		}
+	}
+
+	if err := os.MkdirAll(filepath.Dir(path(moved)), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path(former), path(moved)); err != nil {
+		t.Fatal(err)
+	}
+	// With the file in its place, the former name is an ordinary object.
+	for range 2 {
+		l := new(Local)
+		if err := l.Configure(policySettings(dir, former), noCreds); err != nil {
+			t.Fatalf("Configure() after the move = %v", err)
+		}
+		policies, err := l.GetPolicies()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(policies) != 1 || policies[0].ID != "keep" {
+			t.Errorf("policies = %+v, want the one policy \"keep\"", policies)
+		}
+		if err := l.Put(former, strings.NewReader("an object")); err != nil {
+			t.Errorf("Put(%q) = %v", former, err)
+		}
+		wantContent(t, l, former, "an object")
+		l.Close()
+	}
+}
+
+// TestLocal_ConfigureCustomPolicyFileOnOtherStores: only a file under the
+// former name stops the store, not a directory there or an object in the place
+// of its parent directory.
+func TestLocal_ConfigureCustomPolicyFileOnOtherStores(t *testing.T) {
+	for _, key := range []string{"", "conf", "conf/policies.json/obj"} {
+		dir := t.TempDir()
+		if key != "" {
+			seed := newMemoryStore(t, dir)
+			if err := seed.Put(key, strings.NewReader("an object")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		l := new(Local)
+		if err := l.Configure(policySettings(dir, "conf/policies.json"), noCreds); err != nil {
+			t.Errorf("Configure() on a store with the object %q = %v", key, err)
+		}
+		l.Close()
+	}
+}
+
+// newMemoryStore returns a store on dir with the memory manager.
+func newMemoryStore(t *testing.T, dir string) *Local {
+	t.Helper()
+	l := new(Local)
+	if err := l.Configure(map[string]string{"path": dir, "lifecycleManagerType": "memory"}, noCreds); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	return l
 }

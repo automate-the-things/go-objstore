@@ -75,5 +75,5 @@ Settings of the `local` backend:
 | Setting | Default | Meaning |
 |---|---|---|
 | `lifecycleManagerType` | `memory` | `memory` or `persistent` |
-| `lifecyclePolicyFile` | `.lifecycle-policies.json` | Policy file of the persistent manager |
+| `lifecyclePolicyFile` | `.lifecycle-policies.json` | Policy file of the persistent manager; any other name is a file below `.tmp-lifecycle` in the storage directory |
 | `runLifecycle` | not set | `true` applies policies every hour; `memory` manager only |

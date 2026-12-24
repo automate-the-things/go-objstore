@@ -35,6 +35,12 @@ const (
 	// lifecycle policies.
 	LifecyclePolicyFile = ".lifecycle-policies.json"
 
+	// LifecyclePolicyDir is the directory, in the local store's root, that
+	// holds a lifecycle policy file with a name other than
+	// LifecyclePolicyFile. TempFilePrefix reserves it in every instance, so
+	// one with other settings does not offer the file as an object.
+	LifecyclePolicyDir = TempFilePrefix + "lifecycle"
+
 	// ReplicationPolicyFile is the default name of the file that persists
 	// the replication policies.
 	ReplicationPolicyFile = ".replication-policies.json"
@@ -46,15 +52,18 @@ const (
 	StoreLockName = TempFilePrefix + "objstore.lock"
 )
 
-// PolicyFileName returns the name the lifecycle policy file given by setting
-// is opened under and reserved as: slash-separated, relative to the store's
-// root, with empty and "." segments dropped. An empty setting names
-// LifecyclePolicyFile.
+// PolicyFileName returns the name of the lifecycle policy file for setting:
+// slash-separated and relative to the store's root. An empty setting names
+// LifecyclePolicyFile, which every instance reserves. Any other name is
+// cleaned of empty and "." segments and put below LifecyclePolicyDir, which
+// every instance reserves too: "conf/p.json" names
+// ".tmp-lifecycle/conf/p.json".
 //
-// It is the one place that cleans and checks the setting. A name the store
-// uses for something else is refused, and so is a parent segment: resolving
-// it would let the name that is opened differ from the name that is reserved.
-// Every refusal wraps ErrInvalidArgument.
+// It is the one place that cleans, checks and maps the setting. It takes the
+// setting and not a name it returned: that one is refused, because it is
+// already below a reserved directory. A name the store uses for something
+// else is refused, and so is a parent segment, which could lead out of the
+// directory. Every refusal wraps ErrInvalidArgument.
 func PolicyFileName(setting string) (string, error) {
 	if setting == "" {
 		return LifecyclePolicyFile, nil
@@ -84,7 +93,10 @@ func PolicyFileName(setting string) (string, error) {
 	if SameKey(name, ReplicationPolicyFile) {
 		return refuse("is a name the store keeps for another file")
 	}
-	return name, nil
+	if SameKey(name, LifecyclePolicyFile) {
+		return name, nil
+	}
+	return LifecyclePolicyDir + "/" + name, nil
 }
 
 // PolicyStagingName returns the name a policy file is written under before it

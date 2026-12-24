@@ -118,15 +118,23 @@ the `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server` and
 backends ignore it (one info line at startup). With `lifecycle.run: true` the server applies every
 lifecycle policy once each `lifecycle.interval`; with `false` it starts no
 scheduled pass (`ApplyPolicies` still runs one on request). The `persistent`
-manager keeps policies across restarts in `lifecycle.policy_file`, relative to
-`path`; `memory` loses them on exit. `lifecycle.manager` must be `persistent` or
+manager keeps policies across restarts in a file in `path`; `memory` loses them
+on exit. `lifecycle.manager` must be `persistent` or
 `memory`, and `lifecycle.interval` a positive duration when `run` is true.
 
-The server refuses to start when `lifecycle.policy_file` has a parent segment
-(`..`), or is a name the store keeps for something else: a metadata sidecar, a
-temporary file, the multipart staging directory, the replication policy file or
-the store lock. The name of the policy file is reserved, so no object can have
-it.
+The policy file is `.lifecycle-policies.json` in `path`. With
+`lifecycle.policy_file` set to another name it is a file below `.tmp-lifecycle`
+in `path`: `conf/policies.json` is stored as
+`.tmp-lifecycle/conf/policies.json`. Every server reserves both names, whatever
+its settings, so no object can have them. The server refuses to start when the
+setting has a parent segment (`..`), or is a name the store keeps for something
+else: a metadata sidecar, a temporary file, the multipart staging directory or
+the replication policy file.
+
+An older release stored a policy file with a custom name directly in `path`. The
+server does not read that file, because a client could have written it. It
+refuses to start while the file exists there and not below `.tmp-lifecycle`. See
+[Move a policy file with a custom name](../lifecycle/README.md#persistent-manager-cli-default).
 
 Several servers, and the CLI, may use one `path` with the `local` backend. Every
 process must run a release with the store lock, and run as the same user. They

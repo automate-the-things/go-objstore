@@ -12,8 +12,8 @@ import (
 )
 
 // TestList_SkipsReservedAndPolicyFiles checks that List and ListWithOptions
-// never return a name Get, Put and Delete refuse: the reserved policy files
-// and the store's custom lifecycle policy file.
+// never return a name Get, Put and Delete refuse: the policy files, also a
+// lifecycle policy file with a custom name.
 func TestList_SkipsReservedAndPolicyFiles(t *testing.T) {
 	dir := t.TempDir()
 	const customPolicy = "custom-lifecycle.json"
@@ -33,7 +33,11 @@ func TestList_SkipsReservedAndPolicyFiles(t *testing.T) {
 			t.Fatalf("Put(%q): %v", key, err)
 		}
 	}
-	for _, name := range []string{common.ReplicationPolicyFile, common.LifecyclePolicyFile, customPolicy} {
+	customFile, err := common.PolicyFileName(customPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{common.ReplicationPolicyFile, common.LifecyclePolicyFile, customFile} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("{}"), 0600); err != nil {
 			t.Fatal(err)
 		}
