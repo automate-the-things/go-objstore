@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
+	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -453,6 +455,10 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 	}
 }
 
+// localPoliciesPageSize is the page size applyLocalPolicies lists with. Tests
+// lower it.
+var localPoliciesPageSize = 1000
+
 // applyLocalPolicies applies lifecycle policies to local storage. It deletes
 // and archives only the revision it listed, so an object a server replaces
 // meanwhile stays. A policy whose action the storage cannot do that way, for
@@ -464,6 +470,13 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 // common.ErrNotSupported. An action that answers common.ErrUnavailable, or a
 // policy that cannot be looked up again, stops the pass, which returns that
 // error.
+//
+// The pass goes through every page of the listing and acts on the objects of a
+// page before it lists the next one. Only the object a continuation token names
+// waits until the next page is read, since a backend may look that key up to
+// resume. A policy that ended or was removed stays so on later pages. A listing
+// that does not advance returns objstore.ErrListingStalled, and the page that
+// shows it is not acted on.
 func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
 	ctxBg := context.Background()
 
@@ -483,50 +496,77 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 		return ctx.leftOutError(leftOut)
 	}
 
-	// List all objects
-	opts := &common.ListOptions{
-		Prefix: "",
-	}
-	result, err := ctx.Storage.ListWithOptions(ctxBg, opts)
-	if err != nil {
-		return err
-	}
-
-	// Apply each policy
-	for i := range applicable {
-		err := ctx.applyLocalPolicy(ctxBg, &applicable[i], result.Objects)
-		switch {
-		case err == nil:
-		case errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable):
-			leftOut = append(leftOut, applicable[i].ID)
-		default:
+	var held []*common.ObjectInfo // the object the last continuation token names
+	opts := &common.ListOptions{MaxResults: localPoliciesPageSize}
+	tokens := make(map[string]bool)
+	for {
+		page, err := ctx.Storage.ListWithOptions(ctxBg, opts)
+		if err != nil {
 			return errors.Join(err, ctx.leftOutError(leftOut))
 		}
-	}
+		// A truncated page that does not advance would loop forever or, if the
+		// pass stopped there without an error, leave the rest unseen.
+		if page.Truncated && (page.NextToken == "" || tokens[page.NextToken]) {
+			return errors.Join(fmt.Errorf("%w: listing backend %q reported a truncated page without a new continuation token",
+				objstore.ErrListingStalled, ctx.Config.Backend), ctx.leftOutError(leftOut))
+		}
+		objects := slices.Concat(held, page.Objects)
+		held = nil
+		if page.Truncated {
+			// A backend that resumes by looking up the token's key would
+			// start again from the first object if that key were gone.
+			cut := len(objects)
+			for cut > 0 && objects[cut-1].Key == page.NextToken {
+				cut--
+			}
+			objects, held = objects[:cut], slices.Clone(objects[cut:])
+		}
 
-	return ctx.leftOutError(leftOut)
+		// A policy that ended or was removed is not in the next page's list.
+		var active []common.LifecyclePolicy
+		for _, policy := range applicable {
+			stays, err := ctx.applyLocalPolicy(ctxBg, &policy, objects)
+			switch {
+			case err == nil:
+				if stays {
+					active = append(active, policy)
+				}
+			case errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable):
+				leftOut = append(leftOut, policy.ID)
+			default:
+				return errors.Join(err, ctx.leftOutError(leftOut))
+			}
+		}
+		applicable = active
+		if !page.Truncated || len(applicable) == 0 {
+			return ctx.leftOutError(leftOut)
+		}
+		tokens[page.NextToken] = true
+		opts = &common.ListOptions{MaxResults: localPoliciesPageSize, ContinueFrom: page.NextToken}
+	}
 }
 
-// applyLocalPolicy applies one policy to the objects listed. Before each action
-// it looks the policy up again: one that was removed ends there, and one that
-// was changed acts as it is now. An action that fails is printed and the next
+// applyLocalPolicy applies one policy to the objects of a page. Before each
+// action it looks the policy up again: one that was removed ends there, which
+// the result false reports, and one that was changed acts as it is now, for
+// which policy is updated. An action that fails is printed and the next
 // object follows, but three errors end the policy and are returned:
 // common.ErrNotSupported, which every other object would get too, and
 // common.ErrUnavailable and that of a failed lookup, after which the whole pass
 // stops.
-func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.LifecyclePolicy, objects []*common.ObjectInfo) error {
+func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.LifecyclePolicy, objects []*common.ObjectInfo) (bool, error) {
 	for _, obj := range objects {
 		if !policyDue(policy, obj) || !ctx.ageConfirmed(c, obj) {
 			continue
 		}
 		current, held, err := ctx.currentPolicy(c, policy)
 		if err != nil {
-			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", policy.ID, err)
+			return false, fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", policy.ID, err)
 		}
 		if !held {
-			return nil
+			return false, nil
 		}
-		policy = &current
+		*policy = current
 		if !policyDue(policy, obj) {
 			continue
 		}
@@ -536,9 +576,9 @@ func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.Li
 		case err == nil, errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
 			// Done, or replaced or removed since the listing
 		case errors.Is(err, common.ErrUnavailable):
-			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, obj.Key, err)
+			return false, fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, obj.Key, err)
 		case errors.Is(err, common.ErrNotSupported):
-			return err
+			return false, err
 		default:
 			// Log error but continue with other objects
 			verb := "deleting"
@@ -548,7 +588,7 @@ func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.Li
 			fmt.Fprintf(os.Stderr, "Error %s %s: %v\n", verb, obj.Key, err)
 		}
 	}
-	return nil
+	return true, nil
 }
 
 // policyDue reports whether obj matches the policy's prefix and is older than
