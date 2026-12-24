@@ -18,8 +18,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -405,31 +403,31 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 	}
 }
 
-// authorizeOverwrite refuses a put to an existing key unless the principal may
-// overwrite (#238). The principal is the one the transport gate authorized:
-// HTTP stores the authenticated principal in the context, stdio with
-// EnforceStdioAuthz stores the anonymous principal. With no principal in the
-// context no gate ran (stdio without enforcement), so the put is not checked
-// either. A denial maps to the forbidden JSON-RPC code; a failed existence
-// lookup fails closed with an internal error.
-func (e *ToolExecutor) authorizeOverwrite(ctx context.Context, key string) error {
+// storeObject makes the storage call of a put to key. A principal that may
+// overwrite gets the plain put. Any other gets the create-only put (#238): the
+// backend decides whether the key is free, and refuses if it cannot decide that
+// atomically.
+func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if !e.mayOverwrite(ctx, key) {
+		return objstore.PutIfAbsent(ctx, e.keyRef(key), data, metadata)
+	}
+	if metadata != nil {
+		return objstore.PutWithMetadata(ctx, e.keyRef(key), data, metadata)
+	}
+	return objstore.PutWithContext(ctx, e.keyRef(key), data)
+}
+
+// mayOverwrite reports whether a put to key may replace an object. The principal
+// is the one the transport gate authorized: HTTP stores the authenticated
+// principal in the context, stdio with EnforceStdioAuthz stores the anonymous
+// principal. With no principal in the context no gate ran (stdio without
+// enforcement), so the put is not restricted either.
+func (e *ToolExecutor) mayOverwrite(ctx context.Context, key string) bool {
 	if e.authorizer == nil {
-		return nil
+		return true
 	}
 	principal, ok := ctx.Value(principalContextKey).(*adapters.Principal)
-	if !ok {
-		return nil
-	}
-	err := adapters.AuthorizeOverwrite(ctx, e.authorizer(), principal, key, func(ctx context.Context) (bool, error) {
-		return objstore.Exists(ctx, e.keyRef(key))
-	})
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, adapters.ErrInsufficientPermissions) {
-		return fmt.Errorf("%w: overwrite of an existing object", common.ErrPermissionDenied)
-	}
-	return fmt.Errorf("failed to check whether the object exists: %w", err)
+	return !ok || adapters.MayOverwrite(ctx, e.authorizer(), principal, key)
 }
 
 // executePut executes the objstore_put tool
@@ -442,20 +440,6 @@ func (e *ToolExecutor) executePut(ctx context.Context, args map[string]any) (str
 	data, ok := args["data"].(string)
 	if !ok {
 		return "", ErrMissingParameter
-	}
-
-	// Hold the key until the write has returned, so that no other put lands
-	// between the overwrite check and the write.
-	unlock, err := objstore.LockKey(ctx, e.keyRef(key))
-	if err != nil {
-		return "", err
-	}
-	defer unlock()
-
-	// A put to an existing key needs overwrite as well as write (#238);
-	// checked before the payload is decoded or stored.
-	if err := e.authorizeOverwrite(ctx, key); err != nil {
-		return "", err
 	}
 
 	// Object data travels base64-encoded inside the JSON-RPC payload so the
@@ -491,13 +475,7 @@ func (e *ToolExecutor) executePut(ctx context.Context, args map[string]any) (str
 	}
 
 	// Store the object using facade
-	if metadata != nil {
-		err = objstore.PutWithMetadata(ctx, e.keyRef(key), reader, metadata)
-	} else {
-		err = objstore.PutWithContext(ctx, e.keyRef(key), reader)
-	}
-
-	if err != nil {
+	if err := e.storeObject(ctx, key, reader, metadata); err != nil {
 		return "", err
 	}
 

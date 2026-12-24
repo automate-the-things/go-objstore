@@ -211,30 +211,25 @@ func (h *Handler) resolvePrincipal(ctx context.Context, req *Request) (*adapters
 	return principal, nil
 }
 
-// authorizeOverwrite refuses a put to an existing key unless the principal
-// may overwrite (#238). It runs before the payload is decoded or stored. A
-// denial uses the gate's forbidden code; a failed existence lookup fails
-// closed with an internal error.
-func (h *Handler) authorizeOverwrite(ctx context.Context, req *Request, principal *adapters.Principal, key string) *Response {
-	err := adapters.AuthorizeOverwrite(ctx, h.authorizer, principal, key, func(ctx context.Context) (bool, error) {
-		return objstore.Exists(ctx, h.keyRef(key))
-	})
-	if err == nil {
-		return nil
+// storeObject makes the storage call of a put to key by principal, whom the gate
+// allowed to write. A principal that may overwrite gets the plain put. Any other
+// gets the create-only put (#238): the backend decides whether the key is free,
+// and refuses if it cannot decide that atomically.
+func (h *Handler) storeObject(ctx context.Context, principal *adapters.Principal, key string, data io.Reader, metadata *common.Metadata) error {
+	if !adapters.MayOverwrite(ctx, h.authorizer, principal, key) {
+		err := objstore.PutIfAbsent(ctx, h.keyRef(key), data, metadata)
+		if errors.Is(err, common.ErrNotSupported) {
+			h.logger.Warn(ctx, "unix put without the overwrite permission refused",
+				adapters.Field{Key: fieldError, Value: err.Error()},
+				adapters.Field{Key: "key", Value: key},
+			)
+		}
+		return err
 	}
-	if errors.Is(err, adapters.ErrInsufficientPermissions) {
-		h.logger.Warn(ctx, "unix authorization denied",
-			adapters.Field{Key: fieldError, Value: err.Error()},
-			adapters.Field{Key: "method", Value: req.Method},
-			adapters.Field{Key: "action", Value: adapters.ActionOverwrite},
-		)
-		return h.errorResponse(req.ID, ErrCodeForbidden, "forbidden")
+	if metadata != nil {
+		return objstore.PutWithMetadata(ctx, h.keyRef(key), data, metadata)
 	}
-	h.logger.Error(ctx, "unix overwrite check failed",
-		adapters.Field{Key: fieldError, Value: err.Error()},
-		adapters.Field{Key: "method", Value: req.Method},
-	)
-	return h.errorResponse(req.ID, ErrCodeInternalError, "failed to check whether the object exists")
+	return objstore.PutWithContext(ctx, h.keyRef(key), data)
 }
 
 // handlePut handles the put method for the principal Handle authorized.
@@ -248,18 +243,6 @@ func (h *Handler) handlePut(ctx context.Context, req *Request, principal *adapte
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
-	// Hold the key until the write has returned, so that no other put lands
-	// between the overwrite check and the write.
-	unlock, err := objstore.LockKey(ctx, h.keyRef(params.Key))
-	if err != nil {
-		return h.backendErrorResponse(req.ID, err)
-	}
-	defer unlock()
-
-	if denied := h.authorizeOverwrite(ctx, req, principal, params.Key); denied != nil {
-		return denied
-	}
-
 	// Decode base64 data
 	data, err := base64.StdEncoding.DecodeString(params.Data)
 	if err != nil {
@@ -267,20 +250,16 @@ func (h *Handler) handlePut(ctx context.Context, req *Request, principal *adapte
 	}
 
 	// Put object using facade
+	var metadata *common.Metadata
 	if params.Metadata != nil {
-		// Convert metadata
-		metadata := &common.Metadata{
+		metadata = &common.Metadata{
 			ContentType:     params.Metadata.ContentType,
 			ContentEncoding: params.Metadata.ContentEncoding,
 			Custom:          params.Metadata.Custom,
 		}
-		if err := objstore.PutWithMetadata(ctx, h.keyRef(params.Key), bytes.NewReader(data), metadata); err != nil {
-			return h.backendErrorResponse(req.ID, err)
-		}
-	} else {
-		if err := objstore.PutWithContext(ctx, h.keyRef(params.Key), bytes.NewReader(data)); err != nil {
-			return h.backendErrorResponse(req.ID, err)
-		}
+	}
+	if err := h.storeObject(ctx, principal, params.Key, bytes.NewReader(data), metadata); err != nil {
+		return h.backendErrorResponse(req.ID, err)
 	}
 
 	return h.successResponse(req.ID, map[string]string{fieldStatus: "ok"})

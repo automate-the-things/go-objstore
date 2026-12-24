@@ -421,35 +421,17 @@ func NewRBACAuthorizer(rolePermissions map[string][]string) *RBACAuthorizer {
 	return &RBACAuthorizer{rolePermissions: permissions}
 }
 
-// AuthorizeOverwrite decides whether a put to resource may proceed with
-// respect to ActionOverwrite. The caller must already have authorized
-// ActionWrite (the transport gate does that).
+// MayOverwrite reports whether a put to resource may replace an object. The
+// servers use it to choose the storage call of a put: the plain put when it is
+// true, objstore.PutIfAbsent when it is false. It never permits a put by itself;
+// the caller must already have authorized ActionWrite (the transport gate does
+// that).
 //
-// It authorizes ActionOverwrite first, so a principal allowed to overwrite
-// costs no existence lookup. Otherwise it calls exists: when the key exists
-// it returns ErrInsufficientPermissions; when it does not, nil (the put
-// creates a new object). A lookup error is returned wrapped, so the caller
-// fails closed and writes nothing. A nil authorizer allows everything,
-// matching the servers' NoOpAuthorizer default.
-//
-// The lookup only decides for the write when nothing can create the key between
-// them: the caller must hold the key's lock (objstore.LockKey) from before this
-// call until the write has returned.
-func AuthorizeOverwrite(ctx context.Context, authz Authorizer, principal *Principal, resource string, exists func(context.Context) (bool, error)) error {
-	if authz == nil {
-		return nil
-	}
-	if err := authz.Authorize(ctx, principal, ActionOverwrite, resource); err == nil {
-		return nil
-	}
-	found, err := exists(ctx)
-	if err != nil {
-		return fmt.Errorf("overwrite check: existence lookup for %q: %w", resource, err)
-	}
-	if found {
-		return ErrInsufficientPermissions
-	}
-	return nil
+// A nil authorizer allows everything, matching the servers' NoOpAuthorizer
+// default. An authorizer that fails counts as a refusal, so the put can still
+// only create.
+func MayOverwrite(ctx context.Context, authz Authorizer, principal *Principal, resource string) bool {
+	return authz == nil || authz.Authorize(ctx, principal, ActionOverwrite, resource) == nil
 }
 
 // Authorize permits the action when any role held by the principal grants the

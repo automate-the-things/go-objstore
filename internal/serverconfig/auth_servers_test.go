@@ -759,73 +759,34 @@ func TestServers_UnixEnforcesRBACPerPeerUID(t *testing.T) {
 	})
 }
 
-// The tests below check that a put's overwrite check and its write are one
-// step, on every transport and between transports.
+// The tests below check that puts by callers with write only cannot replace one
+// another, on every transport and between transports.
 
-// errPutForbidden is what a putFunc returns when its transport answered with
-// its "forbidden" code.
-var errPutForbidden = errors.New("put forbidden")
+// errKeyTaken is what a putFunc returns when its transport answered with its
+// "already exists" code.
+var errKeyTaken = errors.New("key taken")
 
 // putFunc puts data to key through one transport.
 type putFunc func(ctx context.Context, key, data string) error
 
-// gateAuthorizer allows everything except, unless mayOverwrite is set, the
-// overwrite action. It reports each write it allows on gated: after that a put
-// has only the overwrite check and the write ahead.
-type gateAuthorizer struct {
-	mayOverwrite bool
-	gated        chan struct{}
-}
+// noOverwrite allows everything except the overwrite action.
+type noOverwrite struct{}
 
-func (a gateAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, action, _ string) error {
-	switch action {
-	case adapters.ActionWrite:
-		a.gated <- struct{}{}
-	case adapters.ActionOverwrite:
-		if !a.mayOverwrite {
-			return adapters.ErrInsufficientPermissions
-		}
+func (noOverwrite) Authorize(_ context.Context, _ *adapters.Principal, action, _ string) error {
+	if action == adapters.ActionOverwrite {
+		return adapters.ErrInsufficientPermissions
 	}
 	return nil
 }
 
-// overlapStorage stops every write between the lookup that preceded it and
-// the backend's own write, until release is closed. It reports each write that
-// got there on writing.
-type overlapStorage struct {
-	common.Storage
-	writing chan struct{}
-	release chan struct{}
-	panics  bool
-}
-
-func (s *overlapStorage) hold() {
-	s.writing <- struct{}{}
-	<-s.release
-	if s.panics {
-		panic("backend panic")
-	}
-}
-
-func (s *overlapStorage) PutWithContext(ctx context.Context, key string, data io.Reader) error {
-	s.hold()
-	return s.Storage.PutWithContext(ctx, key, data)
-}
-
-func (s *overlapStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	s.hold()
-	return s.Storage.PutWithMetadata(ctx, key, data, metadata)
-}
-
-// newOverlapStorage installs an overlapStorage over a local backend as the
-// default backend "default" of the facade.
-func newOverlapStorage(t *testing.T) *overlapStorage {
+// newLocalFacade installs a local backend as the default backend "default" of
+// the facade.
+func newLocalFacade(t *testing.T) common.Storage {
 	t.Helper()
-	local, err := factory.NewStorage("local", map[string]string{"path": t.TempDir()}, common.Credentials{})
+	storage, err := factory.NewStorage("local", map[string]string{"path": t.TempDir()}, common.Credentials{})
 	if err != nil {
 		t.Fatalf("NewStorage: %v", err)
 	}
-	storage := &overlapStorage{Storage: local, writing: make(chan struct{}, 64), release: make(chan struct{})}
 	objstore.Reset()
 	if err := objstore.Initialize(&objstore.FacadeConfig{
 		Backends:       map[string]common.Storage{"default": storage},
@@ -842,8 +803,8 @@ func httpPutResult(code int) error {
 	switch code {
 	case http.StatusCreated:
 		return nil
-	case http.StatusForbidden:
-		return errPutForbidden
+	case http.StatusConflict:
+		return errKeyTaken
 	default:
 		return errors.New("put: HTTP status " + strconv.Itoa(code))
 	}
@@ -854,8 +815,8 @@ func rpcPutResult(rpcErr *jsonrpc.Error) error {
 	switch {
 	case rpcErr == nil:
 		return nil
-	case rpcErr.Code == jsonrpc.CodeForbidden:
-		return errPutForbidden
+	case rpcErr.Code == jsonrpc.CodeAlreadyExists:
+		return errKeyTaken
 	default:
 		return errors.New("put: " + rpcErr.Message)
 	}
@@ -966,8 +927,8 @@ func grpcPuts(t *testing.T, authz adapters.Authorizer) (unary, stream putFunc) {
 	client := objstorepb.NewObjectStoreClient(conn)
 
 	result := func(err error) error {
-		if status.Code(err) == codes.PermissionDenied {
-			return errPutForbidden
+		if status.Code(err) == codes.AlreadyExists {
+			return errKeyTaken
 		}
 		return err
 	}
@@ -1007,28 +968,6 @@ func allPuts(t *testing.T, storage common.Storage, authz adapters.Authorizer) ma
 	}
 }
 
-// await fails the test when ch delivers nothing in time.
-func await(t *testing.T, ch <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(20 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
-	}
-}
-
-// noSecondWrite fails the test when another put reaches its write while the
-// first one is still stopped before its own. Without a lock every put past the
-// gate gets there at once.
-func noSecondWrite(t *testing.T, storage *overlapStorage) {
-	t.Helper()
-	select {
-	case <-storage.writing:
-		t.Error("a second put reached its write while the first was between check and write")
-	case <-time.After(100 * time.Millisecond):
-	}
-}
-
 func storedBytes(t *testing.T, storage common.Storage, key string) string {
 	t.Helper()
 	rc, err := storage.GetWithContext(context.Background(), key)
@@ -1045,7 +984,7 @@ func storedBytes(t *testing.T, storage common.Storage, key string) string {
 
 // checkOneWinner starts every put on one absent key at the same time and
 // checks that one stores its bytes and all others are refused.
-func checkOneWinner(t *testing.T, storage *overlapStorage, gated <-chan struct{}, puts []putFunc) {
+func checkOneWinner(t *testing.T, storage common.Storage, puts []putFunc) {
 	t.Helper()
 	const key = "race/snap"
 	results := make([]error, len(puts))
@@ -1053,12 +992,6 @@ func checkOneWinner(t *testing.T, storage *overlapStorage, gated <-chan struct{}
 	for i, put := range puts {
 		wg.Go(func() { results[i] = put(context.Background(), key, "bytes of "+strconv.Itoa(i)) })
 	}
-	for range puts {
-		await(t, gated, "every put to pass the write gate")
-	}
-	await(t, storage.writing, "the first write")
-	noSecondWrite(t, storage)
-	close(storage.release)
 	wg.Wait()
 
 	winner := -1
@@ -1068,8 +1001,8 @@ func checkOneWinner(t *testing.T, storage *overlapStorage, gated <-chan struct{}
 			t.Errorf("puts %d and %d both succeeded", winner, i)
 		case err == nil:
 			winner = i
-		case !errors.Is(err, errPutForbidden):
-			t.Errorf("put %d = %v, want forbidden", i, err)
+		case !errors.Is(err, errKeyTaken):
+			t.Errorf("put %d = %v, want %v", i, err, errKeyTaken)
 		}
 	}
 	if winner < 0 {
@@ -1087,119 +1020,14 @@ func TestServers_ConcurrentPutsOneWinner(t *testing.T) {
 	const callers = 8
 	for _, name := range putTransports {
 		t.Run(name, func(t *testing.T) {
-			storage := newOverlapStorage(t)
-			gated := make(chan struct{}, 64)
-			put := allPuts(t, storage, gateAuthorizer{gated: gated})[name]
-			checkOneWinner(t, storage, gated, slices.Repeat([]putFunc{put}, callers))
+			storage := newLocalFacade(t)
+			put := allPuts(t, storage, noOverwrite{})[name]
+			checkOneWinner(t, storage, slices.Repeat([]putFunc{put}, callers))
 		})
 	}
 	t.Run("across_transports", func(t *testing.T) {
-		storage := newOverlapStorage(t)
-		gated := make(chan struct{}, 64)
-		puts := slices.Collect(maps.Values(allPuts(t, storage, gateAuthorizer{gated: gated})))
-		checkOneWinner(t, storage, gated, slices.Repeat(puts, 2))
+		storage := newLocalFacade(t)
+		puts := slices.Collect(maps.Values(allPuts(t, storage, noOverwrite{})))
+		checkOneWinner(t, storage, slices.Repeat(puts, 2))
 	})
-}
-
-// A put by a caller who may overwrite takes the key's lock as well: it neither
-// lands between another caller's check and write, nor is it replaced by a
-// caller with write only whose check came before it.
-func TestServers_OverwriterWaitsForTheKey(t *testing.T) {
-	const key = "race/snap"
-	for _, name := range putTransports {
-		for _, overwriterFirst := range []bool{false, true} {
-			t.Run(name+"/overwriter_first="+strconv.FormatBool(overwriterFirst), func(t *testing.T) {
-				storage := newOverlapStorage(t)
-				gated := make(chan struct{}, 64)
-				overwrite := allPuts(t, storage, gateAuthorizer{mayOverwrite: true, gated: gated})[name]
-				limited := unixPut(gateAuthorizer{gated: gated})
-
-				first, second := limited, overwrite
-				if overwriterFirst {
-					first, second = overwrite, limited
-				}
-				var firstErr, secondErr error
-				var wg sync.WaitGroup
-				wg.Go(func() { firstErr = first(context.Background(), key, "first") })
-				await(t, gated, "the first put to pass the gate")
-				await(t, storage.writing, "the first write")
-				wg.Go(func() { secondErr = second(context.Background(), key, "second") })
-				await(t, gated, "the second put to pass the gate")
-				noSecondWrite(t, storage)
-				close(storage.release)
-				wg.Wait()
-
-				if firstErr != nil {
-					t.Errorf("first put = %v, want success", firstErr)
-				}
-				want := "second"
-				if overwriterFirst {
-					want = "first"
-					if !errors.Is(secondErr, errPutForbidden) {
-						t.Errorf("put with write only after the overwriter = %v, want forbidden", secondErr)
-					}
-				} else if secondErr != nil {
-					t.Errorf("overwriter's put = %v, want success", secondErr)
-				}
-				if got := storedBytes(t, storage, key); got != want {
-					t.Errorf("stored %q, want %q", got, want)
-				}
-			})
-		}
-	}
-}
-
-// A put whose request ends while it waits for the key fails and writes
-// nothing.
-func TestServers_WaitingPutEndsWithItsRequest(t *testing.T) {
-	const key = "race/snap"
-	storage := newOverlapStorage(t)
-	close(storage.release)
-	puts := allPuts(t, storage, gateAuthorizer{gated: make(chan struct{}, 64)})
-	unlock, err := objstore.LockKey(context.Background(), key)
-	if err != nil {
-		t.Fatalf("LockKey: %v", err)
-	}
-	defer unlock()
-	for name, put := range puts {
-		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-			defer cancel()
-			if err := put(ctx, key, "late"); err == nil || errors.Is(err, errPutForbidden) {
-				t.Errorf("put = %v, want the end of its context", err)
-			}
-		})
-	}
-	noSecondWrite(t, storage)
-	if found, err := storage.Exists(context.Background(), key); err != nil || found {
-		t.Errorf("Exists = %v, %v; want nothing stored", found, err)
-	}
-}
-
-// A backend that panics does not leave the key locked.
-func TestServers_PanicReleasesTheKey(t *testing.T) {
-	storage := newOverlapStorage(t)
-	storage.panics = true
-	close(storage.release)
-	authz := gateAuthorizer{gated: make(chan struct{}, 64)}
-	for name, put := range map[string]putFunc{
-		"rest": restPut(t, storage, authz),
-		"quic": quicPut(t, authz),
-		"unix": unixPut(authz),
-	} {
-		t.Run(name, func(t *testing.T) {
-			func() {
-				defer func() { _ = recover() }() // REST recovers by itself
-				_ = put(context.Background(), name, "data")
-			}()
-			await(t, storage.writing, "the write")
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			unlock, err := objstore.LockKey(ctx, name)
-			if err != nil {
-				t.Fatalf("LockKey after the panic: %v", err)
-			}
-			unlock()
-		})
-	}
 }
