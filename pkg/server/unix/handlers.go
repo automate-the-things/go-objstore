@@ -250,6 +250,14 @@ func (h *Handler) handlePut(ctx context.Context, req *Request) *Response {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
+	// Hold the key until the write has returned, so that no other put lands
+	// between the overwrite check and the write.
+	unlock, err := objstore.LockKey(ctx, h.keyRef(params.Key))
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+	defer unlock()
+
 	if denied := h.authorizeOverwrite(ctx, req, params.Key); denied != nil {
 		return denied
 	}

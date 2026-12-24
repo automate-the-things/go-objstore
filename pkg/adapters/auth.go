@@ -432,8 +432,9 @@ func NewRBACAuthorizer(rolePermissions map[string][]string) *RBACAuthorizer {
 // fails closed and writes nothing. A nil authorizer allows everything,
 // matching the servers' NoOpAuthorizer default.
 //
-// The lookup and the write are two steps: a key created by another client
-// between them can still be overwritten.
+// The lookup only decides for the write when nothing can create the key between
+// them: the caller must hold the key's lock (objstore.LockKey) from before this
+// call until the write has returned.
 func AuthorizeOverwrite(ctx context.Context, authz Authorizer, principal *Principal, resource string, exists func(context.Context) (bool, error)) error {
 	if authz == nil {
 		return nil

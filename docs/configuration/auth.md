@@ -63,9 +63,13 @@ A role grants actions only. It has no bucket, prefix or key scope: an
 identity with `write` may write any key, and one with `delete` may delete
 any key. `write` creates an object and updates an object's metadata. A put to a key
 that already exists needs `overwrite` as well as `write`, so a role without
-`overwrite` cannot replace an object's bytes. The server checks whether the
-key exists just before the write; a key that another client creates between
-that check and the write can still be overwritten. `*` includes `overwrite`.
+`overwrite` cannot replace an object's bytes. `*` includes `overwrite`.
+
+The check whether the key exists and the write are one step within one server
+process, on all transports together. Separate server processes on the same
+storage are not covered: a key that one creates between the check and the write
+of another can still be overwritten. A put holds its key until it ends, so
+another put to the same key waits for it.
 
 `UpdateMetadata` still needs only `write`. MCP over stdio without
 `EnforceStdioAuthz` skips the overwrite check, as it skips the gate.
