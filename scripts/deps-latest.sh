@@ -14,11 +14,12 @@
 # its version and its reason, and only while go.mod and go.sum are as they were at
 # the start: an edit made during the run stays, and the run fails. After a failure
 # the two files are as they were, with such an edit. A file that cannot be put
-# back is kept, and the error names its path.
+# back is kept, and the error names its path. A file with no new content is not
+# replaced. A name is never empty: a new file replaces the old one in one step.
 #
 # One run at a time: the directory .deps-latest.lock is the lock. A killed run can
-# leave it behind; remove it by hand when no run is active. If go.mod or go.sum is
-# missing then, it is the .live file in the directory .deps-latest.*.
+# leave it behind; remove it by hand when no run is active. If only one of the two
+# files is new then, the old one is the .live file in the directory .deps-latest.*.
 set -eu
 
 die() {
@@ -37,8 +38,8 @@ for file in go.mod go.sum; do
 done
 [ -f go.mod ] && [ -r go.mod ] || die "go.mod: cannot read it"
 
-# The lock and the copies are beside the originals, so that mv and ln move a file
-# in one step. The go command ignores a directory whose name starts with a dot.
+# The lock and the copies are beside the originals, so that mv replaces a file in
+# one step and ln can link it. The go command ignores a directory whose name starts with a dot.
 lock=./.deps-latest.lock
 tmp=
 trap 'exit 1' HUP INT TERM
@@ -50,13 +51,11 @@ trap 'rm -rf "$tmp" "$lock"' EXIT
 tmp=$(mktemp -d ./.deps-latest.XXXXXX)
 mod=$tmp/go.mod
 
-# The .old copies are the state at the start, also of the files go works on. The
-# files are put in place with ln at the end, so stop now if it cannot link them.
+# The .old copies are the state at the start, also of the files go works on.
 for file in go.mod go.sum; do
   [ -f "$file" ] || continue
   cp -p "$file" "$tmp/$file.old"
   cp -p "$tmp/$file.old" "$tmp/$file"
-  ln "$file" "$tmp/$file.link" || die "cannot make a hard link to $file"
 done
 
 # Each entry is path@version@kind. The kind is local for a module replaced by a
@@ -116,51 +115,63 @@ for file in go.mod go.sum; do
   [ ! -f "$tmp/$file" ] || cp -p "$tmp/$file" "$tmp/$file.new"
 done
 
-# present PATH: succeeds when PATH is there, also as a link to a missing file. A
-# relative link has no target once it is moved into $tmp.
+# present PATH: succeeds when PATH is there, also as a link to a missing file.
 present() {
   [ -e "$1" ] || [ -L "$1" ]
 }
 
-# as_before FILE: succeeds when FILE, moved aside to .live, is as at the start. A
+# changes FILE: succeeds when the run has another content for FILE, or adds or
+# removes it.
+changes() {
+  if [ -f "$tmp/$1.old" ] && [ -f "$tmp/$1" ]; then
+    ! cmp -s "$tmp/$1.old" "$tmp/$1"
+  else
+    [ -f "$tmp/$1.old" ] || [ -f "$tmp/$1" ]
+  fi
+}
+
+# as_before FILE PATH: succeeds when PATH is as FILE was at the start. A symbolic
 # link is not: the script starts only without one.
 as_before() {
   if [ -f "$tmp/$1.old" ]; then
-    [ ! -L "$tmp/$1.live" ] && cmp -s "$tmp/$1.old" "$tmp/$1.live"
+    [ ! -L "$2" ] && cmp -s "$tmp/$1.old" "$2"
   else
-    ! present "$tmp/$1.live"
+    ! present "$2"
   fi
 }
 
-# link_back COPY FILE: puts COPY, a file or a link in $tmp, in place as FILE.
-link_back() {
-  ln "$tmp/$1" "$2" && { [ ! -L "$tmp/$1" ] || [ -L "$2" ]; }
+# untouched FILE: succeeds when FILE is as at the start, and still the file that
+# .live links to, if there is a .live.
+untouched() {
+  as_before "$1" "$1" || return 1
+  ! present "$tmp/$1.live" || [ "$1" -ef "$tmp/$1.live" ]
+}
+
+# in_place FILE: succeeds when FILE is as the script leaves it.
+in_place() {
+  if [ -f "$tmp/$1" ]; then
+    [ ! -L "$1" ] && cmp -s "$tmp/$1" "$1"
+  else
+    ! present "$1"
+  fi
 }
 
 # put_back FILE: undoes what the script did to FILE, but leaves an edit in it. It
-# adds to kept what is then only in $tmp. The ln of GNU and of BusyBox on Linux
-# links to a symbolic link itself, so a link comes back with its target. Another
-# ln can follow it, and then the link is kept.
+# adds to kept what is then only in $tmp.
 put_back() {
-  case $placed in *" $1 "*) _new=yes ;; *) _new= ;; esac
-  if [ -n "$_new" ]; then
-    if mv -f "$1" "$tmp/$1.undo"; then
-      if [ -L "$tmp/$1.undo" ] || ! cmp -s "$tmp/$1" "$tmp/$1.undo"; then
-        link_back "$1.undo" "$1" || kept="$kept; the edited $1 is $tmp/$1.undo"
-      fi
-    elif present "$1"; then
-      kept="$kept; the new $1 is in place"
-    fi
+  case $placed in *" $1 "*) ;; *) return 0 ;; esac
+  if in_place "$1"; then
+    if [ -f "$tmp/$1.live" ]; then
+      mv -f "$tmp/$1.live" "$1"
+    else
+      rm -f "$1"
+    fi && return 0
+    kept="$kept; the new $1 is in place"
+  elif ! present "$1"; then
+    [ -f "$tmp/$1.live" ] || return 0
+    ! ln "$tmp/$1.live" "$1" || return 0
   fi
-  present "$tmp/$1.live" || return 0
-  if ! present "$1" && link_back "$1.live" "$1"; then
-    return 0
-  fi
-  # Another file is there. It replaces the old one, but not an edit of that, and
-  # an edit of the new file does not have the old content.
-  if ! present "$1" || [ -n "$_new" ] || ! as_before "$1"; then
-    kept="$kept; the old $1 is $tmp/$1.live"
-  fi
+  [ ! -f "$tmp/$1.live" ] || kept="$kept; the old $1 is $tmp/$1.live"
 }
 
 # undo MESSAGE: puts both files back and stops.
@@ -172,33 +183,51 @@ undo() {
   die "$1$kept"
 }
 
-# Each file is moved aside before it is compared, so that no program can change
-# it after that under its name, and ln does not replace a file made meanwhile.
-# From here a signal must not stop the script between the two files.
+# edited FILE: stops because another program changed FILE.
+edited() {
+  undo "$1 changed during the run; run it again"
+}
+
+# The hard link .live keeps the old file when its name gets the new one, and it
+# shows what a program writes to the old file. All files are checked before the
+# first is replaced. From here a signal must not stop the script between the two.
 trap '' HUP INT TERM
 placed=
 for file in go.mod go.sum; do
-  if present "$file"; then
-    mv -f "$file" "$tmp/$file.live" || undo "cannot replace $file"
-  fi
-  as_before "$file" || undo "$file changed during the run; run it again"
-done
-for file in go.sum go.mod; do
-  if [ -f "$tmp/$file.new" ] && ln "$tmp/$file.new" "$file"; then
-    placed="$placed $file "
-  elif present "$file"; then
-    undo "$file changed during the run; run it again"
-  elif [ -f "$tmp/$file.new" ]; then
-    undo "cannot replace $file"
+  if [ -f "$tmp/$file.old" ] && changes "$file"; then
+    ln "$file" "$tmp/$file.live" || {
+      untouched "$file" || edited "$file"
+      undo "cannot replace $file"
+    }
   fi
 done
-# A program that had the old file open before the move can still write to it, and
-# the first new file can change while the second is put in place.
 for file in go.mod go.sum; do
-  as_before "$file" || undo "$file changed during the run; run it again"
-  if [ -f "$tmp/$file" ]; then
-    [ ! -L "$file" ] && cmp -s "$tmp/$file" "$file"
+  untouched "$file" || edited "$file"
+done
+# A short time remains between the last check of a name and its replacement or
+# removal, here and in put_back. A file that another program puts under the name
+# in that time is lost. A write to the old file is not: it is in .live.
+for file in go.sum go.mod; do
+  changes "$file" || continue
+  untouched "$file" || edited "$file"
+  if [ ! -f "$tmp/$file" ]; then
+    rm -f "$file"
+  elif [ -f "$tmp/$file.old" ]; then
+    mv -f "$tmp/$file.new" "$file"
   else
-    ! present "$file"
-  fi || undo "$file changed during the run; run it again"
+    # Without an old file, ln refuses one made meanwhile.
+    ln "$tmp/$file.new" "$file"
+  fi || {
+    untouched "$file" || edited "$file"
+    undo "cannot replace $file"
+  }
+  placed="$placed $file "
+done
+# A program that had the old file open can still write to it, and the first new
+# file can change while the second is put in place.
+for file in go.mod go.sum; do
+  if [ -f "$tmp/$file.live" ]; then
+    as_before "$file" "$tmp/$file.live" || edited "$file"
+  fi
+  in_place "$file" || edited "$file"
 done
