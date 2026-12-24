@@ -453,9 +453,32 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 	}
 }
 
-// applyLocalPolicies applies lifecycle policies to local storage.
+// applyLocalPolicies applies lifecycle policies to local storage. It deletes
+// only the revision it listed, so an object a server replaces meanwhile stays.
+// Delete policies on a storage without common.ConditionalDeleter are left out
+// before the listing and named in the error, which wraps
+// common.ErrNotSupported.
 func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
 	ctxBg := context.Background()
+
+	deleter, deletes := ctx.Storage.(common.ConditionalDeleter)
+	var applicable []common.LifecyclePolicy
+	var leftOut []string
+	for _, policy := range common.EnforceablePolicies(ctxBg, policies) {
+		if policy.Action == "delete" && !deletes {
+			leftOut = append(leftOut, policy.ID)
+			continue
+		}
+		applicable = append(applicable, policy)
+	}
+	var leftOutErr error
+	if len(leftOut) > 0 {
+		leftOutErr = fmt.Errorf("%w: backend %q cannot delete an object only while it is the revision listed, so these lifecycle policies were not applied: %q",
+			common.ErrNotSupported, ctx.Config.Backend, leftOut)
+	}
+	if len(applicable) == 0 {
+		return leftOutErr
+	}
 
 	// List all objects
 	opts := &common.ListOptions{
@@ -467,7 +490,7 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 	}
 
 	// Apply each policy
-	for _, policy := range common.EnforceablePolicies(ctxBg, policies) {
+	for _, policy := range applicable {
 		for _, obj := range result.Objects {
 			// Check if object matches policy prefix
 			if !strings.HasPrefix(obj.Key, policy.Prefix) {
@@ -491,7 +514,8 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 			// Apply action
 			switch policy.Action {
 			case "delete":
-				if err := ctx.Storage.DeleteWithContext(ctxBg, obj.Key); err != nil {
+				err := deleter.DeleteIfUnmodified(ctxBg, obj.Key, obj.Metadata.LastModified)
+				if err != nil && !errors.Is(err, common.ErrObjectChanged) {
 					// Log error but continue with other objects
 					fmt.Fprintf(os.Stderr, "Error deleting %s: %v\n", obj.Key, err)
 				}
@@ -505,7 +529,7 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 		}
 	}
 
-	return nil
+	return leftOutErr
 }
 
 // ageConfirmed reports whether obj still has the age the listing showed. Local

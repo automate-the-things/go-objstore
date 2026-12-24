@@ -106,6 +106,15 @@ func (m *mockStorage) DeleteWithContext(ctx context.Context, key string) error {
 	return nil
 }
 
+// DeleteIfUnmodified implements common.ConditionalDeleter, the only delete a
+// local lifecycle pass uses.
+func (m *mockStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if md, ok := m.metadata[key]; ok && !md.LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.DeleteWithContext(ctx, key)
+}
+
 func (m *mockStorage) Exists(ctx context.Context, key string) (bool, error) {
 	_, exists := m.data[key]
 	return exists, nil
