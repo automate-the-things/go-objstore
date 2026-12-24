@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -174,6 +175,72 @@ func TestApplyPolicies_ArchiveDestinationWithOnlyPut(t *testing.T) {
 }
 
 // flipFactory gives an encrypter that inverts every bit.
+// passWarnings runs one pass over backend and returns its result, how many
+// warnings named a policy as not applied, and its error.
+func passWarnings(t *testing.T, backend common.Storage) (*ApplyPoliciesResult, int, error) {
+	t.Helper()
+	var logged bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(previous)
+	result, err := applyTo(t, backend)
+	return result, strings.Count(logged.String(), "Lifecycle policy not applied"), err
+}
+
+// TestApplyPolicies_ArchiveWithoutDestination: an archive policy without a
+// destination is named in the error and logged once, also when none of its
+// objects is due. Its objects stay and the other policy is applied.
+func TestApplyPolicies_ArchiveWithoutDestination(t *testing.T) {
+	for name, retention := range map[string]time.Duration{"objects due": 1, "no object due": time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			store := &countingLocal{Local: openLocal(t, t.TempDir())}
+			fill(t, store, []common.LifecyclePolicy{
+				{ID: "keep-copy", Prefix: "data/", Retention: retention, Action: "archive"},
+				{ID: "expire", Prefix: "logs/", Retention: 1, Action: "delete"},
+			}, "data/a", "data/b", "logs/a")
+
+			result, warnings, err := passWarnings(t, store)
+			wantNotSupported(t, err, "keep-copy")
+			if strings.Contains(err.Error(), "expire") {
+				t.Errorf("error %q names the policy that was applied", err)
+			}
+			if result == nil || result.PoliciesCount != 2 || result.ObjectsProcessed != 1 {
+				t.Errorf("result = %+v, want two policies and one object", result)
+			}
+			if store.archives != 0 || warnings != 1 {
+				t.Errorf("%d archive calls and %d warnings, want 0 and 1", store.archives, warnings)
+			}
+			wantStored(t, store, map[string]bool{"data/a": true, "data/b": true, "logs/a": false})
+		})
+	}
+}
+
+// TestApplyPolicies_DestinationLostDuringPass: a policy that loses its
+// destination while the pass lists ends there, named and logged once.
+func TestApplyPolicies_DestinationLostDuringPass(t *testing.T) {
+	store, archiver := openLocal(t, t.TempDir()), &recordingArchiver{}
+	policy := common.LifecyclePolicy{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver}
+	fill(t, store, []common.LifecyclePolicy{policy}, "data/a", "data/b")
+
+	result, warnings, err := passWarnings(t, &listedHook{Local: store, listed: func() {
+		if err := store.RemovePolicy(policy.ID); err != nil {
+			t.Error(err)
+		}
+		policy.Destination = nil
+		if err := store.AddPolicy(policy); err != nil {
+			t.Error(err)
+		}
+	}})
+	wantNotSupported(t, err, "keep-copy")
+	if strings.Count(err.Error(), "keep-copy") != 1 || warnings != 1 {
+		t.Errorf("error = %q with %d warnings, want the policy named once and 1", err, warnings)
+	}
+	if result == nil || result.ObjectsProcessed != 0 || len(archiver.keys) != 0 {
+		t.Errorf("result = %+v, archived %v, want nothing", result, archiver.keys)
+	}
+	wantStored(t, store, map[string]bool{"data/a": true, "data/b": true})
+}
+
 type flipFactory struct{}
 
 func (flipFactory) DefaultKeyID() string                          { return "flip" }

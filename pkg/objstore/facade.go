@@ -661,11 +661,13 @@ type PolicyActionError func(key, action string, err error)
 //
 // A delete policy needs a backend that is a common.ConditionalDeleter, an
 // archive policy one that is a common.ConditionalArchiver. On any other backend
-// the policy is left out before the listing. A policy whose first action
-// answers common.ErrNotSupported, such as an archive to a destination that
-// cannot be read back, ends there. In both cases the pass applies the other
-// policies and returns its counts together with an error that wraps
-// common.ErrNotSupported and names the backend and those policies.
+// the policy is left out before the listing, and so is an archive policy
+// without a destination, which is logged. A policy whose first action answers
+// common.ErrNotSupported, such as an archive to a destination that cannot be
+// read back, or that loses its destination during the pass, ends there. In all
+// these cases the pass applies the other policies and returns its counts
+// together with an error that wraps common.ErrNotSupported and names the
+// backend and those policies.
 //
 // An action that answers common.ErrUnavailable stops the whole pass, which
 // returns its counts so far and that error: the next object would only wait for
@@ -682,7 +684,7 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		return nil, err
 	}
 	result := &ApplyPoliciesResult{PoliciesCount: len(policies)}
-	policies, leftOut := applicablePolicies(backend, common.EnforceablePolicies(ctx, policies))
+	policies, leftOut := applicablePolicies(ctx, backend, common.EnforceablePolicies(ctx, policies))
 	if len(policies) == 0 {
 		return result, leftOutError(backendName, leftOut)
 	}
@@ -766,7 +768,8 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 			actErr = deleteIfUnmodified(ctx, backend, a.key, &a.seen)
 		case "archive":
 			if policy.Destination == nil {
-				continue
+				actErr = errNoArchiveDestination
+				break
 			}
 			actErr = archiveIfUnmodified(ctx, backend, a.key, &a.seen, policy.Destination)
 		default:
@@ -781,9 +784,7 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 			return result, fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, actErr)
 		}
 		if errors.Is(actErr, common.ErrNotSupported) {
-			slog.WarnContext(ctx, "Lifecycle policy not applied, its objects stay",
-				slog.String("policy_id", a.policy.ID),
-				slog.String("error", actErr.Error()))
+			warnNotApplied(ctx, a.policy.ID, actErr)
 			ended[a.policy.ID] = true
 			leftOut = append(leftOut, a.policy.ID)
 			continue
@@ -821,8 +822,9 @@ func policyBackend(backendName string) (common.Storage, error) {
 // storage and the IDs of those it cannot. An action needs a condition that
 // names the revision: common.ConditionalDeleter for a delete and
 // common.ConditionalArchiver for an archive. An ETag is no such condition,
-// since on some backends it names the content only.
-func applicablePolicies(storage common.Storage, policies []common.LifecyclePolicy) (applicable []common.LifecyclePolicy, leftOut []string) {
+// since on some backends it names the content only. An archive policy without a
+// destination cannot be applied either, and is logged.
+func applicablePolicies(ctx context.Context, storage common.Storage, policies []common.LifecyclePolicy) (applicable []common.LifecyclePolicy, leftOut []string) {
 	_, deletes := storage.(common.ConditionalDeleter)
 	_, archives := storage.(common.ConditionalArchiver)
 	for i := range policies {
@@ -831,19 +833,37 @@ func applicablePolicies(storage common.Storage, policies []common.LifecyclePolic
 			leftOut = append(leftOut, policies[i].ID)
 			continue
 		}
+		if action == "archive" && policies[i].Destination == nil {
+			warnNotApplied(ctx, policies[i].ID, errNoArchiveDestination)
+			leftOut = append(leftOut, policies[i].ID)
+			continue
+		}
 		applicable = append(applicable, policies[i])
 	}
 	return applicable, leftOut
 }
 
+// errNoArchiveDestination is why an archive policy without a destination is not
+// applied. A policy file does not keep the destination, so a policy read from
+// one has none until it is added again.
+var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destination", common.ErrNotSupported)
+
+// warnNotApplied logs that a pass does not apply the policy, or ends it.
+func warnNotApplied(ctx context.Context, policyID string, reason error) {
+	slog.WarnContext(ctx, "Lifecycle policy not applied, its objects stay",
+		slog.String("policy_id", policyID),
+		slog.String("error", reason.Error()))
+}
+
 // leftOutError reports the policies a pass did not apply because the backend, or
-// the destination of an archive, lacks the capability they need. It is nil when there are none, and otherwise wraps
-// common.ErrNotSupported.
+// the destination of an archive, lacks the capability they need, or because an
+// archive has no destination. It is nil when there are none, and otherwise
+// wraps common.ErrNotSupported.
 func leftOutError(backendName string, policyIDs []string) error {
 	if len(policyIDs) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: backend %q cannot delete, or archive with a verified copy, only the revision listed, so these lifecycle policies were not applied: %q",
+	return fmt.Errorf("%w: backend %q cannot delete, or archive with a verified copy, only the revision listed, or an archive has no destination, so these lifecycle policies were not applied: %q",
 		common.ErrNotSupported, backendLabel(backendName), policyIDs)
 }
 
