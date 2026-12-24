@@ -175,11 +175,18 @@ if [ "${1:-}" = --held ]; then
 fi
 
 # go env gives the value of the go env file when the environment has none, and
-# the built-in default when neither has one.
+# the built-in default when neither has one. Both can be the same text, so only
+# the file tells whether the caller asked for the direct fetch.
 proxy=${GOPROXY:-}
 if [ -z "$proxy" ]; then
   proxy=$(GOTOOLCHAIN=local "$go" env GOPROXY) || die "go env GOPROXY failed"
-  case $proxy in https://proxy.golang.org,direct) proxy= ;; esac
+  if [ "$proxy" = https://proxy.golang.org,direct ]; then
+    goenv=$(GOTOOLCHAIN=local "$go" env GOENV) || die "go env GOENV failed"
+    case $goenv in
+      '' | off) proxy= ;;
+      *) grep -q '^GOPROXY=' -- "$goenv" 2>/dev/null || proxy= ;;
+    esac
+  fi
 fi
 case $proxy in '' | off) proxy=https://proxy.golang.org ;; esac
 GOPROXY=$proxy
