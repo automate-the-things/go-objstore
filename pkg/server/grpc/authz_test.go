@@ -521,12 +521,65 @@ func TestPut_SameTypeOtherPolicy(t *testing.T) {
 	for putName, put := range puts {
 		t.Run(putName, func(t *testing.T) {
 			store := servertest.NewLocal(t, t.TempDir())
-			client := startOwnServer(t, store, resourceAuthorizer{allow: writeObjectOnly},
+			client := startOwnServer(t, store, resourceAuthorizer{allow: func(string, string) bool { return false }},
 				resourceAuthorizer{allow: func(string, string) bool { return true }})
 			if err := put(client, "new", "body"); status.Code(err) != codes.PermissionDenied {
 				t.Errorf("put = %v, want PermissionDenied", err)
 			}
 			conditionaltest.RequireAbsent(t, store, "new")
 		})
+	}
+}
+
+// TestPut_OwnServerResourcePolicy: on the application's own grpc.Server an
+// authorizer that Go cannot compare is asked about write on the resource the
+// interceptors ask about, and about overwrite on the key.
+func TestPut_OwnServerResourcePolicy(t *testing.T) {
+	allowAll := func(string, string) bool { return true }
+	overwriteOld := func(action, resource string) bool {
+		return action == adapters.ActionOverwrite && resource == "old"
+	}
+	writeAndOverwriteOld := func(action, resource string) bool {
+		return writeObjectOnly(action, resource) || overwriteOld(action, resource)
+	}
+	for _, tt := range []struct {
+		name              string
+		server, installed func(action, resource string) bool
+		wantNew, wantOld  codes.Code
+	}{
+		{"write", writeObjectOnly, writeObjectOnly, codes.OK, codes.AlreadyExists},
+		{"write and overwrite", writeAndOverwriteOld, writeAndOverwriteOld, codes.OK, codes.OK},
+		{"no write", overwriteOld, overwriteOld, codes.PermissionDenied, codes.PermissionDenied},
+		{"write, interceptor allows all", writeObjectOnly, allowAll, codes.OK, codes.AlreadyExists},
+		{"no write, interceptor allows all", overwriteOld, allowAll, codes.PermissionDenied, codes.PermissionDenied},
+	} {
+		for putName, put := range puts {
+			t.Run(tt.name+"/"+putName, func(t *testing.T) {
+				store := servertest.NewLocal(t, t.TempDir())
+				if err := store.PutWithMetadata(context.Background(), "old", strings.NewReader("original"),
+					&common.Metadata{ContentType: servertest.ContentType}); err != nil {
+					t.Fatalf("seed: %v", err)
+				}
+				client := startOwnServer(t, store, resourceAuthorizer{allow: tt.server}, resourceAuthorizer{allow: tt.installed})
+
+				if err := put(client, "new", "body"); status.Code(err) != tt.wantNew {
+					t.Errorf("put new key = %v, want %v", err, tt.wantNew)
+				}
+				if tt.wantNew == codes.OK {
+					conditionaltest.RequireObject(t, store, "new", "body", servertest.ContentType)
+				} else {
+					conditionaltest.RequireAbsent(t, store, "new")
+				}
+
+				if err := put(client, "old", "replaced"); status.Code(err) != tt.wantOld {
+					t.Errorf("put existing key = %v, want %v", err, tt.wantOld)
+				}
+				old := "original"
+				if tt.wantOld == codes.OK {
+					old = "replaced"
+				}
+				conditionaltest.RequireObject(t, store, "old", old, servertest.ContentType)
+			})
+		}
 	}
 }
