@@ -1482,6 +1482,15 @@ func (a *archiveErrStoragePolicy) Archive(key string, destination common.Archive
 	return errors.New("archive failed during policy application")
 }
 
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (a *archiveErrStoragePolicy) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := a.MockStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return a.Archive(key, dst)
+}
+
 func TestHandleApplyPoliciesArchiveWithDestinationError(t *testing.T) {
 	storage := &archiveErrStoragePolicy{MockStorage: NewMockStorage()}
 	storage.objects["logs/old.txt"] = []byte("data")

@@ -217,6 +217,15 @@ func (s *archiveMockStorage) Archive(key string, dst common.Archiver) error {
 	return nil
 }
 
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (s *archiveMockStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := s.mockLifecycleStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return s.Archive(key, dst)
+}
+
 func TestApplyPolicies_ArchiveAction(t *testing.T) {
 	base := newMockLifecycleStorage()
 	arcStorage := &archiveMockStorage{mockLifecycleStorage: base}
@@ -1308,6 +1317,15 @@ type archiveErrorStorage struct {
 
 func (s *archiveErrorStorage) Archive(key string, dst common.Archiver) error {
 	return errors.New("archive backend unavailable")
+}
+
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (s *archiveErrorStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := s.mockLifecycleStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return s.Archive(key, dst)
 }
 
 func TestApplyPolicies_ArchiveError_Continues(t *testing.T) {

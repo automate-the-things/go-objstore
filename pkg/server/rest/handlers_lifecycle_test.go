@@ -106,6 +106,19 @@ func (m *mockLifecycleStorage) ListWithOptions(ctx context.Context, opts *common
 	return m.MockStorage.ListWithOptions(ctx, opts)
 }
 
+// ArchiveIfUnmodified implements common.ConditionalArchiver, the only archive a
+// lifecycle pass makes.
+func (m *mockLifecycleStorage) ArchiveIfUnmodified(_ context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	obj, exists := m.objects[key]
+	if !exists {
+		return common.ErrKeyNotFound
+	}
+	if obj.metadata == nil || !obj.metadata.LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.Archive(key, destination)
+}
+
 // DeleteIfUnmodified implements common.ConditionalDeleter, the only delete a
 // lifecycle pass makes.
 func (m *mockLifecycleStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
