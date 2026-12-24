@@ -262,7 +262,7 @@ What follows from this:
 - An archive is not atomic. If a pass stops between the copy and the removal, the object is in both places, and the next pass copies it again.
 - An object that is replaced during the copy stays. The destination then holds the old revision.
 - The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
-- The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass skips it without a warning.
+- The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
 - The destination must not be the store itself.
 
 A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object.

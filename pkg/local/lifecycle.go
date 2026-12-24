@@ -219,9 +219,10 @@ func (l *Local) logUnknownAge(key string, err error) {
 // platform has no store lock, nothing is deleted or archived and that is
 // logged once.
 //
-// An archive policy whose destination cannot be read back is left out of the
-// pass with one warning: its objects could never be removed, so every pass
-// would copy them again.
+// An archive policy without a destination, or with one that cannot be read
+// back, is left out of the pass with one warning and its objects stay. Without
+// a destination there is nowhere to copy them. Without the read back they could
+// never be removed, so every pass would copy them again.
 func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleManager) {
 	// Uploads past their expiry are dropped on the same schedule as the
 	// retention policies.
@@ -240,8 +241,12 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 	}
 
 	for _, policy := range common.EnforceablePolicies(ctx, policies) {
-		if policy.Action == actionArchive && policy.Destination != nil {
-			if _, err := readBackOf(policy.Destination); err != nil {
+		if policy.Action == actionArchive {
+			err := errNoArchiveDestination
+			if policy.Destination != nil {
+				_, err = readBackOf(policy.Destination)
+			}
+			if err != nil {
 				l.logNoReadBack(policy.ID, err)
 				continue
 			}
@@ -284,9 +289,10 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			l.logLifecycle(slog.LevelError, "lifecycle: expired objects kept, the store lock was not obtained", unlocked.err,
 				adapters.Field{Key: fieldKey, Value: unlocked.key})
 			return
-		case errors.As(err, &noReadBack):
-			// The policy got this destination after the pass began.
-			l.logNoReadBack(policy.ID, noReadBack)
+		case errors.As(err, &noReadBack), errors.Is(err, errNoArchiveDestination):
+			// The policy got this destination, or lost its own, after the
+			// pass began.
+			l.logNoReadBack(policy.ID, err)
 		}
 	}
 }
@@ -328,7 +334,7 @@ func (l *Local) expireObject(ctx context.Context, root *os.Root, key string, jud
 		return l.expireLocked(ctx, key, judged)
 	case actionArchive:
 		if held.Destination == nil {
-			return nil
+			return errNoArchiveDestination
 		}
 		// archiveRevision takes the key's lock itself.
 		unlock()
@@ -416,7 +422,12 @@ func readBackOf(destination common.Archiver) (archiveReadBack, error) {
 	return readBack, nil
 }
 
-// logNoReadBack reports an archive policy the pass leaves out.
+// errNoArchiveDestination is why the pass leaves out an archive policy that has
+// no destination.
+var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destination", common.ErrNotSupported)
+
+// logNoReadBack reports an archive policy the pass leaves out, because it has
+// no destination or one that cannot be read back.
 func (l *Local) logNoReadBack(policyID string, err error) {
 	l.logLifecycle(slog.LevelWarn, "lifecycle: archive policy left out, its objects stay in the store", err,
 		adapters.Field{Key: "policy_id", Value: policyID})
