@@ -41,39 +41,49 @@ func (s storageFSAdaptable) Rename(src, dst string) error { return s.fs.Rename(s
 // backend refuses ".tmp-" keys) can add and remove policies, and they
 // persist across a new manager.
 func TestPersistentLifecycle_ThroughStorageFS(t *testing.T) {
-	store := new(Local)
-	if err := store.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
-		t.Fatal(err)
+	tests := map[string]struct{ document string }{
+		"first start on an empty store": {},
+		// As a manager that ran before left it.
+		"existing policy document": {document: `{"policies":[]}`},
 	}
-	defer store.Close()
-	// An existing policy document, as a manager that ran before left it.
-	if err := store.Put("policies.json", strings.NewReader(`{"policies":[]}`)); err != nil {
-		t.Fatal(err)
-	}
-	fsys := common.NewFileSystemAdapter(storageFSAdaptable{fs: storagefs.New(store)})
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			store := new(Local)
+			if err := store.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			if tt.document != "" {
+				if err := store.Put("policies.json", strings.NewReader(tt.document)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			fsys := common.NewFileSystemAdapter(storageFSAdaptable{fs: storagefs.New(store)})
 
-	lm, err := common.NewPersistentLifecycleManager(fsys, "policies.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"a", "b"} {
-		if err := lm.AddPolicy(common.LifecyclePolicy{ID: id, Prefix: id + "/", Retention: time.Hour, Action: "delete"}); err != nil {
-			t.Fatalf("AddPolicy(%s): %v", id, err)
-		}
-	}
-	if err := lm.RemovePolicy("a"); err != nil {
-		t.Fatalf("RemovePolicy(a): %v", err)
-	}
+			lm, err := common.NewPersistentLifecycleManager(fsys, "policies.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []string{"a", "b"} {
+				if err := lm.AddPolicy(common.LifecyclePolicy{ID: id, Prefix: id + "/", Retention: time.Hour, Action: "delete"}); err != nil {
+					t.Fatalf("AddPolicy(%s): %v", id, err)
+				}
+			}
+			if err := lm.RemovePolicy("a"); err != nil {
+				t.Fatalf("RemovePolicy(a): %v", err)
+			}
 
-	reloaded, err := common.NewPersistentLifecycleManager(fsys, "policies.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	policies, err := reloaded.GetPolicies()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(policies) != 1 || policies[0].ID != "b" {
-		t.Fatalf("policies after reload = %+v, want only b", policies)
+			reloaded, err := common.NewPersistentLifecycleManager(fsys, "policies.json")
+			if err != nil {
+				t.Fatal(err)
+			}
+			policies, err := reloaded.GetPolicies()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(policies) != 1 || policies[0].ID != "b" {
+				t.Fatalf("policies after reload = %+v, want only b", policies)
+			}
+		})
 	}
 }
