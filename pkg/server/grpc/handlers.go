@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -453,6 +454,12 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 			adapters.Field{Key: fieldError, Value: err.Error()},
 		)
 	})
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if result != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		return nil, status.Error(codes.Unimplemented, err.Error())
+	}
 	if err != nil {
 		return nil, mapError(err)
 	}
