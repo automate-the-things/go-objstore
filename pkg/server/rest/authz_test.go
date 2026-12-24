@@ -160,8 +160,9 @@ func TestPutObject_WriteOnly(t *testing.T) {
 }
 
 // newRESTPut returns the put of a router that serves the facade's backend
-// named backend ("" is the default) to a caller with servertest.Role.
-func newRESTPut(t *testing.T, backend string, authz adapters.Authorizer) func(key string, body io.Reader) string {
+// named backend ("" is the default) to a caller with servertest.Role. Each of
+// authz gets an AuthorizationMiddleware of its own, in this order.
+func newRESTPut(t *testing.T, backend string, authz ...adapters.Authorizer) func(key string, body io.Reader) string {
 	t.Helper()
 	handler, err := NewHandler(backend)
 	if err != nil {
@@ -170,10 +171,10 @@ func newRESTPut(t *testing.T, backend string, authz adapters.Authorizer) func(ke
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
-	router.Use(
-		AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false),
-		AuthorizationMiddleware(authz, logger, audit, false),
-	)
+	router.Use(AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false))
+	for _, a := range authz {
+		router.Use(AuthorizationMiddleware(a, logger, audit, false))
+	}
 	SetupRoutes(router, handler)
 	return func(key string, body io.Reader) string {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/objects/"+key, body)
@@ -184,6 +185,63 @@ func newRESTPut(t *testing.T, backend string, authz adapters.Authorizer) func(ke
 			return servertest.Stored
 		}
 		return strconv.Itoa(w.Code)
+	}
+}
+
+// TestPutObject_TwoAuthorizers: with two authorization middlewares a put
+// replaces an object only when both policies grant overwrite, in either order.
+func TestPutObject_TwoAuthorizers(t *testing.T) {
+	write := servertest.Authorizer(adapters.ActionWrite)
+	both := servertest.Authorizer(adapters.ActionWrite, adapters.ActionOverwrite)
+	for _, tt := range []struct {
+		name         string
+		first, last  adapters.Authorizer
+		answer, body string
+	}{
+		{"both grant", both, both, servertest.Stored, "replaced"},
+		{"first refuses", write, both, "409", "original"},
+		{"last refuses", both, write, "409", "original"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := servertest.NewLocal(t, t.TempDir())
+			servertest.InitFacade(t, map[string]common.Storage{"main": store})
+			put := newRESTPut(t, "", tt.first, tt.last)
+			if got := put("snap", strings.NewReader("original")); got != servertest.Stored {
+				t.Fatalf("put new key = %q, want %q", got, servertest.Stored)
+			}
+			if got := put("snap", strings.NewReader("replaced")); got != tt.answer {
+				t.Errorf("put existing key = %q, want %q", got, tt.answer)
+			}
+			conditionaltest.RequireObject(t, store, "snap", tt.body, servertest.ContentType)
+		})
+	}
+}
+
+// TestMayOverwrite_Grants: each authorizer is asked about the principal it
+// authorized, also when a later middleware replaced the principal.
+func TestMayOverwrite_Grants(t *testing.T) {
+	first := &adapters.Principal{ID: "first", Roles: []string{"a"}}
+	second := &adapters.Principal{ID: "second", Roles: []string{"b"}}
+	forA := adapters.NewRBACAuthorizer(map[string][]string{"a": {adapters.ActionOverwrite}})
+	forB := adapters.NewRBACAuthorizer(map[string][]string{"b": {adapters.ActionOverwrite}})
+	for _, tt := range []struct {
+		name      string
+		principal *adapters.Principal
+		want      bool
+	}{
+		{"each grants its own principal", second, true},
+		{"the second refuses its principal", first, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPut, "/", nil)
+			c.Set(principalContextKey, second)
+			addAuthzGrant(c, forA, first)
+			addAuthzGrant(c, forB, tt.principal)
+			if got := mayOverwrite(c, "snap"); got != tt.want {
+				t.Errorf("mayOverwrite = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

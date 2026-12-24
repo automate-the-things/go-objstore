@@ -67,6 +67,7 @@ The binaries configure mutual TLS and roles through the `auth.*` keys: [auth.md]
 Each put path asks the authorizer that granted `write` one more question, whether the caller holds `overwrite`, and picks the facade call by the answer. No server checks whether the key exists.
 
 - **gRPC**: `AuthorizationUnaryInterceptor` and `AuthorizationStreamInterceptor` hand their authorizer to the handler, so a policy an application installs with them also decides about `overwrite`. With such a policy next to the server's own authorizer, both must allow the overwrite.
+- **REST**: each `AuthorizationMiddleware` hands its authorizer and the principal it checked to the handler. A router with more than one of them replaces an object only when every one allows the overwrite.
 - **MCP**: `mcp.NewHTTPHandler` authenticates and authorizes each request itself, mounted by `Server.Start` or by an application. A request without a principal is refused. Only stdio without `EnforceStdioAuthz` skips the question.
 
 The answer picks the call:

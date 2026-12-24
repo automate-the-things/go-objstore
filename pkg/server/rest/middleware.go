@@ -16,6 +16,7 @@ package rest
 import (
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -52,10 +53,38 @@ func MetricsMiddleware() gin.HandlerFunc {
 // principal is stored by AuthenticationMiddleware.
 const principalContextKey = "principal"
 
-// authorizerContextKey is the gin context key under which
-// AuthorizationMiddleware leaves its authorizer for the handler's overwrite
-// check.
-const authorizerContextKey = "authorizer"
+// authzGrantsContextKey is the gin context key of the []authzGrant of a request.
+const authzGrantsContextKey = "authz-grants"
+
+// authzGrant records that an AuthorizationMiddleware let principal pass by
+// authorizer.
+type authzGrant struct {
+	authorizer adapters.Authorizer
+	principal  *adapters.Principal
+}
+
+// addAuthzGrant adds a grant to those of the middlewares that ran before.
+func addAuthzGrant(c *gin.Context, authorizer adapters.Authorizer, principal *adapters.Principal) {
+	value, _ := c.Get(authzGrantsContextKey)
+	grants, _ := value.([]authzGrant)
+	c.Set(authzGrantsContextKey, append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal}))
+}
+
+// mayOverwrite reports whether a put to key may replace an object. Every
+// authorizer that let the request pass must allow it, for the principal it
+// authorized: an application can install AuthorizationMiddleware more than
+// once, each with a policy of its own. Without that middleware every put may
+// overwrite.
+func mayOverwrite(c *gin.Context, key string) bool {
+	value, _ := c.Get(authzGrantsContextKey)
+	grants, _ := value.([]authzGrant)
+	for _, g := range grants {
+		if !adapters.MayOverwrite(c.Request.Context(), g.authorizer, g.principal, key) {
+			return false
+		}
+	}
+	return true
+}
 
 // CORSMiddleware handles Cross-Origin Resource Sharing.
 //
@@ -295,7 +324,7 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 			return
 		}
 
-		c.Set(authorizerContextKey, authorizer)
+		addAuthzGrant(c, authorizer, principal)
 		c.Next()
 	}
 }

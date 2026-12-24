@@ -185,16 +185,10 @@ func (h *Handler) putFailed(c *gin.Context, key string, err error) {
 // storeObject makes the storage call of a put to key, whose principal the gate
 // allowed to write. A principal that may overwrite gets the plain put. Any other
 // gets the create-only put: the backend decides whether the key is free, and
-// refuses if it cannot decide that atomically. The authorizer is the one
-// AuthorizationMiddleware applied to this request; without that middleware every
-// put may overwrite.
+// refuses if it cannot decide that atomically.
 func (h *Handler) storeObject(c *gin.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	ctx := c.Request.Context()
-	value, _ := c.Get(principalContextKey)
-	principal, _ := value.(*adapters.Principal)
-	value, _ = c.Get(authorizerContextKey)
-	authorizer, _ := value.(adapters.Authorizer)
-	if adapters.MayOverwrite(ctx, authorizer, principal, key) {
+	if mayOverwrite(c, key) {
 		return objstore.PutWithMetadata(ctx, h.keyRef(key), data, metadata)
 	}
 	err := objstore.PutIfAbsent(ctx, h.keyRef(key), data, metadata)

@@ -25,3 +25,5 @@
 - On gRPC, an authorizer installed with `AuthorizationUnaryInterceptor` or
   `AuthorizationStreamInterceptor` also decides about `overwrite`. Next to the
   server's own authorizer, both must allow it (#238).
+- On REST, a router with more than one `AuthorizationMiddleware` replaces an
+  object only when every authorizer allows `overwrite` (#238).
