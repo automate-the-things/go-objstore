@@ -189,6 +189,9 @@ func TestValidateKey_ReservedNames(t *testing.T) {
 		// Policy files at the top level.
 		common.LifecyclePolicyFile,
 		common.ReplicationPolicyFile,
+		// The store's lock file at the top level.
+		common.StoreLockName,
+		"./" + common.StoreLockName,
 		// ./ prefixed.
 		"./" + common.LifecyclePolicyFile,
 		"././" + common.ReplicationPolicyFile,

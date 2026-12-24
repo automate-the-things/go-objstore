@@ -76,9 +76,9 @@ type Local struct {
 	// deletes it, so it never deletes a replacement it did not judge.
 	keyMu keyLocks
 
-	// expiryHook, when set (by tests), runs between lifecycle expiry's
+	// afterJudge, when set (by tests), runs between lifecycle expiry's
 	// decision on a key and the delete.
-	expiryHook func(key string)
+	afterJudge func(key string)
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -147,7 +147,8 @@ func New() common.Storage {
 //   - lifecycleInterval: Go duration between scheduled lifecycle passes
 //     (optional, default "1h"; zero, negative or unparsable is refused)
 //   - lifecycleManagerType: "memory" (default) or "persistent" (optional)
-//   - lifecyclePolicyFile: Path to policy file when using persistent manager (optional, default: ".lifecycle-policies.json")
+//   - lifecyclePolicyFile: Path to policy file when using persistent manager (optional, default: ".lifecycle-policies.json");
+//     a name common.PolicyFileName refuses is an error
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -174,6 +175,16 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		return err
 	}
 	l.multipartExpiry = expiry
+
+	// The policy file is opened and reserved under this one cleaned name. A
+	// name the store cannot reserve is refused before anything is opened.
+	var policyFile string
+	if settings["lifecycleManagerType"] == "persistent" {
+		policyFile, err = common.PolicyFileName(settings["lifecyclePolicyFile"])
+		if err != nil {
+			return err
+		}
+	}
 
 	if root == nil {
 		// Ensure directory exists
@@ -218,10 +229,6 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		l.lifecycleManager = NewLifecycleManager()
 	case "persistent":
 		// Use persistent lifecycle manager with storagefs
-		policyFile := settings["lifecyclePolicyFile"]
-		if policyFile == "" {
-			policyFile = common.LifecyclePolicyFile
-		}
 		if !common.SameKey(policyFile, common.LifecyclePolicyFile) {
 			// The default name is refused by ValidateKey; a custom one
 			// is refused by this store's validateKey.
@@ -368,19 +375,8 @@ func (l *Local) validateKey(key string) error {
 			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", key),
 		}
 	}
-	if l.policyFile != "" && common.SameKey(key+metadataSuffix, l.policyFile) {
-		return fmt.Errorf("%w: %w", ErrKeyAliasesPolicyFile, &common.ValidationError{
-			Field:   "key",
-			Message: fmt.Sprintf("the metadata of key %q would overwrite the store's lifecycle policy file", key),
-		})
-	}
 	return nil
 }
-
-// ErrKeyAliasesPolicyFile reports an object key whose metadata sidecar
-// would be the store's lifecycle policy file: storing the object would
-// overwrite the policies with its metadata.
-var ErrKeyAliasesPolicyFile = errors.New("key's metadata sidecar is the lifecycle policy file")
 
 // PutWithMetadata stores an object with associated metadata.
 func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {

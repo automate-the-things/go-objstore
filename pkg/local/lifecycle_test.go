@@ -93,7 +93,7 @@ func TestLifecycle_Process_ReplacedAfterDecisionSurvives(t *testing.T) {
 	}
 
 	replaced := false
-	ll.expiryHook = func(k string) {
+	ll.afterJudge = func(k string) {
 		if k != key || replaced {
 			return
 		}

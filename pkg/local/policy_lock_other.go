@@ -15,9 +15,20 @@
 
 package local
 
-import "os"
+import (
+	"fmt"
+	"os"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
 
 // lockFile does nothing: the standard library has no advisory file lock on
 // this platform. Two processes that change the policy file at the same moment
 // can lose one of the changes there.
 func lockFile(*os.File) error { return nil }
+
+// tryLockFile reports that the platform has no advisory file lock, so that no
+// caller takes an unlocked file for a locked one.
+func tryLockFile(*os.File, bool) (locked bool, err error) {
+	return false, fmt.Errorf("%w: no advisory file lock on this platform", common.ErrNotSupported)
+}

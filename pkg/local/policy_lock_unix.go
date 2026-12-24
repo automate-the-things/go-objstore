@@ -44,3 +44,35 @@ func lockFile(file *os.File) error {
 	}
 	return nil
 }
+
+// tryLockFile makes one attempt to take the advisory lock on file, exclusive
+// or shared, and does not wait: a lock someone else holds is false with no
+// error. The lock ends when file is closed, also when the process dies.
+func tryLockFile(file *os.File, exclusive bool) (locked bool, err error) {
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	how := syscall.LOCK_SH | syscall.LOCK_NB
+	if exclusive {
+		how = syscall.LOCK_EX | syscall.LOCK_NB
+	}
+	var lockErr error
+	if err := conn.Control(func(fd uintptr) {
+		for {
+			lockErr = syscall.Flock(int(fd), how)
+			if !errors.Is(lockErr, syscall.EINTR) {
+				return
+			}
+		}
+	}); err != nil {
+		return false, err
+	}
+	if errors.Is(lockErr, syscall.EWOULDBLOCK) {
+		return false, nil
+	}
+	if lockErr != nil {
+		return false, &os.PathError{Op: "flock", Path: file.Name(), Err: lockErr}
+	}
+	return true, nil
+}

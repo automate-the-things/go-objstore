@@ -78,7 +78,7 @@ func TestProcessLifecycle_FollowsOtherStore(t *testing.T) {
 			if err := server.AddPolicy(policy); err != nil {
 				t.Fatal(err)
 			}
-			server.expiryHook = func(key string) {
+			server.afterJudge = func(key string) {
 				if key == "logs/b" {
 					if err := change(other); err != nil {
 						t.Error(err)
@@ -127,7 +127,7 @@ func TestProcessLifecycle_UnreadablePolicyFile(t *testing.T) {
 				}
 			}
 			if during {
-				l.expiryHook = func(string) { damage() }
+				l.afterJudge = func(string) { damage() }
 			} else {
 				damage()
 			}
