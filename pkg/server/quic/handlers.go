@@ -977,6 +977,13 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 			adapters.Field{Key: fieldError, Value: err.Error()},
 		)
 	})
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if result != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		http.Error(w, err.Error(), http.StatusNotImplemented)
+		return
+	}
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
