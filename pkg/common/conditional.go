@@ -36,8 +36,16 @@ type ConditionalDeleter interface {
 // ConditionalDeleter, so they never archive a replacement the policy does not
 // cover.
 type ConditionalArchiver interface {
-	// ArchiveIfUnmodified copies key to destination if its LastModified still
-	// equals lastModified. It returns ErrObjectChanged when the object was
-	// replaced or updated since, and ErrKeyNotFound when it is gone.
+	// ArchiveIfUnmodified moves key to destination if its LastModified still
+	// equals lastModified. It copies that revision, reads the copy back from
+	// the destination and compares the SHA-256 of what it read with that of
+	// what it sent. Only when both are equal does it remove the object. A
+	// copy that does not verify, or cannot be read, is an error, and the
+	// object stays.
+	//
+	// It returns ErrObjectChanged when the object was replaced or updated
+	// since, ErrKeyNotFound when it is gone, and ErrNotSupported when
+	// destination has no method to read a copy back; nothing is copied then.
+	// An object replaced during the copy stays, and the call returns nil.
 	ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination Archiver) error
 }

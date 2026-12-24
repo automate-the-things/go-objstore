@@ -122,6 +122,21 @@ manager keeps policies across restarts in `lifecycle.policy_file`, relative to
 `path`; `memory` loses them on exit. `lifecycle.manager` must be `persistent` or
 `memory`, and `lifecycle.interval` a positive duration when `run` is true.
 
+The server refuses to start when `lifecycle.policy_file` has a parent segment
+(`..`), or is a name the store keeps for something else: a metadata sidecar, a
+temporary file, the multipart staging directory, the replication policy file or
+the store lock. The name of the policy file is reserved, so no object can have
+it.
+
+Several servers, and the CLI, may use one `path` with the `local` backend. Every
+process must run a release with the store lock, and run as the same user. They
+must be on one host, or on a file system that carries `flock` locks between
+hosts. The lock file is `.objstore.lock` in `path`; do not remove it while a
+server runs. A put or a pass that waits longer than ten seconds for the lock
+fails as unavailable. On a platform without the lock, such as Windows, a pass
+deletes and archives nothing. See
+[Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory).
+
 `archive.allow_client_local_destinations` is off by default: gRPC, REST, QUIC,
 MCP and the Unix socket refuse an archive call or lifecycle policy that names a
 `local` (filesystem path) destination, because the client would choose a
