@@ -222,6 +222,10 @@ policy := common.LifecyclePolicy{
 azure.AddPolicy(policy)
 ```
 
+### Provider rules a manual pass does not apply
+
+S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule, with `ProviderOnly` set, and the provider goes on applying it. `ApplyPolicies` and `objstore policy apply` do not apply it, and log a warning with its ID. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full.
+
 ## Managing Policies
 
 ### Add Policy

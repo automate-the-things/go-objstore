@@ -15,6 +15,7 @@ package common
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"math"
 	"testing"
@@ -117,5 +118,29 @@ func TestPersistentLifecycleManager_LoadsBadRetention(t *testing.T) {
 	}
 	if got, _ := lm.GetPolicies(); len(got) != 1 || got[0].Retention != time.Hour {
 		t.Errorf("policies = %+v, want the good one", got)
+	}
+}
+
+// TestEnforceablePolicies_LeavesProviderOnly checks that a pass never gets a
+// policy only its provider can apply, and that the policy file, which cannot
+// hold the mark, refuses one.
+func TestEnforceablePolicies_LeavesProviderOnly(t *testing.T) {
+	marked := LifecyclePolicy{ID: "tagged", Retention: time.Hour, Action: "delete", ProviderOnly: true}
+	plain := LifecyclePolicy{ID: "plain", Prefix: "a/", Retention: time.Hour, Action: "delete"}
+
+	got := EnforceablePolicies(context.Background(), []LifecyclePolicy{marked, plain})
+	if len(got) != 1 || got[0].ID != "plain" {
+		t.Errorf("enforceable = %+v, want only the plain policy", got)
+	}
+
+	lm, err := NewPersistentLifecycleManager(newMockFileSystem(), "policies.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lm.AddPolicy(marked); !errors.Is(err, ErrInvalidPolicy) {
+		t.Errorf("AddPolicy error = %v, want ErrInvalidPolicy", err)
+	}
+	if got, err := lm.GetPolicies(); err != nil || len(got) != 0 {
+		t.Errorf("policies = %+v, %v, want none", got, err)
 	}
 }
