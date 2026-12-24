@@ -64,7 +64,12 @@ The binaries configure mutual TLS and roles through the `auth.*` keys: [auth.md]
 
 ## Puts and the overwrite permission
 
-Each put path asks the authorizer one question, whether the caller holds `overwrite`, and picks the facade call by the answer. No server checks whether the key exists.
+Each put path asks the authorizer that granted `write` one more question, whether the caller holds `overwrite`, and picks the facade call by the answer. No server checks whether the key exists.
+
+- **gRPC**: `AuthorizationUnaryInterceptor` and `AuthorizationStreamInterceptor` hand their authorizer to the handler, so a policy an application installs with them also decides about `overwrite`. With such a policy next to the server's own authorizer, both must allow the overwrite.
+- **MCP**: `mcp.NewHTTPHandler` authenticates and authorizes each request itself, mounted by `Server.Start` or by an application. A request without a principal is refused. Only stdio without `EnforceStdioAuthz` skips the question.
+
+The answer picks the call:
 
 - With `write` and `overwrite`, or without authorization: `objstore.PutWithMetadata` or `objstore.PutWithContext`, which replace an object.
 - With `write` only: `objstore.PutIfAbsent`, one atomic create in the backend (`common.ConditionalPutter`). The backend decides, so the rule also holds between server processes and between two backend names for one directory.

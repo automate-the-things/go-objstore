@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"slices"
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
@@ -53,6 +55,47 @@ type contextKey string
 // principalContextKey is the context key for storing the authenticated principal
 const principalContextKey contextKey = "principal"
 
+// authzGrantsContextKey is the context key of the []authzGrant of a request.
+const authzGrantsContextKey contextKey = "authz-grants"
+
+// authzGrant records that an authorization interceptor let principal pass by
+// authorizer.
+type authzGrant struct {
+	authorizer adapters.Authorizer
+	principal  *adapters.Principal
+}
+
+// withAuthzGrant adds a grant to those of the interceptors that ran before.
+func withAuthzGrant(ctx context.Context, authorizer adapters.Authorizer, principal *adapters.Principal) context.Context {
+	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
+	return context.WithValue(ctx, authzGrantsContextKey,
+		append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal}))
+}
+
+// sameAuthorizer reports whether a and b are one authorizer. Values Go cannot
+// compare count as different.
+func sameAuthorizer(a, b adapters.Authorizer) bool {
+	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+}
+
+// mayOverwrite reports whether a put to key may replace an object. Every
+// authorizer that let the request pass must allow it, for the principal it
+// authorized: an application can install AuthorizationUnaryInterceptor and
+// AuthorizationStreamInterceptor with a policy of its own, next to the server's
+// or on its own grpc.Server. The server's authorizer is asked in any case, but
+// not twice.
+func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
+	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
+	asked := false
+	for _, g := range grants {
+		if !adapters.MayOverwrite(ctx, g.authorizer, g.principal, key) {
+			return false
+		}
+		asked = asked || sameAuthorizer(g.authorizer, s.opts.Authorizer)
+	}
+	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principalFromContext(ctx), key)
+}
+
 // keyRef builds a key reference with optional backend prefix
 func (s *Server) keyRef(key string) string {
 	if s.backend == "" {
@@ -64,10 +107,9 @@ func (s *Server) keyRef(key string) string {
 // storeObject makes the storage call of a put to key (Put and PutStream), whose
 // principal the interceptor allowed to write. A principal that may overwrite
 // gets the plain put. Any other gets the create-only put: the backend decides
-// whether the key is free, and refuses if it cannot decide that atomically. A
-// nil authorizer allows everything (auth off).
+// whether the key is free, and refuses if it cannot decide that atomically.
 func (s *Server) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	if !adapters.MayOverwrite(ctx, s.opts.Authorizer, principalFromContext(ctx), key) {
+	if !s.mayOverwrite(ctx, key) {
 		err := objstore.PutIfAbsent(ctx, s.keyRef(key), data, metadata)
 		if errors.Is(err, common.ErrNotSupported) && s.opts.Logger != nil {
 			s.opts.Logger.Warn(ctx, "Put without the overwrite permission refused",
