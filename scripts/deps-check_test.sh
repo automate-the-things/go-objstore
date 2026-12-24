@@ -156,6 +156,37 @@ for form in lines block; do
 		"$($form "$inactive" "$every")"
 done
 
+# Only require and replace directives carry a hold. A held comment on an excluded
+# version says nothing about the selected one, and an excluded module that is not
+# required is not checked.
+query() { # name, the reason --held must print, may be empty
+	got=$(sh "$script" --held "$tmp/mod/go.mod" "$mod" v1.0.0)
+	check "$1: --held" 0 $?
+	if [ "$got" != "$2" ]; then
+		echo "FAIL: $1: --held printed: $got"
+		fail=1
+	fi
+}
+
+old="$mod v0.9.0 // held: a bad release"
+single="exclude $old"
+exclusions="$(printf 'exclude (\n\t%s\n)' "$old")"
+tight="$(printf 'exclude(\n\t%s\n)' "$old")"
+for excluded in "$single" "$exclusions" "$tight"; do
+	form=$(printf '%s\n' "$excluded" | head -n 1)
+	replace_refused "a hold on an excluded version ($form)" "$excluded"
+	query "a hold on an excluded version ($form)" ""
+
+	replace_accepted "a hold on a replacement after an exclusion ($form)" \
+		"$(printf '%s\n\n%s' "$excluded" "$(block "$active")")"
+	query "a hold on a replacement after an exclusion ($form)" "a fork"
+
+	printf 'module example.com/m\n\ngo 1.26\n\n%s\n' "$excluded" >"$tmp/mod/go.mod"
+	run
+	check "an excluded module that is not required passes ($form)" 0 $?
+	query "an excluded module that is not required ($form)" ""
+done
+
 : >"$tmp/updates"
 gomod ""
 run

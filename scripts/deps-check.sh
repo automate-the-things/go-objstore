@@ -50,21 +50,31 @@ case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org,direct; export GOPROX
 # or replace line in GOMOD carries either comment, "listed" when it has a line
 # without one, and nothing when GOMOD does not require MODULE. Of the
 # replacements, only the one go uses counts: that of VERSION, the selected
-# version, or without one that of every version.
+# version, or without one that of every version. Lines of other directives, such
+# as exclude, are ignored.
 held_reason() {
+  _block=
   _state=
   _required=
   _exact=
   _exact_why=
   _every_why=
   while IFS= read -r _line || [ -n "$_line" ]; do
-    _rest=${_line#"${_line%%[![:space:]]*}"}
-    case $_rest in
-      require[[:space:]]* | replace[[:space:]]*)
-        _rest=${_rest#*[[:space:]]}
-        _rest=${_rest#"${_rest%%[![:space:]]*}"}
-        ;;
-    esac
+    _rest=${_line%%//*}
+    _rest=${_rest#"${_rest%%[![:space:]]*}"}
+    if [ -n "$_block" ]; then
+      case $_rest in ')'*) _block=; continue ;; esac
+      _directive=$_block
+    else
+      _directive=${_rest%%[[:space:]\(]*}
+      _rest=${_rest#"$_directive"}
+      _rest=${_rest#"${_rest%%[![:space:]]*}"}
+      case $_rest in
+        '('*')'*) continue ;;
+        '('*) _block=$_directive; continue ;;
+      esac
+    fi
+    case $_directive in require | replace) ;; *) continue ;; esac
     case $_rest in "$2"[[:space:]]*) ;; *) continue ;; esac
     _state=listed
     _why=
@@ -80,8 +90,8 @@ held_reason() {
         ;;
     esac
     # On a replace line, the word after the module is => or the version replaced.
-    case ${_rest%%//*} in
-      *[[:space:]]'=>'[[:space:]]*)
+    case $_directive in
+      replace)
         _rest=${_rest#"$2"}
         _rest=${_rest#"${_rest%%[![:space:]]*}"}
         case ${_rest%%[[:space:]]*} in
