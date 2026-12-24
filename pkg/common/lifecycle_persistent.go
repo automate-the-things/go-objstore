@@ -14,6 +14,7 @@
 package common
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -364,6 +365,48 @@ func (lm *PersistentLifecycleManager) save(policies []LifecyclePolicy) error {
 	if lm.writesInPlace() {
 		return lm.writeInPlace(jsonData)
 	}
+	prev, existed, err := lm.readPolicyFile()
+	if err != nil {
+		return err
+	}
+	if err := lm.stagePolicyFile(jsonData); err != nil {
+		// A Rename can fail after it replaced the file, when the directory
+		// does not sync. The caller is told that nothing changed, so the
+		// previous document goes back.
+		if !lm.policyFileHolds(jsonData) {
+			return err
+		}
+		if rerr := lm.unstagePolicyFile(prev, existed); rerr != nil {
+			return errors.Join(err, fmt.Errorf("restore previous policy file: %w", rerr))
+		}
+		return err
+	}
+	return nil
+}
+
+// unstagePolicyFile puts the previous policy document back after a staged
+// save that failed once the new one was in place, or removes the policy file
+// when there was none. A directory that still does not sync is no error here:
+// the document is back, and the caller reports the failed save.
+func (lm *PersistentLifecycleManager) unstagePolicyFile(prev []byte, existed bool) error {
+	if !existed {
+		return lm.restorePolicyFile(nil, false)
+	}
+	if err := lm.stagePolicyFile(prev); err != nil && !lm.policyFileHolds(prev) {
+		return err
+	}
+	return nil
+}
+
+// policyFileHolds reports whether the policy file can be read and holds data.
+func (lm *PersistentLifecycleManager) policyFileHolds(data []byte) bool {
+	now, exists, err := lm.readPolicyFile()
+	return err == nil && exists && bytes.Equal(now, data)
+}
+
+// stagePolicyFile writes data to the staging file, syncs it and renames it
+// onto the policy file.
+func (lm *PersistentLifecycleManager) stagePolicyFile(data []byte) error {
 	tmpName := PolicyStagingName(lm.policyFile)
 	tmp, err := lm.fs.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
@@ -379,7 +422,7 @@ func (lm *PersistentLifecycleManager) save(policies []LifecyclePolicy) error {
 		}
 	}()
 
-	if _, err := tmp.Write(jsonData); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
