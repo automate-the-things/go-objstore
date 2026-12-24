@@ -290,23 +290,17 @@ func (a rolesAuthenticator) AuthenticateMTLS(context.Context, *tls.ConnectionSta
 // TestPutStream_WriteOnly: only a caller with write and overwrite can
 // replace an object with PutStream.
 func TestPutStream_WriteOnly(t *testing.T) {
-	servertest.Run(t, grpcAnswers, func(t *testing.T, store common.Storage, authz adapters.Authorizer) servertest.Put {
-		client := startPutStreamServer(t, store,
-			WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}), WithAuthorizer(authz))
-		return func(key, body string) string {
-			stream, err := client.PutStream(context.Background())
-			if err != nil {
-				return grpcAnswer(err)
-			}
-			// A refusal can end the stream before the sends; CloseAndRecv has it.
-			_ = stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Header{
-				Header: &objstorepb.PutStreamHeader{Key: key, Metadata: &objstorepb.Metadata{ContentType: servertest.ContentType}},
-			}})
-			_ = stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Chunk{Chunk: []byte(body)}})
-			_, err = stream.CloseAndRecv()
-			return grpcAnswer(err)
-		}
-	})
+	for name, install := range authzInstalls {
+		t.Run(name, func(t *testing.T) {
+			servertest.Run(t, grpcAnswers, func(t *testing.T, store common.Storage, authz adapters.Authorizer) servertest.Put {
+				client := startPutStreamServer(t, store,
+					append(install(authz), WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}))...)
+				return func(key, body string) string {
+					return grpcAnswer(streamPut(client, key, body))
+				}
+			})
+		})
+	}
 }
 
 // signalCreator reports the end of every create to done, so a test can wait

@@ -15,6 +15,8 @@ package grpc
 
 import (
 	"context"
+	"net"
+	"slices"
 	"testing"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
@@ -23,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -237,14 +240,153 @@ func grpcAnswer(err error) string {
 // TestPut_WriteOnly: only a caller with write and overwrite can
 // replace an object with Put.
 func TestPut_WriteOnly(t *testing.T) {
-	servertest.Run(t, grpcAnswers, func(t *testing.T, store common.Storage, authz adapters.Authorizer) servertest.Put {
-		client := startPutStreamServer(t, store,
-			WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}), WithAuthorizer(authz))
-		return func(key, body string) string {
-			_, err := client.Put(context.Background(), &objstorepb.PutRequest{
-				Key: key, Data: []byte(body), Metadata: &objstorepb.Metadata{ContentType: servertest.ContentType},
+	for name, install := range authzInstalls {
+		t.Run(name, func(t *testing.T) {
+			servertest.Run(t, grpcAnswers, func(t *testing.T, store common.Storage, authz adapters.Authorizer) servertest.Put {
+				client := startPutStreamServer(t, store,
+					append(install(authz), WithAuthenticator(rolesAuthenticator{roles: []string{servertest.Role}}))...)
+				return func(key, body string) string {
+					return grpcAnswer(unaryPut(client, key, body))
+				}
 			})
-			return grpcAnswer(err)
+		})
+	}
+}
+
+// authzInstalls are the ways to give a server a policy: as its authorizer, or
+// with the exported interceptors next to the default one, which allows all.
+var authzInstalls = map[string]func(adapters.Authorizer) []ServerOption{
+	"server authorizer": func(authz adapters.Authorizer) []ServerOption {
+		return []ServerOption{WithAuthorizer(authz)}
+	},
+	"installed interceptors": func(authz adapters.Authorizer) []ServerOption {
+		return []ServerOption{
+			WithUnaryInterceptor(AuthorizationUnaryInterceptor(authz, adapters.NewNoOpLogger())),
+			WithStreamInterceptor(AuthorizationStreamInterceptor(authz, adapters.NewNoOpLogger())),
 		}
+	},
+}
+
+func unaryPut(client objstorepb.ObjectStoreClient, key, body string) error {
+	_, err := client.Put(context.Background(), &objstorepb.PutRequest{
+		Key: key, Data: []byte(body), Metadata: &objstorepb.Metadata{ContentType: servertest.ContentType},
 	})
+	return err
+}
+
+func streamPut(client objstorepb.ObjectStoreClient, key, body string) error {
+	stream, err := client.PutStream(context.Background())
+	if err != nil {
+		return err
+	}
+	// A refusal can end the stream before the sends; CloseAndRecv has it.
+	_ = stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Header{
+		Header: &objstorepb.PutStreamHeader{Key: key, Metadata: &objstorepb.Metadata{ContentType: servertest.ContentType}},
+	}})
+	_ = stream.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Chunk{Chunk: []byte(body)}})
+	_, err = stream.CloseAndRecv()
+	return err
+}
+
+// TestPut_TwoAuthorizers: with a server authorizer and an installed interceptor,
+// a put replaces an object only when both grant overwrite. This also holds when
+// the application registers the server on a grpc.Server of its own, where only
+// its interceptors run.
+func TestPut_TwoAuthorizers(t *testing.T) {
+	write := servertest.Authorizer(adapters.ActionWrite)
+	both := servertest.Authorizer(adapters.ActionWrite, adapters.ActionOverwrite)
+	auth := rolesAuthenticator{roles: []string{servertest.Role}}
+	log := adapters.NewNoOpLogger()
+
+	ownServer := func(t *testing.T, store common.Storage, server, installed adapters.Authorizer) objstorepb.ObjectStoreClient {
+		srv, err := newTestServer(t, store, WithAuthorizer(server))
+		if err != nil {
+			t.Fatalf("NewServer: %v", err)
+		}
+		gs := grpc.NewServer(
+			grpc.ChainUnaryInterceptor(AuthenticationUnaryInterceptor(auth, log), AuthorizationUnaryInterceptor(installed, log)),
+			grpc.ChainStreamInterceptor(AuthenticationStreamInterceptor(auth, log), AuthorizationStreamInterceptor(installed, log)))
+		objstorepb.RegisterObjectStoreServer(gs, srv)
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen: %v", err)
+		}
+		go func() { _ = gs.Serve(ln) }()
+		conn, err := grpc.NewClient(ln.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		t.Cleanup(func() {
+			_ = conn.Close()
+			gs.Stop()
+		})
+		return objstorepb.NewObjectStoreClient(conn)
+	}
+	starts := map[string]func(*testing.T, common.Storage, adapters.Authorizer, adapters.Authorizer) objstorepb.ObjectStoreClient{
+		"objstore server": func(t *testing.T, store common.Storage, server, installed adapters.Authorizer) objstorepb.ObjectStoreClient {
+			return startPutStreamServer(t, store, append(authzInstalls["installed interceptors"](installed),
+				WithAuthorizer(server), WithAuthenticator(auth))...)
+		},
+		"own grpc server": ownServer,
+	}
+	puts := map[string]func(objstorepb.ObjectStoreClient, string, string) error{"Put": unaryPut, "PutStream": streamPut}
+
+	for _, tt := range []struct {
+		name              string
+		server, installed adapters.Authorizer
+		want              codes.Code
+	}{
+		{"both grant", both, both, codes.OK},
+		{"server refuses", write, both, codes.AlreadyExists},
+		{"interceptor refuses", both, write, codes.AlreadyExists},
+	} {
+		for startName, start := range starts {
+			for putName, put := range puts {
+				t.Run(tt.name+"/"+startName+"/"+putName, func(t *testing.T) {
+					client := start(t, servertest.NewLocal(t, t.TempDir()), tt.server, tt.installed)
+					if err := put(client, "snap", "original"); err != nil {
+						t.Fatalf("put new key: %v", err)
+					}
+					if err := put(client, "snap", "replaced"); status.Code(err) != tt.want {
+						t.Fatalf("put existing key = %v, want %v", err, tt.want)
+					}
+				})
+			}
+		}
+	}
+}
+
+// uncomparableAuthorizer cannot be compared with ==.
+type uncomparableAuthorizer struct{ actions []string }
+
+func (a uncomparableAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, action, _ string) error {
+	if slices.Contains(a.actions, action) {
+		return nil
+	}
+	return adapters.ErrInsufficientPermissions
+}
+
+// TestMayOverwrite_Grants: each authorizer is asked about the principal it
+// authorized, and one that Go cannot compare does no harm.
+func TestMayOverwrite_Grants(t *testing.T) {
+	const key = "snap"
+	first := &adapters.Principal{ID: "first", Roles: []string{"a"}}
+	second := adapters.Principal{ID: "second", Roles: []string{"b"}}
+	forA := adapters.NewRBACAuthorizer(map[string][]string{"a": {adapters.ActionOverwrite}})
+	forB := adapters.NewRBACAuthorizer(map[string][]string{"b": {adapters.ActionOverwrite}})
+
+	server := &Server{opts: &ServerOptions{Authorizer: forA}}
+	ctx := withAuthzGrant(ctxWithPrincipal(second), forA, first)
+	if !server.mayOverwrite(withAuthzGrant(ctx, forB, &second), key) {
+		t.Error("each authorizer grants its own principal; want true")
+	}
+	if server.mayOverwrite(withAuthzGrant(ctx, forB, first), key) {
+		t.Error("the second authorizer refuses its principal; want false")
+	}
+
+	authz := uncomparableAuthorizer{actions: []string{adapters.ActionOverwrite}}
+	server = &Server{opts: &ServerOptions{Authorizer: authz}}
+	if !server.mayOverwrite(withAuthzGrant(ctxWithPrincipal(second), authz, &second), key) {
+		t.Error("uncomparable authorizer grants; want true")
+	}
 }
