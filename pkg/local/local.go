@@ -438,7 +438,7 @@ func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *c
 			}
 		}()
 	} else {
-		err = l.writeObject(root, name, name, 0644, writeBody)
+		err = l.writeObjectContext(ctx, root, name, name, 0644, writeBody)
 	}
 	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
@@ -634,10 +634,7 @@ func (l *Local) publishNew(ctx context.Context, root *os.Root, key, staged strin
 	if l.beforePublish != nil {
 		l.beforePublish()
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := l.linkNew(root, key, staged, name); err != nil {
+	if err := l.linkNew(ctx, root, key, staged, name); err != nil {
 		return err
 	}
 	if l.afterPublish != nil {
@@ -653,9 +650,13 @@ func (l *Local) publishNew(ctx context.Context, root *os.Root, key, staged strin
 }
 
 // linkNew links staged to name, which must be free. There is no fallback: a
-// rename would replace an object that appeared in the meantime.
-func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
+// rename would replace an object that appeared in the meantime. It makes no
+// attempt once ctx is done.
+func (l *Local) linkNew(ctx context.Context, root *os.Root, key, staged, name string) error {
 	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := l.checkWriteName(root, name); err != nil {
 			return err
 		}
@@ -704,18 +705,21 @@ var errNameUnsettled = errors.New("local: the name of the key is taken and freed
 // name is taken with a link, which refuses a name that appeared after the look:
 // a rename would replace it, also when the file system ignores letter case and
 // the name is that of another key. After such a refusal the name is looked at
-// again. The staged name is gone when it returns nil.
+// again, unless ctx is done. The staged name is gone when it returns nil.
 //
 // Two windows stay, both between the look and the rename. An existing name can
 // be removed and stored again in other case. On a file system without hard
 // links a free name is taken with the rename too, so an object that appears
 // there in other case is replaced.
-func (l *Local) publishObject(root *os.Root, staged, name string) error {
+func (l *Local) publishObject(ctx context.Context, root *os.Root, staged, name string) error {
 	lstat := (*os.Root).Lstat
 	if l.lstat != nil {
 		lstat = l.lstat
 	}
 	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// The look comes before the check. The other way round, a name that
 		// appears between the two would be replaced without a check.
 		info, statErr := lstat(root, name)
@@ -1324,17 +1328,22 @@ func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io
 	return writeAtomic(root, nil, name, mode, false, rename, write)
 }
 
-// writeObject is writeFileAtomic for file, which is the object of the root
+// writeObject is writeObjectContext for a write that no context ends.
+func (l *Local) writeObject(root *os.Root, name, file string, mode os.FileMode, write func(io.Writer) error) error {
+	return l.writeObjectContext(context.Background(), root, name, file, mode, write)
+}
+
+// writeObjectContext is writeFileAtomic for file, which is the object of the root
 // relative name or its sidecar. The directory may not exist yet. Deleting an
 // object prunes the directories it leaves empty, so the directory is created,
 // and the temp file made in it, while holding off the prune of the store (see
 // createObjectTemp). The caller has checked name with checkWriteName; the
 // check runs again before the file gets its name. The object gets it from
-// publishObject, the sidecar from a rename.
-func (l *Local) writeObject(root *os.Root, name, file string, mode os.FileMode, write func(io.Writer) error) error {
+// publishObject, which stops when ctx is done, the sidecar from a rename.
+func (l *Local) writeObjectContext(ctx context.Context, root *os.Root, name, file string, mode os.FileMode, write func(io.Writer) error) error {
 	publish := func(staged string) error {
 		if file == name {
-			return l.publishObject(root, staged, name)
+			return l.publishObject(ctx, root, staged, name)
 		}
 		if err := l.checkWriteName(root, name); err != nil {
 			return err
