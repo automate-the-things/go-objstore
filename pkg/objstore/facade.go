@@ -782,20 +782,42 @@ func policyBackend(backendName string) (common.Storage, error) {
 	return Backend(backendName)
 }
 
-// deleteIfUnmodified deletes key from storage only if it is still the revision seen.
-// A backend that implements common.ConditionalDeleter checks and deletes
-// under its own lock; any other is re-checked just before the delete.
+// etagDeleter is a backend whose provider deletes an object only while its
+// ETag is the given one, in one step.
+type etagDeleter interface {
+	DeleteIfMatch(ctx context.Context, key, etag string) error
+}
+
+// deleteIfUnmodified deletes key from storage only if it is still the revision
+// seen, and only where the backend checks and deletes in one step: under its
+// own lock (common.ConditionalDeleter) or by ETag at the provider. Any other
+// backend deletes nothing, since a replacement written between a check and a
+// plain delete would be lost; the error wraps errors.ErrUnsupported.
 func deleteIfUnmodified(ctx context.Context, storage common.Storage, key string, seen *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return fmt.Errorf("invalid key: %w", err)
 	}
+	// A wrapper has both methods and answers errors.ErrUnsupported for the
+	// one the storage it wraps lacks.
+	unsupported := errors.ErrUnsupported
 	if cd, ok := storage.(common.ConditionalDeleter); ok {
-		return cd.DeleteIfUnmodified(ctx, key, seen.LastModified)
+		err := cd.DeleteIfUnmodified(ctx, key, seen.LastModified)
+		if !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+		unsupported = err
 	}
-	if err := checkUnmodified(ctx, storage, key, seen); err != nil {
-		return err
+	if ed, ok := storage.(etagDeleter); ok {
+		if seen.ETag == "" {
+			return fmt.Errorf("not deleted: the listing gave no ETag for %s to delete it by", key)
+		}
+		err := ed.DeleteIfMatch(ctx, key, seen.ETag)
+		if !errors.Is(err, errors.ErrUnsupported) {
+			return err
+		}
+		unsupported = err
 	}
-	return storage.DeleteWithContext(ctx, key)
+	return fmt.Errorf("not deleted: the backend cannot delete conditionally, its own lifecycle rules delete expired objects: %w", unsupported)
 }
 
 // checkUnmodified returns common.ErrObjectChanged when key's current

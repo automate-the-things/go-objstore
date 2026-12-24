@@ -15,8 +15,11 @@ package common
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
+	"time"
 )
 
 // readCloser combines an io.Reader with a list of Closers to be closed when Close is called.
@@ -220,6 +223,30 @@ func (e *encryptedStorage) Delete(key string) error {
 // DeleteWithContext removes an object from the underlying storage with context support
 func (e *encryptedStorage) DeleteWithContext(ctx context.Context, key string) error {
 	return e.underlying.DeleteWithContext(ctx, key)
+}
+
+// DeleteIfUnmodified deletes key through the underlying storage's
+// ConditionalDeleter. Without one it deletes nothing and returns an error that
+// wraps errors.ErrUnsupported.
+func (e *encryptedStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	cd, ok := e.underlying.(ConditionalDeleter)
+	if !ok {
+		return fmt.Errorf("%w: the underlying storage has no conditional delete by modification time", errors.ErrUnsupported)
+	}
+	return cd.DeleteIfUnmodified(ctx, key, lastModified)
+}
+
+// DeleteIfMatch deletes key through the underlying storage's conditional
+// delete by ETag. Without one it deletes nothing and returns an error that
+// wraps errors.ErrUnsupported.
+func (e *encryptedStorage) DeleteIfMatch(ctx context.Context, key, etag string) error {
+	ed, ok := e.underlying.(interface {
+		DeleteIfMatch(ctx context.Context, key, etag string) error
+	})
+	if !ok {
+		return fmt.Errorf("%w: the underlying storage has no conditional delete by ETag", errors.ErrUnsupported)
+	}
+	return ed.DeleteIfMatch(ctx, key, etag)
 }
 
 // Exists checks if an object exists in the underlying storage
