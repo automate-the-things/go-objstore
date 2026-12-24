@@ -178,7 +178,13 @@ for file in go.sum go.mod; do
     undo "cannot replace $file"
   fi
 done
-# A program that had the old file open before the move can still write to it.
+# A program that had the old file open before the move can still write to it, and
+# the first new file can change while the second is put in place.
 for file in go.mod go.sum; do
   as_before "$file" || undo "$file changed during the run; run it again"
+  if [ -f "$tmp/$file" ]; then
+    cmp -s "$tmp/$file" "$file"
+  else
+    [ ! -e "$file" ] && [ ! -L "$file" ]
+  fi || undo "$file changed during the run; run it again"
 done

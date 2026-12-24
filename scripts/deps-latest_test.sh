@@ -322,8 +322,42 @@ expect "$name" "$tree/go.sum" "an edit"
 expect "$name" "$tree/go.mod" "module edited"
 kept "$name" go.sum
 
+# The same when go.mod is replaced and only the new go.sum is edited.
+for hook in before-ln-go.mod.new after-ln-go.mod.new; do
+	name="deps-latest when only the new go.sum is edited $hook"
+	echo "old sum" >"$tree/go.sum"
+	echo "echo 'an edit' >>go.sum" >"$tmp/$hook"
+	latest "// held: waits for #1"
+	check "$name" 2 $?
+	expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
+	expect "$name" "$tree/go.sum" "an edit"
+	same go.mod
+	check "$name leaves go.mod as it was" 0 $?
+	kept "$name" go.sum
+done
+
+# When the new go.sum is removed, the old one is put back.
+for before in "a go.sum" "no go.sum"; do
+	name="deps-latest with $before when the new go.sum is removed"
+	rm -f "$tree/go.sum"
+	[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
+	echo "rm go.sum" >"$tmp/before-ln-go.mod.new"
+	latest "// held: waits for #1"
+	check "$name" 2 $?
+	expect "$name" "$tmp/err" "deps-latest: go.sum changed during the run"
+	unchanged "$name"
+done
+
+# A go.sum made during the run stays, also when the run has no new one.
+rm -f "$tree/go.sum"
+echo "rm .deps-latest.*/go.sum" >"$tmp/during"
+edited "go.sum is created and none is new" go.sum "echo 'an edit' >go.sum" \
+	before-ln-go.mod.new
+rm "$tmp/during"
+
 # Two edits of one file, before and after the move: both are kept.
 name="deps-latest when go.mod is edited twice"
+echo "old sum" >"$tree/go.sum"
 echo "echo '// first' >>go.mod" >"$tmp/before-mv-go.mod"
 echo "echo 'module edited' >go.mod" >"$tmp/after-mv-go.mod"
 latest "// held: waits for #1"
