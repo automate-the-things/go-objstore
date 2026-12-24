@@ -158,7 +158,8 @@ func New() common.Storage {
 //     (optional, default: ".lifecycle-policies.json"); any other name is a file
 //     below common.LifecyclePolicyDir. A name common.PolicyFileName refuses is
 //     an error, and so is a policy file that an older release left under the
-//     name itself while there is none below that directory
+//     name itself while there is none below that directory. An object that a
+//     client stored under that name is only logged
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -238,7 +239,7 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		l.lifecycleManager = NewLifecycleManager()
 	case "persistent":
 		// Use persistent lifecycle manager with storagefs
-		if err := requirePolicyFileMoved(root, policyFile); err != nil {
+		if err := l.requirePolicyFileMoved(root, policyFile); err != nil {
 			return err
 		}
 		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
@@ -281,7 +282,11 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 // instance with other settings may have let a client write it. It is not
 // passed over in silence either, because the store would then run without the
 // policies the operator expects.
-func requirePolicyFileMoved(root *os.Root, policyFile string) error {
+//
+// A file with a metadata sidecar is an object: this store writes one beside
+// every object, and never wrote one beside a policy file. A client may store
+// such an object at any time, so it is logged and does not stop the store.
+func (l *Local) requirePolicyFileMoved(root *os.Root, policyFile string) error {
 	former, ok := strings.CutPrefix(policyFile, common.LifecyclePolicyDir+"/")
 	if !ok {
 		return nil // the default name, which did not change
@@ -292,6 +297,15 @@ func requirePolicyFileMoved(root *os.Root, policyFile string) error {
 	exists, err := fileExists(root, former)
 	if err != nil || !exists {
 		return err
+	}
+	isObject, err := fileExists(root, former+metadataSuffix)
+	if err != nil {
+		return err
+	}
+	if isObject {
+		l.logLifecycle(slog.LevelWarn, "lifecycle: no policy file yet, and an object has its former name",
+			fmt.Errorf("the lifecycle policy file is %q now, and %q is not read: it has metadata, so a client stored it", policyFile, former))
+		return nil
 	}
 	return fmt.Errorf("%w: the lifecycle policy file is %q now, but only %q exists: check that no client wrote it and move it there",
 		common.ErrInvalidArgument, policyFile, former)
