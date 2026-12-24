@@ -658,6 +658,11 @@ type PolicyActionError func(key, action string, err error)
 // skipped; listing and policy errors are returned. A stored policy without a
 // positive retention is skipped and logged, and so is an object the listing
 // gives no modification time for.
+//
+// A delete policy needs a backend that is a common.ConditionalDeleter. On any
+// other backend it is left out before the listing: the pass applies the other
+// policies and returns its counts together with an error that wraps
+// common.ErrNotSupported and names the backend and the policies left out.
 func ApplyPolicies(ctx context.Context, backendName string, onError PolicyActionError) (*ApplyPoliciesResult, error) {
 	// The backend is resolved once: every step of the pass uses this value
 	// and the key as listed, so a colon in a key never names another backend.
@@ -670,9 +675,9 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		return nil, err
 	}
 	result := &ApplyPoliciesResult{PoliciesCount: len(policies)}
-	policies = common.EnforceablePolicies(ctx, policies)
+	policies, leftOut := applicablePolicies(backend, common.EnforceablePolicies(ctx, policies))
 	if len(policies) == 0 {
-		return result, nil
+		return result, leftOutError(backendName, leftOut)
 	}
 
 	// An action keeps the revision the listing showed, so it acts only on
@@ -772,7 +777,7 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		}
 		result.ObjectsProcessed++
 	}
-	return result, nil
+	return result, leftOutError(backendName, leftOut)
 }
 
 // currentPolicyReader is a backend that can look a policy up again without a
@@ -793,42 +798,57 @@ func policyBackend(backendName string) (common.Storage, error) {
 	return Backend(backendName)
 }
 
-// etagDeleter is a backend whose provider deletes an object only while its
-// ETag is the given one, in one step.
-type etagDeleter interface {
-	DeleteIfMatch(ctx context.Context, key, etag string) error
+// applicablePolicies splits policies into those a manual pass can apply on
+// storage and the IDs of those it cannot: a delete policy needs a delete whose
+// condition names the revision, which is common.ConditionalDeleter. An ETag is
+// no such condition, since on some backends it names the content only.
+func applicablePolicies(storage common.Storage, policies []common.LifecyclePolicy) (applicable []common.LifecyclePolicy, leftOut []string) {
+	_, deletes := storage.(common.ConditionalDeleter)
+	for i := range policies {
+		if policies[i].Action == "delete" && !deletes {
+			leftOut = append(leftOut, policies[i].ID)
+			continue
+		}
+		applicable = append(applicable, policies[i])
+	}
+	return applicable, leftOut
+}
+
+// leftOutError reports the policies a pass left out because the backend lacks
+// the capability they need. It is nil when there are none, and otherwise wraps
+// common.ErrNotSupported.
+func leftOutError(backendName string, policyIDs []string) error {
+	if len(policyIDs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: backend %q cannot delete an object only while it is the revision listed, so these lifecycle policies were not applied: %q",
+		common.ErrNotSupported, backendLabel(backendName), policyIDs)
+}
+
+// backendLabel returns the name to report for backendName: the default
+// backend's own name when it is empty.
+func backendLabel(backendName string) string {
+	if backendName != "" || !IsInitialized() {
+		return backendName
+	}
+	facade.mu.RLock()
+	defer facade.mu.RUnlock()
+	return facade.defaultBackend
 }
 
 // deleteIfUnmodified deletes key from storage only if it is still the revision
-// seen, and only where the backend checks and deletes in one step: under its
-// own lock (common.ConditionalDeleter) or by ETag at the provider. Any other
-// backend deletes nothing, since a replacement written between a check and a
-// plain delete would be lost; the error wraps errors.ErrUnsupported.
+// seen. Only common.ConditionalDeleter checks and deletes in one step. Any
+// other backend deletes nothing, since a replacement written between a check
+// and a plain delete would be lost; the error wraps common.ErrNotSupported.
 func deleteIfUnmodified(ctx context.Context, storage common.Storage, key string, seen *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return fmt.Errorf("invalid key: %w", err)
 	}
-	// A wrapper has both methods and answers errors.ErrUnsupported for the
-	// one the storage it wraps lacks.
-	unsupported := errors.ErrUnsupported
-	if cd, ok := storage.(common.ConditionalDeleter); ok {
-		err := cd.DeleteIfUnmodified(ctx, key, seen.LastModified)
-		if !errors.Is(err, errors.ErrUnsupported) {
-			return err
-		}
-		unsupported = err
+	cd, ok := storage.(common.ConditionalDeleter)
+	if !ok {
+		return fmt.Errorf("%w: not deleted, the backend has no conditional delete", common.ErrNotSupported)
 	}
-	if ed, ok := storage.(etagDeleter); ok {
-		if seen.ETag == "" {
-			return fmt.Errorf("not deleted: the listing gave no ETag for %s to delete it by", key)
-		}
-		err := ed.DeleteIfMatch(ctx, key, seen.ETag)
-		if !errors.Is(err, errors.ErrUnsupported) {
-			return err
-		}
-		unsupported = err
-	}
-	return fmt.Errorf("not deleted: the backend cannot delete conditionally, its own lifecycle rules delete expired objects: %w", unsupported)
+	return cd.DeleteIfUnmodified(ctx, key, seen.LastModified)
 }
 
 // checkUnmodified returns common.ErrObjectChanged when key's current

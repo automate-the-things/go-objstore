@@ -149,6 +149,12 @@ func (s *stalledListStorage) ListWithOptions(_ context.Context, _ *common.ListOp
 	}, nil
 }
 
+// DeleteIfUnmodified makes the pass list: without it the delete policy is left
+// out before the listing.
+func (s *stalledListStorage) DeleteIfUnmodified(_ context.Context, key string, _ time.Time) error {
+	return fmt.Errorf("%s deleted from a listing that did not end", key)
+}
+
 // A truncated listing that gives no new continuation token makes
 // ApplyPolicies fail rather than loop or stop with the store half seen (#224).
 func TestApplyPolicies_StalledListing(t *testing.T) {
