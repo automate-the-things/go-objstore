@@ -14,8 +14,12 @@
 # rewrite of an https address to another https address. The three GIT_CONFIG names
 # come together or not at all:
 #   GIT_CONFIG_COUNT    1
-#   GIT_CONFIG_KEY_0    url.<base>.insteadOf, <base> starts with https://
+#   GIT_CONFIG_KEY_0    url.<base>.insteadOf, <base> starts with https://<host>/
 #   GIT_CONFIG_VALUE_0  the address that is rewritten, starts with https://
+# A user and a key can stand before the host, as <user>:<key>@. The slash after
+# the host is necessary: git puts the rest of the address directly behind <base>,
+# so without the slash the rest becomes a part of the host name and the credential
+# can go to another host.
 # Neither address has a control character. GOPRIVATE can stand alone.
 #
 # The whole file is read and checked before the first export, so a refused file
@@ -71,12 +75,23 @@ load_gomodauth() {
 		# git ignores the case of the first and the last part of a key.
 		case ${gomodauth_name-} in
 		*[[:cntrl:]]*) gomodauth_name='' ;;
-		[uU][rR][lL].https://*.[iI][nN][sS][tT][eE][aA][dD][oO][fF]) ;;
+		[uU][rR][lL].https://*/*.[iI][nN][sS][tT][eE][aA][dD][oO][fF])
+			# The authority ends at the first slash, and also at a ? or a #. The host
+			# is the text after its last @; a port alone is no host.
+			gomodauth_host=${gomodauth_name#????https://}
+			gomodauth_host=${gomodauth_host%%/*}
+			case $gomodauth_host in
+			*[?#]*) gomodauth_name='' ;;
+			esac
+			case ${gomodauth_host##*@} in
+			'' | :*) gomodauth_name='' ;;
+			esac
+			;;
 		*) gomodauth_name='' ;;
 		esac
 		if [ -z "$gomodauth_name" ]; then
 			echo "gomodauth: GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base>" \
-				"that starts with https:// and has no control character" >&2
+				"that starts with https://[<user>:<key>@]<host>/ and has no control character" >&2
 			return 1
 		fi
 		case ${gomodauth_address-} in
