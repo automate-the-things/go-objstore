@@ -14,7 +14,6 @@
 package local
 
 import (
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,19 +21,6 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/storagefs"
 )
-
-// storageFSAdaptable gives storagefs.StorageFS the OpenFile signature
-// common.NewFileSystemAdapter takes.
-type storageFSAdaptable struct{ fs *storagefs.StorageFS }
-
-// ReplacesInPlace forwards the StorageFS declaration through the adapter.
-func (s storageFSAdaptable) ReplacesInPlace() bool { return s.fs.ReplacesInPlace() }
-
-func (s storageFSAdaptable) OpenFile(name string, flag int, perm os.FileMode) (any, error) {
-	return s.fs.OpenFile(name, flag, perm)
-}
-func (s storageFSAdaptable) Remove(name string) error     { return s.fs.Remove(name) }
-func (s storageFSAdaptable) Rename(src, dst string) error { return s.fs.Rename(src, dst) }
 
 // TestPersistentLifecycle_ThroughStorageFS: a PersistentLifecycleManager
 // backed by a StorageFS over a provider that validates keys (the local
@@ -58,7 +44,7 @@ func TestPersistentLifecycle_ThroughStorageFS(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fsys := common.NewFileSystemAdapter(storageFSAdaptable{fs: storagefs.New(store)})
+			fsys := storagefs.NewLifecycleFileSystem(storagefs.New(store))
 
 			lm, err := common.NewPersistentLifecycleManager(fsys, "policies.json")
 			if err != nil {
