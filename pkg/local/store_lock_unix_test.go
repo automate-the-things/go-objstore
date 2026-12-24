@@ -214,7 +214,7 @@ const newContentType = "text/new"
 func requireNoTempFiles(t *testing.T, dir string) {
 	t.Helper()
 	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && strings.HasPrefix(d.Name(), tmpFilePrefix) {
+		if err == nil && strings.HasPrefix(d.Name(), tmpFilePrefix) && d.Name() != common.StoreLockName {
 			t.Errorf("temporary file left: %s", path)
 		}
 		return err

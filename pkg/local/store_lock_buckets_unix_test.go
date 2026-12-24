@@ -154,3 +154,68 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 	got.release()
 	requireStoreLock(t, stores[2], true, true)
 }
+
+// formerLockName is an ordinary key: a store may hold an object or a
+// directory of that name.
+const formerLockName = ".objstore.lock"
+
+func TestStoreLock_LeavesOrdinaryKeysAlone(t *testing.T) {
+	for _, key := range []string{formerLockName, formerLockName + "/obj"} {
+		t.Run(key, func(t *testing.T) {
+			// The object is there before the store opens.
+			dir := t.TempDir()
+			file := filepath.Join(dir, filepath.FromSlash(key))
+			if err := os.MkdirAll(filepath.Dir(file), 0750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte("before"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			l := openStores(t, dir, 1)[0]
+			wantContent(t, l, key, "before")
+
+			if err := l.Put("other", strings.NewReader("x")); err != nil {
+				t.Errorf("Put(other) = %v", err)
+			}
+			keys, err := l.List("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(keys) != 2 || keys[0] != key || keys[1] != "other" {
+				t.Errorf("List() = %v, want %q and \"other\"", keys, key)
+			}
+			if err := l.Put(key, strings.NewReader("after")); err != nil {
+				t.Errorf("Put(%q) = %v", key, err)
+			}
+			wantContent(t, l, key, "after")
+			if err := l.Delete(key); err != nil {
+				t.Errorf("Delete(%q) = %v", key, err)
+			}
+			if _, err := l.Get(key); !errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("Get(%q) after Delete = %v, want ErrKeyNotFound", key, err)
+			}
+		})
+	}
+}
+
+func TestBuckets_DeleteBucketKeepsObjectNamedLikeALock(t *testing.T) {
+	root := t.TempDir()
+	b, err := NewBuckets(map[string]string{"bucketRoot": root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err := b.CreateBucket(ctx, "used"); err != nil {
+		t.Fatal(err)
+	}
+	object := filepath.Join(root, "used", formerLockName)
+	if err := os.WriteFile(object, []byte("payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteBucket(ctx, "used"); !errors.Is(err, common.ErrBucketNotEmpty) {
+		t.Errorf("DeleteBucket() = %v, want ErrBucketNotEmpty", err)
+	}
+	if got, err := os.ReadFile(object); err != nil || string(got) != "payload" {
+		t.Errorf("object after DeleteBucket = %q, %v, want it unchanged", got, err)
+	}
+}

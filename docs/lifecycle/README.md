@@ -275,7 +275,7 @@ Several processes, such as servers and the CLI, may use one `local` directory. A
 - the same user for every process, because only the owner can open the lock file;
 - one host, or a file system that carries `flock` locks between hosts.
 
-The lock file is `.objstore.lock` in the root of the store. The name is reserved, so no object can have it. Do not remove the file while the store is in use.
+The lock file is `.tmp-objstore.lock` in the root of the store. The name is reserved, so no object can have it. Do not remove the file while the store is in use.
 
 A put or a pass waits up to ten seconds for the lock. After that a put fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
 

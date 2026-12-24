@@ -26,14 +26,14 @@ import (
 // setting the store could not reserve under the name it opens is refused.
 func TestPolicyFileName(t *testing.T) {
 	accepted := map[string]string{
-		"":                             common.LifecyclePolicyFile,
-		common.LifecyclePolicyFile:     common.LifecyclePolicyFile,
-		"policies.json":                "policies.json",
-		"./conf//policies.json":        "conf/policies.json",
-		`conf\policies.json`:           "conf/policies.json",
-		"/policies.json":               "policies.json",
-		"conf/..policies.json":         "conf/..policies.json",
-		"conf/" + common.StoreLockName: "conf/" + common.StoreLockName,
+		"":                         common.LifecyclePolicyFile,
+		common.LifecyclePolicyFile: common.LifecyclePolicyFile,
+		"policies.json":            "policies.json",
+		"./conf//policies.json":    "conf/policies.json",
+		`conf\policies.json`:       "conf/policies.json",
+		"/policies.json":           "policies.json",
+		"conf/..policies.json":     "conf/..policies.json",
+		".objstore.lock":           ".objstore.lock",
 	}
 	for setting, want := range accepted {
 		got, err := common.PolicyFileName(setting)
@@ -59,6 +59,7 @@ func TestPolicyFileName(t *testing.T) {
 		common.ReplicationPolicyFile,
 		common.StoreLockName,
 		"./" + common.StoreLockName,
+		"conf/" + common.StoreLockName,
 	}
 	for _, setting := range refused {
 		got, err := common.PolicyFileName(setting)
