@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -164,4 +165,110 @@ func TestWriteBelowLinkedRoot(t *testing.T) {
 		t.Fatalf("PutWithMetadata: %v", err)
 	}
 	conditionaltest.RequireObject(t, l, condKey, "body", "text/a")
+}
+
+// ignoreCase answers a lookup as a file system does that ignores letter case.
+func ignoreCase(root *os.Root, name string) (fs.FileInfo, error) {
+	info, err := root.Lstat(name)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return info, err
+	}
+	entries, readErr := fs.ReadDir(root.FS(), filepath.ToSlash(filepath.Dir(name)))
+	if readErr != nil {
+		return nil, readErr
+	}
+	for _, e := range entries {
+		if strings.EqualFold(e.Name(), filepath.Base(name)) {
+			return e.Info()
+		}
+	}
+	return nil, err
+}
+
+func TestWriteInOtherCaseRefused(t *testing.T) {
+	for name, write := range writeCalls {
+		for _, key := range []string{"dir/KEY", "Dir/key", "DIR/new", "dir/SUB/new", "dir/\u00c9/new", "DIR"} {
+			t.Run(name+"/"+key, func(t *testing.T) {
+				dir := t.TempDir()
+				l := newConfigured(t, dir)
+				for _, stored := range []string{condKey, "dir/sub/key", "dir/\u00e9/key"} {
+					if err := l.PutWithMetadata(context.Background(), stored, strings.NewReader("old"), textMeta("text/old")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := filesBelow(t, dir)
+				l.lstat = ignoreCase
+
+				requireRefusedKey(t, write(l, key, strings.NewReader("new")))
+				requireFiles(t, dir, before...)
+				conditionaltest.RequireObject(t, l, condKey, "old", "text/old")
+			})
+		}
+	}
+}
+
+// TestWriteInStoredCase: with a lookup that ignores case, the stored names and
+// new ones are accepted.
+func TestWriteInStoredCase(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	l.lstat = ignoreCase
+	ctx := context.Background()
+	for _, key := range []string{condKey, "dir/other", "2024/12", "2024/12", condKey, "Dir2/Key", "Dir2/Key"} {
+		if err := l.PutWithMetadata(ctx, key, strings.NewReader("body"), textMeta("text/a")); err != nil {
+			t.Fatalf("PutWithMetadata(%q): %v", key, err)
+		}
+		conditionaltest.RequireObject(t, l, key, "body", "text/a")
+	}
+	if err := l.PutIfAbsent(ctx, "dir/created", strings.NewReader("body"), nil); err != nil {
+		t.Errorf("PutIfAbsent: %v", err)
+	}
+	if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("new"), nil); !errors.Is(err, common.ErrAlreadyExists) {
+		t.Errorf("PutIfAbsent = %v, want %v", err, common.ErrAlreadyExists)
+	}
+
+	// A key that was deleted leaves its name free in every case.
+	if err := l.Delete("dir/other"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Put("dir/OTHER", strings.NewReader("body")); err != nil {
+		t.Errorf("Put after the delete: %v", err)
+	}
+}
+
+// TestWriteOfHardLinksInTwoCases: two names of one file that differ in case are
+// both stored, so each is accepted.
+func TestWriteOfHardLinksInTwoCases(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	if err := l.Put("name", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "name"), filepath.Join(dir, "NAME")); err != nil {
+		t.Skipf("no second name in other case: %v", err)
+	}
+	for _, key := range []string{"name", "NAME"} {
+		if err := l.UpdateMetadata(context.Background(), key, textMeta("text/a")); err != nil {
+			t.Errorf("UpdateMetadata(%q): %v", key, err)
+		}
+	}
+}
+
+// TestOtherCaseDuringWriteRefused: the name in other case appears after the
+// first check.
+func TestOtherCaseDuringWriteRefused(t *testing.T) {
+	for _, name := range []string{"Put", "PutIfAbsent"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			l.lstat = ignoreCase
+			body := &readHook{r: strings.NewReader("new"), hook: func() {
+				if err := os.WriteFile(filepath.Join(dir, "dir", "KEY"), []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			requireRefusedKey(t, writeCalls[name](l, condKey, body))
+			requireFiles(t, dir, "dir", "dir/KEY")
+		})
+	}
 }
