@@ -47,6 +47,12 @@ curl -X DELETE http://localhost:8080/api/v1/policies/cleanup-logs
 
 A server binary keeps lifecycle policies in memory. Add them again after a restart.
 
+## One writing process per directory
+
+With the `local` backend, let only one process write to a storage directory, and configure that directory only once in it. The lock that protects an object while a policy acts on it is held inside one backend instance. If another process, or a second backend on the same directory, replaces an object at the moment its policy acts, the new object can be deleted or archived.
+
+While a server runs on the directory, send every write and every `policy apply` to that server with `--server`. Do not run the CLI on the directory with `--backend-path`.
+
 ## Applying on a schedule
 
 Neither the CLI nor a server binary applies policies on its own. Run the apply command from a scheduler:
