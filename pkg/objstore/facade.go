@@ -659,10 +659,17 @@ type PolicyActionError func(key, action string, err error)
 // positive retention is skipped and logged, and so is an object the listing
 // gives no modification time for.
 //
-// A delete policy needs a backend that is a common.ConditionalDeleter. On any
-// other backend it is left out before the listing: the pass applies the other
+// A delete policy needs a backend that is a common.ConditionalDeleter, an
+// archive policy one that is a common.ConditionalArchiver. On any other backend
+// the policy is left out before the listing. A policy whose first action
+// answers common.ErrNotSupported, such as an archive to a destination that
+// cannot be read back, ends there. In both cases the pass applies the other
 // policies and returns its counts together with an error that wraps
-// common.ErrNotSupported and names the backend and the policies left out.
+// common.ErrNotSupported and names the backend and those policies.
+//
+// An action that answers common.ErrUnavailable stops the whole pass, which
+// returns its counts so far and that error: the next object would only wait for
+// the same store lock again.
 func ApplyPolicies(ctx context.Context, backendName string, onError PolicyActionError) (*ApplyPoliciesResult, error) {
 	// The backend is resolved once: every step of the pass uses this value
 	// and the key as listed, so a colon in a key never names another backend.
@@ -732,9 +739,13 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 	}
 
 	reader, rereads := backend.(currentPolicyReader)
+	ended := make(map[string]bool)
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		if ended[a.policy.ID] {
+			continue
 		}
 		// A policy removed or changed since the pass began stops acting. One
 		// still held acts as it is now, with its current destination.
@@ -757,16 +768,24 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 			if policy.Destination == nil {
 				continue
 			}
-			actErr = checkUnmodified(ctx, backend, a.key, &a.seen)
-			if actErr == nil {
-				actErr = backend.Archive(a.key, policy.Destination)
-			}
+			actErr = archiveIfUnmodified(ctx, backend, a.key, &a.seen, policy.Destination)
 		default:
 			continue
 		}
 		// An object replaced or removed since the listing is not acted on
 		// and is not a failure.
 		if errors.Is(actErr, common.ErrObjectChanged) || errors.Is(actErr, common.ErrKeyNotFound) {
+			continue
+		}
+		if errors.Is(actErr, common.ErrUnavailable) {
+			return result, fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, actErr)
+		}
+		if errors.Is(actErr, common.ErrNotSupported) {
+			slog.WarnContext(ctx, "Lifecycle policy not applied, its objects stay",
+				slog.String("policy_id", a.policy.ID),
+				slog.String("error", actErr.Error()))
+			ended[a.policy.ID] = true
+			leftOut = append(leftOut, a.policy.ID)
 			continue
 		}
 		if actErr != nil {
@@ -799,13 +818,16 @@ func policyBackend(backendName string) (common.Storage, error) {
 }
 
 // applicablePolicies splits policies into those a manual pass can apply on
-// storage and the IDs of those it cannot: a delete policy needs a delete whose
-// condition names the revision, which is common.ConditionalDeleter. An ETag is
-// no such condition, since on some backends it names the content only.
+// storage and the IDs of those it cannot. An action needs a condition that
+// names the revision: common.ConditionalDeleter for a delete and
+// common.ConditionalArchiver for an archive. An ETag is no such condition,
+// since on some backends it names the content only.
 func applicablePolicies(storage common.Storage, policies []common.LifecyclePolicy) (applicable []common.LifecyclePolicy, leftOut []string) {
 	_, deletes := storage.(common.ConditionalDeleter)
+	_, archives := storage.(common.ConditionalArchiver)
 	for i := range policies {
-		if policies[i].Action == "delete" && !deletes {
+		action := policies[i].Action
+		if (action == "delete" && !deletes) || (action == "archive" && !archives) {
 			leftOut = append(leftOut, policies[i].ID)
 			continue
 		}
@@ -814,14 +836,14 @@ func applicablePolicies(storage common.Storage, policies []common.LifecyclePolic
 	return applicable, leftOut
 }
 
-// leftOutError reports the policies a pass left out because the backend lacks
-// the capability they need. It is nil when there are none, and otherwise wraps
+// leftOutError reports the policies a pass did not apply because the backend, or
+// the destination of an archive, lacks the capability they need. It is nil when there are none, and otherwise wraps
 // common.ErrNotSupported.
 func leftOutError(backendName string, policyIDs []string) error {
 	if len(policyIDs) == 0 {
 		return nil
 	}
-	return fmt.Errorf("%w: backend %q cannot delete an object only while it is the revision listed, so these lifecycle policies were not applied: %q",
+	return fmt.Errorf("%w: backend %q cannot delete, or archive with a verified copy, only the revision listed, so these lifecycle policies were not applied: %q",
 		common.ErrNotSupported, backendLabel(backendName), policyIDs)
 }
 
@@ -851,47 +873,18 @@ func deleteIfUnmodified(ctx context.Context, storage common.Storage, key string,
 	return cd.DeleteIfUnmodified(ctx, key, seen.LastModified)
 }
 
-// checkUnmodified returns common.ErrObjectChanged when key's current
-// LastModified or ETag differs from the revision seen.
-func checkUnmodified(ctx context.Context, storage common.Storage, key string, seen *common.Metadata) error {
+// archiveIfUnmodified archives key from storage to destination only if it is
+// still the revision seen. Only common.ConditionalArchiver does that. Any other
+// backend archives nothing, and the error wraps common.ErrNotSupported.
+func archiveIfUnmodified(ctx context.Context, storage common.Storage, key string, seen *common.Metadata, destination common.Archiver) error {
 	if err := common.ValidateKey(key); err != nil {
 		return fmt.Errorf("invalid key: %w", err)
 	}
-	// A backend that lists objects without a metadata sidecar (local
-	// storage, from their size and modification time) rechecks them the
-	// same way: GetMetadata would fail for them, and the action with it.
-	if o, ok := storage.(observedMetadataReader); ok {
-		current, err := o.ObservedMetadata(ctx, key)
-		if err != nil {
-			return err
-		}
-		if !sameRevision(seen, current) || current.Size != seen.Size {
-			return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
-		}
-		return nil
+	ca, ok := storage.(common.ConditionalArchiver)
+	if !ok {
+		return fmt.Errorf("%w: not archived, the backend has no conditional archive", common.ErrNotSupported)
 	}
-	current, err := storage.GetMetadata(ctx, key)
-	if err != nil {
-		return err
-	}
-	if !sameRevision(seen, current) {
-		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
-	}
-	return nil
-}
-
-// observedMetadataReader is a backend that reports an object's metadata as
-// its listing does, including objects stored without a metadata sidecar.
-type observedMetadataReader interface {
-	ObservedMetadata(ctx context.Context, key string) (*common.Metadata, error)
-}
-
-// sameRevision reports whether current is still the revision seen in a
-// listing, by its LastModified and ETag where the listing reported them.
-func sameRevision(seen, current *common.Metadata) bool {
-	return current != nil &&
-		(seen.LastModified.IsZero() || current.LastModified.Equal(seen.LastModified)) &&
-		(seen.ETag == "" || current.ETag == seen.ETag)
+	return ca.ArchiveIfUnmodified(ctx, key, seen.LastModified, destination)
 }
 
 // GetReplicationManager returns the replication manager for a backend if supported

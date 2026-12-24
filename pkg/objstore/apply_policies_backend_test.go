@@ -33,7 +33,7 @@ func TestApplyPolicies_ActsOnTheListedBackend(t *testing.T) {
 	for _, action := range []string{"delete", "archive"} {
 		for _, name := range []string{"", "main"} {
 			t.Run(action+"/backend="+name, func(t *testing.T) {
-				listed, other := memory.New(), memory.New()
+				listed, other := openLocal(t, t.TempDir()), memory.New()
 				if err := listed.Put(key, strings.NewReader("listed")); err != nil {
 					t.Fatal(err)
 				}
@@ -71,12 +71,8 @@ func TestApplyPolicies_ActsOnTheListedBackend(t *testing.T) {
 				if got, err := other.Exists(ctx, "x"); err != nil || !got {
 					t.Errorf("x in the other backend exists = %v, %v, want it kept", got, err)
 				}
-				got, err := listed.Exists(ctx, key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if want := action == "archive"; got != want {
-					t.Errorf("%s in the listed backend exists = %v, want %v", key, got, want)
+				if got, err := listed.Exists(ctx, key); err != nil || got {
+					t.Errorf("%s in the listed backend exists = %v, %v, want it gone", key, got, err)
 				}
 				if action == "archive" && !slices.Equal(archiver.keys, []string{key}) {
 					t.Errorf("archived %v, want [%s]", archiver.keys, key)
