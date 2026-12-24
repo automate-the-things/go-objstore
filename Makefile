@@ -833,22 +833,9 @@ it-image:
 	@echo $(IT_CI_IMAGE)
 
 .PHONY: deps-check
-## deps-check: Fail on a module requirement behind its latest release (scripts/depscheck)
-# deps-check and deps-bump: the shared depscheck v1.0.0 (handbook
-# templates/deps/depscheck, ruling 640). With DEPS_CHECK_BASE (ci.yml passes
-# the PR base or the push's before) a lag fails only on a go.mod line the
-# change adds or bumps; -vuln fails a vulnerable version of a go.mod
-# requirement. deps-bump moves every failing requirement to latest; the
-# scheduled scans.yml PR carries it.
-DEPS_CHECK_MODULES ?= . backup api/sdks/go examples/encryption
-GOVULNCHECK ?= govulncheck
-
+## deps-check: Fail on a module requirement behind its latest release (scripts/deps-check.sh)
 deps-check:
-	$(GO) run ./scripts/depscheck -go $(GO) $(if $(DEPS_CHECK_BASE),-base $(DEPS_CHECK_BASE)) -vuln -govulncheck $(GOVULNCHECK) $(if $(DEPS_CHECK_VULN_TAGS),-vuln-tags $(DEPS_CHECK_VULN_TAGS)) $(DEPS_CHECK_MODULES)
-
-.PHONY: deps-bump
-deps-bump:
-	$(GO) run ./scripts/depscheck -go $(GO) -bump $(DEPS_CHECK_MODULES)
+	@./scripts/deps-check.sh
 
 .PHONY: lint-gates
 ## lint-gates: The tree-wide gates: VERSION consistency and go mod verify for every module
