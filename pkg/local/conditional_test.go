@@ -378,6 +378,84 @@ func TestPutIfAbsentRepeatedLink(t *testing.T) {
 	requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
 }
 
+// TestPutIfAbsentTakenByNoObject: "already exists" needs an object that can be
+// read. A dangling symlink and a failed lookup are errors of their own.
+func TestPutIfAbsentTakenByNoObject(t *testing.T) {
+	create := func(t *testing.T, l *Local) error {
+		t.Helper()
+		err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("body"), nil)
+		if err == nil || errors.Is(err, common.ErrAlreadyExists) {
+			t.Fatalf("PutIfAbsent = %v, want an error other than %v", err, common.ErrAlreadyExists)
+		}
+		return err
+	}
+	taken := func(_ *os.Root, oldname, newname string) error {
+		return &os.LinkError{Op: "linkat", Old: oldname, New: newname, Err: syscall.EEXIST}
+	}
+
+	t.Run("dangling symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		l := newConfigured(t, dir)
+		if err := errors.Join(os.Mkdir(filepath.Join(dir, "dir"), 0750),
+			os.Symlink("none", filepath.Join(dir, condKey))); err != nil {
+			t.Fatal(err)
+		}
+		if err := create(t, l); !errors.Is(err, errNoObject) || common.Classify(err) != common.CodeInternal {
+			t.Errorf("PutIfAbsent = %v (%v), want %v", err, common.Classify(err), errNoObject)
+		}
+		requireFiles(t, dir, "dir", condKey)
+	})
+	t.Run("lookup fails", func(t *testing.T) {
+		l := newConfigured(t, t.TempDir())
+		l.linkFile = func(root *os.Root, oldname, newname string) error {
+			_ = root.Close()
+			return taken(root, oldname, newname)
+		}
+		if err := create(t, l); !errors.Is(err, os.ErrClosed) {
+			t.Errorf("PutIfAbsent = %v, want %v", err, os.ErrClosed)
+		}
+	})
+	t.Run("name never found", func(t *testing.T) {
+		dir := t.TempDir()
+		l := newConfigured(t, dir)
+		l.linkFile = taken
+		if err := create(t, l); !errors.Is(err, errNoObject) {
+			t.Errorf("PutIfAbsent = %v, want %v", err, errNoObject)
+		}
+		requireFiles(t, dir)
+	})
+}
+
+// TestPutIfAbsentTakenThenDeleted: an object deleted between the link and the
+// lookup leaves the name free, and the create takes it. A symlink to an object
+// counts as that object.
+func TestPutIfAbsentTakenThenDeleted(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	calls := 0
+	l.linkFile = func(root *os.Root, oldname, newname string) error {
+		if calls++; calls == 1 {
+			return &os.LinkError{Op: "linkat", Old: oldname, New: newname, Err: syscall.EEXIST}
+		}
+		return root.Link(oldname, newname)
+	}
+	if err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("body"), textMeta("text/a")); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, condKey, "body", "text/a")
+
+	l.linkFile = nil
+	l.beforePublish = func() {
+		if err := os.Symlink("key", filepath.Join(dir, "dir", "link")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := l.PutIfAbsent(context.Background(), "dir/link", strings.NewReader("other"), nil)
+	if !errors.Is(err, common.ErrAlreadyExists) {
+		t.Errorf("PutIfAbsent = %v, want %v", err, common.ErrAlreadyExists)
+	}
+}
+
 func TestPutIfAbsentVisibleBeforeMetadata(t *testing.T) {
 	dir := t.TempDir()
 	l := newConfigured(t, dir)
