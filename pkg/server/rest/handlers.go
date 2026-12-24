@@ -655,6 +655,13 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 func (h *Handler) ApplyPolicies(c *gin.Context) {
 	// The facade pages through the whole listing.
 	result, err := objstore.ApplyPolicies(c.Request.Context(), h.backend, nil)
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if result != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		RespondWithError(c, http.StatusNotImplemented, err.Error())
+		return
+	}
 	if err != nil {
 		RespondWithBackendError(c, err)
 		return
