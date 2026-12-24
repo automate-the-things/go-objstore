@@ -28,7 +28,7 @@ type QUICClient struct {
 	baseURL    string
 	httpClient *http.Client
 	config     *ClientConfig
-	transport  *http3.Transport
+	transport  io.Closer
 }
 
 // newQUICClient creates a new QUIC client.
