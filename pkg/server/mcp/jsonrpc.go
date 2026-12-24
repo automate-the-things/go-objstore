@@ -61,6 +61,7 @@ const (
 	fieldSourceBackend       = "source_backend"
 	fieldDestinationBackend  = "destination_backend"
 	fieldDestinationSettings = "destination_settings"
+	fieldError               = "error"
 )
 
 // JSONRPCRequest, JSONRPCResponse, and JSONRPCError are the JSON-RPC 2.0
@@ -407,10 +408,16 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.gated.ServeHTTP(w, r)
 }
 
+// Outcomes of an HTTP request, as recorded in the request metrics.
+const (
+	outcomeOK    = "ok"
+	outcomeError = "error"
+)
+
 // serveRPC answers a request that passed authenticationMiddleware.
 func (h *HTTPHandler) serveRPC(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
-	outcome := "error"
+	outcome := outcomeError
 	defer func() {
 		if rec := recover(); rec != nil {
 			slog.ErrorContext(r.Context(), "[MCP HTTP] Panic recovered", slog.Any("panic", rec))
@@ -466,7 +473,7 @@ func (h *HTTPHandler) serveRPC(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		resp.Result = result
-		outcome = "ok"
+		outcome = outcomeOK
 	}
 
 	w.Header().Set("Content-Type", "application/json")
