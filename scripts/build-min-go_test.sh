@@ -170,8 +170,4 @@ for m in . "${nested[@]}"; do
 	rm -r "$src/$m/newdir"
 done
 
-# The build reads its module credentials with gomodauth.sh; `make lint-gates`
-# runs that script's tests through this one.
-"$here/gomodauth_test.sh" || fail=1
-
 exit $fail

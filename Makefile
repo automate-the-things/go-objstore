@@ -139,6 +139,8 @@ COVERAGE_THRESHOLD ?= 89
 #   MODULE_ENV_FILE   GOPRIVATE, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and
 #                     GIT_CONFIG_VALUE_0 as KEY=value lines: the devcontainer's
 #                     secret, and the file ci.yml hands to every make call.
+#                     Each line is taken literally: quotes are part of the
+#                     value and nothing is expanded.
 #   GOMODAUTH_SECRET  the bare GIT_CONFIG_KEY_0 value: the secret the root
 #                     Dockerfile and the integration and SDK compose files
 #                     read, through GOMODAUTH_ENV.
@@ -162,7 +164,7 @@ MODULE_ENV_FILE ?= $(GOMODAUTH_FILE)
 # checkout's content: tree, uncommitted diff and untracked files.
 DEVCONTAINER_DIR := build/docker/devcontainer
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/Dockerfile.dockerignore \
-	scripts/tool-pins.sh scripts/install-tools.sh \
+	scripts/tool-pins.sh scripts/install-tools.sh scripts/gomodauth.sh \
 	go.mod go.sum backup/go.mod backup/go.sum api/sdks/go/go.mod api/sdks/go/go.sum \
 	examples/encryption/go.mod examples/encryption/go.sum
 TOOLCHAIN_TAG = $(shell { cat $(TOOLCHAIN_INPUTS); printf '%s' "$(GO_IMAGE) $(GO_GLIBC_IMAGE)"; } | sha256sum | cut -c1-16)
@@ -858,6 +860,8 @@ lint-gates: version-check
 	@./scripts/deps-latest_test.sh
 	@echo "$(CYAN)→ scripts/build-min-go_test.sh$(RESET)"
 	@./scripts/build-min-go_test.sh
+	@echo "$(CYAN)→ scripts/gomodauth_test.sh$(RESET)"
+	@./scripts/gomodauth_test.sh
 	@for m in . $(NESTED_MODULES); do \
 		echo "$(CYAN)→ go mod verify in $$m$(RESET)"; \
 		(cd $$m && $(GO) mod verify) || exit 1; \

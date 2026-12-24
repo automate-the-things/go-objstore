@@ -100,4 +100,53 @@ else
 	echo "ok: no Dockerfile sources a secret"
 fi
 
+# The toolchain image tag is a hash of TOOLCHAIN_INPUTS, so every script the
+# tools, base and toolchain stages read is one of them.
+inputs=" $(make -s --no-print-directory -C "$here/.." \
+	--eval "print-toolchain-inputs: ; @echo \$(TOOLCHAIN_INPUTS)" print-toolchain-inputs) "
+stage='' line='' n=0
+while IFS= read -r part; do
+	# Join the continued lines of one instruction; comments are not part of it.
+	[[ $part =~ ^[[:space:]]*# ]] && continue
+	line+=${part%\\}
+	[[ $part == *\\ ]] && continue
+	read -ra words <<<"$line"
+	case ${words[0]-} in
+	FROM) stage=${words[${#words[@]} - 1]} ;;
+	esac
+	case $stage in
+	tools | base | toolchain) ;;
+	*)
+		line=''
+		continue
+		;;
+	esac
+	sources=()
+	case ${words[0]-} in
+	COPY)
+		# Every word but the flags and the destination; --from reads no checkout.
+		[[ $line == *--from=* ]] || for w in "${words[@]:1:${#words[@]}-2}"; do
+			[[ $w == --* ]] || sources+=("$w")
+		done
+		;;
+	RUN)
+		for w in "${words[@]}"; do
+			[[ $w == --mount=* && $w != *from=* && $w =~ (source|src)=([^,]+) ]] &&
+				sources+=("${BASH_REMATCH[2]}")
+		done
+		;;
+	esac
+	line=''
+	for src in "${sources[@]}"; do
+		[[ $src == scripts || $src == scripts/* ]] || continue
+		while IFS= read -r f; do
+			n=$((n + 1))
+			[[ $inputs == *" $f "* ]]
+			check "$f is in TOOLCHAIN_INPUTS" 0 $?
+		done < <(cd "$here/.." && find "${src%/}" -type f)
+	done
+done <"$dockerfiles/devcontainer/Dockerfile"
+[ "$n" -gt 0 ]
+check "the devcontainer Dockerfile's script inputs were found" 0 $?
+
 exit $fail
