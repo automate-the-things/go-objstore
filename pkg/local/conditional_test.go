@@ -526,6 +526,7 @@ func TestPutIfAbsentNoHardLinks(t *testing.T) {
 
 			// An object that appears before the link must survive it.
 			l.linkFile = func(root *os.Root, oldname, newname string) error {
+				l.linkFile = noLinks // for the put as well
 				if err := l.PutWithMetadata(context.Background(), condKey, strings.NewReader("old"), textMeta("text/old")); err != nil {
 					t.Fatal(err)
 				}
