@@ -1,0 +1,478 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package local
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+const condKey = "dir/key"
+
+// filesBelow returns the slash-separated names of every file and directory
+// below dir.
+func filesBelow(t *testing.T, dir string) []string {
+	t.Helper()
+	var names []string
+	err := fs.WalkDir(os.DirFS(dir), ".", func(name string, _ fs.DirEntry, err error) error {
+		if err == nil && name != "." {
+			names = append(names, name)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatalf("walk: %v", err)
+	}
+	return names
+}
+
+func requireFiles(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	if got := filesBelow(t, dir); strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("files = %q, want %q", got, want)
+	}
+}
+
+func textMeta(contentType string) *common.Metadata {
+	return &common.Metadata{ContentType: contentType}
+}
+
+func TestPutIfAbsent(t *testing.T) {
+	conditionaltest.Run(t, func(t *testing.T) common.Storage {
+		return newConfigured(t, t.TempDir())
+	})
+}
+
+func TestPutIfAbsentTwoStores(t *testing.T) {
+	dir := t.TempDir()
+	conditionaltest.RunCreators(t, condKey, 32, newConfigured(t, dir), newConfigured(t, dir))
+	requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
+}
+
+const (
+	helperDirEnv   = "OBJSTORE_TEST_PUT_IF_ABSENT_DIR"
+	helperIndexEnv = "OBJSTORE_TEST_PUT_IF_ABSENT_INDEX"
+	helperTaken    = 3 // exit code of a helper that got ErrAlreadyExists
+)
+
+// TestPutIfAbsentHelperProcess is one creator of TestPutIfAbsentTwoProcesses.
+// The directory of the environment holds "store" and the start file "start".
+func TestPutIfAbsentHelperProcess(t *testing.T) {
+	dir := os.Getenv(helperDirEnv)
+	if dir == "" {
+		t.Skip("runs as a process of TestPutIfAbsentTwoProcesses")
+	}
+	index, err := strconv.Atoi(os.Getenv(helperIndexEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newConfigured(t, filepath.Join(dir, "store"))
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("ready-%d", index)), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	waitForFile(t, filepath.Join(dir, "start"))
+	body, contentType := conditionaltest.Creator(index)
+	err = l.PutIfAbsent(context.Background(), condKey, strings.NewReader(body), textMeta(contentType))
+	switch {
+	case err == nil:
+	case errors.Is(err, common.ErrAlreadyExists):
+		os.Exit(helperTaken)
+	default:
+		t.Fatal(err)
+	}
+}
+
+func waitForFile(t *testing.T, name string) {
+	t.Helper()
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, err := os.Stat(name); err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s did not appear", name)
+		}
+	}
+}
+
+func TestPutIfAbsentTwoProcesses(t *testing.T) {
+	const processes = 6
+	dir := t.TempDir()
+	store := filepath.Join(dir, "store")
+	if err := os.Mkdir(store, 0750); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errs := make([]error, processes)
+	outs := make([][]byte, processes)
+	var wg sync.WaitGroup
+	for i := range processes {
+		cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestPutIfAbsentHelperProcess$")
+		cmd.Env = append(os.Environ(), helperDirEnv+"="+dir, helperIndexEnv+"="+strconv.Itoa(i))
+		wg.Go(func() { outs[i], errs[i] = cmd.CombinedOutput() })
+	}
+	for i := range processes {
+		waitForFile(t, filepath.Join(dir, fmt.Sprintf("ready-%d", i)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "start"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+
+	var winners []int
+	for i, err := range errs {
+		var exit *exec.ExitError
+		switch {
+		case err == nil:
+			winners = append(winners, i)
+		case errors.As(err, &exit) && exit.ExitCode() == helperTaken:
+		default:
+			t.Errorf("process %d: %v\n%s", i, err, outs[i])
+		}
+	}
+	if len(winners) != 1 {
+		t.Fatalf("winners = %v, want exactly one", winners)
+	}
+	body, contentType := conditionaltest.Creator(winners[0])
+	conditionaltest.RequireObject(t, newConfigured(t, store), condKey, body, contentType)
+	requireFiles(t, store, "dir", condKey, condKey+metadataSuffix)
+}
+
+func TestPutIfAbsentLosesRace(t *testing.T) {
+	dir := t.TempDir()
+	first, second := newConfigured(t, dir), newConfigured(t, dir)
+	read := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	var object, sidecar string
+	first.beforePublish = func() {
+		if err := second.PutIfAbsent(context.Background(), condKey, strings.NewReader("second"), textMeta("text/second")); err != nil {
+			t.Fatalf("second: %v", err)
+		}
+		object, sidecar = read(condKey), read(condKey+metadataSuffix)
+	}
+	err := first.PutIfAbsent(context.Background(), condKey, strings.NewReader("first"), textMeta("text/first"))
+	if !errors.Is(err, common.ErrAlreadyExists) {
+		t.Fatalf("first = %v, want %v", err, common.ErrAlreadyExists)
+	}
+	if object != "second" || read(condKey) != object || read(condKey+metadataSuffix) != sidecar {
+		t.Error("the losing create changed the object or its sidecar")
+	}
+	requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
+}
+
+func TestPutIfAbsentStoppedUpload(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		data io.Reader
+		want error
+	}{
+		{"Reader", context.Background(), conditionaltest.FailingReader(100 << 10), conditionaltest.ErrReader},
+		{"Context", ctx, conditionaltest.CancelReader("body", cancel), context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			if err := l.PutIfAbsent(tc.ctx, "a/b/key", tc.data, nil); !errors.Is(err, tc.want) {
+				t.Fatalf("PutIfAbsent = %v, want %v", err, tc.want)
+			}
+			conditionaltest.RequireAbsent(t, l, "a/b/key")
+			requireFiles(t, dir)
+			if err := l.PutIfAbsent(context.Background(), "a/b/key", strings.NewReader("later"), textMeta("text/later")); err != nil {
+				t.Fatalf("later create: %v", err)
+			}
+			conditionaltest.RequireObject(t, l, "a/b/key", "later", "text/later")
+		})
+	}
+}
+
+func TestPutIfAbsentAfterKilledUpload(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	if err := os.Mkdir(filepath.Join(dir, "dir"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	for _, left := range []string{"BODY", "SIDECAR"} {
+		if err := os.WriteFile(filepath.Join(dir, "dir", tmpFilePrefix+left), []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conditionaltest.RequireAbsent(t, l, condKey)
+	if err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("body"), textMeta("text/a")); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, condKey, "body", "text/a")
+	keys, err := l.List("")
+	if err != nil || len(keys) != 1 || keys[0] != condKey {
+		t.Errorf("List = %q, %v, want only %q", keys, err, condKey)
+	}
+}
+
+func TestPutIfAbsentNoHardLinks(t *testing.T) {
+	for _, cause := range []syscall.Errno{syscall.ENOTSUP, syscall.EPERM} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			noLinks := func(_ *os.Root, oldname, newname string) error {
+				return &os.LinkError{Op: "linkat", Old: oldname, New: newname, Err: cause}
+			}
+			l.linkFile = noLinks
+			err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("new"), nil)
+			if !errors.Is(err, common.ErrNotSupported) || !errors.Is(err, cause) {
+				t.Fatalf("PutIfAbsent = %v, want %v with cause %v", err, common.ErrNotSupported, cause)
+			}
+			if code := common.Classify(err); code != common.CodeUnimplemented {
+				t.Errorf("Classify = %v, want %v", code, common.CodeUnimplemented)
+			}
+			conditionaltest.RequireAbsent(t, l, condKey)
+			requireFiles(t, dir)
+
+			// An object that appears before the link must survive it.
+			l.linkFile = func(root *os.Root, oldname, newname string) error {
+				if err := l.PutWithMetadata(context.Background(), condKey, strings.NewReader("old"), textMeta("text/old")); err != nil {
+					t.Fatal(err)
+				}
+				return noLinks(root, oldname, newname)
+			}
+			err = l.PutIfAbsent(context.Background(), condKey, strings.NewReader("new"), nil)
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Fatalf("PutIfAbsent = %v, want %v", err, common.ErrNotSupported)
+			}
+			conditionaltest.RequireObject(t, l, condKey, "old", "text/old")
+			requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
+		})
+	}
+}
+
+func TestPutIfAbsentRepeatedLink(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	l.linkFile = func(root *os.Root, oldname, newname string) error {
+		if err := root.Link(oldname, newname); err != nil {
+			return err
+		}
+		return root.Link(oldname, newname)
+	}
+	if err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("body"), textMeta("text/a")); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, condKey, "body", "text/a")
+	requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
+}
+
+func TestPutIfAbsentVisibleBeforeMetadata(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	reached := false
+	l.afterPublish = func() {
+		reached = true
+		r, err := l.Get(condKey)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		defer func() { _ = r.Close() }()
+		if body, err := io.ReadAll(r); err != nil || string(body) != "body" {
+			t.Errorf("body = %q, %v, want the whole body", body, err)
+		}
+		if _, err := l.GetMetadata(context.Background(), condKey); !errors.Is(err, common.ErrMetadataNotFound) {
+			t.Errorf("GetMetadata = %v, want %v", err, common.ErrMetadataNotFound)
+		}
+	}
+	if err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("body"), textMeta("text/a")); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	if !reached {
+		t.Fatal("the hook between link and sidecar did not run")
+	}
+	conditionaltest.RequireObject(t, l, condKey, "body", "text/a")
+
+	// A sidecar left under the name is replaced.
+	l.afterPublish = nil
+	if err := os.WriteFile(filepath.Join(dir, "stale"+metadataSuffix), []byte(`{"content_type":"text/stale"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.PutIfAbsent(context.Background(), "stale", strings.NewReader("body"), textMeta("text/b")); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, "stale", "body", "text/b")
+}
+
+// TestPutIfAbsentBesideWriters checks every read for one writer's complete
+// body. Then, with the key taken and only replaced, no create may succeed.
+func TestPutIfAbsentBesideWriters(t *testing.T) {
+	dir := t.TempDir()
+	stores := []*Local{newConfigured(t, dir), newConfigured(t, dir)}
+	ctx := context.Background()
+	const rounds = 40
+
+	run := func(withDeletes bool) (created int) {
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		for i, l := range stores {
+			body, contentType := conditionaltest.Creator(i)
+			wg.Go(func() {
+				for range rounds {
+					err := l.PutIfAbsent(ctx, condKey, strings.NewReader(body), textMeta(contentType))
+					switch {
+					case err == nil:
+						mu.Lock()
+						created++
+						mu.Unlock()
+					case !errors.Is(err, common.ErrAlreadyExists):
+						t.Errorf("PutIfAbsent: %v", err)
+					}
+				}
+			})
+			wg.Go(func() {
+				for range rounds {
+					if err := l.PutWithMetadata(ctx, condKey, strings.NewReader(body), textMeta(contentType)); err != nil {
+						t.Errorf("PutWithMetadata: %v", err)
+					}
+					if withDeletes {
+						if err := l.DeleteWithContext(ctx, condKey); err != nil && !errors.Is(err, common.ErrKeyNotFound) {
+							t.Errorf("Delete: %v", err)
+						}
+					}
+				}
+			})
+			wg.Go(func() {
+				for range rounds {
+					r, err := l.GetWithContext(ctx, condKey)
+					if errors.Is(err, common.ErrKeyNotFound) && withDeletes {
+						continue
+					}
+					if err != nil {
+						t.Errorf("Get: %v", err)
+						continue
+					}
+					got, err := io.ReadAll(r)
+					_ = r.Close()
+					a, _ := conditionaltest.Creator(0)
+					b, _ := conditionaltest.Creator(1)
+					if err != nil || (string(got) != a && string(got) != b) {
+						t.Errorf("read %d bytes, %v, want one writer's complete body", len(got), err)
+					}
+				}
+			})
+		}
+		wg.Wait()
+		return created
+	}
+
+	run(true)
+	if err := stores[0].Put(condKey, strings.NewReader(func() string { b, _ := conditionaltest.Creator(0); return b }())); err != nil {
+		t.Fatal(err)
+	}
+	if created := run(false); created != 0 {
+		t.Errorf("%d creates succeeded while the key had an object", created)
+	}
+}
+
+func TestPutIfAbsentAtRestEncryption(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	l.SetAtRestEncrypterFactory(&mockEncrypterFactory{
+		defaultKeyID: "k1",
+		encrypters:   map[string]common.Encrypter{"k1": &mockEncrypter{algorithm: "XOR", keyID: "k1"}},
+	})
+	if err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("plain body"), textMeta("text/a")); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	stored, err := os.ReadFile(filepath.Join(dir, condKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(stored) == "plain body" {
+		t.Error("the body is stored in the clear")
+	}
+	conditionaltest.RequireObject(t, l, condKey, "plain body", "text/a")
+	md, err := l.GetMetadata(context.Background(), condKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if md.Custom["at_rest_encryption_key_id"] != "k1" {
+		t.Errorf("custom metadata = %v, want the key id", md.Custom)
+	}
+}
+
+func TestPutIfAbsentRecordsChange(t *testing.T) {
+	l := newConfigured(t, t.TempDir())
+	changes := newMockChangeLog()
+	l.SetChangeLog(changes)
+	ctx := context.Background()
+	if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("body"), nil); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("again"), nil); !errors.Is(err, common.ErrAlreadyExists) {
+		t.Fatalf("second PutIfAbsent = %v, want %v", err, common.ErrAlreadyExists)
+	}
+	events := changes.getEvents()
+	if len(events) != 1 || events[0].Operation != "put" || events[0].Key != condKey || events[0].Size != 4 {
+		t.Errorf("events = %+v, want one put of %q", events, condKey)
+	}
+}
+
+func TestPutIfAbsentRootEscape(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	l := newConfigured(t, dir)
+	if err := os.Symlink(outside, filepath.Join(dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "target"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"out/key", "link", "../key"} {
+		if err := l.PutIfAbsent(context.Background(), key, strings.NewReader("body"), nil); err == nil || errors.Is(err, common.ErrAlreadyExists) {
+			t.Errorf("PutIfAbsent(%q) = %v, want a refusal", key, err)
+		}
+	}
+	requireFiles(t, outside)
+}
+
+// TestPutIfAbsentDirectoryIsNotAnObject: "already exists" tells a client its
+// content is stored, so a key that only names a directory must not give it.
+func TestPutIfAbsentDirectoryIsNotAnObject(t *testing.T) {
+	l := newConfigured(t, t.TempDir())
+	ctx := context.Background()
+	if err := l.PutIfAbsent(ctx, condKey, strings.NewReader("body"), nil); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	if err := l.PutIfAbsent(ctx, "dir", strings.NewReader("body"), nil); err == nil || errors.Is(err, common.ErrAlreadyExists) {
+		t.Errorf("PutIfAbsent of a directory = %v, want another error than already exists", err)
+	}
+}

@@ -63,7 +63,16 @@ type Local struct {
 	// root itself is safe for concurrent use.
 	rootMu sync.Mutex
 	root   *os.Root
+
+	// Set by tests only. beforePublish runs when a create has staged its files
+	// and has not linked them, afterPublish between the link and the sidecar;
+	// linkFile replaces Root.Link.
+	beforePublish func()
+	afterPublish  func()
+	linkFile      func(root *os.Root, oldname, newname string) error
 }
+
+var _ common.ConditionalPutter = (*Local)(nil)
 
 // fsRoot returns the store's root, opening it on first use for a Local built
 // without Configure.
@@ -309,6 +318,19 @@ func (l *Local) validateKey(key string) error {
 
 // PutWithMetadata stores an object with associated metadata.
 func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	return l.put(ctx, key, data, metadata, false)
+}
+
+// PutIfAbsent implements common.ConditionalPutter. A hard link decides, so the
+// storage directory must be on a file system that has them; on one that does
+// not, the error wraps common.ErrNotSupported.
+func (l *Local) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	return l.put(ctx, key, data, metadata, true)
+}
+
+// put stores an object and its sidecar. With createOnly it never replaces an
+// object: publishNew decides, and an existing key gives ErrAlreadyExists.
+func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *common.Metadata, createOnly bool) error {
 	if err := l.validateKey(key); err != nil {
 		return err
 	}
@@ -325,6 +347,16 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	}
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
+
+	if createOnly {
+		// This only saves the upload; publishNew makes the decision.
+		switch info, err := root.Stat(name); {
+		case err == nil:
+			return keyTaken(key, info)
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		}
+	}
 
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
@@ -348,11 +380,26 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	}
 
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	writeBody := func(w io.Writer) error {
 		n, werr := io.Copy(w, dataToWrite)
 		size = n
 		return werr
-	}); err != nil {
+	}
+	written := name // the file that holds the body when the metadata is made
+	if createOnly {
+		written, err = stageFile(root, &l.pruneMu, name, 0644, true, writeBody)
+		// Whatever the outcome, the temporary name goes. After a create that
+		// published nothing, so do the directories made for it.
+		defer func() {
+			if written != "" {
+				_ = root.Remove(written)
+			}
+			l.pruneEmptyDirs(filepath.Dir(name))
+		}()
+	} else {
+		err = writeObjectAtomic(root, &l.pruneMu, name, 0644, writeBody)
+	}
+	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
@@ -365,7 +412,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	metadata.LastModified = time.Now()
 
 	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
+	info, err := root.Stat(written)
 	if err == nil {
 		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
 	}
@@ -380,7 +427,14 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
 	}
 
-	if err := l.saveMetadata(key, metadata); err != nil {
+	if createOnly {
+		if err := l.publishNew(ctx, root, key, written, metadata); err != nil {
+			if !errors.Is(err, common.ErrAlreadyExists) {
+				log.Printf("[LOCAL] ✗ Failed to create object '%s': %v", key, err)
+			}
+			return err
+		}
+	} else if err := l.saveMetadata(key, metadata); err != nil {
 		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
 		return err
 	}
@@ -487,6 +541,94 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	}
 
 	return file, nil
+}
+
+// keyTaken is the answer of a create whose key info's file already has. A
+// directory is not an object: other keys lie below it, and this one cannot be
+// stored at all.
+func keyTaken(key string, info fs.FileInfo) error {
+	if info != nil && info.IsDir() {
+		return fmt.Errorf("key %q names a directory of the store", key)
+	}
+	return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
+}
+
+// publishNew gives the staged body the name of key, if that name is free, and
+// then puts the sidecar beside it. The link is the one step that decides
+// between threads, processes and hosts that share the file system: it refuses
+// an existing name. A create that loses has written only temporary files. The
+// caller removes the temporary name of the body.
+//
+// Between the link and the sidecar the object is complete and its metadata is
+// missing; a plain put has the same window. If the sidecar fails, the object
+// stays and the error is returned.
+func (l *Local) publishNew(ctx context.Context, root *os.Root, key, staged string, metadata *common.Metadata) error {
+	name := rootName(key)
+	sidecar, err := encodeMetadata(metadata)
+	if err != nil {
+		return err
+	}
+	stagedSidecar, err := stageFile(root, &l.pruneMu, name+metadataSuffix, 0600, true, func(w io.Writer) error {
+		_, werr := w.Write(sidecar)
+		return werr
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if stagedSidecar != "" {
+			_ = root.Remove(stagedSidecar)
+		}
+	}()
+
+	if l.beforePublish != nil {
+		l.beforePublish()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := l.linkNew(root, key, staged, name); err != nil {
+		return err
+	}
+	if l.afterPublish != nil {
+		l.afterPublish()
+	}
+
+	if err := root.Rename(stagedSidecar, name+metadataSuffix); err != nil {
+		return err
+	}
+	stagedSidecar = ""
+	_ = root.Remove(staged) // before the sync, so that the removal is durable too
+	return syncDir(root, filepath.Dir(name))
+}
+
+// linkNew links staged to name, which must be free. There is no fallback: a
+// rename would replace an object that appeared in the meantime.
+func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
+	link := (*os.Root).Link
+	if l.linkFile != nil {
+		link = l.linkFile
+	}
+	err := link(root, staged, name)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		// A network file system may repeat a request whose answer was lost;
+		// the name it then finds taken is the one this create made.
+		info, statErr := root.Lstat(name)
+		if statErr != nil {
+			return keyTaken(key, nil)
+		}
+		if own, ownErr := root.Lstat(staged); ownErr == nil && os.SameFile(info, own) {
+			return nil
+		}
+		return keyTaken(key, info)
+	case errors.Is(err, errors.ErrUnsupported), errors.Is(err, fs.ErrPermission):
+		return fmt.Errorf("%w: create-only put needs a file system with hard links: %w", common.ErrNotSupported, err)
+	default:
+		return err
+	}
 }
 
 // GetMetadata retrieves only the metadata for an object.
@@ -871,6 +1013,16 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
+// encodeMetadata validates metadata and returns the content of its sidecar.
+func encodeMetadata(metadata *common.Metadata) ([]byte, error) {
+	if metadata.Custom != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(metadata)
+}
+
 // saveMetadata saves metadata to a sidecar file.
 func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
@@ -881,20 +1033,13 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 		return nil
 	}
 
-	// Validate custom metadata if present
-	if metadata.Custom != nil {
-		if err := common.ValidateMetadata(metadata.Custom); err != nil {
-			return err
-		}
-	}
-
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
 	}
 	metadataName := rootName(key) + metadataSuffix
 
-	data, err := json.Marshal(metadata)
+	data, err := encodeMetadata(metadata)
 	if err != nil {
 		return err
 	}
@@ -1109,56 +1254,70 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 }
 
 func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
-	// A target that is a symlink leading out of the root is refused. The
-	// rename below would only replace the link, but the caller asked to
-	// write through it, which the root forbids.
-	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-
-	dir := filepath.Dir(name)
-	tmp, tmpName, err := createObjectTemp(root, mu, dir, makeDirs)
+	tmpName, err := stageFile(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
 	}
+	if err := root.Rename(tmpName, name); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	return syncDir(root, filepath.Dir(name))
+}
 
-	// Ensure the temp file is cleaned up unless it was successfully renamed.
-	committed := false
+// stageFile writes a temporary file in the directory of name, with name's
+// final mode and its contents on stable storage, and returns its name. The
+// caller publishes or removes it. On an error no file is left and the returned
+// name is empty.
+func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (string, error) {
+	// A target that is a symlink leading out of the root is refused.
+	// Publishing would only replace the link, but the caller asked to
+	// write through it, which the root forbids.
+	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+
+	tmp, tmpName, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
+	if err != nil {
+		return "", err
+	}
+
+	// Ensure the temp file is cleaned up unless it was staged completely.
+	staged := false
 	defer func() {
-		if !committed {
+		if !staged {
 			_ = tmp.Close()
 			_ = root.Remove(tmpName)
 		}
 	}()
 
 	if err := write(tmp); err != nil {
-		return err
+		return "", err
 	}
 
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return err
+		return "", err
 	}
 
-	// Flush file contents to stable storage before the rename so the data is
+	// Flush file contents to stable storage before publishing so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return err
+		return "", err
 	}
 
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
+	staged = true
+	return tmpName, nil
+}
 
-	if err := root.Rename(tmpName, name); err != nil {
-		return err
-	}
-	committed = true
-
-	// Fsync the parent directory so the rename is durable on the inode level.
+// syncDir fsyncs dir, so that a name published in it is durable.
+func syncDir(root *os.Root, dir string) error {
 	d, err := root.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		// A concurrent delete removed the renamed file and pruned the now
+		// A concurrent delete removed the published file and pruned the now
 		// empty directory; there is nothing left to make durable.
 		return nil
 	}
