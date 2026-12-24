@@ -139,8 +139,8 @@ COVERAGE_THRESHOLD ?= 89
 #   MODULE_ENV_FILE   GOPRIVATE, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and
 #                     GIT_CONFIG_VALUE_0 as KEY=value lines: the devcontainer's
 #                     secret, and the file ci.yml hands to every make call.
-#                     Each line is taken literally: quotes are part of the
-#                     value and nothing is expanded.
+#                     scripts/gomodauth.sh reads it: one pair of equal quotes
+#                     around a value is removed and nothing is expanded.
 #   GOMODAUTH_SECRET  the bare GIT_CONFIG_KEY_0 value: the secret the root
 #                     Dockerfile and the integration and SDK compose files
 #                     read, through GOMODAUTH_ENV.
@@ -776,8 +776,9 @@ stage-gomodauth:
 .PHONY: stage-gomodauth-secret
 ## stage-gomodauth-secret: Stage the bare-key secret the root Dockerfile and the compose files read
 stage-gomodauth-secret: stage-gomodauth
-	@umask 077; sed -n 's/^\(export \)\{0,1\}GIT_CONFIG_KEY_0=//p' "$(MODULE_ENV_FILE)" | \
-		sed "s/^['\"]//; s/['\"]$$//" | tr -d '\n' > "$(GOMODAUTH_SECRET)"; \
+	@umask 077; ( unset GIT_CONFIG_KEY_0; . ./scripts/gomodauth.sh; \
+		load_gomodauth "$(MODULE_ENV_FILE)" && printf '%s' "$${GIT_CONFIG_KEY_0:-}" ) \
+		> "$(GOMODAUTH_SECRET)" || exit 1; \
 	if [ -s "$(GOMODAUTH_SECRET)" ]; then echo "staged the module credential"; \
 	else echo "no module credential staged; builds resolve from the public proxy"; fi
 

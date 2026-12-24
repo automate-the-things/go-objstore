@@ -66,6 +66,53 @@ has "quotes" "$tmp/out" "GIT_CONFIG_VALUE_0='a' \"b\" ; touch marker & c=\\d "
 [ -z "$(ls -A "$tmp/work")" ]
 check "no value is executed" 0 $?
 
+# make stage-gomodauth-secret on the same file, with another key in the
+# environment that must never be the one it writes.
+staged=$tmp/stage/go-objstore-gomodauth-$(id -u)/gomodauth.secret
+stage_secret() {
+	env -i PATH="$PATH" HOME="$tmp" TMPDIR="$tmp/stage" GIT_CONFIG_KEY_0=from-the-environment \
+		make -s --no-print-directory -C "$here/.." MODULE_ENV_FILE="$tmp/secret" \
+		stage-gomodauth-secret >"$tmp/out" 2>"$tmp/err"
+}
+
+# Both readers of one file give the same value.
+same() { # name, value in the file, value both readers give
+	printf 'GIT_CONFIG_COUNT=1\nexport GIT_CONFIG_KEY_0=%s\n' "$2" >"$tmp/secret"
+	load
+	check "$1 loads" 0 $?
+	has "$1" "$tmp/out" "GIT_CONFIG_KEY_0=$3"
+	stage_secret
+	check "$1 is staged" 0 $?
+	printf '%s' "$3" | cmp -s - "$staged"
+	check "$1 is staged as it is loaded" 0 $?
+	hasnot "$1" "$3"
+}
+
+same "a value in double quotes" '"url.a b"' 'url.a b'
+same "a value in single quotes" "'url.a b'" 'url.a b'
+same "a value with quotes inside" "url.\"a\"'b'.c" "url.\"a\"'b'.c"
+same "a value with a quote only at its start" "'url.a" "'url.a"
+same "a value with a quote only at its end" "url.a'" "url.a'"
+same "a value between different quotes" "\"url.a'" "\"url.a'"
+same "a value that is one quote" '"' '"'
+same "a value in two pairs of quotes" "\"'url.a'\"" "'url.a'"
+same "code in quotes" "\"url.\$(touch marker)\\d\"" "url.\$(touch marker)\\d"
+[ "$(stat -c %a "$staged")" = 600 ]
+check "the staged secret has mode 0600" 0 $?
+
+echo 'GIT_CONFIG_COUNT=1' >"$tmp/secret"
+stage_secret
+check "a file without a key is staged" 0 $?
+[ ! -s "$staged" ]
+check "a file without a key stages no key of the environment" 0 $?
+
+printf 'GIT_CONFIG_KEY_0=url.a\ns3cret\n' >"$tmp/secret"
+! stage_secret
+check "a wrong line stops make stage-gomodauth-secret" 0 $?
+hasnot "a wrong line in make stage-gomodauth-secret" s3cret
+[ ! -s "$staged" ]
+check "a wrong line stages no credential" 0 $?
+
 # A refused line is reported by its number and the expected form only.
 refused() { # name, number of the refused line, text of it no output may contain
 	load
