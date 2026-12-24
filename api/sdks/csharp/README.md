@@ -1,43 +1,29 @@
 # Go-ObjStore C# SDK
 
-A comprehensive C# SDK for [go-objstore](https://github.com/jeremyhahn/go-objstore) with support for REST, gRPC, QUIC/HTTP3, MCP, and Unix domain socket protocols.
+> **Status: NORMATIVE** · Scope: go-objstore C# SDK · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Transport Support
+C# client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, QUIC/HTTP3, MCP and a Unix socket. It targets .NET 9.
 
-| Protocol | Description | Auth | TLS Config | Streaming |
-|----------|-------------|------|------------|-----------|
-| REST | HTTP/1.1 + HTTP/2 | Bearer, Headers, X-Tenant-ID | HttpClient handler | Yes (native) |
-| gRPC | HTTP/2 Protobuf | Bearer metadata, Headers, x-tenant-id | AllowInsecureTls, CaCertificatePath | Yes (server-streaming) |
-| QUIC | HTTP/3 | Bearer, Headers, X-Tenant-ID | HttpClient handler | Yes (native) |
-| MCP | HTTP POST JSON-RPC 2.0 | Bearer, Headers, X-Tenant-ID | HttpClient handler | Buffered |
-| Unix | Unix domain socket JSON-RPC 2.0 | Peer-credential (server-side) | N/A | Buffered |
+## Transports
 
-## Features
+| Protocol | Class | Default address | Credentials sent | Streaming |
+|----------|-------|-----------------|------------------|-----------|
+| REST | `RestClient` | `http://localhost:8080` | `Authorization: Bearer`, `X-Tenant-ID`, custom headers | Yes |
+| gRPC | `GrpcClient` | `http://localhost:50051` | Same, as call metadata | Buffered in memory |
+| QUIC/HTTP3 | `QuicClient` | `https://localhost:4433` | Same as REST | Yes |
+| MCP | `McpClient` | `http://localhost:8081` | Same as REST | Buffered, limited by `MaxBufferSize` |
+| Unix socket | `UnixClient` | `/var/run/objstore.sock` | None; the server reads the peer credential | Buffered, limited by `MaxBufferSize` |
 
-- **Five Transport Protocols**: REST, gRPC, QUIC/HTTP3, MCP, and Unix domain socket
-- **Async/Await Pattern**: Modern asynchronous API design
-- **Full API Coverage**: All 19 go-objstore operations supported
-- **Streaming**: Native streaming for REST/QUIC/gRPC; buffered for MCP/Unix
-- **App-Layer Auth**: Optional bearer token, custom headers, and tenant ID (REST/QUIC/MCP/gRPC)
-- **gRPC TLS**: Configurable insecure-skip-verify and custom CA certificate
-- **Type-Safe**: Strongly-typed models and interfaces
-- **High Test Coverage**: 90%+ code coverage with comprehensive unit and integration tests
-- **.NET 9**: Built for modern .NET
+The server turns REST and gRPC on by default. QUIC, MCP and the Unix socket are off until configured. `QuicClient` needs HTTP/3 support in the .NET runtime (`libmsquic` on Linux). `MaxBufferSize` defaults to 64 MiB.
 
 ## Installation
 
-### From NuGet (when published)
-
-```bash
-dotnet add package ObjStore.SDK
-```
-
-### From Source
+The SDK is not on NuGet. Build it from a clone and reference the project:
 
 ```bash
 git clone https://github.com/jeremyhahn/go-objstore.git
-cd go-objstore/api/sdks/csharp
-dotnet build
+dotnet add MyApp.csproj reference go-objstore/api/sdks/csharp/ObjStore.SDK.csproj
 ```
 
 ## Quick Start
@@ -86,7 +72,7 @@ await client.DeleteAsync("documents/hello.txt");
 ### Using gRPC Client
 
 ```csharp
-using var client = ObjectStoreClientFactory.CreateGrpcClient("http://localhost:9090");
+using var client = ObjectStoreClientFactory.CreateGrpcClient("http://localhost:50051");
 
 // Same API as REST client
 var etag = await client.PutAsync("test/file.txt", data);
@@ -120,7 +106,7 @@ The Unix client communicates over a local socket using newline-delimited JSON-RP
 Authentication is peer-credential based on the server side; no token is required.
 
 ```csharp
-using var client = ObjectStoreClientFactory.CreateUnixClient("/var/run/objstore/objstore.sock");
+using var client = ObjectStoreClientFactory.CreateUnixClient("/var/run/objstore.sock");
 
 var etag = await client.PutAsync("local/file.bin", data);
 var health = await client.HealthAsync();
@@ -128,25 +114,27 @@ var health = await client.HealthAsync();
 
 ### App-Layer Authentication
 
-All HTTP-based clients (REST, QUIC, MCP) and the gRPC client accept optional auth parameters.
-The SDK only transmits caller-supplied credentials; no auth logic is performed.
+The REST, QUIC, MCP and gRPC clients accept an optional token, tenant and headers. The server binaries
+do not read bearer tokens: they authenticate a client certificate, or the peer credential on the Unix
+socket. A token is useful behind a proxy, or with a server that embeds its own authenticator. For a
+client certificate, pass your own `HttpClient` or `GrpcChannel` to the constructor.
 
 ```csharp
 // Bearer token
-using var client = new RestClient(
+using var tokenClient = new RestClient(
     "http://localhost:8080",
     token: "my-bearer-token");
 
 // Bearer token + tenant ID + custom headers
-using var client = new RestClient(
+using var tenantClient = new RestClient(
     "http://localhost:8080",
     token: "my-bearer-token",
     tenantId: "acme-corp",
     headers: new Dictionary<string, string> { ["X-App-Version"] = "2.0" });
 
 // gRPC with token, tenant and TLS options
-using var client = new GrpcClient(
-    "https://localhost:9090",
+using var grpcClient = new GrpcClient(
+    "https://localhost:50051",
     allowInsecureTls: false,
     caCertPath: "/etc/ssl/certs/my-ca.pem",
     token: "my-bearer-token",
@@ -158,13 +146,14 @@ using var client = new GrpcClient(
 ```csharp
 using var client = ObjectStoreClientFactory.CreateRestClient("http://localhost:8080");
 
-// Stream upload — avoids buffering the entire file in memory
+// Upload without holding the whole file in memory
 await using var fileStream = File.OpenRead("/large/file.bin");
 await client.PutStreamAsync("backups/file.bin", fileStream);
 
-// Stream download — read response as it arrives
+// Read the response as it arrives
 var (stream, metadata) = await client.GetStreamAsync("backups/file.bin");
-await stream.CopyToAsync(File.OpenWrite("/local/file.bin"));
+await using var output = File.Create("/local/file.bin");
+await stream.CopyToAsync(output);
 ```
 
 ## Advanced Usage
@@ -177,7 +166,7 @@ using var client = ObjectStoreClientFactory.CreateRestClient("http://localhost:8
 // Add a lifecycle policy
 var policy = new LifecyclePolicy
 {
-    Id = "archive-old-logs",
+    Id = "delete-old-logs",
     Prefix = "logs/",
     RetentionSeconds = 86400 * 30, // 30 days
     Action = "delete"
@@ -193,7 +182,7 @@ var (success, policiesCount, objectsProcessed) = await client.ApplyPoliciesAsync
 Console.WriteLine($"Applied {policiesCount} policies to {objectsProcessed} objects");
 
 // Remove a policy
-await client.RemovePolicyAsync("archive-old-logs");
+await client.RemovePolicyAsync("delete-old-logs");
 ```
 
 ### Replication Policies
@@ -231,6 +220,8 @@ var status = await client.GetReplicationStatusAsync("replicate-to-backup");
 Console.WriteLine($"Synced: {status.TotalObjectsSynced}, Errors: {status.TotalErrors}");
 ```
 
+The server binaries do not run replication on `CheckIntervalSeconds`, or lifecycle policies on a schedule. Call `TriggerReplicationAsync` and `ApplyPoliciesAsync`.
+
 ### Archive Objects
 
 ```csharp
@@ -242,7 +233,7 @@ await client.ArchiveAsync(
     destinationType: "glacier",
     destinationSettings: new Dictionary<string, string>
     {
-        ["vault"] = "archive-vault",
+        ["vaultName"] = "archive-vault",
         ["region"] = "us-west-2"
     }
 );
@@ -283,6 +274,8 @@ if (health.Status == HealthStatus.Serving)
 }
 ```
 
+Over the Unix socket the server answers `ok`, which the client reports as `HealthStatus.Unknown`.
+
 ## Error Handling
 
 All SDK errors derive from `ObjectStoreException`, which exposes a nullable `StatusCode`
@@ -294,15 +287,14 @@ ObjectStoreException                  base type, optional StatusCode
 ├── AuthenticationException           missing/invalid credentials (401, gRPC Unauthenticated, JSON-RPC -32002)
 ├── AuthorizationException            permission denied (403, gRPC PermissionDenied, JSON-RPC -32001)
 ├── ObjectNotFoundException           object missing (404, gRPC NotFound, JSON-RPC -32004); carries Key
-├── PolicyNotFoundException           lifecycle/replication policy missing (404); carries PolicyId, PolicyType
+├── PolicyNotFoundException           lifecycle/replication policy missing (404, REST only); carries PolicyId, PolicyType
 ├── AlreadyExistsException            resource already exists (409, gRPC AlreadyExists, JSON-RPC -32005)
 ├── RateLimitException                rate limited (429, gRPC ResourceExhausted, JSON-RPC -32029)
 ├── ConnectionException               transport-level connection failure; carries Endpoint
 └── OperationFailedException          any other failure (5xx etc.); carries Operation and StatusCode
 ```
 
-The mapping is identical across all transports — classification is always by status/error
-code, never by message substring:
+Errors are classified by status or error code, never by message text:
 
 | Exception | HTTP (REST/QUIC/MCP) | gRPC | JSON-RPC (MCP/Unix) |
 |-----------|----------------------|------|---------------------|
@@ -343,37 +335,21 @@ catch (ObjectStoreException ex)
 
 ### Prerequisites
 
-- .NET 8.0 SDK or later
+- .NET 9 SDK
 - Docker (for integration tests)
 - Make (optional, for using Makefile)
 
 ### Build Commands
 
-```bash
-# Restore packages
-make restore
-
-# Build
-make build
-
-# Run unit tests
-make test
-
-# Run integration tests (requires Docker with go-objstore image)
-make integration-test
-
-# Generate code coverage report
-make coverage
-
-# Run all tests and generate coverage
-make all
-
-# Clean build artifacts
-make clean
-
-# Create NuGet package
-make package
-```
+| Target | Runs |
+|--------|------|
+| `make build` | Restore and build |
+| `make test` | Unit tests in Docker |
+| `make integration-test` | Integration tests in Docker against a server container |
+| `make coverage` | Unit tests on the host with a coverage report |
+| `make package` | A NuGet package in `dist/` |
+| `make format`, `make lint` | Format and lint |
+| `make clean` | Removes build output |
 
 ## API Reference
 
@@ -418,96 +394,6 @@ All client implementations (`RestClient`, `GrpcClient`, `QuicClient`, `McpClient
 - `Task<HealthResponse> HealthAsync(string? service = null, CancellationToken cancellationToken = default)`
 - `Task<bool> ArchiveAsync(string key, string destinationType, Dictionary<string, string>? destinationSettings = null, CancellationToken cancellationToken = default)`
 
-## Testing
-
-The SDK includes comprehensive unit and integration tests:
-
-### Unit Tests
-
-- **RestClientTests**: Tests for REST client operations
-- **GrpcClientTests**: Tests for gRPC client operations
-- **QuicClientTests**: Tests for QUIC/HTTP3 client operations
-- **McpClientTests**: Tests for MCP client operations (mock HttpMessageHandler)
-- **UnixClientTests**: Tests for Unix domain socket client operations (in-process mock server)
-- **ModelTests**: Tests for data models and serialization
-- **ObjectStoreClientFactoryTests**: Tests for client factory (all 5 protocols)
-
-Run unit tests:
-```bash
-make test
-# or
-dotnet test --filter "FullyQualifiedName~Unit"
-```
-
-### Integration Tests
-
-Integration tests require Docker with the go-objstore image:
-
-```bash
-# Build go-objstore Docker image first
-cd /path/to/go-objstore
-make docker-build
-
-# Run integration tests
-cd api/sdks/csharp
-make integration-test
-```
-
-## Code Coverage
-
-The SDK maintains 90%+ code coverage. Generate coverage reports:
-
-```bash
-make coverage-report
-```
-
-This generates an HTML report in `./coverage/report/index.html`.
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Add tests for new functionality
-4. Ensure all tests pass and coverage remains above 90%
-5. Submit a pull request
-
 ## License
 
-This SDK follows the same license as go-objstore: AGPL-3.0
-
-For commercial licensing options, see [LICENSE-COMMERCIAL.md](../../../LICENSE-COMMERCIAL.md)
-
-## Support
-
-- Issues: [GitHub Issues](https://github.com/jeremyhahn/go-objstore/issues)
-- Documentation: [Go-ObjStore Docs](https://github.com/jeremyhahn/go-objstore)
-
-## Changelog
-
-### Version 0.3.0
-
-- Canonical error mapping across all transports: added `ValidationException`,
-  `AuthenticationException`, `AuthorizationException`, `AlreadyExistsException`
-  and `RateLimitException`; REST/QUIC/MCP HTTP statuses, gRPC status codes and
-  JSON-RPC error codes now map to the same exception types (see Error Handling)
-- Added MCP (Model Context Protocol) transport client (`McpClient`)
-- Added Unix domain socket transport client (`UnixClient`)
-- Added `PutStreamAsync` and `GetStreamAsync` to all clients and `IObjectStoreClient`
-- Added app-layer auth: `Token`, `Headers`, `TenantId` on REST, QUIC, MCP, gRPC
-- Fixed gRPC TLS configuration gap: `AllowInsecureTls` and `CaCertificatePath` options
-- Extended `Protocol` enum with `MCP` and `Unix` values
-- Updated `ObjectStoreClientFactory` with `CreateMcpClient` and `CreateUnixClient`
-- Added DI extensions `AddObjectStoreMcpClient` and `AddObjectStoreUnixClient`
-
-### Version 0.2.0
-
-- Go toolchain updated to 1.26.4
-- API parity across all SDKs
-
-### Version 0.1.0
-
-- Initial release
-- REST, gRPC, and QUIC/HTTP3 protocol support
-- Full API coverage for all go-objstore operations
-- Comprehensive unit and integration tests
-- 90%+ code coverage
+AGPL-3.0 or commercial. See [LICENSE](../../../LICENSE) and [LICENSE-COMMERCIAL.md](../../../LICENSE-COMMERCIAL.md).

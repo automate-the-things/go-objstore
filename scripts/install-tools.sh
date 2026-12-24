@@ -7,7 +7,8 @@
 #
 # The Go tools are built with `go install` at their pinned versions. gosec
 # builds in a throwaway module against XTOOLS_VERSION: the x/tools its own
-# go.mod names cannot read the export data Go 1.27 writes. The release
+# go.mod names cannot read the export data Go 1.27 writes, and against
+# XNET_VERSION, which the toolchain image's trivy scan accepts. The release
 # archives of trivy and shellcheck are each trusted only when both the archive
 # and the binary inside it match the SHA-256s pinned for this architecture.
 set -eu
@@ -41,7 +42,7 @@ trap 'rm -rf "$work"' EXIT
   mkdir gosec
   cd gosec
   go mod init gosec-build >/dev/null 2>&1
-  go get "github.com/securego/gosec/v2/cmd/gosec@$GOSEC_VERSION" "golang.org/x/tools@$XTOOLS_VERSION"
+  go get "github.com/securego/gosec/v2/cmd/gosec@$GOSEC_VERSION" "golang.org/x/tools@$XTOOLS_VERSION" "golang.org/x/net@$XNET_VERSION"
   go install -ldflags "-X main.Version=$GOSEC_VERSION" github.com/securego/gosec/v2/cmd/gosec
 )
 
