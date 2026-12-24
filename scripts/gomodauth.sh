@@ -95,3 +95,16 @@ load_gomodauth() {
 	fi
 	[ -z "${gomodauth_private+set}" ] || export GOPRIVATE="$gomodauth_private"
 }
+
+# check_gomodauth_prefix fails when a key is loaded and the address it rewrites
+# is not the one the Dockerfiles use. The bare-key secret holds the key alone, and
+# each Dockerfile that reads it sets GIT_CONFIG_VALUE_0 itself. With a key made for
+# another address, git would send the credential with a wrong repository path. The
+# message gives neither the key nor the address: both can hold a credential.
+check_gomodauth_prefix() {
+	[ -n "${GIT_CONFIG_KEY_0:-}" ] || return 0
+	[ "${GIT_CONFIG_VALUE_0:-}" != https://github.com/jeremyhahn/ ] || return 0
+	echo "gomodauth: GIT_CONFIG_VALUE_0 is not https://github.com/jeremyhahn/," \
+		"the prefix the Dockerfiles rewrite" >&2
+	return 1
+}

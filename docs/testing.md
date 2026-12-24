@@ -253,6 +253,28 @@ AZURE_STORAGE_ACCOUNT=devstoreaccount1
 AZURE_STORAGE_KEY=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==
 ```
 
+### Module Credentials
+
+The image builds resolve every module from the public proxy, and need no
+credential for that. For a private module, name a credential file in
+`MODULE_ENV_FILE`, one `NAME=value` per line:
+
+```bash
+GIT_CONFIG_COUNT=1
+GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/<owner>/.insteadOf
+GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/
+```
+
+```bash
+make integration-test-local MODULE_ENV_FILE=/path/to/gomodauth.env
+```
+
+`GIT_CONFIG_VALUE_0` must be exactly `https://github.com/jeremyhahn/`. The
+integration, SDK and release images get the key alone, and their Dockerfiles set
+this prefix. With another one, for example `https://github.com/`, git would look
+for the modules at a wrong path, so `make stage-gomodauth-secret`, which these
+targets run first, stops and leaves no staged secret.
+
 ## Writing Tests
 
 ### Unit Test Example
