@@ -24,8 +24,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
@@ -262,7 +264,7 @@ func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (c
 	var file *os.File
 	for attempt := 1; ; attempt++ {
 		release := holdDirs(lfs.pruneMu)
-		if err := mkdirAllPruneSafe(lfs.root, filepath.Dir(name)); err != nil {
+		if _, err := mkdirAllPruneSafe(lfs.root, filepath.Dir(name)); err != nil {
 			release()
 			return nil, err
 		}
@@ -330,7 +332,7 @@ func (l *Local) PutIfAbsent(ctx context.Context, key string, data io.Reader, met
 
 // put stores an object and its sidecar. With createOnly it never replaces an
 // object: publishNew decides, and an existing key gives ErrAlreadyExists.
-func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *common.Metadata, createOnly bool) error {
+func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *common.Metadata, createOnly bool) (putErr error) {
 	if err := l.validateKey(key); err != nil {
 		return err
 	}
@@ -387,14 +389,17 @@ func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *c
 	}
 	written := name // the file that holds the body when the metadata is made
 	if createOnly {
-		written, err = stageFile(root, &l.pruneMu, name, 0644, true, writeBody)
+		var created []string
+		written, created, err = stageFile(root, &l.pruneMu, name, 0644, true, writeBody)
 		// Whatever the outcome, the temporary name goes. After a create that
-		// published nothing, so do the directories made for it.
+		// failed, so do the directories made for it.
 		defer func() {
 			if written != "" {
 				_ = root.Remove(written)
 			}
-			l.pruneEmptyDirs(filepath.Dir(name))
+			if putErr != nil {
+				l.removeCreatedDirs(root, created)
+			}
 		}()
 	} else {
 		err = writeObjectAtomic(root, &l.pruneMu, name, 0644, writeBody)
@@ -571,7 +576,8 @@ func (l *Local) publishNew(ctx context.Context, root *os.Root, key, staged strin
 	if err != nil {
 		return err
 	}
-	stagedSidecar, err := stageFile(root, &l.pruneMu, name+metadataSuffix, 0600, true, func(w io.Writer) error {
+	// The staged body lies in the same directory, so there is none to make.
+	stagedSidecar, _, err := stageFile(root, &l.pruneMu, name+metadataSuffix, 0600, false, func(w io.Writer) error {
 		_, werr := w.Write(sidecar)
 		return werr
 	})
@@ -758,7 +764,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
 // empty, stopping below the store's own directory. A directory that still holds
-// an object, a sidecar or an upload is kept, since os.Remove refuses it.
+// an object, a sidecar or an upload is kept, and so is a symlink to one.
 //
 // It holds the write side of pruneMu, so it waits for the writers that are
 // between creating a directory and creating a file in it.
@@ -770,10 +776,39 @@ func (l *Local) pruneEmptyDirs(dir string) {
 	l.pruneMu.Lock()
 	defer l.pruneMu.Unlock()
 	for dir = rootName(dir); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
-		if err := root.Remove(dir); err != nil {
+		if err := removeDir(root, dir); err != nil {
 			return
 		}
 	}
+}
+
+// removeCreatedDirs removes the directories a failed create made, given
+// parents first. One that another writer uses by now is not empty and stays.
+// It holds pruneMu as pruneEmptyDirs does.
+func (l *Local) removeCreatedDirs(root *os.Root, created []string) {
+	if len(created) == 0 {
+		return
+	}
+	l.pruneMu.Lock()
+	defer l.pruneMu.Unlock()
+	for _, dir := range slices.Backward(created) {
+		_ = removeDir(root, dir)
+	}
+}
+
+// removeDir removes dir, which must be an empty directory. Root.Remove alone
+// also removes a file or a symlink. The check refuses both. Should another
+// process put one there after the check, the trailing separator still keeps the
+// call from removing it: only an empty directory can go.
+func removeDir(root *os.Root, dir string) error {
+	info, err := root.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return &fs.PathError{Op: "rmdir", Path: dir, Err: syscall.ENOTDIR}
+	}
+	return root.Remove(dir + string(filepath.Separator))
 }
 
 // Exists checks if an object exists in the backend.
@@ -1204,7 +1239,8 @@ func mkdirTemp(root *os.Root, dir string) (string, error) {
 }
 
 // createObjectTemp creates the temp file for a write to dir and returns it
-// with its name. With makeDirs it also creates dir. mu is held from the mkdir
+// with its name. With makeDirs it also creates dir, and returns the directories
+// it made, parents first, also on an error. mu is held from the mkdir
 // until the temp file exists, and a file in dir keeps a remove from pruning
 // it, so within one store no prune can land in that window.
 //
@@ -1213,19 +1249,21 @@ func mkdirTemp(root *os.Root, dir string) (string, error) {
 // pruneRetryAttempts and so only makes losing the race unlikely: a writer
 // that loses every round still fails. The store-level lock, not the retry, is
 // what makes writers within one process safe.
-func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool) (*os.File, string, error) {
+func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool) (f *os.File, name string, created []string, err error) {
 	for attempt := 1; ; attempt++ {
 		release := holdDirs(mu)
 		if makeDirs {
-			if err := mkdirAllPruneSafe(root, dir); err != nil {
+			made, err := mkdirAllPruneSafe(root, dir)
+			created = append(created, made...)
+			if err != nil {
 				release()
-				return nil, "", err
+				return nil, "", created, err
 			}
 		}
 		tmp, name, err := createTemp(root, dir)
 		release()
 		if err == nil || !makeDirs || !errors.Is(err, fs.ErrNotExist) || attempt == pruneRetryAttempts {
-			return tmp, name, err
+			return tmp, name, created, err
 		}
 	}
 }
@@ -1244,20 +1282,43 @@ const pruneRetryAttempts = 100
 // it found was pruned again before its follow-up stat. A caller still has to
 // retry its own create step after this returns, since a prune can land
 // between the two.
-func mkdirAllPruneSafe(root *os.Root, dir string) error {
+//
+// It returns the directories it made itself, parents first, also on an error.
+func mkdirAllPruneSafe(root *os.Root, dir string) (created []string, err error) {
 	if dir == "." || dir == "" {
-		return nil
+		return nil, nil
 	}
 	for attempt := 1; ; attempt++ {
+		created = append(created, mkdirMissing(root, dir)...)
 		err := root.MkdirAll(dir, 0750)
 		if err == nil || !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
-			return err
+			return created, err
 		}
 	}
 }
 
+// mkdirMissing makes the missing directories of the path dir one by one, so
+// that it can tell its own from those of another writer, and returns its own,
+// parents first. It stops at the first failure; Root.MkdirAll reports it.
+func mkdirMissing(root *os.Root, dir string) (created []string) {
+	var missing []string
+	for d := dir; d != "." && d != string(filepath.Separator); d = filepath.Dir(d) {
+		if _, err := root.Stat(d); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		missing = append(missing, d)
+	}
+	for _, d := range slices.Backward(missing) {
+		if err := root.Mkdir(d, 0750); err != nil {
+			break
+		}
+		created = append(created, d)
+	}
+	return created
+}
+
 func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
-	tmpName, err := stageFile(root, mu, name, mode, makeDirs, write)
+	tmpName, _, err := stageFile(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
 	}
@@ -1271,18 +1332,18 @@ func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode,
 // stageFile writes a temporary file in the directory of name, with name's
 // final mode and its contents on stable storage, and returns its name. The
 // caller publishes or removes it. On an error no file is left and the returned
-// name is empty.
-func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (string, error) {
+// name is empty. created are the directories it made, also on an error.
+func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (stagedName string, created []string, err error) {
 	// A target that is a symlink leading out of the root is refused.
 	// Publishing would only replace the link, but the caller asked to
 	// write through it, which the root forbids.
 	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return "", nil, err
 	}
 
-	tmp, tmpName, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
+	tmp, tmpName, created, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
 	if err != nil {
-		return "", err
+		return "", created, err
 	}
 
 	// Ensure the temp file is cleaned up unless it was staged completely.
@@ -1295,25 +1356,25 @@ func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, m
 	}()
 
 	if err := write(tmp); err != nil {
-		return "", err
+		return "", created, err
 	}
 
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return "", err
+		return "", created, err
 	}
 
 	// Flush file contents to stable storage before publishing so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return "", err
+		return "", created, err
 	}
 
 	if err := tmp.Close(); err != nil {
-		return "", err
+		return "", created, err
 	}
 	staged = true
-	return tmpName, nil
+	return tmpName, created, nil
 }
 
 // syncDir fsyncs dir, so that a name published in it is durable.

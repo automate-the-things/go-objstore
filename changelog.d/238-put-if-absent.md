@@ -27,3 +27,8 @@
   server's own authorizer, both must allow it (#238).
 - On REST, a router with more than one `AuthorizationMiddleware` replaces an
   object only when every authorizer allows `overwrite` (#238).
+
+### Fixed
+
+- `local`: a put or a delete of a key below a symlink to a directory of the
+  store no longer removes the symlink (#238).
