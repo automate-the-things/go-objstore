@@ -219,18 +219,10 @@ RUN --mount=type=secret,id=gomodauth \
         (cd "$m" && GOPROXY="$GO_BUILD_PROXY" go mod download && go mod verify); \
     done
 
-# Every Go package of the four modules, by name. A new top-level directory with
-# Go code needs a line here and in Dockerfile.dockerignore.
-COPY scripts/build-min-go.sh scripts/
-COPY api/proto/ api/proto/
-COPY api/sdks/go/ api/sdks/go/
-COPY backup/ backup/
-COPY cmd/ cmd/
-COPY examples/ examples/
-COPY internal/ internal/
-COPY pkg/ pkg/
-COPY test/integration/ test/integration/
-COPY tools/ tools/
+# The whole context, not a list of directories: Dockerfile.dockerignore admits
+# every Go file of the checkout, so a new directory is built without a line
+# here. scripts/build-min-go_test.sh checks that no tracked Go file is left out.
+COPY . .
 
 # GOPROXY=off, so a GO_MIN_IMAGE that is not the go line's version fails the
 # build and go does not fetch the right one. The Makefile passes the root
@@ -249,7 +241,8 @@ RUN apk add --no-cache bash git tar nodejs
 USER dev:dev
 WORKDIR /src
 
-# By name, not `COPY . .`: the context also carries the toolchain's inputs.
+# By name, not `COPY . .`: the context also carries the toolchain's inputs and
+# the Go files only the min-go stage builds.
 COPY --chown=root:root go.mod go.sum ./
 COPY --chown=root:root api/proto/ api/proto/
 COPY --chown=root:root cmd/ cmd/

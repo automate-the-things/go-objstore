@@ -3,14 +3,16 @@
 #
 # Everything is excluded, then exactly what the stages read is re-admitted:
 # the toolchain's inputs (every module's go.mod/go.sum, the tool installer
-# with its pins and the credential reader), and for the integration stage the Go sources of the root
-# module's api/proto, cmd, pkg and internal trees and of the integration
-# suite. The min-go stage, which is never an image, also reads the Go sources
-# of the nested modules, examples and tools, and its build script. Each stage
-# COPYs its own part by name. No image can carry .git,
-# a credentials file, build output or a coverage profile — whatever lands in
-# the checkout tomorrow, it is excluded until someone admits it here on
-# purpose.
+# with its pins and the credential reader), and for the integration and min-go
+# stages every Go source. The integration stage COPYs its directories by name.
+# The min-go stage, which is never an image, COPYs the whole context, so a new
+# directory with Go code is built without a line here or there. No image can
+# carry .git, a credentials file, build output or a coverage profile: whatever
+# lands in the checkout tomorrow, unless it is Go source, is excluded until
+# someone admits it here on purpose.
+#
+# scripts/build-min-go_test.sh reads this file and fails when a tracked Go file
+# is not admitted.
 *
 !go.mod
 !go.sum
@@ -23,14 +25,17 @@
 !scripts/tool-pins.sh
 !scripts/install-tools.sh
 !scripts/gomodauth.sh
-!api/proto/**/*.go
-!cmd/**/*.go
-!cmd/**/*.h
-!pkg/**/*.go
-!internal/**/*.go
-!test/integration/**/*.go
 !scripts/build-min-go.sh
-!api/sdks/go/**/*.go
-!backup/**/*.go
-!examples/**/*.go
-!tools/**/*.go
+!**/*.go
+!cmd/**/*.h
+# The hidden, fetched and generated trees .gitignore names hold no source of
+# this repository, Go files included.
+**/.*
+**/bin
+**/dist
+**/node_modules
+**/obj
+**/target
+**/temp
+**/tmp
+**/vendor

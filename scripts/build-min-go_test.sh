@@ -21,10 +21,12 @@ tree=$tmp/tree
 mkdir -p "$tree/nested" "$tmp/bin"
 fail=0
 
-run() { # PATH entry to search first
-	env -i -C "$tree" HOME="$tmp" PATH="$1:/usr/bin:/bin" GOCACHE="$gocache" \
+run() { # PATH entry to search first, tree, nested modules
+	local path=$1 dir=${2:-$tree}
+	shift "$(($# < 2 ? $# : 2))"
+	env -i -C "$dir" HOME="$tmp" PATH="$path:/usr/bin:/bin" GOCACHE="$gocache" \
 		GOMODCACHE="$tmp/modcache" GOPROXY=off GOWORK=off GO_BUILD_TAGS="one two" \
-		sh "$script" nested >"$tmp/out" 2>"$tmp/err"
+		sh "$script" "${@:-nested}" >"$tmp/out" 2>"$tmp/err"
 }
 
 check() { # name, expected rc, actual rc
@@ -44,7 +46,7 @@ expect() { # name, file, text the file must contain
 }
 
 gomod() { # directory, go version
-	printf 'module example.com/%s\n\ngo %s\n' "$(basename "$1")" "$2" >"$1/go.mod"
+	printf 'module example.com/%s\n\ngo %s\n' "$(basename "$(cd "$1" && pwd)")" "$2" >"$1/go.mod"
 }
 
 # The root module compiles only with both build tags.
@@ -92,6 +94,81 @@ gomod "$tree" 1.27.4
 run "$tmp/bin"
 check "another go release is refused" 1 $?
 expect "another go release" "$tmp/err" "go.mod names go 1.27.4, but this is go version go1.27.40"
+
+# The min-go stage builds what Dockerfile.dockerignore leaves in the context.
+# admitted applies that file's rules to one path: the last pattern that matches
+# the path or a directory above it decides.
+devcontainer=$here/../build/docker/devcontainer
+rules=()
+while read -r line; do
+	case $line in
+	'' | '#'*) continue ;;
+	!*) verdict=1 line=${line#!} ;;
+	*) verdict=0 ;;
+	esac
+	line=${line//./\\.}
+	line=${line//'**/'/$'\1'}
+	line=${line//'*'/'[^/]*'}
+	line=${line//$'\1'/'(.*/)?'}
+	rules+=("$verdict^$line(/.*)?\$")
+done <"$devcontainer/Dockerfile.dockerignore"
+
+admitted() { # path
+	local rule verdict=1
+	for rule in "${rules[@]}"; do
+		[[ $1 =~ ${rule:1} ]] && verdict=${rule:0:1}
+	done
+	[ "$verdict" = 1 ]
+}
+
+awk '/^FROM / { stage = $NF } stage == "min-go" && $0 == "COPY . ." { found = 1 } END { exit !found }' \
+	"$devcontainer/Dockerfile"
+check "the min-go stage takes the whole context" 0 $?
+
+n=0 left=0
+while IFS= read -r f; do
+	n=$((n + 1))
+	admitted "$f" || { echo "not in the build context: $f"; left=$((left + 1)); }
+done < <(git -C "$here/.." ls-files '*.go')
+[ "$n" -gt 0 ] && [ "$left" = 0 ]
+check "every tracked Go file is in the build context" 0 $?
+
+for f in .env ci.env .git/config .git/x.go .claude/wt/x.go bin/objstore cmd/bin/x.go \
+	coverage.out config.yaml gomodauth.env test/integration/server/certs/server.key \
+	examples/node_modules/x/x.go vendor/x/x.go; do
+	! admitted "$f"
+	check "$f is not in the build context" 0 $?
+done
+
+# A checkout of the four modules, copied through those rules and built.
+src=$tmp/src
+nested=(backup api/sdks/go examples/encryption)
+for m in . "${nested[@]}"; do
+	mkdir -p "$src/$m"
+	gomod "$src/$m" "$have"
+	echo 'package lib' >"$src/$m/lib.go"
+done
+
+context_build() {
+	rm -rf "$tmp/ctx"
+	while IFS= read -r f; do
+		admitted "$f" || continue
+		mkdir -p "$tmp/ctx/$(dirname "$f")"
+		cp "$src/$f" "$tmp/ctx/$f"
+	done < <(find "$src" -type f -printf '%P\n')
+	run "$goroot/bin" "$tmp/ctx" "${nested[@]}"
+}
+
+context_build
+check "the build context builds" 0 $?
+for m in . "${nested[@]}"; do
+	mkdir "$src/$m/newdir"
+	echo 'package newdir; var _ = missingInNewdir' >"$src/$m/newdir/new.go"
+	context_build
+	check "a new directory in $m that does not compile fails" 1 $?
+	expect "a new directory in $m" "$tmp/err" "undefined: missingInNewdir"
+	rm -r "$src/$m/newdir"
+done
 
 # The build reads its module credentials with gomodauth.sh; `make lint-gates`
 # runs that script's tests through this one.
