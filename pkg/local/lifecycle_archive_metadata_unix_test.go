@@ -1,0 +1,297 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
+
+package local
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+// keyedEncrypter marks the data with its key ID and decrypts only data with
+// that mark.
+type keyedEncrypter struct{ mockEncrypter }
+
+func (k *keyedEncrypter) mark() []byte { return []byte("<" + k.keyID + ">") }
+
+func (k *keyedEncrypter) Encrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(io.MultiReader(bytes.NewReader(k.mark()), data)), nil
+}
+
+func (k *keyedEncrypter) Decrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	content, err := io.ReadAll(data)
+	if err != nil {
+		return nil, err
+	}
+	plain, ok := bytes.CutPrefix(content, k.mark())
+	if !ok {
+		return nil, fmt.Errorf("data is not encrypted with %s", k.keyID)
+	}
+	return io.NopCloser(bytes.NewReader(plain)), nil
+}
+
+// rotatedFactory knows the keys "first" and "second" and encrypts with
+// defaultKeyID.
+func rotatedFactory(defaultKeyID string) common.EncrypterFactory {
+	encrypters := make(map[string]common.Encrypter)
+	for _, id := range []string{"first", "second"} {
+		encrypters[id] = &keyedEncrypter{mockEncrypter{keyID: id, algorithm: "TEST"}}
+	}
+	return &mockEncrypterFactory{defaultKeyID: defaultKeyID, encrypters: encrypters}
+}
+
+// metadataStore is an archiveStore that also takes and returns metadata. keep,
+// when set, changes the custom entries it stores.
+type metadataStore struct {
+	archiveStore
+	metadata map[string]*common.Metadata
+	keep     func(custom map[string]string)
+	getErr   error
+}
+
+func (m *metadataStore) PutWithMetadata(_ context.Context, key string, r io.Reader, metadata *common.Metadata) error {
+	if err := m.Put(key, r); err != nil {
+		return err
+	}
+	if m.keep != nil {
+		m.keep(metadata.Custom)
+	}
+	if m.metadata == nil {
+		m.metadata = make(map[string]*common.Metadata)
+	}
+	m.metadata[key] = metadata
+	return nil
+}
+
+func (m *metadataStore) GetMetadata(_ context.Context, key string) (*common.Metadata, error) {
+	return m.metadata[key], m.getErr
+}
+
+// putWithoutMetadataBack takes metadata and has no call that returns it.
+type putWithoutMetadataBack struct{ archiveStore }
+
+func (p *putWithoutMetadataBack) PutWithMetadata(_ context.Context, key string, r io.Reader, _ *common.Metadata) error {
+	return p.Put(key, r)
+}
+
+// putOldWith stores key with body "old" and metadata through store, which
+// writes to l, and makes it two days old.
+func putOldWith(t *testing.T, store common.Storage, l *Local, key string, metadata *common.Metadata) {
+	t.Helper()
+	if err := store.PutWithMetadata(t.Context(), key, strings.NewReader("old"), metadata); err != nil {
+		t.Fatal(err)
+	}
+	ageObject(t, l, l.path, key, time.Now().Add(-48*time.Hour))
+}
+
+// wantPlain checks what store returns for key.
+func wantPlain(t *testing.T, store common.Storage, key, want string) {
+	t.Helper()
+	rc, err := store.GetWithContext(t.Context(), key)
+	if err != nil {
+		t.Fatalf("GetWithContext(%s): %v", key, err)
+	}
+	defer func() { _ = rc.Close() }()
+	if got, err := io.ReadAll(rc); err != nil || string(got) != want {
+		t.Errorf("GetWithContext(%s) = %q, %v; want %q", key, got, err, want)
+	}
+}
+
+// TestArchive_EncryptedObjectReadableAfterKeyChange: an object archived from an
+// encrypted store is decrypted with the key it was written with, also when the
+// destination is opened with another default key.
+func TestArchive_EncryptedObjectReadableAfterKeyChange(t *testing.T) {
+	const key = "logs/a"
+	archive := map[string]func(t *testing.T, source common.Storage, l, destination *Local){
+		"conditional call through the wrapper": func(t *testing.T, source common.Storage, l, destination *Local) {
+			archiver, ok := source.(common.ConditionalArchiver)
+			if !ok {
+				t.Fatal("the encrypted local store is no ConditionalArchiver")
+			}
+			if err := archiver.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"scheduled pass": func(t *testing.T, _ common.Storage, l, destination *Local) {
+			mustAddPolicy(t, l, archivePolicy(destination))
+			l.processLifecycle(t.Context())
+		},
+	}
+	for name, run := range archive {
+		for _, atRest := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, at rest %v", name, atRest), func(t *testing.T) {
+				l, destination := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
+				if atRest {
+					l.SetAtRestEncrypterFactory(atRestFactory())
+				}
+				source := common.NewEncryptedStorage(l, rotatedFactory("first"))
+				putOldWith(t, source, l, key, &common.Metadata{
+					ContentType:     "text/plain",
+					ContentEncoding: "identity",
+					Custom:          map[string]string{"Owner": "ops"},
+				})
+
+				run(t, source, l, destination)
+
+				requireSource(t, l, key, false)
+				wantPlain(t, common.NewEncryptedStorage(destination, rotatedFactory("second")), key, "old")
+				md, err := destination.GetMetadata(t.Context(), key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if md.ContentType != "text/plain" || md.ContentEncoding != "identity" {
+					t.Errorf("content type %q and encoding %q, want those of the source", md.ContentType, md.ContentEncoding)
+				}
+				want := map[string]string{"Owner": "ops", "encryption_key_id": "first", "encryption_algorithm": "TEST"}
+				if !maps.Equal(md.Custom, want) {
+					t.Errorf("custom metadata %v, want %v", md.Custom, want)
+				}
+			})
+		}
+	}
+}
+
+// TestArchive_AtRestEntriesAreTheDestinations: the copy is sent decrypted, and
+// the destination describes its own encryption at rest.
+func TestArchive_AtRestEntriesAreTheDestinations(t *testing.T) {
+	const key = "logs/a"
+	for name, factory := range map[string]common.EncrypterFactory{"plain": nil, "encrypted at rest": rotatedFactory("second")} {
+		t.Run(name, func(t *testing.T) {
+			l, destination := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
+			l.SetAtRestEncrypterFactory(rotatedFactory("first"))
+			want := map[string]string{}
+			if factory != nil {
+				destination.SetAtRestEncrypterFactory(factory)
+				want = map[string]string{"at_rest_encryption_key_id": "second", "at_rest_encryption_algorithm": "TEST"}
+			}
+			putOldObject(t, l, key)
+			if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); err != nil {
+				t.Fatal(err)
+			}
+			requireSource(t, l, key, false)
+			wantContent(t, destination, key, "old")
+			md, err := destination.GetMetadata(t.Context(), key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !maps.Equal(md.Custom, want) {
+				t.Errorf("custom metadata %v, want %v", md.Custom, want)
+			}
+		})
+	}
+}
+
+// TestArchive_DestinationWithoutMetadataCalls: such a destination would lose
+// the key ID of an encrypted object, so nothing is copied to it. It still takes
+// an object without one.
+func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
+	const encrypted, plain = "logs/a", "logs/b"
+	noCalls, noReturn := &archiveStore{}, &putWithoutMetadataBack{}
+	for name, tc := range map[string]struct {
+		destination common.Archiver
+		stored      *archiveStore
+	}{
+		"only Put":               {noCalls, noCalls},
+		"no metadata given back": {noReturn, &noReturn.archiveStore},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := openStores(t, t.TempDir(), 1)[0]
+			putOldWith(t, common.NewEncryptedStorage(l, rotatedFactory("first")), l, encrypted, nil)
+			putOldWith(t, l, l, plain, &common.Metadata{Custom: map[string]string{"owner": "ops"}})
+
+			err := l.ArchiveIfUnmodified(t.Context(), encrypted, ageOf(t, l, encrypted), tc.destination)
+			if !errors.Is(err, errArchiveNotVerified) {
+				t.Errorf("ArchiveIfUnmodified(encrypted) = %v, want errArchiveNotVerified", err)
+			}
+			requireSource(t, l, encrypted, true)
+			if len(tc.stored.puts) != 0 {
+				t.Errorf("Put for %v, want no copy", tc.stored.puts)
+			}
+
+			if err := l.ArchiveIfUnmodified(t.Context(), plain, ageOf(t, l, plain), tc.destination); err != nil {
+				t.Errorf("ArchiveIfUnmodified(plain) = %v", err)
+			}
+			requireSource(t, l, plain, false)
+			if got := tc.stored.bodies[plain]; got != "old" {
+				t.Errorf("archived %q, want %q", got, "old")
+			}
+		})
+	}
+}
+
+// TestArchive_MetadataReadBack: the source goes only when the destination gives
+// back every custom entry. Another case of a name is accepted, except for the
+// entries the encrypted store looks up.
+func TestArchive_MetadataReadBack(t *testing.T) {
+	const key = "logs/a"
+	rename := func(from, to string) func(map[string]string) {
+		return func(custom map[string]string) {
+			custom[to] = custom[from]
+			delete(custom, from)
+		}
+	}
+	tests := map[string]struct {
+		destination *metadataStore
+		archived    bool
+	}{
+		"kept":                      {&metadataStore{}, true},
+		"entry added":               {&metadataStore{keep: func(c map[string]string) { c["added"] = "x" }}, true},
+		"name in another case":      {&metadataStore{keep: rename("Owner", "owner")}, true},
+		"all entries lost":          {&metadataStore{keep: func(c map[string]string) { clear(c) }}, false},
+		"owner lost":                {&metadataStore{keep: func(c map[string]string) { delete(c, "Owner") }}, false},
+		"key ID lost":               {&metadataStore{keep: func(c map[string]string) { delete(c, "encryption_key_id") }}, false},
+		"key ID replaced":           {&metadataStore{keep: func(c map[string]string) { c["encryption_key_id"] = "second" }}, false},
+		"key ID in another case":    {&metadataStore{keep: rename("encryption_key_id", "Encryption_key_id")}, false},
+		"metadata cannot be read":   {&metadataStore{getErr: errDestination}, false},
+		"metadata reported missing": {&metadataStore{getErr: common.ErrKeyNotFound}, false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			l := openStores(t, t.TempDir(), 1)[0]
+			putOldWith(t, common.NewEncryptedStorage(l, rotatedFactory("first")), l, key,
+				&common.Metadata{Custom: map[string]string{"Owner": "ops"}})
+
+			err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), tc.destination)
+			if tc.archived && err != nil {
+				t.Errorf("ArchiveIfUnmodified() = %v", err)
+			}
+			if !tc.archived && (!errors.Is(err, errArchiveNotVerified) || errors.Is(err, common.ErrKeyNotFound)) {
+				t.Errorf("ArchiveIfUnmodified() = %v, want errArchiveNotVerified only", err)
+			}
+			requireSource(t, l, key, !tc.archived)
+		})
+	}
+}
+
+// TestArchive_NoMetadataAtDestination: an object without custom entries needs
+// none from the destination, whatever its metadata call answers.
+func TestArchive_NoMetadataAtDestination(t *testing.T) {
+	l := openStores(t, t.TempDir(), 1)[0]
+	putOldObject(t, l, "logs/a")
+	destination := &metadataStore{getErr: common.ErrNotSupported}
+	if err := l.ArchiveIfUnmodified(t.Context(), "logs/a", ageOf(t, l, "logs/a"), destination); err != nil {
+		t.Fatal(err)
+	}
+	requireSource(t, l, "logs/a", false)
+}
