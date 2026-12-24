@@ -13,7 +13,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -441,13 +440,11 @@ func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 	return policies, nil
 }
 
-// ApplyPolicies executes all lifecycle policies. PoliciesCount and
-// ObjectsProcessed are limited to the int32 range: a larger count from the
-// server reads as math.MaxInt32.
+// ApplyPolicies executes all lifecycle policies.
 func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, error) {
 	var result struct {
-		PoliciesCount    int64 `json:"policies_count"`
-		ObjectsProcessed int64 `json:"objects_processed"`
+		PoliciesCount    int `json:"policies_count"`
+		ObjectsProcessed int `json:"objects_processed"`
 	}
 
 	if err := c.call(ctx, "apply_policies", map[string]any{}, &result); err != nil {
@@ -456,8 +453,8 @@ func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 
 	return &ApplyPoliciesResult{
 		Success:          true,
-		PoliciesCount:    limitInt32(result.PoliciesCount),
-		ObjectsProcessed: limitInt32(result.ObjectsProcessed),
+		PoliciesCount:    int32(result.PoliciesCount),
+		ObjectsProcessed: int32(result.ObjectsProcessed),
 	}, nil
 }
 
@@ -526,9 +523,7 @@ func (c *UnixClient) GetReplicationPolicy(ctx context.Context, policyID string) 
 	return result.toModel(), nil
 }
 
-// TriggerReplication triggers replication synchronization. Synced and Failed are
-// limited to the int32 range: a larger count from the server reads as
-// math.MaxInt32.
+// TriggerReplication triggers replication synchronization.
 func (c *UnixClient) TriggerReplication(ctx context.Context, opts *TriggerReplicationOptions) (*SyncResult, error) {
 	if opts == nil {
 		opts = &TriggerReplicationOptions{}
@@ -542,8 +537,8 @@ func (c *UnixClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 	}
 
 	var result struct {
-		ObjectsSynced    int64    `json:"objects_synced"`
-		ObjectsFailed    int64    `json:"objects_failed"`
+		ObjectsSynced    int      `json:"objects_synced"`
+		ObjectsFailed    int      `json:"objects_failed"`
 		BytesTransferred int64    `json:"bytes_transferred"`
 		Errors           []string `json:"errors"`
 	}
@@ -554,8 +549,8 @@ func (c *UnixClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 
 	return &SyncResult{
 		PolicyID:   opts.PolicyID,
-		Synced:     limitInt32(result.ObjectsSynced),
-		Failed:     limitInt32(result.ObjectsFailed),
+		Synced:     int32(result.ObjectsSynced),
+		Failed:     int32(result.ObjectsFailed),
 		BytesTotal: result.BytesTransferred,
 		Errors:     result.Errors,
 	}, nil
@@ -573,9 +568,9 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 		PolicyID       string `json:"policy_id"`
 		Status         string `json:"status"`
 		LastSyncTime   string `json:"last_sync_time"`
-		ObjectsSynced  int64  `json:"objects_synced"`
-		ObjectsPending int64  `json:"objects_pending"`
-		ObjectsFailed  int64  `json:"objects_failed"`
+		ObjectsSynced  int    `json:"objects_synced"`
+		ObjectsPending int    `json:"objects_pending"`
+		ObjectsFailed  int    `json:"objects_failed"`
 	}
 
 	if err := c.call(ctx, "get_replication_status", params, &result); err != nil {
@@ -584,8 +579,8 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 
 	status := &ReplicationStatus{
 		PolicyID:           result.PolicyID,
-		TotalObjectsSynced: result.ObjectsSynced,
-		TotalErrors:        result.ObjectsFailed,
+		TotalObjectsSynced: int64(result.ObjectsSynced),
+		TotalErrors:        int64(result.ObjectsFailed),
 	}
 	if result.LastSyncTime != "" {
 		if t, err := time.Parse(time.RFC3339, result.LastSyncTime); err == nil {
@@ -594,18 +589,6 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 	}
 
 	return status, nil
-}
-
-// limitInt32 converts n to an int32, limited to the int32 range. A count the SDK
-// types cannot hold must not turn a completed operation into an error.
-func limitInt32(n int64) int32 {
-	if n > math.MaxInt32 {
-		return math.MaxInt32
-	}
-	if n < math.MinInt32 {
-		return math.MinInt32
-	}
-	return int32(n)
 }
 
 // Close closes the underlying connection and marks the client closed;
