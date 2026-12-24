@@ -46,6 +46,18 @@ GOWORK=off
 export GOWORK
 case ${GOPROXY:-} in off) GOPROXY=https://proxy.golang.org,direct; export GOPROXY ;; esac
 
+# unquote TOKEN: sets _token to TOKEN without the double quotes or backquotes
+# that go.mod allows around a module path or a version.
+unquote() {
+  _token=$1
+  case $_token in
+    '"'*'"' | '`'*'`')
+      _token=${_token#?}
+      _token=${_token%?}
+      ;;
+  esac
+}
+
 # held_reason GOMOD MODULE VERSION: prints "held <reason>" when MODULE's require
 # or replace line in GOMOD carries either comment, "listed" when it has a line
 # without one, and nothing when GOMOD does not require MODULE. Of the
@@ -75,7 +87,9 @@ held_reason() {
       esac
     fi
     case $_directive in require | replace) ;; *) continue ;; esac
-    case $_rest in "$2"[[:space:]]*) ;; *) continue ;; esac
+    _word=${_rest%%[[:space:]]*}
+    unquote "$_word"
+    [ "$_token" = "$2" ] || continue
     _state=listed
     _why=
     case $_line in
@@ -92,9 +106,10 @@ held_reason() {
     # On a replace line, the word after the module is => or the version replaced.
     case $_directive in
       replace)
-        _rest=${_rest#"$2"}
+        _rest=${_rest#"$_word"}
         _rest=${_rest#"${_rest%%[![:space:]]*}"}
-        case ${_rest%%[[:space:]]*} in
+        unquote "${_rest%%[[:space:]]*}"
+        case $_token in
           '=>') _every_why=$_why ;;
           "$3") _exact=yes _exact_why=$_why ;;
         esac
