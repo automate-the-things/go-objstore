@@ -115,6 +115,11 @@ func TestRootEscape_SymlinksOutsideRootFail(t *testing.T) {
 			}
 
 			id, err := l.InitiateMultipartUpload(ctx, key, nil)
+			if strings.HasPrefix(key, "linkdir/") {
+				requireRefusedKey(t, err)
+				assertOutsideUntouched(t, outsideFile, outsideDir)
+				return
+			}
 			if err != nil {
 				t.Fatalf("Initiate: %v", err)
 			}
@@ -162,18 +167,25 @@ func TestRootEscape_SymlinksInsideRootWork(t *testing.T) {
 		t.Errorf("Exists = %v, %v", ok, err)
 	}
 
-	if err := l.Put("aliasdir/obj", strings.NewReader("via dir link")); err != nil {
-		t.Fatalf("Put through in-root dir link: %v", err)
+	// A directory link serves reads and refuses writes.
+	stored := filepath.Join(rootDir, "realdir", "obj")
+	if err := os.WriteFile(stored, []byte("stored"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	got, err := os.ReadFile(filepath.Join(rootDir, "realdir", "obj"))
-	if err != nil || string(got) != "via dir link" {
+	requireRefusedKey(t, l.Put("aliasdir/obj", strings.NewReader("via dir link")))
+	got, err := os.ReadFile(stored)
+	if err != nil || string(got) != "stored" {
 		t.Errorf("realdir/obj = %q, %v", got, err)
 	}
 	rc, err = l.Get("aliasdir/obj")
 	if err != nil {
 		t.Fatalf("Get aliasdir/obj: %v", err)
 	}
+	data, _ = io.ReadAll(rc)
 	_ = rc.Close()
+	if string(data) != "stored" {
+		t.Errorf("Get aliasdir/obj = %q", data)
+	}
 	if err := l.Delete("aliasdir/obj"); err != nil {
 		t.Errorf("Delete aliasdir/obj: %v", err)
 	}
