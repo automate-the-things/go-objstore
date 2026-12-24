@@ -326,3 +326,150 @@ func TestOtherCaseDuringWriteRefused(t *testing.T) {
 		})
 	}
 }
+
+// objectPuts are the writes that may replace an object. Each stores body with
+// the content type "text/new".
+var objectPuts = map[string]func(l *Local, key, body string) error{
+	"Put": func(l *Local, key, body string) error {
+		return l.PutWithMetadata(context.Background(), key, strings.NewReader(body), textMeta("text/new"))
+	},
+	"CompleteMultipartUpload": func(l *Local, key, body string) error {
+		ctx := context.Background()
+		id, err := l.InitiateMultipartUpload(ctx, key, textMeta("text/new"))
+		if err != nil {
+			return err
+		}
+		part, err := l.UploadPart(ctx, key, id, 1, strings.NewReader(body), int64(len(body)))
+		if err != nil {
+			return err
+		}
+		return l.CompleteMultipartUpload(ctx, key, id, []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}})
+	},
+}
+
+// linkIgnoringCase links as a file system does that ignores letter case.
+func linkIgnoringCase(root *os.Root, oldname, newname string) error {
+	if _, err := ignoreCase(root, newname); err == nil {
+		return linkError(oldname, newname, syscall.EEXIST)
+	}
+	return root.Link(oldname, newname)
+}
+
+func linkError(oldname, newname string, cause error) error {
+	return &os.LinkError{Op: "linkat", Old: oldname, New: newname, Err: cause}
+}
+
+// TestObjectStoredBeforePublish: another writer stores an object after the last
+// check of a put and before its publish. One stored in other case has another
+// key and stays. One stored in the same spelling is replaced.
+func TestObjectStoredBeforePublish(t *testing.T) {
+	for name, put := range objectPuts {
+		for _, stored := range []string{"dir/KEY", condKey} {
+			t.Run(name+"/"+stored, func(t *testing.T) {
+				dir := t.TempDir()
+				l, other := newConfigured(t, dir), newConfigured(t, dir)
+				l.lstat = ignoreCase
+				links := 0
+				l.linkFile = func(root *os.Root, oldname, newname string) error {
+					if links++; links == 1 {
+						if err := other.PutWithMetadata(context.Background(), stored, strings.NewReader("old"), textMeta("text/old")); err != nil {
+							t.Fatal(err)
+						}
+					}
+					return linkIgnoringCase(root, oldname, newname)
+				}
+
+				err := put(l, condKey, "new")
+				if links != 1 {
+					t.Errorf("links = %d, want 1", links)
+				}
+				if stored == condKey {
+					if err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					conditionaltest.RequireObject(t, l, condKey, "new", "text/new")
+				} else {
+					requireRefusedKey(t, err)
+					conditionaltest.RequireObject(t, other, stored, "old", "text/old")
+				}
+				base := filepath.Base(stored)
+				requireFiles(t, filepath.Join(dir, "dir"), base, base+metadataSuffix)
+			})
+		}
+	}
+}
+
+// TestPutWithoutHardLinks: a put stores and replaces an object on a file system
+// that has no hard links.
+func TestPutWithoutHardLinks(t *testing.T) {
+	for name, put := range objectPuts {
+		for _, cause := range []syscall.Errno{syscall.ENOTSUP, syscall.EPERM} {
+			t.Run(name+"/"+cause.Error(), func(t *testing.T) {
+				dir := t.TempDir()
+				l := newConfigured(t, dir)
+				links := 0
+				l.linkFile = func(_ *os.Root, oldname, newname string) error {
+					links++
+					return linkError(oldname, newname, cause)
+				}
+				for _, body := range []string{"first", "second"} {
+					if err := put(l, condKey, body); err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					conditionaltest.RequireObject(t, l, condKey, body, "text/new")
+					requireFiles(t, filepath.Join(dir, "dir"), "key", "key"+metadataSuffix)
+				}
+				if links != 1 {
+					t.Errorf("links = %d, want 1: only the first put finds the name free", links)
+				}
+			})
+		}
+	}
+}
+
+// TestPutLinkAnswers: how a put goes on after each other answer of the link. No
+// staged file is left.
+func TestPutLinkAnswers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		link  func(root *os.Root, call int, oldname, newname string) error
+		calls int
+		want  error
+	}{
+		{"taken and gone", func(root *os.Root, call int, oldname, newname string) error {
+			if call == 1 {
+				return linkError(oldname, newname, syscall.EEXIST)
+			}
+			return root.Link(oldname, newname)
+		}, 2, nil},
+		{"always taken and gone", func(_ *os.Root, _ int, oldname, newname string) error {
+			return linkError(oldname, newname, syscall.EEXIST)
+		}, linkAttempts, errNameUnsettled},
+		{"answer lost and link repeated", func(root *os.Root, _ int, oldname, newname string) error {
+			return errors.Join(root.Link(oldname, newname), root.Link(oldname, newname))
+		}, 1, nil},
+		{"failed", func(_ *os.Root, _ int, oldname, newname string) error {
+			return linkError(oldname, newname, syscall.EIO)
+		}, 1, syscall.EIO},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			calls := 0
+			l.linkFile = func(root *os.Root, oldname, newname string) error {
+				calls++
+				return tc.link(root, calls, oldname, newname)
+			}
+			err := objectPuts["Put"](l, condKey, "new")
+			if !errors.Is(err, tc.want) || calls != tc.calls {
+				t.Fatalf("Put = %v after %d links, want %v after %d", err, calls, tc.want, tc.calls)
+			}
+			if tc.want != nil {
+				requireFiles(t, filepath.Join(dir, "dir"))
+				return
+			}
+			conditionaltest.RequireObject(t, l, condKey, "new", "text/new")
+			requireFiles(t, filepath.Join(dir, "dir"), "key", "key"+metadataSuffix)
+		})
+	}
+}
