@@ -457,17 +457,17 @@ func TestMayOverwrite_Grants(t *testing.T) {
 	forB := adapters.NewRBACAuthorizer(map[string][]string{"b": {adapters.ActionOverwrite}})
 
 	server := &Server{opts: &ServerOptions{Authorizer: forA}}
-	ctx := withAuthzGrant(ctxWithPrincipal(second), forA, first)
-	if !server.mayOverwrite(withAuthzGrant(ctx, forB, &second), key) {
+	ctx := withAuthzGrant(ctxWithPrincipal(second), nil, forA, first)
+	if !server.mayOverwrite(withAuthzGrant(ctx, nil, forB, &second), key) {
 		t.Error("each authorizer grants its own principal; want true")
 	}
-	if server.mayOverwrite(withAuthzGrant(ctx, forB, first), key) {
+	if server.mayOverwrite(withAuthzGrant(ctx, nil, forB, first), key) {
 		t.Error("the second authorizer refuses its principal; want false")
 	}
 
 	authz := uncomparableAuthorizer{actions: []string{adapters.ActionOverwrite}}
 	server = &Server{opts: &ServerOptions{Authorizer: authz}}
-	if !server.mayOverwrite(withAuthzGrant(ctxWithPrincipal(second), authz, &second), key) {
+	if !server.mayOverwrite(withAuthzGrant(ctxWithPrincipal(second), nil, authz, &second), key) {
 		t.Error("uncomparable authorizer grants; want true")
 	}
 }

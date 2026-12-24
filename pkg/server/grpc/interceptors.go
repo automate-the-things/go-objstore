@@ -473,6 +473,13 @@ func principalFromContext(ctx context.Context) *adapters.Principal {
 // It also hands authorizer to the handler: Put asks it for the overwrite
 // permission, so a policy installed with this interceptor covers that too.
 func AuthorizationUnaryInterceptor(authorizer adapters.Authorizer, logger adapters.Logger) grpc.UnaryServerInterceptor {
+	return authorizationUnaryInterceptor(nil, authorizer, logger)
+}
+
+// authorizationUnaryInterceptor is AuthorizationUnaryInterceptor with the server
+// that installs it as its own, or nil. The grant names that server, so its
+// handlers do not ask authorizer about the write again.
+func authorizationUnaryInterceptor(owner *Server, authorizer adapters.Authorizer, logger adapters.Logger) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
 		req any,
@@ -500,7 +507,7 @@ func AuthorizationUnaryInterceptor(authorizer adapters.Authorizer, logger adapte
 			return nil, status.Error(codes.PermissionDenied, "authorization denied")
 		}
 
-		return handler(withAuthzGrant(ctx, authorizer, principal), req)
+		return handler(withAuthzGrant(ctx, owner, authorizer, principal), req)
 	}
 }
 
@@ -508,6 +515,12 @@ func AuthorizationUnaryInterceptor(authorizer adapters.Authorizer, logger adapte
 // must run after AuthenticationStreamInterceptor. Behavior matches the unary
 // variant.
 func AuthorizationStreamInterceptor(authorizer adapters.Authorizer, logger adapters.Logger) grpc.StreamServerInterceptor {
+	return authorizationStreamInterceptor(nil, authorizer, logger)
+}
+
+// authorizationStreamInterceptor is AuthorizationStreamInterceptor with the
+// server that installs it as its own, or nil, as in authorizationUnaryInterceptor.
+func authorizationStreamInterceptor(owner *Server, authorizer adapters.Authorizer, logger adapters.Logger) grpc.StreamServerInterceptor {
 	return func(
 		srv any,
 		ss grpc.ServerStream,
@@ -536,7 +549,7 @@ func AuthorizationStreamInterceptor(authorizer adapters.Authorizer, logger adapt
 			return status.Error(codes.PermissionDenied, "authorization denied")
 		}
 
-		return handler(srv, &wrappedServerStream{ServerStream: ss, ctx: withAuthzGrant(ctx, authorizer, principal)})
+		return handler(srv, &wrappedServerStream{ServerStream: ss, ctx: withAuthzGrant(ctx, owner, authorizer, principal)})
 	}
 }
 

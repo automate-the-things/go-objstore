@@ -60,17 +60,20 @@ const principalContextKey contextKey = "principal"
 const authzGrantsContextKey contextKey = "authz-grants"
 
 // authzGrant records that an authorization interceptor let principal pass by
-// authorizer.
+// authorizer. owner is the server whose own interceptor made the grant. It is
+// nil for an interceptor an application installs.
 type authzGrant struct {
+	owner      *Server
 	authorizer adapters.Authorizer
 	principal  *adapters.Principal
 }
 
 // withAuthzGrant adds a grant to those of the interceptors that ran before.
-func withAuthzGrant(ctx context.Context, authorizer adapters.Authorizer, principal *adapters.Principal) context.Context {
+// owner is nil unless the interceptor is the server's own.
+func withAuthzGrant(ctx context.Context, owner *Server, authorizer adapters.Authorizer, principal *adapters.Principal) context.Context {
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
 	return context.WithValue(ctx, authzGrantsContextKey,
-		append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal}))
+		append(slices.Clone(grants), authzGrant{owner: owner, authorizer: authorizer, principal: principal}))
 }
 
 // sameAuthorizer reports whether a and b are one authorizer. Values Go cannot
@@ -79,12 +82,19 @@ func sameAuthorizer(a, b adapters.Authorizer) bool {
 	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
 }
 
+// askedOwnAuthorizer reports whether g is a grant of the server's authorizer:
+// the server's own interceptor made it, whatever Go type the authorizer has, or
+// an interceptor of the application that asks the same authorizer.
+func (s *Server) askedOwnAuthorizer(g authzGrant) bool {
+	return g.owner == s || sameAuthorizer(g.authorizer, s.opts.Authorizer)
+}
+
 // mayOverwrite reports whether a put to key may replace an object. Every
 // authorizer that let the request pass must allow it, for the principal it
 // authorized: an application can install AuthorizationUnaryInterceptor and
 // AuthorizationStreamInterceptor with a policy of its own, next to the server's
-// or on its own grpc.Server. The server's authorizer is asked in any case, but
-// not twice.
+// or on its own grpc.Server. The server's authorizer is asked in any case, and
+// not a second time if askedOwnAuthorizer finds its grant.
 func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
 	asked := false
@@ -92,7 +102,7 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 		if !adapters.MayOverwrite(ctx, g.authorizer, g.principal, key) {
 			return false
 		}
-		asked = asked || sameAuthorizer(g.authorizer, s.opts.Authorizer)
+		asked = asked || s.askedOwnAuthorizer(g)
 	}
 	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principalFromContext(ctx), key)
 }
@@ -102,15 +112,14 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 var errAuthorizationDenied = status.Error(codes.PermissionDenied, "authorization denied")
 
 // authorizeWrite asks the server's authorizer whether a put to key is allowed,
-// unless an interceptor asked it already. On an application's own grpc.Server
-// only the interceptors of the application run, and they may ask another
-// authorizer. One that Go cannot compare is asked again, as in mayOverwrite.
+// unless an interceptor asked it already: the server's own interceptor always
+// did. On an application's own grpc.Server only the interceptors of the
+// application run, and they may ask another authorizer. There, a server's
+// authorizer that Go cannot compare is asked about the key in any case.
 func (s *Server) authorizeWrite(ctx context.Context, key string) error {
 	authorizer := s.opts.Authorizer
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
-	if authorizer == nil || slices.ContainsFunc(grants, func(g authzGrant) bool {
-		return sameAuthorizer(g.authorizer, authorizer)
-	}) {
+	if authorizer == nil || slices.ContainsFunc(grants, s.askedOwnAuthorizer) {
 		return nil
 	}
 	err := authorizer.Authorize(ctx, principalFromContext(ctx), adapters.ActionWrite, key)
