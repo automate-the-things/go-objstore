@@ -659,6 +659,39 @@ func TestLocal_UploadRecordedInUncleanedForm(t *testing.T) {
 	}
 }
 
+// TestLocal_PartOfUploadRecordedInUncleanedForm: such an upload takes parts
+// under the spelling in its record and under no other uncleaned key.
+func TestLocal_PartOfUploadRecordedInUncleanedForm(t *testing.T) {
+	ctx := context.Background()
+	for _, key := range []string{"./dir/key", "dir/./key", "dir/key/"} {
+		t.Run(key, func(t *testing.T) {
+			l, _, dir := newClockedLocal(t, nil)
+			id, _ := recordUpload(t, l, dir, key, "first")
+			info, err := l.UploadPart(ctx, key, id, 1, strings.NewReader("second"), 6)
+			if err != nil {
+				t.Fatalf("UploadPart: %v", err)
+			}
+
+			upload := func(key, id string) error {
+				_, err := l.UploadPart(ctx, key, id, 1, strings.NewReader("other"), 5)
+				return err
+			}
+			requireRefusedKey(t, upload("dir//key", id))
+			requireRefusedKey(t, upload(key, "unknown"))
+			requireRefusedKey(t, upload(key, strings.Repeat("0", len(id))))
+			if err := upload(condKey, id); !errors.Is(err, common.ErrUploadNotFound) {
+				t.Errorf("UploadPart with the cleaned key = %v, want %v", err, common.ErrUploadNotFound)
+			}
+
+			parts := []common.CompletedPart{{PartNumber: 1, ETag: info.ETag}}
+			if err := l.CompleteMultipartUpload(ctx, key, id, parts); err != nil {
+				t.Fatalf("CompleteMultipartUpload: %v", err)
+			}
+			conditionaltest.RequireObject(t, l, condKey, "second", "text/a")
+		})
+	}
+}
+
 // TestLocal_UploadRecordedInUncleanedFormChecks: the complete of such an upload
 // passes the checks of a new write, and no other upload takes the spelling.
 func TestLocal_UploadRecordedInUncleanedFormChecks(t *testing.T) {

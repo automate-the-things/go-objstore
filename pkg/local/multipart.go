@@ -118,11 +118,12 @@ func (l *Local) readUpload(uploadID string) (*uploadRecord, string, error) {
 	return &rec, dir, nil
 }
 
-// completedKey checks the key of a complete and returns the key its object is
-// stored under. That is key itself, unless the upload was recorded before keys
-// had to be in cleaned form: such an upload is completed with the spelling in
-// its record, and the object gets the cleaned form. Any other key that is not
-// in cleaned form is refused as in validateKey.
+// completedKey checks the key of a part or a complete and returns the key the
+// object of the upload is stored under. That is key itself, unless the upload
+// was recorded before keys had to be in cleaned form: such an upload is
+// continued and completed with the spelling in its record, and the object gets
+// the cleaned form. Any other key that is not in cleaned form is refused as in
+// validateKey.
 func (l *Local) completedKey(key, uploadID string) (string, error) {
 	err := l.validateKey(key)
 	if err == nil {
@@ -244,7 +245,7 @@ func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadat
 // UploadPart stages one part of an upload. The part is encrypted at rest when
 // an encrypter is configured, like any other object.
 func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber int, data io.Reader, size int64) (common.PartInfo, error) {
-	if err := l.validateKey(key); err != nil {
+	if _, err := l.completedKey(key, uploadID); err != nil {
 		return common.PartInfo{}, err
 	}
 	if err := multipart.ValidatePartNumber(partNumber); err != nil {
