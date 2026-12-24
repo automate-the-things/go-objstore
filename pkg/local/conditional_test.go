@@ -243,6 +243,89 @@ func TestPutIfAbsentAfterKilledUpload(t *testing.T) {
 	}
 }
 
+// TestPutIfAbsentThroughDirSymlink: a create below a symlink to a directory of
+// the store keeps the symlink, and so the objects a reader finds through it.
+func TestPutIfAbsentThroughDirSymlink(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	ctx := context.Background()
+	if err := l.PutWithMetadata(ctx, "real/sibling", strings.NewReader("sibling"), textMeta("text/s")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := l.PutIfAbsent(ctx, "link/key", strings.NewReader("body"), textMeta("text/a")); err != nil {
+		t.Fatalf("PutIfAbsent: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, "link/key", "body", "text/a")
+	conditionaltest.RequireObject(t, l, "link/sibling", "sibling", "text/s")
+
+	// A failed create removes the directories it made and not the symlink.
+	if err := l.PutIfAbsent(ctx, "link/a/b/key", conditionaltest.FailingReader(10), nil); !errors.Is(err, conditionaltest.ErrReader) {
+		t.Fatalf("PutIfAbsent = %v, want %v", err, conditionaltest.ErrReader)
+	}
+	requireFiles(t, dir, "link", "real", "real/key", "real/key"+metadataSuffix, "real/sibling", "real/sibling"+metadataSuffix)
+
+	// Nor does the delete of a key below the symlink remove it.
+	if err := l.Delete("link/key"); err != nil {
+		t.Fatal(err)
+	}
+	conditionaltest.RequireObject(t, l, "link/sibling", "sibling", "text/s")
+}
+
+// TestPutIfAbsentFailureKeepsForeignDirs: a failed create leaves an empty
+// directory that was there before it.
+func TestPutIfAbsentFailureKeepsForeignDirs(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	if err := os.Mkdir(filepath.Join(dir, "own"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	err := l.PutIfAbsent(context.Background(), "own/a/key", conditionaltest.FailingReader(10), nil)
+	if !errors.Is(err, conditionaltest.ErrReader) {
+		t.Fatalf("PutIfAbsent = %v, want %v", err, conditionaltest.ErrReader)
+	}
+	requireFiles(t, dir, "own")
+}
+
+// TestRemoveDir: only an empty directory goes, and Root.Remove with a trailing
+// separator, which covers the time after removeDir's own check, never removes a
+// file or a symlink.
+func TestRemoveDir(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := errors.Join(
+		root.Mkdir("empty", 0750), root.Mkdir("full", 0750), root.WriteFile("full/file", nil, 0600),
+		root.Mkdir("target", 0750), root.Symlink("target", "link"), root.Symlink("none", "dangling"),
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"full", "full/file", "link", "dangling"} {
+		if err := removeDir(root, name); err == nil {
+			t.Errorf("removeDir(%q) succeeded", name)
+		}
+	}
+	if err := removeDir(root, "empty"); err != nil {
+		t.Errorf("removeDir(empty) = %v", err)
+	}
+	requireFiles(t, dir, "dangling", "full", "full/file", "link", "target")
+
+	// Without the check, the separator alone keeps each file and symlink. The
+	// empty target of a symlink may go.
+	for _, name := range []string{"full", "full/file", "link", "dangling"} {
+		_ = root.Remove(name + string(filepath.Separator))
+		if _, err := root.Lstat(name); err != nil {
+			t.Errorf("Remove(%q) with a trailing separator removed it: %v", name, err)
+		}
+	}
+}
+
 func TestPutIfAbsentNoHardLinks(t *testing.T) {
 	for _, cause := range []syscall.Errno{syscall.ENOTSUP, syscall.EPERM} {
 		t.Run(cause.Error(), func(t *testing.T) {
