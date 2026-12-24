@@ -19,8 +19,9 @@ import (
 	"time"
 )
 
-// recordingFS records every name save opens, so a test can check that the
-// staging file is one no object key can reach.
+// recordingFS records every name opened for writing, so a test can check that
+// the staging file is one no object key can reach. Reads of the policy file are
+// not recorded: AddPolicy reads it before it saves.
 type recordingFS struct {
 	*mockFileSystem
 	opened  []string
@@ -36,7 +37,9 @@ func (r *recordingFS) Rename(src, dst string) error {
 }
 
 func (r *recordingFS) OpenFile(name string, flag int, perm os.FileMode) (LifecycleFile, error) {
-	r.opened = append(r.opened, name)
+	if flag&(os.O_WRONLY|os.O_RDWR) != 0 {
+		r.opened = append(r.opened, name)
+	}
 	return r.mockFileSystem.OpenFile(name, flag, perm)
 }
 
