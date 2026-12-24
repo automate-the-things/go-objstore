@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
 
 	"google.golang.org/grpc/codes"
@@ -125,12 +126,10 @@ func (s *Server) authorizeWrite(ctx context.Context, key string) error {
 	return errAuthorizationDenied
 }
 
-// keyRef builds a key reference with optional backend prefix
-func (s *Server) keyRef(key string) string {
-	if s.backend == "" {
-		return key
-	}
-	return s.backend + ":" + key
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (s *Server) keyRef(key string) (string, error) {
+	return server.KeyRef(s.backend, key)
 }
 
 // storeObject makes the storage call of a put to key (Put and PutStream), if
@@ -141,8 +140,12 @@ func (s *Server) storeObject(ctx context.Context, key string, data io.Reader, me
 	if err := s.authorizeWrite(ctx, key); err != nil {
 		return err
 	}
+	ref, err := s.keyRef(key)
+	if err != nil {
+		return err
+	}
 	if !s.mayOverwrite(ctx, key) {
-		err := objstore.PutIfAbsent(ctx, s.keyRef(key), data, metadata)
+		err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 		if errors.Is(err, common.ErrNotSupported) && s.opts.Logger != nil {
 			s.opts.Logger.Warn(ctx, "Put without the overwrite permission refused",
 				adapters.Field{Key: "error", Value: err.Error()},
@@ -152,9 +155,9 @@ func (s *Server) storeObject(ctx context.Context, key string, data io.Reader, me
 		return err
 	}
 	if metadata != nil {
-		return objstore.PutWithMetadata(ctx, s.keyRef(key), data, metadata)
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
 	}
-	return objstore.PutWithContext(ctx, s.keyRef(key), data)
+	return objstore.PutWithContext(ctx, ref, data)
 }
 
 // putFailed records a put to key that stored nothing in the audit log and
@@ -219,15 +222,20 @@ func (s *Server) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_G
 
 	ctx := stream.Context()
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return mapError(err)
+	}
+
 	// Get the object using facade
-	reader, err := objstore.GetWithContext(ctx, s.keyRef(req.Key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		return mapError(err)
 	}
 	defer func() { _ = reader.Close() }()
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return mapError(err)
 	}
@@ -293,8 +301,13 @@ func (s *Server) Delete(ctx context.Context, req *objstorepb.DeleteRequest) (*ob
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	// Delete using facade
-	err := objstore.DeleteWithContext(ctx, s.keyRef(req.Key))
+	err = objstore.DeleteWithContext(ctx, ref)
 
 	// Audit logging
 	auditLogger := audit.GetAuditLogger(ctx)
@@ -321,6 +334,10 @@ func (s *Server) Delete(ctx context.Context, req *objstorepb.DeleteRequest) (*ob
 
 // List returns a list of objects that match the given criteria.
 func (s *Server) List(ctx context.Context, req *objstorepb.ListRequest) (*objstorepb.ListResponse, error) {
+	if _, err := s.keyRef(req.Prefix); err != nil {
+		return nil, mapError(err)
+	}
+
 	opts := &common.ListOptions{
 		Prefix:       req.Prefix,
 		Delimiter:    req.Delimiter,
@@ -357,8 +374,13 @@ func (s *Server) Exists(ctx context.Context, req *objstorepb.ExistsRequest) (*ob
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	// Check existence using facade
-	exists, err := objstore.Exists(ctx, s.keyRef(req.Key))
+	exists, err := objstore.Exists(ctx, ref)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -374,8 +396,13 @@ func (s *Server) GetMetadata(ctx context.Context, req *objstorepb.GetMetadataReq
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -401,9 +428,14 @@ func (s *Server) UpdateMetadata(ctx context.Context, req *objstorepb.UpdateMetad
 		return nil, status.Error(codes.InvalidArgument, "metadata is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	metadata := protoToMetadata(req.Metadata)
 	// Update using facade
-	err := objstore.UpdateMetadata(ctx, s.keyRef(req.Key), metadata)
+	err = objstore.UpdateMetadata(ctx, ref, metadata)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -428,6 +460,11 @@ func (s *Server) Archive(ctx context.Context, req *objstorepb.ArchiveRequest) (*
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	if req.DestinationType == "" {
 		return nil, status.Error(codes.InvalidArgument, "destination_type is required")
 	}
@@ -439,7 +476,7 @@ func (s *Server) Archive(ctx context.Context, req *objstorepb.ArchiveRequest) (*
 	}
 
 	// Perform archive operation using facade
-	err = objstore.Archive(s.keyRef(req.Key), archiver)
+	err = objstore.Archive(ref, archiver)
 
 	// Audit logging
 	auditLogger := audit.GetAuditLogger(ctx)
@@ -582,10 +619,19 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 				continue
 			}
 
+			ref, err := s.keyRef(obj.Key)
+			if err != nil {
+				s.opts.Logger.Error(ctx, "Object skipped during policy application",
+					adapters.Field{Key: "key", Value: obj.Key},
+					adapters.Field{Key: fieldError, Value: err.Error()},
+				)
+				continue
+			}
+
 			// Apply action using facade
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, s.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					s.opts.Logger.Error(ctx, "Failed to delete object during policy application",
 						adapters.Field{Key: "key", Value: obj.Key},
 						adapters.Field{Key: fieldError, Value: err.Error()},
@@ -595,7 +641,7 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(s.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						s.opts.Logger.Error(ctx, "Failed to archive object during policy application",
 							adapters.Field{Key: "key", Value: obj.Key},
 							adapters.Field{Key: fieldError, Value: err.Error()},
