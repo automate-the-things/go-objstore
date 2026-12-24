@@ -38,6 +38,7 @@ Its only first-party dependency is go-enclave.
 
 ## Next
 
+- **lifecycle-keep-newest** — expiry by age never deletes the newest N backup sets of a prefix, on every backend or refused — [#367](../../issues/367) — open
 - **storage-interface** — every provider behaves the same: metadata on put, a failed put leaves no object, delimiter listing — [#329](../../issues/329) — open
 
 ## Later
