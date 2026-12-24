@@ -461,8 +461,9 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 // policy file does not keep. A policy whose action answers
 // common.ErrNotSupported, such as an archive to a destination that cannot be
 // read back, ends there. The error names all of them and wraps
-// common.ErrNotSupported. An action that answers common.ErrUnavailable stops
-// the pass, which returns that error.
+// common.ErrNotSupported. An action that answers common.ErrUnavailable, or a
+// policy that cannot be looked up again, stops the pass, which returns that
+// error.
 func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
 	ctxBg := context.Background()
 
@@ -494,43 +495,43 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 	// Apply each policy
 	for i := range applicable {
 		err := ctx.applyLocalPolicy(ctxBg, &applicable[i], result.Objects)
-		if errors.Is(err, common.ErrUnavailable) {
-			return errors.Join(err, ctx.leftOutError(leftOut))
-		}
-		if err != nil {
+		switch {
+		case err == nil:
+		case errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable):
 			leftOut = append(leftOut, applicable[i].ID)
+		default:
+			return errors.Join(err, ctx.leftOutError(leftOut))
 		}
 	}
 
 	return ctx.leftOutError(leftOut)
 }
 
-// applyLocalPolicy applies one policy to the objects listed. An action that
-// fails is printed and the next object follows, but two errors end the policy
-// and are returned: common.ErrNotSupported, which every other object would get
-// too, and common.ErrUnavailable, after which the whole pass stops.
+// applyLocalPolicy applies one policy to the objects listed. Before each action
+// it looks the policy up again: one that was removed ends there, and one that
+// was changed acts as it is now. An action that fails is printed and the next
+// object follows, but three errors end the policy and are returned:
+// common.ErrNotSupported, which every other object would get too, and
+// common.ErrUnavailable and that of a failed lookup, after which the whole pass
+// stops.
 func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.LifecyclePolicy, objects []*common.ObjectInfo) error {
 	for _, obj := range objects {
-		// Check if object matches policy prefix
-		if !strings.HasPrefix(obj.Key, policy.Prefix) {
+		if !policyDue(policy, obj) || !ctx.ageConfirmed(c, obj) {
+			continue
+		}
+		current, held, err := ctx.currentPolicy(c, policy)
+		if err != nil {
+			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", policy.ID, err)
+		}
+		if !held {
+			return nil
+		}
+		policy = &current
+		if !policyDue(policy, obj) {
 			continue
 		}
 
-		// Get metadata to check last modified time
-		if obj.Metadata == nil {
-			continue // Skip objects without metadata
-		}
-
-		// Check if object is older than retention period
-		age := time.Since(obj.Metadata.LastModified)
-		if age <= policy.Retention {
-			continue
-		}
-		if !ctx.ageConfirmed(c, obj) {
-			continue
-		}
-
-		err := ctx.actIfUnmodified(c, policy, obj)
+		err = ctx.actIfUnmodified(c, policy, obj)
 		switch {
 		case err == nil, errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
 			// Done, or replaced or removed since the listing
@@ -548,6 +549,43 @@ func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.Li
 		}
 	}
 	return nil
+}
+
+// policyDue reports whether obj matches the policy's prefix and is older than
+// its retention. An object listed without metadata has no known age.
+func policyDue(policy *common.LifecyclePolicy, obj *common.ObjectInfo) bool {
+	return obj.Metadata != nil && strings.HasPrefix(obj.Key, policy.Prefix) &&
+		time.Since(obj.Metadata.LastModified) > policy.Retention
+}
+
+// currentPolicy returns the policy with the ID of policy as the storage holds
+// it now, and false when there is none that a pass may apply. A storage that
+// cannot look a policy up again gives policy itself.
+func (ctx *CommandContext) currentPolicy(c context.Context, policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error) {
+	reader, ok := ctx.Storage.(interface {
+		CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error)
+	})
+	if !ok {
+		return *policy, true, nil
+	}
+	current, held, err := reader.CurrentPolicy(policy)
+	if err != nil || held {
+		return current, held, err
+	}
+	// CurrentPolicy answers false for a changed policy as for a removed one.
+	policies, err := ctx.Storage.GetPolicies()
+	if err != nil {
+		return common.LifecyclePolicy{}, false, err
+	}
+	for i := range policies {
+		if policies[i].ID != policy.ID {
+			continue
+		}
+		if enforceable := common.EnforceablePolicies(c, policies[i:i+1]); len(enforceable) == 1 {
+			return enforceable[0], true, nil
+		}
+	}
+	return common.LifecyclePolicy{}, false, nil
 }
 
 // actIfUnmodified deletes or archives obj only while it is the revision
