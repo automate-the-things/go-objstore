@@ -17,9 +17,7 @@ import (
 	"errors"
 	"math"
 	"net"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -175,7 +173,7 @@ func (c *Config) StorageSettings() map[string]string {
 	}
 	if c.Lifecycle.PolicyFile != "" {
 		// The store reserves the policy file's name as a key, so it gets
-		// the canonical spelling: "./p" and "a/../p" reserve the key "p".
+		// the canonical spelling: "./p" and "/p" reserve the key "p".
 		// Validate refuses a path that has none.
 		policyFile, err := CanonicalPolicyFile(c.Lifecycle.PolicyFile)
 		if err != nil {
@@ -219,38 +217,11 @@ func (c *Config) validateLifecycle() []error {
 	return errs
 }
 
-// CanonicalPolicyFile returns the canonical, slash-separated spelling of a
-// lifecycle policy file path relative to the storage path, the spelling the
-// store reserves as a key. A path that is empty once cleaned, absolute, or
-// that climbs out of the storage path with ".." is refused.
-// Errors CanonicalPolicyFile returns for a lifecycle policy file path it
-// refuses (#224).
-var (
-	// ErrPolicyPathNotRelative reports an absolute policy file path.
-	ErrPolicyPathNotRelative = errors.New("must be relative to the storage path")
-	// ErrPolicyPathNoFile reports a policy file path that names no file.
-	ErrPolicyPathNoFile = errors.New("must name a file")
-	// ErrPolicyPathEscapes reports a policy file path that leaves the storage path.
-	ErrPolicyPathEscapes = errors.New("must not leave the storage path")
-	// ErrPolicyPathSidecar reports a policy file path that names an object's
-	// metadata sidecar: a PUT of that object would overwrite the policies.
-	ErrPolicyPathSidecar = errors.New("must not name an object metadata sidecar (" + common.MetadataSuffix + ")")
-)
-
+// CanonicalPolicyFile returns the spelling of a lifecycle policy file path
+// that the store opens and reserves as a key. It is common.PolicyFileName, so
+// a server refuses at start what the store would refuse.
 func CanonicalPolicyFile(p string) (string, error) {
-	if filepath.IsAbs(p) || filepath.VolumeName(p) != "" || strings.HasPrefix(filepath.ToSlash(p), "/") {
-		return "", ErrPolicyPathNotRelative
-	}
-	clean := filepath.ToSlash(filepath.Clean(p))
-	switch {
-	case clean == "." || clean == "":
-		return "", ErrPolicyPathNoFile
-	case clean == ".." || strings.HasPrefix(clean, "../"):
-		return "", ErrPolicyPathEscapes
-	case strings.HasSuffix(strings.ToLower(clean), strings.ToLower(common.MetadataSuffix)):
-		return "", ErrPolicyPathSidecar
-	}
-	return clean, nil
+	return common.PolicyFileName(p)
 }
 
 // LoopbackHost is the host the server's listeners bind by default. Exposing

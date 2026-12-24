@@ -98,7 +98,7 @@ func TestLifecycle_SecondInstanceDataBeforeMetadataSurvives(t *testing.T) {
 	}
 
 	judged := false
-	first.expiryHook = func(string) {
+	first.afterJudge = func(string) {
 		judged = true
 		staleSidecar(t, second, dir, key, old)
 	}

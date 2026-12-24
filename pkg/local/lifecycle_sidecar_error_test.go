@@ -123,7 +123,7 @@ func TestUnreadableSidecar_DuringPass(t *testing.T) {
 			if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: time.Hour, Action: "delete"}); err != nil {
 				t.Fatal(err)
 			}
-			l.expiryHook = func(key string) {
+			l.afterJudge = func(key string) {
 				if key == "logs/a" {
 					if err := damage(filepath.Join(dir, "logs", "a"+metadataSuffix)); err != nil {
 						t.Error(err)
