@@ -30,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
@@ -97,12 +98,10 @@ func NewHandler(backend string, maxRequestBodySize int64, readTimeout, writeTime
 	}, nil
 }
 
-// keyRef builds a key reference with optional backend prefix.
-func (h *Handler) keyRef(key string) string {
-	if h.backend == "" {
-		return key
-	}
-	return h.backend + ":" + key
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (h *Handler) keyRef(key string) (string, error) {
+	return server.KeyRef(h.backend, key)
 }
 
 // setCORSHeaders applies CORS response headers based on the handler's allowed
@@ -363,16 +362,16 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// storeObject makes the storage call of a put to key, whose principal the gate
-// allowed to write. A principal that may overwrite gets the plain put. Any other
+// storeObject makes the storage call of a put to key, whose facade reference is
+// ref and whose principal the gate allowed to write. A principal that may overwrite gets the plain put. Any other
 // gets the create-only put (#238): the backend decides whether the key is free,
 // and refuses if it cannot decide that atomically.
-func (h *Handler) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+func (h *Handler) storeObject(ctx context.Context, key, ref string, data io.Reader, metadata *common.Metadata) error {
 	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
 	if adapters.MayOverwrite(ctx, h.authorizer, principal, key) {
-		return objstore.PutWithMetadata(ctx, h.keyRef(key), data, metadata)
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
 	}
-	err := objstore.PutIfAbsent(ctx, h.keyRef(key), data, metadata)
+	err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 	if errors.Is(err, common.ErrNotSupported) {
 		h.logger.Warn(ctx, "QUIC put without the overwrite permission refused",
 			adapters.Field{Key: fieldError, Value: err.Error()},
@@ -386,6 +385,12 @@ func (h *Handler) storeObject(ctx context.Context, key string, data io.Reader, m
 func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
+
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
 
 	// Check content length
 	if r.ContentLength > h.maxRequestBodySize {
@@ -413,7 +418,7 @@ func (h *Handler) handlePut(w http.ResponseWriter, r *http.Request, key string) 
 	}
 
 	// Store the object using facade
-	if err := h.storeObject(ctx, key, limitedReader, metadata); err != nil {
+	if err := h.storeObject(ctx, key, ref, limitedReader, metadata); err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
@@ -438,8 +443,14 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, key string) 
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Get object metadata first using facade
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	info, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -450,7 +461,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, key string) 
 	}
 
 	// Get object data using facade
-	reader, err := objstore.GetWithContext(ctx, h.keyRef(key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -491,8 +502,14 @@ func (h *Handler) handleDelete(w http.ResponseWriter, r *http.Request, key strin
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Delete the object using facade
-	err := objstore.DeleteWithContext(ctx, h.keyRef(key))
+	err = objstore.DeleteWithContext(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -506,8 +523,14 @@ func (h *Handler) handleHead(w http.ResponseWriter, r *http.Request, key string)
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Get object metadata using facade
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	info, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -567,7 +590,13 @@ func (h *Handler) handleExistsHead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	exists, err := objstore.Exists(r.Context(), h.keyRef(key))
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(r.Context(), w, err)
+		return
+	}
+
+	exists, err := objstore.Exists(r.Context(), ref)
 	if err != nil {
 		writeBackendError(r.Context(), w, err)
 		return
@@ -599,7 +628,13 @@ func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
+	info, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -647,6 +682,11 @@ func (h *Handler) handleList(w http.ResponseWriter, r *http.Request) {
 		ContinueFrom: query.Get("continue"),
 	}
 
+	if _, err := h.keyRef(options.Prefix); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Parse max results
 	if maxStr := query.Get("max"); maxStr != "" {
 		var maxResults int
@@ -689,8 +729,14 @@ func (h *Handler) handleExists(w http.ResponseWriter, r *http.Request, key strin
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Check existence using facade
-	exists, err := objstore.Exists(ctx, h.keyRef(key))
+	exists, err := objstore.Exists(ctx, ref)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -709,6 +755,12 @@ func (h *Handler) handleExists(w http.ResponseWriter, r *http.Request, key strin
 func (h *Handler) handleUpdateMetadata(w http.ResponseWriter, r *http.Request, key string) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
+
+	ref, err := h.keyRef(key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
 
 	// Parse request body
 	var req struct {
@@ -730,7 +782,7 @@ func (h *Handler) handleUpdateMetadata(w http.ResponseWriter, r *http.Request, k
 	}
 
 	// Update metadata using facade
-	err := objstore.UpdateMetadata(ctx, h.keyRef(key), metadata)
+	err = objstore.UpdateMetadata(ctx, ref, metadata)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -773,6 +825,12 @@ func (h *Handler) handleArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	ref, err := h.keyRef(req.Key)
+	if err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	if req.DestinationType == "" {
 		http.Error(w, "destination_type is required", http.StatusBadRequest)
 		return
@@ -786,7 +844,7 @@ func (h *Handler) handleArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Archive the object using facade
-	err = objstore.Archive(h.keyRef(req.Key), archiver)
+	err = objstore.Archive(ref, archiver)
 	if err != nil {
 		writeBackendError(ctx, w, err)
 		return
@@ -1039,10 +1097,15 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 
+			ref, err := h.keyRef(obj.Key)
+			if err != nil {
+				continue
+			}
+
 			// Apply action using facade
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					h.logger.Error(ctx, "Failed to delete object during policy application",
 						adapters.Field{Key: fieldKey, Value: obj.Key},
 						adapters.Field{Key: fieldError, Value: err.Error()},
@@ -1052,7 +1115,7 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						h.logger.Error(ctx, "Failed to archive object during policy application",
 							adapters.Field{Key: fieldKey, Value: obj.Key},
 							adapters.Field{Key: fieldError, Value: err.Error()},
