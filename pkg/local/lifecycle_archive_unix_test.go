@@ -645,6 +645,50 @@ func TestLifecycle_ArchiveKeepsSourceWhenDestinationHasOnlyPut(t *testing.T) {
 	requireSource(t, l, keys[0], true)
 }
 
+
+// TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass checks that the
+// scheduled pass leaves out an archive policy without a destination with one
+// warning, also when the policy loses its destination during the pass, and that
+// the other policies still act.
+func TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass(t *testing.T) {
+	for name, lostInPass := range map[string]bool{"before the pass": false, "during the pass": true} {
+		t.Run(name, func(t *testing.T) {
+			l := openStores(t, t.TempDir(), 1)[0]
+			putOldObject(t, l, "logs/a")
+			putOldObject(t, l, "logs/b")
+			destination := &archiveStore{}
+			if lostInPass {
+				mustAddPolicy(t, l, archivePolicy(destination))
+				l.afterJudge = func(key string) {
+					if strings.HasPrefix(key, "logs/") {
+						mustAddPolicy(t, l, archivePolicy(nil))
+					}
+				}
+			} else {
+				mustAddPolicy(t, l, archivePolicy(nil))
+			}
+			mustAddPolicy(t, l, common.LifecyclePolicy{ID: "expire-tmp", Prefix: "tmp/", Retention: time.Hour, Action: "delete"})
+
+			for pass := range 2 {
+				putOldObject(t, l, "tmp/a")
+				logged := newPassRecorder()
+				l.SetLogger(logged)
+				l.processLifecycle(t.Context())
+				if len(logged.warnings) != 1 || len(logged.errors) != 0 || logged.warnings[0]["policy_id"] != "archive-logs" ||
+					!strings.Contains(fmt.Sprint(logged.warnings[0]["error"]), "has no destination") {
+					t.Errorf("pass %d logged warnings %v and errors %v, want one warning that the policy has no destination", pass, logged.warnings, logged.errors)
+				}
+				requireSource(t, l, "logs/a", true)
+				requireSource(t, l, "logs/b", true)
+				requireSource(t, l, "tmp/a", false)
+			}
+			if len(destination.puts) != 0 {
+				t.Errorf("Put for %v, want no copy", destination.puts)
+			}
+		})
+	}
+}
+
 func TestLifecycle_ArchiveKeepsSourceWhenCancelledInReadBack(t *testing.T) {
 	// setup returns a store with two expired objects and a destination that
 	// stops in the read back.
