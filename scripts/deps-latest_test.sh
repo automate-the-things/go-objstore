@@ -40,7 +40,8 @@ ln -s "$here/deps-check.sh" "$here/deps-latest.sh" "$tree/scripts/"
 # $tmp/tidied those after go mod tidy, as path@version. go get and go mod tidy
 # are logged, write to the module files they are given, as the real ones do also
 # before a failure, and fail when $tmp/fail-get or $tmp/fail-mod exists. The list
-# of versions fails with $tmp/fail-list and is empty with $tmp/no-versions.
+# of versions fails with $tmp/fail-list and is empty with $tmp/no-versions. During
+# go mod tidy it runs the script $tmp/during in the tree, if there is one.
 cat >"$tmp/latest/go" <<EOF
 #!/bin/sh
 for arg; do
@@ -64,6 +65,7 @@ case "\$*" in
     echo "// \$*" >>"\$modfile"
     echo "\$*" >>"\${modfile%.mod}.sum"
     [ ! -e "$tmp/fail-\$1" ] || exit 1
+    [ "\$1" = get ] || [ ! -e "$tmp/during" ] || sh "$tmp/during"
     ;;
   'mod edit -print '*) exec "$goroot/bin/go" "\$@" ;;
   *) echo "stub go: unexpected arguments: \$*" >&2; exit 1 ;;
@@ -215,6 +217,57 @@ check "deps-latest with a module without versions" 0 $?
 calls "deps-latest with a module without versions" "mod tidy"
 rm "$tmp/no-versions"
 
+# An edit made while the script runs stays: the expected files are those saved
+# before the run with the same edit.
+edited() { # what the edit does, the file it edits, the edit
+	name="deps-latest when $1 during the run"
+	echo "$3" >"$tmp/during"
+	latest "// held: waits for #1"
+	check "$name" 2 $?
+	expect "$name" "$tmp/err" "deps-latest: $2 changed during the run"
+	(cd "$tmp/saved" && sh "$tmp/during")
+	unchanged "$name"
+	rm -f "$tmp/during" "$tree/go.sum"
+}
+for before in "a go.sum" "no go.sum"; do
+	[ "$before" = "no go.sum" ] || echo "old sum" >"$tree/go.sum"
+	edited "go.mod is edited beside $before" go.mod "echo '// an edit' >>go.mod"
+done
+echo "old sum" >"$tree/go.sum"
+edited "go.sum is edited" go.sum "echo 'an edit' >>go.sum"
+echo "old sum" >"$tree/go.sum"
+edited "go.sum is removed" go.sum "rm go.sum"
+edited "go.sum is created" go.sum "echo 'an edit' >go.sum"
+
+# A second run is refused while the first has the lock, and leaves the lock.
+cat >"$tmp/during" <<EOF
+rm "$tmp/during"
+./scripts/deps-latest.sh >"$tmp/second" 2>&1
+echo "second run: rc=\$?" >>"$tmp/second"
+[ ! -d .deps-latest.lock ] || echo "the lock is there" >>"$tmp/second"
+EOF
+name="deps-latest with a second run"
+latest "// held: waits for #1"
+check "$name" 0 $?
+expect "$name" "$tmp/second" "remove the directory ./.deps-latest.lock"
+expect "$name" "$tmp/second" "second run: rc=1"
+expect "$name" "$tmp/second" "the lock is there"
+calls "$name" "get $free@v1.1.0 $held@v1.0.0
+mod tidy"
+changed "$name"
+rm "$tree/go.sum"
+
+# A lock that a killed run left stays until it is removed by hand.
+name="deps-latest with a lock left behind"
+mkdir "$tree/.deps-latest.lock"
+latest "// held: waits for #1"
+check "$name" 2 $?
+expect "$name" "$tmp/err" "remove the directory ./.deps-latest.lock"
+calls "$name" ""
+rmdir "$tree/.deps-latest.lock"
+check "$name leaves the lock" 0 $?
+unchanged "$name"
+
 # When go.sum cannot be put back either, its old content is kept.
 echo "old sum" >"$tree/go.sum"
 : >"$tmp/fail-mv-go.mod"
@@ -225,6 +278,8 @@ expect "deps-latest when go.sum cannot be put back" "$tmp/err" \
 	"the old go.sum is ./.deps-latest."
 cmp "$tmp/saved/go.sum" "$tree"/.deps-latest.*/go.sum.old
 check "deps-latest keeps the old go.sum" 0 $?
+rmdir "$tree/.deps-latest.lock" 2>/dev/null
+check "deps-latest gives the lock back when go.sum cannot be put back" 1 $?
 rm -r "$tmp/fail-mv-go.mod" "$tmp/fail-mv-go.sum.old" "$tree"/.deps-latest.* "$tree/go.sum"
 
 rm "$tree/go.mod"
