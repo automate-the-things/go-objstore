@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -422,6 +423,47 @@ func readBackOf(destination common.Archiver) (archiveReadBack, error) {
 	return readBack, nil
 }
 
+// metadataWriter is an archive destination that stores metadata with an object.
+// Every common.Storage is one.
+type metadataWriter interface {
+	PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error
+}
+
+// metadataReader is an archive destination that gives back the metadata of an
+// object. Every common.Storage is one.
+type metadataReader interface {
+	GetMetadata(ctx context.Context, key string) (*common.Metadata, error)
+}
+
+const (
+	// atRestPrefix starts the custom entries that describe how this store
+	// encrypts its files. They say nothing about the bytes a reader gets.
+	atRestPrefix = "at_rest_encryption_"
+	// encryptionPrefix starts the custom entries of common.NewEncryptedStorage,
+	// which finds them by their exact names.
+	encryptionPrefix = "encryption_"
+	// encryptionKeyID names the key that decrypts the object. Without it the
+	// object is lost when the default key changes.
+	encryptionKeyID = encryptionPrefix + "key_id"
+)
+
+// archivedMetadata returns the part of an object's metadata that goes with its
+// archived copy. The at-rest entries stay out: the copy is sent decrypted, and
+// the destination records its own.
+func archivedMetadata(metadata *common.Metadata) *common.Metadata {
+	archived := &common.Metadata{
+		ContentType:     metadata.ContentType,
+		ContentEncoding: metadata.ContentEncoding,
+		Custom:          make(map[string]string, len(metadata.Custom)),
+	}
+	for name, value := range metadata.Custom {
+		if !strings.HasPrefix(name, atRestPrefix) {
+			archived.Custom[name] = value
+		}
+	}
+	return archived
+}
+
 // errNoArchiveDestination is why the pass leaves out an archive policy that has
 // no destination.
 var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destination", common.ErrNotSupported)
@@ -464,8 +506,11 @@ func (c *contextReader) Read(p []byte) (int, error) {
 }
 
 // ArchiveIfUnmodified moves key to destination if its LastModified still
-// equals lastModified: it copies the object, reads the copy back, and removes
-// the object only when both have the same SHA-256. It returns an error that
+// equals lastModified: it copies the object with its metadata, reads the copy
+// back, and removes the object only when both have the same SHA-256 and the
+// destination still has the custom metadata. A destination that stores no
+// metadata takes only objects without an encryption key ID, since that ID is
+// needed to decrypt the copy. It returns an error that
 // wraps common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
 // destination cannot be read back or the platform has no store lock; nothing
@@ -496,7 +541,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 	if err != nil {
 		return err
 	}
-	file, err := l.openRevision(ctx, key, judged)
+	file, metadata, err := l.openRevision(ctx, key, judged)
 	if err != nil {
 		return err
 	}
@@ -504,7 +549,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 	// cannot pass to another file, so os.SameFile is exact.
 	defer func() { _ = file.Close() }()
 
-	if err := l.copyRevision(ctx, key, file, destination, readBack); err != nil {
+	if err := l.copyRevision(ctx, key, file, metadata, destination, readBack); err != nil {
 		return err
 	}
 	return l.removeRevision(ctx, key, judged, file)
@@ -529,24 +574,36 @@ func (l *Local) lockRevision(ctx context.Context, key string) (release func(), e
 }
 
 // openRevision opens the data file of key if it is still the revision last
-// modified at judged.
-func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) (*os.File, error) {
+// modified at judged, and returns the metadata that revision is archived with.
+func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) (*os.File, *common.Metadata, error) {
 	release, err := l.lockRevision(ctx, key)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer release()
 	if l.underStoreLock != nil {
 		l.underStoreLock(key)
 	}
 	if err := l.checkRevision(key, judged); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	metadata, err := l.loadMetadata(key)
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		// An object without a sidecar has no metadata to lose.
+		metadata, err = &common.Metadata{}, nil
+	}
+	if err != nil {
+		return nil, nil, &sidecarError{err: err}
 	}
 	root, err := l.fsRoot()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return root.Open(rootName(key))
+	file, err := root.Open(rootName(key))
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, archivedMetadata(metadata), nil
 }
 
 // keptOpen is a file that its reader cannot close: Close does nothing, and
@@ -556,9 +613,17 @@ type keptOpen struct{ *os.File }
 // Close implements io.Closer.
 func (keptOpen) Close() error { return nil }
 
-// copyRevision sends the open file to destination, reads the copy back and
-// compares the SHA-256 of both. It leaves the file open.
-func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, destination common.Archiver, readBack archiveReadBack) error {
+// copyRevision sends the open file and its metadata to destination, reads the
+// copy back and compares the SHA-256 of both and the custom metadata. It leaves
+// the file open.
+func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+	writer, writes := destination.(metadataWriter)
+	metadataBack, reads := destination.(metadataReader)
+	if metadata.Custom[encryptionKeyID] != "" && (!writes || !reads) {
+		return fmt.Errorf("%w: %s: destination %T cannot store the ID of the key that decrypts it and give it back",
+			errArchiveNotVerified, key, destination)
+	}
+
 	reader, err := l.objectReader(ctx, key, keptOpen{file})
 	if err != nil {
 		return err
@@ -567,7 +632,14 @@ func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, des
 
 	sent := sha256.New()
 	source := io.TeeReader(&contextReader{ctx: ctx, r: reader}, sent)
-	err = destination.Put(key, source)
+	if writes {
+		// The destination may add entries of its own to what it is given.
+		given := *metadata
+		given.Custom = maps.Clone(metadata.Custom)
+		err = writer.PutWithMetadata(ctx, key, source, &given)
+	} else {
+		err = destination.Put(key, source)
+	}
 	if err == nil {
 		// What Put left unread belongs to the revision: with it in the sum,
 		// a destination that stopped early cannot match. A read error Put
@@ -593,6 +665,43 @@ func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, des
 	}
 	if !bytes.Equal(sent.Sum(nil), stored.Sum(nil)) {
 		return fmt.Errorf("%w: %s: its SHA-256 differs from that of the object", errArchiveNotVerified, key)
+	}
+	if !writes || !reads {
+		return nil
+	}
+	return verifyCustom(ctx, key, metadata.Custom, metadataBack)
+}
+
+// verifyCustom returns nil when the destination gives back every entry of sent
+// for key. Some destinations change the case of names, which is no loss, except
+// for the encryption entries: their reader looks for the exact name.
+func verifyCustom(ctx context.Context, key string, sent map[string]string, destination metadataReader) error {
+	if len(sent) == 0 {
+		return nil
+	}
+	stored, err := destination.GetMetadata(ctx, key)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		// As for the data, the cause is in the message only.
+		return fmt.Errorf("%w: %s: reading its metadata back: %v", errArchiveNotVerified, key, err)
+	}
+	if stored == nil {
+		stored = &common.Metadata{}
+	}
+	folded := make(map[string]string, len(stored.Custom))
+	for name, value := range stored.Custom {
+		folded[strings.ToLower(name)] = value
+	}
+	for name, value := range sent {
+		got, ok := stored.Custom[name]
+		if !ok && !strings.HasPrefix(name, encryptionPrefix) {
+			got, ok = folded[strings.ToLower(name)]
+		}
+		if !ok || got != value {
+			return fmt.Errorf("%w: %s: the destination did not keep its metadata entry %q", errArchiveNotVerified, key, name)
+		}
 	}
 	return nil
 }
