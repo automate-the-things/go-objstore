@@ -220,6 +220,11 @@ func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
 	if policy.ID == "" {
 		return ErrInvalidPolicy
 	}
+	if policy.ProviderOnly {
+		// The file does not hold the mark, so the stored policy would match
+		// every object under its prefix.
+		return fmt.Errorf("%w: only the storage provider can apply policy %q", ErrInvalidPolicy, policy.ID)
+	}
 	if err := policy.ValidateRetention(); err != nil {
 		return err
 	}

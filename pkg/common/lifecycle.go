@@ -41,6 +41,11 @@ type LifecyclePolicy struct {
 	// Destination specifies where to archive to when Action=="archive".
 	// For non-archive actions, this is ignored.
 	Destination Archiver
+	// ProviderOnly marks a provider's own rule that the fields above do not
+	// state in full: it has further conditions, or an age they cannot hold.
+	// They match more objects than the rule does, so only the provider may
+	// apply it, and EnforceablePolicies leaves it out.
+	ProviderOnly bool `json:"-"`
 }
 
 // ValidateRetention returns ErrInvalidRetention when the policy's retention is
@@ -74,10 +79,16 @@ func retentionFrom(n int64, unit time.Duration) (time.Duration, error) {
 // EnforceablePolicies returns the policies an expiry pass may apply. AddPolicy
 // refuses a policy without a positive retention, but a policy file written
 // earlier or by hand can still hold one: it is left out, and an error with its
-// ID is logged.
+// ID is logged. A ProviderOnly policy is left out with a warning.
 func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []LifecyclePolicy {
 	valid := make([]LifecyclePolicy, 0, len(policies))
 	for i := range policies {
+		if policies[i].ProviderOnly {
+			slog.WarnContext(ctx, "Lifecycle policy left to the storage provider",
+				slog.String("policy_id", policies[i].ID),
+				slog.String("reason", "the rule has conditions a lifecycle policy does not hold"))
+			continue
+		}
 		if err := policies[i].ValidateRetention(); err != nil {
 			slog.ErrorContext(ctx, "Lifecycle policy skipped",
 				slog.String("policy_id", policies[i].ID), slog.Any("error", err))
