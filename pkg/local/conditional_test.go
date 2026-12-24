@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,6 +219,69 @@ func TestPutIfAbsentStoppedUpload(t *testing.T) {
 			}
 			conditionaltest.RequireObject(t, l, "a/b/key", "later", "text/later")
 		})
+	}
+}
+
+// endlessReader never ends. It cancels a context at the third read and fails
+// the test's put, instead of filling the disk, if the reads go on after that.
+type endlessReader struct {
+	cancel context.CancelFunc
+	reads  int
+}
+
+var errReadOn = errors.New("read on after the cancel")
+
+func (r *endlessReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads == 3 {
+		r.cancel()
+	}
+	if r.reads > 3 {
+		return 0, errReadOn
+	}
+	return copy(p, "body"), nil
+}
+
+// TestPutCanceledStopsReading: a canceled put or create stops at the next read
+// with the error of the context. What was stored stays, and nothing else is
+// left.
+func TestPutCanceledStopsReading(t *testing.T) {
+	puts := map[string]func(*Local, context.Context, string, io.Reader) error{
+		"put": func(l *Local, ctx context.Context, key string, r io.Reader) error {
+			return l.PutWithMetadata(ctx, key, r, textMeta("text/new"))
+		},
+		"create": func(l *Local, ctx context.Context, key string, r io.Reader) error {
+			return l.PutIfAbsent(ctx, key, r, textMeta("text/new"))
+		},
+	}
+	for name, put := range puts {
+		for _, encrypted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/encrypted=%v", name, encrypted), func(t *testing.T) {
+				dir := t.TempDir()
+				l := newConfigured(t, dir)
+				if encrypted {
+					l.SetAtRestEncrypterFactory(&mockEncrypterFactory{
+						defaultKeyID: "k1",
+						encrypters:   map[string]common.Encrypter{"k1": &mockEncrypter{algorithm: "XOR", keyID: "k1"}},
+					})
+				}
+				if err := l.PutWithMetadata(context.Background(), condKey, strings.NewReader("old"), textMeta("text/old")); err != nil {
+					t.Fatal(err)
+				}
+				// A create of the stored key would not read at all.
+				key := condKey
+				if name == "create" {
+					key = "dir/new"
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if err := put(l, ctx, key, &endlessReader{cancel: cancel}); !errors.Is(err, context.Canceled) {
+					t.Errorf("%s = %v, want %v", name, err, context.Canceled)
+				}
+				conditionaltest.RequireObject(t, l, condKey, "old", "text/old")
+				requireFiles(t, dir, "dir", condKey, condKey+metadataSuffix)
+			})
+		}
 	}
 }
 
@@ -424,6 +488,78 @@ func TestPutIfAbsentTakenByNoObject(t *testing.T) {
 		}
 		requireFiles(t, dir)
 	})
+}
+
+// TestPutIfAbsentTakenByFileType: only a regular file, or a symlink to one,
+// gives "already exists". The answer is the same for an entry that is there
+// before the upload and for one that appears before the link.
+func TestPutIfAbsentTakenByFileType(t *testing.T) {
+	fifo := func(t *testing.T, name string) {
+		t.Helper()
+		if err := syscall.Mkfifo(name, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	symlink := func(t *testing.T, target, name string) {
+		t.Helper()
+		if err := os.Symlink(target, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name  string
+		place func(t *testing.T) // makes condKey in the working directory
+		want  error
+		files []string
+	}{
+		{"FIFO", func(t *testing.T) { fifo(t, condKey) }, errNoObject, []string{"dir", condKey}},
+		{"socket", func(t *testing.T) {
+			ln, err := net.Listen("unix", condKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = ln.Close() })
+		}, errNoObject, []string{"dir", condKey}},
+		{"link to a regular file", func(t *testing.T) {
+			if err := os.WriteFile("dir/target", []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			symlink(t, "target", condKey)
+		}, common.ErrAlreadyExists, []string{"dir", condKey, "dir/target"}},
+		{"link to a FIFO", func(t *testing.T) {
+			fifo(t, "dir/target")
+			symlink(t, "target", condKey)
+		}, errNoObject, []string{"dir", condKey, "dir/target"}},
+	} {
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/late=%v", tt.name, late), func(t *testing.T) {
+				dir := t.TempDir()
+				t.Chdir(dir) // the path of a socket must be short
+				l := newConfigured(t, dir)
+				if err := os.Mkdir("dir", 0750); err != nil {
+					t.Fatal(err)
+				}
+				if late {
+					l.beforePublish = func() { tt.place(t) }
+				} else {
+					tt.place(t)
+				}
+
+				// A create that opened a FIFO would wait for its other end.
+				done := make(chan error, 1)
+				go func() { done <- l.PutIfAbsent(context.Background(), condKey, strings.NewReader("body"), nil) }()
+				select {
+				case err := <-done:
+					if !errors.Is(err, tt.want) || errors.Is(err, common.ErrAlreadyExists) != (tt.want == common.ErrAlreadyExists) {
+						t.Errorf("PutIfAbsent = %v, want %v", err, tt.want)
+					}
+				case <-time.After(30 * time.Second):
+					t.Fatal("PutIfAbsent blocks")
+				}
+				requireFiles(t, dir, tt.files...)
+			})
+		}
+	}
 }
 
 // TestPutIfAbsentTakenThenDeleted: an object deleted between the link and the
