@@ -59,23 +59,13 @@ func backdate(t *testing.T, dir, key string, md *common.Metadata) {
 	}
 }
 
-// plainStorage hides every optional interface of the backend it wraps, so
-// ApplyPolicies takes its generic re-check path.
-type plainStorage struct {
-	common.Storage
-	lister *replacingLister
-}
-
-func (p plainStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
-	return p.lister.ListWithOptions(ctx, opts)
-}
-
 // An expired object on the first listing page that is replaced while later
 // pages are listed is not deleted: the action applies only to the revision
-// the listing showed (#224).
+// the listing showed (#224). The encryption wrapper passes the condition on to
+// the store it wraps.
 func TestApplyPolicies_SkipsObjectReplacedDuringListing(t *testing.T) {
-	for _, conditional := range []bool{true, false} {
-		t.Run(fmt.Sprintf("conditional=%v", conditional), func(t *testing.T) {
+	for _, encrypted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("encrypted=%v", encrypted), func(t *testing.T) {
 			old := applyPoliciesPageSize
 			applyPoliciesPageSize = 2
 			t.Cleanup(func() { applyPoliciesPageSize = old })
@@ -111,8 +101,8 @@ func TestApplyPolicies_SkipsObjectReplacedDuringListing(t *testing.T) {
 
 			lister := &replacingLister{Local: store, t: t, key: "logs/00.txt"}
 			var backend common.Storage = lister
-			if !conditional {
-				backend = plainStorage{Storage: store, lister: lister}
+			if encrypted {
+				backend = common.NewEncryptedStorage(lister, stubEncrypterFactory{})
 			}
 			Reset()
 			t.Cleanup(Reset)

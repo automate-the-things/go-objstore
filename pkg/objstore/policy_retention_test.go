@@ -39,6 +39,15 @@ func (p *policyRecorder) AddPolicy(policy common.LifecyclePolicy) error {
 
 func (p *policyRecorder) GetPolicies() ([]common.LifecyclePolicy, error) { return p.policies, nil }
 
+// DeleteIfUnmodified keeps the conditional delete of the store it wraps.
+func (p *policyRecorder) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	cd, ok := p.Storage.(common.ConditionalDeleter)
+	if !ok {
+		return errors.ErrUnsupported
+	}
+	return cd.DeleteIfUnmodified(ctx, key, lastModified)
+}
+
 func initPolicyRecorder(t *testing.T) *policyRecorder {
 	t.Helper()
 	store := &policyRecorder{Storage: memory.New()}
