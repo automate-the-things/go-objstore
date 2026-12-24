@@ -28,8 +28,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
-// replacingLister replaces one object (a successful PUT) when the second
-// listing page is requested, after ApplyPolicies queued its first page.
+// replacingLister replaces one object (a successful PUT) once the first listing
+// page has been read, before ApplyPolicies acts on that page.
 type replacingLister struct {
 	*local.Local
 	t     *testing.T
@@ -38,13 +38,14 @@ type replacingLister struct {
 }
 
 func (r *replacingLister) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	page, err := r.Local.ListWithOptions(ctx, opts)
 	r.calls++
-	if r.calls == 2 {
+	if r.calls == 1 {
 		if err := r.Put(r.key, bytes.NewBufferString("fresh")); err != nil {
 			r.t.Errorf("replacing %s: %v", r.key, err)
 		}
 	}
-	return r.Local.ListWithOptions(ctx, opts)
+	return page, err
 }
 
 // backdate rewrites key's metadata sidecar with md.
@@ -59,8 +60,8 @@ func backdate(t *testing.T, dir, key string, md *common.Metadata) {
 	}
 }
 
-// An expired object on the first listing page that is replaced while later
-// pages are listed is not deleted: the action applies only to the revision
+// An expired object that is replaced after its listing page was read is not
+// deleted: the action applies only to the revision
 // the listing showed (#224). The encryption wrapper passes the condition on to
 // the store it wraps.
 func TestApplyPolicies_SkipsObjectReplacedDuringListing(t *testing.T) {
