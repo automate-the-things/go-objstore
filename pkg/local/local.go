@@ -68,10 +68,11 @@ type Local struct {
 
 	// Set by tests only. beforePublish runs when a create has staged its files
 	// and has not linked them, afterPublish between the link and the sidecar;
-	// linkFile replaces Root.Link.
+	// linkFile replaces Root.Link, and lstat the Root.Lstat of checkWriteName.
 	beforePublish func()
 	afterPublish  func()
 	linkFile      func(root *os.Root, oldname, newname string) error
+	lstat         func(root *os.Root, name string) (fs.FileInfo, error)
 }
 
 var _ common.ConditionalPutter = (*Local)(nil)
@@ -380,6 +381,9 @@ func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *c
 	}
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
+	if err := l.checkWriteName(root, name); err != nil {
+		return err
+	}
 
 	if createOnly {
 		// This only saves the upload; publishNew makes the decision.
@@ -434,7 +438,7 @@ func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *c
 			}
 		}()
 	} else {
-		err = writeObjectAtomic(root, &l.pruneMu, name, 0644, writeBody)
+		err = l.writeObject(root, name, name, 0644, writeBody)
 	}
 	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
@@ -656,6 +660,9 @@ func (l *Local) linkNew(root *os.Root, key, staged, name string) error {
 		link = l.linkFile
 	}
 	for attempt := 1; ; attempt++ {
+		if err := l.checkWriteName(root, name); err != nil {
+			return err
+		}
 		err := link(root, staged, name)
 		switch {
 		case err == nil:
@@ -739,7 +746,11 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err != nil {
 		return err
 	}
-	info, err := root.Stat(rootName(key))
+	name := rootName(key)
+	if err := l.checkWriteName(root, name); err != nil {
+		return err
+	}
+	info, err := root.Stat(name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
@@ -1144,7 +1155,7 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	if err != nil {
 		return err
 	}
-	metadataName := rootName(key) + metadataSuffix
+	name := rootName(key)
 
 	data, err := encodeMetadata(metadata)
 	if err != nil {
@@ -1154,7 +1165,7 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	// Write the sidecar atomically so a crash mid-write cannot leave a
 	// truncated or partial metadata file alongside the object. The parent
 	// directory is created under the prune lock.
-	return writeObjectAtomic(root, &l.pruneMu, metadataName, 0600, func(w io.Writer) error {
+	return l.writeObject(root, name, name+metadataSuffix, 0600, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
 	})
@@ -1244,15 +1255,18 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
 func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, nil, name, mode, false, write)
+	return writeAtomic(root, nil, name, mode, false, nil, write)
 }
 
-// writeObjectAtomic is writeFileAtomic for a file whose directory may not exist
-// yet. Deleting an object prunes the directories it leaves empty, so the
-// directory is created, and the temp file made in it, while holding off the
-// prune of mu's store (see createObjectTemp).
-func writeObjectAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, mu, name, mode, true, write)
+// writeObject is writeFileAtomic for file, which is the object of the root
+// relative name or its sidecar. The directory may not exist yet. Deleting an
+// object prunes the directories it leaves empty, so the directory is created,
+// and the temp file made in it, while holding off the prune of the store (see
+// createObjectTemp). The caller has checked name with checkWriteName; the
+// check runs again before the file gets its name.
+func (l *Local) writeObject(root *os.Root, name, file string, mode os.FileMode, write func(io.Writer) error) error {
+	check := func() error { return l.checkWriteName(root, name) }
+	return writeAtomic(root, &l.pruneMu, file, mode, true, check, write)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1386,10 +1400,18 @@ func mkdirMissing(root *os.Root, dir string) (created []string) {
 	return created
 }
 
-func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
+// writeAtomic stages the file name and renames it into place. A check that is
+// not nil runs right before the rename, and its error stops the write.
+func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, check func() error, write func(io.Writer) error) error {
 	tmpName, _, err := stageFile(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
+	}
+	if check != nil {
+		if err := check(); err != nil {
+			_ = root.Remove(tmpName)
+			return err
+		}
 	}
 	if err := root.Rename(tmpName, name); err != nil {
 		_ = root.Remove(tmpName)

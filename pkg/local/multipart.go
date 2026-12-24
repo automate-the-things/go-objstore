@@ -192,6 +192,9 @@ func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadat
 	if err != nil {
 		return "", err
 	}
+	if err := l.checkWriteName(root, rootName(key)); err != nil {
+		return "", err
+	}
 	stage := l.stagingPath()
 	release := holdDirs(&l.pruneMu)
 	err = root.MkdirAll(stage, 0750)
@@ -375,6 +378,10 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	if err != nil {
 		return err
 	}
+	name := rootName(key)
+	if err := l.checkWriteName(root, name); err != nil {
+		return err
+	}
 
 	records := make(map[int]partRecord, len(parts))
 	numbers, err := multipart.CheckComplete(parts, func(n int) (common.PartInfo, bool) {
@@ -413,9 +420,8 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		in = sealed
 	}
 
-	name := rootName(key)
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	if err := l.writeObject(root, name, name, 0644, func(w io.Writer) error {
 		n, werr := io.Copy(w, in)
 		size = n
 		return werr
