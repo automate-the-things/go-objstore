@@ -13,10 +13,12 @@
 # the two files only when every step has passed and each held module still has
 # its version and its reason, and only while go.mod and go.sum are as they were at
 # the start: an edit made during the run stays, and the run fails. After a failure
-# the script has not changed the two files.
+# the two files are as they were, with such an edit. A file that cannot be put
+# back is kept, and the error names its path.
 #
 # One run at a time: the directory .deps-latest.lock is the lock. A killed run can
-# leave it behind; remove it by hand when no run is active.
+# leave it behind; remove it by hand when no run is active. If go.mod or go.sum is
+# missing then, it is the .live file in the directory .deps-latest.*.
 set -eu
 
 die() {
@@ -31,8 +33,8 @@ export GOWORK
 
 [ -f go.mod ] && [ -r go.mod ] || die "go.mod: cannot read it"
 
-# The lock and the copies are beside the originals, so that mv replaces a file in
-# one step. The go command ignores a directory whose name starts with a dot.
+# The lock and the copies are beside the originals, so that mv and ln move a file
+# in one step. The go command ignores a directory whose name starts with a dot.
 lock=./.deps-latest.lock
 tmp=
 trap 'exit 1' HUP INT TERM
@@ -43,24 +45,15 @@ fi
 trap 'rm -rf "$tmp" "$lock"' EXIT
 tmp=$(mktemp -d ./.deps-latest.XXXXXX)
 mod=$tmp/go.mod
-sum=$tmp/go.sum
 
-# The .old copies are the state at the start, also of the files go works on.
-cp -p go.mod "$mod.old"
-cp -p "$mod.old" "$mod"
-if [ -f go.sum ]; then
-  cp -p go.sum "$sum.old"
-  cp -p "$sum.old" "$sum"
-fi
-
-# as_before FILE: succeeds when the live FILE is as it was at the start.
-as_before() {
-  if [ -f "$tmp/$1.old" ]; then
-    cmp -s "$tmp/$1.old" "$1"
-  else
-    [ ! -e "$1" ]
-  fi
-}
+# The .old copies are the state at the start, also of the files go works on. The
+# files are put in place with ln at the end, so stop now if it cannot link them.
+for file in go.mod go.sum; do
+  [ -f "$file" ] || continue
+  cp -p "$file" "$tmp/$file.old"
+  cp -p "$tmp/$file.old" "$tmp/$file"
+  ln "$file" "$tmp/$file.link" || die "cannot make a hard link to $file"
+done
 
 # Each entry is path@version@kind. The kind is local for a module replaced by a
 # local directory; for another it is true when the requirement is indirect.
@@ -113,22 +106,75 @@ for at in $held $held_local; do
   [ "$before" = "$after" ] || die "go mod tidy did not keep the hold on $at: $before"
 done
 
+# The new files are put in place as .new, a second copy: a program that then
+# writes to go.sum does not change the first, with which put_back compares it.
+for file in go.mod go.sum; do
+  [ ! -f "$tmp/$file" ] || cp -p "$tmp/$file" "$tmp/$file.new"
+done
+
+# as_before FILE: succeeds when FILE, moved aside to .live, is as at the start.
+as_before() {
+  if [ -f "$tmp/$1.old" ]; then
+    cmp -s "$tmp/$1.old" "$tmp/$1.live"
+  else
+    [ ! -e "$tmp/$1.live" ]
+  fi
+}
+
+# put_back FILE: undoes what the script did to FILE, but leaves an edit in it. It
+# adds to kept what is then only in $tmp.
+put_back() {
+  case $placed in *" $1 "*) _new=yes ;; *) _new= ;; esac
+  if [ -n "$_new" ]; then
+    if mv -f "$1" "$tmp/$1.undo"; then
+      if ! cmp -s "$tmp/$1" "$tmp/$1.undo"; then
+        ln "$tmp/$1.undo" "$1" || kept="$kept; the edited $1 is $tmp/$1.undo"
+      fi
+    elif [ -e "$1" ]; then
+      kept="$kept; the new $1 is in place"
+    fi
+  fi
+  [ -e "$tmp/$1.live" ] || return 0
+  if [ ! -e "$1" ] && ln "$tmp/$1.live" "$1"; then
+    return 0
+  fi
+  # Another file is there. It replaces the old one, but not an edit of that, and
+  # an edit of the new file does not have the old content.
+  if [ ! -e "$1" ] || [ -n "$_new" ] || ! as_before "$1"; then
+    kept="$kept; the old $1 is $tmp/$1.live"
+  fi
+}
+
+# undo MESSAGE: puts both files back and stops.
+undo() {
+  kept=
+  put_back go.sum
+  put_back go.mod
+  [ -z "$kept" ] || trap 'rm -rf "$lock"' EXIT
+  die "$1$kept"
+}
+
+# Each file is moved aside before it is compared, so that no program can change
+# it after that under its name, and ln does not replace a file made meanwhile.
 # From here a signal must not stop the script between the two files.
 trap '' HUP INT TERM
+placed=
 for file in go.mod go.sum; do
-  as_before "$file" || die "$file changed during the run; run it again"
-done
-if [ -f "$sum" ]; then
-  mv -f "$sum" go.sum || die "cannot replace go.sum"
-fi
-if ! mv -f "$mod" go.mod; then
-  if [ -f "$sum.old" ]; then
-    mv -f "$sum.old" go.sum || {
-      trap 'rm -rf "$lock"' EXIT
-      die "cannot replace go.mod or put go.sum back; the old go.sum is $sum.old"
-    }
-  else
-    rm -f go.sum || die "cannot replace go.mod or remove the new go.sum"
+  if [ -e "$file" ]; then
+    mv -f "$file" "$tmp/$file.live" || undo "cannot replace $file"
   fi
-  die "cannot replace go.mod"
-fi
+  as_before "$file" || undo "$file changed during the run; run it again"
+done
+for file in go.sum go.mod; do
+  if [ -f "$tmp/$file.new" ] && ln "$tmp/$file.new" "$file"; then
+    placed="$placed $file "
+  elif [ -e "$file" ]; then
+    undo "$file changed during the run; run it again"
+  elif [ -f "$tmp/$file.new" ]; then
+    undo "cannot replace $file"
+  fi
+done
+# A program that had the old file open before the move can still write to it.
+for file in go.mod go.sum; do
+  as_before "$file" || undo "$file changed during the run; run it again"
+done
