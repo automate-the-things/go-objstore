@@ -240,7 +240,7 @@ azure.AddPolicy(policy)
 | Memory | Deletes the object if it is unchanged since the listing | Not supported |
 | S3, GCS, Azure | Not supported. The provider's own lifecycle rules delete | Not supported |
 
-`ApplyPolicies` leaves out a policy that the backend does not support. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#lifecycle-policies) for its limits.
+`ApplyPolicies` leaves out a policy that the backend does not support. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#policy) for its limits.
 
 A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
 
