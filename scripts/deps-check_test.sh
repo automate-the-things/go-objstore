@@ -247,6 +247,30 @@ for path in "\"$mod\"" '"example.com/\x64ep"' '"\u0065xample.com/\144ep"'; do
 	done
 done
 
+# A // inside a quoted replacement path starts no comment. Only the comment after
+# the path can hold the module, whatever the path has after its //.
+for target in '"../dep//sub"' '"../dep// held: a path"' '"../dep// indirect; held: a path"' \
+	'"../a \"dep\"// held: a path"'; do
+	for form in lines block; do
+		for replacement in "$mod => $target" "$mod v1.0.0 => $target"; do
+			name="a quoted path, $replacement ($form)"
+			replace_refused "$name" "$($form "$replacement")"
+			query "$name" ""
+			replace_refused "$name // indirect" "$($form "$replacement // indirect")"
+			query "$name // indirect" ""
+			for note in "// held: a fork" "// indirect; held: a fork"; do
+				replace_accepted "$name $note" "$($form "$replacement $note")"
+				query "$name $note" "a fork"
+			done
+		done
+	done
+done
+
+# A reason may have quotes and a // of its own.
+replaced "replace $mod => \"../dep//sub\" // held: see \"a // b\""
+check "a reason with quotes passes" 0 $?
+query "a reason with quotes" 'see "a // b"'
+
 # Reading go.mod leaves it as it is, also one that go would format in another way.
 printf 'module example.com/m\nrequire(\n%s   v1.0.0 // held: quoted\n)\n' \
 	"$path" >"$tmp/mod/go.mod"
@@ -283,6 +307,8 @@ for updates in "$mod v1.0.0 v1.1.0" ""; do
 	echo "$updates" >"$tmp/updates"
 	unparsed "a path with an unknown escape" 'require "example.com/\q" v1.0.0'
 	unparsed "a path in backquotes" "require \`example.com/other\` v1.0.0"
+	unparsed "a replacement path in backquotes" \
+		"replace example.com/other => \`../dep//sub\` // held: a fork"
 	unparsed "a block without an end" 'require ('
 	unparsed "an unknown directive" 'unknown example.com/other'
 done

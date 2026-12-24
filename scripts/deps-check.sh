@@ -54,6 +54,26 @@ parsed() {
   GOTOOLCHAIN=local "$go" mod edit -print "$1"
 }
 
+# split_comment LINE: sets _code to the part of LINE before its comment and _note
+# to the text after the // that starts it, empty without a comment. A // inside
+# "..." or `...`, as a replacement path may have, starts none.
+split_comment() {
+  _note=
+  _quote=
+  _tail=$1
+  while [ -n "$_tail" ]; do
+    case $_quote,$_tail in
+      ,//*) _note=${_tail#//}; break ;;
+      ,\"*) _quote=\" ;;
+      ,\`*) _quote=\` ;;
+      \",\\?*) _tail=${_tail#?} ;; # the character after it is escaped
+      \",\"* | \`,\`*) _quote= ;;
+    esac
+    _tail=${_tail#?}
+  done
+  _code=${1%"$_tail"}
+}
+
 # held_reason TEXT MODULE VERSION: prints "held <reason>" when MODULE's require
 # or replace line in TEXT, a go.mod that parsed printed, carries either comment,
 # "listed" when it has a line without one, and nothing when it has no line. Of
@@ -68,7 +88,8 @@ held_reason() {
   _exact_why=
   _every_why=
   while IFS= read -r _line; do
-    _rest=${_line%%//*}
+    split_comment "$_line"
+    _rest=$_code
     _rest=${_rest#"${_rest%%[![:space:]]*}"}
     if [ -n "$_block" ]; then
       case $_rest in ')'*) _block=; continue ;; esac
@@ -86,15 +107,10 @@ held_reason() {
     _word=${_rest%%[[:space:]]*}
     [ "$_word" = "$2" ] || continue
     _why=
-    case $_line in
-      *//*)
-        _note=${_line#*//}
-        case $_note in
-          ' held:'* | ' indirect; held:'*)
-            _why=${_note#*held:}
-            _why=${_why#"${_why%%[![:space:]]*}"}
-            ;;
-        esac
+    case $_note in
+      ' held:'* | ' indirect; held:'*)
+        _why=${_note#*held:}
+        _why=${_why#"${_why%%[![:space:]]*}"}
         ;;
     esac
     # On a replace line, the word after the module is => or the version replaced.
