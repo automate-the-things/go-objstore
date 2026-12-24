@@ -75,23 +75,24 @@ func (f *readErrFile) Seek(_ int64, _ int) (int64, error) { return 0, nil }
 func (f *readErrFile) Truncate(_ int64) error             { return nil }
 func (f *readErrFile) Sync() error                        { return nil }
 
-// onceOpenFS opens a real file on the first call and one of the error
-// helper files on subsequent calls. It is used to test the save error
-// paths (which open a temp file) while keeping load (first open) happy.
-type onceOpenFS struct {
-	callCount int
-	// openErrAfter controls at which call count OpenFile starts erroring.
-	openErrAfter int
-	// openFile is used for the first openErrAfter calls (happy path).
-	openFile func(n int) (LifecycleFile, error)
+// namedOpenFS answers opens of the file called name with file and err, and
+// reports every other file as missing. With the name of the staging file it
+// fails a save and leaves each read of the policy file alone, however many
+// there are.
+type namedOpenFS struct {
+	name string
+	file LifecycleFile
+	err  error
 }
 
-func (o *onceOpenFS) OpenFile(name string, flag int, perm os.FileMode) (LifecycleFile, error) {
-	o.callCount++
-	return o.openFile(o.callCount)
+func (o *namedOpenFS) OpenFile(name string, _ int, _ os.FileMode) (LifecycleFile, error) {
+	if name != o.name {
+		return nil, os.ErrNotExist
+	}
+	return o.file, o.err
 }
-func (o *onceOpenFS) Remove(_ string) error    { return nil }
-func (o *onceOpenFS) Rename(_, _ string) error { return nil }
+func (o *namedOpenFS) Remove(_ string) error    { return nil }
+func (o *namedOpenFS) Rename(_, _ string) error { return nil }
 
 // renameErrFS is a FileSystem that fails only on Rename.
 type renameErrFS struct {
@@ -136,19 +137,7 @@ func TestNewPersistentLifecycleManager_LoadError(t *testing.T) {
 // TestPersistentLifecycleManager_Save_OpenError verifies that save
 // propagates an error when OpenFile fails for the temp file.
 func TestPersistentLifecycleManager_Save_OpenError(t *testing.T) {
-	// First call (load during construction) must succeed (ErrNotExist is ok).
-	// Subsequent calls (save) must fail.
-	callCount := 0
-	fs := &onceOpenFS{
-		openFile: func(n int) (LifecycleFile, error) {
-			callCount++
-			if callCount == 1 {
-				// load: file not found is acceptable
-				return nil, os.ErrNotExist
-			}
-			return nil, errFS
-		},
-	}
+	fs := &namedOpenFS{name: PolicyStagingName("policies.json"), err: errFS}
 	lm, err := NewPersistentLifecycleManager(fs, "policies.json")
 	if err != nil {
 		t.Fatalf("NewPersistentLifecycleManager() unexpected error: %v", err)
@@ -168,18 +157,7 @@ func TestPersistentLifecycleManager_Save_OpenError(t *testing.T) {
 // TestPersistentLifecycleManager_Save_WriteError verifies that save
 // propagates a Write error on the temp file.
 func TestPersistentLifecycleManager_Save_WriteError(t *testing.T) {
-	callCount := 0
-	fs := &onceOpenFS{
-		openFile: func(n int) (LifecycleFile, error) {
-			callCount++
-			// The constructor and AddPolicy each read the policy file; the
-			// third open is the save.
-			if callCount <= 2 {
-				return nil, os.ErrNotExist
-			}
-			return &writeErrFile{}, nil
-		},
-	}
+	fs := &namedOpenFS{name: PolicyStagingName("policies.json"), file: &writeErrFile{}}
 	lm, err := NewPersistentLifecycleManager(fs, "policies.json")
 	if err != nil {
 		t.Fatalf("NewPersistentLifecycleManager() unexpected error: %v", err)
@@ -194,18 +172,7 @@ func TestPersistentLifecycleManager_Save_WriteError(t *testing.T) {
 // TestPersistentLifecycleManager_Save_SyncError verifies that save
 // propagates a Sync error on the temp file.
 func TestPersistentLifecycleManager_Save_SyncError(t *testing.T) {
-	callCount := 0
-	fs := &onceOpenFS{
-		openFile: func(n int) (LifecycleFile, error) {
-			callCount++
-			// The constructor and AddPolicy each read the policy file; the
-			// third open is the save.
-			if callCount <= 2 {
-				return nil, os.ErrNotExist
-			}
-			return &syncErrFile{}, nil
-		},
-	}
+	fs := &namedOpenFS{name: PolicyStagingName("policies.json"), file: &syncErrFile{}}
 	lm, err := NewPersistentLifecycleManager(fs, "policies.json")
 	if err != nil {
 		t.Fatalf("NewPersistentLifecycleManager() unexpected error: %v", err)
@@ -220,18 +187,7 @@ func TestPersistentLifecycleManager_Save_SyncError(t *testing.T) {
 // TestPersistentLifecycleManager_Save_CloseError verifies that save
 // propagates a Close error on the temp file.
 func TestPersistentLifecycleManager_Save_CloseError(t *testing.T) {
-	callCount := 0
-	fs := &onceOpenFS{
-		openFile: func(n int) (LifecycleFile, error) {
-			callCount++
-			// The constructor and AddPolicy each read the policy file; the
-			// third open is the save.
-			if callCount <= 2 {
-				return nil, os.ErrNotExist
-			}
-			return &closeErrFile{}, nil
-		},
-	}
+	fs := &namedOpenFS{name: PolicyStagingName("policies.json"), file: &closeErrFile{}}
 	lm, err := NewPersistentLifecycleManager(fs, "policies.json")
 	if err != nil {
 		t.Fatalf("NewPersistentLifecycleManager() unexpected error: %v", err)
@@ -263,14 +219,7 @@ func TestPersistentLifecycleManager_Save_RenameError(t *testing.T) {
 // TestPersistentLifecycleManager_Load_ReadError verifies that load
 // propagates a Read error so NewPersistentLifecycleManager returns it.
 func TestPersistentLifecycleManager_Load_ReadError(t *testing.T) {
-	callCount := 0
-	fs := &onceOpenFS{
-		openFile: func(n int) (LifecycleFile, error) {
-			callCount++
-			// First call is load; return a file that errors on Read.
-			return &readErrFile{}, nil
-		},
-	}
+	fs := &namedOpenFS{name: "policies.json", file: &readErrFile{}}
 	_, err := NewPersistentLifecycleManager(fs, "policies.json")
 	if !errors.Is(err, errFS) {
 		t.Errorf("NewPersistentLifecycleManager() error = %v, want errFS", err)
