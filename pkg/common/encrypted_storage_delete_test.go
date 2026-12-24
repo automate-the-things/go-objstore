@@ -16,53 +16,109 @@ package common
 import (
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"time"
 )
 
-// conditionalStorage records the condition each delete carried.
-type conditionalStorage struct {
-	Storage
-	key, etag string
-	modified  time.Time
+// conditionalCall records the condition a conditional call carried, and
+// answers it with err.
+type conditionalCall struct {
+	err         error
+	key         string
+	modified    time.Time
+	destination Archiver
 }
 
-func (c *conditionalStorage) DeleteIfUnmodified(_ context.Context, key string, lastModified time.Time) error {
-	c.key, c.modified = key, lastModified
-	return ErrObjectChanged
+type deleteRecorder struct{ conditionalCall }
+
+func (d *deleteRecorder) DeleteIfUnmodified(_ context.Context, key string, lastModified time.Time) error {
+	d.key, d.modified = key, lastModified
+	return d.err
 }
 
-func (c *conditionalStorage) DeleteIfMatch(_ context.Context, key, etag string) error {
-	c.key, c.etag = key, etag
-	return ErrObjectChanged
+type archiveRecorder struct{ conditionalCall }
+
+func (a *archiveRecorder) ArchiveIfUnmodified(_ context.Context, key string, lastModified time.Time, destination Archiver) error {
+	a.key, a.modified, a.destination = key, lastModified, destination
+	return a.err
 }
 
-// TestEncryptedStorage_ConditionalDelete: the wrapper passes a conditional
-// delete to the storage it wraps, and refuses it where that storage has none.
-func TestEncryptedStorage_ConditionalDelete(t *testing.T) {
+// namedArchiver is a destination the test can tell from another.
+type namedArchiver struct{ name string }
+
+func (*namedArchiver) Put(string, io.Reader) error { return nil }
+
+// TestNewEncryptedStorage_CapabilitiesFollowWrappedStorage: the wrapper has a
+// conditional method exactly when the storage under it has, at every depth,
+// and the call and its error pass through unchanged.
+func TestNewEncryptedStorage_CapabilitiesFollowWrappedStorage(t *testing.T) {
 	ctx := context.Background()
 	modified := time.Unix(1700000000, 0)
-	wrap := func(s Storage) *encryptedStorage {
-		e, ok := NewEncryptedStorage(s, newKeyedFactory("keyA")).(*encryptedStorage)
-		if !ok {
-			t.Fatal("NewEncryptedStorage is not an *encryptedStorage")
+	destination := &namedArchiver{name: "cold"}
+
+	for name, tt := range map[string]struct{ deletes, archives bool }{
+		"neither": {},
+		"delete":  {deletes: true},
+		"archive": {archives: true},
+		"both":    {deletes: true, archives: true},
+	} {
+		for _, depth := range []int{1, 2} {
+			t.Run(name+map[int]string{1: " wrapped once", 2: " wrapped twice"}[depth], func(t *testing.T) {
+				del := &deleteRecorder{conditionalCall{err: errors.New("delete answer")}}
+				arch := &archiveRecorder{conditionalCall{err: errors.New("archive answer")}}
+				plain := newMockUnderlyingStorage()
+				var store Storage = plain
+				switch {
+				case tt.deletes && tt.archives:
+					store = &struct {
+						Storage
+						*deleteRecorder
+						*archiveRecorder
+					}{plain, del, arch}
+				case tt.deletes:
+					store = &struct {
+						Storage
+						*deleteRecorder
+					}{plain, del}
+				case tt.archives:
+					store = &struct {
+						Storage
+						*archiveRecorder
+					}{plain, arch}
+				}
+				for range depth {
+					store = NewEncryptedStorage(store, newKeyedFactory("keyA"))
+				}
+
+				cd, deletes := store.(ConditionalDeleter)
+				if deletes != tt.deletes {
+					t.Fatalf("is a ConditionalDeleter: %v, want %v", deletes, tt.deletes)
+				}
+				if deletes {
+					if err := cd.DeleteIfUnmodified(ctx, "a", modified); err != del.err {
+						t.Errorf("DeleteIfUnmodified = %v, want the wrapped storage's own error", err)
+					}
+					if del.key != "a" || !del.modified.Equal(modified) {
+						t.Errorf("the wrapped storage got %q %v", del.key, del.modified)
+					}
+				}
+				ca, archives := store.(ConditionalArchiver)
+				if archives != tt.archives {
+					t.Fatalf("is a ConditionalArchiver: %v, want %v", archives, tt.archives)
+				}
+				if archives {
+					if err := ca.ArchiveIfUnmodified(ctx, "b", modified, destination); err != arch.err {
+						t.Errorf("ArchiveIfUnmodified = %v, want the wrapped storage's own error", err)
+					}
+					if arch.key != "b" || !arch.modified.Equal(modified) || arch.destination != destination {
+						t.Errorf("the wrapped storage got %q %v %v", arch.key, arch.modified, arch.destination)
+					}
+				}
+				if _, ok := store.(BucketManager); ok {
+					t.Error("the wrapper is a BucketManager")
+				}
+			})
 		}
-		return e
-	}
-
-	inner := &conditionalStorage{Storage: newMockUnderlyingStorage()}
-	if err := wrap(inner).DeleteIfUnmodified(ctx, "a", modified); !errors.Is(err, ErrObjectChanged) || inner.key != "a" || !inner.modified.Equal(modified) {
-		t.Errorf("DeleteIfUnmodified = %v, underlying got %q %v", err, inner.key, inner.modified)
-	}
-	if err := wrap(inner).DeleteIfMatch(ctx, "b", `"e"`); !errors.Is(err, ErrObjectChanged) || inner.key != "b" || inner.etag != `"e"` {
-		t.Errorf("DeleteIfMatch = %v, underlying got %q %q", err, inner.key, inner.etag)
-	}
-
-	plain := wrap(newMockUnderlyingStorage())
-	if err := plain.DeleteIfUnmodified(ctx, "a", modified); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("DeleteIfUnmodified without support = %v, want ErrUnsupported", err)
-	}
-	if err := plain.DeleteIfMatch(ctx, "a", `"e"`); !errors.Is(err, errors.ErrUnsupported) {
-		t.Errorf("DeleteIfMatch without support = %v, want ErrUnsupported", err)
 	}
 }

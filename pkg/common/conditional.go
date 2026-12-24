@@ -29,3 +29,15 @@ type ConditionalDeleter interface {
 	// replaced or updated since, and ErrKeyNotFound when it is gone.
 	DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error
 }
+
+// ConditionalArchiver is implemented by a backend that can archive an object
+// only if it is still the revision a caller observed, checked and read under
+// the backend's own mutation lock. Lifecycle passes use it as they use
+// ConditionalDeleter, so they never archive a replacement the policy does not
+// cover.
+type ConditionalArchiver interface {
+	// ArchiveIfUnmodified copies key to destination if its LastModified still
+	// equals lastModified. It returns ErrObjectChanged when the object was
+	// replaced or updated since, and ErrKeyNotFound when it is gone.
+	ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination Archiver) error
+}
