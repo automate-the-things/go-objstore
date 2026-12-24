@@ -70,15 +70,22 @@ type Local struct {
 	// it removes directories. Writers never block one another.
 	pruneMu sync.RWMutex
 
-	// keyMu holds a lock per object key. A write holds its key's lock
-	// from before the object is published until its metadata is saved;
-	// lifecycle expiry holds it while it re-reads an object's age and
-	// deletes it, so it never deletes a replacement it did not judge.
+	// keyMu holds a lock per object key. A write holds its key's lock while
+	// it renames the staged object and its metadata into place; lifecycle
+	// expiry holds it while it re-reads an object's age and deletes it, so
+	// it never deletes a replacement it did not judge. The store lock (see
+	// lockStore) does the same between processes, and is always taken after
+	// the key's lock.
 	keyMu keyLocks
 
-	// afterJudge, when set (by tests), runs between lifecycle expiry's
-	// decision on a key and the delete.
-	afterJudge func(key string)
+	// Hooks for tests; nil otherwise. afterStage runs when a write has
+	// staged its files and holds no store lock yet. afterJudge runs when
+	// lifecycle expiry has judged an object expired and holds no lock yet.
+	// underStoreLock runs in lifecycle expiry with the exclusive store lock
+	// held, before the object's age is read again.
+	afterStage     func(key string)
+	afterJudge     func(key string)
+	underStoreLock func(key string)
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -418,20 +425,15 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		dataToWrite = encryptedData
 	}
 
-	// The key stays locked until the metadata is saved, so lifecycle
-	// expiry never sees the new data with the old age.
-	unlock, err := l.keyMu.lockCtx(ctx, key)
-	if err != nil {
-		return err
-	}
-	defer unlock()
-
+	// The object and then its sidecar are staged with no lock held, however
+	// long the reader takes, and published together.
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	dataTmp, err := stageFile(root, &l.pruneMu, name, 0644, true, func(w io.Writer) error {
 		n, werr := io.Copy(w, dataToWrite)
 		size = n
 		return werr
-	}); err != nil {
+	})
+	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
@@ -443,8 +445,9 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	metadata.Size = size
 	metadata.LastModified = time.Now()
 
-	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
+	// Get file info for ETag (using modification time as simple ETag). The
+	// rename keeps the staged file's time.
+	info, err := root.Stat(dataTmp)
 	if err == nil {
 		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
 	}
@@ -459,8 +462,14 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
 	}
 
-	if err := l.saveMetadata(key, metadata); err != nil {
+	metaTmp, err := l.stageMetadata(key, metadata)
+	if err != nil {
+		_ = root.Remove(dataTmp)
 		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
+		return err
+	}
+	if err := l.publishStaged(ctx, root, key, dataTmp, metaTmp); err != nil {
+		log.Printf("[LOCAL] ✗ Failed to publish object '%s': %v", key, err)
 		return err
 	}
 
@@ -595,10 +604,25 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	default:
 	}
 
-	// Hold the key's lock from the existence check through saving the
-	// sidecar, as the expiry pass does from its re-read through Delete: a
-	// refreshed LastModified is published either before expiry judges the
-	// object (which then keeps it) or after expiry has finished.
+	root, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	if err := l.replaceMetadata(ctx, root, key, metadata); err != nil {
+		return err
+	}
+	return syncDir(root, filepath.Dir(rootName(key)))
+}
+
+// replaceMetadata stages the sidecar of an existing object and renames it
+// into place.
+//
+// It holds the key's lock from the existence check through the rename, as the
+// expiry pass does from its re-read through the delete: a refreshed
+// LastModified is published either before expiry judges the object (which then
+// keeps it) or after expiry has finished. The store lock gives the same
+// between processes.
+func (l *Local) replaceMetadata(ctx context.Context, root *os.Root, key string, metadata *common.Metadata) error {
 	unlock, err := l.keyMu.lockCtx(ctx, key)
 	if err != nil {
 		return err
@@ -606,10 +630,6 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	defer unlock()
 
 	// Verify object exists
-	root, err := l.fsRoot()
-	if err != nil {
-		return err
-	}
 	info, err := root.Stat(rootName(key))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -626,7 +646,14 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 
-	return l.saveMetadata(key, metadata)
+	metaTmp, err := l.stageMetadata(key, metadata)
+	if err != nil {
+		return err
+	}
+	if l.afterStage != nil {
+		l.afterStage(key)
+	}
+	return l.publishLocked(ctx, root, key, "", metaTmp)
 }
 
 // Delete removes an object from the backend.
@@ -655,8 +682,10 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 }
 
 // DeleteIfUnmodified deletes key only if its LastModified still equals
-// lastModified, checking and deleting under the key's lock so a PUT or
-// metadata update cannot land in between. It implements
+// lastModified, checking and deleting under the key's lock and the exclusive
+// store lock, so a PUT or metadata update cannot land in between, from this
+// process or another. On a platform without the store lock it deletes nothing
+// and returns an error that wraps common.ErrNotSupported. It implements
 // common.ConditionalDeleter.
 func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
 	if err := l.validateKey(key); err != nil {
@@ -670,6 +699,11 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 		return err
 	}
 	defer unlock()
+	release, err := lockStoreFile(l, ctx, true)
+	if err != nil {
+		return err
+	}
+	defer release()
 
 	root, err := l.fsRoot()
 	if err != nil {
@@ -1071,41 +1105,97 @@ func (l *Local) CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecycleP
 	return common.CurrentPolicy(l.lifecycleManager, policy)
 }
 
-// saveMetadata saves metadata to a sidecar file.
-func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
+// stageMetadata writes metadata to a temporary file beside key's sidecar and
+// returns its name, for publishStaged to rename into place.
+func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName string, err error) {
 	if err := l.validateKey(key); err != nil {
-		return err
-	}
-
-	if metadata == nil {
-		return nil
+		return "", err
 	}
 
 	// Validate custom metadata if present
 	if metadata.Custom != nil {
 		if err := common.ValidateMetadata(metadata.Custom); err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	root, err := l.fsRoot()
 	if err != nil {
-		return err
+		return "", err
 	}
-	metadataName := rootName(key) + metadataSuffix
-
 	data, err := json.Marshal(metadata)
 	if err != nil {
-		return err
+		return "", err
 	}
-
-	// Write the sidecar atomically so a crash mid-write cannot leave a
-	// truncated or partial metadata file alongside the object. The parent
-	// directory is created under the prune lock.
-	return writeObjectAtomic(root, &l.pruneMu, metadataName, 0600, func(w io.Writer) error {
+	return stageFile(root, &l.pruneMu, rootName(key)+metadataSuffix, 0600, true, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
 	})
+}
+
+// publishStaged renames the staged data file of key and its staged sidecar
+// into place, and makes the renames durable. The temporary files are gone when
+// it returns.
+//
+// The key's lock and the shared store lock are held for the two renames only,
+// so lifecycle expiry, in this process or another, sees the object either as
+// it was or as it is now. No fsync runs under them: the files were flushed
+// when they were staged, and the directory is flushed after the release.
+func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) error {
+	if l.afterStage != nil {
+		l.afterStage(key)
+	}
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		removeStaged(root, dataTmp, metaTmp)
+		return err
+	}
+	err = l.publishLocked(ctx, root, key, dataTmp, metaTmp)
+	unlock()
+	if err != nil {
+		return err
+	}
+	return syncDir(root, filepath.Dir(rootName(key)))
+}
+
+// publishLocked is the part of publishStaged under the locks. The caller holds
+// the key's lock. An empty dataTmp publishes the sidecar alone, and only while
+// the object is still there: an expiry in another process may have removed it
+// since it was looked at.
+func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) (err error) {
+	defer func() {
+		if err != nil {
+			removeStaged(root, dataTmp, metaTmp)
+		}
+	}()
+	release, err := l.lockStoreToPublish(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	name := rootName(key)
+	if dataTmp != "" {
+		if err := root.Rename(dataTmp, name); err != nil {
+			return err
+		}
+	} else if _, err := root.Stat(name); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+		}
+		return err
+	}
+	return root.Rename(metaTmp, name+metadataSuffix)
+}
+
+// removeStaged removes the temporary files of a write that failed. One that
+// was renamed already is not there any more.
+func removeStaged(root *os.Root, names ...string) {
+	for _, name := range names {
+		if name != "" {
+			_ = root.Remove(name)
+		}
+	}
 }
 
 // loadMetadata loads metadata from a sidecar file.
@@ -1325,15 +1415,15 @@ func compareWalkOrder(a, b string) int {
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
 func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, nil, name, mode, false, write)
-}
-
-// writeObjectAtomic is writeFileAtomic for a file whose directory may not exist
-// yet. Deleting an object prunes the directories it leaves empty, so the
-// directory is created, and the temp file made in it, while holding off the
-// prune of mu's store (see createObjectTemp).
-func writeObjectAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, mu, name, mode, true, write)
+	tmpName, err := stageFile(root, nil, name, mode, false, write)
+	if err != nil {
+		return err
+	}
+	if err := root.Rename(tmpName, name); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	return syncDir(root, filepath.Dir(name))
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1441,54 +1531,59 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 	}
 }
 
-func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
+// stageFile writes the temporary file that a rename will turn into name, in
+// name's own directory, flushes it to stable storage and returns its name.
+// Nothing is visible under name yet, and the caller renames or removes the
+// file. On an error the temporary file is removed.
+//
+// With makeDirs the directory is created when it is missing. Deleting an
+// object prunes the directories it leaves empty, so the directory is created,
+// and the temporary file made in it, while holding off the prune of mu's store
+// (see createObjectTemp).
+func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (string, error) {
 	// A target that is a symlink leading out of the root is refused. The
-	// rename below would only replace the link, but the caller asked to
-	// write through it, which the root forbids.
+	// rename would only replace the link, but the caller asked to write
+	// through it, which the root forbids.
 	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return "", err
 	}
 
-	dir := filepath.Dir(name)
-	tmp, tmpName, err := createObjectTemp(root, mu, dir, makeDirs)
+	tmp, tmpName, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
 	if err != nil {
-		return err
+		return "", err
 	}
-
-	// Ensure the temp file is cleaned up unless it was successfully renamed.
-	committed := false
+	staged := false
 	defer func() {
-		if !committed {
+		if !staged {
 			_ = tmp.Close()
 			_ = root.Remove(tmpName)
 		}
 	}()
 
 	if err := write(tmp); err != nil {
-		return err
+		return "", err
 	}
 
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return err
+		return "", err
 	}
 
 	// Flush file contents to stable storage before the rename so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return err
+		return "", err
 	}
-
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
+	staged = true
+	return tmpName, nil
+}
 
-	if err := root.Rename(tmpName, name); err != nil {
-		return err
-	}
-	committed = true
-
-	// Fsync the parent directory so the rename is durable on the inode level.
+// syncDir flushes the directory dir, so a rename into it is durable on the
+// inode level.
+func syncDir(root *os.Root, dir string) error {
 	d, err := root.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// A concurrent delete removed the renamed file and pruned the now

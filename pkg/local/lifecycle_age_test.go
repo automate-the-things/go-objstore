@@ -64,7 +64,7 @@ func TestLocal_ScheduledPassAgesLikeManualPass(t *testing.T) {
 		manualExpires[obj.Key] = time.Since(obj.Metadata.LastModified) > policy.Retention
 	}
 
-	l.processLifecycle()
+	l.processLifecycle(t.Context())
 
 	for _, key := range []string{updated, stale} {
 		_, statErr := os.Stat(filepath.Join(dir, key))

@@ -102,7 +102,7 @@ func TestLifecycle_SecondInstanceDataBeforeMetadataSurvives(t *testing.T) {
 		judged = true
 		staleSidecar(t, second, dir, key, old)
 	}
-	first.processLifecycle()
+	first.processLifecycle(t.Context())
 
 	if !judged {
 		t.Fatal("lifecycle never decided to expire the old object")

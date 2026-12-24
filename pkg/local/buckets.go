@@ -113,7 +113,9 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 }
 
 // DeleteBucket removes an empty bucket. A bucket that holds objects or
-// uploads in progress is not empty.
+// uploads in progress is not empty. One whose store lock is held, because an
+// object is being published or expired, is in use: the error wraps
+// common.ErrUnavailable.
 func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
@@ -136,6 +138,9 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	// uploads are gone, are left behind empty. Only those go: os.Remove
 	// refuses a directory that still holds an object, a sidecar or an upload.
 	removeEmptyDirs(dir, name)
+	if err := removeStoreLock(dir, name); err != nil {
+		return err
+	}
 	if err := dir.Remove(name); err != nil {
 		if entries, rerr := fs.ReadDir(dir.FS(), name); rerr == nil && len(entries) > 0 {
 			return fmt.Errorf("%w: %s", common.ErrBucketNotEmpty, name)
