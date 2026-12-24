@@ -22,6 +22,7 @@ import (
 
 	"github.com/sourcegraph/jsonrpc2"
 
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
 
@@ -38,6 +39,25 @@ func TestAddPolicy_RefusesBadRetention(t *testing.T) {
 			if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeInvalidParams {
 				t.Errorf("%s with %s seconds: %v, want invalid params", action, seconds, err)
 			}
+		}
+	}
+	if got, err := storage.GetPolicies(); err != nil || len(got) != 0 {
+		t.Errorf("policies = %+v, %v, want none", got, err)
+	}
+}
+
+func TestAddPolicy_BadRetentionErrors(t *testing.T) {
+	storage := memory.New()
+	executor := createTestToolExecutor(t, storage)
+	for _, seconds := range []float64{0, -1, 1.5} {
+		_, err := executor.Execute(context.Background(), "objstore_add_policy", map[string]any{
+			"id": "p", "prefix": "a/", "action": "delete", "retention_seconds": seconds,
+		})
+		if !errors.Is(err, ErrRetentionMustNotBeNegative) {
+			t.Errorf("%v seconds: %v, want ErrRetentionMustNotBeNegative", seconds, err)
+		}
+		if !errors.Is(err, common.ErrInvalidRetention) {
+			t.Errorf("%v seconds: %v, want common.ErrInvalidRetention", seconds, err)
 		}
 	}
 	if got, err := storage.GetPolicies(); err != nil || len(got) != 0 {

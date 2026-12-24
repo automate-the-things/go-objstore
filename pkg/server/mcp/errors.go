@@ -54,6 +54,11 @@ var (
 
 	// Policy errors
 
+	// ErrRetentionMustNotBeNegative is returned when retention_seconds is zero,
+	// negative, fractional or too large. It wraps common.ErrInvalidRetention so
+	// common.Classify maps it to CodeInvalidArgument.
+	ErrRetentionMustNotBeNegative = fmt.Errorf("retention_seconds must be greater than zero: %w", common.ErrInvalidRetention)
+
 	// ErrPolicyAlreadyExists is returned when attempting to add a policy that
 	// already exists. It wraps common.ErrAlreadyExists so common.Classify maps
 	// it (and any error wrapping it) to CodeAlreadyExists.
