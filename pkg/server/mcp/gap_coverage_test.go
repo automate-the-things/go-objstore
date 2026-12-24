@@ -365,19 +365,19 @@ func (a *alwaysErrReader) Read(_ []byte) (int, error) {
 func TestResourceManager_KeyRef_WithBackend(t *testing.T) {
 	manager := NewResourceManager("mybackend", "")
 
-	ref := manager.keyRef("some/key")
+	ref, err := manager.keyRef("some/key")
 	expected := "mybackend:some/key"
-	if ref != expected {
-		t.Errorf("keyRef = %q, want %q", ref, expected)
+	if err != nil || ref != expected {
+		t.Errorf("keyRef = %q, %v, want %q", ref, err, expected)
 	}
 }
 
 func TestResourceManager_KeyRef_EmptyBackend(t *testing.T) {
 	manager := NewResourceManager("", "")
 
-	ref := manager.keyRef("some/key")
-	if ref != "some/key" {
-		t.Errorf("keyRef = %q, want %q", ref, "some/key")
+	ref, err := manager.keyRef("some/key")
+	if err != nil || ref != "some/key" {
+		t.Errorf("keyRef = %q, %v, want %q", ref, err, "some/key")
 	}
 }
 
@@ -388,19 +388,19 @@ func TestResourceManager_KeyRef_EmptyBackend(t *testing.T) {
 func TestToolExecutor_KeyRef_WithBackend(t *testing.T) {
 	executor := NewToolExecutor("mybackend")
 
-	ref := executor.keyRef("my/object")
+	ref, err := executor.keyRef("my/object")
 	expected := "mybackend:my/object"
-	if ref != expected {
-		t.Errorf("keyRef = %q, want %q", ref, expected)
+	if err != nil || ref != expected {
+		t.Errorf("keyRef = %q, %v, want %q", ref, err, expected)
 	}
 }
 
 func TestToolExecutor_KeyRef_EmptyBackend(t *testing.T) {
 	executor := NewToolExecutor("")
 
-	ref := executor.keyRef("my/object")
-	if ref != "my/object" {
-		t.Errorf("keyRef = %q, want %q", ref, "my/object")
+	ref, err := executor.keyRef("my/object")
+	if err != nil || ref != "my/object" {
+		t.Errorf("keyRef = %q, %v, want %q", ref, err, "my/object")
 	}
 }
 

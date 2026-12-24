@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
@@ -132,12 +133,10 @@ func (h *Handler) authorize(ctx context.Context, req *Request) (*adapters.Princi
 	return principal, nil
 }
 
-// keyRef builds a key reference with optional backend prefix.
-func (h *Handler) keyRef(key string) string {
-	if h.backend == "" {
-		return key
-	}
-	return h.backend + ":" + key
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (h *Handler) keyRef(key string) (string, error) {
+	return server.KeyRef(h.backend, key)
 }
 
 // Handle processes a JSON-RPC request and returns a response
@@ -211,13 +210,13 @@ func (h *Handler) resolvePrincipal(ctx context.Context, req *Request) (*adapters
 	return principal, nil
 }
 
-// storeObject makes the storage call of a put to key by principal, whom the gate
-// allowed to write. A principal that may overwrite gets the plain put. Any other
+// storeObject makes the storage call of a put to key, whose facade reference is
+// ref, by principal, whom the gate allowed to write. A principal that may overwrite gets the plain put. Any other
 // gets the create-only put (#238): the backend decides whether the key is free,
 // and refuses if it cannot decide that atomically.
-func (h *Handler) storeObject(ctx context.Context, principal *adapters.Principal, key string, data io.Reader, metadata *common.Metadata) error {
+func (h *Handler) storeObject(ctx context.Context, principal *adapters.Principal, key, ref string, data io.Reader, metadata *common.Metadata) error {
 	if !adapters.MayOverwrite(ctx, h.authorizer, principal, key) {
-		err := objstore.PutIfAbsent(ctx, h.keyRef(key), data, metadata)
+		err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 		if errors.Is(err, common.ErrNotSupported) {
 			h.logger.Warn(ctx, "unix put without the overwrite permission refused",
 				adapters.Field{Key: fieldError, Value: err.Error()},
@@ -227,9 +226,9 @@ func (h *Handler) storeObject(ctx context.Context, principal *adapters.Principal
 		return err
 	}
 	if metadata != nil {
-		return objstore.PutWithMetadata(ctx, h.keyRef(key), data, metadata)
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
 	}
-	return objstore.PutWithContext(ctx, h.keyRef(key), data)
+	return objstore.PutWithContext(ctx, ref, data)
 }
 
 // handlePut handles the put method for the principal Handle authorized.
@@ -241,6 +240,11 @@ func (h *Handler) handlePut(ctx context.Context, req *Request, principal *adapte
 
 	if params.Key == "" {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
+	}
+
+	ref, err := h.keyRef(params.Key)
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
 	}
 
 	// Decode base64 data
@@ -258,7 +262,7 @@ func (h *Handler) handlePut(ctx context.Context, req *Request, principal *adapte
 			Custom:          params.Metadata.Custom,
 		}
 	}
-	if err := h.storeObject(ctx, principal, params.Key, bytes.NewReader(data), metadata); err != nil {
+	if err := h.storeObject(ctx, principal, params.Key, ref, bytes.NewReader(data), metadata); err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
 
@@ -276,8 +280,13 @@ func (h *Handler) handleGet(ctx context.Context, req *Request) *Response {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
+	ref, err := h.keyRef(params.Key)
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	// Get object using facade
-	reader, err := objstore.GetWithContext(ctx, h.keyRef(params.Key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
@@ -294,7 +303,7 @@ func (h *Handler) handleGet(ctx context.Context, req *Request) *Response {
 	}
 
 	// Get metadata separately
-	metadata, err := objstore.GetMetadata(ctx, h.keyRef(params.Key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err == nil && metadata != nil {
 		result.Metadata = &MetadataParams{
 			ContentType:     metadata.ContentType,
@@ -317,7 +326,12 @@ func (h *Handler) handleDelete(ctx context.Context, req *Request) *Response {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
-	if err := objstore.DeleteWithContext(ctx, h.keyRef(params.Key)); err != nil {
+	ref, err := h.keyRef(params.Key)
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
+	if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
 
@@ -335,7 +349,12 @@ func (h *Handler) handleExists(ctx context.Context, req *Request) *Response {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
-	exists, err := objstore.Exists(ctx, h.keyRef(params.Key))
+	ref, err := h.keyRef(params.Key)
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
+	exists, err := objstore.Exists(ctx, ref)
 	if err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
@@ -350,6 +369,10 @@ func (h *Handler) handleList(ctx context.Context, req *Request) *Response {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
 		}
+	}
+
+	if _, err := h.keyRef(params.Prefix); err != nil {
+		return h.backendErrorResponse(req.ID, err)
 	}
 
 	opts := &common.ListOptions{
@@ -395,7 +418,12 @@ func (h *Handler) handleGetMetadata(ctx context.Context, req *Request) *Response
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
-	metadata, err := objstore.GetMetadata(ctx, h.keyRef(params.Key))
+	ref, err := h.keyRef(params.Key)
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
@@ -420,6 +448,11 @@ func (h *Handler) handleUpdateMetadata(ctx context.Context, req *Request) *Respo
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
+	ref, err := h.keyRef(params.Key)
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	metadata := &common.Metadata{}
 	if params.Metadata != nil {
 		metadata.ContentType = params.Metadata.ContentType
@@ -427,7 +460,7 @@ func (h *Handler) handleUpdateMetadata(ctx context.Context, req *Request) *Respo
 		metadata.Custom = params.Metadata.Custom
 	}
 
-	if err := objstore.UpdateMetadata(ctx, h.keyRef(params.Key), metadata); err != nil {
+	if err := objstore.UpdateMetadata(ctx, ref, metadata); err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
 
@@ -445,6 +478,11 @@ func (h *Handler) handleArchive(ctx context.Context, req *Request) *Response {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
+	ref, err := h.keyRef(params.Key)
+	if err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	if params.DestinationType == "" {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "destination_type is required")
 	}
@@ -458,7 +496,7 @@ func (h *Handler) handleArchive(ctx context.Context, req *Request) *Response {
 		return h.backendErrorResponse(req.ID, err)
 	}
 
-	if err := objstore.Archive(h.keyRef(params.Key), archiver); err != nil {
+	if err := objstore.Archive(ref, archiver); err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
 
@@ -578,16 +616,21 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 				continue
 			}
 
+			ref, err := h.keyRef(obj.Key)
+			if err != nil {
+				continue
+			}
+
 			// Apply action
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						continue
 					}
 					objectsProcessed++
