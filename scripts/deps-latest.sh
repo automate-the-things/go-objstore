@@ -18,10 +18,15 @@
 # replaced. A new file replaces the old one in one step. Where mv cannot exchange
 # two names, the old file is moved away first, and its name is absent for a moment.
 #
+# A program that had an old file open can write to it at any time, also after the
+# last check. So a run that replaces or removes a file keeps the old one as the
+# .live file in a directory .deps-latest.* of its own, and names it. Such a
+# directory can be deleted. A run that changes neither file leaves none.
+#
 # One run at a time: the directory .deps-latest.lock is the lock. A killed run can
 # leave it behind; remove it by hand when no run is active. If only one of the two
 # files is new then, or one is absent, the old one is the .live file in the
-# directory .deps-latest.*.
+# newest directory .deps-latest.*.
 set -eu
 
 die() {
@@ -265,11 +270,27 @@ for file in go.sum go.mod; do
   }
   placed="$placed $file "
 done
-# A program that had the old file open can still write to it, and the first new
-# file can change while the second is put in place.
+# A program that had the old file open can have written to it, and the first new
+# file can have changed while the second was put in place. A write after these
+# comparisons is not seen: that is why the old files are kept below.
 for file in go.mod go.sum; do
   if [ -f "$tmp/$file.live" ]; then
     as_before "$file" "$tmp/$file.live" || edited "$file"
   fi
   in_place "$file" "$file" || edited "$file"
 done
+
+# The run has succeeded. Only the replaced and removed files stay in $tmp.
+old=
+for file in go.mod go.sum; do
+  [ ! -f "$tmp/$file.live" ] || old="$old $tmp/$file.live"
+done
+[ -n "$old" ] || exit 0
+trap 'rm -rf "${lock:?}"' EXIT
+for file in "$tmp"/*; do
+  case $file in
+    *.live) ;;
+    *) rm -f "${file:?}" || : ;;
+  esac
+done
+printf '%s\n' "deps-latest: the old files are kept for a late write by another program and can be deleted:$old"
