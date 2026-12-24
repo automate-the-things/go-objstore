@@ -657,7 +657,13 @@ type PolicyActionError func(key, action string, err error)
 // skipped; listing and policy errors are returned. A stored policy without a
 // positive retention is skipped and logged.
 func ApplyPolicies(ctx context.Context, backendName string, onError PolicyActionError) (*ApplyPoliciesResult, error) {
-	policies, err := GetPolicies(backendName)
+	// The backend is resolved once: every step of the pass uses this value
+	// and the key as listed, so a colon in a key never names another backend.
+	backend, err := policyBackend(backendName)
+	if err != nil {
+		return nil, err
+	}
+	policies, err := backend.GetPolicies()
 	if err != nil {
 		return nil, err
 	}
@@ -680,7 +686,7 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 	opts := &common.ListOptions{MaxResults: applyPoliciesPageSize}
 	seen := make(map[string]bool)
 	for {
-		page, err := ListWithOptions(ctx, backendName, opts)
+		page, err := backend.ListWithOptions(ctx, opts)
 		if err != nil {
 			return nil, err
 		}
@@ -712,16 +718,6 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		opts = &common.ListOptions{MaxResults: applyPoliciesPageSize, ContinueFrom: page.NextToken}
 	}
 
-	keyRef := func(key string) string {
-		if backendName == "" {
-			return key
-		}
-		return backendName + ":" + key
-	}
-	backend, err := policyBackend(backendName)
-	if err != nil {
-		return nil, err
-	}
 	reader, rereads := backend.(currentPolicyReader)
 	for _, a := range actions {
 		if err := ctx.Err(); err != nil {
@@ -740,14 +736,14 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		var actErr error
 		switch a.policy.Action {
 		case "delete":
-			actErr = deleteIfUnmodified(ctx, keyRef(a.key), &a.seen)
+			actErr = deleteIfUnmodified(ctx, backend, a.key, &a.seen)
 		case "archive":
 			if a.policy.Destination == nil {
 				continue
 			}
-			actErr = checkUnmodified(ctx, keyRef(a.key), &a.seen)
+			actErr = checkUnmodified(ctx, backend, a.key, &a.seen)
 			if actErr == nil {
-				actErr = Archive(keyRef(a.key), a.policy.Destination)
+				actErr = backend.Archive(a.key, a.policy.Destination)
 			}
 		default:
 			continue
@@ -780,38 +776,33 @@ func policyBackend(backendName string) (common.Storage, error) {
 	if backendName == "" {
 		return DefaultBackend()
 	}
+	if err := validation.ValidateBackendName(backendName); err != nil {
+		return nil, fmt.Errorf("invalid backend name: %w", err)
+	}
 	return Backend(backendName)
 }
 
-// deleteIfUnmodified deletes keyRef only if it is still the revision seen.
+// deleteIfUnmodified deletes key from storage only if it is still the revision seen.
 // A backend that implements common.ConditionalDeleter checks and deletes
 // under its own lock; any other is re-checked just before the delete.
-func deleteIfUnmodified(ctx context.Context, keyRef string, seen *common.Metadata) error {
-	if err := validation.ValidateKeyReference(keyRef); err != nil {
-		return fmt.Errorf("invalid key reference: %w", err)
-	}
-	storage, key, err := getStorageForKey(keyRef)
-	if err != nil {
-		return err
+func deleteIfUnmodified(ctx context.Context, storage common.Storage, key string, seen *common.Metadata) error {
+	if err := common.ValidateKey(key); err != nil {
+		return fmt.Errorf("invalid key: %w", err)
 	}
 	if cd, ok := storage.(common.ConditionalDeleter); ok {
 		return cd.DeleteIfUnmodified(ctx, key, seen.LastModified)
 	}
-	if err := checkUnmodified(ctx, keyRef, seen); err != nil {
+	if err := checkUnmodified(ctx, storage, key, seen); err != nil {
 		return err
 	}
 	return storage.DeleteWithContext(ctx, key)
 }
 
-// checkUnmodified returns common.ErrObjectChanged when keyRef's current
+// checkUnmodified returns common.ErrObjectChanged when key's current
 // LastModified or ETag differs from the revision seen.
-func checkUnmodified(ctx context.Context, keyRef string, seen *common.Metadata) error {
-	if err := validation.ValidateKeyReference(keyRef); err != nil {
-		return fmt.Errorf("invalid key reference: %w", err)
-	}
-	storage, key, err := getStorageForKey(keyRef)
-	if err != nil {
-		return err
+func checkUnmodified(ctx context.Context, storage common.Storage, key string, seen *common.Metadata) error {
+	if err := common.ValidateKey(key); err != nil {
+		return fmt.Errorf("invalid key: %w", err)
 	}
 	// A backend that lists objects without a metadata sidecar (local
 	// storage, from their size and modification time) rechecks them the
@@ -822,7 +813,7 @@ func checkUnmodified(ctx context.Context, keyRef string, seen *common.Metadata) 
 			return err
 		}
 		if !sameRevision(seen, current) || current.Size != seen.Size {
-			return fmt.Errorf("%w: %s", common.ErrObjectChanged, keyRef)
+			return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
 		}
 		return nil
 	}
@@ -831,7 +822,7 @@ func checkUnmodified(ctx context.Context, keyRef string, seen *common.Metadata) 
 		return err
 	}
 	if !sameRevision(seen, current) {
-		return fmt.Errorf("%w: %s", common.ErrObjectChanged, keyRef)
+		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
 	}
 	return nil
 }
