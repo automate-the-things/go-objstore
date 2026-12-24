@@ -304,15 +304,32 @@ func (l *Local) PutWithContext(ctx context.Context, key string, data io.Reader) 
 	return l.PutWithMetadata(ctx, key, data, nil)
 }
 
-// validateKey checks if a key is safe to use (no path traversal attacks)
+// validateKey checks that a key is safe to use and names its file in the one
+// spelling that rootName keeps. An authorizer decides on the key as the caller
+// wrote it, so a second spelling of a file would pass a rule made for the first.
 func (l *Local) validateKey(key string) error {
-	if err := common.ValidateKey(key); err != nil {
+	if err := l.validatePrefix(key); err != nil {
 		return err
 	}
-	if l.policyFile != "" && common.SameKey(key, l.policyFile) {
+	if filepath.ToSlash(rootName(key)) != key {
 		return &common.ValidationError{
 			Field:   "key",
-			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", key),
+			Message: "key must be in its cleaned form, without \".\" elements or a trailing slash",
+		}
+	}
+	return nil
+}
+
+// validatePrefix checks a list prefix. A prefix is matched against keys and
+// opens no file, so it needs no cleaned form: "logs/" is a legal one.
+func (l *Local) validatePrefix(prefix string) error {
+	if err := common.ValidateKey(prefix); err != nil {
+		return err
+	}
+	if l.policyFile != "" && common.SameKey(prefix, l.policyFile) {
+		return &common.ValidationError{
+			Field:   "key",
+			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", prefix),
 		}
 	}
 	return nil
@@ -878,7 +895,7 @@ func (l *Local) List(prefix string) ([]string, error) {
 func (l *Local) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
 	// Validate prefix if not empty (empty prefix is valid for listing all)
 	if prefix != "" {
-		if err := l.validateKey(prefix); err != nil {
+		if err := l.validatePrefix(prefix); err != nil {
 			return nil, err
 		}
 	}
@@ -926,7 +943,7 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 
 	// Validate prefix if not empty (empty prefix is valid for listing all)
 	if opts.Prefix != "" {
-		if err := l.validateKey(opts.Prefix); err != nil {
+		if err := l.validatePrefix(opts.Prefix); err != nil {
 			return nil, err
 		}
 	}
