@@ -62,7 +62,10 @@ for entry in $entries; do
     continue
   fi
   case $entry in github.com/jeremyhahn/*@false) ;; *) continue ;; esac
-  latest=$("$go" list -modfile="$mod" -m -versions "$path" 2>/dev/null | tr ' ' '\n' | tail -n 1)
+  # The output is the path and then its versions, the path alone without a tag.
+  versions=$("$go" list -modfile="$mod" -m -versions "$path") ||
+    die "cannot list the versions of $path"
+  latest=${versions##* }
   if [ -n "$latest" ] && [ "$latest" != "$path" ] && [ "$latest" != "$current" ]; then
     new="$new $path@$latest"
   fi
