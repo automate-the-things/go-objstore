@@ -251,6 +251,42 @@ unsafe "a key and a value without a count" "$count_form"
 echo 'GIT_CONFIG_COUNT=1' >"$tmp/secret"
 unsafe "a count alone" "$key_form"
 
+# A file that has content but cannot be read is refused, also on the left of &&,
+# where set -e has no effect: that is how make stage-gomodauth-secret calls it.
+unreadable() { # name; the file is in place
+	load
+	check "$1 is refused" 1 $?
+	[ "$(cat "$tmp/err")" = "gomodauth: cannot read the file $tmp/secret" ]
+	check "$1 gives the reason" 0 $?
+	[ ! -s "$tmp/out" ]
+	check "$1 stops the build step" 0 $?
+	env -i -C "$tmp/work" PATH=/usr/bin:/bin \
+		sh "$tmp/after" "$script" "$tmp/secret" >"$tmp/out" 2>"$tmp/err"
+	check "$1 is refused without set -e" 0 $?
+	! stage_secret
+	check "$1 stops make stage-gomodauth-secret" 0 $?
+	hasnot "$1 in make stage-gomodauth-secret" s3cret
+	hasnot "$1 in make stage-gomodauth-secret" staged
+	[ ! -s "$staged" ]
+	check "$1 stages no credential" 0 $?
+}
+
+secret "$base/.insteadOf"
+if [ "$(id -u)" = 0 ]; then
+	echo "skip: a file with mode 000 (root can read it)"
+else
+	# A credential is staged already, so an empty one shows that it is replaced.
+	stage_secret
+	chmod 000 "$tmp/secret"
+	unreadable "a file with mode 000"
+fi
+# Nobody can read a directory as a file, root included.
+rm -f "$tmp/secret"
+mkdir "$tmp/secret"
+echo s3cret >"$tmp/secret/file"
+unreadable "a directory"
+rm -r "$tmp/secret"
+
 : >"$tmp/secret"
 load
 check "an empty secret exports nothing" 0 $?
