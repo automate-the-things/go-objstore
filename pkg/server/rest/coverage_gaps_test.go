@@ -438,6 +438,15 @@ func (e *errorOnArchiveStorage) Archive(_ string, _ common.Archiver) error {
 	return errors.New("archive failed")
 }
 
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (e *errorOnArchiveStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := e.mockLifecycleStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return e.Archive(key, dst)
+}
+
 func TestApplyPoliciesArchiveError(t *testing.T) {
 	inner := newMockLifecycleStorage()
 	inner.policies = []common.LifecyclePolicy{{
