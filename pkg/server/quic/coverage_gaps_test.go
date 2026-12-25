@@ -773,6 +773,10 @@ func (g *gapListErrStorage) AddPolicy(p common.LifecyclePolicy) error {
 
 func (g *gapListErrStorage) RemovePolicy(_ string) error { return nil }
 
+func (g *gapListErrStorage) DeleteIfUnmodified(_ context.Context, _ string, _ time.Time) error {
+	return nil
+}
+
 func (g *gapListErrStorage) ListWithOptions(_ context.Context, _ *common.ListOptions) (*common.ListResult, error) {
 	return nil, g.listErr
 }

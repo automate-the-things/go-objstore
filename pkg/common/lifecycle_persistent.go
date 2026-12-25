@@ -14,10 +14,13 @@
 package common
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sync"
 )
 
@@ -62,10 +65,14 @@ type LifecycleFile interface {
 
 // PersistentLifecycleManager is a persistent lifecycle manager that stores policies
 // using a FileSystem interface, allowing policies to survive process restarts.
+// The policy file is the only copy of the policies: every call reads it, so a
+// change another process saved takes effect at once and is never undone.
 type PersistentLifecycleManager struct {
 	fs         FileSystem
 	policyFile string
-	policies   map[string]LifecyclePolicy
+	// registered holds the policies added here with a Destination, which the
+	// file cannot hold.
+	registered map[string]LifecyclePolicy
 	mutex      sync.RWMutex
 }
 
@@ -78,12 +85,17 @@ type persistedPolicies struct {
 // It uses the provided FileSystem to save and load policies from the specified file.
 // If policyFile is empty, it defaults to ".lifecycle-policies.json".
 //
-// To use with storagefs.StorageFS, wrap it using NewFileSystemAdapter:
+// To use with storagefs.StorageFS, wrap it using
+// storagefs.NewLifecycleFileSystem:
 //
-//	storage := factory.NewStorage("local", config)
+//	storage, err := factory.NewStorage("local", settings, common.Credentials{})
+//	...
 //	fs := storagefs.New(storage)
-//	adapter := common.NewFileSystemAdapter(fs)
-//	manager := common.NewPersistentLifecycleManager(adapter, "")
+//	adapter := storagefs.NewLifecycleFileSystem(fs)
+//	manager, err := common.NewPersistentLifecycleManager(adapter, "policies.json")
+//
+// Name the policy file there: the default name is one the local store reserves
+// and refuses as an object key.
 func NewPersistentLifecycleManager(fs FileSystem, policyFile string) (*PersistentLifecycleManager, error) {
 	if fs == nil {
 		return nil, ErrFileSystemNil
@@ -96,15 +108,12 @@ func NewPersistentLifecycleManager(fs FileSystem, policyFile string) (*Persisten
 	lm := &PersistentLifecycleManager{
 		fs:         fs,
 		policyFile: policyFile,
-		policies:   make(map[string]LifecyclePolicy),
+		registered: make(map[string]LifecyclePolicy),
 	}
 
-	// Load existing policies from storage
-	if err := lm.load(); err != nil {
-		// If the file doesn't exist, that's okay - we'll create it on first save
-		if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
+	// A file that cannot be read is reported now, not at the first pass.
+	if _, err := lm.committed(); err != nil {
+		return nil, err
 	}
 
 	return lm, nil
@@ -116,7 +125,13 @@ type fileSystemAdapter struct {
 	openFile func(name string, flag int, perm os.FileMode) (LifecycleFile, error)
 	remove   func(name string) error
 	rename   func(src, dst string) error
+	// inPlace is the wrapped filesystem's ReplacesInPlace declaration.
+	inPlace bool
 }
+
+// ReplacesInPlace forwards the wrapped filesystem's declaration (false when
+// it makes none), so a StorageFS keeps its in-place policy writes.
+func (a *fileSystemAdapter) ReplacesInPlace() bool { return a.inPlace }
 
 func (a *fileSystemAdapter) OpenFile(name string, flag int, perm os.FileMode) (LifecycleFile, error) {
 	return a.openFile(name, flag, perm)
@@ -131,14 +146,20 @@ func (a *fileSystemAdapter) Rename(src, dst string) error {
 }
 
 // NewFileSystemAdapter creates a FileSystem adapter from any object that has
-// OpenFile, Remove, and Rename methods. This is useful for adapting storagefs.StorageFS
-// or other filesystem implementations.
+// OpenFile, Remove, and Rename methods, where OpenFile returns its file as any. A
+// storagefs.StorageFS has another OpenFile; use storagefs.NewLifecycleFileSystem
+// for it.
 func NewFileSystemAdapter(fs interface {
 	OpenFile(name string, flag int, perm os.FileMode) (any, error)
 	Remove(name string) error
 	Rename(src, dst string) error
 }) FileSystem {
+	inPlace := false
+	if r, ok := fs.(replacesInPlace); ok {
+		inPlace = r.ReplacesInPlace()
+	}
 	return &fileSystemAdapter{
+		inPlace: inPlace,
 		openFile: func(name string, flag int, perm os.FileMode) (LifecycleFile, error) {
 			file, err := fs.OpenFile(name, flag, perm)
 			if err != nil {
@@ -203,54 +224,127 @@ func (f *fileAdapter) Sync() error {
 	return ErrNoSync
 }
 
-// AddPolicy adds a new lifecycle policy and persists it to storage.
+// AddPolicy adds a new lifecycle policy and persists it to storage. Nothing
+// changes when the save fails.
 func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
 	if policy.ID == "" {
 		return ErrInvalidPolicy
 	}
+	// The file does not hold the mark, so the stored policy would match every
+	// object under its prefix.
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
 
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 
-	lm.policies[policy.ID] = policy
-
-	return lm.save()
+	if err := lm.change(func(policies []LifecyclePolicy) []LifecyclePolicy {
+		for i := range policies {
+			if policies[i].ID == policy.ID {
+				policies[i] = policy
+				return policies
+			}
+		}
+		return append(policies, policy)
+	}); err != nil {
+		return err
+	}
+	delete(lm.registered, policy.ID)
+	if policy.Destination != nil {
+		lm.registered[policy.ID] = policy
+	}
+	return nil
 }
 
 // RemovePolicy removes a lifecycle policy and persists the change to storage.
+// A removal that failed to persist leaves the policy in force.
 func (lm *PersistentLifecycleManager) RemovePolicy(id string) error {
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 
-	delete(lm.policies, id)
-
-	return lm.save()
+	if err := lm.change(func(policies []LifecyclePolicy) []LifecyclePolicy {
+		return slices.DeleteFunc(policies, func(p LifecyclePolicy) bool { return p.ID == id })
+	}); err != nil {
+		return err
+	}
+	delete(lm.registered, id)
+	return nil
 }
 
-// GetPolicies returns all the lifecycle policies.
+// GetPolicies returns the policies the policy file holds now: none when there
+// is no file, and an error when it cannot be read or parsed. A policy added
+// here with a Destination keeps it while the file holds the same policy.
 func (lm *PersistentLifecycleManager) GetPolicies() ([]LifecyclePolicy, error) {
 	lm.mutex.RLock()
 	defer lm.mutex.RUnlock()
 
-	policies := make([]LifecyclePolicy, 0, len(lm.policies))
-	for _, policy := range lm.policies {
-		policies = append(policies, policy)
+	policies, err := lm.committed()
+	if err != nil {
+		return nil, err
 	}
-
+	for i := range policies {
+		if own, ok := lm.registered[policies[i].ID]; ok && own.sameRule(&policies[i]) {
+			policies[i].Destination = own.Destination
+		}
+	}
 	return policies, nil
 }
 
-// save persists the current policies to storage.
+// change saves what edit makes of the committed policies. On a
+// PolicyLockFileSystem the policy file is locked from the read to the end of
+// the save, so two processes never undo each other's change.
 // Must be called with mutex locked.
-func (lm *PersistentLifecycleManager) save() error {
-	// Convert policies map to slice for serialization
-	policies := make([]LifecyclePolicy, 0, len(lm.policies))
-	for _, policy := range lm.policies {
-		// Don't serialize the Destination Archiver since it's not serializable
-		// Users will need to re-register archive policies after restart
-		policyCopy := policy
-		policyCopy.Destination = nil
-		policies = append(policies, policyCopy)
+func (lm *PersistentLifecycleManager) change(edit func([]LifecyclePolicy) []LifecyclePolicy) error {
+	if locker, ok := lm.fs.(PolicyLockFileSystem); ok {
+		unlock, err := locker.LockPolicyFile(PolicyLockName(lm.policyFile))
+		if err != nil {
+			return fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, err)
+		}
+		defer unlock()
+	}
+	policies, err := lm.committed()
+	if err != nil {
+		return err
+	}
+	return lm.save(edit(policies))
+}
+
+// committed reads the policies from the policy file, in its order. An ID the
+// file repeats keeps its last policy.
+func (lm *PersistentLifecycleManager) committed() ([]LifecyclePolicy, error) {
+	raw, exists, err := lm.readPolicyFile()
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return []LifecyclePolicy{}, nil
+	}
+	var data persistedPolicies
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, fmt.Errorf("lifecycle policy file %s: %w", lm.policyFile, err)
+	}
+	policies := make([]LifecyclePolicy, 0, len(data.Policies))
+	at := make(map[string]int, len(data.Policies))
+	for i := range data.Policies {
+		policy := data.Policies[i]
+		if n, repeated := at[policy.ID]; repeated {
+			policies[n] = policy
+			continue
+		}
+		at[policy.ID] = len(policies)
+		policies = append(policies, policy)
+	}
+	return policies, nil
+}
+
+// save writes policies to the policy file.
+// Must be called with mutex locked.
+func (lm *PersistentLifecycleManager) save(policies []LifecyclePolicy) error {
+	// Don't serialize the Destination Archiver since it's not serializable.
+	// Users will need to re-register archive policies after restart.
+	for i := range policies {
+		policies[i].Destination = nil
 	}
 
 	data := persistedPolicies{
@@ -262,8 +356,58 @@ func (lm *PersistentLifecycleManager) save() error {
 		return err
 	}
 
-	// Write atomically: temp file → fsync → rename.
-	tmpName := lm.policyFile + ".tmp"
+	// The policy file is staged under a reserved name, fsynced and renamed
+	// onto the policy file, so a failed or interrupted save leaves the
+	// previous document whole. Only a FileSystem that declares whole-object
+	// replacement on Close (a StorageFS over an object store, whose providers
+	// refuse ".tmp-" keys) and does not reserve the staging names gets the
+	// file written in place.
+	if lm.writesInPlace() {
+		return lm.writeInPlace(jsonData)
+	}
+	prev, existed, err := lm.readPolicyFile()
+	if err != nil {
+		return err
+	}
+	if err := lm.stagePolicyFile(jsonData); err != nil {
+		// A Rename can fail after it replaced the file, when the directory
+		// does not sync. The caller is told that nothing changed, so the
+		// previous document goes back.
+		if !lm.policyFileHolds(jsonData) {
+			return err
+		}
+		if rerr := lm.unstagePolicyFile(prev, existed); rerr != nil {
+			return errors.Join(err, fmt.Errorf("restore previous policy file: %w", rerr))
+		}
+		return err
+	}
+	return nil
+}
+
+// unstagePolicyFile puts the previous policy document back after a staged
+// save that failed once the new one was in place, or removes the policy file
+// when there was none. A directory that still does not sync is no error here:
+// the document is back, and the caller reports the failed save.
+func (lm *PersistentLifecycleManager) unstagePolicyFile(prev []byte, existed bool) error {
+	if !existed {
+		return lm.restorePolicyFile(nil, false)
+	}
+	if err := lm.stagePolicyFile(prev); err != nil && !lm.policyFileHolds(prev) {
+		return err
+	}
+	return nil
+}
+
+// policyFileHolds reports whether the policy file can be read and holds data.
+func (lm *PersistentLifecycleManager) policyFileHolds(data []byte) bool {
+	now, exists, err := lm.readPolicyFile()
+	return err == nil && exists && bytes.Equal(now, data)
+}
+
+// stagePolicyFile writes data to the staging file, syncs it and renames it
+// onto the policy file.
+func (lm *PersistentLifecycleManager) stagePolicyFile(data []byte) error {
+	tmpName := PolicyStagingName(lm.policyFile)
 	tmp, err := lm.fs.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
@@ -278,7 +422,7 @@ func (lm *PersistentLifecycleManager) save() error {
 		}
 	}()
 
-	if _, err := tmp.Write(jsonData); err != nil {
+	if _, err := tmp.Write(data); err != nil {
 		return err
 	}
 	if err := tmp.Sync(); err != nil {
@@ -294,28 +438,123 @@ func (lm *PersistentLifecycleManager) save() error {
 	return nil
 }
 
-// load reads policies from storage.
-func (lm *PersistentLifecycleManager) load() error {
-	file, err := lm.fs.OpenFile(lm.policyFile, os.O_RDONLY, 0)
+// writeInPlace writes data over the policy file itself, for an
+// InPlaceFileSystem, and restores the previous document if the write fails.
+func (lm *PersistentLifecycleManager) writeInPlace(data []byte) error {
+	prev, existed, err := lm.readPolicyFile()
 	if err != nil {
 		return err
 	}
-	defer func() { _ = file.Close() }()
-
-	jsonData, err := io.ReadAll(file)
-	if err != nil {
+	if err := lm.replacePolicyFile(data); err != nil {
+		// The failed write may have stored part or all of the new document
+		// (Close stores the buffer before its metadata write can fail), so
+		// put the previous document back: the error then matches what is
+		// persisted.
+		if rerr := lm.restorePolicyFile(prev, existed); rerr != nil {
+			return errors.Join(err, fmt.Errorf("restore previous policy file: %w", rerr))
+		}
 		return err
 	}
-
-	var data persistedPolicies
-	if err := json.Unmarshal(jsonData, &data); err != nil {
-		return err
-	}
-
-	// Load policies into the map
-	for _, policy := range data.Policies {
-		lm.policies[policy.ID] = policy
-	}
-
 	return nil
+}
+
+// writesInPlace reports whether save writes the policy file in place: only
+// when the FileSystem declares whole-object replacement on Close and does not
+// reserve the staging names. Every other FileSystem gets temp file → fsync →
+// rename.
+func (lm *PersistentLifecycleManager) writesInPlace() bool {
+	if sfs, ok := lm.fs.(StagingFileSystem); ok && sfs.ReservesStagingNames() {
+		return false
+	}
+	ifs, ok := lm.fs.(InPlaceFileSystem)
+	return ok && ifs.ReplacesInPlace()
+}
+
+// readPolicyFile returns the stored policy document and whether it exists.
+func (lm *PersistentLifecycleManager) readPolicyFile() ([]byte, bool, error) {
+	f, err := lm.fs.OpenFile(lm.policyFile, os.O_RDONLY, 0)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }() // read-only file
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, false, err
+	}
+	return data, true, nil
+}
+
+// replacePolicyFile writes data over the policy file with a single store:
+// Write fills the file's buffer and Close stores it whole. There is no Sync,
+// which on an InPlaceFileSystem would store the document a second time.
+func (lm *PersistentLifecycleManager) replacePolicyFile(data []byte) error {
+	f, err := lm.fs.OpenFile(lm.policyFile, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close() // already failing; the caller restores
+		return err
+	}
+	return f.Close()
+}
+
+// restorePolicyFile puts the previous policy document back after a failed
+// in-place write, or removes the policy file when there was none.
+func (lm *PersistentLifecycleManager) restorePolicyFile(prev []byte, existed bool) error {
+	if !existed {
+		if err := lm.fs.Remove(lm.policyFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return lm.replacePolicyFile(prev)
+}
+
+// StagingFileSystem is a FileSystem whose names under PolicyStagingName are
+// unreachable by object keys (the local backend's own filesystem). Such a
+// FileSystem always has the policy file staged and renamed into place.
+type StagingFileSystem interface {
+	FileSystem
+	// ReservesStagingNames reports that staging names are protected.
+	ReservesStagingNames() bool
+}
+
+// InPlaceFileSystem is a FileSystem whose written files replace the stored
+// file whole, in a single store, when closed (a StorageFS over an object
+// store, whose providers refuse the reserved staging names). Only such a
+// FileSystem, when it does not also reserve the staging names, has the policy
+// file written in place; every other FileSystem gets temp file → fsync →
+// rename.
+type InPlaceFileSystem interface {
+	FileSystem
+	// ReplacesInPlace reports that closing a written file replaces it whole.
+	ReplacesInPlace() bool
+}
+
+// replacesInPlace is the optional declaration NewFileSystemAdapter forwards.
+type replacesInPlace interface {
+	ReplacesInPlace() bool
+}
+
+// PolicyLockFileSystem is a FileSystem whose policy file several processes may
+// change. The manager holds the lock while it reads, changes and saves the
+// file; on any other FileSystem only changes made through one manager are
+// safe from each other.
+type PolicyLockFileSystem interface {
+	FileSystem
+	// LockPolicyFile takes the exclusive lock on the file name, creating it
+	// when needed, and returns the function that releases it. The file stays
+	// in place: removing it would let two holders lock different files.
+	LockPolicyFile(name string) (unlock func(), err error)
+}
+
+// PolicyLockName returns the name of the lock file of policyFile. It sits
+// beside the policy file under the reserved temp prefix, so no object key can
+// name it and no listing shows it.
+func PolicyLockName(policyFile string) string {
+	return PolicyStagingName(policyFile) + ".lock"
 }

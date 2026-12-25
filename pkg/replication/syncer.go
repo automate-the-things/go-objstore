@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -162,7 +163,7 @@ func newBackend(
 		}
 	}
 
-	storage, err := factory.NewStorage(backendType, settings, creds)
+	storage, err := factory.NewStorage(backendType, withoutLifecycle(settings), creds)
 	if destroyErr := destroyCredentials(creds); destroyErr != nil && err == nil {
 		err = destroyErr
 	}
@@ -170,6 +171,17 @@ func newBackend(
 		return nil, fmt.Errorf("failed to create %s backend: %w", target.Side, err)
 	}
 	return storage, nil
+}
+
+// withoutLifecycle returns a copy of settings without the lifecycle settings.
+// A replication backend only copies objects: with runLifecycle it would start
+// a worker that nobody stops. The policy keeps its own map unchanged.
+func withoutLifecycle(settings map[string]string) map[string]string {
+	settings = maps.Clone(settings)
+	for _, name := range []string{"runLifecycle", "lifecycleManagerType", "lifecycleInterval", "lifecyclePolicyFile"} {
+		delete(settings, name)
+	}
+	return settings
 }
 
 // SyncAll synchronizes all changed objects from source to destination.

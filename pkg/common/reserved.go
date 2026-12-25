@@ -15,6 +15,7 @@ package common
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -34,10 +35,79 @@ const (
 	// lifecycle policies.
 	LifecyclePolicyFile = ".lifecycle-policies.json"
 
+	// LifecyclePolicyDir is the directory, in the local store's root, that
+	// holds a lifecycle policy file with a name other than
+	// LifecyclePolicyFile. TempFilePrefix reserves it in every instance, so
+	// one with other settings does not offer the file as an object.
+	LifecyclePolicyDir = TempFilePrefix + "lifecycle"
+
 	// ReplicationPolicyFile is the default name of the file that persists
 	// the replication policies.
 	ReplicationPolicyFile = ".replication-policies.json"
+
+	// StoreLockName is the name of the lock file in the local store's root.
+	// Processes that share a directory lock it to order the moment an object
+	// is published against a lifecycle expiry. TempFilePrefix reserves the
+	// name in every instance, also in one of an older release.
+	StoreLockName = TempFilePrefix + "objstore.lock"
 )
+
+// PolicyFileName returns the name of the lifecycle policy file for setting:
+// slash-separated and relative to the store's root. An empty setting names
+// LifecyclePolicyFile, which every instance reserves. Any other name is
+// cleaned of empty and "." segments and put below LifecyclePolicyDir, which
+// every instance reserves too: "conf/p.json" names
+// ".tmp-lifecycle/conf/p.json".
+//
+// It is the one place that cleans, checks and maps the setting. It takes the
+// setting and not a name it returned: that one is refused, because it is
+// already below a reserved directory. A name the store uses for something
+// else is refused, and so is a parent segment, which could lead out of the
+// directory. Every refusal wraps ErrInvalidArgument.
+func PolicyFileName(setting string) (string, error) {
+	if setting == "" {
+		return LifecyclePolicyFile, nil
+	}
+	refuse := func(reason string) (string, error) {
+		return "", fmt.Errorf("%w: lifecycle policy file %q %s", ErrInvalidArgument, setting, reason)
+	}
+	if strings.ContainsRune(setting, 0) {
+		return refuse("contains a NUL byte")
+	}
+	segments := keySegments(setting)
+	if len(segments) == 0 {
+		return refuse("names no file")
+	}
+	for _, seg := range segments {
+		if seg == ".." {
+			return refuse("contains a parent directory segment")
+		}
+		if reservedSegment(seg) != "" {
+			return refuse("uses a name reserved for metadata sidecars or temporary files")
+		}
+	}
+	if strings.EqualFold(segments[0], strings.TrimSuffix(MultipartPrefix, "/")) {
+		return refuse("is in the multipart staging directory")
+	}
+	name := strings.Join(segments, "/")
+	if SameKey(name, ReplicationPolicyFile) {
+		return refuse("is a name the store keeps for another file")
+	}
+	if SameKey(name, LifecyclePolicyFile) {
+		return name, nil
+	}
+	return LifecyclePolicyDir + "/" + name, nil
+}
+
+// PolicyStagingName returns the name a policy file is written under before it
+// is renamed over policyFile. The staging file sits beside the policy file
+// with TempFilePrefix in front of its base name, so it falls in the reserved
+// temp namespace for any policy file name: no object key can name it, and a
+// client with object write access cannot plant content to be renamed over the
+// policy file.
+func PolicyStagingName(policyFile string) string {
+	return filepath.Join(filepath.Dir(policyFile), TempFilePrefix+filepath.Base(policyFile))
+}
 
 // keySegments splits key into its path segments the way a filesystem would
 // resolve them: both separators count, and empty and "." segments vanish.
@@ -68,20 +138,32 @@ func SameKey(a, b string) bool {
 }
 
 // reservedName returns a message when key names a file the backend keeps for
-// itself: a metadata sidecar or an in-flight temp file at any depth, or one
-// of the policy files at the top level.
+// itself: a metadata sidecar or a name with TempFilePrefix, such as the
+// store's lock file, at any depth, or one of the policy files at the top
+// level. A key below a policy file's name is refused too: storing it would
+// make a directory where the policy file belongs.
 func reservedName(key string) string {
-	if SameKey(key, LifecyclePolicyFile) || SameKey(key, ReplicationPolicyFile) {
-		return fmt.Sprintf("key %q is a reserved policy file name", key)
+	segments := keySegments(key)
+	if len(segments) > 0 && (SameKey(segments[0], LifecyclePolicyFile) || SameKey(segments[0], ReplicationPolicyFile)) {
+		return fmt.Sprintf("key %q uses a reserved policy file name", key)
 	}
-	for _, seg := range keySegments(key) {
-		lower := strings.ToLower(seg)
-		if strings.HasSuffix(lower, MetadataSuffix) {
-			return fmt.Sprintf("key cannot end a path segment in the reserved suffix %q", MetadataSuffix)
+	for _, seg := range segments {
+		if msg := reservedSegment(seg); msg != "" {
+			return msg
 		}
-		if strings.HasPrefix(lower, TempFilePrefix) {
-			return fmt.Sprintf("key cannot start a path segment with the reserved prefix %q", TempFilePrefix)
-		}
+	}
+	return ""
+}
+
+// reservedSegment returns a message when a path segment is the name of a
+// metadata sidecar or of an in-flight temp file.
+func reservedSegment(seg string) string {
+	lower := strings.ToLower(seg)
+	if strings.HasSuffix(lower, MetadataSuffix) {
+		return fmt.Sprintf("key cannot end a path segment in the reserved suffix %q", MetadataSuffix)
+	}
+	if strings.HasPrefix(lower, TempFilePrefix) {
+		return fmt.Sprintf("key cannot start a path segment with the reserved prefix %q", TempFilePrefix)
 	}
 	return ""
 }

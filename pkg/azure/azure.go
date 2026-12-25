@@ -21,7 +21,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
+	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -376,6 +379,9 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
 
 	// Check if management client is available
 	if a.mgmtClient == nil {
@@ -541,41 +547,82 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 			continue
 		}
 
-		policy := common.LifecyclePolicy{
-			ID: *rule.Name,
+		prefix, reaches, whole := ruleScope(rule.Definition.Filters, containerPrefix)
+		if !reaches {
+			continue // Skip rules for other containers
 		}
-
-		// Extract prefix from filters
-		if rule.Definition.Filters != nil && rule.Definition.Filters.PrefixMatch != nil && len(rule.Definition.Filters.PrefixMatch) > 0 {
-			prefix := *rule.Definition.Filters.PrefixMatch[0]
-			// Only include rules for our container
-			if len(prefix) >= len(containerPrefix) && prefix[:len(containerPrefix)] == containerPrefix {
-				policy.Prefix = prefix[len(containerPrefix):]
-			} else {
-				continue // Skip rules for other containers
-			}
+		policy := common.LifecyclePolicy{
+			ID:           *rule.Name,
+			Prefix:       prefix,
+			ProviderOnly: !whole || (rule.Enabled != nil && !*rule.Enabled),
 		}
 
 		// Determine action and retention
+		var after armstorage.DateAfterModification
 		if rule.Definition.Actions != nil && rule.Definition.Actions.BaseBlob != nil {
 			if rule.Definition.Actions.BaseBlob.Delete != nil && rule.Definition.Actions.BaseBlob.Delete.DaysAfterModificationGreaterThan != nil { //nolint:gocritic // Nested conditions intentional for clarity
 
 				policy.Action = "delete"
-				policy.Retention = time.Duration(*rule.Definition.Actions.BaseBlob.Delete.DaysAfterModificationGreaterThan) * 24 * time.Hour
+				after = *rule.Definition.Actions.BaseBlob.Delete
 			} else if rule.Definition.Actions.BaseBlob.TierToArchive != nil && rule.Definition.Actions.BaseBlob.TierToArchive.DaysAfterModificationGreaterThan != nil {
 				policy.Action = "archive"
-				policy.Retention = time.Duration(*rule.Definition.Actions.BaseBlob.TierToArchive.DaysAfterModificationGreaterThan) * 24 * time.Hour
+				after = *rule.Definition.Actions.BaseBlob.TierToArchive
 			} else {
 				continue // Skip rules we don't understand
 			}
 		} else {
 			continue
 		}
+		var known bool
+		policy.Retention, known = retentionFromAge(after)
+		policy.ProviderOnly = policy.ProviderOnly || !known
 
 		policies = append(policies, policy)
 	}
 
 	return policies, nil
+}
+
+// ruleScope returns the prefix of a rule inside the container, whether the rule
+// reaches the container at all, and whether that prefix is the rule's whole
+// filter: one prefix below exactly this container, for block blobs, and no
+// other condition. A rule without a prefix covers every container.
+func ruleScope(filters *armstorage.ManagementPolicyFilter, containerPrefix string) (prefix string, reaches, whole bool) {
+	if filters == nil || len(filters.PrefixMatch) == 0 {
+		return "", true, false
+	}
+	for _, match := range filters.PrefixMatch {
+		if match == nil {
+			reaches = true
+			continue
+		}
+		if below, ok := strings.CutPrefix(*match, containerPrefix); ok {
+			prefix, reaches, whole = below, true, len(filters.PrefixMatch) == 1
+			break
+		}
+		// "box" also matches the container "box" with every key in it.
+		reaches = reaches || strings.HasPrefix(containerPrefix, *match)
+	}
+	rest := *filters
+	rest.PrefixMatch, rest.BlobTypes = nil, nil
+	blockOnly := len(filters.BlobTypes) == 1 && filters.BlobTypes[0] != nil &&
+		strings.EqualFold(*filters.BlobTypes[0], "blockBlob")
+	return prefix, reaches, whole && blockOnly && reflect.ValueOf(rest).IsZero()
+}
+
+// retentionFromAge returns the age since modification of a rule, and whether
+// that is the rule's whole age condition and fits a duration.
+func retentionFromAge(after armstorage.DateAfterModification) (retention time.Duration, whole bool) {
+	days := after.DaysAfterModificationGreaterThan
+	if days == nil {
+		return 0, false
+	}
+	age := float64(*days) * float64(24*time.Hour)
+	if !(age >= 1 && age < math.MaxInt64) {
+		return 0, false
+	}
+	after.DaysAfterModificationGreaterThan = nil
+	return time.Duration(age), reflect.ValueOf(after).IsZero()
 }
 
 // GetReplicationManager returns the replication manager for this backend.

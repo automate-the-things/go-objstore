@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"sync"
 	"time"
 
@@ -284,6 +285,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != lifecycleActionArchive {
 		return common.ErrInvalidPolicy
 	}
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
 
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
@@ -443,14 +447,17 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 			ID: fmt.Sprintf("rule-%d", i),
 		}
 
-		// Extract prefix from condition
-		if len(rule.Condition.MatchesPrefix) > 0 {
-			policy.Prefix = rule.Condition.MatchesPrefix[0]
+		// A policy holds one prefix and an age. A rule with any other
+		// condition is left to GCS.
+		rest := rule.Condition
+		if len(rest.MatchesPrefix) > 0 {
+			policy.Prefix = rest.MatchesPrefix[0]
 		}
-
-		// Extract retention from age condition
-		if rule.Condition.AgeInDays > 0 {
-			policy.Retention = time.Duration(rule.Condition.AgeInDays) * 24 * time.Hour
+		policy.Retention, err = common.RetentionFromDays(rest.AgeInDays)
+		policy.ProviderOnly = err != nil || len(rest.MatchesPrefix) > 1
+		rest.MatchesPrefix, rest.AgeInDays = nil, 0
+		if !reflect.ValueOf(rest).IsZero() {
+			policy.ProviderOnly = true
 		}
 
 		// Determine action

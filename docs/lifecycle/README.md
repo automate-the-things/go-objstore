@@ -45,7 +45,7 @@ err := storage.AddPolicy(policy)
 
 ### Archive Policy
 
-Move objects to Glacier after 90 days:
+Archive objects to Glacier after 90 days. On the local backend a pass does not apply this policy, because it cannot read a copy back from Glacier; see [How a pass archives](#how-a-pass-archives):
 
 ```go
 // Create archive destination
@@ -120,6 +120,31 @@ local.AddPolicy(policy)
 // After process restart, the policy will be automatically reloaded
 ```
 
+**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again before each delete or archive, so a policy removed during a long pass stops acting. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place. Other platforms have no such lock.
+
+`ApplyPolicies` makes the same check before each action on a local backend. On other backends, and on a store wrapped for client-side encryption, it uses the policies it read at the start of the pass.
+
+**Policy file name**: the default file is `.lifecycle-policies.json` in the storage directory. Any other `lifecyclePolicyFile` is a file below `.tmp-lifecycle` in the storage directory: `conf/policies.json` is stored as `.tmp-lifecycle/conf/policies.json`. Both names are reserved in every store, also in one with other settings, so no object can have them, nor a key below them such as `.lifecycle-policies.json/x`. The store does not open when the name has a parent segment (`..`), or is one the store keeps for something else: a metadata sidecar, a temporary file, the multipart staging directory or the replication policy file.
+
+**Move a policy file with a custom name**: an older release stored `conf/policies.json` under that name in the storage directory. A server with other settings may have let a client write there, so the file is not read. When it exists and `.tmp-lifecycle/conf/policies.json` does not, the store does not open, and the error names both paths. A file with a metadata sidecar beside it (`conf/policies.json.metadata.json`) is an object that a client stored: the store opens, and a warning names both paths. Stop every process that uses the directory, read the file, and move it if its policies are yours:
+
+```bash
+cd /var/data
+mkdir -p .tmp-lifecycle/conf
+mv conf/policies.json .tmp-lifecycle/conf/policies.json
+```
+
+If the file is an object that a client stored, leave it and create `.tmp-lifecycle/conf/policies.json` with the content `{"policies":[]}`. Once the new file exists, the old name is an ordinary object key.
+
+**Servers**: every server binary (`objstore-server` and the single-transport
+`objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server` and
+`objstore-mcp-server`) passes the `lifecycle` configuration section to a local
+backend: `lifecycle.run`, `lifecycle.manager`, `lifecycle.policy_file` and
+`lifecycle.interval`, set in the config file, as `OBJSTORE_LIFECYCLE_*`
+environment variables, or with the `-lifecycle-run`, `-lifecycle-manager`,
+`-lifecycle-policy-file` and `-lifecycle-interval` flags. Other backends
+ignore the section and log that they do.
+
 #### In-Memory Manager
 
 The in-memory manager is available for programmatic use when you don't need persistence:
@@ -144,7 +169,11 @@ policy := common.LifecyclePolicy{
 local.AddPolicy(policy)
 ```
 
-**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. After a restart, you must re-register archive destinations before archive policies will work.
+**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. After a restart, you must re-register archive destinations before archive policies will work. A registered destination also stops applying when another process changes the policy.
+
+**Object age**: an object's age is the time since its metadata `LastModified`, the value `GetMetadata` and `ListWithOptions` report (an object with no metadata sidecar falls back to the data file's modification time). The scheduled pass and a manual `ApplyPolicies` (`objstore policy apply`) both use it, so they expire the same objects. `UpdateMetadata` sets `LastModified` to the time of the update, so updating an object's metadata restarts its retention period.
+
+**Unreadable metadata**: when an object's metadata sidecar exists but cannot be read, does not parse or has no `LastModified`, the object's age is unknown. The scheduled pass, `ApplyPolicies` and `objstore policy apply` skip the object, and a warning names its key. `ListWithOptions` still lists it, with its file's size and modification time, and logs a warning. Repair the sidecar, or call `UpdateMetadata` on the object to write a new one, and the policies apply to it again.
 
 ### Amazon S3
 
@@ -211,6 +240,61 @@ policy := common.LifecyclePolicy{
 azure.AddPolicy(policy)
 ```
 
+### What a manual pass deletes
+
+`ApplyPolicies` and `objstore policy apply` delete an object only if it is still the one they listed, so an object that is replaced during the pass is kept. A backend that cannot delete on that condition deletes nothing in a manual pass:
+
+| Backend | Delete policy in a manual pass | Archive policy in a manual pass |
+|---------|--------------------------------|---------------------------------|
+| Local | Deletes the object if it is unchanged since the listing | Archives the object if it is unchanged since the listing |
+| Memory | Deletes the object if it is unchanged since the listing | Not supported |
+| S3, GCS, Azure | Not supported. The provider's own lifecycle rules delete | Not supported |
+
+`ApplyPolicies` leaves out a policy that the backend does not support, and an archive policy without a destination. It applies the other policies, and returns its counts together with an error that wraps `common.ErrNotSupported` and names the policies it left out. `objstore policy apply` without a server refuses every backend but `local`; see [Using the CLI](../usage/cli.md#policy) for its limits.
+
+A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
+
+An object whose listing has no modification time is skipped, and a warning names its key. If a policy gets another archive destination during a pass on the local backend, the rest of the pass archives to the new destination.
+
+### How a pass archives
+
+This holds for the scheduled pass of the local backend, for `ApplyPolicies` and for `objstore policy apply`. For each expired object the pass:
+
+1. copies the revision it judged to the destination;
+2. reads the copy back from the destination;
+3. compares the SHA-256 of what it read with that of what it sent;
+4. removes the object only if both are equal.
+
+What follows from this:
+
+- An archive costs one more read of the whole object from the destination.
+- If the copy does not verify, or cannot be read, the object stays and the next pass copies it again.
+- An archive is not atomic. If a pass stops between the copy and the removal, the object is in both places, and the next pass copies it again.
+- An object that is replaced during the copy stays. The destination then holds the old revision.
+- The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
+- The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
+- The destination must not be the store itself.
+
+A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object.
+
+### Several processes on one directory
+
+Several processes, such as servers and the CLI, may use one `local` directory. A store lock keeps a pass in one process from deleting an object that another process has just replaced. This needs:
+
+- a release with the store lock in every process;
+- the same user for every process, because only the owner can open the lock file;
+- one host, or a file system that carries `flock` locks between hosts.
+
+The lock file is `.tmp-objstore.lock` in the root of the store. The name is reserved, so no object can have it. Do not remove the file while the store is in use.
+
+A put or a pass waits up to ten seconds for the lock. After that a put fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
+
+The lock exists on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Puts work there without the lock.
+
+### Provider rules a manual pass does not apply
+
+S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule, with `ProviderOnly` set, and the provider goes on applying it. `ApplyPolicies` and `objstore policy apply` do not apply it, and log a warning with its ID. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full. `AddPolicy` refuses a `ProviderOnly` policy with `common.ErrProviderOnlyPolicy`, because the stored rule would match more objects.
+
 ## Managing Policies
 
 ### Add Policy
@@ -242,7 +326,7 @@ for _, p := range policies {
 
 ## Archive Destinations
 
-Policies with `action: "archive"` require a destination:
+Policies with `action: "archive"` require a destination. A pass of the local backend archives only to a destination it can read back, so not to AWS Glacier or the Azure archive tier; see [How a pass archives](#how-a-pass-archives).
 
 ### Local Storage
 
@@ -289,7 +373,7 @@ policy := common.LifecyclePolicy{
 ### Azure Archive Tier
 
 ```go
-azureArchive, _ := factory.NewArchiver("azure-archive", map[string]string{
+azureArchive, _ := factory.NewArchiver("azurearchive", map[string]string{
     "accountName":   "myaccount",
     "containerName": "archive",
 }, common.Credentials{Secret: accountKey}) // accountKey is an enclave.ByteAccess
@@ -331,6 +415,8 @@ policy := common.LifecyclePolicy{
 }
 err := storage.AddPolicy(policy) // Returns ErrInvalidPolicy
 ```
+
+`Retention` must be greater than zero: `AddPolicy` and every server and client refuse a zero, negative or overflowing value (`common.ErrInvalidRetention`), and a pass skips an already stored policy that has one and logs an error with its ID.
 
 ## Best Practices
 
@@ -425,7 +511,7 @@ policyStorage, _ := factory.NewStorage("s3", map[string]string{
 fs := storagefs.New(policyStorage)
 
 // Create filesystem adapter for lifecycle manager
-fsAdapter := common.NewFileSystemAdapter(fs)
+fsAdapter := storagefs.NewLifecycleFileSystem(fs)
 
 // Create persistent lifecycle manager
 lifecycleManager, _ := common.NewPersistentLifecycleManager(fsAdapter, "policies.json")
@@ -467,8 +553,9 @@ This allows you to:
 
 - **CLI (local backend)**: Automatically uses persistent lifecycle manager, policies saved to `.lifecycle-policies.json`
 - **Local backend (programmatic)**: Defaults to in-memory for backwards compatibility, use `lifecycleManagerType: "persistent"` for disk persistence
+- **Persistent manager saves**: the policy file is written to `.tmp-<policy file name>` beside it and renamed into place; that name is reserved, so no object key can reach it. A policy change whose save fails is rolled back and never runs.
 - **Cloud backends**: Policies persisted in cloud provider configuration
-- **Archive operations**: Atomic - object copied then original deleted
+- **Archive operations**: Not atomic - a pass copies the object, verifies the copy, then removes the original
 - **Error handling**: Failed policy actions logged but don't stop execution
 - **Custom implementations**: Users can provide their own FileSystem implementation for persistent lifecycle storage
 

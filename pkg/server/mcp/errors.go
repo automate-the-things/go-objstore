@@ -42,9 +42,6 @@ var (
 	// ErrDestinationTypeRequired is returned when destination_type is required for archive action.
 	ErrDestinationTypeRequired = errors.New("destination_type required for archive action")
 
-	// ErrRetentionMustNotBeNegative is returned when retention_seconds is negative.
-	ErrRetentionMustNotBeNegative = errors.New("retention_seconds must not be negative")
-
 	// Server errors
 
 	// ErrUnknownServerMode is returned when an unknown server mode is specified.
@@ -56,6 +53,11 @@ var (
 	ErrResourceSubscriptionsNotImplemented = errors.New("resource subscriptions not yet implemented")
 
 	// Policy errors
+
+	// ErrRetentionMustNotBeNegative is returned when retention_seconds is zero,
+	// negative, fractional or too large. It wraps common.ErrInvalidRetention so
+	// common.Classify maps it to CodeInvalidArgument.
+	ErrRetentionMustNotBeNegative = fmt.Errorf("retention_seconds must be greater than zero: %w", common.ErrInvalidRetention)
 
 	// ErrPolicyAlreadyExists is returned when attempting to add a policy that
 	// already exists. It wraps common.ErrAlreadyExists so common.Classify maps

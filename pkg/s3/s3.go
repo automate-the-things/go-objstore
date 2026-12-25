@@ -19,6 +19,7 @@ package s3
 
 import (
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -231,6 +232,9 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
 
 	s.policiesMutex.Lock()
 	defer s.policiesMutex.Unlock()
@@ -367,32 +371,63 @@ func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
 			continue
 		}
 
+		prefix, whole := rulePrefix(rule)
 		policy := common.LifecyclePolicy{
-			ID: *rule.ID,
-		}
-
-		// Extract prefix from filter
-		if rule.Filter != nil && rule.Filter.Prefix != nil {
-			policy.Prefix = *rule.Filter.Prefix
+			ID:           *rule.ID,
+			Prefix:       prefix,
+			ProviderOnly: !whole,
 		}
 
 		// Determine action and retention based on rule configuration
+		var days int64
 		if rule.Expiration != nil && rule.Expiration.Days != nil {
 			policy.Action = "delete"
-			policy.Retention = time.Duration(*rule.Expiration.Days) * 24 * time.Hour
+			days = *rule.Expiration.Days
+			if rule.Expiration.Date != nil || aws.BoolValue(rule.Expiration.ExpiredObjectDeleteMarker) {
+				policy.ProviderOnly = true
+			}
 		} else if len(rule.Transitions) > 0 && rule.Transitions[0].Days != nil {
 			// Use the first transition for archive action
 			policy.Action = "archive"
-			policy.Retention = time.Duration(*rule.Transitions[0].Days) * 24 * time.Hour
+			days = *rule.Transitions[0].Days
 		} else {
 			// Skip rules we don't understand
 			continue
+		}
+		if policy.Retention, err = common.RetentionFromDays(days); err != nil {
+			policy.ProviderOnly = true
 		}
 
 		policies = append(policies, policy)
 	}
 
 	return policies, nil
+}
+
+// rulePrefix returns the prefix of a lifecycle rule and whether that prefix is
+// the rule's whole filter. A filter without a field set is not: the SDK drops a
+// filter element it does not know, and S3 states "every object" as an empty
+// prefix.
+func rulePrefix(rule *s3.LifecycleRule) (prefix string, whole bool) {
+	if rule.Filter == nil {
+		return aws.StringValue(rule.Prefix), rule.Prefix != nil
+	}
+	rest := *rule.Filter
+	from := rest.Prefix
+	rest.Prefix = nil
+	if from == nil && rest.And != nil {
+		and := *rest.And
+		from = and.Prefix
+		and.Prefix = nil
+		if reflect.ValueOf(and).IsZero() {
+			rest.And = nil
+		}
+	}
+	whole = from != nil && rule.Prefix == nil && reflect.ValueOf(rest).IsZero()
+	if from == nil {
+		from = rule.Prefix
+	}
+	return aws.StringValue(from), whole
 }
 
 // isNoSuchLifecycleConfiguration checks if the error indicates no lifecycle configuration exists.

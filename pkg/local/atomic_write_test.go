@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
@@ -51,7 +52,7 @@ func noTempFilesLeft(t *testing.T, dir string) {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasPrefix(d.Name(), ".tmp-") {
+		if !d.IsDir() && strings.HasPrefix(d.Name(), ".tmp-") && d.Name() != common.StoreLockName {
 			leftovers = append(leftovers, path)
 		}
 		return nil

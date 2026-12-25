@@ -110,7 +110,7 @@ func TestRESTClient_Archive_NewRequestError(t *testing.T) {
 
 func TestRESTClient_AddPolicy_NewRequestError(t *testing.T) {
 	c := restClientWithBadURL()
-	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p"})
+	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil {
 		t.Fatal("expected error from bad URL in AddPolicy")
 	}
@@ -251,7 +251,7 @@ func TestRESTClient_AddPolicy_EmptyBodyError(t *testing.T) {
 	})
 	defer srv.Close()
 	c := newRESTClient(srv.URL)
-	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p"})
+	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -457,7 +457,7 @@ func TestQUICClient_Archive_NewRequestError(t *testing.T) {
 
 func TestQUICClient_AddPolicy_NewRequestError(t *testing.T) {
 	c := quicClientWithBadURL(t)
-	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p"})
+	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil {
 		t.Fatal("expected error from bad URL in AddPolicy")
 	}
@@ -769,7 +769,7 @@ func TestQUICClient_AddPolicy_EmptyBodyError(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := newQUICTestClient(t, srv.URL)
-	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p"})
+	err := c.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -874,7 +874,7 @@ func TestGRPCClient_AddPolicy_ContextCanceled(t *testing.T) {
 	defer cleanup()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := client.AddPolicy(ctx, common.LifecyclePolicy{ID: "p"})
+	err := client.AddPolicy(ctx, common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil {
 		t.Fatal("expected error")
 	}

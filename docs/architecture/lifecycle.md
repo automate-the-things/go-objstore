@@ -1,6 +1,6 @@
 # Lifecycle Management Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-24
 > Conflicts with this document are defects. Fix them here first.
 
 A lifecycle policy deletes or archives objects under a prefix once they pass an age. Usage is in [Lifecycle Policy Configuration](../configuration/lifecycle.md).
@@ -23,7 +23,8 @@ type LifecyclePolicy struct {
 
 | Backend | Enforcement |
 |---|---|
-| `local`, `memory` | go-objstore, when policies are applied |
+| `local` | go-objstore, on a schedule or when policies are applied. The server binaries run the schedule by default. |
+| `memory` | go-objstore, when policies are applied |
 | `s3` | Amazon S3: the policy is written as a bucket lifecycle rule. `archive` moves the object to the Glacier storage class; `Destination` is ignored. |
 | `gcs` | Google Cloud Storage: the policy is written as a bucket lifecycle rule, matched by prefix and age. The service does not store the policy ID. |
 | `azure` | Azure Storage: the policy is written as a management-policy rule named by its ID. Needs the management client (`subscriptionID`, `resourceGroup`); without it the call fails with `ErrLifecycleNotAvailable`. |
@@ -33,18 +34,29 @@ Provider rules work in whole days, with a minimum of one.
 
 ## Applying policies
 
-For `local` and `memory`, each policy is compared with the objects under its prefix. An object older than `Retention` is deleted, or copied to `Destination`. Archiving copies: the source object stays.
+For `local` and `memory`, each policy is compared with the objects under its prefix. An object whose last modification is longer ago than `Retention` is deleted or archived.
+
+Archiving on `local` moves the object: the pass copies it to `Destination`, reads the copy back, and removes the source only when the copy is the same. A policy without a destination, or with one that cannot be read back (`glacier`, `azurearchive`), is left out and its objects stay.
 
 Application happens in three ways:
 
-- An apply request to a server, or `objstore policy apply`. One object's failure does not stop the others.
-- The `runLifecycle` setting of the `local` backend: `true` starts an hourly background pass. It needs the in-memory policy manager.
-- `Process` on the `local` and `memory` backends, called by the embedding application. It ignores the errors of single objects and also removes expired [multipart uploads](../buckets/README.md).
+- The scheduled pass of the `local` backend. The `runLifecycle` setting starts it, with the in-memory or the persistent policy manager, and `lifecycleInterval` sets the time between passes, one hour by default. The first pass runs one interval after the start. It also removes expired [multipart uploads](../buckets/README.md). No other backend has a scheduled pass that a setting starts.
+- An apply request to a server, or `objstore policy apply`. One object's failure does not stop the others. On a server, a policy the backend cannot apply safely is left out and named in the error: every policy on `s3`, `gcs` and `azure`, and `archive` policies on `memory`.
+- `Process` of the in-memory lifecycle manager of the `local` and `memory` backends, called by the embedding application. On `local` it does the same as one scheduled pass. On `memory` it ignores the errors of single objects, and archiving copies: the source object stays.
 
-An apply request examines one listing page, the first 1000 objects of the store across all prefixes. Objects beyond that page are not reached.
+A pass covers the whole store. An apply request to a server reads the listing page by page to its end; the scheduled pass walks the directory tree.
+
+### Store lock
+
+On `local`, a pass takes the store lock before it removes an object, and checks again that the object is unchanged. No process that uses the lock can replace the object between the check and the removal.
+
+- A pass that cannot get the lock within ten seconds stops, and the remaining objects stay for the next pass.
+- On a platform without the lock, such as Windows, a pass deletes and archives nothing. The scheduled pass logs an error; an apply request returns one.
+
+See [Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory).
 
 ## Policy storage
 
-The `local` backend keeps policies in memory by default. `lifecycleManagerType` set to `persistent` stores them in `lifecyclePolicyFile` (`.lifecycle-policies.json`) under the storage path. An archive destination is not stored in the file, so a reloaded archive policy has none.
+A `local` store that an application opens itself keeps policies in memory by default. `lifecycleManagerType` set to `persistent` stores them in a file: `.lifecycle-policies.json` in the storage path, or, when `lifecyclePolicyFile` gives another name, a file of that name below `.tmp-lifecycle/` in the storage path. An archive destination is not stored in the file, so a reloaded archive policy has none and is not applied until it is added again.
 
-The `objstore` CLI selects the persistent manager. The server binaries do not, so their lifecycle policies are lost at restart.
+The `objstore` CLI and the server binaries select the persistent manager, so their lifecycle policies survive a restart. A server set to `lifecycle.manager: memory` loses them when it stops. The server settings are in [Applying on a schedule](../configuration/lifecycle.md#applying-on-a-schedule).

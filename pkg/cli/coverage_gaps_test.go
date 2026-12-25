@@ -98,6 +98,14 @@ func (s *metadataStorage) Archive(key string, dest common.Archiver) error {
 	return s.mockStorage.Archive(key, dest)
 }
 
+// ArchiveIfUnmodified checks as mockStorage does, then archives as Archive does.
+func (s *metadataStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dest common.Archiver) error {
+	if err := s.mockStorage.ArchiveIfUnmodified(ctx, key, lastModified, dest); err != nil {
+		return err
+	}
+	return s.Archive(key, dest)
+}
+
 func (s *metadataStorage) AddPolicy(policy common.LifecyclePolicy) error {
 	return s.mockStorage.AddPolicy(policy)
 }
@@ -518,7 +526,8 @@ func TestApplyLocalPolicies_ArchiveAction(t *testing.T) {
 }
 
 func TestApplyLocalPolicies_ArchiveDestinationNil(t *testing.T) {
-	// archive policy with nil Destination should be silently skipped.
+	// An archive policy with nil Destination is named as not applied, and its
+	// object stays.
 	st := newMetadataStorage()
 	st.data["logs/old.txt"] = []byte("data")
 	st.metadata["logs/old.txt"] = &common.Metadata{
@@ -536,8 +545,12 @@ func TestApplyLocalPolicies_ArchiveDestinationNil(t *testing.T) {
 			Destination: nil,
 		},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
-		t.Errorf("applyLocalPolicies with nil Destination failed: %v", err)
+	err := cmdCtx.applyLocalPolicies(policies)
+	if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), `["nil-dest"]`) {
+		t.Errorf("error = %v, want ErrNotSupported naming nil-dest", err)
+	}
+	if _, ok := st.data["logs/old.txt"]; !ok {
+		t.Error("logs/old.txt is gone, want it kept")
 	}
 }
 

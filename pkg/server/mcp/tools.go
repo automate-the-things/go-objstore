@@ -18,9 +18,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
-	"strings"
-	"time"
+	"math"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -33,6 +34,16 @@ const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
 )
+
+// policiesLeftOutError marks the error of a policy pass that left policies out.
+// Its text names only the backend and the policy IDs, so a client may see it.
+type policiesLeftOutError struct {
+	err error
+}
+
+func (e *policiesLeftOutError) Error() string { return e.err.Error() }
+
+func (e *policiesLeftOutError) Unwrap() error { return e.err }
 
 // Tool represents an MCP tool definition
 type Tool struct {
@@ -743,6 +754,10 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	var retentionSeconds int64
 	switch v := retentionRaw.(type) {
 	case float64:
+		// A fraction would be truncated to a shorter retention.
+		if v != math.Trunc(v) {
+			return "", fmt.Errorf("invalid retention_seconds: %w", ErrRetentionMustNotBeNegative)
+		}
 		retentionSeconds = int64(v)
 	case int64:
 		retentionSeconds = v
@@ -752,8 +767,11 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 		return "", ErrInvalidParameter
 	}
 
-	if retentionSeconds < 0 {
-		return "", ErrRetentionMustNotBeNegative
+	retention, err := common.RetentionFromSeconds(retentionSeconds)
+	if err != nil {
+		// RetentionFromSeconds only refuses with common.ErrInvalidRetention,
+		// which ErrRetentionMustNotBeNegative wraps.
+		return "", fmt.Errorf("invalid retention_seconds: %w", ErrRetentionMustNotBeNegative)
 	}
 
 	prefix, _ := args[fieldPrefix].(string)
@@ -762,7 +780,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	policy := common.LifecyclePolicy{
 		ID:        id,
 		Prefix:    prefix,
-		Retention: time.Duration(retentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    action,
 	}
 
@@ -793,7 +811,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	}
 
 	// Add policy using facade
-	err := objstore.AddPolicy(e.backend, policy)
+	err = objstore.AddPolicy(e.backend, policy)
 	if err != nil {
 		return "", err
 	}
@@ -855,7 +873,7 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 		policyResults[i] = map[string]any{
 			"id":                policy.ID,
 			fieldPrefix:         policy.Prefix,
-			"retention_seconds": int64(policy.Retention),
+			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
 		}
 	}
@@ -871,13 +889,19 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 }
 
 func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string]any) (string, error) {
-	// Get policies using facade
-	policies, err := objstore.GetPolicies(e.backend)
+	// The facade pages through the whole listing.
+	applied, err := objstore.ApplyPolicies(ctx, e.backend, nil)
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if applied != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		return "", &policiesLeftOutError{err: err}
+	}
 	if err != nil {
 		return "", err
 	}
 
-	if len(policies) == 0 {
+	if applied.PoliciesCount == 0 {
 		result := map[string]any{
 			fieldSuccess:        true,
 			fieldMessage:        "no lifecycle policies to apply",
@@ -888,60 +912,11 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 		return string(jsonResult), nil
 	}
 
-	// Apply policies by listing objects and checking retention
-	objectsProcessed := 0
-	opts := &common.ListOptions{
-		Prefix: "",
-	}
-	// List objects using facade
-	listResult, err := objstore.ListWithOptions(ctx, e.backend, opts)
-	if err != nil {
-		return "", err
-	}
-
-	for _, policy := range policies {
-		for _, obj := range listResult.Objects {
-			// Check if object matches policy prefix
-			if policy.Prefix != "" && !strings.HasPrefix(obj.Key, policy.Prefix) {
-				continue
-			}
-
-			// Get metadata to check last modified time
-			if obj.Metadata == nil {
-				continue
-			}
-
-			// Check if object is older than retention period
-			age := time.Since(obj.Metadata.LastModified)
-			if age <= policy.Retention {
-				continue
-			}
-
-			// Apply action using facade
-			switch policy.Action {
-			case "delete":
-				if err := objstore.DeleteWithContext(ctx, e.keyRef(obj.Key)); err != nil {
-					// Log error but continue
-					continue
-				}
-				objectsProcessed++
-			case "archive":
-				if policy.Destination != nil {
-					if err := objstore.Archive(e.keyRef(obj.Key), policy.Destination); err != nil {
-						// Log error but continue
-						continue
-					}
-					objectsProcessed++
-				}
-			}
-		}
-	}
-
 	result := map[string]any{
 		fieldSuccess:        true,
 		fieldMessage:        "lifecycle policies applied successfully",
-		"policies_count":    len(policies),
-		"objects_processed": objectsProcessed,
+		"policies_count":    applied.PoliciesCount,
+		"objects_processed": applied.ObjectsProcessed,
 	}
 
 	jsonResult, _ := json.MarshalIndent(result, "", "  ")

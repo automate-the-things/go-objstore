@@ -14,18 +14,31 @@
 package local
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
+
+	// fieldKey names an object key in log fields and validation errors.
+	fieldKey = "key"
 )
 
 // LifecycleManager is an in-memory lifecycle manager for the local storage backend.
@@ -50,6 +63,9 @@ func NewLifecycleManager() *LifecycleManager {
 
 // AddPolicy adds a new lifecycle policy.
 func (lm *LifecycleManager) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := policy.ValidateRetention(); err != nil {
+		return err
+	}
 	lm.mutex.Lock()
 	defer lm.mutex.Unlock()
 	lm.policies[policy.ID] = policy
@@ -76,7 +92,7 @@ func (lm *LifecycleManager) GetPolicies() ([]common.LifecyclePolicy, error) {
 }
 
 // Run runs the lifecycle manager until ctx is cancelled.
-// Process is invoked once per interval tick; the goroutine exits cleanly when
+// A pass is run once per interval tick; the goroutine exits cleanly when
 // the context is done.
 func (lm *LifecycleManager) Run(ctx context.Context, storage *Local) {
 	ticker := time.NewTicker(lm.interval)
@@ -86,7 +102,7 @@ func (lm *LifecycleManager) Run(ctx context.Context, storage *Local) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			lm.Process(storage)
+			storage.applyLifecycle(ctx, lm)
 			if lm.onProcessed != nil {
 				lm.onProcessed()
 			}
@@ -96,50 +112,651 @@ func (lm *LifecycleManager) Run(ctx context.Context, storage *Local) {
 
 // Process runs a single pass applying lifecycle policies to the storage.
 func (lm *LifecycleManager) Process(storage *Local) {
+	storage.applyLifecycle(context.Background(), lm)
+}
+
+// lifecycleIntervalSetting names the setting that sets the time between
+// scheduled lifecycle passes.
+const lifecycleIntervalSetting = "lifecycleInterval"
+
+// defaultLifecycleInterval is the time between scheduled lifecycle passes
+// when lifecycleInterval is not set.
+const defaultLifecycleInterval = time.Hour
+
+// parseLifecycleInterval reads lifecycleInterval from settings. An absent
+// or empty value gives the default; a value that does not parse as a Go
+// duration, or is zero or negative, is refused.
+func parseLifecycleInterval(settings map[string]string) (time.Duration, error) {
+	raw := settings[lifecycleIntervalSetting]
+	if raw == "" {
+		return defaultLifecycleInterval, nil
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%w: %s must be a positive duration, got %q", common.ErrInvalidArgument, lifecycleIntervalSetting, raw)
+	}
+	return d, nil
+}
+
+// runLifecycle runs a lifecycle pass every interval until ctx is done. Each
+// pass reads the policies of the store's lifecycle manager, whatever its
+// type, so persistent policies loaded at Configure fire on the schedule.
+func (l *Local) runLifecycle(ctx context.Context, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			l.processLifecycle(ctx)
+			if hook := l.lifecyclePassHook.Load(); hook != nil {
+				(*hook)()
+			}
+		}
+	}
+}
+
+// processLifecycle runs one lifecycle pass with the policies of the store's
+// lifecycle manager.
+func (l *Local) processLifecycle(ctx context.Context) {
+	if l.lifecycleManager == nil {
+		l.expireUploads()
+		return
+	}
+	l.applyLifecycle(ctx, l.lifecycleManager)
+}
+
+// errPolicyChanged ends the walk for a policy the manager no longer holds.
+var errPolicyChanged = errors.New("lifecycle policy removed or changed")
+
+// policyReadError ends the whole pass: the policies could not be read again.
+type policyReadError struct{ err error }
+
+func (e *policyReadError) Error() string { return e.err.Error() }
+func (e *policyReadError) Unwrap() error { return e.err }
+
+// storeLockError ends the walk: the store lock was not obtained, so the
+// expired object key stays.
+type storeLockError struct {
+	key string
+	err error
+}
+
+func (e *storeLockError) Error() string { return "store lock for " + e.key + ": " + e.err.Error() }
+func (e *storeLockError) Unwrap() error { return e.err }
+
+// logLifecycle reports what a pass could not do. A store no logger was set on
+// reports to slog, as EnforceablePolicies does, and not to its no-op logger.
+func (l *Local) logLifecycle(level slog.Level, msg string, err error, fields ...adapters.Field) {
+	ctx := context.Background()
+	fields = append(fields, adapters.Field{Key: "error", Value: err})
+	if _, noop := l.logger.(*adapters.NoOpLogger); noop || l.logger == nil {
+		attrs := make([]slog.Attr, len(fields))
+		for i, f := range fields {
+			attrs[i] = slog.Any(f.Key, f.Value)
+		}
+		slog.LogAttrs(ctx, level, msg, attrs...)
+		return
+	}
+	if level >= slog.LevelError {
+		l.logger.Error(ctx, msg, fields...)
+		return
+	}
+	l.logger.Warn(ctx, msg, fields...)
+}
+
+// logUnknownAge reports an object the pass leaves alone because its metadata
+// cannot be read.
+func (l *Local) logUnknownAge(key string, err error) {
+	l.logLifecycle(slog.LevelWarn, "lifecycle: object skipped, its age is unknown", err, adapters.Field{Key: fieldKey, Value: key})
+}
+
+// applyLifecycle drops uploads past their expiry and applies every policy
+// the manager holds to the objects in the store. The pass ends when the
+// policies cannot be read: without them no object is known to be expired. It
+// ends as well when the store lock cannot be had: the pass waits for it once,
+// not once per expired object, and the next pass starts over. Where the
+// platform has no store lock, nothing is deleted or archived and that is
+// logged once.
+//
+// An archive policy without a destination, or with one that cannot be read
+// back, is left out of the pass with one warning and its objects stay. Without
+// a destination there is nowhere to copy them. Without the read back they could
+// never be removed, so every pass would copy them again.
+func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleManager) {
 	// Uploads past their expiry are dropped on the same schedule as the
 	// retention policies.
-	storage.expireUploads()
-
-	// GetPolicies acquires RLock internally and returns a copy; no outer lock needed.
-	policies, _ := lm.GetPolicies()
+	l.expireUploads()
 
 	// The walk reads the tree through the store's root, so a symlinked
 	// directory below it is never followed.
-	root, err := storage.fsRoot()
+	root, err := l.fsRoot()
 	if err != nil {
 		return
 	}
+	policies, err := manager.GetPolicies()
+	if err != nil {
+		l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", err)
+		return
+	}
 
-	for _, policy := range policies {
-		walkFn := func(relPath string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
+	for _, policy := range common.EnforceablePolicies(ctx, policies) {
+		if policy.Action == actionArchive {
+			err := errNoArchiveDestination
+			if policy.Destination != nil {
+				_, err = readBackOf(policy.Destination)
 			}
-			if d.IsDir() {
-				if relPath == stagingDir {
-					return fs.SkipDir
-				}
+			if err != nil {
+				l.logNoReadBack(policy.ID, err)
+				continue
+			}
+		}
+		// walkObjects visits only objects (no sidecars, temp files, staged
+		// uploads or reserved names), and an object's age is the
+		// LastModified objectMetadata gives it, the same age ApplyPolicies
+		// uses, so the schedule and a manual pass expire the same objects.
+		walkFn := func(relPath string, d fs.DirEntry) error {
+			key := filepath.ToSlash(relPath)
+			if !strings.HasPrefix(key, policy.Prefix) {
 				return nil
 			}
-			info, err := d.Info()
+			metadata, err := l.objectMetadata(relPath, d.Info)
 			if err != nil {
+				l.logUnknownAge(key, err)
 				return nil
 			}
-
-			if strings.HasPrefix(relPath, policy.Prefix) {
-				if time.Since(info.ModTime()) > policy.Retention {
-					switch policy.Action {
-					case actionDelete:
-						_ = storage.Delete(relPath)
-					case actionArchive:
-						if policy.Destination != nil {
-							_ = storage.Archive(relPath, policy.Destination)
-						}
-					}
-				}
+			if metadata == nil {
+				return nil
 			}
+			if time.Since(metadata.LastModified) <= policy.Retention {
+				return nil
+			}
+			return l.expireObject(ctx, root, key, metadata.LastModified, manager, &policy)
+		}
+		// A walk that failed to read a directory leaves its objects for the
+		// next pass.
+		var unread *policyReadError
+		var unlocked *storeLockError
+		var noReadBack *noReadBackError
+		err := l.walkObjects(ctx, root, walkFn)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case errors.As(err, &unread):
+			l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", unread.err)
+			return
+		case errors.As(err, &unlocked):
+			l.logLifecycle(slog.LevelError, "lifecycle: expired objects kept, the store lock was not obtained", unlocked.err,
+				adapters.Field{Key: fieldKey, Value: unlocked.key})
+			return
+		case errors.As(err, &noReadBack), errors.Is(err, errNoArchiveDestination):
+			// The policy got this destination, or lost its own, after the
+			// pass began.
+			l.logNoReadBack(policy.ID, err)
+		}
+	}
+}
+
+// expireObject applies policy's action to key, judged expired at age
+// judged. It re-reads the object's age under the key's write lock and the
+// exclusive store lock, and does nothing when the object changed since the
+// judgement: a replacement written after the decision is never deleted or
+// archived. The policy is looked up again too: the error ends the walk when
+// the manager no longer holds it, or cannot tell.
+//
+// The key lock belongs to this Local. The store lock is taken after it: no
+// other process, and no other Local on the same directory, publishes an object
+// between the last look at the object's age and the delete. An error taking it
+// ends the walk, and the object stays.
+//
+// A delete holds both locks to its end. An archive holds them twice for a
+// moment, and not while the destination works; see archiveRevision.
+func (l *Local) expireObject(ctx context.Context, root *os.Root, key string, judged time.Time, manager common.LifecycleManager, policy *common.LifecyclePolicy) error {
+	if l.afterJudge != nil {
+		l.afterJudge(key)
+	}
+	unlock := sync.OnceFunc(l.keyMu.lock(key))
+	defer unlock()
+
+	info, err := root.Stat(rootName(key))
+	if err != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	held, ok, err := common.CurrentPolicy(manager, policy)
+	if err != nil {
+		return &policyReadError{err: err}
+	}
+	if !ok {
+		return errPolicyChanged
+	}
+	switch held.Action {
+	case actionDelete:
+		return l.expireLocked(ctx, key, judged)
+	case actionArchive:
+		if held.Destination == nil {
+			return errNoArchiveDestination
+		}
+		// archiveRevision takes the key's lock itself.
+		unlock()
+		return l.expireToArchive(ctx, key, judged, &held)
+	}
+	return nil
+}
+
+// expireLocked deletes key if it is still the object judged. The caller holds
+// the key's lock.
+func (l *Local) expireLocked(ctx context.Context, key string, judged time.Time) error {
+	release, err := lockStoreFile(l, ctx, true)
+	if err != nil {
+		return &storeLockError{key: key, err: err}
+	}
+	defer release()
+	if l.underStoreLock != nil {
+		l.underStoreLock(key)
+	}
+	err = l.checkRevision(key, judged)
+	switch {
+	case err == nil:
+		// Both locks are held: delete without taking them again.
+		_ = l.deleteLocked(key)
+	case !revisionGone(err):
+		l.logUnknownAge(key, err)
+	}
+	return nil
+}
+
+// expireToArchive archives key for policy. An error it returns ends the walk;
+// a failure of this one object is logged, and the object stays for the next
+// pass.
+func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Time, policy *common.LifecyclePolicy) error {
+	err := l.archiveRevision(ctx, key, judged, policy.Destination)
+	if err == nil || revisionGone(err) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var unlocked *storeLockError
+	var noReadBack *noReadBackError
+	var unreadable *sidecarError
+	switch {
+	case errors.As(err, &unlocked), errors.As(err, &noReadBack):
+		return err
+	case errors.As(err, &unreadable):
+		l.logUnknownAge(key, err)
+	default:
+		l.logLifecycle(slog.LevelError, "lifecycle: object not archived, it stays in the store", err,
+			adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
+	}
+	return nil
+}
+
+// revisionGone reports whether err says that the object was replaced or
+// removed since it was judged, which is not a failure of a pass.
+func revisionGone(err error) bool {
+	return errors.Is(err, common.ErrObjectChanged) || errors.Is(err, common.ErrKeyNotFound)
+}
+
+// archiveReadBack is an archive destination whose copies can be read again.
+// Every common.Storage is one.
+type archiveReadBack interface {
+	GetWithContext(ctx context.Context, key string) (io.ReadCloser, error)
+}
+
+// noReadBackError reports an archive destination that cannot be read back. It
+// wraps common.ErrNotSupported.
+type noReadBackError struct{ destination string }
+
+func (e *noReadBackError) Error() string {
+	return fmt.Sprintf("%v: archive destination %s cannot be read back, so no copy in it can be verified",
+		common.ErrNotSupported, e.destination)
+}
+func (e *noReadBackError) Unwrap() error { return common.ErrNotSupported }
+
+// readBackOf returns the read side of destination, or a noReadBackError.
+func readBackOf(destination common.Archiver) (archiveReadBack, error) {
+	readBack, ok := destination.(archiveReadBack)
+	if !ok {
+		return nil, &noReadBackError{destination: fmt.Sprintf("%T", destination)}
+	}
+	return readBack, nil
+}
+
+// metadataWriter is an archive destination that stores metadata with an object.
+// Every common.Storage is one.
+type metadataWriter interface {
+	PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error
+}
+
+// metadataReader is an archive destination that gives back the metadata of an
+// object. Every common.Storage is one.
+type metadataReader interface {
+	GetMetadata(ctx context.Context, key string) (*common.Metadata, error)
+}
+
+const (
+	// atRestPrefix starts the custom entries that describe how this store
+	// encrypts its files. They say nothing about the bytes a reader gets.
+	atRestPrefix = "at_rest_encryption_"
+	// encryptionPrefix starts the custom entries of common.NewEncryptedStorage,
+	// which finds them by their exact names.
+	encryptionPrefix = "encryption_"
+	// encryptionKeyID names the key that decrypts the object. Without it the
+	// object is lost when the default key changes.
+	encryptionKeyID = encryptionPrefix + "key_id"
+)
+
+// archivedMetadata returns the part of an object's metadata that goes with its
+// archived copy. The at-rest entries stay out: the copy is sent decrypted, and
+// the destination records its own.
+func archivedMetadata(metadata *common.Metadata) *common.Metadata {
+	archived := &common.Metadata{
+		ContentType:     metadata.ContentType,
+		ContentEncoding: metadata.ContentEncoding,
+		Custom:          make(map[string]string, len(metadata.Custom)),
+	}
+	for name, value := range metadata.Custom {
+		if !strings.HasPrefix(name, atRestPrefix) {
+			archived.Custom[name] = value
+		}
+	}
+	return archived
+}
+
+// errNoArchiveDestination is why the pass leaves out an archive policy that has
+// no destination.
+var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destination", common.ErrNotSupported)
+
+// logNoReadBack reports an archive policy the pass leaves out, because it has
+// no destination or one that cannot be read back.
+func (l *Local) logNoReadBack(policyID string, err error) {
+	l.logLifecycle(slog.LevelWarn, "lifecycle: archive policy left out, its objects stay in the store", err,
+		adapters.Field{Key: "policy_id", Value: policyID})
+}
+
+// errArchiveNotVerified reports a copy that was not read back as it was sent.
+// The source stays.
+var errArchiveNotVerified = errors.New("archived copy not verified")
+
+// errArchiveCopyFailed reports a destination that took no copy, for a reason
+// copyError does not wrap. The source stays.
+var errArchiveCopyFailed = errors.New("archive copy failed")
+
+// contextReader reads from r until ctx ends, and returns the context's error
+// from then on. An error of r stays too, so a caller that reads on after one
+// never takes the rest for the end of the data.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+	err error
+}
+
+// Read implements io.Reader.
+func (c *contextReader) Read(p []byte) (int, error) {
+	if c.err == nil {
+		c.err = c.ctx.Err()
+	}
+	if c.err != nil {
+		return 0, c.err
+	}
+	n, err := c.r.Read(p)
+	c.err = err
+	return n, err
+}
+
+// ArchiveIfUnmodified moves key to destination if its LastModified still
+// equals lastModified: it copies the object with its metadata, reads the copy
+// back, and removes the object only when both have the same SHA-256 and the
+// destination still has the custom metadata. A destination that stores no
+// metadata takes only objects without an encryption key ID, since that ID is
+// needed to decrypt the copy. It returns an error that
+// wraps common.ErrObjectChanged when the object was replaced or updated since,
+// common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
+// destination cannot be read back or the platform has no store lock; nothing
+// is copied then. After any error the object stays.
+//
+// No lock is held while the destination works. An object replaced during the
+// copy stays, the destination holds the revision named by lastModified, and
+// the call returns nil.
+func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	if err := l.validateKey(key); err != nil {
+		return err
+	}
+	if destination == nil {
+		return common.ErrArchiveDestinationNil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return l.archiveRevision(ctx, key, lastModified, destination)
+}
+
+// archiveRevision archives the revision of key last modified at judged. The
+// key's lock and the exclusive store lock are held to open that revision, and
+// again to remove it, but not in between. Writers publish by rename, so the
+// open file is the judged revision whatever is written to key meanwhile.
+func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Time, destination common.Archiver) error {
+	readBack, err := readBackOf(destination)
+	if err != nil {
+		return err
+	}
+	file, metadata, err := l.openRevision(ctx, key, judged)
+	if err != nil {
+		return err
+	}
+	// The file stays open until the source is removed or kept: its inode
+	// cannot pass to another file, so os.SameFile is exact.
+	defer func() { _ = file.Close() }()
+
+	if err := l.copyRevision(ctx, key, file, metadata, destination, readBack); err != nil {
+		return err
+	}
+	return l.removeRevision(ctx, key, judged, file)
+}
+
+// lockRevision takes the key's lock and then the exclusive store lock. An
+// error taking the store lock is a storeLockError.
+func (l *Local) lockRevision(ctx context.Context, key string) (release func(), err error) {
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	releaseStore, err := lockStoreFile(l, ctx, true)
+	if err != nil {
+		unlock()
+		return nil, &storeLockError{key: key, err: err}
+	}
+	return func() {
+		releaseStore()
+		unlock()
+	}, nil
+}
+
+// openRevision opens the data file of key if it is still the revision last
+// modified at judged, and returns the metadata that revision is archived with.
+func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) (*os.File, *common.Metadata, error) {
+	release, err := l.lockRevision(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer release()
+	if l.underStoreLock != nil {
+		l.underStoreLock(key)
+	}
+	if err := l.checkRevision(key, judged); err != nil {
+		return nil, nil, err
+	}
+	metadata, err := l.loadMetadata(key)
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		// An object without a sidecar has no metadata to lose.
+		metadata, err = &common.Metadata{}, nil
+	}
+	if err != nil {
+		return nil, nil, &sidecarError{err: err}
+	}
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, nil, err
+	}
+	file, err := root.Open(rootName(key))
+	if err != nil {
+		return nil, nil, err
+	}
+	return file, archivedMetadata(metadata), nil
+}
+
+// keptOpen is a file that its reader cannot close: Close does nothing, and
+// the owner of the file closes it.
+type keptOpen struct{ *os.File }
+
+// Close implements io.Closer.
+func (keptOpen) Close() error { return nil }
+
+// copyRevision sends the open file and its metadata to destination, reads the
+// copy back and compares the SHA-256 of both and the custom metadata. It leaves
+// the file open.
+func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+	writer, writes := destination.(metadataWriter)
+	metadataBack, reads := destination.(metadataReader)
+	if metadata.Custom[encryptionKeyID] != "" && (!writes || !reads) {
+		return fmt.Errorf("%w: %s: destination %T cannot store the ID of the key that decrypts it and give it back",
+			errArchiveNotVerified, key, destination)
+	}
+
+	reader, err := l.objectReader(ctx, key, keptOpen{file})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reader.Close() }()
+
+	sent := sha256.New()
+	source := io.TeeReader(&contextReader{ctx: ctx, r: reader}, sent)
+	if writes {
+		// The destination may add entries of its own to what it is given.
+		given := *metadata
+		given.Custom = maps.Clone(metadata.Custom)
+		err = writer.PutWithMetadata(ctx, key, source, &given)
+	} else {
+		err = destination.Put(key, source)
+	}
+	if err == nil {
+		// What Put left unread belongs to the revision: with it in the sum,
+		// a destination that stopped early cannot match. A read error Put
+		// did not report comes up here.
+		_, err = io.Copy(io.Discard, source)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return copyError(key, err)
+	}
+
+	stored := sha256.New()
+	err = readCopy(ctx, key, readBack, stored)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		// The cause is in the message only: the destination's
+		// common.ErrKeyNotFound says nothing about the source.
+		return fmt.Errorf("%w: %s: reading it back: %v", errArchiveNotVerified, key, err)
+	}
+	if !bytes.Equal(sent.Sum(nil), stored.Sum(nil)) {
+		return fmt.Errorf("%w: %s: its SHA-256 differs from that of the object", errArchiveNotVerified, key)
+	}
+	if !writes || !reads {
+		return nil
+	}
+	return verifyCustom(ctx, key, metadata.Custom, metadataBack)
+}
+
+// verifyCustom returns nil when the destination gives back every entry of sent
+// for key. Some destinations change the case of names, which is no loss, except
+// for the encryption entries: their reader looks for the exact name.
+func verifyCustom(ctx context.Context, key string, sent map[string]string, destination metadataReader) error {
+	if len(sent) == 0 {
+		return nil
+	}
+	stored, err := destination.GetMetadata(ctx, key)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		// As for the data, the cause is in the message only.
+		return fmt.Errorf("%w: %s: reading its metadata back: %v", errArchiveNotVerified, key, err)
+	}
+	if stored == nil {
+		stored = &common.Metadata{}
+	}
+	folded := make(map[string]string, len(stored.Custom))
+	for name, value := range stored.Custom {
+		folded[strings.ToLower(name)] = value
+	}
+	for name, value := range sent {
+		got, ok := stored.Custom[name]
+		if !ok && !strings.HasPrefix(name, encryptionPrefix) {
+			got, ok = folded[strings.ToLower(name)]
+		}
+		if !ok || got != value {
+			return fmt.Errorf("%w: %s: the destination did not keep its metadata entry %q", errArchiveNotVerified, key, name)
+		}
+	}
+	return nil
+}
+
+// copyError reports a failed copy of key. It wraps err, except where err would
+// be taken for an answer about the source or this store: that cause is in the
+// message only.
+func copyError(key string, err error) error {
+	for _, answer := range []error{common.ErrObjectChanged, common.ErrKeyNotFound, common.ErrNotSupported, common.ErrUnavailable} {
+		if errors.Is(err, answer) {
+			return fmt.Errorf("%w: %s: %v", errArchiveCopyFailed, key, err)
+		}
+	}
+	return fmt.Errorf("archiving %s: %w", key, err)
+}
+
+// readCopy writes what the destination stored for key to w, to the end.
+func readCopy(ctx context.Context, key string, readBack archiveReadBack, w io.Writer) error {
+	stored, err := readBack.GetWithContext(ctx, key)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(w, &contextReader{ctx: ctx, r: stored})
+	return errors.Join(err, stored.Close())
+}
+
+// removeRevision deletes key after its copy was verified, if its data file is
+// still the open file and its age is still judged. Otherwise the store holds a
+// replacement, which stays.
+func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time, file *os.File) error {
+	release, err := l.lockRevision(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := l.checkRevision(key, judged); err != nil {
+		if revisionGone(err) {
 			return nil
 		}
-		_ = fs.WalkDir(root.FS(), ".", walkFn)
+		return err
 	}
+	root, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	opened, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := root.Stat(rootName(key))
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, current) {
+		return nil
+	}
+	return l.deleteLocked(key)
 }

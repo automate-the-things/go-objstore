@@ -18,6 +18,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
+	"time"
 )
 
 var (
@@ -73,6 +75,10 @@ var (
 	// ErrKeyNotFound is returned when a key is not found in storage.
 	ErrKeyNotFound = errors.New("key not found")
 
+	// ErrObjectChanged is returned by a conditional operation when the object
+	// was replaced or updated after the revision the caller observed.
+	ErrObjectChanged = errors.New("object changed since it was observed")
+
 	// ErrMetadataNotFound is returned when metadata is not found for a key.
 	ErrMetadataNotFound = errors.New("metadata not found for key")
 
@@ -86,6 +92,12 @@ var (
 
 	// ErrDestinationTypeRequired is returned when destination_type is required for archive action.
 	ErrDestinationTypeRequired = errors.New("destination_type required for archive action")
+
+	// ErrInvalidRetention is returned when a lifecycle policy's retention is
+	// zero, negative or too long for a time.Duration. Such a policy would
+	// expire every object under its prefix on the next pass.
+	ErrInvalidRetention = fmt.Errorf("lifecycle policy retention must be greater than zero and at most %d seconds: %w",
+		int64(math.MaxInt64/time.Second), ErrInvalidArgument)
 
 	// Replication policy errors
 

@@ -348,9 +348,23 @@ func (c *RESTClient) Archive(ctx context.Context, key, destinationType string, d
 
 // AddPolicy adds a lifecycle policy
 func (c *RESTClient) AddPolicy(ctx context.Context, policy common.LifecyclePolicy) error {
+	// No wire message carries the ProviderOnly mark, so the server could not
+	// refuse such a policy itself.
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
+	if err := requireWholeSeconds(policy.Retention); err != nil {
+		return err
+	}
+
 	url := fmt.Sprintf("%s/api/v1/policies", c.baseURL)
 
-	data, err := json.Marshal(policy)
+	data, err := json.Marshal(map[string]any{
+		"id":                policy.ID,
+		"prefix":            policy.Prefix,
+		"retention_seconds": int64(policy.Retention.Seconds()),
+		"action":            policy.Action,
+	})
 	if err != nil {
 		return err
 	}

@@ -121,6 +121,31 @@ func (m *MockStorage) DeleteWithContext(ctx context.Context, key string) error {
 	return nil
 }
 
+// ArchiveIfUnmodified implements common.ConditionalArchiver, the only archive a
+// lifecycle pass makes.
+func (m *MockStorage) ArchiveIfUnmodified(_ context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	if _, exists := m.objects[key]; !exists {
+		return common.ErrKeyNotFound
+	}
+	if m.metadata[key] == nil || !m.metadata[key].LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.Archive(key, destination)
+}
+
+// DeleteIfUnmodified implements common.ConditionalDeleter, the only delete a
+// lifecycle pass makes.
+func (m *MockStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	_, exists := m.objects[key]
+	if !exists {
+		return common.ErrKeyNotFound
+	}
+	if m.metadata[key] == nil || !m.metadata[key].LastModified.Equal(lastModified) {
+		return common.ErrObjectChanged
+	}
+	return m.DeleteWithContext(ctx, key)
+}
+
 func (m *MockStorage) Exists(ctx context.Context, key string) (bool, error) {
 	_, ok := m.objects[key]
 	return ok, nil

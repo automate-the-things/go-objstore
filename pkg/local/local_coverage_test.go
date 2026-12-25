@@ -243,10 +243,10 @@ func TestWriteFileAtomic_SyncError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// saveMetadata – MkdirAll failure path (76.5 %)
+// stageMetadata – MkdirAll failure path (76.5 %)
 // ---------------------------------------------------------------------------
 
-func TestLocal_SaveMetadata_MkdirFails(t *testing.T) {
+func TestLocal_StageMetadata_MkdirFails(t *testing.T) {
 	if os.Getuid() == 0 {
 		t.Skip("cannot test permission errors as root")
 	}
@@ -255,7 +255,7 @@ func TestLocal_SaveMetadata_MkdirFails(t *testing.T) {
 	s := newConfigured(t, dir)
 
 	// Put a file at a path whose parent is a file (not a dir), so that
-	// os.MkdirAll inside saveMetadata fails.
+	// os.MkdirAll inside stageMetadata fails.
 	blockingFile := filepath.Join(dir, "block")
 	if err := os.WriteFile(blockingFile, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
@@ -421,8 +421,8 @@ func TestLocal_DeleteWithContext_NoMetadata(t *testing.T) {
 func TestLocal_Configure_RunLifecycle_PersistentManager(t *testing.T) {
 	dir := t.TempDir()
 	s := new(Local)
-	// runLifecycle with a persistent manager: the goroutine is NOT started
-	// (only the in-memory manager supports Run).  Must succeed without panic.
+	// runLifecycle with a persistent manager starts the scheduled pass,
+	// which Close stops.
 	err := s.Configure(map[string]string{
 		"path":                 dir,
 		"lifecycleManagerType": "persistent",
@@ -432,6 +432,9 @@ func TestLocal_Configure_RunLifecycle_PersistentManager(t *testing.T) {
 		t.Fatalf("Configure: %v", err)
 	}
 	defer s.Close()
+	if s.lifecycleCancel == nil {
+		t.Fatal("expected the scheduled lifecycle pass to start with the persistent manager")
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -459,7 +462,7 @@ func TestLifecycle_Process_WalkError(t *testing.T) {
 	if err := s.AddPolicy(common.LifecyclePolicy{
 		ID:        "wp",
 		Prefix:    "sub/",
-		Retention: 0,
+		Retention: 1,
 		Action:    "delete",
 	}); err != nil {
 		t.Fatal(err)
@@ -590,7 +593,10 @@ func TestLocal_Configure_PersistentManagerError(t *testing.T) {
 	// Write an invalid JSON policy file so that load() inside
 	// NewPersistentLifecycleManager returns a non-ErrNotExist error.
 	policyFile := "bad-policies.json"
-	policyPath := filepath.Join(dir, policyFile)
+	policyPath := filepath.Join(dir, common.LifecyclePolicyDir, policyFile)
+	if err := os.MkdirAll(filepath.Dir(policyPath), 0750); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(policyPath, []byte("{invalid json{{"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -914,38 +920,24 @@ func TestLocal_ListWithOptions_PrefixFilter(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// saveMetadata – nil metadata early-return (internal; triggered by direct call)
+// stageMetadata – validateKey error path (line 730)
 // ---------------------------------------------------------------------------
 
-func TestLocal_SaveMetadata_NilMetadataInternal(t *testing.T) {
+func TestLocal_StageMetadata_InvalidKey(t *testing.T) {
 	dir := t.TempDir()
 	s := newConfigured(t, dir)
 
-	// saveMetadata returns nil immediately when metadata is nil.
-	if err := s.saveMetadata("some/key.txt", nil); err != nil {
-		t.Fatalf("saveMetadata(nil): %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// saveMetadata – validateKey error path (line 730)
-// ---------------------------------------------------------------------------
-
-func TestLocal_SaveMetadata_InvalidKey(t *testing.T) {
-	dir := t.TempDir()
-	s := newConfigured(t, dir)
-
-	err := s.saveMetadata("../escape.txt", &common.Metadata{ContentType: "text/plain"})
+	_, err := s.stageMetadata("../escape.txt", &common.Metadata{ContentType: "text/plain"})
 	if err == nil {
-		t.Fatal("expected validateKey error in saveMetadata")
+		t.Fatal("expected validateKey error in stageMetadata")
 	}
 }
 
 // ---------------------------------------------------------------------------
-// saveMetadata – MkdirAll fails (parent is a regular file)
+// stageMetadata – MkdirAll fails (parent is a regular file)
 // ---------------------------------------------------------------------------
 
-func TestLocal_SaveMetadata_MkdirAllFails(t *testing.T) {
+func TestLocal_StageMetadata_MkdirAllFails(t *testing.T) {
 	dir := t.TempDir()
 	s := newConfigured(t, dir)
 
@@ -957,9 +949,9 @@ func TestLocal_SaveMetadata_MkdirAllFails(t *testing.T) {
 
 	// The key "blocker/k.txt" needs its parent to be a directory, but
 	// "blocker" is already a file, so os.MkdirAll must fail.
-	err := s.saveMetadata("blocker/k.txt", &common.Metadata{ContentType: "text/plain"})
+	_, err := s.stageMetadata("blocker/k.txt", &common.Metadata{ContentType: "text/plain"})
 	if err == nil {
-		t.Fatal("expected error when MkdirAll fails in saveMetadata")
+		t.Fatal("expected error when MkdirAll fails in stageMetadata")
 	}
 }
 

@@ -380,3 +380,11 @@ func TestHasChanged_DestinationOlder(t *testing.T) {
 		t.Error("expected hasChanged to return false when destination is newer")
 	}
 }
+
+// TestHasChanged_UnknownSource checks that an object whose source metadata is
+// unknown counts as changed.
+func TestHasChanged_UnknownSource(t *testing.T) {
+	if !hasChanged(nil, &common.Metadata{Size: 100}) {
+		t.Error("expected hasChanged to return true when the source metadata is unknown")
+	}
+}

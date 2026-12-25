@@ -53,12 +53,48 @@ type encryptedStorage struct {
 // parts do not join into such a stream. It therefore offers neither
 // MultipartUploader nor BucketManager, whatever the wrapped storage offers,
 // and the facade reports ErrNotSupported for a wrapped backend.
+//
+// The result is a ConditionalDeleter or a ConditionalArchiver exactly when
+// underlying is, so a caller's type assertion on the wrapper gives the answer
+// of the wrapped storage. The conditional calls go to it unchanged.
 func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) Storage {
-	return &encryptedStorage{
+	e := &encryptedStorage{
 		underlying:       underlying,
 		encrypterFactory: encrypterFactory,
 		defaultKeyID:     encrypterFactory.DefaultKeyID(),
 	}
+	deleter, deletes := underlying.(ConditionalDeleter)
+	archiver, archives := underlying.(ConditionalArchiver)
+	switch {
+	case deletes && archives:
+		return &encryptedDeleterArchiver{encryptedStorage: e, ConditionalDeleter: deleter, ConditionalArchiver: archiver}
+	case deletes:
+		return &encryptedDeleter{encryptedStorage: e, ConditionalDeleter: deleter}
+	case archives:
+		return &encryptedArchiver{encryptedStorage: e, ConditionalArchiver: archiver}
+	default:
+		return e
+	}
+}
+
+// encryptedDeleter is the wrapper of a storage that deletes conditionally. The
+// embedded interface holds the wrapped storage and shows that one method only.
+type encryptedDeleter struct {
+	*encryptedStorage
+	ConditionalDeleter
+}
+
+// encryptedArchiver is the wrapper of a storage that archives conditionally.
+type encryptedArchiver struct {
+	*encryptedStorage
+	ConditionalArchiver
+}
+
+// encryptedDeleterArchiver is the wrapper of a storage that does both.
+type encryptedDeleterArchiver struct {
+	*encryptedStorage
+	ConditionalDeleter
+	ConditionalArchiver
 }
 
 // Configure passes the settings and the credential handles through to the

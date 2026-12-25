@@ -252,6 +252,31 @@ func (m *Memory) DeleteWithContext(ctx context.Context, key string) error {
 	return nil
 }
 
+// DeleteIfUnmodified deletes key only if its LastModified still equals
+// lastModified, checked and deleted under the same lock. It implements
+// common.ConditionalDeleter.
+func (m *Memory) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if err := m.validateKey(key); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	obj, exists := m.objects[key]
+	if !exists {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if !obj.metadata.LastModified.Equal(lastModified) {
+		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+	}
+	delete(m.objects, key)
+	return nil
+}
+
 // Exists checks if an object exists in the backend.
 func (m *Memory) Exists(ctx context.Context, key string) (bool, error) {
 	if err := m.validateKey(key); err != nil {
