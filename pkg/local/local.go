@@ -1340,10 +1340,10 @@ func syncDir(root *os.Root, dir string) error {
 }
 
 // writeObjectAndMetadata replaces the data file of key and its sidecar as
-// one version: the data and the sidecar are both staged first, so a write,
-// validation or marshal failure leaves the old version untouched. Then the
-// sidecar is published and the data after it; if the data cannot be
-// published the old sidecar is put back. So the stored at-rest key ID always
+// one version: the data, the sidecar and a copy of the old sidecar are staged
+// first, so a write, validation or marshal failure leaves the old version
+// untouched. Then the sidecar is published and the data after it; if the data
+// cannot be published the old sidecar is put back. So the stored at-rest key ID always
 // belongs to the bytes on disk (#243). metadataFor builds the metadata from
 // the size and modification time of the staged data. The caller holds the
 // key's lock.
@@ -1383,7 +1383,21 @@ func (l *Local) writeObjectAndMetadata(root *os.Root, key string, write func(io.
 	}
 	defer sidecar.discard()
 
+	// The copy that a rollback puts back is staged before anything is
+	// replaced: a rollback that had to write a new file could fail for lack
+	// of space and leave the old data beside the new metadata.
 	old, oldErr := root.ReadFile(sidecar.name)
+	var undo *stagedFile
+	if oldErr == nil {
+		undo, err = stageAtomic(root, &l.pruneMu, sidecar.name, 0600, true, func(w io.Writer) error {
+			_, werr := w.Write(old)
+			return werr
+		})
+		if err != nil {
+			return nil, err
+		}
+		defer undo.discard()
+	}
 	if err := sidecar.publish(); err != nil {
 		return nil, err
 	}
@@ -1393,10 +1407,9 @@ func (l *Local) writeObjectAndMetadata(root *os.Root, key string, write func(io.
 		var undoErr error
 		switch {
 		case oldErr == nil:
-			undoErr = writeFileAtomic(root, sidecar.name, 0600, func(w io.Writer) error {
-				_, werr := w.Write(old)
-				return werr
-			})
+			if undoErr = undo.publish(); undoErr == nil {
+				undoErr = syncDir(root, filepath.Dir(name))
+			}
 		case errors.Is(oldErr, fs.ErrNotExist):
 			if rerr := root.Remove(sidecar.name); !errors.Is(rerr, fs.ErrNotExist) {
 				undoErr = rerr
