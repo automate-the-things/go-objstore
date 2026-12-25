@@ -39,9 +39,13 @@ Its only first-party dependency is go-enclave.
 ## Next
 
 - **storage-interface** — every provider behaves the same: metadata on put, a failed put leaves no object, delimiter listing — [#329](../../issues/329) — open
+- **backup-agent** — prune and verify refuse a repository under a lifecycle policy; the service runs verify on a schedule — [#384](../../issues/384) — open
+- **object-versioning** — earlier versions of an object kept, listed, restored and expired, with a retention floor nobody can go under — [#364](../../issues/364) — open
 
 ## Later
 
+- **storage-interface** — an optional capability reads a byte range of an object on every provider — [#382](../../issues/382) — open
+- **lifecycle** — lifecycle and replication policies kept through a store the embedding application supplies — [#383](../../issues/383) — open
 - **lifecycle-keep-newest** — expiry by age never deletes the newest N backup sets of a prefix, on every backend or refused — [#367](../../issues/367) — open
 - **object-catalog** — one record per object with its copies, rules, key id and queries; lifecycle, replication, verify and re-encrypt act on it; records kept through a store the embedder supplies — [#342](../../issues/342) — open
 - **qrdb-storage-provider** — go-objstore backends serve as a go-qrdb backend storage provider, configured per backend by go-quicbaas; waits on a Software-seated lane (P2) — [#329](../../issues/329) — open
