@@ -1,184 +1,59 @@
 # Using Storage Backends
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Practical guide for using different storage backends.
+Backend types, the build tag that compiles each one in, and how to pass settings and credentials. Every optional setting is in [../configuration/storage-backends.md](../configuration/storage-backends.md).
 
-## Backend Selection
+## Types
 
-Choose a backend based on requirements:
+| Type | Store | Build tag | Required settings | Credentials |
+|---|---|---|---|---|
+| `local` | Directory on the host | none | `path` | none |
+| `memory` | Process memory, lost on exit | none | none | none |
+| `s3` | Amazon S3 or an S3-compatible endpoint | `awss3` | `bucket`; `region` | `Key` and `Secret`, or the AWS default chain when both are unset |
+| `gcs` | Google Cloud Storage | `gcpstorage` | `bucket` | Application Default Credentials |
+| `azure` | Azure Blob Storage | `azureblob` | `accountName`, `containerName` | `Secret` holds the storage account key |
 
-### Local Filesystem
-Best for:
-- Development and testing
-- Single-machine deployments
-- Fast local access
-- No cloud dependencies
+Archive destinations are write-only and cannot serve as a primary backend:
 
-Limitations:
-- No redundancy
-- Limited scalability
-- Machine-specific storage
+| Type | Store | Build tag | Required settings | Credentials |
+|---|---|---|---|---|
+| `local` | Directory on the host | none | `path` | none |
+| `glacier` | Amazon S3 Glacier vault | `glacier` | `vaultName`; `region` | AWS default chain |
+| `azurearchive` | Azure Blob archive tier | `azurearchive` | `accountName`, `containerName` | `Secret` holds the storage account key |
 
-### Amazon S3
-Best for:
-- Production deployments on AWS
-- High durability requirements
-- Large-scale storage
-- Integration with AWS services
+A type whose tag is absent from the build is an unknown backend at run time. `make build-cli` and `make build-server` compile every type in; a plain `go build` compiles `local` and `memory` only.
 
-Considerations:
-- Network latency
-- AWS costs
-- S3-specific features
-- Credential management
+For an S3-compatible, path-style store, use `s3` with `endpoint` and `forcePathStyle` set to `true`.
 
-### Google Cloud Storage
-Best for:
-- Production deployments on GCP
-- Integration with Google services
-- Global distribution
-- Strong consistency
+## Create a backend
 
-Considerations:
-- GCP credential setup
-- Network egress costs
-- Storage class selection
-- Regional availability
+```go
+import (
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
+)
 
-### Azure Blob Storage
-Best for:
-- Production deployments on Azure
-- Integration with Azure services
-- Enterprise environments
-- Hybrid cloud scenarios
+storage, err := factory.NewStorage("s3", map[string]string{
+	"region": "us-east-1",
+	"bucket": "example-bucket",
+}, common.Credentials{})
+```
 
-Considerations:
-- Authentication methods
-- Access tier selection
-- Network costs
-- Consistency model
+Credentials go in `common.Credentials`, whose `Key` and `Secret` hold protected memory. A credential in the settings map is an error.
 
-## Common Patterns
+## Several backends
 
-### Development vs Production
-Use local backend for development, cloud backend for production. Switch backends through configuration without code changes.
+```go
+err := objstore.Initialize(&objstore.FacadeConfig{
+	BackendConfigs: map[string]objstore.BackendConfig{
+		"hot":  {Type: "s3", Settings: map[string]string{"region": "us-east-1", "bucket": "example-hot"}},
+		"cold": {Type: "local", Settings: map[string]string{"path": "/srv/cold"}},
+	},
+	DefaultBackend: "hot",
+})
+err = objstore.PutWithContext(ctx, "cold:reports/2026.csv", reader)
+```
 
-### Multi-Backend Applications
-Use different backends for different purposes:
-- Hot data in S3/GCS/Azure
-- Archives in Glacier/Archive tier
-- Local cache for frequently accessed objects
-- Development local, production cloud
-
-### Testing Strategy
-- Unit tests with local backend
-- Integration tests with cloud backend
-- Use cloud emulators for CI/CD
-- Mock backends for isolated testing
-
-## Performance Optimization
-
-### Connection Pooling
-Configure connection pool sizes based on expected load. Larger pools for high-concurrency applications.
-
-### Retry Strategy
-Configure retries with exponential backoff for transient failures. Balance between resilience and latency.
-
-### Timeout Configuration
-Set timeouts appropriate for object sizes:
-- Short timeouts for small objects
-- Longer timeouts for large uploads/downloads
-- Consider network conditions
-
-### Batch Operations
-Group related operations to reduce round trips. Use list operations efficiently with pagination.
-
-## Credential Management
-
-### Development
-Use local credentials files or environment variables for development convenience.
-
-### Production
-Prefer cloud-native IAM:
-- AWS IAM roles
-- GCP service accounts
-- Azure managed identities
-
-Never hardcode credentials in source code or configuration files.
-
-### Secret Management
-Use secret management services:
-- AWS Secrets Manager
-- GCP Secret Manager
-- Azure Key Vault
-- HashiCorp Vault
-
-## Migration Between Backends
-
-### Planning
-- Assess data volume
-- Estimate transfer time
-- Plan for downtime or dual-write period
-- Verify application compatibility
-
-### Execution
-- Start with small subset for validation
-- Use batch transfer tools
-- Verify data integrity
-- Update application configuration
-- Monitor for issues
-
-### Rollback Strategy
-- Maintain old backend during transition
-- Keep configuration for quick rollback
-- Test rollback procedure
-- Document recovery steps
-
-## Monitoring and Observability
-
-### Metrics to Track
-- Operation latency
-- Error rates
-- Throughput
-- Storage usage
-- Cost trends
-
-### Logging
-- Enable request logging
-- Log errors with context
-- Include timing information
-- Use structured logging
-
-### Alerting
-- Set alerts for error rate thresholds
-- Monitor latency SLAs
-- Track storage quota usage
-- Alert on backup failures
-
-## Troubleshooting
-
-### Connection Issues
-- Verify network connectivity
-- Check firewall rules
-- Validate credentials
-- Review endpoint configuration
-
-### Performance Problems
-- Check network bandwidth
-- Review connection pool settings
-- Monitor backend latency
-- Look for throttling
-
-### Authentication Failures
-- Verify credentials
-- Check IAM permissions
-- Review credential expiration
-- Validate scopes and roles
-
-### Data Consistency
-- Understand consistency model
-- Handle eventual consistency
-- Use appropriate read-after-write patterns
-- Implement retry logic
+A key without a backend name goes to `DefaultBackend`. The key-reference rules are in [engineering.md](engineering.md).
