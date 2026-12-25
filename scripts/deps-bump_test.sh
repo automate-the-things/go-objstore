@@ -36,6 +36,7 @@ extra=example.com/extra
 held=example.com/held
 needs=example.com/needs
 newgo=example.com/newgo
+link=example.com/link
 goroot=$(go env GOROOT)
 gocache=$(go env GOCACHE)
 tree=$tmp/tree
@@ -160,7 +161,14 @@ real . go run "$tmp/publish/main.go" "$tmp/proxy" \
 	"$own@v1.0.0" "$own@v1.1.0" "$third@v1.0.0" "$third@v1.1.0" \
 	"$extra@v1.0.0" "$extra@v1.1.0" "$chain@v1.0.0" "$chain@v1.1.0=$extra@v1.0.0" \
 	"$held@v1.0.0" "$held@v1.1.0" "$needs@v1.0.0=$held@v1.0.0" "$needs@v1.1.0=$held@v1.1.0" \
-	"$newgo@v1.0.0" "$newgo@v1.1.0,1.26.1"
+	"$newgo@v1.0.0" "$newgo@v1.1.0,1.26.1" \
+	"${link}1@v1.0.0" "${link}1@v1.1.0=${link}2@v1.0.0" \
+	"${link}2@v1.0.0" "${link}2@v1.1.0=${link}3@v1.0.0" \
+	"${link}3@v1.0.0" "${link}3@v1.1.0=${link}4@v1.0.0" \
+	"${link}4@v1.0.0" "${link}4@v1.1.0=${link}5@v1.0.0" \
+	"${link}5@v1.0.0" "${link}5@v1.1.0=${link}6@v1.0.0" \
+	"${link}6@v1.0.0" "${link}6@v1.1.0=${link}7@v1.0.0" \
+	"${link}7@v1.0.0" "${link}7@v1.1.0"
 check "the local module proxy is written" 0 $?
 
 # The new release of chain needs extra, at a version that is itself behind. The
@@ -204,6 +212,45 @@ bump
 check "$name" 0 $?
 expect "$name" "$tree/sub/go.mod" "$extra v1.1.0 // indirect"
 tidied "$name"
+
+# Each new release needs the next module, at a version that is itself behind.
+name="a chain of seven updates"
+module . "$root" "${link}1 v1.0.0"
+module sub "$root/sub" "$third v1.1.0"
+ready "$name"
+bump
+check "$name" 0 $?
+for n in 1 2 3 4 5 6 7; do
+	expect "$name" "$tmp/out" "deps-bump: .: $link$n v1.0.0 -> v1.1.0"
+done
+tidied "$name"
+real . sh "$here/deps-check.sh" . sub
+check "$name: deps-check passes after it" 0 $?
+
+# This deps-check.sh always finds one of two modules behind, in turn.
+name="a state that comes back"
+mkdir -p "$tmp/stub"
+cp "$here/deps-bump.sh" "$tmp/stub/"
+cat >"$tmp/stub/deps-check.sh" <<EOF
+#!/bin/sh
+[ "\$1" = --list ] || exec "$here/deps-check.sh" "\$@"
+echo "module ."
+if [ -e "$tmp/turn" ]; then
+	rm -f "$tmp/turn"
+	echo "behind . $own v1.0.0 v1.1.0"
+else
+	: >"$tmp/turn"
+	echo "behind . $third v1.0.0 v1.1.0"
+fi
+EOF
+chmod +x "$tmp/stub/deps-check.sh"
+module . "$root" "$third v1.0.0" "$own v1.0.0"
+module sub "$root/sub" "$inrepo"
+ready "$name"
+real . timeout 60 sh "$tmp/stub/deps-bump.sh" .
+check "$name" 1 $?
+expect "$name" "$tmp/err" "still behind after 2 rounds: behind . $third v1.0.0 v1.1.0"
+unchanged "$name"
 
 name="an update that needs a newer held module"
 module . "$root" "$third v1.0.0"

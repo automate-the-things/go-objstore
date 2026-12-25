@@ -13,7 +13,8 @@
 # that changes one of them fails.
 #
 # An update can add a requirement that is itself behind, so the check runs again
-# after each round of updates, until nothing is behind. The modules of the tree
+# after each round of updates, until nothing is behind. It fails when the same
+# requirements are behind at the same versions a second time. The modules of the tree
 # replace each other by directory, so a change in one can make another untidy:
 # go mod tidy runs in all of them until no go.mod or go.sum changes.
 #
@@ -142,7 +143,12 @@ while :; do
   moved=$(lost "$held_before" "$held")
   [ -z "$moved" ] || die "the update moves a held module or drops its hold: $moved"
   behind=$(printf '%s\n' "$state" | grep '^behind ') || break
-  [ "$rounds" -lt 5 ] || die "still behind after $rounds rounds of updates: $behind"
+  # One line for each state, to find it again as a whole.
+  seen=$(printf '%s\n' "$behind" | tr '\n' '|')
+  if [ "$rounds" -gt 0 ] && grep -qxF -e "$seen" "$work/seen"; then
+    die "the updates go round in a circle, still behind after $rounds rounds: $behind"
+  fi
+  printf '%s\n' "$seen" >>"$work/seen"
   rounds=$((rounds + 1))
 
   for dir in "$@"; do
