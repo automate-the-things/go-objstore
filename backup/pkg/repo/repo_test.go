@@ -2,7 +2,6 @@ package repo
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"reflect"
@@ -395,6 +394,49 @@ func TestFormat1Upgrade(t *testing.T) {
 	assertRepoError(t, err, ErrCorrupt)
 }
 
+func TestFormat1ChangeKey(t *testing.T) {
+	ctx := context.Background()
+	r, st := newRepo(t)
+	v1 := r.Config()
+	v1.Version = formatVersionV1
+	v1.Keys = nil
+	plain, _ := json.Marshal(v1)
+	sealed, err := r.keys.Seal(seal.TypeConfig, configID, seal.CompressionNone, plain)
+	if err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+	st.Replace(testPrefix+"/config", sealed)
+
+	o, err := Open(ctx, st, testPrefix, passphrase(t, "correct horse"))
+	if err != nil {
+		t.Fatalf("Open format 1: %v", err)
+	}
+	defer func() { _ = o.Close() }()
+	old := o.Slot()
+	// The first key change on a format 1 repository is a passwd: it
+	// succeeds, and the handle moves to the new slot.
+	newID, err := o.ChangeKey(ctx, passphrase(t, "new horse"))
+	if err != nil {
+		t.Fatalf("ChangeKey on format 1: %v", err)
+	}
+	if o.Slot() != newID || newID == old {
+		t.Fatalf("slot = %s, want the new slot %s", o.Slot(), newID)
+	}
+	if keys, err := o.Keys(ctx); err != nil || len(keys) != 1 || keys[0] != newID {
+		t.Fatalf("Keys = %v, %v; want only %s", keys, err, newID)
+	}
+	_, err = Open(ctx, st, testPrefix, passphrase(t, "correct horse"))
+	assertRepoError(t, err, ErrNoKey, ErrKeyRemoved)
+	u, err := Open(ctx, st, testPrefix, passphrase(t, "new horse"))
+	if err != nil {
+		t.Fatalf("Open with the new passphrase: %v", err)
+	}
+	defer func() { _ = u.Close() }()
+	if c := u.Config(); c.Version != formatVersion || c.Generation != 1 || len(c.Keys) != 1 {
+		t.Fatalf("upgraded config = %+v", c)
+	}
+}
+
 func TestFormat1OrphanKey(t *testing.T) {
 	ctx := context.Background()
 	r, st := newRepo(t)
@@ -412,7 +454,11 @@ func TestFormat1OrphanKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewDataKey: %v", err)
 	}
-	if err := st.Put(ctx, r.layout.Name(KindKey, sha256.Sum256(wrapped)), wrapped); err != nil {
+	orphan, err := newSlotID()
+	if err != nil {
+		t.Fatalf("newSlotID: %v", err)
+	}
+	if err := st.Put(ctx, r.layout.Name(KindKey, orphan), wrapped); err != nil {
 		t.Fatalf("Put orphan: %v", err)
 	}
 
