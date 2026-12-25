@@ -110,22 +110,55 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 		return err
 	}
 
-	// Create or update metadata
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
-	metadata.Size = int64(len(dataBytes))
-	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	obj := newObject(dataBytes, metadata)
 
 	m.mu.Lock()
-	m.objects[key] = &object{
-		data:     dataBytes,
-		metadata: metadata,
-	}
+	m.objects[key] = obj
 	m.mu.Unlock()
 
 	return nil
+}
+
+// PutIfAbsent stores an object only if key has none, see
+// common.ConditionalPutter. The check and the insert run under one hold of
+// the lock.
+func (m *Memory) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := m.validateKey(key); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	dataBytes, err := io.ReadAll(data)
+	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, taken := m.objects[key]; taken {
+		return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
+	}
+	// newObject writes to the caller's metadata, so it runs only for the
+	// creator that gets the key.
+	m.objects[key] = newObject(dataBytes, metadata)
+	return nil
+}
+
+// newObject returns the object to store for data. It fills in the size, the
+// modification time and the ETag of metadata, which may be nil.
+func newObject(data []byte, metadata *common.Metadata) *object {
+	if metadata == nil {
+		metadata = &common.Metadata{}
+	}
+	metadata.Size = int64(len(data))
+	metadata.LastModified = time.Now()
+	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	return &object{data: data, metadata: metadata}
 }
 
 // Get retrieves an object from the backend.
