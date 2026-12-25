@@ -18,7 +18,7 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
-	github.com/jeremyhahn/go-enclave v0.12.0-alpha // held: the move to the current go-enclave alpha is a separate change, #334
+	github.com/jeremyhahn/go-enclave v0.12.0-alpha // held: this row moves it to v0.12.0-alpha; every newer alpha comes with #334
 	github.com/quic-go/quic-go v0.66.0
 	github.com/sourcegraph/jsonrpc2 v0.2.5
 	github.com/spf13/cobra v1.10.2
