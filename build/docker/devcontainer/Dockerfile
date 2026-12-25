@@ -123,10 +123,15 @@ RUN --mount=type=secret,id=gomodauth \
     find /opt/go/mod/cache -type d -exec chmod a+w {} +
 
 # Pre-warm the build cache: the race-instrumented standard library, plain and
-# FIPS 140-3 (GOFIPS140=latest), then open it to every uid.
+# FIPS 140-3 (GOFIPS140=latest and the pinned v1.26.0, FIPS_MODULE in the
+# Makefile), then open it to every uid. The pinned build unpacks its module
+# below /opt/go/mod, so the permissions of the step above are set again.
 RUN set -eux; \
     go build -race std; \
     GOFIPS140=latest go build -race std; \
+    GOFIPS140=v1.26.0 go build -race std; \
+    chmod -R a+rX /opt/go/mod; \
+    find /opt/go/mod/cache -type d -exec chmod a+w {} +; \
     chmod -R a+rwX /gocache
 
 WORKDIR /src
