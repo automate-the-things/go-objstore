@@ -100,8 +100,8 @@ const (
 )
 
 // Seal compresses plaintext with c and seals it as an object of type t named
-// id. It fails with ErrUnknownType, ErrUnsupportedCompression, or
-// ErrKeysDestroyed after Close.
+// id. It fails with ErrUnknownType, ErrUnsupportedCompression or
+// ErrTooLarge, and with ErrKeysDestroyed after Close.
 func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte, error) {
 	const op = "seal"
 	key, err := k.keyFor(op, t)
@@ -112,8 +112,8 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	if len(payload) > maxPayload {
-		return nil, newError(op, ErrTooLarge, nil)
+	if err := checkPayload(op, len(payload)); err != nil {
+		return nil, err
 	}
 	aead, err := gcm.New(key)
 	if err != nil {
@@ -170,6 +170,15 @@ func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 		return nil, newError(op, ErrOpen, nil)
 	}
 	return decompress(op, Compression(header[offCompress]), payload)
+}
+
+// checkPayload fails with ErrTooLarge if one sealed object cannot hold a
+// payload of n bytes.
+func checkPayload(op string, n int) error {
+	if n > maxPayload {
+		return newError(op, ErrTooLarge, nil)
+	}
+	return nil
 }
 
 // additionalData binds the header and the object's ID.
