@@ -259,7 +259,6 @@ func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber
 		return common.PartInfo{}, err
 	}
 
-	previous, hadPrevious := loadPart(root, dir, partNumber)
 	rec := partRecord{ETag: etag, Size: size, Encrypted: enc != nil, File: file}
 	if enc != nil {
 		rec.KeyID = enc.KeyID()
@@ -268,16 +267,32 @@ func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber
 		_ = root.Remove(filepath.Join(dir, file))
 		return common.PartInfo{}, err
 	}
-	if err := writeJSONAtomic(root, partRecordPath(dir, partNumber), rec); err != nil {
-		if rerr := root.Remove(filepath.Join(dir, file)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-			err = errors.Join(err, fmt.Errorf("remove part %d: %w", partNumber, rerr))
-		}
+	if err := savePart(root, dir, partNumber, rec); err != nil {
 		return common.PartInfo{}, err
 	}
-	if hadPrevious && previous.File != file {
+	return common.PartInfo{PartNumber: partNumber, ETag: etag, Size: size}, nil
+}
+
+// savePart records the staged file rec.File as part n of the upload in dir and
+// removes the file of the part it replaces. If the record cannot be written,
+// rec.File is removed instead. If the record was replaced but not synced, both
+// files stay: the record names the new one, and after a crash the old record
+// may come back. The file left over goes away with the upload directory.
+func savePart(root *os.Root, dir string, n int, rec partRecord) error {
+	previous, hadPrevious := loadPart(root, dir, n)
+	if err := writeJSONAtomic(root, partRecordPath(dir, n), rec); err != nil {
+		if errors.Is(err, errNotSynced) {
+			return err
+		}
+		if rerr := root.Remove(filepath.Join(dir, rec.File)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove part %d: %w", n, rerr))
+		}
+		return err
+	}
+	if hadPrevious && previous.File != rec.File {
 		_ = root.Remove(filepath.Join(dir, previous.File))
 	}
-	return common.PartInfo{PartNumber: partNumber, ETag: etag, Size: size}, nil
+	return nil
 }
 
 // copyEncryptedPart writes the encrypted part to w. The plaintext goes straight
