@@ -52,7 +52,7 @@ These backends can only be used as archive destinations, not as primary storage:
 
 ## Atomic Create
 
-`common.ConditionalPutter` is an optional capability: `PutIfAbsent` stores an object and its metadata only when the key has no object, and returns `common.ErrAlreadyExists` otherwise. `local` is the only backend that has it. The encrypted wrapper of the facade does not. `objstore.PutIfAbsent` returns `common.ErrNotSupported` for a backend without it, before it reads the data.
+`common.ConditionalPutter` is an optional capability: `PutIfAbsent` stores an object and its metadata only when the key has no object, and returns `common.ErrAlreadyExists` otherwise. `local` and `memory` have it. The encrypted wrapper of the facade has it when the backend it wraps does. `objstore.PutIfAbsent` returns `common.ErrNotSupported` for a backend without it, before it reads the data.
 
 The servers use it for callers that may write but not overwrite: [auth](../configuration/auth.md#actions).
 
