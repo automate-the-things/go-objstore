@@ -55,6 +55,23 @@ func (m *memBlob) UploadFromReader(_ context.Context, r io.Reader) error {
 	return nil
 }
 
+func (m *memBlob) UploadWithMetadata(ctx context.Context, r io.Reader, _ azblob.BlobHTTPHeaders, _ map[string]string) error {
+	return m.UploadFromReader(ctx, r)
+}
+
+func (m *memBlob) NewReaderWithProperties(ctx context.Context) (io.ReadCloser, *BlobProperties, error) {
+	rc, err := m.NewReader(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	props, err := m.GetProperties(ctx)
+	if err != nil {
+		_ = rc.Close()
+		return nil, nil, err
+	}
+	return rc, props, nil
+}
+
 func (m *memBlob) NewReader(_ context.Context) (io.ReadCloser, error) {
 	if m.rdErr != nil {
 		return nil, m.rdErr
@@ -111,6 +128,85 @@ func (c memContainer) ListBlobsFlat(ctx context.Context, prefix string) ([]strin
 		}
 	}
 	return keys, nil
+}
+
+// mainShapedBlob has exactly the methods of main's exported BlobAPI, as a
+// BlobAPI written outside this module does. It embeds nothing: an embedded
+// interface would gain any method added to BlobAPI, and the assertion below
+// would hold whatever BlobAPI demands (#243).
+type mainShapedBlob struct{ blob *memBlob }
+
+var _ BlobAPI = mainShapedBlob{}
+
+func (m mainShapedBlob) UploadFromReader(ctx context.Context, r io.Reader) error {
+	return m.blob.UploadFromReader(ctx, r)
+}
+
+func (m mainShapedBlob) NewReader(ctx context.Context) (io.ReadCloser, error) {
+	return m.blob.NewReader(ctx)
+}
+
+func (m mainShapedBlob) Delete(ctx context.Context) error {
+	return m.blob.Delete(ctx)
+}
+
+func (m mainShapedBlob) GetProperties(ctx context.Context) (*BlobProperties, error) {
+	return m.blob.GetProperties(ctx)
+}
+
+func (m mainShapedBlob) SetMetadata(ctx context.Context, metadata map[string]string) error {
+	return m.blob.SetMetadata(ctx, metadata)
+}
+
+func (m mainShapedBlob) SetHTTPHeaders(ctx context.Context, headers azblob.BlobHTTPHeaders) error {
+	return m.blob.SetHTTPHeaders(ctx, headers)
+}
+
+type mainShapedContainer struct{ memContainer }
+
+func (c mainShapedContainer) NewBlockBlob(name string) BlobAPI {
+	if c.blobs[name] == nil {
+		c.blobs[name] = &memBlob{}
+	}
+	return mainShapedBlob{c.blobs[name]}
+}
+
+// TestBlobAPI_MainShapedFake: a BlobAPI with only main's methods still
+// satisfies the exported interface and serves Put, Get and Archive; a put
+// that must store metadata with the data is refused, not split in two
+// calls (#243).
+func TestBlobAPI_MainShapedFake(t *testing.T) {
+	a := &Azure{container: mainShapedContainer{memContainer{blobs: map[string]*memBlob{}}}}
+	ctx := context.Background()
+	if err := a.PutWithContext(ctx, "k", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	rc, err := a.GetWithContext(ctx, "k")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	got, _ := io.ReadAll(rc)
+	_ = rc.Close()
+	if string(got) != "data" {
+		t.Fatalf("get = %q", got)
+	}
+	dest := &memArchiver{}
+	if err := a.Archive("k", dest); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	md := &common.Metadata{Custom: map[string]string{"encryption_key_id": "k1"}}
+	if err := a.PutWithMetadata(ctx, "k", strings.NewReader("new"), md); !errors.Is(err, common.ErrNotSupported) {
+		t.Fatalf("put with metadata err = %v, want ErrNotSupported", err)
+	}
+}
+
+// memArchiver records the archived data.
+type memArchiver struct{ data []byte }
+
+func (m *memArchiver) Put(_ string, r io.Reader) error {
+	b, err := io.ReadAll(r)
+	m.data = b
+	return err
 }
 
 // mockManagementPoliciesClient mocks the ARM SDK ManagementPoliciesClient for testing
@@ -531,6 +627,21 @@ func TestAzure_Archive_Success(t *testing.T) {
 
 	if string(archived) != "archive me" {
 		t.Fatalf("Archive() archived data = %q, want %q", string(archived), "archive me")
+	}
+}
+
+// TestAzure_Archive_MetadataError: Archive reads the object's metadata (to
+// keep client-side encryption metadata on the copy, #243) and fails when it
+// cannot, without writing to the destination.
+func TestAzure_Archive_MetadataError(t *testing.T) {
+	c := memContainer{blobs: map[string]*memBlob{
+		"test.txt": {data: []byte("x"), propErr: errors.New("props failed")},
+	}}
+	a := &Azure{container: c}
+	wrote := false
+	archiver := archiverFunc(func(string, io.Reader) error { wrote = true; return nil })
+	if err := a.Archive("test.txt", archiver); err == nil || wrote {
+		t.Fatalf("Archive err = %v, wrote = %v; want error and no write", err, wrote)
 	}
 }
 

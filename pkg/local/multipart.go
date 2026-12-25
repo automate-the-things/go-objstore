@@ -58,7 +58,10 @@ type partRecord struct {
 	ETag      string `json:"etag"`
 	Size      int64  `json:"size"`
 	Encrypted bool   `json:"encrypted"`
-	File      string `json:"file"`
+	// KeyID is the at-rest key id the part was encrypted with; empty for
+	// parts staged before it was recorded (decrypted with the default key).
+	KeyID string `json:"key_id,omitempty"`
+	File  string `json:"file"`
 }
 
 func (l *Local) clock() time.Time {
@@ -256,20 +259,40 @@ func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber
 		return common.PartInfo{}, err
 	}
 
-	previous, hadPrevious := loadPart(root, dir, partNumber)
 	rec := partRecord{ETag: etag, Size: size, Encrypted: enc != nil, File: file}
+	if enc != nil {
+		rec.KeyID = enc.KeyID()
+	}
 	if err := ctx.Err(); err != nil {
 		_ = root.Remove(filepath.Join(dir, file))
 		return common.PartInfo{}, err
 	}
-	if err := writeJSONAtomic(root, partRecordPath(dir, partNumber), rec); err != nil {
-		_ = root.Remove(filepath.Join(dir, file))
+	if err := savePart(root, dir, partNumber, rec); err != nil {
 		return common.PartInfo{}, err
 	}
-	if hadPrevious && previous.File != file {
+	return common.PartInfo{PartNumber: partNumber, ETag: etag, Size: size}, nil
+}
+
+// savePart records the staged file rec.File as part n of the upload in dir and
+// removes the file of the part it replaces. If the record cannot be written,
+// rec.File is removed instead. If the record was replaced but not synced, both
+// files stay: the record names the new one, and after a crash the old record
+// may come back. The file left over goes away with the upload directory.
+func savePart(root *os.Root, dir string, n int, rec partRecord) error {
+	previous, hadPrevious := loadPart(root, dir, n)
+	if err := writeJSONAtomic(root, partRecordPath(dir, n), rec); err != nil {
+		if errors.Is(err, errNotSynced) {
+			return err
+		}
+		if rerr := root.Remove(filepath.Join(dir, rec.File)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove part %d: %w", n, rerr))
+		}
+		return err
+	}
+	if hadPrevious && previous.File != rec.File {
 		_ = root.Remove(filepath.Join(dir, previous.File))
 	}
-	return common.PartInfo{PartNumber: partNumber, ETag: etag, Size: size}, nil
+	return nil
 }
 
 // copyEncryptedPart writes the encrypted part to w. The plaintext goes straight
@@ -300,6 +323,7 @@ type partStream struct {
 	dir     string
 	parts   []partRecord
 	enc     common.Encrypter
+	decs    map[string]common.Encrypter // non-default part keys, by id
 	next    int
 	cur     io.Reader
 	closers []io.Closer
@@ -313,7 +337,11 @@ func (s *partStream) open(pr partRecord) error {
 	s.closers = append(s.closers, f)
 	s.cur = f
 	if pr.Encrypted {
-		rc, err := s.enc.Decrypt(s.ctx, f)
+		dec := s.enc
+		if d, ok := s.decs[pr.KeyID]; ok {
+			dec = d
+		}
+		rc, err := dec.Decrypt(s.ctx, f)
 		if err != nil {
 			return fmt.Errorf("decryption failed: %w", err)
 		}
@@ -391,14 +419,28 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		return err
 	}
 	ordered := make([]partRecord, 0, len(numbers))
+	// Parts staged before an at-rest key rotation decrypt with the key they
+	// were written under; resolve those up front so an unknown id fails
+	// before anything is written.
+	decs := make(map[string]common.Encrypter)
 	for _, n := range numbers {
-		if records[n].Encrypted && enc == nil {
+		pr := records[n]
+		if pr.Encrypted && enc == nil {
 			return errNoEncrypter
 		}
-		ordered = append(ordered, records[n])
+		if pr.Encrypted && pr.KeyID != "" && pr.KeyID != enc.KeyID() {
+			if _, ok := decs[pr.KeyID]; !ok {
+				dec, err := l.atRestEncrypterFactory.GetEncrypter(pr.KeyID)
+				if err != nil {
+					return fmt.Errorf("failed to get at-rest encrypter for part %d key id %q: %w", n, pr.KeyID, err)
+				}
+				decs[pr.KeyID] = dec
+			}
+		}
+		ordered = append(ordered, pr)
 	}
 
-	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: enc}
+	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: enc, decs: decs}
 	defer stream.closeCurrent()
 	var in io.Reader = stream
 	if enc != nil {
@@ -411,29 +453,26 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	}
 
 	name := rootName(key)
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, in)
-		size = n
-		return werr
-	}); err != nil {
-		return err
-	}
-
-	md := multipart.CloneMetadata(rec.Metadata)
-	md.Size = size
-	md.LastModified = time.Now()
-	if info, err := root.Stat(name); err == nil {
-		md.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
-	}
-	if enc != nil {
-		if md.Custom == nil {
-			md.Custom = make(map[string]string)
+	// Same per-key hold as PutWithMetadata: the data and its at-rest key ID
+	// are saved together (#243).
+	defer l.lockKey(name)()
+	md, err := l.writeObjectAndMetadata(root, key, func(w io.Writer) (int64, error) {
+		return io.Copy(w, in)
+	}, func(size int64, modTime time.Time) *common.Metadata {
+		md := multipart.CloneMetadata(rec.Metadata)
+		md.Size = size
+		md.LastModified = time.Now()
+		md.ETag = fmt.Sprintf("%d-%d", modTime.Unix(), size)
+		if enc != nil {
+			if md.Custom == nil {
+				md.Custom = make(map[string]string)
+			}
+			md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
+			md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
 		}
-		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
-		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
-	}
-	if err := l.saveMetadata(key, md); err != nil {
+		return md
+	})
+	if err != nil {
 		return err
 	}
 

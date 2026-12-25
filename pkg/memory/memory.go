@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"sort"
 	"strings"
 	"sync"
@@ -93,6 +94,13 @@ func (m *Memory) validateKey(key string) error {
 }
 
 // PutWithMetadata stores an object with associated metadata.
+// cloneMetadata returns a copy of md that shares no map with it.
+func cloneMetadata(md *common.Metadata) *common.Metadata {
+	c := *md
+	c.Custom = maps.Clone(md.Custom)
+	return &c
+}
+
 func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := m.validateKey(key); err != nil {
 		return err
@@ -118,10 +126,12 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
+	// Store a copy: the caller keeps its Metadata and Custom map, and a later
+	// change to them must not change the stored (or archived) key ID (#243).
 	m.mu.Lock()
 	m.objects[key] = &object{
 		data:     dataBytes,
-		metadata: metadata,
+		metadata: cloneMetadata(metadata),
 	}
 	m.mu.Unlock()
 
@@ -220,7 +230,7 @@ func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *commo
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
 
-	obj.metadata = metadata
+	obj.metadata = cloneMetadata(metadata)
 	return nil
 }
 
@@ -416,13 +426,33 @@ func (m *Memory) Archive(key string, destination common.Archiver) error {
 		return common.ErrArchiveDestinationNil
 	}
 
-	reader, err := m.Get(key)
-	if err != nil {
-		return err
+	// The archived copy keeps the object's client-side encryption metadata
+	// (or the archive is refused when the destination cannot store it). The
+	// data and the metadata are copied under one lock acquisition, so both
+	// belong to one put (#243).
+	m.mu.RLock()
+	obj, exists := m.objects[key]
+	var data []byte
+	var md *common.Metadata
+	if exists {
+		data = bytes.Clone(obj.data)
+		if obj.metadata != nil {
+			mdCopy := *obj.metadata
+			if obj.metadata.Custom != nil {
+				mdCopy.Custom = make(map[string]string, len(obj.metadata.Custom))
+				for k, v := range obj.metadata.Custom {
+					mdCopy.Custom[k] = v
+				}
+			}
+			md = &mdCopy
+		}
 	}
-	defer func() { _ = reader.Close() }()
+	m.mu.RUnlock()
+	if !exists {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
 
-	return destination.Put(key, reader)
+	return common.ArchiveCopy(context.TODO(), key, bytes.NewReader(data), md, destination)
 }
 
 // AddPolicy adds a new lifecycle policy.

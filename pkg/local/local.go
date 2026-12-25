@@ -63,6 +63,10 @@ type Local struct {
 	// root itself is safe for concurrent use.
 	rootMu sync.Mutex
 	root   *os.Root
+
+	// lockRoot is the absolute store directory the key locks are taken
+	// under (see lockKey), so every handle on one directory shares them.
+	lockRoot string
 }
 
 // fsRoot returns the store's root, opening it on first use for a Local built
@@ -160,6 +164,7 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		}
 	}
 	l.setRoot(root)
+	l.lockRoot = lockRootOf(l.path)
 
 	l.buckets = nil
 	if settings[settingBucketRoot] != "" {
@@ -347,41 +352,41 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		dataToWrite = encryptedData
 	}
 
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, dataToWrite)
-		size = n
-		return werr
-	}); err != nil {
-		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
-		return err
-	}
+	// Hold the key from the data write until its metadata is saved, so a
+	// concurrent put or UpdateMetadata cannot pair these bytes with another
+	// write's at-rest key ID (#243).
+	defer l.lockKey(name)()
 
-	// Create or update metadata
+	// The data and its sidecar are published together, after the metadata
+	// validates, so a failure leaves the old version and its key ID intact.
 	if metadata == nil {
 		metadata = &common.Metadata{}
 	}
-	metadata.Size = size
-	metadata.LastModified = time.Now()
-
-	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
-	if err == nil {
-		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
-	}
-
-	// Add at-rest encryption metadata if encrypted
-	// Use separate field names to avoid conflict with client-side DEK encryption
-	if encrypter != nil {
-		if metadata.Custom == nil {
-			metadata.Custom = make(map[string]string)
+	if metadata.Custom != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return err
 		}
-		metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
-		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
 	}
-
-	if err := l.saveMetadata(key, metadata); err != nil {
-		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
+	var size int64
+	if _, err := l.writeObjectAndMetadata(root, key, func(w io.Writer) (int64, error) {
+		return io.Copy(w, dataToWrite)
+	}, func(n int64, modTime time.Time) *common.Metadata {
+		size = n
+		metadata.Size = n
+		metadata.LastModified = time.Now()
+		metadata.ETag = fmt.Sprintf("%d-%d", modTime.Unix(), n)
+		// Add at-rest encryption metadata if encrypted. Separate field
+		// names avoid a conflict with client-side DEK encryption.
+		if encrypter != nil {
+			if metadata.Custom == nil {
+				metadata.Custom = make(map[string]string)
+			}
+			metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
+			metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
+		}
+		return metadata
+	}); err != nil {
+		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
 
@@ -433,27 +438,81 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	if err != nil {
 		return nil, err
 	}
+	file, md, err := l.openObject(root, key, l.atRestEncrypterFactory != nil)
+	if err != nil {
+		return nil, err
+	}
+	return l.readObject(ctx, key, file, md)
+}
+
+// openObject opens the data file of key and, when withMetadata is set,
+// loads its metadata (nil when the key has none). It holds the key's lock
+// while it does both, so the descriptor and the at-rest key ID come from one
+// put: a put renames its data into place and saves its metadata under the
+// same lock (#243).
+func (l *Local) openObject(root *os.Root, key string, withMetadata bool) (*os.File, *common.Metadata, error) {
 	name := rootName(key)
-	path := filepath.Join(l.path, name)
+	defer l.lockKey(name)()
 	file, err := root.Open(name)
 	if err != nil {
 		// Don't log "not found" errors - these are expected during initialization
 		// and should be handled by the caller. Only return a wrapped error.
 		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+			return nil, nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 		}
 		// Log actual unexpected errors
 		log.Printf("[LOCAL] ✗ GET '%s' failed: %v", key, err)
-		return nil, err
+		return nil, nil, err
 	}
+	if !withMetadata {
+		return file, nil, nil
+	}
+	md, err := l.loadMetadata(key)
+	if err != nil {
+		if errors.Is(err, common.ErrMetadataNotFound) {
+			return file, nil, nil
+		}
+		_ = file.Close()
+		return nil, nil, fmt.Errorf("failed to load metadata for at-rest key id: %w", err)
+	}
+	return file, md, nil
+}
+
+// readObject returns the plaintext of the data file opened by openObject,
+// decrypting it with the at-rest key md records. It takes ownership of file.
+// decryptedFile is a decrypt reader over an open object file; Close closes
+// both.
+type decryptedFile struct {
+	io.ReadCloser
+	file *os.File
+}
+
+func (d *decryptedFile) Close() error {
+	err := d.ReadCloser.Close()
+	if ferr := d.file.Close(); err == nil && !errors.Is(ferr, os.ErrClosed) {
+		err = ferr
+	}
+	return err
+}
+
+func (l *Local) readObject(ctx context.Context, key string, file *os.File, md *common.Metadata) (io.ReadCloser, error) {
+	name := rootName(key)
+	path := filepath.Join(l.path, name)
 
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
 	if l.atRestEncrypterFactory != nil {
+		var keyID string
+		if md != nil && md.Custom != nil {
+			keyID = md.Custom["at_rest_encryption_key_id"]
+		}
 		var err error
-		encrypter, err = l.atRestEncrypterFactory.GetEncrypter("")
+		encrypter, err = l.atRestEncrypterFactory.GetEncrypter(keyID)
 		if err != nil {
 			_ = file.Close()
+			if keyID != "" {
+				return nil, fmt.Errorf("failed to get at-rest encrypter for key id %q: %w", keyID, err)
+			}
 			return nil, fmt.Errorf("failed to get encrypter: %w", err)
 		}
 	}
@@ -465,16 +524,17 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 			_ = file.Close()
 			return nil, fmt.Errorf("decryption failed: %w", err)
 		}
-		// Note: file will be closed when decryptedData is closed
 		// Get file size for logging
-		info, err := root.Stat(name)
+		info, err := file.Stat()
 		if err == nil {
 			sizeStr := formatBytes(info.Size())
 			log.Printf("[LOCAL] ✓ GET '%s' ← %s (%s, decrypted)", key, path, sizeStr)
 		} else {
 			log.Printf("[LOCAL] ✓ GET '%s' ← %s (decrypted)", key, path)
 		}
-		return decryptedData, nil
+		// Close closes the decrypt reader and the file: a decrypter need not
+		// close the reader it was given (#243).
+		return &decryptedFile{ReadCloser: decryptedData, file: file}, nil
 	}
 
 	// Get file size for logging
@@ -521,6 +581,9 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err != nil {
 		return err
 	}
+	// Hold the key from reading the stored at-rest fields until the save, so
+	// a put in between cannot have its key ID replaced by the old one (#243).
+	defer l.lockKey(rootName(key))()
 	info, err := root.Stat(rootName(key))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -529,15 +592,62 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 		return err
 	}
 
-	// Update size and last modified from file
-	if metadata == nil {
-		metadata = &common.Metadata{}
+	metadata, err = l.keepAtRestFields(key, metadata)
+	if err != nil {
+		return err
 	}
+
+	// Update size and last modified from file
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 
 	return l.saveMetadata(key, metadata)
+}
+
+// keepAtRestFields returns a copy of metadata (an empty one when it is nil)
+// whose "at_rest_encryption_*" entries are those of the stored sidecar:
+// UpdateMetadata replaces the whole sidecar, so without this an update would
+// drop at_rest_encryption_key_id, and the object would no longer decrypt once
+// the default key changes. Caller supplied "at_rest_encryption_*" entries are
+// ignored, matched case-insensitively, so a caller cannot redirect decryption
+// to another key. An object without a sidecar keeps none. The caller's
+// metadata is not modified.
+func (l *Local) keepAtRestFields(key string, metadata *common.Metadata) (*common.Metadata, error) {
+	updated := &common.Metadata{}
+	if metadata != nil {
+		*updated = *metadata
+	}
+	custom := make(map[string]string, len(updated.Custom))
+	for k, v := range updated.Custom {
+		if !isAtRestField(k) {
+			custom[k] = v
+		}
+	}
+
+	stored, err := l.loadMetadata(key)
+	if err != nil && !errors.Is(err, common.ErrMetadataNotFound) {
+		return nil, fmt.Errorf("failed to load metadata for at-rest fields: %w", err)
+	}
+	if stored != nil {
+		for k, v := range stored.Custom {
+			if isAtRestField(k) {
+				custom[k] = v
+			}
+		}
+	}
+
+	updated.Custom = nil
+	if len(custom) > 0 {
+		updated.Custom = custom
+	}
+	return updated, nil
+}
+
+// isAtRestField reports whether a custom metadata key is owned by the at-rest
+// encryption of the local backend.
+func isAtRestField(k string) bool {
+	return strings.HasPrefix(strings.ToLower(k), "at_rest_encryption_")
 }
 
 // Delete removes an object from the backend.
@@ -576,10 +686,15 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 		return err
 	}
 
-	// Delete metadata file if it exists
-	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
-
+	// The data and its sidecar are removed under the key lock, so a reader
+	// or Archive never sees the data without its at-rest key ID (#243).
+	unlock := l.lockKey(name)
 	err = root.Remove(name)
+	// Remove the sidecar too when the data is already gone (an orphan).
+	if err == nil || os.IsNotExist(err) {
+		_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
+	}
+	unlock()
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -848,12 +963,24 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 	if destination == nil {
 		return common.ErrArchiveDestinationNil
 	}
-	r, err := l.Get(key)
+	root, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	// The archived copy keeps the object's client-side encryption metadata
+	// (or the archive is refused when the destination cannot store it). The
+	// data and the metadata are taken under the key lock, so both belong to
+	// one put (#243).
+	file, md, err := l.openObject(root, key, true)
+	if err != nil {
+		return err
+	}
+	r, err := l.readObject(context.TODO(), key, file, md)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = r.Close() }()
-	return destination.Put(key, r)
+	return common.ArchiveCopy(context.TODO(), key, r, md, destination)
 }
 
 // AddPolicy adds a new lifecycle policy.
@@ -980,14 +1107,19 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 	})
 }
 
+// errNotSynced reports that a file was replaced by its new version but the
+// directory could not be synced, so a crash may bring the old version back.
+var errNotSynced = errors.New("file replaced but its directory not synced")
+
 // writeFileAtomic writes the file name below root durably and atomically. It
 // streams the payload into a temporary file created in filepath.Dir(name) —
 // the same directory as name, so the final rename stays on a single
 // filesystem and the temp location can never diverge from the rename target
 // — fsyncs it, then renames it over name. A crash or concurrent reader
 // therefore never observes a truncated or partial file: the target either
-// contains the previous contents or the fully written new ones. On any error
-// the temporary file is removed and name is left untouched.
+// contains the previous contents or the fully written new ones. On an error
+// the temporary file is removed and name is left untouched, except when the
+// error is errNotSynced: then name already has the new contents.
 //
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
@@ -1109,53 +1241,88 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 }
 
 func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
-	// A target that is a symlink leading out of the root is refused. The
-	// rename below would only replace the link, but the caller asked to
-	// write through it, which the root forbids.
-	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-
-	dir := filepath.Dir(name)
-	tmp, tmpName, err := createObjectTemp(root, mu, dir, makeDirs)
+	st, err := stageAtomic(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
 	}
+	defer st.discard()
+	if err := st.publish(); err != nil {
+		return err
+	}
+	if err := syncDir(root, filepath.Dir(name)); err != nil {
+		return fmt.Errorf("%w: %w", errNotSynced, err)
+	}
+	return nil
+}
 
-	// Ensure the temp file is cleaned up unless it was successfully renamed.
-	committed := false
+// stagedFile is a temp file written and synced next to its target and not
+// yet published under the target name.
+type stagedFile struct {
+	root      *os.Root
+	tmp, name string
+	done      bool
+}
+
+// stageAtomic writes a temp file next to name with write, sets its mode,
+// syncs and closes it. publish renames it over name; discard removes it.
+func stageAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (*stagedFile, error) {
+	// A target that is a symlink leading out of the root is refused. The
+	// rename would only replace the link, but the caller asked to write
+	// through it, which the root forbids.
+	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	tmp, tmpName, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
+	if err != nil {
+		return nil, err
+	}
+	ok := false
 	defer func() {
-		if !committed {
+		if !ok {
 			_ = tmp.Close()
 			_ = root.Remove(tmpName)
 		}
 	}()
 
 	if err := write(tmp); err != nil {
-		return err
+		return nil, err
 	}
-
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return err
+		return nil, err
 	}
-
 	// Flush file contents to stable storage before the rename so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return err
+		return nil, err
 	}
-
 	if err := tmp.Close(); err != nil {
+		return nil, err
+	}
+	ok = true
+	return &stagedFile{root: root, tmp: tmpName, name: name}, nil
+}
+
+// publish renames the staged file over its target.
+func (s *stagedFile) publish() error {
+	if err := s.root.Rename(s.tmp, s.name); err != nil {
 		return err
 	}
+	s.done = true
+	return nil
+}
 
-	if err := root.Rename(tmpName, name); err != nil {
-		return err
+// discard removes the staged file unless it was published.
+func (s *stagedFile) discard() {
+	if !s.done {
+		_ = s.root.Remove(s.tmp)
 	}
-	committed = true
+}
 
-	// Fsync the parent directory so the rename is durable on the inode level.
+// syncDir fsyncs the directory dir so a rename in it is durable on the
+// inode level.
+func syncDir(root *os.Root, dir string) error {
 	d, err := root.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// A concurrent delete removed the renamed file and pruned the now
@@ -1170,6 +1337,92 @@ func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode,
 		return err
 	}
 	return d.Close()
+}
+
+// writeObjectAndMetadata replaces the data file of key and its sidecar as
+// one version: the data, the sidecar and a copy of the old sidecar are staged
+// first, so a write, validation or marshal failure leaves the old version
+// untouched. Then the sidecar is published and the data after it; if the data
+// cannot be published the old sidecar is put back. So the stored at-rest key ID always
+// belongs to the bytes on disk (#243). metadataFor builds the metadata from
+// the size and modification time of the staged data. The caller holds the
+// key's lock.
+func (l *Local) writeObjectAndMetadata(root *os.Root, key string, write func(io.Writer) (int64, error), metadataFor func(size int64, modTime time.Time) *common.Metadata) (*common.Metadata, error) {
+	name := rootName(key)
+	var size int64
+	data, err := stageAtomic(root, &l.pruneMu, name, 0644, true, func(w io.Writer) error {
+		n, werr := write(w)
+		size = n
+		return werr
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer data.discard()
+
+	modTime := time.Now()
+	if info, err := root.Stat(data.tmp); err == nil {
+		modTime = info.ModTime()
+	}
+	md := metadataFor(size, modTime)
+	if md.Custom != nil {
+		if err := common.ValidateMetadata(md.Custom); err != nil {
+			return nil, err
+		}
+	}
+	buf, err := json.Marshal(md)
+	if err != nil {
+		return nil, err
+	}
+	sidecar, err := stageAtomic(root, &l.pruneMu, name+metadataSuffix, 0600, true, func(w io.Writer) error {
+		_, werr := w.Write(buf)
+		return werr
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer sidecar.discard()
+
+	// The copy that a rollback puts back is staged before anything is
+	// replaced: a rollback that had to write a new file could fail for lack
+	// of space and leave the old data beside the new metadata.
+	old, oldErr := root.ReadFile(sidecar.name)
+	var undo *stagedFile
+	if oldErr == nil {
+		undo, err = stageAtomic(root, &l.pruneMu, sidecar.name, 0600, true, func(w io.Writer) error {
+			_, werr := w.Write(old)
+			return werr
+		})
+		if err != nil {
+			return nil, err
+		}
+		defer undo.discard()
+	}
+	if err := sidecar.publish(); err != nil {
+		return nil, err
+	}
+	if err := data.publish(); err != nil {
+		// A sidecar that cannot be put back leaves the old data beside the
+		// new metadata, so the caller is told of both failures.
+		var undoErr error
+		switch {
+		case oldErr == nil:
+			if undoErr = undo.publish(); undoErr == nil {
+				undoErr = syncDir(root, filepath.Dir(name))
+			}
+		case errors.Is(oldErr, fs.ErrNotExist):
+			if rerr := root.Remove(sidecar.name); !errors.Is(rerr, fs.ErrNotExist) {
+				undoErr = rerr
+			}
+		default:
+			undoErr = oldErr // the old sidecar could not be read
+		}
+		if undoErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("restore metadata of %q: %w", key, undoErr))
+		}
+		return nil, err
+	}
+	return md, syncDir(root, filepath.Dir(name))
 }
 
 // formatBytes formats a byte count as a human-readable string
