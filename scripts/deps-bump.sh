@@ -8,7 +8,9 @@
 #        default: every module in the tree)
 #
 # scripts/deps-check.sh decides which requirements are behind, which are held,
-# and which module proxy is used. A held requirement stays at its version and
+# and which module proxy is used. A release younger than 7 days is no failure there,
+# so it is not taken here, but go get can still select a young version that another
+# update itself requires. A held requirement stays at its version and
 # keeps its comment, and the go and toolchain lines stay as they are: an update
 # that changes one of them fails.
 #

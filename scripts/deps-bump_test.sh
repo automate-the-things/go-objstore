@@ -37,6 +37,10 @@ held=example.com/held
 needs=example.com/needs
 newgo=example.com/newgo
 link=example.com/link
+fresh=example.com/fresh
+aged=example.com/aged
+today=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+lastweek=$(date -u -d '8 days ago' +%Y-%m-%dT%H:%M:%SZ)
 goroot=$(go env GOROOT)
 gocache=$(go env GOCACHE)
 tree=$tmp/tree
@@ -45,7 +49,7 @@ mkdir -p "$tree/sub" "$tmp/publish"
 cat >"$tmp/publish/main.go" <<'EOF'
 // Writes module versions to the proxy tree PROXY. Each argument after it is
 // module@version or module@version=required@version, and either can have a
-// go version after a comma.
+// go version after a comma, and after that a release time after a ~.
 package main
 
 import (
@@ -64,6 +68,7 @@ func must(err error) {
 
 func main() {
 	for _, arg := range os.Args[2:] {
+		arg, released, timed := strings.Cut(arg, "~")
 		arg, goVersion, found := strings.Cut(arg, ",")
 		if !found {
 			goVersion = "1.25"
@@ -83,7 +88,11 @@ func main() {
 		write := func(file, text string) {
 			must(os.WriteFile(filepath.Join(dir, file), []byte(text), 0o644))
 		}
-		write(version+".info", `{"Version":"`+version+`"}`)
+		info := `{"Version":"` + version + `"`
+		if timed {
+			info += `,"Time":"` + released + `"`
+		}
+		write(version+".info", info+"}")
 		write(version+".mod", gomod)
 
 		list, _ := os.ReadFile(filepath.Join(dir, "list"))
@@ -162,6 +171,7 @@ real . go run "$tmp/publish/main.go" "$tmp/proxy" \
 	"$extra@v1.0.0" "$extra@v1.1.0" "$chain@v1.0.0" "$chain@v1.1.0=$extra@v1.0.0" \
 	"$held@v1.0.0" "$held@v1.1.0" "$needs@v1.0.0=$held@v1.0.0" "$needs@v1.1.0=$held@v1.1.0" \
 	"$newgo@v1.0.0" "$newgo@v1.1.0,1.26.1" \
+	"$fresh@v1.0.0" "$fresh@v1.1.0~$today" "$aged@v1.0.0" "$aged@v1.1.0~$lastweek" \
 	"${link}1@v1.0.0" "${link}1@v1.1.0=${link}2@v1.0.0" \
 	"${link}2@v1.0.0" "${link}2@v1.1.0=${link}3@v1.0.0" \
 	"${link}3@v1.0.0" "${link}3@v1.1.0=${link}4@v1.0.0" \
@@ -197,6 +207,29 @@ real . sh "$here/deps-check.sh" . sub
 check "$name: deps-check passes after it" 0 $?
 
 name="nothing behind"
+rm -rf "${tmp:?}/before"
+cp -r "$tree" "$tmp/before"
+bump
+check "$name" 0 $?
+expect "$name" "$tmp/out" "nothing is behind"
+unchanged "$name"
+
+name="a release of today beside an older one"
+module . "$root" "$fresh v1.0.0" "$aged v1.0.0"
+module sub "$root/sub" "$inrepo" "$fresh v1.0.0"
+ready "$name"
+bump
+check "$name" 0 $?
+expect "$name" "$tmp/out" "deps-bump: .: $aged v1.0.0 -> v1.1.0"
+expect "$name" "$tree/go.mod" "$aged v1.1.0"
+expect "$name" "$tree/go.mod" "$fresh v1.0.0"
+expect "$name" "$tree/sub/go.mod" "$fresh v1.0.0"
+tidied "$name"
+real . sh "$here/deps-check.sh" . sub
+check "$name: deps-check passes after it" 0 $?
+expect "$name" "$tmp/out" "$fresh v1.0.0 is behind v1.1.0, released less than 7 days ago"
+
+name="only a release of today"
 rm -rf "${tmp:?}/before"
 cp -r "$tree" "$tmp/before"
 bump

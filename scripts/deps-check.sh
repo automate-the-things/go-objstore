@@ -1,6 +1,7 @@
 #!/bin/sh
 # deps-check.sh — fail when a module a go.mod requires is behind its latest
-# release without a documented reason (handbook devops.md §9).
+# release without a documented reason (handbook devops.md §9). A release younger
+# than 7 days is reported and is no failure.
 #
 # Usage: scripts/deps-check.sh [module-dir ...]   (from the repository root;
 #        default: every module in the tree)
@@ -18,6 +19,7 @@
 #
 #     module DIR                            a module directory it reads
 #     behind DIR MODULE VERSION LATEST      behind without a documented reason
+#     young DIR MODULE VERSION LATEST       the same, but LATEST is younger than 7 days
 #     held DIR MODULE VERSION REASON        held, also when VERSION is the latest
 #
 # There a module that is behind is no failure, but a hold on another version than
@@ -34,6 +36,12 @@
 # and the reason is not empty. The second is the form the go command keeps for
 # an indirect requirement. Nothing else counts: not "// indirect" alone, and not
 # the word "held" further on in a comment.
+#
+# The age of a release is the time since the one the module proxy gives for it. At
+# exactly 7 days it is old, and so is a release without a time. The age changes
+# nothing for a held module, and a hold on another version stays an error. make
+# deps-bump asks for no young release, but go get can still select one that another
+# update itself requires.
 #
 # A hold covers the version that is selected. For a replaced module `go list
 # -m -u all` reports the selected version, the one on the left of the =>, and
@@ -218,15 +226,16 @@ esac
 
 [ $# -gt 0 ] || set -- . backup api/sdks/go examples/encryption
 bad=0
+now=$(date +%s)
 for dir in "$@"; do
   gomod=$dir/go.mod
   [ -f "$gomod" ] || die "$gomod: no such file"
   text=$(parsed "$gomod") || die "$gomod: cannot parse it"
   modules=$(cd "$dir" && "$go" list -m -u \
-    -f '{{if not .Main}}{{.Path}} {{.Version}}{{if .Update}} {{.Update.Version}}{{end}}{{end}}' all) ||
+    -f '{{if not .Main}}{{.Path}} {{.Version}}{{if .Update}} {{.Update.Version}}{{if .Update.Time}} {{.Update.Time.Unix}}{{end}}{{end}}{{end}}' all) ||
     die "go list -m -u all failed in $dir"
   [ -z "$list" ] || printf '%s\n' "module $dir"
-  while read -r mod cur latest; do
+  while read -r mod cur latest released; do
     [ -n "$mod" ] || continue
     # A module without an update needs no hold, but it must not have a stale one.
     # Most are not in go.mod.
@@ -241,11 +250,13 @@ for dir in "$@"; do
         continue
         ;;
     esac
+    age=behind
+    [ $((now - ${released:-0})) -ge $((7 * 24 * 60 * 60)) ] || age=young
     if [ -n "$list" ]; then
       case $state in
         '') ;;
         held*) printf '%s\n' "held $dir $mod $cur ${state#held }" ;;
-        *) [ -z "$latest" ] || printf '%s\n' "behind $dir $mod $cur $latest" ;;
+        *) [ -z "$latest" ] || printf '%s\n' "$age $dir $mod $cur $latest" ;;
       esac
       continue
     fi
@@ -253,7 +264,10 @@ for dir in "$@"; do
     case $state in
       '') ;;
       held*) printf '%s\n' "$prog: $gomod: $mod $cur is held below $latest: ${state#held }" ;;
-      *)
+      *) if [ "$age" = young ]; then
+          printf '%s\n' "$prog: $gomod: $mod $cur is behind $latest, released less than 7 days ago, not a failure"
+          continue
+        fi
         echo "$prog: $gomod: $mod $cur is behind $latest, with no '// held: <reason>' or '// indirect; held: <reason>' comment" >&2
         bad=$((bad + 1))
         ;;
@@ -264,4 +278,4 @@ EOF
 done
 [ "$bad" -eq 0 ] || die "$bad module(s) behind their latest release without a documented reason, or held at another version"
 [ -z "$list" ] || exit 0
-echo "$prog: every required module is at its latest release or held with a reason"
+echo "$prog: every required module is at its latest release, held with a reason, or behind a release younger than 7 days"

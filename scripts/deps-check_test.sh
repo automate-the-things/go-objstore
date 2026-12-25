@@ -51,6 +51,11 @@ expect() { # name, file, text the file must contain
 	fi
 }
 
+# Release times on both sides of the 7 days, from the clock of this run.
+week=$(($(date +%s) - 7 * 24 * 60 * 60))
+young=$((week + 3600))
+old_enough=$((week - 3600))
+
 gomod() { # the requirement's trailing comment, may be empty
 	printf 'module example.com/m\n\ngo 1.26\n\nrequire (\n\t%s v1.0.0%s\n)\n' \
 		"$mod" "${1:+ $1}" >"$tmp/mod/go.mod"
@@ -85,6 +90,27 @@ refused "indirect held with a blank reason" "// indirect; held:  "
 refused "the word held in another comment" "// was held: until #1"
 refused "the word held after indirect" "// indirect; not held: see #1"
 refused "a held comment inside a comment" "// indirect // held: waits for #1"
+
+# A release younger than 7 days is reported and is no failure. The age changes
+# nothing for a hold.
+echo "$mod v1.0.0 v1.1.0 $young" >"$tmp/updates"
+gomod ""
+run
+check "a release one hour younger than 7 days passes" 0 $?
+expect "a release one hour younger than 7 days" "$tmp/out" \
+	"$mod v1.0.0 is behind v1.1.0, released less than 7 days ago, not a failure"
+accepted "a hold below a young release" "// held: waits for #1" "waits for #1"
+for released in "$old_enough" "" -62135596800; do
+	echo "$mod v1.0.0 v1.1.0 $released" >"$tmp/updates"
+	refused "a release with the time '$released'" ""
+done
+echo "$mod v1.0.1 v1.1.0 $young" >"$tmp/updates"
+gomod "// held: waits for #1"
+run
+check "a hold on another version with a young release is refused" 1 $?
+expect "a hold on another version with a young release" "$tmp/err" \
+	"$mod is held at v1.0.0, but v1.0.1 is selected"
+echo "$mod v1.0.0 v1.1.0" >"$tmp/updates"
 
 # The single-line require and replace forms carry the comment too.
 printf 'module example.com/m\n\nrequire %s v1.0.0 // indirect; held: one line\n' \
@@ -384,6 +410,12 @@ printf '%s\n' "$mod v1.0.0 v1.1.0" "example.com/other v1.0.0 v1.1.0" >"$tmp/upda
 listed "a hold below the latest release" 0 "held $tmp/mod $mod v1.0.0 waits for #1"
 gomod "// indirect"
 listed "a module behind" 0 "behind $tmp/mod $mod v1.0.0 v1.1.0"
+echo "$mod v1.0.0 v1.1.0 $old_enough" >"$tmp/updates"
+listed "a release one hour older than 7 days" 0 "behind $tmp/mod $mod v1.0.0 v1.1.0"
+echo "$mod v1.0.0 v1.1.0 $young" >"$tmp/updates"
+listed "a release one hour younger than 7 days" 0 "young $tmp/mod $mod v1.0.0 v1.1.0"
+gomod "// held: waits for #1"
+listed "a hold below a young release" 0 "held $tmp/mod $mod v1.0.0 waits for #1"
 gomod "// held: waits for #1"
 echo "$mod v1.0.1 v1.1.0" >"$tmp/updates"
 listed "a hold on another version" 1
