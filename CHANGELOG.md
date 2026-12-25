@@ -58,7 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `backup`'s require of the in-repo `api/sdks/go` module is held at its zero
   pseudo-version, which the local `replace` overrides.
 
-- `mk/template/` is the handbook's release templates byte for byte, at
+- `mk/template/` holds the shared release templates unchanged, at
   `release-common.mk` 1.2.0. The lockstep tags, the replace-free release commit,
   the restore commit and the post-push consumer check are set through the
   template's `RELEASE_REPLACES`, `RELEASE_SYNC_TARGETS` and
@@ -266,7 +266,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
-- Published files no longer name the private development fleet or its owner
+- Published files no longer name private infrastructure
   (issue #51). A test-only gate, `internal/labstrings`, enforces it under
   `make test`; `.gitattributes` and `.dockerignore` keep the agent development
   tooling out of archives and image build contexts. See
@@ -375,7 +375,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   binaries) resolve every setting through one viper-based configuration layer:
   an optional YAML file (`-config` or `OBJSTORE_CONFIG`), `OBJSTORE_*`
   environment variables and flags, with precedence flags > environment > file >
-  defaults (issue #34, owner ruling 2026-08-26). `objstore-server` gains
+  defaults (issue #34). `objstore-server` gains
   `-rest-host` / `OBJSTORE_REST_HOST` / `rest.host`: its REST listener was
   previously pinned to `0.0.0.0`. See `docs/configuration/servers.md` and
   `configs/objstore-server.yaml.example`.
@@ -430,8 +430,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `test/integration/minio-server/Dockerfile`, because the published MinIO
   images now refuse anonymous pulls; `integration-test-s3` and
   `integration-test-minio` bring the service up with `--build`.
-- Go toolchain 1.26.7 to 1.27.0 (portfolio standard, owner ruling
-  2026-09-01; issue #19): the `go` directive in every module (root,
+- Go toolchain 1.26.7 to 1.27.0 (issue #19): the `go` directive in every module (root,
   `api/sdks/go`, `examples/encryption`), the CI/nightly/release `GO_VERSION`
   pins, the Rust SDK workflow's `setup-go` pin (was 1.21), and every
   `golang:` Dockerfile base. The Debian-based integration images now pin
@@ -456,7 +455,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - The locked-memory primitive moved out of this repository. `pkg/enclave` is
   removed and its contents now ship as the Layer 0 module
   `github.com/jeremyhahn/go-enclave` (v0.3.0-alpha), so libraries that do not
-  sit above go-objstore can consume it (issue #29, owner-ruled 2026-08-23;
+  sit above go-objstore can consume it (issue #29;
   adopted here in #30, re-pinned to v0.3.0-alpha per #31). The exported
   surface is unchanged — same `package enclave`, same `MemoryEnclave`,
   `LockedMemoryError`, `ErrLockedMemoryUnavailable` and `WithBytes` — so call
@@ -533,8 +532,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `enclave.LockedMemoryError`: the typed error returned when locked memory
   cannot be allocated. It carries memguard's diagnostic cause and reports
   itself as `ErrLockedMemoryUnavailable` through `errors.Is`, so callers keep
-  matching the sentinel. Replaces a `fmt.Errorf` wrap, which the portfolio
-  error convention bans in library code.
+  matching the sentinel. Replaces a `fmt.Errorf` wrap.
 - `cli.Config.StorageSettings`: the error-returning replacement for
   `GetStorageSettings`. It reports `enclave.ErrEnclaveDestroyed` when a
   credential was placed in an enclave that has since been destroyed, instead
