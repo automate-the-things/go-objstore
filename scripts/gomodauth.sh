@@ -22,6 +22,11 @@
 # can go to another host.
 # Neither address has a control character. GOPRIVATE can stand alone.
 #
+# A shell variable cannot hold a NUL byte: the shell drops it without an error,
+# and the checks then see another host or key than the one in the file. So a file
+# with a NUL byte is refused, and also one with the control character SUB (octal
+# 032), which stands for the NUL byte while the text is checked.
+#
 # The whole file is read and checked before the first export, so a refused file
 # exports nothing. The message gives the line number or the variable, and the
 # expected form, never a part of the line: also the text before a "=" can be a
@@ -33,10 +38,18 @@ load_gomodauth() {
 	unset gomodauth_private gomodauth_count gomodauth_name gomodauth_address
 	# A loop that reads the file itself ends in the same way at a read error and at
 	# the end of the file. set -e does not help: it is off on the left of a &&.
-	if ! gomodauth_text=$(cat -- "$1" 2>/dev/null); then
+	# The file is read only once, so the checked bytes are the bytes that are used.
+	if ! gomodauth_text=$({ tr '\000' '\032' <"$1"; } 2>/dev/null); then
 		echo "gomodauth: cannot read the file $1" >&2
 		return 1
 	fi
+	gomodauth_nul=$(printf '\032')
+	case $gomodauth_text in
+	*"$gomodauth_nul"*)
+		echo "gomodauth: the file $1 has a NUL byte or a SUB control character" >&2
+		return 1
+		;;
+	esac
 	gomodauth_newline='
 '
 	gomodauth_n=0
