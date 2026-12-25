@@ -41,7 +41,7 @@ cargo run --example rest_client
 cargo run --example grpc_client
 ```
 
-`quic_client` and `mcp_unix_client` need the QUIC, MCP and Unix socket listeners, which are off by default. See the [server flags](../../../docs/usage/deployment.md).
+`quic_client` and `mcp_unix_client` need the QUIC, MCP and Unix socket listeners, which are off by default. See the [server flags](../../../docs/servers/README.md#keys).
 
 ## Problems
 

@@ -10,7 +10,8 @@ TypeScript and JavaScript client for a [go-objstore](https://github.com/jeremyha
 The npm package `@go-objstore/client` is published only for stable releases. For any other version, build it from a clone:
 
 ```bash
-cd api/sdks/typescript
+git clone https://github.com/jeremyhahn/go-objstore.git
+cd go-objstore/api/sdks/typescript
 npm install
 npm run build
 ```
@@ -18,12 +19,25 @@ npm run build
 Then, in your project:
 
 ```bash
-npm install /path/to/clone/api/sdks/typescript
+npm install /path/to/go-objstore/api/sdks/typescript
 ```
 
 ## Quick Start
 
+### Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
 ### REST Client
+
+The examples use `import` and top-level `await`, so run them as an ES module: a `.mjs` file, or `"type": "module"` in `package.json`.
 
 ```typescript
 import { ObjectStoreClient } from '@go-objstore/client';
@@ -67,8 +81,18 @@ await client.delete({ key: 'documents/file.pdf' });
 
 ### gRPC Client
 
+The gRPC client has two limits:
+
+- It reads `objstore.proto` when it is constructed, and the package does not contain that file. Copy it into the clone first.
+- It works only from CommonJS. The ES module build throws a `ReferenceError` on `__dirname`.
+
+```bash
+cd go-objstore/api/sdks/typescript
+mkdir -p proto && cp ../../proto/objstore.proto proto/
+```
+
 ```typescript
-import { ObjectStoreClient } from '@go-objstore/client';
+const { ObjectStoreClient } = require('@go-objstore/client');
 
 const client = new ObjectStoreClient({
   protocol: 'grpc',
@@ -79,12 +103,17 @@ const client = new ObjectStoreClient({
 });
 
 // Same API as REST client
-await client.put({
-  key: 'data.json',
-  data: Buffer.from(JSON.stringify({ hello: 'world' })),
-});
+async function main() {
+  await client.put({
+    key: 'data.json',
+    data: Buffer.from(JSON.stringify({ hello: 'world' })),
+  });
 
-const data = await client.get({ key: 'data.json' });
+  const response = await client.get({ key: 'data.json' });
+  console.log(response.data.toString());
+}
+
+main();
 ```
 
 ### QUIC/HTTP3 Client
@@ -116,7 +145,7 @@ await mcp.put({ key: 'hello.txt', data: Buffer.from('Hello MCP!') });
 
 ### Unix Domain Socket Client
 
-The Unix client speaks newline-delimited JSON-RPC 2.0 over a Unix domain socket
+The Unix client speaks newline-delimited JSON-RPC 2.0 over a Unix domain socket.
 Authentication is handled server-side via peer credentials;
 no credential is sent by the client. The client keeps one persistent connection
 open, serializes requests over it, and reconnects after the server closes an
@@ -148,9 +177,21 @@ await unix.put({ key: 'hello.txt', data: Buffer.from('Hello Unix!') });
 
 `timeout` is in milliseconds and defaults to 30000 on REST, MCP and Unix. The gRPC config has no timeout.
 
+The MCP and Unix clients drop some request fields without an error:
+
+| Method | MCP | Unix socket |
+|---|---|---|
+| `list` | Drops `delimiter` | Sends every field |
+| `addPolicy` | Sends every field | Drops `destinationType` and `destinationSettings`, so an archive policy has no destination |
+| `getPolicies` | Sends every field | Drops `prefix`, so it returns every policy |
+| `addReplicationPolicy` | Sends every field | Sends only part of the policy. Use the gRPC client |
+| `triggerReplication` | Drops `parallel` and `workerCount` | Drops `parallel` and `workerCount` |
+
+Neither client returns common prefixes from `list` or an `etag` from `put`.
+
 ## Streaming
 
-`RestClient` and `GrpcClient` have `getStream(key)` and `putStream(key, stream)`.
+`RestClient`, `GrpcClient` and `QuicClient` have `getStream(key)` and `putStream(key, stream)`.
 `ObjectStoreClient`, `McpClient` and `UnixClient` do not. REST streams both
 ways. gRPC streams downloads, and buffers an upload in memory before it sends it.
 
@@ -179,7 +220,7 @@ fields. The server binaries do not read bearer tokens: they authenticate a
 client certificate, or the peer credential on the Unix socket. A token is
 useful behind a proxy, or with a server that embeds its own authenticator.
 For gRPC with a client certificate, pass `credentials` (a grpc-js
-`ChannelCredentials`).
+`ChannelCredentials`) together with `secure: true`.
 
 ```typescript
 // REST
@@ -464,7 +505,7 @@ Over the Unix socket the server answers `ok`, which the client reports as `UNKNO
 
 ## Development
 
-Requires Node.js 18 or later, and Docker for the containerized targets.
+Run the targets from `api/sdks/typescript`. They need Node.js 18 or later, and Docker for the containerized targets.
 
 | Target | Runs |
 |--------|------|
@@ -495,7 +536,21 @@ import type {
 
 ## Error Handling
 
-Every client maps a server failure to a subclass of `ObjectStoreError`: `ObjectNotFoundError`, `ValidationError`, `AuthenticationError`, `AuthorizationError`, `AlreadyExistsError`, `RateLimitError`, `ServerError`, `ConnectionError` or `TimeoutError`.
+The error class depends on the transport:
+
+| Transport | Error |
+|---|---|
+| REST | `ObjectNotFoundError`, `ValidationError`, `AuthenticationError`, `AuthorizationError`, `AlreadyExistsError`, `RateLimitError` or `ServerError`; `ConnectionError` when there is no response, also after a timeout |
+| MCP | The same classes for a JSON-RPC error; a plain `Error` for an HTTP or network failure |
+| Unix socket | The same classes for a JSON-RPC error; `ConnectionError` for a socket failure or a timeout |
+| gRPC | `ConnectionError` for every failed call; read `statusCode` (404 for a missing object) |
+| QUIC | A plain `Error` |
+
+The gRPC, MCP and Unix clients also check a request before they send it, and throw `ValidationError` for one that is not valid, such as an empty key.
+
+All of these classes extend `ObjectStoreError`. `TimeoutError` and `PolicyNotFoundError` are exported but never thrown.
+
+Over REST, MCP and the Unix socket:
 
 ```typescript
 import { ObjectNotFoundError } from '@go-objstore/client';

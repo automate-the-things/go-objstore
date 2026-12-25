@@ -14,6 +14,17 @@
 
 JavaScript projects use the TypeScript SDK, which compiles to ESM and CommonJS. The release workflow publishes it to npm for stable versions only. No other SDK is published to a package registry.
 
+## Start a server
+
+From a clone of this repository:
+
+```bash
+make build-server
+./bin/objstore-server -path ./data
+```
+
+REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
 ## Transports
 
 The caller chooses the transport. No SDK falls back from one to another.

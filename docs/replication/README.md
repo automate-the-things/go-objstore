@@ -1,897 +1,219 @@
-# Replication and Sync Documentation
+# Replication
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
-Comprehensive guide to replicating and synchronizing data between storage backends in go-objstore.
+Replication copies objects from one storage backend to another. A policy names the source, the destination and an optional key prefix. Each sync of the policy lists the source and copies the objects that differ at the destination. A sync never deletes an object at the destination.
 
-## Table of Contents
+## First policy
 
-1. [Overview](#overview)
-2. [Quick Start](#quick-start)
-3. [Replication Modes](#replication-modes)
-4. [Encryption Layers](#encryption-layers)
-5. [Configuration](#configuration)
-6. [API Usage](#api-usage)
-7. [Best Practices](#best-practices)
-8. [Technical Details](#technical-details)
-
----
-
-## Overview
-
-The go-objstore replication system provides automated synchronization between storage backends with comprehensive encryption support. Key features include:
-
-- **Multi-backend support**: Replicate between any combination of storage backends (local, S3, GCS, Azure, etc.)
-- **Flexible replication modes**: Choose between transparent (re-encryption) or opaque (direct copy) modes
-- **Three-layer encryption**: Backend at-rest, source DEK, and destination DEK encryption
-- **Change detection**: Efficient metadata-based change detection using ETag and LastModified
-- **Background sync**: Automated periodic synchronization with configurable intervals
-- **Incremental sync**: JSONL-based change log for efficient incremental updates
-- **Real-time sync**: File system watcher for immediate change propagation
-- **Full API coverage**: Manage replication via gRPC, REST, QUIC, or CLI
-
-### Use Cases
-
-- **Disaster recovery**: Replicate production data to backup storage
-- **Multi-cloud backup**: Copy data across cloud providers for redundancy
-- **Data migration**: Move data from one backend to another
-- **Geographic distribution**: Sync data to multiple regions
-- **Development/staging**: Mirror production data to test environments
-- **Compliance**: Maintain encrypted copies in different jurisdictions
-
----
-
-## Quick Start
-
-### Basic Replication Setup
-
-Create a simple replication policy that copies local files to S3:
+This sequence replicates one local directory to another. It uses the gRPC server, because the CLI manages replication policies over gRPC only ([Interfaces](#interfaces)).
 
 ```bash
-# Using CLI
-objstore replication add \
-  --id=local-to-s3 \
-  --source-backend=local \
-  --source-setting=path=/data/production \
-  --dest-backend=s3 \
-  --dest-setting=bucket=backup-bucket \
-  --dest-setting=region=us-east-1 \
-  --interval=5m \
-  --mode=transparent
-
-# List policies
-objstore replication list
-
-# Trigger manual sync
-objstore replication sync --id=local-to-s3
-
-# Sync all policies
-objstore replication sync --all
+make build-cli build-server
+mkdir -p /tmp/objstore-demo
 ```
 
-### Programmatic Usage
-
-```go
-package main
-
-import (
-    "context"
-    "time"
-
-    "github.com/jeremyhahn/go-objstore/pkg/common"
-    "github.com/jeremyhahn/go-objstore/pkg/replication"
-    "github.com/jeremyhahn/go-objstore/pkg/adapters"
-    "github.com/jeremyhahn/go-objstore/pkg/audit"
-)
-
-func main() {
-    // Create replication manager
-    logger := adapters.NewStdoutLogger()
-    auditLog := audit.NewJSONAuditLogger("audit.log")
-
-    manager, err := replication.NewPersistentReplicationManager(
-        &replication.OSFileSystem{},
-        "policies.json",
-        5*time.Minute,
-        logger,
-        auditLog,
-    )
-    if err != nil {
-        panic(err)
-    }
-
-    // Define replication policy
-    policy := common.ReplicationPolicy{
-        ID:                  "local-to-s3",
-        SourceBackend:       "local",
-        SourceSettings:      map[string]string{"path": "/data/production"},
-        DestinationBackend:  "s3",
-        DestinationSettings: map[string]string{
-            "bucket": "backup-bucket",
-            "region": "us-east-1",
-        },
-        CheckInterval:   5 * time.Minute,
-        Enabled:         true,
-        ReplicationMode: common.ReplicationModeTransparent,
-    }
-
-    // Add policy
-    err = manager.AddPolicy(policy)
-    if err != nil {
-        panic(err)
-    }
-
-    // Start background sync
-    ctx := context.Background()
-    go manager.Run(ctx)
-
-    // Trigger manual sync
-    result, err := manager.SyncPolicy(ctx, "local-to-s3")
-    if err != nil {
-        panic(err)
-    }
-
-    fmt.Printf("Synced %d objects in %s\n", result.Synced, result.Duration)
-}
-```
-
----
-
-## Replication Modes
-
-### Transparent Mode
-
-In transparent mode, data is decrypted from the source and re-encrypted for the destination. This allows for different encryption keys at each end.
-
-**Use when:**
-- Source and destination use different encryption keys
-- You need to process or transform data during replication
-- Migrating between backends with different encryption requirements
-
-**Example:**
-```go
-policy := common.ReplicationPolicy{
-    ID:              "encrypted-migration",
-    SourceBackend:   "local",
-    DestinationBackend: "s3",
-    ReplicationMode: common.ReplicationModeTransparent,
-    Encryption: &common.EncryptionPolicy{
-        Source: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "source-key-id",
-        },
-        Destination: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "dest-key-id",
-        },
-    },
-}
-```
-
-### Opaque Mode
-
-In opaque mode, encrypted blobs are copied directly without decryption/re-encryption. Backend at-rest encryption still applies, but client-side encryption is bypassed.
-
-**Use when:**
-- Source and destination use the same encryption keys
-- Maximum performance is required
-- Creating encrypted backups
-- Archiving encrypted data
-
-**Example:**
-```go
-policy := common.ReplicationPolicy{
-    ID:              "encrypted-backup",
-    SourceBackend:   "s3-primary",
-    DestinationBackend: "s3-backup",
-    ReplicationMode: common.ReplicationModeOpaque,
-    Encryption: &common.EncryptionPolicy{
-        Backend: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "backend-key",
-        },
-    },
-}
-```
-
----
-
-## Encryption Layers
-
-The replication system supports three independent encryption layers:
-
-### Layer 1: Backend At-Rest Encryption
-
-Storage-layer encryption provided by the backend itself.
-
-- **Cloud backends**: S3 SSE/KMS, GCS CMEK, Azure SSE (configured via backend settings)
-- **Local backend**: Configurable via `encryption.backend` in replication policy
-- **Default**: No encryption (noop)
-
-**Example (S3 with KMS):**
-```go
-DestinationSettings: map[string]string{
-    "bucket":     "encrypted-bucket",
-    "region":     "us-east-1",
-    "kms_key_id": "arn:aws:kms:us-east-1:123456789:key/my-key",
-}
-```
-
-### Layer 2: Source DEK (Data Encryption Key)
-
-Application-layer encryption applied before reading from source.
-
-- Configured via `encryption.source` in replication policy
-- Decrypts data after download from source storage
-- Only used in transparent mode
-- Default: No encryption (noop)
-
-### Layer 3: Destination DEK
-
-Application-layer encryption applied before writing to destination.
-
-- Configured via `encryption.destination` in replication policy
-- Encrypts data before upload to destination storage
-- Only used in transparent mode
-- Default: No encryption (noop)
-
-### Encryption Flow Diagram
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 3: Client-Side Destination DEK (Application)         │
-│ - Configurable via encryption.destination                   │
-│ - Encrypts before upload to destination                     │
-│ - Default: noop                                              │
-└─────────────────────────────────────────────────────────────┘
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 2: Client-Side Source DEK (Application)              │
-│ - Configurable via encryption.source                        │
-│ - Decrypts after download from source                       │
-│ - Default: noop                                              │
-└─────────────────────────────────────────────────────────────┘
-                            ↓
-┌─────────────────────────────────────────────────────────────┐
-│ Layer 1: Backend At-Rest Encryption (Storage)              │
-│ - Cloud: S3 SSE/KMS, GCS CMEK, Azure SSE                   │
-│ - Local: Configurable via encryption.backend                │
-│ - Default: noop                                              │
-└─────────────────────────────────────────────────────────────┘
-```
-
-### Complete Encryption Example
-
-```go
-policy := common.ReplicationPolicy{
-    ID:              "triple-encrypted-backup",
-    SourceBackend:   "local",
-    SourceSettings:  map[string]string{"path": "/secure/data"},
-    DestinationBackend: "s3",
-    DestinationSettings: map[string]string{
-        "bucket":     "encrypted-backup",
-        "region":     "us-east-1",
-        "kms_key_id": "arn:aws:kms:us-east-1:123:key/s3-key",
-    },
-    ReplicationMode: common.ReplicationModeTransparent,
-    Encryption: &common.EncryptionPolicy{
-        Backend: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "local-disk-key",
-        },
-        Source: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "app-source-dek",
-        },
-        Destination: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "app-dest-dek",
-        },
-    },
-}
-
-// Set encryption factories
-backendFactory := createCustomFactory("local-disk-key")
-sourceFactory := createCustomFactory("app-source-dek")
-destFactory := createCustomFactory("app-dest-dek")
-
-manager.SetBackendEncrypterFactory("triple-encrypted-backup", backendFactory)
-manager.SetSourceEncrypterFactory("triple-encrypted-backup", sourceFactory)
-manager.SetDestinationEncrypterFactory("triple-encrypted-backup", destFactory)
-```
-
----
-
-## Configuration
-
-### Policy Configuration Fields
-
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `id` | string | Yes | Unique identifier for the policy |
-| `source_backend` | string | Yes | Source backend type (local, s3, gcs, azure) |
-| `source_settings` | map[string]string | Yes | Backend-specific configuration |
-| `source_prefix` | string | No | Filter objects by key prefix |
-| `destination_backend` | string | Yes | Destination backend type |
-| `destination_settings` | map[string]string | Yes | Backend-specific configuration |
-| `check_interval` | duration | Yes | How often to check for changes |
-| `enabled` | bool | Yes | Whether policy is active |
-| `replication_mode` | string | Yes | "transparent" or "opaque" |
-| `encryption` | object | No | Encryption configuration |
-
-### Backend Settings Examples
-
-**Local Backend:**
-```go
-Settings: map[string]string{
-    "path": "/data/storage",
-}
-```
-
-**S3 Backend:**
-```go
-Settings: map[string]string{
-    "bucket":    "my-bucket",
-    "region":    "us-east-1",
-    "endpoint":  "https://s3.amazonaws.com",  // Optional
-    "kms_key_id": "arn:aws:kms:...",          // Optional (SSE-KMS)
-}
-```
-
-**S3-Compatible Endpoint (s3 backend with `endpoint`):**
-```go
-Settings: map[string]string{
-    "bucket":         "my-bucket",
-    "endpoint":       "http://localhost:4566",
-    "forcePathStyle": "true",
-    "region":         "us-east-1",
-}
-```
-
-Settings maps never carry credentials: `AddPolicy` refuses a policy whose source
-or destination settings hold a key such as `accessKey` or `accountKey`, with
-`*common.CredentialSettingError`, so no secret is written to the policy file.
-A policy is persisted and re-synced on a schedule, so it never holds a
-`common.Credentials` handle either. The embedding application supplies a
-`replication.CredentialProvider` when it constructs the manager, and each sync
-asks it for one handle per target:
-
-```go
-type CredentialProvider interface {
-    Credentials(ctx context.Context, target CredentialTarget) (common.Credentials, error)
-}
-
-mgr, err := replication.NewPersistentReplicationManager(
-    fs, policyFile, interval, logger, auditLog,
-    replication.WithCredentialProvider(provider),
-)
-```
-
-`CredentialTarget` names the policy ID and the side (`replication.SourceSide`
-or `replication.DestinationSide`). The manager passes the returned handle to
-the backend's `Configure` and destroys it as soon as that backend is
-configured, so the provider returns a fresh handle on every call. The provider
-is never persisted, and no handle or credential is stored in a policy, the
-policy file, metadata, logs or errors. If the provider fails, that sync fails
-with `*replication.CredentialProviderError`, which names the policy and side
-but not the provider's own error text (it stays reachable through `Unwrap`).
-`objstore.ReplicationConfig.CredentialProvider` passes the same provider
-through `EnableReplication`.
-
-Without a provider (nil) replication backends authenticate through the vendor
-SDK's default credential chain (environment, shared config, instance or
-workload identity); for the S3-compatible example above set `AWS_ACCESS_KEY_ID`
-and `AWS_SECRET_ACCESS_KEY` in the environment. The server archive endpoints
-and the C library take a credential through the handle as well; see
-[Protected Memory](../architecture/protected-memory.md).
-
-**GCS Backend:**
-```go
-Settings: map[string]string{
-    "bucket": "my-gcs-bucket",
-    "project": "my-project-id",  // Optional
-}
-```
-
-**Azure Blob Backend:**
-```go
-Settings: map[string]string{
-    "accountName":   "mystorageaccount",
-    "containerName": "mycontainer",
-}
-```
-
-The Azure account key is a credential and cannot be set in the map. A
-replication policy cannot supply it through a handle (see above), so an Azure
-replication endpoint that needs an account key is not supported by persisted
-policies.
-
-### YAML Configuration File
-
-```yaml
-replication:
-  - id: local-to-s3-backup
-    source:
-      backend: local
-      settings:
-        path: /data/production
-      prefix: important/
-    destination:
-      backend: s3
-      settings:
-        bucket: production-backup
-        region: us-west-2
-        kms_key_id: arn:aws:kms:us-west-2:123456789:key/backup-key
-    replication_mode: transparent
-    check_interval: 5m
-    enabled: true
-    encryption:
-      backend:
-        enabled: true
-        provider: custom
-        default_key: local-encryption-key
-      source:
-        enabled: true
-        provider: custom
-        default_key: app-source-key
-      destination:
-        enabled: true
-        provider: custom
-        default_key: app-dest-key
-
-  - id: s3-to-gcs-mirror
-    source:
-      backend: s3
-      settings:
-        bucket: primary-bucket
-        region: us-east-1
-    destination:
-      backend: gcs
-      settings:
-        bucket: mirror-bucket
-    replication_mode: transparent
-    check_interval: 10m
-    enabled: true
-```
-
----
-
-## API Usage
-
-### gRPC API
-
-```go
-import (
-    "context"
-
-    "google.golang.org/grpc"
-    objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
-)
-
-func main() {
-    // Connect to server
-    conn, err := grpc.Dial("localhost:50051", grpc.WithInsecure())
-    if err != nil {
-        panic(err)
-    }
-    defer conn.Close()
-
-    client := objstorepb.NewObjectStoreClient(conn)
-    ctx := context.Background()
-
-    // Create policy
-    policy := &objstorepb.ReplicationPolicy{
-        Id:                  "my-policy",
-        SourceBackend:       "local",
-        SourceSettings:      map[string]string{"path": "/data"},
-        DestinationBackend:  "s3",
-        DestinationSettings: map[string]string{"bucket": "backup"},
-        CheckIntervalSeconds: 300,
-        Enabled:             true,
-        ReplicationMode:     objstorepb.ReplicationMode_TRANSPARENT,
-    }
-
-    // Add policy
-    addResp, err := client.AddReplicationPolicy(ctx, &objstorepb.AddReplicationPolicyRequest{
-        Policy: policy,
-    })
-    if err != nil {
-        panic(err)
-    }
-    fmt.Println(addResp.Message)
-
-    // List policies
-    listResp, err := client.GetReplicationPolicies(ctx, &objstorepb.GetReplicationPoliciesRequest{})
-    if err != nil {
-        panic(err)
-    }
-    for _, p := range listResp.Policies {
-        fmt.Printf("Policy: %s (%s -> %s)\n", p.Id, p.SourceBackend, p.DestinationBackend)
-    }
-
-    // Trigger sync
-    syncResp, err := client.TriggerReplication(ctx, &objstorepb.TriggerReplicationRequest{
-        PolicyId: "my-policy",
-    })
-    if err != nil {
-        panic(err)
-    }
-    fmt.Printf("Synced %d objects\n", syncResp.Result.Synced)
-
-    // Remove policy
-    _, err = client.RemoveReplicationPolicy(ctx, &objstorepb.RemoveReplicationPolicyRequest{
-        Id: "my-policy",
-    })
-    if err != nil {
-        panic(err)
-    }
-}
-```
-
-### REST API
+Start the server in one terminal. Policies that name a `local` backend are refused without the second flag; use it only where every client may use the filesystem access of the server's user.
 
 ```bash
-# Add replication policy
-curl -X POST http://localhost:8080/replication/policies \
-  -H "Content-Type: application/json" \
+bin/objstore-grpc-server -path /tmp/objstore-demo/data -replication-allow-client-local-backends
+```
+
+In a second terminal, store an object, add the policy and run it:
+
+```bash
+echo hello > hello.txt
+bin/objstore --server 127.0.0.1:50051 --server-protocol grpc put hello.txt docs/hello.txt
+
+bin/objstore --server 127.0.0.1:50051 --server-protocol grpc replication add demo local local \
+  --source-path /tmp/objstore-demo/data --dest-path /tmp/objstore-demo/replica
+bin/objstore --server 127.0.0.1:50051 --server-protocol grpc replication trigger demo
+bin/objstore --server 127.0.0.1:50051 --server-protocol grpc replication status demo
+```
+
+`trigger` prints the number of objects synced, deleted and failed. Read the copy directly from the destination directory:
+
+```bash
+bin/objstore --backend-path /tmp/objstore-demo/replica list
+bin/objstore --backend-path /tmp/objstore-demo/replica get docs/hello.txt
+```
+
+## Where policies run
+
+| Program | Creates and runs policies | Runs them on a schedule |
+|---|---|---|
+| `objstore-server`, `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server`, `objstore-mcp-server` | yes, on request | no |
+| `objstore` CLI | only through a server | no |
+| Go application | yes | yes, with `RunInBackground` |
+
+A server enables replication when its storage path (`-path`) is set. It stores the policies in `.replication-policies.json` in that directory, and reads them again at start. If the file cannot be loaded, the server logs a warning and runs without replication.
+
+To run policies on a schedule with the server binaries, trigger them from a scheduler such as cron.
+
+## Policy fields
+
+| Field | Meaning |
+|---|---|
+| `id` | Required. Adding a policy with an existing ID replaces it. |
+| `source_backend`, `destination_backend` | `local`, `s3`, `gcs` or `azure`. The program must be built with the backend's tag. `local` needs `replication.allow_client_local_backends` ([Server configuration](../servers/README.md)). |
+| `source_settings`, `destination_settings` | Settings of each backend, such as `path`, `bucket` and `region` ([Storage backends](../backends/user.md)). Do not put credentials here; adding a policy that has them is refused. |
+| `source_prefix` | Replicate only keys under this prefix. Empty means every key. |
+| `check_interval` | Required and positive over REST and QUIC. Stored and returned, but no scheduler reads it. REST names it `check_interval_seconds`. |
+| `enabled` | A sync of all policies skips a disabled policy. Triggering a disabled policy by its ID runs it. |
+| `replication_mode` | `transparent` (default) or `opaque` ([Encryption](#encryption)). |
+| `encryption` | Optional ([Encryption](#encryption)). |
+
+The servers use the default credential chain of each provider. A Go application can supply credentials per policy and side with a `replication.CredentialProvider`.
+
+## Change detection
+
+A sync lists the source under the prefix and reads the metadata of each key at the destination. It copies the object when the first rule that applies says so:
+
+1. The destination has no metadata for the key, or reading it fails: copy.
+2. Both sides have an ETag and the ETags differ: copy.
+3. The sizes differ: copy.
+4. The source was modified after the destination: copy.
+
+Two consequences:
+
+- **Unchanged objects can be copied again.** Backends compute ETags in different ways, so ETags can differ for equal content. The ETag of the `local` backend contains the time the copy was written, so a policy with a `local` destination normally copies every object on every sync.
+- **Deletes are not replicated.** An object deleted at the source stays at the destination.
+
+## Sync
+
+A sync copies objects one at a time. A parallel sync uses a pool of workers, 4 by default. REST, QUIC and the Go API can request one; gRPC cannot. In Go, `SyncAllParallel(ctx, workerCount)` syncs every enabled policy this way; a `workerCount` of 0 or less selects the default.
+
+An object that fails is counted, its error is added to the result, and the sync continues with the next object. The next sync tries it again.
+
+## Interfaces
+
+Every server interface needs the `admin` role for replication when authentication is on ([Authentication](../configuration/auth.md)).
+
+| Interface | Support |
+|---|---|
+| gRPC | All operations. The `parallel` request field has no effect. |
+| REST | All operations, under `/api/v1/replication` ([Servers: API](../servers/api.md#capabilities-by-transport)). |
+| QUIC | All operations, under `/replication`. `check_interval` is in seconds. |
+| MCP | The replication tools in [Servers: API](../servers/api.md#capabilities-by-transport). |
+| CLI | Use `--server-protocol grpc`. `--mode`, `--backend-key`, `--source-dek` and `--dest-dek` are not sent over gRPC. Over REST and QUIC the CLI does not read or write the replication messages of the server correctly. The verbs are in [CLI usage](../cli/cli.md#replication). |
+
+### REST
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/replication/policies \
+  -H 'Content-Type: application/json' \
   -d '{
-    "id": "my-policy",
-    "source_backend": "local",
-    "source_settings": {"path": "/data"},
+    "id": "to-dr",
+    "source_backend": "s3",
+    "source_settings": {"bucket": "data", "region": "us-east-1"},
+    "source_prefix": "reports/",
     "destination_backend": "s3",
-    "destination_settings": {"bucket": "backup", "region": "us-east-1"},
-    "check_interval": 300000000000,
-    "enabled": true,
-    "replication_mode": "transparent"
+    "destination_settings": {"bucket": "data-dr", "region": "us-west-2"},
+    "check_interval_seconds": 3600,
+    "enabled": true
   }'
 
-# List policies
-curl http://localhost:8080/replication/policies
-
-# Get specific policy
-curl http://localhost:8080/replication/policies/my-policy
-
-# Trigger sync for specific policy
-curl -X POST http://localhost:8080/replication/trigger?policy_id=my-policy
-
-# Trigger sync for all policies
-curl -X POST http://localhost:8080/replication/trigger
-
-# Remove policy
-curl -X DELETE http://localhost:8080/replication/policies/my-policy
+curl http://127.0.0.1:8080/api/v1/replication/policies
+curl http://127.0.0.1:8080/api/v1/replication/policies/to-dr
+curl -X POST 'http://127.0.0.1:8080/api/v1/replication/trigger?policy_id=to-dr'
+curl http://127.0.0.1:8080/api/v1/replication/status/to-dr
+curl -X DELETE http://127.0.0.1:8080/api/v1/replication/policies/to-dr
 ```
 
-### CLI Commands
+`enabled` is `false` when omitted. A trigger without `policy_id` runs every enabled policy. For a parallel sync, send a JSON body instead: `{"policy_id": "to-dr", "parallel": true, "worker_count": 8}`.
 
-```bash
-# Add replication policy
-objstore replication add \
-  --id=backup-policy \
-  --source-backend=local \
-  --source-setting=path=/data/production \
-  --dest-backend=s3 \
-  --dest-setting=bucket=production-backup \
-  --dest-setting=region=us-east-1 \
-  --prefix=critical/ \
-  --interval=5m \
-  --mode=transparent \
-  --source-dek=source-encryption-key \
-  --dest-dek=dest-encryption-key
-
-# List all policies
-objstore replication list
-
-# Get specific policy
-objstore replication get --id=backup-policy
-
-# Sync specific policy
-objstore replication sync --id=backup-policy
-
-# Sync all enabled policies
-objstore replication sync --all
-
-# Remove policy
-objstore replication remove --id=backup-policy
-```
-
----
-
-## Best Practices
-
-### Performance Optimization
-
-1. **Use Opaque Mode for Same-Key Scenarios**
-   ```go
-   // When source and destination use same encryption
-   ReplicationMode: common.ReplicationModeOpaque
-   ```
-
-2. **Set Appropriate Check Intervals**
-   ```go
-   // Frequent changes: shorter interval
-   CheckInterval: 1 * time.Minute
-
-   // Infrequent changes: longer interval
-   CheckInterval: 30 * time.Minute
-   ```
-
-3. **Use Prefix Filtering**
-   ```go
-   // Only replicate specific prefixes
-   SourcePrefix: "important-data/"
-   ```
-
-4. **Enable Incremental Sync (Phase 2)**
-   - Use change log for large datasets
-   - Reduces metadata scanning overhead
-
-### Security Best Practices
-
-1. **Always Use Encryption for Sensitive Data**
-   ```go
-   Encryption: &common.EncryptionPolicy{
-       Source: &common.EncryptionConfig{Enabled: true},
-       Destination: &common.EncryptionConfig{Enabled: true},
-   }
-   ```
-
-2. **Rotate Encryption Keys Regularly**
-   ```go
-   // Update encryption keys periodically
-   manager.SetSourceEncrypterFactory(policyID, newFactory)
-   ```
-
-3. **Use Different Keys for Different Environments**
-   ```go
-   // Production
-   SourceKey: "prod-encryption-key"
-
-   // Staging
-   DestinationKey: "staging-encryption-key"
-   ```
-
-4. **Enable Backend Encryption for Cloud Storage**
-   ```go
-   DestinationSettings: map[string]string{
-       "kms_key_id": "arn:aws:kms:...",  // S3 SSE-KMS
-   }
-   ```
-
-### Reliability Best Practices
-
-1. **Monitor Sync Results**
-   ```go
-   result, err := manager.SyncPolicy(ctx, policyID)
-   if result.Failed > 0 {
-       // Alert on failures
-       alertOps(result.Errors)
-   }
-   ```
-
-2. **Use Appropriate Timeouts**
-   ```go
-   ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
-   defer cancel()
-   ```
-
-3. **Test Disaster Recovery**
-   ```bash
-   # Regularly verify backup integrity
-   objstore replication sync --id=dr-policy
-   objstore get --backend=backup test-restore-file
-   ```
-
-4. **Enable Audit Logging**
-   ```go
-   auditLog := audit.NewJSONAuditLogger("replication-audit.log")
-   ```
-
-### Cost Optimization
-
-1. **Minimize Cross-Region Transfers**
-   - Use same-region replication when possible
-   - Consider data transfer costs
-
-2. **Use Lifecycle Policies**
-   ```go
-   // Archive old backups to cheaper storage
-   lifecycle.AddPolicy(common.LifecyclePolicy{
-       Prefix:      "backups/",
-       Action:      "archive",
-       Retention:   90 * 24 * time.Hour,
-       Destination: glacierBackend,
-   })
-   ```
-
-3. **Schedule Sync During Off-Peak Hours**
-   ```go
-   // Lower bandwidth costs during off-peak
-   CheckInterval: 6 * time.Hour  // Sync 4x daily
-   ```
-
----
-
-## Technical Details
-
-For detailed technical information about the replication implementation, architecture, and development roadmap, see:
-
-- [File System Watcher Guide](watchers.md) - Real-time change detection
-
-### Key Components
-
-- **ReplicationManager**: Manages policies and orchestrates sync operations
-- **ChangeDetector**: Detects changes using metadata comparison
-- **Syncer**: Executes object synchronization with encryption support
-- **ChangeLog**: Tracks changes for incremental sync (Phase 2)
-- **EncrypterFactory**: Provides encryption/decryption capabilities
-
-### Supported Backends
-
-All storage backends support replication:
-- Local filesystem
-- Amazon S3
-- Google Cloud Storage (GCS)
-- Azure Blob Storage
-- S3-compatible services (the s3 backend with its `endpoint` option)
-
----
-
-## Examples
-
-### Example 1: Simple Local to S3 Backup
+### Go
 
 ```go
-policy := common.ReplicationPolicy{
-    ID:                  "daily-backup",
+err := objstore.Initialize(&objstore.FacadeConfig{
+    BackendConfigs: map[string]objstore.BackendConfig{
+        "main": {Type: "local", Settings: map[string]string{"path": "/srv/data"}},
+    },
+    DefaultBackend: "main",
+})
+if err != nil {
+    return err
+}
+
+err = objstore.EnableReplication("main", &objstore.ReplicationConfig{
+    PolicyFilePath:           "/srv/data/.replication-policies.json",
+    Interval:                 10 * time.Minute,
+    AuditLog:                 audit.NewDefaultAuditLogger(),
+    AllowClientLocalBackends: true, // the policy below names a local backend
+    RunInBackground:          true,
+})
+if err != nil {
+    return err
+}
+
+manager, err := objstore.GetReplicationManager("main")
+if err != nil {
+    return err
+}
+err = manager.AddPolicy(common.ReplicationPolicy{
+    ID:                  "to-replica",
     SourceBackend:       "local",
-    SourceSettings:      map[string]string{"path": "/var/app/data"},
-    DestinationBackend:  "s3",
-    DestinationSettings: map[string]string{
-        "bucket": "app-backups",
-        "region": "us-east-1",
-    },
-    CheckInterval:   24 * time.Hour,
-    Enabled:         true,
-    ReplicationMode: common.ReplicationModeTransparent,
+    SourceSettings:      map[string]string{"path": "/srv/data"},
+    DestinationBackend:  "local",
+    DestinationSettings: map[string]string{"path": "/srv/replica"},
+    CheckInterval:       10 * time.Minute,
+    Enabled:             true,
+    ReplicationMode:     common.ReplicationModeTransparent,
+})
+if err != nil {
+    return err
 }
+result, err := manager.SyncPolicy(ctx, "to-replica")
 ```
 
-### Example 2: Multi-Cloud with Encryption
+With `RunInBackground`, one timer syncs every enabled policy each `Interval` (5 minutes when zero). `CheckInterval` does not change that. Set `ReplicationMode`: a sync of a policy without a mode fails.
 
-```go
-policy := common.ReplicationPolicy{
-    ID:             "s3-to-gcs-encrypted",
-    SourceBackend:  "s3",
-    SourceSettings: map[string]string{
-        "bucket": "aws-primary",
-        "region": "us-east-1",
-    },
-    DestinationBackend: "gcs",
-    DestinationSettings: map[string]string{
-        "bucket": "gcp-backup",
-    },
-    CheckInterval:   1 * time.Hour,
-    Enabled:         true,
-    ReplicationMode: common.ReplicationModeTransparent,
-    Encryption: &common.EncryptionPolicy{
-        Source: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "aws-app-key",
-        },
-        Destination: &common.EncryptionConfig{
-            Enabled:    true,
-            Provider:   "custom",
-            DefaultKey: "gcp-app-key",
-        },
-    },
-}
-```
+`Syncer.SyncIncremental` replays the puts and deletes of a `replication.ChangeLog` that the application fills. It is the only sync that deletes at the destination. No manager, server or CLI verb calls it. It does not apply `source_prefix`, so record only the keys you want replicated. To react to file changes, see [Filesystem watcher](engineering.md).
 
-### Example 3: Disaster Recovery with Prefix Filter
+## Encryption
 
-```go
-policy := common.ReplicationPolicy{
-    ID:                  "dr-critical-data",
-    SourceBackend:       "s3",
-    SourceSettings:      map[string]string{
-        "bucket": "production-data",
-        "region": "us-east-1",
-    },
-    SourcePrefix:        "critical/",  // Only replicate critical data
-    DestinationBackend:  "s3",
-    DestinationSettings: map[string]string{
-        "bucket": "dr-backup",
-        "region": "us-west-2",
-    },
-    CheckInterval:   5 * time.Minute,  // Frequent sync for DR
-    Enabled:         true,
-    ReplicationMode: common.ReplicationModeOpaque,  // Same keys, use opaque
-}
-```
+A policy can carry an `encryption` block with up to three layers: `backend`, `source` and `destination`. The block takes effect only in a Go application that sets an encrypter factory for each layer of the policy. The CLI and the server binaries do not set factories. To protect data replicated by a server, use the encryption of the storage service.
 
----
+An embedding application sets the factories on the replication manager:
+
+| Layer | Method | Applies to |
+|---|---|---|
+| `backend` | `SetBackendEncrypterFactory(policyID, factory)` | `local` source and destination, at rest, in both modes |
+| `source` | `SetSourceEncrypterFactory(policyID, factory)` | Decrypts what is read from the source, in `transparent` mode |
+| `destination` | `SetDestinationEncrypterFactory(policyID, factory)` | Encrypts what is written to the destination, in `transparent` mode |
+
+- The layer must also have `enabled: true` in the policy.
+- Call the methods after the policy is added, and again after each start. Factories are held in memory and are not saved with the policy.
+- The factory chooses the key. `provider` and `default_key` in the policy are stored and shown, and do not select one.
+- `opaque` mode does not apply the `source` and `destination` layers: it copies the objects as they are stored.
+
+The factory interface is in [Encryption configuration](../encryption/engineering.md).
+
+## Status and metrics
+
+The status of a policy holds its ID, backends and enabled state, and these counters: objects synced, objects deleted, bytes synced, errors, sync count, last sync time and average sync duration. The counters are kept in memory and start at zero when the process starts.
+
+The last sync time stored in the policy moves forward when a sync finishes, even if single objects failed. Check the failed count of the result, or the error count of the status, to find failures.
+
+## Audit log
+
+With audit logging on, the gRPC and REST servers record an event for each added or removed policy and each trigger ([Server configuration](../servers/README.md)). They do not record each replicated object.
+
+A Go application that sets `ReplicationConfig.AuditLog` gets one event per object:
+
+| Event | Written when |
+|---|---|
+| `replication_success` | An object was copied. |
+| `replication_failed` | Writing to the destination failed. A failed read is in the sync result only. |
+| `replication_delete` | `SyncIncremental` deleted an object at the destination. |
 
 ## Troubleshooting
 
-### Common Issues
-
-**Issue: Sync fails with "policy not found"**
-```bash
-# Verify policy exists
-objstore replication list
-
-# Check policy ID spelling
-objstore replication get --id=your-policy-id
-```
-
-**Issue: "Encryption factory not set"**
-```go
-// Ensure factories are set after adding policy
-manager.AddPolicy(policy)
-manager.SetSourceEncrypterFactory(policyID, sourceFactory)
-manager.SetDestinationEncrypterFactory(policyID, destFactory)
-```
-
-**Issue: High sync latency**
-```go
-// Use opaque mode if possible
-ReplicationMode: common.ReplicationModeOpaque
-
-// Or reduce check interval
-CheckInterval: 30 * time.Second
-```
-
-**Issue: Objects not syncing**
-```bash
-# Check if policy is enabled
-objstore replication list
-
-# Manually trigger sync to see errors
-objstore replication sync --id=policy-id
-```
-
-### Debug Mode
-
-Enable detailed logging:
-```go
-logger := adapters.NewStdoutLogger()
-logger.SetLevel(adapters.LogLevelDebug)
-```
-
-### Monitoring Sync Results
-
-```go
-result, err := manager.SyncPolicy(ctx, policyID)
-if err != nil {
-    log.Printf("Sync error: %v", err)
-}
-
-log.Printf("Sync statistics:")
-log.Printf("  Synced: %d", result.Synced)
-log.Printf("  Failed: %d", result.Failed)
-log.Printf("  Deleted: %d", result.Deleted)
-log.Printf("  Bytes: %d", result.BytesTotal)
-log.Printf("  Duration: %s", result.Duration)
-
-for _, errMsg := range result.Errors {
-    log.Printf("  Error: %s", errMsg)
-}
-```
-
----
-
-## Support
-
-For additional help:
-- [Main Documentation](../../README.md)
-- [Testing Guide](../testing.md)
-- [Architecture Overview](../architecture/README.md)
-- [GitHub Issues](https://github.com/jeremyhahn/go-objstore/issues)
+| Symptom | Cause and action |
+|---|---|
+| Replication is reported as not supported | The server has no `-path`, or its policy file did not load. Read the start log. |
+| Adding a policy fails: "client-supplied filesystem backends are disabled" | The policy names a `local` backend. Start the server with `-replication-allow-client-local-backends`. |
+| Policies exist but nothing is copied | The servers do not sync on a schedule. Trigger the policy. |
+| Adding a policy over REST fails: "check_interval_seconds must be positive", or a missing field error | Send `check_interval_seconds`. The CLI does not send it over REST; use `--server-protocol grpc`. |
+| Every sync copies every object | See [Change detection](#change-detection). |

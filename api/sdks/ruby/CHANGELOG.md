@@ -10,13 +10,13 @@ All notable changes to the Ruby SDK will be documented in this file.
 - **`put_stream(key, io, metadata: nil, chunk_size: 8192)`** - Upload objects from IO streams
   - Accepts any IO object (File, StringIO, or custom objects with `#read` method)
   - Configurable chunk size for reading
-  - Memory-efficient for large files
+  - Holds the whole object in memory before sending it
   - Available in all client implementations (REST, gRPC, QUIC)
 
 - **`get_stream(key, chunk_size: 8192) { |chunk| }`** - Download objects in chunks
   - Yields chunks via block for processing
   - Returns metadata after streaming
-  - Memory-efficient for large downloads
+  - REST and gRPC pass chunks on as they arrive
   - Supports progress tracking
   - Available in all client implementations (REST, gRPC, QUIC)
 
@@ -57,9 +57,7 @@ All notable changes to the Ruby SDK will be documented in this file.
 ### Changed
 
 #### QUIC Client Port Default
-- **BREAKING**: Changed default QUIC port from `8080` to `4433`
-  - Aligns with standard QUIC/HTTP3 port convention
-  - More secure by default (assumes TLS)
+- **BREAKING**: Changed default QUIC port from `8080` to `4433`, the server default
   - Override by passing `port:` parameter if needed
 
 #### QUIC Client SSL Default
@@ -71,6 +69,30 @@ All notable changes to the Ruby SDK will be documented in this file.
 - Improved error messages for validation failures
 - Better handling of edge cases in streaming operations
 - Consistent metadata handling across all protocols
+
+## Releases
+
+### 0.3.0
+
+- MCP transport client: HTTP POST JSON-RPC 2.0 over `/` with `tools/call`, all 19 operations
+- Unix socket transport client: newline-delimited JSON-RPC 2.0, all 19 operations, base64 binary data
+- App-layer auth: `token` / `tenant_id` / `headers` on REST, QUIC, MCP (HTTP headers) and gRPC (metadata)
+- `switch_protocol` extended to `:mcp` and `:unix`
+- New unit specs: `mcp_client_spec.rb`, `unix_client_spec.rb`
+- New example: `examples/mcp_unix_example.rb`
+- Docker-based integration tests
+
+### 0.2.0
+
+- Go toolchain updated to 1.26.4
+- API parity across all SDKs
+
+### 0.1.0 (2025-11-23)
+
+- Initial release
+- Support for REST, gRPC, and QUIC/HTTP3 protocols
+- Complete API coverage
+- Comprehensive test suite
 
 ## Migration Guide
 
@@ -89,12 +111,12 @@ File.write("output.bin", response.data)
 
 After:
 ```ruby
-# Streaming upload - memory efficient
+# Upload from an IO object
 File.open("large_file.bin", "rb") do |file|
   client.put_stream("large_file.bin", file)
 end
 
-# Streaming download - memory efficient
+# Streaming download
 File.open("output.bin", "wb") do |file|
   client.get_stream("large_file.bin") { |chunk| file.write(chunk) }
 end
@@ -138,15 +160,9 @@ end
 
 ## Testing
 
-New test suites added:
-
-- `spec/unit/streaming_spec.rb` - Tests for streaming functionality
-- `spec/unit/validation_spec.rb` - Tests for input validation
-
-Run tests:
+The unit specs are in `spec/unit`. Run them:
 ```bash
-bundle exec rspec spec/unit/streaming_spec.rb
-bundle exec rspec spec/unit/validation_spec.rb
+bundle exec rspec spec/unit
 ```
 
 ## Examples

@@ -38,7 +38,7 @@ The replication cases use the `local` backend, which the server refuses from cli
 | `OBJSTORE_QUIC_PORT` | `4433` |
 | `OBJSTORE_BACKEND` | `local` |
 
-A failed run can leave test objects behind; delete them by their `test-` and `comprehensive-test-` prefixes.
+A failed run can leave test objects behind. Delete them by prefix: `test-`, `comprehensive-test-`, `cross-list-`, `cross-proto-`, `large-streaming-`, `legacy-archive-` and `response-validation-`.
 
 ## Adding an operation
 

@@ -1,73 +1,253 @@
-# backup-agent
+# Backup Agent
 
-> **Status: SHIPPED** · Scope: go-objstore backup-agent · Last verified: 2026-10-26
-> The owner ruled the direction (CA m953, rulings 112/113) and the SPEC row is `shipped`, with all six slices in. The agent is built in its own module, `backup/`; restore and verify (`backup/pkg/restore`) and prune (`backup/pkg/prune`) are libraries there, and the `objstore-backup` command drives them (see Usage). `objstore-backup service` runs them on a schedule as a Linux, macOS or Windows service (see Service), and both can read the sources from a snapshot of each volume for crash consistency (see Source snapshots). Keys come from the standalone passphrase provider or, through the key seam, from the go-xkms provider that go-xkms implements in its own repository.
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-## Requirement
+`objstore-backup` backs directories up to a repository on an objstore server.
+It encrypts everything it stores on the client, uploads only data the
+repository does not already hold, restores and verifies snapshots, and removes
+old ones by a retention policy. It runs one command at a time or as a scheduled
+service on Linux, macOS and Windows.
 
-Owner order (Company Agent m910 (3), 2026-10-21): a backup agent as a go-objstore deliverable, deployable to any system, that backs the system up to a bucket, compressed, encrypted and incremental.
+The agent is its own Go module, `backup/`. It is a client only: it reaches the
+server through the Go client SDK (`api/sdks/go`) and adds no server endpoint.
 
-## Decision
+## First run
 
-Owner rulings (CA m953, items 112/113, 2026-10-23; ruling 175, 2026-10-25, which supersedes 112/113 on where the agent is built and where the seam lives):
+This sequence runs a server and the agent on one machine, over loopback and
+without authentication. Run it from the repository root. The passphrase cannot
+be recovered: without it the repository cannot be read.
 
-- The backup agent is a go-objstore deliverable: one binary, `objstore-backup`, built from its own Go module inside this repository, `backup/` (module `github.com/jeremyhahn/go-objstore/backup`, its own go.mod), on the xkey pattern: a product-surface module in a subdirectory that consumes the project's SDK. It is not a separate repository.
-- The `backup/` module consumes the Go client SDK module (`api/sdks/go`) and talks to an objstore server through it. Its only first-party dependencies are that SDK module and go-enclave; it never imports go-xkms.
-- Keys come from go-xkms and reach the agent through the key seam below, whose interface is defined in `backup/`. go-xkms implements it downward, in its own repository. go-objstore's root module keeps go-enclave as its only first-party dependency.
-- The agent is a client only: it adds no endpoint and no change to `common.Storage`. The server gains only configurable gRPC message limits (`grpc.max_recv_msg_size`, `grpc.max_send_msg_size`).
-- No code until the SPEC row is approved.
+```sh
+# Build the server and the agent.
+make build-server
+(cd backup && go build -o ../bin/objstore-backup ./cmd/objstore-backup)
 
-The agent stores a snapshot repository of immutable packs, an index and snapshot manifests as objects on the server it is pointed at. Because it uses only the SDK's object operations, it works on every backend the server fronts.
+# Start the server. gRPC listens on 127.0.0.1:50051.
+bin/objstore-server -path "$HOME/objstore-data" &
 
-## Architecture
+# Write the passphrase to a file only you can read.
+(umask 077 && openssl rand -base64 32 > "$HOME/backup-passphrase")
 
-- **Chunking.** FastCDC splits each file into content-defined chunks, so an edit inside a large file re-uploads only the changed chunks.
-- **Chunk identity.** Each chunk ID is HMAC-SHA-256 of the chunk under a repository secret. The agent uploads only chunks the index does not already hold.
-- **Packing.** Chunks are compressed with the algorithm the sealed format records (`none` today; zstd or gzip waits on the open item below), then encrypted, then grouped into immutable pack objects written once.
-- **Encryption.** Each pack, index, snapshot and config object is sealed with AES-256-GCM under a subkey derived with HKDF-SHA-256 from the repository data key.
-- **Snapshot format.** Immutable packs; an index object per backup run that stores new chunks, mapping chunk IDs to packs, with all of them merged on load; and one snapshot manifest per backup run (tree, file metadata, chunk lists), written last. Objects are written once under `config`, `keys/`, `packs/<id[:2]>/`, `index/`, `snapshots/` and, for prune, `marks/`, each named by a keyed ID of its content; time and host are only inside the sealed manifest.
-- **Key seam.** The data key is wrapped by a KEK that a key provider supplies. The interface is `keyseam.Provider` in the `backup/` module (`backup/pkg/keyseam`): `WrapKey(ctx, dataKey)` and `UnwrapKey(ctx, wrapped)`, with typed errors that carry no key material. The provider is a go-xkms client that implements the interface downward, in go-xkms; neither go-objstore module imports go-xkms. The unwrapped data key lives in go-enclave locked memory and is destroyed when the repository closes; only its wrapped form is persisted. Standalone mode, with no KMS, derives the KEK from a passphrase with PBKDF2-HMAC-SHA-256 (a random 16-byte salt stored beside the wrapped key, at least 600000 iterations) and holds it in go-enclave locked memory.
-- **Restore.** Restore reads a snapshot manifest, fetches and decrypts the chunks it lists, rebuilds files and metadata, and verifies every chunk ID and file digest end to end. `verify` runs the same check on a repository without writing files.
-- **Prune.** Retention prunes snapshots from a separate, privileged identity. The backup identity needs no delete right, so the repository works on a WORM bucket. In code, removal is a `store.PruneStore` that only `backup/pkg/prune` holds; a repository never hands it on. A policy keeps the last N snapshots, those within a duration, and the newest of each of the last N days, ISO weeks, months and years, by the time sealed in each manifest; it keeps the union. The policy applies to each group of snapshots with the same host and source directory on its own, so with several sources (or hosts) each keeps its own newest snapshots; the report lists each group's kept and forgotten snapshots (`groups` in `--json` output). A policy that would keep no snapshot of a group, such as `--keep-within` alone for a source whose backups stopped, is refused, as is one that keeps nothing. Prune takes no lock, which the backup identity could not remove; it marks and sweeps. Each run writes a sealed mark under `marks/` naming the packs no kept snapshot uses, each with the time a run first marked it. A backup reads every mark before it loads the index, and neither dedups against a marked pack nor writes one under a marked name: it stores those chunks again under another name. A run removes a pack only if it is still unused and the newest earlier mark has named it for a grace period (24 hours by default) that must exceed the longest backup, so a backup that started before the mark has written its snapshot by then and its chunks keep their packs. One prune runs at a time. A run writes the new index first, then removes forgotten snapshots, superseded indexes, unused packs and old marks, so an interrupted run leaves every kept snapshot restorable and a rerun completes it. Partly used packs are kept and their unused bytes reported; repacking is not done. A dry run reports what would go and changes nothing, and `verify` reports packs that no index names.
-- **Service.** The agent runs on Linux, macOS and Windows as a scheduled service, with optional source snapshots (VSS, LVM, btrfs, ZFS, APFS) for crash consistency; see Source snapshots.
+# Create the repository, once.
+bin/objstore-backup init --address 127.0.0.1:50051 --repo hosts/web1 \
+  --passphrase-file "$HOME/backup-passphrase"
 
-## Usage
+# Back a directory up, then list the snapshots.
+bin/objstore-backup backup --address 127.0.0.1:50051 --repo hosts/web1 \
+  --passphrase-file "$HOME/backup-passphrase" docs
+bin/objstore-backup snapshots --address 127.0.0.1:50051 --repo hosts/web1 \
+  --passphrase-file "$HOME/backup-passphrase"
 
-`objstore-backup` (`backup/cmd/objstore-backup`) is a standalone command over the libraries, using the passphrase key provider:
+# Check the stored data, then restore a snapshot by its ID from the list.
+bin/objstore-backup verify --address 127.0.0.1:50051 --repo hosts/web1 \
+  --passphrase-file "$HOME/backup-passphrase"
+bin/objstore-backup restore --address 127.0.0.1:50051 --repo hosts/web1 \
+  --passphrase-file "$HOME/backup-passphrase" <snapshot> "$HOME/restored"
+
+# Show what a retention policy would remove. Drop --dry-run to remove it.
+bin/objstore-backup prune --prune-address 127.0.0.1:50051 --repo hosts/web1 \
+  --passphrase-file "$HOME/backup-passphrase" --keep-daily 7 --dry-run
+```
+
+To back up on a schedule, write a configuration file (see [Service](#service)),
+check it, and start the service. The service does not create the repository;
+run `init` first.
+
+```sh
+bin/objstore-backup service --config config.json --check
+bin/objstore-backup service --config config.json
+```
+
+Build the agent from a checkout: `backup/go.mod` has `replace` directives, so
+`go install` of the module at a version does not work.
+
+For a server on another host, turn on TLS and client certificates; see
+[Connection and identities](#connection-and-identities).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `init` | Creates a repository. `--iterations` sets the PBKDF2 iteration count (default and minimum 600000). |
+| `backup [--host <name>] <path>...` | Backs up one or more directories and writes one snapshot for each. `--snapshot` and its related flags read from volume snapshots; see [Source snapshots](#source-snapshots). |
+| `snapshots [--json]` | Lists the snapshots. |
+| `restore [--overwrite] <snapshot> <target>` | Restores a snapshot into a directory. Without `--overwrite`, an entry that already exists is refused. |
+| `verify [--json] [<snapshot>...]` | Checks every index, pack and chunk, and the files of the named snapshots (default: all). Writes no files. |
+| `prune` | Forgets snapshots by a retention policy and removes unused data; see [Prune](#prune). |
+| `service --config <file> [--check]` | Backs up on a schedule; see [Service](#service). |
+| `help [<command>]` | Shows help. `<command> -h` lists a command's flags. |
+
+A snapshot is named by its ID or by a prefix that matches one snapshot only.
+
+Exit status: 0 success, 1 failure, 2 usage error, 3 `verify` found problems.
+
+Every command except `service` and `help` takes these flags:
+
+- `--repo`: the prefix the repository lives under. The default is the server's
+  root.
+- `--passphrase-file` or `--passphrase-stdin`, exactly one. The file must be a
+  regular file with no group or other permission bits. The passphrase is never
+  taken from an argument or the environment.
+
+## Connection and identities
+
+Every command except `prune`, `service` and `help` takes these flags:
+
+| Flag | Meaning |
+|---|---|
+| `--protocol` | `grpc` (default), `rest`, `quic`, `mcp` or `unix` |
+| `--address` | Server address: `host:port`, URL or Unix socket path. Required. |
+| `--tls` | Connect over TLS |
+| `--ca-file` | CA certificate that verifies the server |
+| `--cert-file`, `--key-file` | Client certificate and private key |
+| `--token-file` | File that holds a bearer token, under the passphrase file's permission rule |
+| `--tenant` | Tenant ID sent with each request |
+| `--timeout` | Request timeout. 0 uses the SDK default. |
+
+`prune` takes the same set under a `--prune-` prefix (`--prune-address`,
+`--prune-cert-file` and so on), so that it can connect with its own identity. Use
+different credentials for the two connections, and give only that identity the right to delete; the backup identity does not need it.
+
+The server binaries in this repository authenticate network clients by client
+certificate and do not accept bearer tokens. Use `--tls`, `--ca-file`,
+`--cert-file` and `--key-file` with them. `--token-file` and `--tenant` are for
+a server or proxy that reads those headers. Over the Unix socket the identity
+is the operating system user, and no certificate or token applies.
+[Server Authentication](../configuration/auth.md) shows matching roles for a
+backup and a prune identity.
+
+```sh
+objstore-backup backup --address objstore.example.com:50051 --tls \
+  --ca-file ca.pem --cert-file backup.crt --key-file backup.key \
+  --repo hosts/web1 --passphrase-file passphrase /srv
+```
+
+**Message size.** Each pack is uploaded in one request, and a pack is up to
+16 MiB by default. The gRPC receive limit of the server
+(`grpc.max_recv_msg_size`, 32 MiB by default) must stay above the pack size.
+The Unix socket server reads at most 10 MiB per request, base64 encoding
+included, so a full pack does not fit: do not use `--protocol unix` for a
+backup that can fill a pack.
+
+## What a snapshot holds
+
+A snapshot records directories, regular files and symbolic links, with their
+permission mode and modification time, file sizes and SHA-256 digests, and link
+targets.
+
+- Owner and group, ACLs, extended attributes and hard-link relations are not
+  recorded.
+- Devices, sockets and FIFOs are skipped and counted.
+- There is no exclude setting: a source is backed up whole.
+
+`restore` sets the permission bits and modification times of files and
+directories. Restored entries belong to the user that runs the command. File
+content is written under temporary names, and renamed into place only after
+every digest has matched.
+
+A snapshot that holds a symbolic link with an absolute target, or one that
+leads outside the restored tree, is refused as a whole before anything is
+written. Do not rely on a backup of a tree that has such links, `/etc` on many
+systems included, until a test restore has succeeded. `backup` reports no error for such
+a link; `verify` does.
+
+## Repository format
+
+Objects are written once under `config`, `keys/`, `packs/`, `index/`,
+`snapshots/` and `marks/`. Packs, indexes and snapshots are named by a keyed ID
+of their content. Host names, paths and times are only inside encrypted objects.
+
+- **Chunking.** FastCDC splits each file into content-defined chunks, so an
+  edit inside a large file uploads only the changed chunks.
+- **Chunk identity.** A chunk ID is the HMAC-SHA-256 of the chunk under a
+  repository secret. Chunks the index already holds are not uploaded again.
+- **Packing.** Chunks are encrypted and grouped into packs. Data is not
+  compressed: the format records a compression identifier, and `none` is the
+  only one implemented.
+- **Encryption.** Packs, indexes, snapshots, marks and the configuration object
+  are sealed with AES-256-GCM under subkeys derived from the repository data key
+  with HKDF-SHA-256.
+- **Indexes and manifests.** A backup that stores new chunks writes an index
+  that maps chunk IDs to packs. The snapshot manifest is written last, so an
+  interrupted backup leaves no partial snapshot.
+
+## Keys
+
+The binary has one key provider: a passphrase. It derives a key-encryption key
+with PBKDF2-HMAC-SHA-256 from the passphrase and a random 16-byte salt, and that
+key wraps the repository data key. Only the wrapped data key is stored.
+
+The agent holds its secrets in
+[protected memory](../protected-memory/architecture.md):
+
+- The data key and the keys derived from it are held while the repository is
+  open, and destroyed when it closes.
+- The key-encryption key is derived for each wrap or unwrap, and destroyed when
+  that call returns.
+- The passphrase is held until the key provider closes.
+
+Some working copies stay in ordinary memory; see
+[Residual plain-memory boundaries](../protected-memory/architecture.md#residual-plain-memory-boundaries).
+
+`keyseam.Provider` (`backup/pkg/keyseam`) is the Go interface for a key
+provider, with the methods `WrapKey` and `UnwrapKey`. The passphrase provider is
+the only implementation, and no flag or setting of the binary selects another.
+
+## Not built
+
+Everything else on this page is in the code. These parts of the `backup-agent`
+row in the [specification](../SPEC.md) are not:
+
+- **Planned:** a go-xkms key provider behind `keyseam.Provider`.
+- **Planned:** key management commands. The binary has no command to change the
+  passphrase.
+- **Undecided:** compression. Chunks are stored uncompressed.
+
+## Prune
 
 ```
-objstore-backup init      --address <host:port> --repo <prefix> --passphrase-file <file>
-objstore-backup backup    [flags] [--host <name>] [--snapshot <method>] <path>...
-objstore-backup snapshots [flags] [--json]
-objstore-backup restore   [flags] [--overwrite] <snapshot> <target>
-objstore-backup verify    [flags] [--json] [<snapshot>...]
-objstore-backup prune     --prune-address <host:port> --repo <prefix> --passphrase-file <file> \
-                          [--keep-last n] [--keep-within 30d] [--keep-daily n] [--keep-weekly n] \
-                          [--keep-monthly n] [--keep-yearly n] [--grace 24h] [--dry-run] [--json]
-objstore-backup service   --config <file> [--check]
+objstore-backup prune --prune-address <host:port> --repo <prefix> --passphrase-file <file> \
+                      [--keep-last n] [--keep-within 30d] [--keep-daily n] [--keep-weekly n] \
+                      [--keep-monthly n] [--keep-yearly n] [--grace 24h] [--dry-run] [--json]
 ```
 
-- **Connection.** The server is reached through the Go client SDK: `--protocol` (rest, grpc, quic, mcp, unix), `--address`, `--tls`, `--ca-file`, `--cert-file`, `--key-file`, `--token-file`, `--tenant`, `--timeout`. `--repo` is the prefix the repository lives under.
-- **gRPC message limit.** Over gRPC each pack is uploaded in one message, so the server's `grpc.max_recv_msg_size` must be at or above the repository's pack size plus a little framing; the server default of 32 MiB fits the default 16 MiB pack.
-- **Prune identity.** `prune` takes none of those: it connects with its own `--prune-*` set, which must name a delete-capable identity. The backup identity needs no delete right and should have none.
-- **Passphrase.** From `--passphrase-file`, refused unless it is a regular file with no group or other permission bits, or from standard input with `--passphrase-stdin`; never from an argument or the environment. The read buffer is cleared once the passphrase is in go-enclave locked memory. A bearer token file follows the same permission rule.
-- **Snapshots** are named by ID or by a prefix that names one snapshot only.
-- **Exit status.** 0 success, 1 failure, 2 usage error, 3 `verify` found problems.
+A policy keeps the last N snapshots, those within a duration, and the newest
+snapshot of each of the N most recent days, ISO weeks, months and years (UTC)
+that hold a snapshot. A snapshot
+that any rule keeps is kept. The policy applies on its own to each group of
+snapshots with the same host and source directory. A policy that would keep no
+snapshot of a group is refused.
+
+Prune takes no lock. It marks unused packs first and removes them later:
+
+1. A run writes a mark that names the packs no kept snapshot uses, with the
+   time a run first marked each one.
+2. A backup does not reuse a marked pack. It stores those chunks again.
+3. A run removes a pack only if it is still unused and was marked at least the
+   grace period ago (`--grace`, 24 hours by default).
+
+The grace period must be longer than the longest backup, and only one prune may
+run at a time. The command does not check either.
+
+A run writes the new index before it removes anything, so an interrupted run
+leaves every kept snapshot restorable, and a rerun completes it. Partly used
+packs are kept and their unused bytes reported; they are not repacked.
 
 ## Service
 
-`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, prunes, and closes the repository, so the data key is destroyed until the next run; nothing secret is held between runs. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses what reached the server), closes the repository and exits 0.
+`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, prunes if every source succeeded, and closes the repository, so the data key is destroyed until the next run; nothing secret is held between runs. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses what reached the server), closes the repository and exits 0.
 
 ### Configuration file
 
-One JSON object (see `backup/packaging/config.example.json`). The file must be a regular file that group and others cannot write (on Windows: whose ACL grants no write right to Everyone, Authenticated Users, Users, Guests or Anonymous). Unknown settings, a missing required setting, and a passphrase or token given inline are refused, naming the setting and never its value.
+One JSON object (see [config.example.json](../../backup/packaging/config.example.json); its token files suit only a server that reads bearer tokens, so use `cert_file` and `key_file` with this repository's servers). The file must be a regular file that group and others cannot write (on Windows: whose ACL grants no write right to Everyone, Authenticated Users, Users, Guests or Anonymous). Unknown settings, a missing required setting, and a passphrase or token given inline are refused, naming the setting and never its value.
 
 | Setting | Required | Meaning |
 |---|---|---|
 | `connection` | yes | The backup identity's server connection: `protocol` (rest, grpc, quic, mcp, unix; default grpc), `address` (required), `tls`, `ca_file`, `cert_file`, `key_file`, `token_file`, `tenant`, `timeout`. These are the CLI's connection flags. |
 | `repo` | no | The repository prefix, as `--repo`. |
 | `passphrase_file` | yes | The passphrase file, under the CLI's rule: a regular file with no group or other permission (on Windows: no ACL entry for those groups). `passphrase` is refused. |
-| `sources` | yes | The directories to back up, absolute paths; each run writes one snapshot per source. The backup path has no excludes yet, so there is no exclude setting. |
+| `sources` | yes | The directories to back up, absolute paths; each run writes one snapshot per source. There is no exclude setting. |
 | `host` | no | The host name recorded in the snapshots (default: the system's). |
 | `schedule` | yes | `every` or `daily`, and optional `jitter` (below). |
 | `prune` | no | `connection`, the prune identity's own connection (required; the backup identity's is never used for it), `keep_last`, `keep_within`, `keep_daily`, `keep_weekly`, `keep_monthly`, `keep_yearly` (at least one) and `grace` (default 24h): the `prune` command's policy. Prune runs only after a backup run that succeeded. |
@@ -156,34 +336,14 @@ The default, `none`, reads the live sources.
 - **No fsfreeze.** There is no `fsfreeze` mode. Freezing a mounted file system blocks every writer on it for the whole backup, which can take hours, and a process that dies while it holds the freeze leaves the file system frozen until an operator thaws it; freezing the root file system can hang the host that would thaw it. A snapshot needs a consistent point only for an instant: LVM suspends the file system for that instant itself, btrfs, ZFS and APFS snapshots are atomic without one, and VSS coordinates with writers.
 - **systemd.** The shipped unit runs with `CAP_DAC_READ_SEARCH` only, which cannot make snapshots. To use them, add a drop-in (`systemctl edit objstore-backup`) that runs the service as root, or keeps the user and adds `CAP_SYS_ADMIN` to `AmbientCapabilities` and `CapabilityBoundingSet`, and that sets `PrivateDevices=no` (LVM needs `/dev/mapper`), an empty `SystemCallFilter=` to clear the unit's filter (the tools mount and make privileged calls), `ReadWritePaths=` for the btrfs snapshot directory (`ProtectSystem=strict` leaves it read-only), and `RuntimeDirectory=objstore-backup` with `RuntimeDirectoryMode=0700` for the snapshot directory.
 
-## Standards it builds on
+## Standards
 
 | Concern | Standard | Use |
 |---|---|---|
-| Encryption | NIST SP 800-38D (AES-GCM), AES-256 | Authenticated encryption of every chunk pack, index and snapshot object |
-| Key derivation | RFC 5869 / NIST SP 800-56C (HKDF-SHA-256) | Per-purpose subkeys (chunk IDs, object IDs, packs, index, snapshots, config) from the repository data key; the pack subkey, the busiest, nears the SP 800-38D §8.3 limit of 2^32 random-nonce invocations only after 2^32 sealed chunks |
-| Passphrase keys | NIST SP 800-132 (PBKDF2-HMAC-SHA-256) | Standalone mode only, where no KMS is available; Argon2id and scrypt are not FIPS-approved |
-| Key wrapping | Envelope encryption through the agent's key seam | The data key is wrapped by a KEK from go-xkms (KMS or HSM), or from a local key held in go-enclave locked memory |
-| FIPS | FIPS 140-3 through Go's `crypto/fips140` | The agent builds and passes its tests under `make test-fips`, like the rest of the repository |
-| Chunk identity | HMAC-SHA-256 (FIPS 198-1, FIPS 180-4) keyed with a repository secret | Content-addressed deduplication without exposing plaintext hashes, which allow confirmation-of-file attacks |
-| Chunking | FastCDC content-defined chunking (Xia et al., USENIX ATC 2016) | Incremental at sub-file granularity |
-| Compression | Zstandard, RFC 8878 | Compress, then encrypt; compression after encryption gains nothing |
-| Backup practice | 3-2-1 rule; NIST SP 800-34 Rev. 1 (contingency planning) §3.4.2; NIST SP 800-209 (storage infrastructure security) | Off-host copy, restore testing (`verify`), retention, immutable destination |
-| Ransomware resistance | S3 Object Lock, Azure immutable blob storage, GCS bucket lock | Packs are immutable and written once; prune runs from a separate identity |
-| Consistency | Windows VSS; LVM, btrfs and ZFS snapshots on Linux; APFS snapshots on macOS | Optional snapshot of each source volume before the walk; no `fsfreeze` mode (see Source snapshots) |
+| Encryption | NIST SP 800-38D (AES-GCM) | AES-256-GCM over every pack, index, snapshot, mark and configuration object |
+| Key derivation | RFC 5869 (HKDF-SHA-256) | Subkeys for each purpose from the repository data key |
+| Passphrase keys | NIST SP 800-132 (PBKDF2-HMAC-SHA-256) | The key-encryption key |
+| Chunk identity | FIPS 198-1 and FIPS 180-4 (HMAC-SHA-256) | Deduplication without exposing plaintext hashes |
+| Chunking | FastCDC (Xia et al., USENIX ATC 2016) | Incremental uploads below file size |
 
-## Not chosen
-
-Recommending restic or kopia and serving restic's REST backend protocol from `objstore-server` was rejected. restic encrypts with AES-256-CTR plus Poly1305-AES and derives keys with scrypt, so it is not FIPS 140-3 capable and its keys cannot come from go-xkms. Kopia carries its own S3, GCS and Azure backends, which the constitution forbids a portfolio deliverable to duplicate. In both cases the binary is not ours: we cannot fix it, sign it or hold it to the portfolio's security suite, so it is not a go-objstore deliverable.
-
-## Open item
-
-zstd in the backup module's go.mod (`backup/go.mod`): `github.com/klauspost/compress` (a new third-party dependency of the `backup/` module; the standard library has no zstd) or stdlib gzip (RFC 1952), with no new dependency but a worse ratio and speed. The root module and the SDK module are unaffected either way. The owner decides. Until then the sealed format records a compression identifier and implements only `none`.
-
-## Boundaries
-
-- go-qrdb's database backup (`Client.Backup()` in the constitution's go-quicbaas surface) is a separate feature and is unaffected.
-- The agent is its own module, `backup/`, inside go-objstore; it consumes the Go client SDK module (`api/sdks/go`) and go-enclave and nothing else first-party.
-- go-objstore's root module keeps its single first-party dependency (go-enclave), and the SDK module gains none. go-xkms keys reach the agent only through the key seam, whose interface is defined in `backup/` and which go-xkms implements downward; go-objstore never imports go-xkms.
-- The agent is a client only: it adds no endpoint and no change to `common.Storage`. The server gained only configurable gRPC message limits (`grpc.max_recv_msg_size`, `grpc.max_send_msg_size`), so backup packs fit in one message.
-- Cloud credentials are never logged and never written into object metadata or the repository.
+`make test-fips` runs the agent's tests with the rest of the repository's.
