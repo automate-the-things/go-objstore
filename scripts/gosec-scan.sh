@@ -35,8 +35,14 @@ tmp=$(mktemp -d)
 canary=cmd/zz-gosec-cgo-canary
 trap 'rm -rf "$tmp" "$canary"' EXIT
 
+# Bound gosec's memory, so that it fits a small CI runner: an unbounded run was
+# killed for memory there (exit 137).
+GOMEMLIMIT=${GOSEC_GOMEMLIMIT:-768MiB}
+GOGC=${GOSEC_GOGC:-50}
+export GOMEMLIMIT GOGC
+
 echo "$prog: pure-Go scan (CGO_ENABLED=0)"
-CGO_ENABLED=0 "$gosec" -exclude-generated -tags "$tags" \
+CGO_ENABLED=0 "$gosec" -concurrency "${GOSEC_CONCURRENCY:-2}" -exclude-generated -tags "$tags" \
   -fmt json -out gosec-results.json -stdout -verbose text \
   -exclude-dir=examples -exclude-dir=cmd/objstorelib ./...
 
@@ -53,7 +59,7 @@ rm -rf "$canary"
 
 echo "$prog: cgo scan (cmd/objstorelib, CGO_ENABLED=1)"
 rc=0
-CGO_ENABLED=1 "$gosec" -tags "$tags" \
+CGO_ENABLED=1 "$gosec" -concurrency "${GOSEC_CONCURRENCY:-2}" -tags "$tags" \
   -fmt json -out gosec-cgo-results.json -stdout -verbose text \
   ./cmd/objstorelib/... >"$tmp/cgo.log" 2>&1 || rc=$?
 cat "$tmp/cgo.log"
