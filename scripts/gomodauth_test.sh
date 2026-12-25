@@ -324,6 +324,45 @@ unsafe "a key and a value without a count" "$count_form"
 echo 'GIT_CONFIG_COUNT=1' >"$tmp/secret"
 unsafe "a count alone" "$key_form"
 
+# A shell drops a NUL byte when it reads text into a variable, so each of these
+# files, without that byte, is a valid one. Both shells that load the script
+# refuse them, and so does make stage-gomodauth-secret.
+nul() { # name; the file is in place and holds s3cret
+	unsafe "$1" "the file $tmp/secret has a NUL byte or a SUB control character"
+	env -i -C "$tmp/work" PATH=/usr/bin:/bin \
+		bash "$tmp/after" "$script" "$tmp/secret" >"$tmp/out" 2>"$tmp/err"
+	check "$1 is refused in bash" 0 $?
+	hasnot "$1 in bash" s3cret
+	! grep -qE '^(GOPRIVATE|GIT_CONFIG_[A-Z0-9_]*)=' "$tmp/out"
+	check "$1 exports nothing in bash" 0 $?
+}
+git_lines() { # format of the key line, which can have a NUL byte as \0
+	# shellcheck disable=SC2059 # the format is a constant of this test
+	{
+		echo 'GIT_CONFIG_COUNT=1'
+		printf "$1\\n"
+		echo "GIT_CONFIG_VALUE_0=$prefix"
+	} >"$tmp/secret"
+}
+git_lines 'GIT_CONFIG_KEY_0=url.https://u:s3cret@example.com\0.test/.insteadOf'
+nul "a NUL byte in the host"
+git_lines 'GIT_CONFIG_KEY_0=url.https://u:s3cret\0s3cret@example.com/.insteadOf'
+nul "a NUL byte in the key"
+git_lines 'GIT_CONFIG\0_KEY_0=url.https://u:s3cret@example.com/.insteadOf'
+nul "a NUL byte in a variable name"
+printf 'GOPRIVATE=example.com/s3cret\0/*\n' >"$tmp/secret"
+nul "a NUL byte in GOPRIVATE"
+secret "$base/.insteadOf"
+printf '\0' >>"$tmp/secret"
+nul "a NUL byte as the last byte"
+printf 'GOPRIVATE=example.com/s3cret\0' >"$tmp/secret"
+nul "a NUL byte at the end of a line without a newline"
+printf 'GOPRIVATE=example.com/s3cret\032\n' >"$tmp/secret"
+nul "a SUB control character"
+printf '\0' >"$tmp/secret"
+load
+check "a file that is one NUL byte is refused" 1 $?
+
 # A file that has content but cannot be read is refused, also on the left of &&,
 # where set -e has no effect: that is how make stage-gomodauth-secret calls it.
 unreadable() { # name; the file is in place
