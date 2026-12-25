@@ -883,6 +883,8 @@ deps-bump:
 lint-gates: version-check
 	@echo "$(CYAN)→ scripts/deps-check_test.sh$(RESET)"
 	@./scripts/deps-check_test.sh
+	@echo "$(CYAN)→ scripts/deps-bump_test.sh$(RESET)"
+	@./scripts/deps-bump_test.sh
 	@echo "$(CYAN)→ scripts/deps-latest_test.sh$(RESET)"
 	@./scripts/deps-latest_test.sh
 	@echo "$(CYAN)→ scripts/build-min-go_test.sh$(RESET)"
