@@ -269,7 +269,9 @@ func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber
 		return common.PartInfo{}, err
 	}
 	if err := writeJSONAtomic(root, partRecordPath(dir, partNumber), rec); err != nil {
-		_ = root.Remove(filepath.Join(dir, file))
+		if rerr := root.Remove(filepath.Join(dir, file)); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			err = errors.Join(err, fmt.Errorf("remove part %d: %w", partNumber, rerr))
+		}
 		return common.PartInfo{}, err
 	}
 	if hadPrevious && previous.File != file {
