@@ -10,9 +10,15 @@ package repo
 import (
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"math/big"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/chunker"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
@@ -31,7 +37,33 @@ const (
 )
 
 // formatVersion is the repository format version the config records.
-const formatVersion = 1
+// Format 2 adds key slots: the config lists the key objects that open the
+// repository, and a key change writes a new config generation under
+// keyring/ instead of replacing the config. Format 1 configs, which list no
+// slots, still open: there every key object is a slot, and the first key
+// change writes a format 2 generation.
+const formatVersion = 2
+
+// formatVersionV1 is the format before key slots.
+const formatVersionV1 = 1
+
+// keyringDir holds the config generations key changes write.
+const keyringDir = "keyring/"
+
+// keyringNonce is the size of the random part of a key generation name, so
+// two writers of one generation never pick the same name.
+const keyringNonce = 16
+
+// Bounds of a key slot removal that races another client's.
+const (
+	// minRemoveWait and maxRemoveWait bound the random wait before a
+	// withdrawn removal is tried again; the bound doubles each time.
+	minRemoveWait = 100 * time.Millisecond
+	maxRemoveWait = 800 * time.Millisecond
+	// settleTimeout bounds the re-read and the withdrawal after a commit,
+	// which run even if the caller's context has ended.
+	settleTimeout = 30 * time.Second
+)
 
 // configID is the config's ID in its additional data.
 var configID = []byte("config")
@@ -55,6 +87,12 @@ type Config struct {
 	Chunker chunker.Params `json:"chunker"`
 	// PackSize is the size packs are filled to.
 	PackSize int `json:"pack_size"`
+	// Generation counts key changes: 0 is the config Init wrote, n the
+	// highest generation under keyring/ (keyring/<n>-<nonce>).
+	Generation uint64 `json:"generation,omitempty"`
+	// Keys lists the IDs of the key objects (key slots) that open the
+	// repository. A format 1 config lists none.
+	Keys []seal.ID `json:"keys,omitempty"`
 }
 
 // validate checks the config's settings.
@@ -77,7 +115,33 @@ type Repository struct {
 	layout Layout
 	dk     *keyseam.DataKey
 	keys   *seal.Keys
-	cfg    Config
+	// mu serializes key changes for their whole read-modify-commit and
+	// guards base, gens, cfg and slot, which a key change replaces.
+	mu sync.Mutex
+	// base is the config Init (or a format 1 Init) wrote.
+	base Config
+	// gens holds every key generation read or written, by object name.
+	gens map[string]generation
+	// cfg is base with the key slots every generation in gens yields.
+	cfg Config
+	// slot is the ID of the key object that opened the repository.
+	slot seal.ID
+}
+
+// generation is a key generation object, keyring/<generation>-<nonce>. Its
+// delta, Added and Removed, is authoritative: the key slots are the base
+// config's slots plus every generation's Added minus every generation's
+// Removed. Config.Keys is the slot set its writer saw after the change.
+type generation struct {
+	Config
+	// Added lists the slots the change added.
+	Added []seal.ID `json:"added,omitempty"`
+	// Removed lists the slots the change removed.
+	Removed []seal.ID `json:"removed,omitempty"`
+	// Void names the generation whose removals this one withdraws. Its
+	// writer saw its own removal race another (see writeKeys). A generation
+	// has either a delta or a Void.
+	Void string `json:"void,omitempty"`
 }
 
 // Init creates a repository under prefix in st: it generates a data key,
@@ -116,7 +180,13 @@ func Init(ctx context.Context, st store.Store, prefix string, p keyseam.Provider
 	if err != nil {
 		return nil, err
 	}
-	keyName := layout.Name(KindKey, sha256.Sum256(wrapped))
+	if r.slot, err = newSlotID(); err != nil {
+		return nil, errors.Join(newError(op, "", ErrKeys, err), r.Close())
+	}
+	r.cfg.Keys = []seal.ID{r.slot}
+	r.base = r.cfg
+	cfg = r.cfg
+	keyName := layout.Name(KindKey, r.slot)
 	if err := st.Put(ctx, keyName, wrapped); err != nil {
 		return nil, errors.Join(fromStore(op, keyName, err), r.Close())
 	}
@@ -155,7 +225,7 @@ func Open(ctx context.Context, st store.Store, prefix string, p keyseam.Provider
 	if err != nil {
 		return nil, fromStore(op, layout.Dir(KindKey), err)
 	}
-	var last error
+	var last, removed error
 	for _, name := range names {
 		wrapped, err := st.Get(ctx, name)
 		if err != nil {
@@ -169,8 +239,22 @@ func Open(ctx context.Context, st store.Store, prefix string, p keyseam.Provider
 			last = err
 			continue
 		}
-		r, err := openWith(st, layout, dk, sealedCfg)
+		r, err := openWith(ctx, st, layout, dk, sealedCfg)
 		if err == nil {
+			id, perr := layout.Parse(KindKey, name)
+			if perr != nil {
+				// Init and key changes only write key objects named
+				// by their hash.
+				last = errors.Join(perr, r.Close())
+				continue
+			}
+			if r.cfg.Version >= formatVersion && !slices.Contains(r.cfg.Keys, id) {
+				// The key unwraps, but its slot was removed: a key
+				// object is never deleted in place.
+				removed = errors.Join(newError(op, name, ErrKeyRemoved, nil), r.Close())
+				continue
+			}
+			r.slot = id
 			return r, nil
 		}
 		if !errors.Is(err, seal.ErrOpen) {
@@ -180,33 +264,504 @@ func Open(ctx context.Context, st store.Store, prefix string, p keyseam.Provider
 		// may be.
 		last = err
 	}
+	if removed != nil {
+		// Say the provider's key was removed rather than that some other
+		// key object did not unwrap.
+		last = removed
+	}
 	return nil, newError(op, layout.Dir(KindKey), ErrNoKey, last)
 }
 
 // openWith opens the sealed config with dk and returns the repository. It
 // destroys dk on failure.
-func openWith(st store.Store, layout Layout, dk *keyseam.DataKey, sealedCfg []byte) (*Repository, error) {
+func openWith(ctx context.Context, st store.Store, layout Layout, dk *keyseam.DataKey, sealedCfg []byte) (*Repository, error) {
 	const op = "open"
 	r, err := newRepository(st, layout, dk, Config{})
 	if err != nil {
 		return nil, err
 	}
-	plain, err := r.keys.Open(seal.TypeConfig, configID, sealedCfg)
+	g, err := r.openConfig(layout.Config(), sealedCfg)
+	if err == nil && (g.Generation != 0 || len(g.Added) > 0 || len(g.Removed) > 0) {
+		err = newError(op, layout.Config(), ErrCorrupt, nil)
+	}
 	if err != nil {
-		return nil, errors.Join(fromSeal(op, layout.Config(), err), r.Close())
+		return nil, errors.Join(err, r.Close())
 	}
-	var cfg Config
-	if err := json.Unmarshal(plain, &cfg); err != nil {
-		return nil, errors.Join(newError(op, layout.Config(), ErrCorrupt, err), r.Close())
+	r.base, r.cfg = g.Config, g.Config
+	// The key generations, if any, change the slots the config Init wrote.
+	if err := r.refresh(ctx, op); err != nil {
+		return nil, errors.Join(err, r.Close())
 	}
-	if cfg.Version != formatVersion {
-		return nil, errors.Join(newError(op, layout.Config(), ErrCorrupt, nil), r.Close())
+	return r, nil
+}
+
+// refresh loads the latest key generation into r.cfg if it is newer than the
+// one r.cfg holds, so a key change through another handle is not lost. The
+// caller holds r.mu, or owns r alone.
+func (r *Repository) refresh(ctx context.Context, op string) error {
+	dir := r.layout.prefix + keyringDir
+	names, err := r.st.List(ctx, dir)
+	if err != nil {
+		return fromStore(op, dir, err)
 	}
-	if err := cfg.validate(); err != nil {
-		return nil, errors.Join(newError(op, layout.Config(), ErrCorrupt, err), r.Close())
+	if r.gens == nil {
+		r.gens = make(map[string]generation)
+	}
+	for _, name := range names {
+		if _, ok := r.gens[name]; ok {
+			// Generations are write-once under names no other writer picks.
+			continue
+		}
+		g, err := r.readGeneration(ctx, op, name)
+		if err != nil {
+			return err
+		}
+		r.gens[name] = g
+	}
+	cfg, err := r.effective(op)
+	if err != nil {
+		return err
 	}
 	r.cfg = cfg
-	return r, nil
+	return nil
+}
+
+// readGeneration reads and authenticates the key generation at name.
+func (r *Repository) readGeneration(ctx context.Context, op, name string) (generation, error) {
+	n, ok := r.parseKeyring(name)
+	if !ok {
+		return generation{}, newError(op, name, ErrCorrupt, nil)
+	}
+	sealed, err := r.st.Get(ctx, name)
+	if err != nil {
+		return generation{}, fromStore(op, name, err)
+	}
+	g, err := r.openConfig(name, sealed)
+	if err != nil {
+		// The data key opened the config, so a generation it cannot open
+		// is damage, not another repository's key.
+		return generation{}, newError(op, name, ErrCorrupt, nil)
+	}
+	if g.Version != formatVersion || g.ID != r.base.ID || g.Generation != n ||
+		g.Chunker != r.base.Chunker || g.PackSize != r.base.PackSize ||
+		(len(g.Added)+len(g.Removed) == 0) == (g.Void == "") {
+		return generation{}, newError(op, name, ErrCorrupt, nil)
+	}
+	return g, nil
+}
+
+// effective is the base config with the key slots that resolve yields for
+// the generations in r.gens.
+func (r *Repository) effective(op string) (Config, error) {
+	if len(r.gens) == 0 {
+		return r.base, nil
+	}
+	cfg, _ := r.resolve()
+	if len(cfg.Keys) == 0 {
+		// Only a config and generations that never named a slot get here.
+		return Config{}, newError(op, r.layout.prefix+keyringDir, ErrCorrupt, ErrNoKey)
+	}
+	return cfg, nil
+}
+
+// resolve applies the generations in r.gens in name order, the same order
+// for every reader: the slots are the base slots plus every added slot,
+// minus every removed slot. An added slot that another generation removed
+// stays removed.
+//
+// The removals of a voided generation do not count. The removals of a
+// generation that would leave no slot are refused, so a slot always opens
+// the repository; resolve returns the names of those generations.
+func (r *Repository) resolve() (Config, map[string]bool) {
+	cfg := r.base
+	names := make([]string, 0, len(r.gens))
+	void := make(map[string]bool)
+	for name, g := range r.gens {
+		names = append(names, name)
+		if g.Void != "" {
+			void[g.Void] = true
+		}
+	}
+	slices.Sort(names)
+	removed := make(map[seal.ID]bool)
+	refused := make(map[string]bool)
+	keys := slices.Clone(r.base.Keys)
+	for _, name := range names {
+		g := r.gens[name]
+		cfg.Generation = max(cfg.Generation, g.Generation)
+		keys = append(keys, g.Added...)
+		if len(g.Removed) == 0 || void[name] {
+			continue
+		}
+		if !slices.ContainsFunc(keys, func(id seal.ID) bool {
+			return !removed[id] && !slices.Contains(g.Removed, id)
+		}) {
+			refused[name] = true
+			continue
+		}
+		for _, id := range g.Removed {
+			removed[id] = true
+		}
+	}
+	seen := make(map[seal.ID]bool)
+	cfg.Keys = slices.DeleteFunc(keys, func(id seal.ID) bool {
+		drop := removed[id] || seen[id]
+		seen[id] = true
+		return drop
+	})
+	cfg.Version = formatVersion
+	return cfg, refused
+}
+
+// openConfig opens and checks a sealed config stored under name.
+func (r *Repository) openConfig(name string, sealed []byte) (generation, error) {
+	const op = "open"
+	plain, err := r.keys.Open(seal.TypeConfig, configSealID(r.layout, name), sealed)
+	if err != nil {
+		return generation{}, fromSeal(op, name, err)
+	}
+	var g generation
+	if err := json.Unmarshal(plain, &g); err != nil {
+		return generation{}, newError(op, name, ErrCorrupt, err)
+	}
+	switch cfg := g.Config; {
+	case cfg.Version == formatVersionV1 && len(cfg.Keys) == 0 && cfg.Generation == 0:
+	case cfg.Version == formatVersion && len(cfg.Keys) > 0:
+	default:
+		return generation{}, newError(op, name, ErrCorrupt, nil)
+	}
+	if err := g.validate(); err != nil {
+		return generation{}, newError(op, name, ErrCorrupt, err)
+	}
+	return g, nil
+}
+
+// configSealID is the ID a config's seal binds: the original config keeps
+// its format 1 ID, a key generation binds its own name.
+func configSealID(l Layout, name string) []byte {
+	if name == l.Config() {
+		return configID
+	}
+	return []byte(name[len(l.prefix):])
+}
+
+// newSlotID returns a random key slot ID. A slot's ID only names its key
+// object, so it is drawn at random and derives nothing from the wrapped key.
+func newSlotID() (seal.ID, error) {
+	var id seal.ID
+	_, err := rand.Read(id[:])
+	return id, err
+}
+
+// keyringName names key generation n; the hex width keeps List order
+// numeric.
+func (r *Repository) keyringName(n uint64, nonce string) string {
+	s := strconv.FormatUint(n, 16)
+	return r.layout.prefix + keyringDir + strings.Repeat("0", 16-len(s)) + s + "-" + nonce
+}
+
+// parseKeyring returns the generation number of a key generation name, and
+// false when name is not keyring/<16 hex>-<32 hex>.
+func (r *Repository) parseKeyring(name string) (uint64, bool) {
+	rest, ok := strings.CutPrefix(name, r.layout.prefix+keyringDir)
+	if !ok {
+		return 0, false
+	}
+	num, nonce, ok := strings.Cut(rest, "-")
+	if !ok || len(num) != 16 || len(nonce) != 2*keyringNonce {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(num, 16, 64)
+	b, herr := hex.DecodeString(nonce)
+	if err != nil || herr != nil || name != r.keyringName(n, hex.EncodeToString(b)) {
+		return 0, false
+	}
+	return n, true
+}
+
+// Slot returns the ID of the key slot that opened the repository.
+func (r *Repository) Slot() seal.ID {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.slot
+}
+
+// Keys returns the IDs of the repository's key slots. On a format 1
+// repository the only slot is the key that opened it. The error is reserved
+// for providers of a key list that must be read.
+func (r *Repository) Keys(ctx context.Context) ([]seal.ID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.current(ctx)
+}
+
+// slots lists the key slots. The caller holds r.mu.
+//
+// A format 1 repository has no key list, and its keys/ directory can hold
+// key objects that are not its own, such as an orphan from a failed Init.
+// The only one known to unwrap this repository's data key is the one that
+// opened it, so that is its single slot, as for Open.
+func (r *Repository) slots() []seal.ID {
+	if r.cfg.Version >= formatVersion {
+		return slices.Clone(r.cfg.Keys)
+	}
+	return []seal.ID{r.slot}
+}
+
+// AddKey wraps the data key under p in a new key slot and returns its ID.
+// Snapshots are not touched: only a new wrap of the same data key is
+// written.
+//
+// The change is a new key generation recording the added slot. A slot
+// another client removes concurrently stays removed, and the added slot
+// stays until a later change removes it. AddKey re-reads after its commit
+// and fails with ErrKeyConflict if its slot is not in the set it then sees.
+func (r *Repository) AddKey(ctx context.Context, p keyseam.Provider) (seal.ID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	keys, err := r.current(ctx)
+	if err != nil {
+		return seal.ID{}, err
+	}
+	id, err := r.putKey(ctx, p)
+	if err != nil {
+		return seal.ID{}, err
+	}
+	if slices.Contains(keys, id) {
+		return id, nil
+	}
+	return id, r.writeKeys(ctx, []seal.ID{id}, nil)
+}
+
+// current re-reads the latest key generation and returns its slots, the
+// start of every key change. The caller holds r.mu.
+func (r *Repository) current(ctx context.Context) ([]seal.ID, error) {
+	if err := r.refresh(ctx, "key change"); err != nil {
+		return nil, err
+	}
+	return r.slots(), nil
+}
+
+// RemoveKey drops the key slot id. It refuses to drop the last slot. The
+// key object stays in the write-once store, but Open no longer accepts it.
+// No later key change, from this or another client, brings the slot back
+// once RemoveKey has returned without an error.
+//
+// The last-slot guard sees only the slots committed when RemoveKey reads
+// them, so two clients may each commit the removal of one of the last two
+// slots at the same time. Readers refuse one of the two, by name order, so a
+// slot always opens the repository. The clients settle which removal stands:
+// one that finds a race when it re-reads after its commit withdraws its own
+// removal, so a removal already reported as done stands. When both withdrew,
+// each tries again after a random wait. The client whose removal does not
+// stand gets ErrKeyConflict (wrapping ErrLastKey), and its slot stays.
+//
+// A client that dies between its commit and its withdrawal leaves the race
+// unsettled: name order alone then decides which of the two slots is left.
+func (r *Repository) RemoveKey(ctx context.Context, id seal.ID) error {
+	const op = "remove key"
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	keys, err := r.current(ctx)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !slices.Contains(keys, id):
+		return newError(op, r.layout.Name(KindKey, id), ErrUnknownKey, nil)
+	case len(keys) == 1:
+		return newError(op, r.layout.Name(KindKey, id), ErrLastKey, nil)
+	}
+	for wait := minRemoveWait; ; wait *= 2 {
+		// writeKeys wraps ErrLastKey only once its withdrawal is committed.
+		err = r.writeKeys(ctx, nil, []seal.ID{id})
+		if !errors.Is(err, ErrLastKey) || wait > maxRemoveWait || !r.removable(id) {
+			return err
+		}
+		if !sleepUpTo(ctx, wait) {
+			return errors.Join(err, ctx.Err())
+		}
+		if _, rerr := r.current(ctx); rerr != nil {
+			return errors.Join(err, rerr)
+		}
+		if !r.removable(id) {
+			return err
+		}
+	}
+}
+
+// removable reports whether id is a key slot in r.cfg and not the last one.
+func (r *Repository) removable(id seal.ID) bool {
+	return len(r.cfg.Keys) > 1 && slices.Contains(r.cfg.Keys, id)
+}
+
+// sleepUpTo waits for a random time below limit, so that clients whose
+// removals raced do not race again in step. It returns false if ctx ends
+// first.
+func sleepUpTo(ctx context.Context, limit time.Duration) bool {
+	d := limit
+	if n, err := rand.Int(rand.Reader, big.NewInt(int64(limit))); err == nil {
+		d = time.Duration(n.Int64())
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// ChangeKey wraps the data key under p in a new slot and drops the slot
+// that opened the repository, in one key generation. It returns the new
+// slot's ID.
+//
+// It is an add of the new slot plus a removal of the old one, so two
+// concurrent ChangeKey calls on one slot keep both new slots and drop the
+// old. Like AddKey, it fails with ErrKeyConflict when its new slot is not
+// in the set it re-reads after the commit; the handle then keeps its old
+// slot.
+func (r *Repository) ChangeKey(ctx context.Context, p keyseam.Provider) (seal.ID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, err := r.current(ctx); err != nil {
+		return seal.ID{}, err
+	}
+	id, err := r.putKey(ctx, p)
+	if err != nil {
+		return seal.ID{}, err
+	}
+	if err := r.writeKeys(ctx, []seal.ID{id}, []seal.ID{r.slot}); err != nil {
+		return seal.ID{}, err
+	}
+	r.slot = id
+	return id, nil
+}
+
+// putKey writes a new wrap of the data key under p and returns its ID.
+func (r *Repository) putKey(ctx context.Context, p keyseam.Provider) (seal.ID, error) {
+	const op = "add key"
+	wrapped, err := r.dk.Wrap(ctx, p)
+	if err != nil {
+		return seal.ID{}, newError(op, "", ErrKeys, err)
+	}
+	id, err := newSlotID()
+	if err != nil {
+		return seal.ID{}, newError(op, "", ErrKeys, err)
+	}
+	name := r.layout.Name(KindKey, id)
+	if err := r.st.Put(ctx, name, wrapped); err != nil {
+		return seal.ID{}, fromStore(op, name, err)
+	}
+	return id, nil
+}
+
+// writeKeys commits a key generation that adds and removes the given slots,
+// then re-reads the generations, as another client may have committed at the
+// same time. The caller holds r.mu.
+//
+// A pure removal that raced (see raced) is withdrawn with a voiding
+// generation and fails with ErrKeyConflict wrapping ErrLastKey. This client
+// cannot tell whether the other one already reported success. If it did not
+// see the race, its removal stands as reported; if it did, it withdraws too
+// and both slots stay. A change that adds a slot is never refused, because
+// only a generation that sorts later can remove the slot it adds.
+func (r *Repository) writeKeys(ctx context.Context, add, remove []seal.ID) error {
+	const op = "write keys"
+	if r.cfg.Version < formatVersion && !slices.Contains(remove, r.slot) {
+		// No generation yet on a format 1 repository: the first one adds
+		// the slot that opened it, its only slot, unless it removes it.
+		add = append([]seal.ID{r.slot}, add...)
+	}
+	_, before := r.resolve()
+	g := generation{Config: r.cfg, Added: add, Removed: remove}
+	g.Keys = slices.DeleteFunc(append(slices.Clone(r.slots()), add...), func(id seal.ID) bool {
+		return slices.Contains(remove, id)
+	})
+	g.Keys = slices.Compact(g.Keys)
+	name, err := r.putGeneration(ctx, op, g)
+	if err != nil {
+		return err
+	}
+	// The change is committed: a caller that gives up now must not leave a
+	// race unsettled.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), settleTimeout)
+	defer cancel()
+	err = r.refresh(ctx, op)
+	if len(add) == 0 && (err != nil || r.raced(before)) {
+		if verr := r.withdraw(ctx, op, name); err != nil || verr != nil {
+			return errors.Join(err, verr)
+		}
+		return newError(op, r.layout.Name(KindKey, remove[0]), ErrKeyConflict, ErrLastKey)
+	}
+	if err != nil {
+		return err
+	}
+	for _, id := range add {
+		if !slices.Contains(r.cfg.Keys, id) {
+			return newError(op, r.layout.Name(KindKey, id), ErrKeyConflict, ErrKeyRemoved)
+		}
+	}
+	return nil
+}
+
+// raced reports whether readers now refuse the removals of a generation that
+// is not in before, the ones they refused when this client read the slots for
+// its own removal. That generation can be this client's, or one of another
+// client that may have reported its removal as done.
+//
+// A generation in before is the trace of a race this client had no part in:
+// its removal may stay refused for good, and must not block later ones.
+func (r *Repository) raced(before map[string]bool) bool {
+	_, refused := r.resolve()
+	for name := range refused {
+		if !before[name] {
+			return true
+		}
+	}
+	return false
+}
+
+// withdraw commits a generation that voids the removals of the generation
+// name, and re-reads the generations.
+func (r *Repository) withdraw(ctx context.Context, op, name string) error {
+	if _, err := r.putGeneration(ctx, op, generation{Config: r.cfg, Void: name}); err != nil {
+		return err
+	}
+	return r.refresh(ctx, op)
+}
+
+// putGeneration commits g as the generation after r.cfg under a new name,
+// and returns that name. A name that already exists means another client
+// changed the keys meanwhile.
+func (r *Repository) putGeneration(ctx context.Context, op string, g generation) (string, error) {
+	g.Version = formatVersion
+	g.Generation = r.cfg.Generation + 1
+	var nonce [keyringNonce]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", newError(op, "", ErrKeys, err)
+	}
+	name := r.keyringName(g.Generation, hex.EncodeToString(nonce[:]))
+	plain, err := json.Marshal(g)
+	if err != nil {
+		return "", newError(op, name, ErrCorrupt, err)
+	}
+	sealed, err := r.keys.Seal(seal.TypeConfig, configSealID(r.layout, name), seal.CompressionNone, plain)
+	if err != nil {
+		return "", fromSeal(op, name, err)
+	}
+	if err := r.st.Put(ctx, name, sealed); err != nil {
+		if errors.Is(err, store.ErrExists) {
+			return "", newError(op, name, ErrKeyConflict, err)
+		}
+		return "", fromStore(op, name, err)
+	}
+	if r.gens == nil {
+		r.gens = make(map[string]generation)
+	}
+	r.gens[name] = g
+	return name, nil
 }
 
 // newRepository derives the subkeys from dk. It destroys dk on failure.
@@ -249,7 +804,11 @@ func (r *Repository) Close() error {
 
 // Config returns the repository's settings.
 func (r *Repository) Config() Config {
-	return r.cfg
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cfg := r.cfg
+	cfg.Keys = slices.Clone(cfg.Keys)
+	return cfg
 }
 
 // Layout returns the repository's object layout.
