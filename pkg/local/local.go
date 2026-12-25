@@ -1107,14 +1107,19 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 	})
 }
 
+// errNotSynced reports that a file was replaced by its new version but the
+// directory could not be synced, so a crash may bring the old version back.
+var errNotSynced = errors.New("file replaced but its directory not synced")
+
 // writeFileAtomic writes the file name below root durably and atomically. It
 // streams the payload into a temporary file created in filepath.Dir(name) —
 // the same directory as name, so the final rename stays on a single
 // filesystem and the temp location can never diverge from the rename target
 // — fsyncs it, then renames it over name. A crash or concurrent reader
 // therefore never observes a truncated or partial file: the target either
-// contains the previous contents or the fully written new ones. On any error
-// the temporary file is removed and name is left untouched.
+// contains the previous contents or the fully written new ones. On an error
+// the temporary file is removed and name is left untouched, except when the
+// error is errNotSynced: then name already has the new contents.
 //
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
@@ -1244,7 +1249,10 @@ func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode,
 	if err := st.publish(); err != nil {
 		return err
 	}
-	return syncDir(root, filepath.Dir(name))
+	if err := syncDir(root, filepath.Dir(name)); err != nil {
+		return fmt.Errorf("%w: %w", errNotSynced, err)
+	}
+	return nil
 }
 
 // stagedFile is a temp file written and synced next to its target and not
