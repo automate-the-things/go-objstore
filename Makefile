@@ -92,6 +92,12 @@ GOCLEAN := $(GO) clean
 REQUIRE_TOOL := scripts/require-tool.sh
 GOLANGCI_LINT_VERSION ?= 2.14.0
 
+# The Go Cryptographic Module version the FIPS release artifacts are built on.
+# `build` and `test-fips` use it first, then `latest`, the module of the
+# toolchain in use. release.yml and the devcontainer Dockerfile name the same
+# version.
+FIPS_MODULE ?= v1.26.0
+
 # Docker Compose (use v2 syntax for GitHub Actions compatibility)
 DOCKER_COMPOSE := docker compose
 
@@ -224,6 +230,8 @@ build:
 	@echo "$(CYAN)  Build tags: $(GO_BUILD_TAGS)$(RESET)"
 	@$(GOBUILD) ./...
 	@echo "$(GREEN)✓ Library packages compiled$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Building the library packages in FIPS 140-3 mode (GOFIPS140=$(FIPS_MODULE))...$(RESET)"
+	@GOFIPS140=$(FIPS_MODULE) $(GOBUILD) ./...
 	@echo "$(CYAN)$(BOLD)→ Building the library packages in FIPS 140-3 mode (GOFIPS140=latest)...$(RESET)"
 	@GOFIPS140=latest $(GOBUILD) ./...
 	@echo "$(GREEN)✓ FIPS build compiled$(RESET)"
@@ -325,14 +333,18 @@ coverage: test-unit
 	awk -v c="$$total" -v t="$(COVERAGE_THRESHOLD)" 'BEGIN { if (c + 0 < t + 0) { print "coverage below " t "%"; exit 1 } }'
 
 .PHONY: test-fips
-## test-fips: Run coverage and backup-test in FIPS 140-3 only mode (GOFIPS140=latest GODEBUG=fips140=only)
+## test-fips: Run coverage and backup-test in FIPS 140-3 only mode (GODEBUG=fips140=only), on FIPS_MODULE and then on latest
 # A test that reaches a non-approved algorithm fails here, not in a FIPS
-# deployment.
-test-fips: export GOFIPS140 := latest
-test-fips: export GODEBUG := fips140=only
+# deployment. The first pass runs on the module of the release artifacts, the
+# second on the module of the toolchain in use. A failure of either pass stops
+# the target.
 test-fips:
-	@$(MAKE) --no-print-directory coverage
-	@$(MAKE) --no-print-directory backup-test
+	@echo "$(CYAN)$(BOLD)→ FIPS 140-3 tests with GOFIPS140=$(FIPS_MODULE)...$(RESET)"
+	@GOFIPS140=$(FIPS_MODULE) GODEBUG=fips140=only $(MAKE) --no-print-directory coverage
+	@GOFIPS140=$(FIPS_MODULE) GODEBUG=fips140=only $(MAKE) --no-print-directory backup-test
+	@echo "$(CYAN)$(BOLD)→ FIPS 140-3 tests with GOFIPS140=latest...$(RESET)"
+	@GOFIPS140=latest GODEBUG=fips140=only $(MAKE) --no-print-directory coverage
+	@GOFIPS140=latest GODEBUG=fips140=only $(MAKE) --no-print-directory backup-test
 
 .PHONY: integration-test
 ## integration-test: Run all integration tests (all backends + CLI + replication)
