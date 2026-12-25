@@ -1380,14 +1380,24 @@ func (l *Local) writeObjectAndMetadata(root *os.Root, key string, write func(io.
 		return nil, err
 	}
 	if err := data.publish(); err != nil {
+		// A sidecar that cannot be put back leaves the old data beside the
+		// new metadata, so the caller is told of both failures.
+		var undoErr error
 		switch {
 		case oldErr == nil:
-			_ = writeFileAtomic(root, sidecar.name, 0600, func(w io.Writer) error {
+			undoErr = writeFileAtomic(root, sidecar.name, 0600, func(w io.Writer) error {
 				_, werr := w.Write(old)
 				return werr
 			})
 		case errors.Is(oldErr, fs.ErrNotExist):
-			_ = root.Remove(sidecar.name)
+			if rerr := root.Remove(sidecar.name); !errors.Is(rerr, fs.ErrNotExist) {
+				undoErr = rerr
+			}
+		default:
+			undoErr = oldErr // the old sidecar could not be read
+		}
+		if undoErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("restore metadata of %q: %w", key, undoErr))
 		}
 		return nil, err
 	}
