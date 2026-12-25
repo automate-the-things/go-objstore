@@ -1,11 +1,11 @@
 # Public releasability
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-21
-> What the public release of this repository ships, and the gate that keeps it true.
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
 
-Everything tracked here is published except the private development workflow,
-which `.gitattributes` excludes (below). This page is the rule and the gates
-that enforce it. Conflicts with this document are defects.
+What the public release of this repository ships, and the gate that keeps it
+true. Everything tracked here is published except the private development workflow,
+which `.gitattributes` excludes (below).
 
 ## The rule
 
@@ -19,7 +19,7 @@ classes:
 | `owner-path` | A path under the owner's home directory | A repository-relative path, or `/var/lib`, `/srv`, `/home/agent` |
 | `owner-account` | The owner's account name on its own | A role (`operator`, `agent`) or the module path |
 
-The fleet's values are not in the tree (IS-31). The rules load at test time
+The fleet's values are not in the tree. The rules load at test time
 from the file named by the `LABSTRINGS_PATTERNS` environment variable; in CI
 that file is the `RELEASABILITY_PATTERNS` secret. With the variable unset there
 are no rules and the gate finds nothing. Nothing the gate prints, a finding, a
@@ -31,10 +31,10 @@ stage, and removes it at the end of the job; a push to main without the secret
 fails, and a fork pull request runs without rules. The file states its own
 class set: a line may name any well-formed class (`[a-z][a-z0-9-]{0,31}`), and
 one outside the four above carries general guidance (remove the value or use a
-documentation value) (#212).
+documentation value).
 
-Not a violation: RFC 1918 literals that are not the fleet subnet (tests use
-`192.168.1.x` as an opaque address that is never dialed), and the module path
+Not a violation: RFC 1918 literals outside the fleet subnet, which tests use
+as opaque addresses that are never dialed, and the module path
 `github.com/jeremyhahn/...`: the module and GitHub owner is public.
 
 ## Development tooling stays private
@@ -77,14 +77,15 @@ lab-string-ok: <reason>
 The reason is what makes it a waiver; `lab-string-ok:` with nothing after it is
 not one. The second mechanism is `defaultAllowList`, for a file that cannot carry
 a comment. Every entry needs a reason and may only name the gate's own files
-(`internal/labstrings/`). It is empty today.
+(`internal/labstrings/`). It is empty.
 
 ### Adding a fleet value
 
 Add one line to the patterns file (and the `RELEASABILITY_PATTERNS` secret),
 never to the tree. One rule per line, `class<TAB>regexp`; blank lines and `#`
-lines are skipped. The class is one of the four above. The path must be
-absolute and name a regular file (not a symlink) of at most 1 MiB. An unknown
+lines are skipped. The class is one of the four above or any
+other well-formed class name. The path must be
+absolute and name a regular file (not a symlink) of at most 1 MiB. A malformed
 class, an empty regexp or one that does not compile fails the gate with the
 file and line number only. The scan's needle and the guidance are derived from
 the rule, not written by hand.
