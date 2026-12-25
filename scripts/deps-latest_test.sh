@@ -118,18 +118,22 @@ same() { # file
 	fi
 }
 
-# A rollback keeps each new file it takes away, and its error names that file. With
-# no other file in the error, the directory has nothing else to keep.
+# A failed run keeps each new file it takes away, and the old one when another
+# program took its name, and its error names that file. With no other file in the
+# error, the directory has nothing else to keep.
 no_copies() { # name
-	local new file path dir=""
-	new=$(grep -oE '; the replaced new go\.(mod|sum) is \./\.deps-latest\.[^/;]+/go\.(mod|sum)\.(live|edit)' "$tmp/err")
-	if [ -n "$new" ] && ! grep -qE '; the (old|new|edited|removed) ' "$tmp/err"; then
-		while read -r _ _ _ _ file _ path; do
+	local taken file path dir=""
+	taken=$(grep -oE '; the (replaced new|removed) go\.(mod|sum) is \./\.deps-latest\.[^/;]+/go\.(mod|sum)\.(live|edit)' "$tmp/err")
+	if [ -n "$taken" ] && ! grep -qE '; the (old|new|edited) ' "$tmp/err"; then
+		while read -r path; do
+			path=${path##* }
+			file=${path##*/}
+			file=${file%.*}
 			[ -s "$tree/$path" ] && ! cmp -s "$tmp/saved/$file" "$tree/$path"
-			check "$1 keeps the new $file" 0 $?
+			check "$1 keeps the $file it takes away" 0 $?
 			dir=${path#./}
 			dir=${dir%%/*}
-		done <<<"$new"
+		done <<<"$taken"
 		rm -rf "${tree:?}/${dir:?}"
 	fi
 	[ -z "$(find "$tree" -maxdepth 1 -name '.deps-latest*')" ]
@@ -513,7 +517,7 @@ edited "go.sum is created as a link to a missing file" go.sum "ln -s missing go.
 # script has put the old one back: the write is in the file the error names. The
 # hook opens descriptor 8, and a process it leaves behind writes to it when
 # $tmp/write exists.
-opened() { # name, the file, the hook, what else the hook does
+opened() { # name, the file, the hook, what else the hook does, the file in the error
 	local path n=0
 	rm -f "$tmp/write" "$tmp/written"
 	cat >"${tmp:?}/${3:?}" <<EOF
@@ -536,8 +540,8 @@ EOF
 	done
 	[ -e "$tmp/written" ]
 	check "$1 has a late write" 0 $?
-	path=$(grep -oE "the replaced new $2 is \./\.deps-latest\.[^/;]+/$2\.(live|edit)" "$tmp/err")
-	check "$1 names the new $2" 0 $?
+	path=$(grep -oE "the ${5:-replaced new} $2 is \./\.deps-latest\.[^/;]+/$2\.(live|edit)" "$tmp/err")
+	check "$1 names the ${5:-replaced new} $2" 0 $?
 	path=${path##* }
 	[ -n "$path" ] && [ "$(tail -n 1 "$tree/$path")" = "// late" ]
 	check "$1 keeps the late write" 0 $?
@@ -561,6 +565,28 @@ echo "an edit" >>"$tmp/saved/go.sum"
 unchanged "$name"
 rm -f "${tree:?}/go.sum"
 
+# An editor saves the file just before the replacement. With an exchange, the new
+# file is in place until the edited one goes back, and has the same bytes when it
+# is taken away. Without one, the old file is moved away and the editor saves while
+# the name is absent.
+for target in go.sum go.mod; do
+	echo "old sum" >"${tree:?}/go.sum"
+	save_target="echo 'an edit' >new; mv new $target"
+	if [ -z "$fallback" ]; then
+		name="deps-latest when $target changes before the exchange and the new one is open"
+		echo "$save_target" >"${tmp:?}/before-mv-${target:?}.new"
+		opened "$name" "$target" "after-mv-$target.new"
+	else
+		name="deps-latest when $target is saved while absent and the old one is open"
+		echo "$save_target" >"${tmp:?}/before-ln-${target:?}.new"
+		opened "$name" "$target" "before-mv-$target.new" "" removed
+	fi
+	expect "$name" "$tmp/err" "deps-latest: $target changed during the run"
+	echo "an edit" >"${tmp:?}/saved/${target:?}"
+	unchanged "$name"
+	rm -f "${tree:?}/go.sum"
+done
+
 # An edit of the new go.sum stays when go.mod then cannot be replaced, and the
 # old go.sum is kept.
 kept() { # name, the file whose old content is kept
@@ -571,6 +597,18 @@ kept() { # name, the file whose old content is kept
 	check "$1 gives the lock back" 0 $?
 	rm -r "$tree"/.deps-latest.*
 }
+
+# The new go.sum is moved away to put the old one back, and an editor saves then.
+if [ -n "$fallback" ]; then
+	name="deps-latest when go.sum is saved while it is put back and the new one is open"
+	echo "old sum" >"${tree:?}/go.sum"
+	: >"${tmp:?}/fail-mv-go.mod.new"
+	echo "echo 'an edit' >new; mv new go.sum" >"${tmp:?}/before-ln-go.sum.live"
+	opened "$name" go.sum after-mv-go.sum.new
+	expect "$name" "$tree/go.sum" "an edit"
+	kept "$name" go.sum
+	rm -f "${tmp:?}/fail-mv-go.mod.new" "${tree:?}/go.sum"
+fi
 
 name="deps-latest when the new go.sum is edited"
 echo "old sum" >"$tree/go.sum"
