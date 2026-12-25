@@ -33,15 +33,17 @@ expect() { # name, file, text the file must contain
 fallback=${1:-}
 : >"$tmp/one"
 : >"$tmp/two"
-if [ -n "$fallback" ]; then
-	: >"$tmp/no-exchange"
-elif mv -f --exchange -T "$tmp/one" "$tmp/two" 2>/dev/null; then
-	bash "$0" fallback >"$tmp/fallback" 2>&1 &
-	fallback_pid=$!
-else
-	echo "skip: mv has no --exchange; only the cases without it run"
-	fallback=yes
+if [ -z "$fallback" ]; then
+	if mv -f --exchange -T "$tmp/one" "$tmp/two" 2>/dev/null; then
+		bash "$0" fallback >"$tmp/fallback" 2>&1 &
+		fallback_pid=$!
+	else
+		echo "skip: mv has no --exchange; only the cases without it run"
+		fallback=yes
+	fi
 fi
+# The stubs of mv and ln read this file.
+[ -z "$fallback" ] || : >"$tmp/no-exchange"
 
 held=github.com/jeremyhahn/held
 free=github.com/jeremyhahn/free
