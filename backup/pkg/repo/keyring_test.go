@@ -1,14 +1,21 @@
 package repo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	enclave "github.com/jeremyhahn/go-enclave"
+
+	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
@@ -155,7 +162,7 @@ func TestKeyChangeRaceEmptySet(t *testing.T) {
 		func() error { return hs[1].RemoveKey(ctx, first) },
 	)
 	// Exactly one slot is left, and its passphrase opens the repository:
-	// the removal that sorts later is ignored by every reader.
+	// one of the two removals does not stand.
 	opened := 0
 	var left seal.ID
 	for _, pass := range []string{"correct horse", "second key"} {
@@ -174,9 +181,8 @@ func TestKeyChangeRaceEmptySet(t *testing.T) {
 	if opened != 1 {
 		t.Fatalf("%d passphrases open the repository, want 1", opened)
 	}
-	// A removal reported as failed is the ignored one; its slot is the one
-	// left. (Both may report success when one verifies before the other
-	// commits; the slot set is still the one every reader computes.)
+	// The removal reported as failed is the one that does not stand; its
+	// slot is the one left. Exactly one of the two fails.
 	targets := []seal.ID{second, first}
 	for i, err := range errs {
 		if err != nil {
@@ -188,6 +194,380 @@ func TestKeyChangeRaceEmptySet(t *testing.T) {
 	}
 	if errs[0] != nil && errs[1] != nil {
 		t.Fatalf("both removals failed: %v", errs)
+	}
+	if errs[0] == nil && errs[1] == nil {
+		t.Fatal("both removals report success, but one slot is left")
+	}
+}
+
+// tagProvider is a key provider without a key derivation, for tests that
+// open many repositories: it wraps a key as its tag followed by the key.
+type tagProvider string
+
+func (p tagProvider) WrapKey(_ context.Context, k enclave.ByteAccess) ([]byte, error) {
+	out := []byte(p)
+	err := k.WithBytes(func(b []byte) error {
+		out = append(out, b...)
+		return nil
+	})
+	return out, err
+}
+
+func (p tagProvider) UnwrapKey(_ context.Context, wrapped []byte) (enclave.ByteAccess, error) {
+	key, ok := bytes.CutPrefix(wrapped, []byte(p))
+	if !ok {
+		return nil, keyseam.ErrUnwrap
+	}
+	return enclave.NewMemory(bytes.Clone(key))
+}
+
+// hookStore records the key generations written through it. It runs before
+// ahead of the first one and after behind it, once each, so another client's
+// key change can land between a writer's read and its commit. It honors an
+// ended context, and fails with putErr or listErr when set.
+type hookStore struct {
+	*store.Memory
+	before, after   func()
+	putErr, listErr error
+	gens            []string
+}
+
+func (s *hookStore) Put(ctx context.Context, name string, data []byte) error {
+	if !strings.Contains(name, "/"+keyringDir) {
+		return s.Memory.Put(ctx, name, data)
+	}
+	if f := s.before; f != nil {
+		s.before = nil
+		f()
+	}
+	if err := errors.Join(ctx.Err(), s.putErr); err != nil {
+		return err
+	}
+	s.gens = append(s.gens, name)
+	err := s.Memory.Put(ctx, name, data)
+	if f := s.after; f != nil {
+		s.after = nil
+		f()
+	}
+	return err
+}
+
+func (s *hookStore) List(ctx context.Context, prefix string) ([]string, error) {
+	if err := errors.Join(ctx.Err(), s.listErr); err != nil {
+		return nil, err
+	}
+	return s.Memory.List(ctx, prefix)
+}
+
+// lateRemoval sets up a repository with two slots, "one" and "two", and two
+// clients that each remove the other's slot: early's whole removal runs
+// between late's read of the slots and its commit.
+type lateRemoval struct {
+	m                     *store.Memory
+	early, late           *Repository
+	earlyStore, lateStore *hookStore
+}
+
+func newLateRemoval(t *testing.T) *lateRemoval {
+	t.Helper()
+	ctx := context.Background()
+	l := &lateRemoval{m: store.NewMemory()}
+	l.earlyStore, l.lateStore = &hookStore{Memory: l.m}, &hookStore{Memory: l.m}
+	r, err := Init(ctx, l.m, testPrefix, tagProvider("one"), Options{Chunker: smallChunks, PackSize: MinPackSize})
+	if err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	if _, err := r.AddKey(ctx, tagProvider("two")); err != nil {
+		t.Fatalf("AddKey: %v", err)
+	}
+	if l.early, err = Open(ctx, l.earlyStore, testPrefix, tagProvider("one")); err != nil {
+		t.Fatalf("Open one: %v", err)
+	}
+	t.Cleanup(func() { _ = l.early.Close() })
+	if l.late, err = Open(ctx, l.lateStore, testPrefix, tagProvider("two")); err != nil {
+		t.Fatalf("Open two: %v", err)
+	}
+	t.Cleanup(func() { _ = l.late.Close() })
+	l.lateStore.before = func() {
+		if err := l.early.RemoveKey(ctx, l.late.slot); err != nil {
+			t.Errorf("early removal: %v", err)
+		}
+	}
+	return l
+}
+
+// opens returns the tags that open the repository.
+func (l *lateRemoval) opens(t *testing.T) []string {
+	t.Helper()
+	var tags []string
+	for _, tag := range []string{"one", "two"} {
+		r, err := Open(context.Background(), l.m, testPrefix, tagProvider(tag))
+		if err != nil {
+			assertRepoError(t, err, ErrNoKey, ErrKeyRemoved)
+			continue
+		}
+		_ = r.Close()
+		tags = append(tags, tag)
+	}
+	return tags
+}
+
+// TestReportedRemovalStands lets one client remove a slot and report success
+// while another, which read the slots before, is about to commit the removal
+// of the only other slot. The late commit gets a name that sorts before or
+// after the first at random; in both orders the reported removal stands.
+func TestReportedRemovalStands(t *testing.T) {
+	orders := make(map[bool]bool)
+	for range 64 {
+		l := newLateRemoval(t)
+		err := l.late.RemoveKey(context.Background(), l.early.slot)
+		lateFirst := l.lateStore.gens[0] < l.earlyStore.gens[0]
+		orders[lateFirst] = true
+		if got := l.opens(t); !slices.Equal(got, []string{"one"}) {
+			t.Fatalf("late commit sorts first = %v: %v open the repository, want only one; late removal: %v",
+				lateFirst, got, err)
+		}
+		assertRepoError(t, err, ErrKeyConflict, ErrLastKey)
+		if keys := l.late.Config().Keys; !slices.Equal(keys, []seal.ID{l.early.slot}) {
+			t.Fatalf("late client sees slots %v after its withdrawal, want %v", keys, l.early.slot)
+		}
+	}
+	if len(orders) != 2 {
+		t.Fatalf("64 rounds gave one name order only: %v", orders)
+	}
+}
+
+// TestRemovalSettlesAfterCancel ends the late client's context right after
+// its commit: it still withdraws the removal.
+func TestRemovalSettlesAfterCancel(t *testing.T) {
+	l := newLateRemoval(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	l.lateStore.after = cancel
+	assertRepoError(t, l.late.RemoveKey(ctx, l.early.slot), ErrKeyConflict, ErrLastKey)
+	if got := l.opens(t); !slices.Equal(got, []string{"one"}) {
+		t.Fatalf("%v open the repository, want only one", got)
+	}
+}
+
+// TestRemovalUnreadableAfterCommit fails the re-read after the commit: the
+// client cannot tell whether its removal raced, so it withdraws it.
+func TestRemovalUnreadableAfterCommit(t *testing.T) {
+	l := newLateRemoval(t)
+	broken := errors.New("list failed")
+	l.lateStore.before = nil
+	l.lateStore.after = func() { l.lateStore.listErr = broken }
+	err := l.late.RemoveKey(context.Background(), l.early.slot)
+	assertRepoError(t, err, broken)
+	if errors.Is(err, ErrLastKey) {
+		t.Fatalf("error %v reports a settled race", err)
+	}
+	if got := l.opens(t); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("%v open the repository, want both", got)
+	}
+}
+
+// TestRemovalWithdrawalFails fails the write of the withdrawal: the error is
+// the store's, and does not say that the race is settled.
+func TestRemovalWithdrawalFails(t *testing.T) {
+	l := newLateRemoval(t)
+	broken := errors.New("put failed")
+	l.lateStore.after = func() { l.lateStore.putErr = broken }
+	err := l.late.RemoveKey(context.Background(), l.early.slot)
+	assertRepoError(t, err, broken)
+	if errors.Is(err, ErrLastKey) {
+		t.Fatalf("error %v reports a settled race", err)
+	}
+	if got := l.opens(t); len(got) != 1 {
+		t.Fatalf("%v open the repository, want one", got)
+	}
+}
+
+func TestSleepUpTo(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if !sleepUpTo(ctx, time.Millisecond) {
+		t.Fatal("sleepUpTo with a live context returned false")
+	}
+	cancel()
+	if sleepUpTo(ctx, time.Hour) {
+		t.Fatal("sleepUpTo with an ended context returned true")
+	}
+}
+
+func TestResolveVoid(t *testing.T) {
+	one, two := seal.ID{1}, seal.ID{2}
+	r := &Repository{
+		base: Config{Version: formatVersion, Keys: []seal.ID{one, two}},
+		gens: map[string]generation{
+			"1-a": {Config: Config{Generation: 1}, Removed: []seal.ID{two}},
+			"1-b": {Config: Config{Generation: 1}, Removed: []seal.ID{one}},
+		},
+	}
+	check := func(state string, want []seal.ID, wantRefused ...string) {
+		t.Helper()
+		cfg, refused := r.resolve()
+		if !slices.Equal(cfg.Keys, want) || len(refused) != len(wantRefused) {
+			t.Fatalf("%s: slots %v, refused %v; want %v, %v", state, cfg.Keys, refused, want, wantRefused)
+		}
+		for _, name := range wantRefused {
+			if !refused[name] {
+				t.Fatalf("%s: refused %v, want %v", state, refused, wantRefused)
+			}
+		}
+	}
+	check("race", []seal.ID{one}, "1-b")
+	r.gens["2-a"] = generation{Config: Config{Generation: 2}, Void: "1-a"}
+	check("first withdrawn", []seal.ID{two})
+	r.gens["2-b"] = generation{Config: Config{Generation: 2}, Void: "1-b"}
+	check("both withdrawn", []seal.ID{one, two})
+}
+
+// raceOp is a key change in the model of TestRemovalInterleavings: it
+// removes the base slot remove, and adds a slot of its own if add is set.
+type raceOp struct {
+	remove byte
+	add    bool
+}
+
+// raceClient is one client of the model: the steps of writeKeys, each
+// atomic, with the reads and writes of the store between them.
+type raceClient struct {
+	op   raceOp
+	step int // 0 read, 1 commit, 2 re-read, 3 withdraw, 4 done
+	num  uint64
+	name string
+	// refused holds the generations refused when the client read the slots.
+	refused map[string]bool
+	ok      bool
+}
+
+// raceModel explores every order of the clients' steps.
+type raceModel struct {
+	r       *Repository
+	clients []raceClient
+	visited map[string]bool
+}
+
+// next runs client i's next step on the store r.gens and returns the
+// client after it.
+func (m *raceModel) next(i int) raceClient {
+	c := m.clients[i]
+	target := seal.ID{c.op.remove}
+	cfg, refused := m.r.resolve()
+	switch c.step {
+	case 0:
+		if len(cfg.Keys) == 1 && !c.op.add || !slices.Contains(cfg.Keys, target) {
+			c.step = 4
+			return c
+		}
+		c.step, c.num, c.refused = 1, cfg.Generation+1, refused
+	case 1:
+		g := generation{Config: Config{Generation: c.num}, Removed: []seal.ID{target}}
+		if c.op.add {
+			g.Added = []seal.ID{{100 + byte(i)}}
+		}
+		c.step, c.name = 2, fmt.Sprintf("%02d-%d", c.num, i)
+		m.r.gens[c.name] = g
+	case 2:
+		if !c.op.add && m.r.raced(c.refused) {
+			c.step, c.num = 3, cfg.Generation+1
+			return c
+		}
+		c.step, c.ok = 4, true
+	case 3:
+		c.step = 4
+		m.r.gens[fmt.Sprintf("%02d-%d-void", c.num, i)] = generation{Config: Config{Generation: c.num}, Void: c.name}
+	}
+	return c
+}
+
+func (m *raceModel) explore(t *testing.T) {
+	t.Helper()
+	key := fmt.Sprint(m.clients, slices.Sorted(maps.Keys(m.r.gens)))
+	if m.visited[key] {
+		return
+	}
+	m.visited[key] = true
+	cfg, _ := m.r.resolve()
+	if len(cfg.Keys) == 0 {
+		t.Fatalf("no slot left: %s", key)
+	}
+	running := false
+	for i, before := range m.clients {
+		if before.step == 4 {
+			continue
+		}
+		running = true
+		gens := m.r.gens
+		m.r.gens = maps.Clone(gens)
+		m.clients[i] = m.next(i)
+		m.explore(t)
+		m.r.gens, m.clients[i] = gens, before
+	}
+	if running {
+		return
+	}
+	// Every client is done: the removals in effect are the reported ones.
+	reported := make(map[seal.ID]bool)
+	for _, c := range m.clients {
+		if c.ok {
+			reported[seal.ID{c.op.remove}] = true
+		}
+	}
+	for _, id := range m.r.base.Keys {
+		if slices.Contains(cfg.Keys, id) == reported[id] {
+			t.Fatalf("slot %d: reported as removed %v, slots %v: %s", id[0], reported[id], cfg.Keys, key)
+		}
+	}
+}
+
+// TestRemovalInterleavings runs every combination of concurrent key changes
+// through every order of their steps. Generation names sort by client, so
+// the combinations cover every name order too. Slots are interchangeable, so
+// it skips a combination that only swaps slots of another one.
+func TestRemovalInterleavings(t *testing.T) {
+	for _, tc := range []struct {
+		slots, clients int
+		ops            []raceOp
+	}{
+		{2, 3, []raceOp{{remove: 1}, {remove: 2}, {1, true}, {2, true}}},
+		{3, 4, []raceOp{{remove: 1}, {remove: 2}, {remove: 3}}},
+	} {
+		base := Config{Version: formatVersion}
+		for i := range tc.slots {
+			base.Keys = append(base.Keys, seal.ID{byte(i + 1)})
+		}
+		combinations := 1
+		for range tc.clients {
+			combinations *= len(tc.ops)
+		}
+	combination:
+		for n := range combinations {
+			rest := n
+			clients := make([]raceClient, tc.clients)
+			next := byte(1) // the slot no client before this one removes
+			for i := range clients {
+				op := tc.ops[rest%len(tc.ops)]
+				rest /= len(tc.ops)
+				if op.remove > next {
+					continue combination
+				}
+				if op.remove == next {
+					next++
+				}
+				clients[i].op = op
+			}
+			t.Run(fmt.Sprintf("%d slots/%d", tc.slots, n), func(t *testing.T) {
+				t.Parallel()
+				m := &raceModel{
+					r:       &Repository{base: base, gens: map[string]generation{}},
+					clients: clients,
+					visited: make(map[string]bool),
+				}
+				m.explore(t)
+			})
+		}
 	}
 }
 
