@@ -17,8 +17,10 @@
 # replace each other by directory, so a change in one can make another untidy:
 # go mod tidy runs in all of them until no go.mod or go.sum changes.
 #
-# With nothing behind no file changes. A failure stops the script and leaves the
-# go.mod and go.sum files as they are at that moment: restore them with git.
+# All of this happens in a copy of the go.mod, go.sum and .go files. The new
+# go.mod and go.sum files come into the tree when nothing is behind any more and
+# every check has passed, so a run that fails or is interrupted before that
+# changes no file of the tree.
 set -eu
 
 die() {
@@ -27,7 +29,7 @@ die() {
 }
 
 go=${GOCMD:-go}
-check=${0%/*}/deps-check.sh
+check=$(cd "$(dirname "$0")" && pwd)/deps-check.sh
 GOWORK=off
 export GOWORK
 GOPROXY=$("$check" --proxy) || die "cannot tell which module proxy to use"
@@ -77,6 +79,11 @@ sums() {
   done
 }
 
+# tree_sums: prints a checksum of every go.mod and go.sum below this directory.
+tree_sums() {
+  find . -name .git -prune -o \( -name go.mod -o -name go.sum \) -type f -exec cksum {} +
+}
+
 # tidy DIR ...: runs go mod tidy in every module until a pass changes nothing.
 tidy() {
   _passes=$(($# + 1))
@@ -92,6 +99,32 @@ tidy() {
     _after=$(sums "$@")
   done
 }
+
+# The work directory has the copy, the list of the files to replace and the text
+# to print at the end. A new file is next to the old one until its rename.
+root=$PWD
+work=$(mktemp -d) || die "cannot make a temporary directory"
+stage=$work/tree
+new=.deps-bump.$$
+cleanup() {
+  [ ! -f "$work/changed" ] || while IFS= read -r _file; do
+    rm -f "${root:?}/${_file:?}${new:?}"
+  done <"$work/changed"
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+for dir in "$@"; do
+  case /$dir/ in //* | */../*) die "$dir: not a directory below the repository root" ;; esac
+done
+mkdir "$stage"
+sums_before=$(tree_sums) || die "cannot read the go.mod and go.sum files"
+find . -name .git -prune -o \( -name go.mod -o -name go.sum -o -name '*.go' \) -type f \
+  -exec cp -p --parents -t "$stage" {} + || die "cannot copy the modules"
+cd "$stage"
 
 rounds=0
 while :; do
@@ -122,9 +155,29 @@ while :; do
     same_go "$@"
     printf '%s\n' "$behind" | while read -r _ at module current latest; do
       [ "$at" != "$dir" ] || printf '%s\n' "deps-bump: $dir: $module $current -> $latest"
-    done
+    done >>"$work/moves"
   done
   tidy "$@"
   same_go "$@"
 done
-[ "$rounds" -gt 0 ] || echo "deps-bump: nothing is behind"
+if [ "$rounds" -eq 0 ]; then
+  echo "deps-bump: nothing is behind"
+  exit 0
+fi
+
+cd "$root"
+[ "$(tree_sums)" = "$sums_before" ] || die "a go.mod or go.sum file changed during the run, so no file is replaced"
+for dir in "$@"; do
+  for file in "$dir/go.mod" "$dir/go.sum"; do
+    if [ ! -f "$stage/$file" ] || cmp -s "$stage/$file" "$file"; then continue; fi
+    printf '%s\n' "$file" >>"$work/changed"
+    cp -p "$stage/$file" "$file$new" || die "$file: cannot write the new file next to it"
+  done
+done
+# A signal does not stop the renames halfway.
+trap '' HUP INT TERM
+while IFS= read -r file; do
+  mv -f "${file:?}${new:?}" "${file:?}" ||
+    die "$file: cannot replace it; restore the go.mod and go.sum files with git"
+done <"$work/changed"
+cat "$work/moves"

@@ -457,7 +457,9 @@ exits non-zero with an install hint when a tool is missing:
 tool fails, a present one passes.
 
 `scripts/deps-bump_test.sh` proves that `make deps-bump` moves every requirement
-that `make deps-check` refuses, in each module, and leaves the held ones alone; it
+that `make deps-check` refuses, in each module, and leaves the held ones alone. It
+also proves that a run which fails changes no file: the updates happen in a copy,
+and the tree gets the new `go.mod` and `go.sum` files only after every check. It
 needs no network and runs in `make lint-gates`.
 
 `GO_BUILD_TAGS` is the tag set the CI template passes to `lint`, `build`, `test`,
