@@ -209,10 +209,16 @@ name="an update that needs a newer held module"
 module . "$root" "$third v1.0.0"
 module sub "$root/sub" "$inrepo" "$needs v1.0.0" "$held v1.0.0 // held: waits for #1"
 ready "$name"
-bump
-check "$name" 1 $?
-expect "$name" "$tmp/err" "held module"
-expect "$name" "$tmp/err" "held sub $held v1.0.0 waits for #1"
+for run in first second; do
+	bump
+	check "$name, $run run" 1 $?
+	expect "$name" "$tmp/err" "held module"
+	expect "$name" "$tmp/err" "held sub $held v1.0.0 waits for #1"
+	grep '^deps-bump:' "$tmp/err" >"$tmp/$run"
+	unchanged "$name, $run run"
+done
+diff "$tmp/first" "$tmp/second" >"$tmp/err"
+check "$name: both runs give the same message" 0 $?
 
 name="an update that raises the go line"
 module . "$root" "$third v1.0.0"
@@ -222,6 +228,40 @@ bump
 check "$name" 1 $?
 expect "$name" "$tmp/err" "deps-bump: sub: the update changes a go or toolchain line"
 expect "$name" "$tmp/err" "needed by: $newgo@v1.1.0"
+unchanged "$name"
+
+# A go command that runs the script $tmp/after-tidy after each go mod tidy.
+cat >"$tmp/hooked-go" <<EOF
+#!/bin/sh
+"$goroot/bin/go" "\$@" || exit
+[ "\$1 \$2" != "mod tidy" ] || . "$tmp/after-tidy"
+EOF
+chmod +x "$tmp/hooked-go"
+hooked() { # runs deps-bump.sh with that go command; its process ID is in $tmp/pid
+	mkdir -p "$tmp/work"
+	real . env GOCMD="$tmp/hooked-go" TMPDIR="$tmp/work" \
+		sh -c 'echo $$ >"$1/pid"; exec sh "$2" . sub' sh "$tmp" "$here/deps-bump.sh"
+}
+
+name="a signal during the updates"
+module . "$root" "$third v1.0.0"
+module sub "$root/sub" "$inrepo" "$own v1.0.0"
+ready "$name"
+echo "kill -TERM \$(cat '$tmp/pid')" >"$tmp/after-tidy"
+hooked
+check "$name" 143 $?
+unchanged "$name"
+rmdir "$tmp/work" 2>"$tmp/err"
+check "$name: the temporary directory is empty" 0 $?
+
+name="an edit during the updates"
+echo "echo '// an edit' >>'$tree/go.mod'" >"$tmp/after-tidy"
+hooked
+check "$name" 1 $?
+expect "$name" "$tmp/err" "changed during the run"
+expect "$name" "$tree/go.mod" "// an edit"
+cp "$tmp/before/go.mod" "$tree/go.mod"
+unchanged "$name"
 
 # The proxy lists the latest release, but has no files of it.
 name="a version that the proxy does not have"
@@ -234,6 +274,7 @@ bump
 check "$name" 1 $?
 expect "$name" "$tmp/err" "$own@v1.1.0: reading"
 expect "$name" "$tmp/err" "deps-bump: sub: go get failed for: "
+unchanged "$name"
 
 name="a lookup that fails"
 module . "$root" "$third v1.0.0"
