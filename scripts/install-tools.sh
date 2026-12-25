@@ -8,9 +8,14 @@
 # The Go tools are built with `go install` at their pinned versions. gosec
 # builds in a throwaway module against XTOOLS_VERSION: the x/tools its own
 # go.mod names cannot read the export data Go 1.27 writes, and against
-# XNET_VERSION, which the toolchain image's trivy scan accepts. The release
-# archives of trivy and shellcheck are each trusted only when both the archive
-# and the binary inside it match the SHA-256s pinned for this architecture.
+# XNET_VERSION, which the toolchain image's trivy scan accepts. trivy builds the
+# same way, against XNET_VERSION, and not from its release archive: the released
+# binary carries vulnerabilities that are fixed upstream (x/net and the Go
+# standard library), and that scan refuses it. Go back to the archive when a
+# trivy release passes the scan. The Go checksum database verifies the source of
+# the Go tools. shellcheck's release archive is trusted only when both the
+# archive and the binary inside it match the SHA-256s pinned for this
+# architecture.
 set -eu
 
 prog=${0##*/}
@@ -46,6 +51,17 @@ trap 'rm -rf "$work"' EXIT
   go install -ldflags "-X main.Version=$GOSEC_VERSION" github.com/securego/gosec/v2/cmd/gosec
 )
 
+# A build in another module ignores the replace lines of trivy's go.mod: v0.77.0
+# has none. Look again when TRIVY_VERSION is raised.
+(
+  cd "$work"
+  mkdir trivy
+  cd trivy
+  go mod init trivy-build >/dev/null 2>&1
+  go get "github.com/aquasecurity/trivy/cmd/trivy@$TRIVY_VERSION" "golang.org/x/net@$XNET_VERSION"
+  go install -ldflags "-s -w -X github.com/aquasecurity/trivy/pkg/version/app.ver=${TRIVY_VERSION#v}" github.com/aquasecurity/trivy/cmd/trivy
+)
+
 case $(uname -m) in
   x86_64 | amd64) arch=AMD64 ;;
   aarch64 | arm64) arch=ARM64 ;;
@@ -71,17 +87,14 @@ fetch() {
 }
 
 case $arch in
-  AMD64) t=64bit s=x86_64 ;;
-  ARM64) t=ARM64 s=aarch64 ;;
+  AMD64) s=x86_64 ;;
+  ARM64) s=aarch64 ;;
 esac
 if [ "$arch" = AMD64 ]; then
-  ta=$TRIVY_SHA256_LINUX_AMD64 tb=$TRIVY_BIN_SHA256_LINUX_AMD64
   sa=$SHELLCHECK_SHA256_LINUX_AMD64 sb=$SHELLCHECK_BIN_SHA256_LINUX_AMD64
 else
-  ta=$TRIVY_SHA256_LINUX_ARM64 tb=$TRIVY_BIN_SHA256_LINUX_ARM64
   sa=$SHELLCHECK_SHA256_LINUX_ARM64 sb=$SHELLCHECK_BIN_SHA256_LINUX_ARM64
 fi
-fetch "https://github.com/aquasecurity/trivy/releases/download/$TRIVY_VERSION/trivy_${TRIVY_VERSION#v}_Linux-$t.tar.gz" "$ta" trivy "$tb"
 fetch "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/shellcheck-$SHELLCHECK_VERSION.linux.$s.tar.xz" "$sa" "shellcheck-$SHELLCHECK_VERSION/shellcheck" "$sb"
 
 echo "$prog: installed into $out:"
