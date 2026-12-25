@@ -21,6 +21,7 @@ The layers are independent and can be combined. Replication uses a no-op encrypt
 
 - **Put** takes the encrypter of the default key, encrypts the stream and records the algorithm and key ID in the object's custom metadata.
 - **Get** reads the metadata first and takes the encrypter of the recorded key. An object that records no key uses the default key.
+- **PutIfAbsent** encrypts and records as Put does and passes the object to the atomic create of the wrapped storage. When that storage has none, it returns `ErrNotSupported` and encrypts nothing.
 - **UpdateMetadata** keeps the stored `encryption_*` fields, so a metadata change cannot orphan an object.
 - **Archive** copies the ciphertext.
 - Every other call goes to the wrapped storage unchanged.
