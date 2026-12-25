@@ -367,6 +367,31 @@ gomod ""
 run
 check "a module at its latest release passes" 0 $?
 
+# --list prints the same result as words. A module behind is no failure there, a
+# hold on another version is, and a module that go.mod does not list is left out.
+listed() { # name, expected rc, expected lines after the module line
+	env -i HOME="$tmp" PATH="$tmp/bin:/usr/bin:/bin" \
+		sh "$script" --list "$tmp/mod" >"$tmp/out" 2>"$tmp/err"
+	check "--list with $1" "$2" $?
+	printf '%s\n' "module $tmp/mod" ${3:+"$3"} | diff - "$tmp/out"
+	check "--list with $1 prints its lines" 0 $?
+}
+listed "a module at its latest release" 0
+gomod "// held: waits for #1"
+echo "$mod v1.0.0" >"$tmp/updates"
+listed "a hold at the latest release" 0 "held $tmp/mod $mod v1.0.0 waits for #1"
+printf '%s\n' "$mod v1.0.0 v1.1.0" "example.com/other v1.0.0 v1.1.0" >"$tmp/updates"
+listed "a hold below the latest release" 0 "held $tmp/mod $mod v1.0.0 waits for #1"
+gomod "// indirect"
+listed "a module behind" 0 "behind $tmp/mod $mod v1.0.0 v1.1.0"
+gomod "// held: waits for #1"
+echo "$mod v1.0.1 v1.1.0" >"$tmp/updates"
+listed "a hold on another version" 1
+expect "--list with a hold on another version" "$tmp/err" \
+	"$mod is held at v1.0.0, but v1.0.1 is selected"
+: >"$tmp/updates"
+gomod ""
+
 # With GOPROXY unset, empty or off, the check asks the public proxy alone, with
 # no direct fetch. Another GOPROXY stays as it is, also one of the go env file,
 # and also when that file gives the same text as the built-in default.
@@ -384,6 +409,9 @@ proxied() { # name, GOPROXY the go command must get, environment of the caller
 	got=$(cat "$tmp/goproxy")
 	[ "$got" = "$want" ]
 	check "$name gives $want (got $got)" 0 $?
+	got=$(env -i HOME="$tmp" PATH="$tmp/bin:/usr/bin:/bin" GOENV="$goenv" "$@" sh "$script" --proxy)
+	[ "$got" = "$want" ]
+	check "$name: --proxy prints $want (got $got)" 0 $?
 }
 : >"$tmp/goenv"
 proxied "GOPROXY unset" "$public"

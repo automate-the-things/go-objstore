@@ -873,6 +873,11 @@ it-image:
 deps-check:
 	@./scripts/deps-check.sh
 
+.PHONY: deps-bump
+## deps-bump: Move every requirement that deps-check refuses to its latest release (scripts/deps-bump.sh)
+deps-bump:
+	@./scripts/deps-bump.sh
+
 .PHONY: lint-gates
 ## lint-gates: The tree-wide gates: VERSION consistency, the script tests and go mod verify for every module
 lint-gates: version-check

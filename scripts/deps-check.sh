@@ -5,11 +5,23 @@
 # Usage: scripts/deps-check.sh [module-dir ...]   (from the repository root;
 #        default: every module in the tree)
 #        scripts/deps-check.sh --held GOMOD MODULE VERSION
+#        scripts/deps-check.sh --list [module-dir ...]
+#        scripts/deps-check.sh --proxy
 #
 # The second form is the query `make deps-latest` uses. It prints the reason
 # when GOMOD holds MODULE at VERSION, the selected version, and nothing when it
 # does not. It fails when it cannot read or parse GOMOD, or when a require line
 # holds MODULE at another version, and it needs no network.
+#
+# The last two are for `make deps-bump`. --list makes the same comparison, and
+# prints its result as words, one line for each of these:
+#
+#     module DIR                            a module directory it reads
+#     behind DIR MODULE VERSION LATEST      behind without a documented reason
+#     held DIR MODULE VERSION REASON        held, also when VERSION is the latest
+#
+# There a module that is behind is no failure, but a hold on another version than
+# the selected one is. --proxy prints the GOPROXY value the check uses.
 #
 # Every module each go.mod requires, direct and indirect, first-party and
 # third-party, is compared with its latest release by `go list -m -u`. One held
@@ -192,6 +204,18 @@ case $proxy in '' | off) proxy=https://proxy.golang.org ;; esac
 GOPROXY=$proxy
 export GOPROXY
 
+list=
+case ${1:-} in
+  --proxy)
+    printf '%s\n' "$GOPROXY"
+    exit 0
+    ;;
+  --list)
+    list=yes
+    shift
+    ;;
+esac
+
 [ $# -gt 0 ] || set -- . backup api/sdks/go examples/encryption
 bad=0
 for dir in "$@"; do
@@ -201,12 +225,13 @@ for dir in "$@"; do
   modules=$(cd "$dir" && "$go" list -m -u \
     -f '{{if not .Main}}{{.Path}} {{.Version}}{{if .Update}} {{.Update.Version}}{{end}}{{end}}' all) ||
     die "go list -m -u all failed in $dir"
+  [ -z "$list" ] || printf '%s\n' "module $dir"
   while read -r mod cur latest; do
     [ -n "$mod" ] || continue
     # A module without an update needs no hold, but it must not have a stale one.
     # Most are not in go.mod.
     if [ -z "$latest" ]; then
-      case $text in *"$mod v"*) ;; *) continue ;; esac
+      case $text in *"$mod "*) ;; *) continue ;; esac
     fi
     state=$(held_reason "$text" "$mod" "$cur")
     case $state in
@@ -216,6 +241,14 @@ for dir in "$@"; do
         continue
         ;;
     esac
+    if [ -n "$list" ]; then
+      case $state in
+        '') ;;
+        held*) printf '%s\n' "held $dir $mod $cur ${state#held }" ;;
+        *) [ -z "$latest" ] || printf '%s\n' "behind $dir $mod $cur $latest" ;;
+      esac
+      continue
+    fi
     [ -n "$latest" ] || continue
     case $state in
       '') ;;
@@ -230,4 +263,5 @@ $modules
 EOF
 done
 [ "$bad" -eq 0 ] || die "$bad module(s) behind their latest release without a documented reason, or held at another version"
+[ -z "$list" ] || exit 0
 echo "$prog: every required module is at its latest release or held with a reason"
