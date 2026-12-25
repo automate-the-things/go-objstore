@@ -204,6 +204,22 @@ check "$name" 0 $?
 expect "$name" "$tmp/out" "nothing is behind"
 unchanged "$name"
 
+# TMPDIR can be a directory of the tree, and a relative path.
+for work in "$tree/work" work; do
+	name="a bump with TMPDIR=${work#"$tmp"}"
+	module . "$root" "$third v1.0.0"
+	module sub "$root/sub" "$inrepo" "$own v1.0.0"
+	ready "$name"
+	mkdir "$tree/work"
+	real . env TMPDIR="$work" sh "$here/deps-bump.sh" . sub
+	check "$name" 0 $?
+	expect "$name" "$tree/go.mod" "$third v1.1.0"
+	expect "$name" "$tree/sub/go.mod" "$own v1.1.0"
+	rmdir "$tree/work" 2>"$tmp/err"
+	check "$name: the temporary directory is empty" 0 $?
+	tidied "$name"
+done
+
 name="only the root module behind"
 module . "$root" "$chain v1.0.0"
 module sub "$root/sub" "$inrepo"
