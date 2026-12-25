@@ -5,6 +5,18 @@
 # Configuration
 # ==============================================================================
 
+# The caller's module proxies are data, never make syntax: a password in one can
+# hold a "$", and a make function in one would run here. make expands a variable
+# of the command line also when it exports it, to a recipe or to $(shell), so both
+# get their raw value here, before the first $(shell). What the caller wrote is
+# what every recipe gets.
+ifneq ($(value GO_BUILD_PROXY),)
+override export GO_BUILD_PROXY := $(value GO_BUILD_PROXY)
+endif
+ifneq ($(value GOPROXY),)
+override export GOPROXY := $(value GOPROXY)
+endif
+
 # Optional storage backend features (set to 1 to enable)
 # Default: All backends enabled for production builds and releases
 WITH_LOCAL ?= 1
@@ -99,17 +111,16 @@ DOCKER_COMPOSE := docker compose
 # SDK compose files read the gomodauth secret from GOMODAUTH_SECRET, a file
 # outside the build context, and bake refuses that without an fs.read
 # entitlement ("additional privileges requested: pass --allow=fs.read=...").
-# The classic path reads the secret file without one, so no job has to turn
-# bake's entitlement checks off (BUILDX_BAKE_ENTITLEMENTS_FS=0).
+# The classic path reads the secret file without one.
 export COMPOSE_BAKE := false
 # Newer Compose/buildx (runner image ubuntu-26.04 20261111.196) still build
 # `run --build` and `up --build` through bake whatever COMPOSE_BAKE says, and
 # bake then refuses the secret file with "additional privileges requested: pass
-# --allow=fs.read=<dir>". Compose has no --allow flag, so lift bake's
-# filesystem entitlement check, the same variable ci.yml sets on its other
-# jobs. The only path outside the context is the gomodauth secret file the
-# integration and SDK compose files name (empty /dev/null when none is staged).
-export BUILDX_BAKE_ENTITLEMENTS_FS := 0
+# --allow=fs.read=<dir>". Compose has no --allow flag; the one way past the
+# refusal is BUILDX_BAKE_ENTITLEMENTS_FS=0, which lifts bake's filesystem
+# entitlement check. This Makefile never sets it, in CI or outside: the check is
+# lifted only where a CI job names the variable in its own env (ci.yml), and a
+# local run that needs it sets it itself. Compose reads it from the environment.
 
 # Compose project prefix for the integration targets. Concurrent CI jobs share
 # one Docker host, and compose's default project name (the directory) made one
@@ -140,6 +151,10 @@ COVERAGE_THRESHOLD ?= 89
 #   MODULE_ENV_FILE   GOPRIVATE, GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and
 #                     GIT_CONFIG_VALUE_0 as KEY=value lines: the devcontainer's
 #                     secret, and the file ci.yml hands to every make call.
+#                     scripts/gomodauth.sh reads it: one pair of equal quotes
+#                     around a value is removed and nothing is expanded. The
+#                     git variables can only rewrite one https address to
+#                     another: the reader refuses any other git option.
 #   GOMODAUTH_SECRET  the bare GIT_CONFIG_KEY_0 value: the secret the root
 #                     Dockerfile and the integration and SDK compose files
 #                     read, through GOMODAUTH_ENV.
@@ -163,7 +178,7 @@ MODULE_ENV_FILE ?= $(GOMODAUTH_FILE)
 # checkout's content: tree, uncommitted diff and untracked files.
 DEVCONTAINER_DIR := build/docker/devcontainer
 TOOLCHAIN_INPUTS := $(DEVCONTAINER_DIR)/Dockerfile $(DEVCONTAINER_DIR)/Dockerfile.dockerignore \
-	scripts/tool-pins.sh scripts/install-tools.sh \
+	scripts/tool-pins.sh scripts/install-tools.sh scripts/gomodauth.sh \
 	go.mod go.sum backup/go.mod backup/go.sum api/sdks/go/go.mod api/sdks/go/go.sum \
 	examples/encryption/go.mod examples/encryption/go.sum
 TOOLCHAIN_TAG = $(shell { cat $(TOOLCHAIN_INPUTS); printf '%s' "$(GO_IMAGE) $(GO_GLIBC_IMAGE)"; } | sha256sum | cut -c1-16)
@@ -178,17 +193,23 @@ IT_CI_IMAGE = $(PROJECT_NAME)-ci-it:$(shell { git rev-parse 'HEAD^{tree}'; git d
 	git ls-files -oz --exclude-standard | xargs -0r sha256sum; } 2>/dev/null | sha256sum | cut -c1-16)
 # GO_IMAGE and GO_GLIBC_IMAGE are the Go base images, tag@digest; unset, they
 # are the Dockerfile's ARG defaults, read from it so the pins live in one
-# place. GO_BUILD_PROXY_ARG hands the caller's GOPROXY to the stages that
-# fetch; the shell expands $$GOPROXY, so make never echoes its value.
+# place. GO_BUILD_PROXY_SECRET hands the module proxy to the steps that fetch:
+# the caller's GO_BUILD_PROXY, else its GOPROXY, else no secret, and then the
+# Dockerfile's default holds. It is a BuildKit secret because the image history
+# records a build argument. Both variables come from the environment or the make
+# command line, and hold the raw value (see the top of this file) that make exports
+# to the recipe; docker reads it there by name, so make never expands or echoes it.
 DEVCONTAINER_ARGS := $(file < $(DEVCONTAINER_DIR)/Dockerfile)
 GO_IMAGE ?= $(patsubst GO_IMAGE=%,%,$(filter GO_IMAGE=%,$(DEVCONTAINER_ARGS)))
 GO_GLIBC_IMAGE ?= $(patsubst GO_GLIBC_IMAGE=%,%,$(filter GO_GLIBC_IMAGE=%,$(DEVCONTAINER_ARGS)))
-GO_BUILD_PROXY_ARG = $(if $(GOPROXY),--build-arg GO_BUILD_PROXY="$$GOPROXY")
-DEVCONTAINER_BUILD = DOCKER_BUILDKIT=1 docker buildx build --load \
+GO_BUILD_PROXY_SECRET = $(if $(GO_BUILD_PROXY),--secret id=goproxy$(COMMA)env=GO_BUILD_PROXY,$(if $(GOPROXY),--secret id=goproxy$(COMMA)env=GOPROXY))
+# DEVCONTAINER_BUILDX names no output; DEVCONTAINER_BUILD loads the image.
+DEVCONTAINER_BUILDX = DOCKER_BUILDKIT=1 docker buildx build \
 	--build-arg GO_IMAGE=$(GO_IMAGE) --build-arg GO_GLIBC_IMAGE=$(GO_GLIBC_IMAGE) \
-	$(GO_BUILD_PROXY_ARG) \
+	$(GO_BUILD_PROXY_SECRET) \
 	--secret id=gomodauth,src=$(MODULE_ENV_FILE) \
 	-f $(DEVCONTAINER_DIR)/Dockerfile
+DEVCONTAINER_BUILD = $(DEVCONTAINER_BUILDX) --load
 
 # The nested modules: each has its own go.mod and replaces the root module by
 # relative path. `make build` builds them; CI tests them in its nested-module
@@ -274,6 +295,13 @@ build-server:
 .PHONY: build-all
 ## build-all: Alias for build (builds library, CLI, and server)
 build-all: build
+
+.PHONY: build-min-go
+## build-min-go: Build every module with exactly the Go version on go.mod's go line (CI: docker-build-min-go)
+build-min-go:
+	@echo "$(CYAN)$(BOLD)→ Building every module on the minimum Go version...$(RESET)"
+	@./scripts/build-min-go.sh $(NESTED_MODULES)
+	@echo "$(GREEN)✓ Every module builds on the minimum Go version$(RESET)"
 
 .PHONY: generate-proto
 ## generate-proto: Generate protobuf code for gRPC
@@ -766,8 +794,12 @@ stage-gomodauth:
 .PHONY: stage-gomodauth-secret
 ## stage-gomodauth-secret: Stage the bare-key secret the root Dockerfile and the compose files read
 stage-gomodauth-secret: stage-gomodauth
-	@umask 077; sed -n 's/^\(export \)\{0,1\}GIT_CONFIG_KEY_0=//p' "$(MODULE_ENV_FILE)" | \
-		sed "s/^['\"]//; s/['\"]$$//" | tr -d '\n' > "$(GOMODAUTH_SECRET)"; \
+	@umask 077; ( unset GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; . ./scripts/gomodauth.sh; \
+		load_gomodauth "$(MODULE_ENV_FILE)" && check_gomodauth_prefix && \
+		printf '%s' "$${GIT_CONFIG_KEY_0:-}" ) > "$(GOMODAUTH_SECRET)" || { \
+		rm -f "$(GOMODAUTH_DIR)/gomodauth.secret"; \
+		[ "$(MODULE_ENV_FILE)" != "$(GOMODAUTH_FILE)" ] || rm -f "$(GOMODAUTH_DIR)/gomodauth.env"; \
+		exit 1; }; \
 	if [ -s "$(GOMODAUTH_SECRET)" ]; then echo "staged the module credential"; \
 	else echo "no module credential staged; builds resolve from the public proxy"; fi
 
@@ -777,8 +809,8 @@ clean-gomodauth:
 	@rm -rf "$(GOMODAUTH_DIR)"
 
 .PHONY: docker-build
-## docker-build: Build the devcontainer's toolchain and integration images
-docker-build: docker-build-toolchain docker-build-capi docker-build-it
+## docker-build: Build the devcontainer's images, and every module on the minimum Go version
+docker-build: docker-build-toolchain docker-build-capi docker-build-it docker-build-min-go
 
 # A present image is reused: its tag is its content. Two jobs that build the
 # same tag at once race to it, and the loser succeeds if the winner's image is
@@ -813,6 +845,14 @@ docker-build-it: stage-gomodauth
 			{ [ "$(IT_IMAGE)" = "$(IT_CI_IMAGE)" ] && docker image inspect $(IT_IMAGE) >/dev/null 2>&1; }; \
 	fi
 
+# The min-go stage goes to the build cache alone: no image of the older Go
+# release is loaded, tagged or kept.
+.PHONY: docker-build-min-go
+## docker-build-min-go: Build every module on the minimum Go version in the build-only min-go stage
+docker-build-min-go: stage-gomodauth
+	@$(DEVCONTAINER_BUILDX) --target min-go --output type=cacheonly \
+		--build-arg GO_BUILD_TAGS="$(GO_BUILD_TAGS)" .
+
 .PHONY: toolchain-image
 ## toolchain-image: Print the toolchain image's content-addressed tag
 toolchain-image:
@@ -833,9 +873,26 @@ it-image:
 deps-check:
 	@./scripts/deps-check.sh
 
+.PHONY: deps-bump
+## deps-bump: Move every requirement that deps-check refuses to its latest release (scripts/deps-bump.sh)
+deps-bump:
+	@./scripts/deps-bump.sh
+
 .PHONY: lint-gates
-## lint-gates: The tree-wide gates: VERSION consistency and go mod verify for every module
+## lint-gates: The tree-wide gates: VERSION consistency, the script tests and go mod verify for every module
 lint-gates: version-check
+	@echo "$(CYAN)→ scripts/deps-check_test.sh$(RESET)"
+	@./scripts/deps-check_test.sh
+	@echo "$(CYAN)→ scripts/deps-bump_test.sh$(RESET)"
+	@./scripts/deps-bump_test.sh
+	@echo "$(CYAN)→ scripts/deps-latest_test.sh$(RESET)"
+	@./scripts/deps-latest_test.sh
+	@echo "$(CYAN)→ scripts/build-min-go_test.sh$(RESET)"
+	@./scripts/build-min-go_test.sh
+	@echo "$(CYAN)→ scripts/build-proxy_test.sh$(RESET)"
+	@./scripts/build-proxy_test.sh
+	@echo "$(CYAN)→ scripts/gomodauth_test.sh$(RESET)"
+	@./scripts/gomodauth_test.sh
 	@for m in . $(NESTED_MODULES); do \
 		echo "$(CYAN)→ go mod verify in $$m$(RESET)"; \
 		(cd $$m && $(GO) mod verify) || exit 1; \
@@ -1285,7 +1342,9 @@ export GOWORK=off
 # mk/release.mk (release-versioning.md P2). deps-latest runs before compiling in a
 # consumer repo. deps-latest picks the highest tag INCLUDING -alpha
 # prereleases — bare 'go get @latest' ignores prereleases and would downgrade
-# to legacy v0.0.0.
+# to legacy v0.0.0. A module go.mod holds with a reason (scripts/deps-check.sh)
+# stays at its version, and go.mod and go.sum change only when every step passes
+# (scripts/deps-latest.sh).
 
 .PHONY: deps-latest
 
@@ -1299,10 +1358,4 @@ export GOWORK=off
 include mk/release.mk
 
 deps-latest:
-	@GOWORK=off sh -c ' \
-	SELF=$$(go list -m); \
-	for m in $$(go list -m -f "{{if not .Indirect}}{{.Path}}{{end}}" all 2>/dev/null | grep "^github.com/jeremyhahn/" | grep -vx "$$SELF"); do \
-	  case "$$(go list -m -f "{{if .Replace}}{{.Replace.Path}}{{end}}" "$$m" 2>/dev/null)" in .*|/*) continue;; esac; \
-	  V=$$(go list -m -versions "$$m" 2>/dev/null | tr " " "\n" | tail -1); \
-	  if [ -n "$$V" ] && [ "$$V" != "$$m" ]; then go get "$$m@$$V" || exit 1; fi; \
-	done; go mod tidy'
+	@./scripts/deps-latest.sh
