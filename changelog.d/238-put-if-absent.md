@@ -9,6 +9,17 @@
 
 ### Changed
 
+- **BREAKING:** a server without a backend name refuses a key or a list prefix
+  with a colon, with `common.ErrInvalidArgument`. The text before the colon
+  would be read as a backend name (#238).
+- **BREAKING:** the `local` backend refuses with `common.ErrInvalidArgument`
+  (#238):
+  - a key that is not in its cleaned form, such as `a/./b` or `a/`, for reads,
+    writes and deletes. A list prefix may still end with a slash.
+  - a write to a key whose directory path passes a symlink to a directory. Write
+    to the key of the target. Reads still follow the symlink.
+  - a write to a key that differs from a stored one only in letter case, on a
+    file system that ignores letter case.
 - A put by an identity with `write` and without `overwrite` is an atomic create
   on gRPC, REST, QUIC, MCP and the Unix socket. It cannot replace an object,
   also when several server processes or two backend names share one directory.
@@ -31,6 +42,8 @@
 
 ### Fixed
 
+- `gcs`: a failed put no longer replaces the stored object with the part that was
+  uploaded. The upload is cancelled (#238).
 - `local`: a put or a delete of a key below a symlink to a directory of the
   store no longer removes the symlink (#238).
 - `local`: a create on a dangling symlink, or one whose lookup of the taken name
