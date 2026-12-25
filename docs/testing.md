@@ -456,6 +456,10 @@ exits non-zero with an install hint when a tool is missing:
 `scripts/require-tool_test.sh` proves the behaviour: a missing or wrong-version
 tool fails, a present one passes.
 
+`scripts/deps-bump_test.sh` proves that `make deps-bump` moves every requirement
+that `make deps-check` refuses, in each module, and leaves the held ones alone; it
+needs no network and runs in `make lint-gates`.
+
 `GO_BUILD_TAGS` is the tag set the CI template passes to `lint`, `build`, `test`,
 `coverage-check`, `security` and `integration-test`. It defaults to every backend
 tag; override it with `make build GO_BUILD_TAGS="local awss3"`. The integration
