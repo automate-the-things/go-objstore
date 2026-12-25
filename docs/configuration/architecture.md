@@ -1,6 +1,6 @@
 # Configuration: Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 How go-objstore components receive their settings. Key and flag tables are in [servers.md](servers.md), [cli.md](cli.md) and the per-component pages listed in [README.md](README.md).
@@ -33,15 +33,16 @@ Servers read configuration once at startup. Changing a setting needs a restart. 
 | One shared loader for all server binaries | A parser per binary | Divergent precedence and key names between binaries. |
 | Flag overrides lower layers only when set on the command line | Flag defaults always win | A flag default would mask the environment and file. |
 | Unknown file keys are an error | Ignore unknown keys | A misspelled key would silently run on defaults. |
-| Programmatic options for TLS, auth adapters, timeouts | Expose every option as a flag | The flag surface stays small; embedders get the full set. |
+| REST and MCP TLS, client CAs and roles are file and environment keys without a flag; custom auth adapters and most timeouts are Go options only | Expose every option as a flag | The flag surface stays small; embedders get the full set. |
 
 ## Trust boundaries
 
-- Secrets (cloud credentials, key material) are supplied by environment or provider credential chains, not committed files. Credentials are never logged or stored in object metadata.
+- Cloud credentials come from the provider's credential chain or a `common.Credentials` handle, not committed files. Credentials are never logged or stored in object metadata.
 - A configured TLS key pair that cannot be loaded stops that transport. It never falls back to plaintext.
 
 ## Does not do
 
+- No backend settings beyond `path`: a server binary cannot be given a bucket or an account name, so it serves `local` and `memory` only.
 - No hot reload.
 - No remote configuration source; the file is local.
 - The server loader does not read `OBJECTSTORE_*` and the CLI does not read `OBJSTORE_*`.
