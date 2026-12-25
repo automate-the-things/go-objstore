@@ -13,12 +13,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- deps: the TypeScript, C#, Rust, Ruby and Python SDK dependencies move to newer releases (Ruby `google-protobuf >= 3.25, < 5.0`, Python `pytest-timeout >=2.4.0`, C# `Microsoft.Extensions.*` and `System.Text.Json` 10.0.15), and every `uses:` in `release.yml` is pinned by full commit SHA at its latest release; new majors taken include TypeScript `@types/node` 26, `@grpc/proto-loader` 0.8 and `google-protobuf` 4, and Rust `reqwest` 0.13, `thiserror` 2, `base64` 0.23, `wiremock` 0.6 and `testcontainers` 0.28; the .NET 11 packages and Rust `tonic`, `prost`, `tonic-build` and `rcgen` are held back (#214)
 - **Upgrade:** replication: a replication policy file that holds a `local` source or destination now fails to load at start, so replication stays off until `replication.allow_client_local_backends: true` is set or the policy is removed (#230)
-- build: the Go toolchain moves to 1.27.4 (go.mod files, devcontainer and integration images, docs) for GO-2026-6859 in `net/http` (#233)
+- build: every go.mod states go 1.27.4, toolchain go1.27.5; the devcontainer and integration images build on 1.27.5. Go 1.27.4 is the minimum version, for GO-2026-6859 in `net/http` (#233)
 - ci: the labstrings gate reads the RELEASABILITY_PATTERNS secret as a 0600 runner temp file and fails on a push to main without it; the loader takes the file's class set (#212)
-- ci: the SDK Tests (go) and Integration jobs grant buildx bake the fs read of the out-of-tree module-auth secret (BUILDX_BAKE_ENTITLEMENTS_FS=0 in the job env); deps: cel.dev/expr v0.26.0
+- ci: the SDK Tests (go) and Integration jobs grant buildx bake the fs read of the out-of-tree module-auth secret (BUILDX_BAKE_ENTITLEMENTS_FS=0 in the job env; the Makefile never sets it); deps: cel.dev/expr v0.26.0
 - labstrings: the releasability rules load from the LABSTRINGS_PATTERNS file at test time; no rule or match is printed (IS-31)
 - deps: `golang.org/x/mod` v0.43.0 and `golang.org/x/text` v0.44.0 in the root module; `golang.org/x/text` v0.44.0 and the in-repo `go-objstore` require at v0.9.1-alpha (still replaced locally) in `backup` and `api/sdks/go`, so `make deps-check` passes
+- **Upgrade:** build: the module credential file (`MODULE_ENV_FILE`, the BuildKit secret `gomodauth`) accepts only a rewrite with https addresses; an earlier release documented a base with `http://`, which sends the token in clear text. Change the base of `GIT_CONFIG_KEY_0` to `https://`, end it with the path of the same owner, set `GIT_CONFIG_VALUE_0` to `https://github.com/jeremyhahn/`, and check that the server answers on https. `GIT_CONFIG_VALUE_0` must be exactly this prefix, the one the Dockerfiles rewrite: with another one `make stage-gomodauth-secret` stops and leaves no staged secret. For example: `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/jeremyhahn/.insteadOf`, `GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/`, one per line. Without the change the build stops with the message `gomodauth: GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base> that starts with https://[<user>:<key>@]<host>/ and has no control character` (#293)
 
 ### Fixed
 
@@ -57,7 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `backup`'s require of the in-repo `api/sdks/go` module is held at its zero
   pseudo-version, which the local `replace` overrides.
 
-- `mk/template/` is the handbook's release templates byte for byte, at
+- `mk/template/` holds the shared release templates unchanged, at
   `release-common.mk` 1.2.0. The lockstep tags, the replace-free release commit,
   the restore commit and the post-push consumer check are set through the
   template's `RELEASE_REPLACES`, `RELEASE_SYNC_TARGETS` and
@@ -265,7 +267,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
-- Published files no longer name the private development fleet or its owner
+- Published files no longer name private infrastructure
   (issue #51). A test-only gate, `internal/labstrings`, enforces it under
   `make test`; `.gitattributes` and `.dockerignore` keep the agent development
   tooling out of archives and image build contexts. See
@@ -374,7 +376,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   binaries) resolve every setting through one viper-based configuration layer:
   an optional YAML file (`-config` or `OBJSTORE_CONFIG`), `OBJSTORE_*`
   environment variables and flags, with precedence flags > environment > file >
-  defaults (issue #34, owner ruling 2026-08-26). `objstore-server` gains
+  defaults (issue #34). `objstore-server` gains
   `-rest-host` / `OBJSTORE_REST_HOST` / `rest.host`: its REST listener was
   previously pinned to `0.0.0.0`. See `docs/configuration/servers.md` and
   `configs/objstore-server.yaml.example`.
@@ -429,8 +431,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
   `test/integration/minio-server/Dockerfile`, because the published MinIO
   images now refuse anonymous pulls; `integration-test-s3` and
   `integration-test-minio` bring the service up with `--build`.
-- Go toolchain 1.26.7 to 1.27.0 (portfolio standard, owner ruling
-  2026-09-01; issue #19): the `go` directive in every module (root,
+- Go toolchain 1.26.7 to 1.27.0 (issue #19): the `go` directive in every module (root,
   `api/sdks/go`, `examples/encryption`), the CI/nightly/release `GO_VERSION`
   pins, the Rust SDK workflow's `setup-go` pin (was 1.21), and every
   `golang:` Dockerfile base. The Debian-based integration images now pin
@@ -455,7 +456,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - The locked-memory primitive moved out of this repository. `pkg/enclave` is
   removed and its contents now ship as the Layer 0 module
   `github.com/jeremyhahn/go-enclave` (v0.3.0-alpha), so libraries that do not
-  sit above go-objstore can consume it (issue #29, owner-ruled 2026-08-23;
+  sit above go-objstore can consume it (issue #29;
   adopted here in #30, re-pinned to v0.3.0-alpha per #31). The exported
   surface is unchanged — same `package enclave`, same `MemoryEnclave`,
   `LockedMemoryError`, `ErrLockedMemoryUnavailable` and `WithBytes` — so call
@@ -532,8 +533,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `enclave.LockedMemoryError`: the typed error returned when locked memory
   cannot be allocated. It carries memguard's diagnostic cause and reports
   itself as `ErrLockedMemoryUnavailable` through `errors.Is`, so callers keep
-  matching the sentinel. Replaces a `fmt.Errorf` wrap, which the portfolio
-  error convention bans in library code.
+  matching the sentinel. Replaces a `fmt.Errorf` wrap.
 - `cli.Config.StorageSettings`: the error-returning replacement for
   `GetStorageSettings`. It reports `enclave.ErrEnclaveDestroyed` when a
   credential was placed in an enclave that has since been destroyed, instead
