@@ -16,13 +16,18 @@ package quic
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -118,4 +123,46 @@ func TestQUICAuthorizationEnforced(t *testing.T) {
 			t.Errorf("health must remain public, got 403")
 		}
 	})
+}
+
+// TestQUICPut_WriteOnly: only a caller with write and overwrite can
+// replace an object.
+func TestQUICPut_WriteOnly(t *testing.T) {
+	want := servertest.Answers{Taken: "409", Unsupported: "501", Forbidden: "403"}
+	servertest.Run(t, want, func(t *testing.T, _ common.Storage, authz adapters.Authorizer) servertest.Put {
+		put := newQUICPut(t, "", authz)
+		return func(key, body string) string { return put(key, strings.NewReader(body)) }
+	})
+}
+
+// newQUICPut returns the put of a handler that serves the named backend (empty =
+// the facade's default) to a caller with servertest.Role.
+func newQUICPut(t *testing.T, backend string, authz adapters.Authorizer) func(key string, body io.Reader) string {
+	t.Helper()
+	handler, err := NewHandler(backend, 1024*1024, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(), readerAuthenticator{}, authz, nil)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	return func(key string, body io.Reader) string {
+		req := httptest.NewRequest(http.MethodPut, "/objects/"+key, body)
+		req.Header.Set("Content-Type", servertest.ContentType)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		if w.Code == http.StatusCreated {
+			return servertest.Stored
+		}
+		return strconv.Itoa(w.Code)
+	}
+}
+
+// TestQUICPut_WriteOnly_UnsupportedBackendLeavesBodyUnread: the refusal does
+// not wait for the upload.
+func TestQUICPut_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": servertest.Plain(store)})
+	put := newQUICPut(t, "", servertest.Authorizer(adapters.ActionWrite))
+	if got := put("key", conditionaltest.UnreadReader(t)); got != "501" {
+		t.Errorf("answer = %q, want 501", got)
+	}
+	conditionaltest.RequireAbsent(t, store, "key")
 }

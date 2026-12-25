@@ -15,8 +15,11 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"reflect"
+	"slices"
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
@@ -27,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -52,12 +56,145 @@ type contextKey string
 // principalContextKey is the context key for storing the authenticated principal
 const principalContextKey contextKey = "principal"
 
-// keyRef builds a key reference with optional backend prefix
-func (s *Server) keyRef(key string) string {
-	if s.backend == "" {
-		return key
+// authzGrantsContextKey is the context key of the []authzGrant of a request.
+const authzGrantsContextKey contextKey = "authz-grants"
+
+// authzGrant records that an authorization interceptor let principal pass by
+// authorizer for action on resource. owner is the server whose own interceptor
+// made the grant. It is nil for an interceptor an application installs.
+type authzGrant struct {
+	owner      *Server
+	authorizer adapters.Authorizer
+	principal  *adapters.Principal
+	action     string
+	resource   string
+}
+
+// addAuthzGrant adds g to the grants of the interceptors that ran before.
+func addAuthzGrant(ctx context.Context, g authzGrant) context.Context {
+	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
+	return context.WithValue(ctx, authzGrantsContextKey, append(slices.Clone(grants), g))
+}
+
+// coversPut reports whether g was made for the action and resource of a put. A
+// context can carry the grant of another call, a read for example, when an
+// application calls a handler with the context of a request it serves.
+func (g authzGrant) coversPut() bool {
+	action, resource := actionForMethod(objstorepb.ObjectStore_Put_FullMethodName)
+	return g.action == action && g.resource == resource
+}
+
+// sameAuthorizer reports whether a and b are one authorizer. Values Go cannot
+// compare count as different.
+func sameAuthorizer(a, b adapters.Authorizer) bool {
+	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+}
+
+// askedOwnAuthorizer reports whether g is a grant of the server's authorizer:
+// the server's own interceptor made it, whatever Go type the authorizer has, or
+// an interceptor of the application that asks the same authorizer.
+func (s *Server) askedOwnAuthorizer(g authzGrant) bool {
+	return g.owner == s || sameAuthorizer(g.authorizer, s.opts.Authorizer)
+}
+
+// mayOverwrite reports whether a put to key may replace an object. Every
+// authorizer that let the request pass must allow it, for the principal it
+// authorized: an application can install AuthorizationUnaryInterceptor and
+// AuthorizationStreamInterceptor with a policy of its own, next to the server's
+// or on its own grpc.Server. The server's authorizer is asked about the caller,
+// the principal of ctx, in any case, and not a second time if askedOwnAuthorizer
+// finds its grant of a put to the caller. A grant for another action or another
+// principal does not replace that question.
+func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
+	principal := principalFromContext(ctx)
+	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
+	asked := false
+	for _, g := range grants {
+		if !adapters.MayOverwrite(ctx, g.authorizer, g.principal, key) {
+			return false
+		}
+		asked = asked || (g.coversPut() && s.askedOwnAuthorizer(g) && reflect.DeepEqual(g.principal, principal))
 	}
-	return s.backend + ":" + key
+	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principal, key)
+}
+
+// errAuthorizationDenied is the answer of the authorization interceptors to a
+// refused request.
+var errAuthorizationDenied = status.Error(codes.PermissionDenied, "authorization denied")
+
+// authorizeWrite asks the server's authorizer whether a put is allowed, unless
+// an interceptor asked it already, about a put and for the principal of ctx: the
+// server's own interceptor did so for every put that came through it. On
+// an application's own grpc.Server only the interceptors of the application run,
+// and they may ask another authorizer. There, a server's authorizer that Go
+// cannot compare is asked in any case. The question is the one the interceptors
+// ask for Put and PutStream: write on the object category, not on the key. The
+// key is for the log only.
+func (s *Server) authorizeWrite(ctx context.Context, key string) error {
+	authorizer := s.opts.Authorizer
+	principal := principalFromContext(ctx)
+	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
+	if authorizer == nil || slices.ContainsFunc(grants, func(g authzGrant) bool {
+		return g.coversPut() && s.askedOwnAuthorizer(g) && reflect.DeepEqual(g.principal, principal)
+	}) {
+		return nil
+	}
+	action, resource := actionForMethod(objstorepb.ObjectStore_Put_FullMethodName)
+	err := authorizer.Authorize(ctx, principal, action, resource)
+	if err == nil {
+		return nil
+	}
+	if s.opts.Logger != nil {
+		s.opts.Logger.Warn(ctx, "Authorization denied",
+			adapters.Field{Key: "resource", Value: key},
+			adapters.Field{Key: fieldError, Value: err.Error()},
+		)
+	}
+	return errAuthorizationDenied
+}
+
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (s *Server) keyRef(key string) (string, error) {
+	return keyref.Ref(s.backend, key)
+}
+
+// storeObject makes the storage call of a put to key (Put and PutStream), if
+// the server's authorizer allows the write. A principal that may overwrite
+// gets the plain put. Any other gets the create-only put: the backend decides
+// whether the key is free, and refuses if it cannot decide that atomically.
+func (s *Server) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := s.authorizeWrite(ctx, key); err != nil {
+		return err
+	}
+	ref, err := s.keyRef(key)
+	if err != nil {
+		return err
+	}
+	if !s.mayOverwrite(ctx, key) {
+		err := objstore.PutIfAbsent(ctx, ref, data, metadata)
+		if errors.Is(err, common.ErrNotSupported) && s.opts.Logger != nil {
+			s.opts.Logger.Warn(ctx, "Put without the overwrite permission refused",
+				adapters.Field{Key: "error", Value: err.Error()},
+				adapters.Field{Key: "resource", Value: key},
+			)
+		}
+		return err
+	}
+	if metadata != nil {
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
+	}
+	return objstore.PutWithContext(ctx, ref, data)
+}
+
+// putFailed records a put to key that stored nothing in the audit log and
+// returns the status for err.
+func (s *Server) putFailed(ctx context.Context, key string, err error) error {
+	principal, userID := extractGRPCPrincipal(ctx)
+	_ = audit.GetAuditLogger(ctx).LogObjectMutation(ctx, auditlog.EventObjectCreated,
+		userID, principal, s.backend, key, extractGRPCClientIP(ctx), audit.GetRequestID(ctx), 0,
+		auditlog.ResultFailure, err)
+	return mapError(err)
 }
 
 // Put stores an object in the backend.
@@ -76,11 +213,8 @@ func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstore
 	reader := &bytesReader{data: req.Data}
 
 	// Store the object using facade
-	var err error
-	if metadata != nil {
-		err = objstore.PutWithMetadata(ctx, s.keyRef(req.Key), reader, metadata)
-	} else {
-		err = objstore.PutWithContext(ctx, s.keyRef(req.Key), reader)
+	if err := s.storeObject(ctx, req.Key, reader, metadata); err != nil {
+		return nil, s.putFailed(ctx, req.Key, err)
 	}
 
 	// Audit logging
@@ -90,13 +224,6 @@ func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstore
 	ipAddress := extractGRPCClientIP(ctx)
 
 	bytesTransferred := int64(len(req.Data))
-	if err != nil {
-		_ = auditLogger.LogObjectMutation(ctx, auditlog.EventObjectCreated,
-			userID, principal, s.backend, req.Key, ipAddress, requestID, 0,
-			auditlog.ResultFailure, err)
-		return nil, mapError(err)
-	}
-
 	_ = auditLogger.LogObjectMutation(ctx, auditlog.EventObjectCreated,
 		userID, principal, s.backend, req.Key, ipAddress, requestID, bytesTransferred,
 		auditlog.ResultSuccess, nil)
@@ -122,15 +249,20 @@ func (s *Server) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_G
 
 	ctx := stream.Context()
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return mapError(err)
+	}
+
 	// Get the object using facade
-	reader, err := objstore.GetWithContext(ctx, s.keyRef(req.Key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		return mapError(err)
 	}
 	defer func() { _ = reader.Close() }()
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return mapError(err)
 	}
@@ -196,8 +328,13 @@ func (s *Server) Delete(ctx context.Context, req *objstorepb.DeleteRequest) (*ob
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	// Delete using facade
-	err := objstore.DeleteWithContext(ctx, s.keyRef(req.Key))
+	err = objstore.DeleteWithContext(ctx, ref)
 
 	// Audit logging
 	auditLogger := audit.GetAuditLogger(ctx)
@@ -224,6 +361,10 @@ func (s *Server) Delete(ctx context.Context, req *objstorepb.DeleteRequest) (*ob
 
 // List returns a list of objects that match the given criteria.
 func (s *Server) List(ctx context.Context, req *objstorepb.ListRequest) (*objstorepb.ListResponse, error) {
+	if _, err := s.keyRef(req.Prefix); err != nil {
+		return nil, mapError(err)
+	}
+
 	opts := &common.ListOptions{
 		Prefix:       req.Prefix,
 		Delimiter:    req.Delimiter,
@@ -260,8 +401,13 @@ func (s *Server) Exists(ctx context.Context, req *objstorepb.ExistsRequest) (*ob
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	// Check existence using facade
-	exists, err := objstore.Exists(ctx, s.keyRef(req.Key))
+	exists, err := objstore.Exists(ctx, ref)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -277,8 +423,13 @@ func (s *Server) GetMetadata(ctx context.Context, req *objstorepb.GetMetadataReq
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -304,9 +455,14 @@ func (s *Server) UpdateMetadata(ctx context.Context, req *objstorepb.UpdateMetad
 		return nil, status.Error(codes.InvalidArgument, "metadata is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	metadata := protoToMetadata(req.Metadata)
 	// Update using facade
-	err := objstore.UpdateMetadata(ctx, s.keyRef(req.Key), metadata)
+	err = objstore.UpdateMetadata(ctx, ref, metadata)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -331,6 +487,11 @@ func (s *Server) Archive(ctx context.Context, req *objstorepb.ArchiveRequest) (*
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ref, err := s.keyRef(req.Key)
+	if err != nil {
+		return nil, mapError(err)
+	}
+
 	if req.DestinationType == "" {
 		return nil, status.Error(codes.InvalidArgument, "destination_type is required")
 	}
@@ -342,7 +503,7 @@ func (s *Server) Archive(ctx context.Context, req *objstorepb.ArchiveRequest) (*
 	}
 
 	// Perform archive operation using facade
-	err = objstore.Archive(s.keyRef(req.Key), archiver)
+	err = objstore.Archive(ref, archiver)
 
 	// Audit logging
 	auditLogger := audit.GetAuditLogger(ctx)
@@ -485,10 +646,19 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 				continue
 			}
 
+			ref, err := s.keyRef(obj.Key)
+			if err != nil {
+				s.opts.Logger.Error(ctx, "Object skipped during policy application",
+					adapters.Field{Key: "key", Value: obj.Key},
+					adapters.Field{Key: fieldError, Value: err.Error()},
+				)
+				continue
+			}
+
 			// Apply action using facade
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, s.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					s.opts.Logger.Error(ctx, "Failed to delete object during policy application",
 						adapters.Field{Key: "key", Value: obj.Key},
 						adapters.Field{Key: fieldError, Value: err.Error()},
@@ -498,7 +668,7 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(s.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						s.opts.Logger.Error(ctx, "Failed to archive object during policy application",
 							adapters.Field{Key: "key", Value: obj.Key},
 							adapters.Field{Key: fieldError, Value: err.Error()},
@@ -582,6 +752,9 @@ func protoToMetadata(m *objstorepb.Metadata) *common.Metadata {
 // (common.Classify + servererrors.GRPCStatus), so all transports classify the
 // same error identically.
 func mapError(err error) error {
+	if errors.Is(err, errAuthorizationDenied) {
+		return errAuthorizationDenied
+	}
 	return servererrors.GRPCStatus(err)
 }
 

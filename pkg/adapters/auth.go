@@ -59,9 +59,14 @@ const (
 	// (get, head, exists, getmetadata).
 	ActionRead = "read"
 
-	// ActionWrite covers operations that create or mutate objects or their
-	// metadata (put, updatemetadata).
+	// ActionWrite covers operations that create objects or update an
+	// object's metadata (put, updatemetadata). Replacing an existing
+	// object's bytes needs ActionOverwrite as well.
 	ActionWrite = "write"
+
+	// ActionOverwrite covers replacing an existing object's bytes; a put to
+	// an existing key needs it in addition to ActionWrite.
+	ActionOverwrite = "overwrite"
 
 	// ActionDelete covers operations that remove objects (delete).
 	ActionDelete = "delete"
@@ -414,6 +419,19 @@ func NewRBACAuthorizer(rolePermissions map[string][]string) *RBACAuthorizer {
 		permissions[role] = set
 	}
 	return &RBACAuthorizer{rolePermissions: permissions}
+}
+
+// MayOverwrite reports whether a put to resource may replace an object. The
+// servers use it to choose the storage call of a put: the plain put when it is
+// true, objstore.PutIfAbsent when it is false. It never permits a put by itself;
+// the caller must already have authorized ActionWrite (the transport gate does
+// that).
+//
+// A nil authorizer allows everything, matching the servers' NoOpAuthorizer
+// default. An authorizer that fails counts as a refusal, so the put can still
+// only create.
+func MayOverwrite(ctx context.Context, authz Authorizer, principal *Principal, resource string) bool {
+	return authz == nil || authz.Authorize(ctx, principal, ActionOverwrite, resource) == nil
 }
 
 // Authorize permits the action when any role held by the principal grants the

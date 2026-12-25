@@ -16,6 +16,7 @@ package rest
 import (
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,12 @@ import (
 // MetricsMiddleware records each request into the shared metrics registry,
 // labeled by the "rest" transport and the response status code. The /metrics
 // endpoint itself is not recorded so scrapes do not inflate the counters.
+// Log field keys shared by the request logging helpers.
+const (
+	logKeyPath   = "path"
+	logKeyMethod = "method"
+)
+
 func MetricsMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c.Request.URL.Path == "/metrics" {
@@ -45,6 +52,39 @@ func MetricsMiddleware() gin.HandlerFunc {
 // principalContextKey is the gin context key under which the authenticated
 // principal is stored by AuthenticationMiddleware.
 const principalContextKey = "principal"
+
+// authzGrantsContextKey is the gin context key of the []authzGrant of a request.
+const authzGrantsContextKey = "authz-grants"
+
+// authzGrant records that an AuthorizationMiddleware let principal pass by
+// authorizer.
+type authzGrant struct {
+	authorizer adapters.Authorizer
+	principal  *adapters.Principal
+}
+
+// addAuthzGrant adds a grant to those of the middlewares that ran before.
+func addAuthzGrant(c *gin.Context, authorizer adapters.Authorizer, principal *adapters.Principal) {
+	value, _ := c.Get(authzGrantsContextKey)
+	grants, _ := value.([]authzGrant)
+	c.Set(authzGrantsContextKey, append(slices.Clone(grants), authzGrant{authorizer: authorizer, principal: principal}))
+}
+
+// mayOverwrite reports whether a put to key may replace an object. Every
+// authorizer that let the request pass must allow it, for the principal it
+// authorized: an application can install AuthorizationMiddleware more than
+// once, each with a policy of its own. Without that middleware every put may
+// overwrite.
+func mayOverwrite(c *gin.Context, key string) bool {
+	value, _ := c.Get(authzGrantsContextKey)
+	grants, _ := value.([]authzGrant)
+	for _, g := range grants {
+		if !adapters.MayOverwrite(c.Request.Context(), g.authorizer, g.principal, key) {
+			return false
+		}
+	}
+	return true
+}
 
 // CORSMiddleware handles Cross-Origin Resource Sharing.
 //
@@ -126,8 +166,8 @@ func LoggingMiddleware(logger adapters.Logger) gin.HandlerFunc {
 
 		// Use the logger adapter
 		fields := []adapters.Field{
-			{Key: "method", Value: method},
-			{Key: "path", Value: path},
+			{Key: logKeyMethod, Value: method},
+			{Key: logKeyPath, Value: path},
 			{Key: "status", Value: statusCode},
 			{Key: "latency", Value: latency.String()},
 			{Key: "client_ip", Value: clientIP},
@@ -200,8 +240,8 @@ func AuthenticationMiddleware(authenticator adapters.Authenticator, logger adapt
 		if err != nil {
 			logger.Warn(c.Request.Context(), "Authentication failed",
 				adapters.Field{Key: "error", Value: err.Error()},
-				adapters.Field{Key: "path", Value: c.Request.URL.Path},
-				adapters.Field{Key: "method", Value: c.Request.Method},
+				adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
+				adapters.Field{Key: logKeyMethod, Value: c.Request.Method},
 			)
 
 			// Audit log authentication failure
@@ -254,8 +294,8 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 		if !ok {
 			// No matched route, or a route with no action: refuse.
 			logger.Warn(c.Request.Context(), "Authorization denied: no action for route",
-				adapters.Field{Key: "path", Value: c.Request.URL.Path},
-				adapters.Field{Key: "method", Value: c.Request.Method},
+				adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
+				adapters.Field{Key: logKeyMethod, Value: c.Request.Method},
 				adapters.Field{Key: "principal_id", Value: principal.ID},
 			)
 			RespondWithError(c, http.StatusForbidden, "Forbidden")
@@ -266,8 +306,8 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 		if err := authorizer.Authorize(c.Request.Context(), principal, action, resource); err != nil {
 			logger.Warn(c.Request.Context(), "Authorization denied",
 				adapters.Field{Key: "error", Value: err.Error()},
-				adapters.Field{Key: "path", Value: c.Request.URL.Path},
-				adapters.Field{Key: "method", Value: c.Request.Method},
+				adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
+				adapters.Field{Key: logKeyMethod, Value: c.Request.Method},
 				adapters.Field{Key: "action", Value: action},
 				adapters.Field{Key: "resource", Value: resource},
 				adapters.Field{Key: "principal_id", Value: principal.ID},
@@ -284,6 +324,7 @@ func AuthorizationMiddleware(authorizer adapters.Authorizer, logger adapters.Log
 			return
 		}
 
+		addAuthzGrant(c, authorizer, principal)
 		c.Next()
 	}
 }

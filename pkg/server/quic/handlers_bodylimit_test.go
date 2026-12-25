@@ -14,75 +14,124 @@
 package quic
 
 import (
-	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
-	"github.com/jeremyhahn/go-objstore/pkg/local"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
-// TestHandlePutNoContentLengthIsBounded verifies that a PUT request which does
-// NOT advertise a Content-Length (ContentLength == -1, e.g. chunked / unknown
-// length transfers) but sends a body larger than the configured limit is still
-// bounded by the io.LimitReader in handlePut.
-//
-// The Content-Length pre-check (r.ContentLength > maxRequestBodySize) cannot fire
-// for an unknown length, so the LimitReader is the only safeguard against reading
-// unbounded memory. The documented and verified safe behavior here is that the
-// server accepts the request (201 Created) but stores ONLY the first
-// maxRequestBodySize bytes, never reading the body unbounded.
-func TestHandlePutNoContentLengthIsBounded(t *testing.T) {
-	const maxBody int64 = 64
-
-	storage := local.New()
-	if err := storage.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
-		t.Fatalf("Failed to configure storage: %v", err)
+// TestHandlePut_UnknownLengthLimit: a PUT without a Content-Length passes the
+// length check up front. A body past the limit is refused while it is read and
+// stores nothing; a body of exactly the limit is stored whole.
+func TestHandlePut_UnknownLengthLimit(t *testing.T) {
+	const maxBody = 64
+	for _, authz := range []struct {
+		name    string
+		actions []string
+	}{
+		{"plain put", []string{adapters.ActionWrite, adapters.ActionOverwrite}},
+		{"create", []string{adapters.ActionWrite}},
+	} {
+		for _, tt := range []struct {
+			name string
+			size int
+			code int
+		}{
+			{"at the limit", maxBody, http.StatusCreated},
+			{"one byte over", maxBody + 1, http.StatusRequestEntityTooLarge},
+			{"far over", 10 * maxBody, http.StatusRequestEntityTooLarge},
+		} {
+			t.Run(authz.name+"/"+tt.name, func(t *testing.T) {
+				store := servertest.NewLocal(t, t.TempDir())
+				servertest.InitFacade(t, map[string]common.Storage{"main": store})
+				handler, err := NewHandler("", maxBody, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(),
+					readerAuthenticator{}, servertest.Authorizer(authz.actions...), nil)
+				if err != nil {
+					t.Fatalf("NewHandler: %v", err)
+				}
+				body := strings.Repeat("A", tt.size)
+				req := httptest.NewRequest(http.MethodPut, "/objects/key", strings.NewReader(body))
+				req.Header.Set("Content-Type", servertest.ContentType)
+				req.ContentLength = -1
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				if w.Code != tt.code {
+					t.Errorf("PUT of %d bytes = %d, want %d", tt.size, w.Code, tt.code)
+				}
+				if tt.code == http.StatusCreated {
+					conditionaltest.RequireObject(t, store, "key", body, servertest.ContentType)
+				} else {
+					conditionaltest.RequireAbsent(t, store, "key")
+				}
+			})
+		}
 	}
-	initTestFacade(t, storage)
+}
 
-	logger := adapters.NewNoOpLogger()
-	auth := adapters.NewNoOpAuthenticator()
-	handler, err := NewHandler("", maxBody, 30*time.Second, 30*time.Second, logger, auth, nil, nil)
+// sourceErrStorage records the error that ended the source of the last put.
+type sourceErrStorage struct {
+	common.Storage
+	sourceErr error
+}
+
+func (s *sourceErrStorage) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	return s.Storage.PutWithMetadata(ctx, key, &sourceErrReader{Reader: data, err: &s.sourceErr}, metadata)
+}
+
+type sourceErrReader struct {
+	io.Reader
+	err *error
+}
+
+func (r *sourceErrReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
 	if err != nil {
-		t.Fatalf("failed to create handler: %v", err)
+		*r.err = err
+	}
+	return n, err
+}
+
+// TestHandlePut_UnknownLengthOverLimitKeepsObject: a backend stores what it
+// read when the source ends with io.EOF, so a body past the limit must end with
+// an error. The object that was there keeps its bytes.
+func TestHandlePut_UnknownLengthOverLimitKeepsObject(t *testing.T) {
+	const (
+		maxBody = 64
+		before  = "the old bytes"
+	)
+	store := &sourceErrStorage{Storage: servertest.NewLocal(t, t.TempDir())}
+	if err := store.Storage.PutWithMetadata(context.Background(), "key", strings.NewReader(before),
+		&common.Metadata{ContentType: servertest.ContentType}); err != nil {
+		t.Fatalf("store the first object: %v", err)
+	}
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	handler, err := NewHandler("", maxBody, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(),
+		readerAuthenticator{}, servertest.Authorizer(adapters.ActionWrite, adapters.ActionOverwrite), nil)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
 	}
 
-	// Body is far larger than the limit.
-	body := bytes.Repeat([]byte("A"), int(maxBody)*10)
-
-	req := httptest.NewRequest(http.MethodPut, "/objects/chunked-key", bytes.NewReader(body))
-	// Simulate an unknown-length (chunked) request: no usable Content-Length.
+	req := httptest.NewRequest(http.MethodPut, "/objects/key", strings.NewReader(strings.Repeat("A", 10*maxBody)))
+	req.Header.Set("Content-Type", servertest.ContentType)
 	req.ContentLength = -1
-
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, req)
 
-	// The Content-Length pre-check is bypassed for unknown length, so the
-	// request succeeds; the LimitReader is what protects us.
-	if w.Code != http.StatusCreated {
-		t.Fatalf("expected status %d, got %d", http.StatusCreated, w.Code)
+	if w.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("PUT over the limit = %d, want %d", w.Code, http.StatusRequestEntityTooLarge)
 	}
-
-	// Read the stored object back and assert it was capped at maxBody bytes,
-	// proving the LimitReader bounded the read.
-	getReq := httptest.NewRequest(http.MethodGet, "/objects/chunked-key", nil)
-	getW := httptest.NewRecorder()
-	handler.ServeHTTP(getW, getReq)
-
-	if getW.Code != http.StatusOK {
-		t.Fatalf("GET expected status %d, got %d", http.StatusOK, getW.Code)
+	var tooLarge *http.MaxBytesError
+	if !errors.As(store.sourceErr, &tooLarge) {
+		t.Errorf("the source ended with %v, want an http.MaxBytesError", store.sourceErr)
 	}
-
-	stored, err := io.ReadAll(getW.Body)
-	if err != nil {
-		t.Fatalf("reading stored object failed: %v", err)
-	}
-
-	if int64(len(stored)) != maxBody {
-		t.Fatalf("stored object not bounded by limit: got %d bytes, want exactly %d", len(stored), maxBody)
-	}
+	conditionaltest.RequireObject(t, store, "key", before, servertest.ContentType)
 }

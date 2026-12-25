@@ -263,8 +263,8 @@ func (s *Server) buildServerOptions() ([]grpc.ServerOption, error) {
 	if authorizer == nil {
 		authorizer = adapters.NewNoOpAuthorizer()
 	}
-	unaryInterceptors = append(unaryInterceptors, AuthorizationUnaryInterceptor(authorizer, s.opts.Logger))
-	streamInterceptors = append(streamInterceptors, AuthorizationStreamInterceptor(authorizer, s.opts.Logger))
+	unaryInterceptors = append(unaryInterceptors, authorizationUnaryInterceptor(s, authorizer, s.opts.Logger))
+	streamInterceptors = append(streamInterceptors, authorizationStreamInterceptor(s, authorizer, s.opts.Logger))
 
 	// Add logging interceptors
 	if s.opts.EnableLogging {

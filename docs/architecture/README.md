@@ -23,7 +23,7 @@ go-objstore puts one Go interface, `common.Storage`, in front of local disk, mem
 
 ## Storage interface
 
-`common.Storage` has 18 methods: 15 of its own for configuration, objects, metadata, listing and archival, and the 3 of `LifecycleManager`. Capabilities that not every backend has are separate interfaces found by type assertion: `BucketManager`, `MultipartUploader`, `ReplicationCapable` and `PathAccessor`.
+`common.Storage` has 18 methods: 15 of its own for configuration, objects, metadata, listing and archival, and the 3 of `LifecycleManager`. Capabilities that not every backend has are separate interfaces found by type assertion: `BucketManager`, `MultipartUploader`, `ReplicationCapable`, `PathAccessor` and `ConditionalPutter` (an atomic create, see [Servers](servers.md#puts-and-the-overwrite-permission)).
 
 Glacier and Azure Archive are archive destinations. They implement `Archiver`, not a readable store.
 

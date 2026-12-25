@@ -494,6 +494,43 @@ func TestNoOpAuthorizer(t *testing.T) {
 	}
 }
 
+func TestMayOverwrite(t *testing.T) {
+	rbac := NewRBACAuthorizer(map[string][]string{
+		"writer":    {ActionRead, ActionWrite},
+		"overwrite": {ActionRead, ActionWrite, ActionOverwrite},
+		"all":       {"*"},
+	})
+	role := func(name string) *Principal { return &Principal{ID: "u", Roles: []string{name}} }
+
+	for _, tc := range []struct {
+		name      string
+		authz     Authorizer
+		principal *Principal
+		want      bool
+	}{
+		{"overwrite granted", rbac, role("overwrite"), true},
+		{"wildcard granted", rbac, role("all"), true},
+		{"noop authorizer", NewNoOpAuthorizer(), role("writer"), true},
+		{"nil authorizer", nil, nil, true},
+		{"write only", rbac, role("writer"), false},
+		{"nil principal", rbac, nil, false},
+		{"authorizer fails", failingAuthorizer{}, role("overwrite"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := MayOverwrite(context.Background(), tc.authz, tc.principal, "obj-key"); got != tc.want {
+				t.Errorf("MayOverwrite() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// failingAuthorizer cannot decide anything.
+type failingAuthorizer struct{}
+
+func (failingAuthorizer) Authorize(context.Context, *Principal, string, string) error {
+	return errors.New("policy store down")
+}
+
 func TestRBACAuthorizer(t *testing.T) {
 	ctx := context.Background()
 	authz := NewRBACAuthorizer(map[string][]string{

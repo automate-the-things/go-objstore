@@ -16,13 +16,19 @@ package rest
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -140,6 +146,145 @@ func TestRESTAuthorizationEnforced(t *testing.T) {
 			t.Errorf("health must remain public, got 403")
 		}
 	})
+}
+
+// TestPutObject_WriteOnly: only a caller with write and overwrite can
+// replace an object. The router is built from the exported parts, without
+// NewServer, as an embedding program does it.
+func TestPutObject_WriteOnly(t *testing.T) {
+	want := servertest.Answers{Taken: "409", Unsupported: "501", Forbidden: "403"}
+	servertest.Run(t, want, func(t *testing.T, _ common.Storage, authz adapters.Authorizer) servertest.Put {
+		put := newRESTPut(t, "", authz)
+		return func(key, body string) string { return put(key, strings.NewReader(body)) }
+	})
+}
+
+// newRESTPut returns the put of a router that serves the facade's backend
+// named backend ("" is the default) to a caller with servertest.Role. Each of
+// authz gets an AuthorizationMiddleware of its own, in this order.
+func newRESTPut(t *testing.T, backend string, authz ...adapters.Authorizer) func(key string, body io.Reader) string {
+	t.Helper()
+	handler, err := NewHandler(backend)
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
+	router.Use(AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false))
+	for _, a := range authz {
+		router.Use(AuthorizationMiddleware(a, logger, audit, false))
+	}
+	SetupRoutes(router, handler)
+	return func(key string, body io.Reader) string {
+		req := httptest.NewRequest(http.MethodPut, "/api/v1/objects/"+key, body)
+		req.Header.Set("Content-Type", servertest.ContentType)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code == http.StatusCreated {
+			return servertest.Stored
+		}
+		return strconv.Itoa(w.Code)
+	}
+}
+
+// TestPutObject_TwoAuthorizers: with two authorization middlewares a put
+// replaces an object only when both policies grant overwrite, in either order.
+func TestPutObject_TwoAuthorizers(t *testing.T) {
+	write := servertest.Authorizer(adapters.ActionWrite)
+	both := servertest.Authorizer(adapters.ActionWrite, adapters.ActionOverwrite)
+	for _, tt := range []struct {
+		name         string
+		first, last  adapters.Authorizer
+		answer, body string
+	}{
+		{"both grant", both, both, servertest.Stored, "replaced"},
+		{"first refuses", write, both, "409", "original"},
+		{"last refuses", both, write, "409", "original"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store := servertest.NewLocal(t, t.TempDir())
+			servertest.InitFacade(t, map[string]common.Storage{"main": store})
+			put := newRESTPut(t, "", tt.first, tt.last)
+			if got := put("snap", strings.NewReader("original")); got != servertest.Stored {
+				t.Fatalf("put new key = %q, want %q", got, servertest.Stored)
+			}
+			if got := put("snap", strings.NewReader("replaced")); got != tt.answer {
+				t.Errorf("put existing key = %q, want %q", got, tt.answer)
+			}
+			conditionaltest.RequireObject(t, store, "snap", tt.body, servertest.ContentType)
+		})
+	}
+}
+
+// TestMayOverwrite_Grants: each authorizer is asked about the principal it
+// authorized, also when a later middleware replaced the principal.
+func TestMayOverwrite_Grants(t *testing.T) {
+	first := &adapters.Principal{ID: "first", Roles: []string{"a"}}
+	second := &adapters.Principal{ID: "second", Roles: []string{"b"}}
+	forA := adapters.NewRBACAuthorizer(map[string][]string{"a": {adapters.ActionOverwrite}})
+	forB := adapters.NewRBACAuthorizer(map[string][]string{"b": {adapters.ActionOverwrite}})
+	for _, tt := range []struct {
+		name      string
+		principal *adapters.Principal
+		want      bool
+	}{
+		{"each grants its own principal", second, true},
+		{"the second refuses its principal", first, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPut, "/", nil)
+			c.Set(principalContextKey, second)
+			addAuthzGrant(c, forA, first)
+			addAuthzGrant(c, forB, tt.principal)
+			if got := mayOverwrite(c, "snap"); got != tt.want {
+				t.Errorf("mayOverwrite = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestPutObject_WriteOnly_UnsupportedBackendLeavesBodyUnread: the refusal does
+// not wait for the upload.
+func TestPutObject_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": servertest.Plain(store)})
+	put := newRESTPut(t, "", servertest.Authorizer(adapters.ActionWrite))
+	if got := put("key", conditionaltest.UnreadReader(t)); got != "501" {
+		t.Errorf("answer = %q, want 501", got)
+	}
+	conditionaltest.RequireAbsent(t, store, "key")
+}
+
+// TestPutObject_WriteOnly_StoppedUploadPublishesNothing: a body that ends with
+// an error leaves the key free for a later create.
+func TestPutObject_WriteOnly_StoppedUploadPublishesNothing(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	put := newRESTPut(t, "", servertest.Authorizer(adapters.ActionWrite))
+	if got := put("dir/key", conditionaltest.FailingReader(100_000)); got == servertest.Stored {
+		t.Error("a stopped upload was answered as stored")
+	}
+	conditionaltest.RequireAbsent(t, store, "dir/key")
+	if got := put("dir/key", strings.NewReader("whole")); got != servertest.Stored {
+		t.Errorf("later put = %q, want %q", got, servertest.Stored)
+	}
+	conditionaltest.RequireObject(t, store, "dir/key", "whole", servertest.ContentType)
+}
+
+// TestPutObject_WriteOnly_TwoBackendNamesOneDirectory: two handlers that name
+// one directory by different backend names still have one winner per key.
+func TestPutObject_WriteOnly_TwoBackendNamesOneDirectory(t *testing.T) {
+	dir := t.TempDir()
+	store := servertest.NewLocal(t, dir)
+	servertest.InitFacade(t, map[string]common.Storage{"main": store, "second": servertest.NewLocal(t, dir)})
+	var puts []servertest.Put
+	for i := range 16 {
+		put := newRESTPut(t, []string{"main", "second"}[i%2], servertest.Authorizer(adapters.ActionWrite))
+		puts = append(puts, func(key, body string) string { return put(key, strings.NewReader(body)) })
+	}
+	servertest.OneWinner(t, store, "dir/key", "409", puts...)
 }
 
 // newRESTServerDenyAll builds a server whose authorizer denies every action,

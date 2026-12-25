@@ -62,6 +62,33 @@ Every server offers object, metadata, archive, lifecycle-policy, replication and
 
 The binaries configure mutual TLS and roles through the `auth.*` keys: [auth.md](../configuration/auth.md). Client-named `local` archive destinations and `local` replication backends are refused unless the operator allows them, because they name paths on the server.
 
+## Puts and the overwrite permission
+
+Each put path asks the authorizer that granted `write` one more question, whether the caller holds `overwrite`, and picks the facade call by the answer. No server checks whether the key exists.
+
+- **gRPC**: `AuthorizationUnaryInterceptor` and `AuthorizationStreamInterceptor` hand their authorizer to the handler, so a policy an application installs with them also decides about `overwrite`. With such a policy next to the server's own authorizer, both must allow the overwrite.
+- **REST**: each `AuthorizationMiddleware` hands its authorizer and the principal it checked to the handler. A router with more than one of them replaces an object only when every one allows the overwrite.
+- **MCP**: `mcp.NewHTTPHandler` authenticates and authorizes each request itself, mounted by `Server.Start` or by an application. A request without a principal is refused. Only stdio without `EnforceStdioAuthz` skips the question. A put by a direct call of `Server.CallTool` has passed no gate, so it is asked for `write` and `overwrite` as the anonymous principal.
+
+The answer picks the call:
+
+- With `write` and `overwrite`, or without authorization: `objstore.PutWithMetadata` or `objstore.PutWithContext`, which replace an object.
+- With `write` only: `objstore.PutIfAbsent`, one atomic create in the backend (`common.ConditionalPutter`). The backend decides, so the rule also holds between server processes and between two backend names for one directory.
+
+A caller with `write` only gets these refusals:
+
+| Transport | The key has an object | The backend has no atomic create |
+|---|---|---|
+| gRPC `Put`, `PutStream` | `AlreadyExists` | `Unimplemented` |
+| REST, QUIC | `409` | `501` |
+| MCP, Unix socket | `-32005` | `-32006` |
+
+- A server never falls back to an existence check and a plain put. It logs a refusal for a missing atomic create with the backend's name.
+- That refusal does not wait for a streamed body (`PutStream`, QUIC, a REST raw body). A REST form upload and the unary transports have received the body by then.
+- An "already exists" answer on `PutStream` can arrive before the client has sent the whole body.
+
+Which backends have the call: [auth.md](../configuration/auth.md#actions).
+
 ## Shutdown
 
 On `SIGINT` or `SIGTERM` the combined server stops its transports and allows 30 seconds for requests in flight.

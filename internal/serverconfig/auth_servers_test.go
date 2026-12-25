@@ -15,6 +15,7 @@ package serverconfig
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -22,18 +23,23 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,6 +47,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
@@ -529,13 +536,42 @@ func TestServers_RESTActionFromRouteNotKey(t *testing.T) {
 
 	t.Run("backup-agent_admin_words_in_key", func(t *testing.T) {
 		for _, key := range []string{"/objects/a/archive/b", "/objects/a/policies/b", "/objects/a/replication/b",
-			"/api/v1/objects/a/archive/b", "/api/v1/objects/a/policies/b", "/api/v1/objects/a/replication/b"} {
+			"/api/v1/objects/a/archive/b2", "/api/v1/objects/a/policies/b2", "/api/v1/objects/a/replication/b2"} {
 			if code := restCall(t, s, "backup-agent", http.MethodPut, key, "payload"); code/100 != 2 {
 				t.Errorf("PUT %s as backup-agent = %d, want 2xx", key, code)
 			}
 			if code := restCall(t, s, "backup-agent", http.MethodGet, key, ""); code != http.StatusOK {
 				t.Errorf("GET %s as backup-agent = %d, want 200", key, code)
 			}
+		}
+	})
+
+	t.Run("backup-agent_overwrite_refused", func(t *testing.T) {
+		// /api/v1/objects/a/archive/b addresses the same key as
+		// /objects/a/archive/b. backup may write but not overwrite, and
+		// the key is taken.
+		for _, key := range []string{"/objects/a/archive/b", "/api/v1/objects/a/archive/b"} {
+			if code := restCall(t, s, "backup-agent", http.MethodPut, key, "replaced"); code != http.StatusConflict {
+				t.Errorf("overwrite PUT %s as backup-agent = %d, want 409", key, code)
+			}
+		}
+		req, err := http.NewRequest(http.MethodGet, "https://"+s.rest+"/objects/a/archive/b", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		client := &http.Client{
+			Timeout:   5 * time.Second,
+			Transport: &http.Transport{TLSClientConfig: s.pki.clientTLS("backup-agent")},
+		}
+		defer client.CloseIdleConnections()
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("GET after refused overwrite: %v", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		got, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK || string(got) != "payload" {
+			t.Errorf("GET after refused overwrite = %d %q, want 200 \"payload\"", resp.StatusCode, got)
 		}
 	})
 }
@@ -720,5 +756,278 @@ func TestServers_UnixEnforcesRBACPerPeerUID(t *testing.T) {
 		if resp.Error == nil || resp.Error.Code != jsonrpc.CodeForbidden {
 			t.Fatalf("delete as %s with backup only = %+v, want error code %d", self, resp.Error, jsonrpc.CodeForbidden)
 		}
+	})
+}
+
+// The tests below check that puts by callers with write only cannot replace one
+// another, on every transport and between transports.
+
+// errKeyTaken is what a putFunc returns when its transport answered with its
+// "already exists" code.
+var errKeyTaken = errors.New("key taken")
+
+// putFunc puts data to key through one transport.
+type putFunc func(ctx context.Context, key, data string) error
+
+// noOverwrite allows everything except the overwrite action.
+type noOverwrite struct{}
+
+func (noOverwrite) Authorize(_ context.Context, _ *adapters.Principal, action, _ string) error {
+	if action == adapters.ActionOverwrite {
+		return adapters.ErrInsufficientPermissions
+	}
+	return nil
+}
+
+// newLocalFacade installs a local backend as the default backend "default" of
+// the facade.
+func newLocalFacade(t *testing.T) common.Storage {
+	t.Helper()
+	storage, err := factory.NewStorage("local", map[string]string{"path": t.TempDir()}, common.Credentials{})
+	if err != nil {
+		t.Fatalf("NewStorage: %v", err)
+	}
+	objstore.Reset()
+	if err := objstore.Initialize(&objstore.FacadeConfig{
+		Backends:       map[string]common.Storage{"default": storage},
+		DefaultBackend: "default",
+	}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	t.Cleanup(objstore.Reset)
+	return storage
+}
+
+// httpPutResult maps the status of an HTTP put to a putFunc result.
+func httpPutResult(code int) error {
+	switch code {
+	case http.StatusCreated:
+		return nil
+	case http.StatusConflict:
+		return errKeyTaken
+	default:
+		return errors.New("put: HTTP status " + strconv.Itoa(code))
+	}
+}
+
+// rpcPutResult maps the error of a JSON-RPC put to a putFunc result.
+func rpcPutResult(rpcErr *jsonrpc.Error) error {
+	switch {
+	case rpcErr == nil:
+		return nil
+	case rpcErr.Code == jsonrpc.CodeAlreadyExists:
+		return errKeyTaken
+	default:
+		return errors.New("put: " + rpcErr.Message)
+	}
+}
+
+func restPut(t *testing.T, storage common.Storage, authz adapters.Authorizer) putFunc {
+	t.Helper()
+	cfg := restserver.DefaultServerConfig()
+	cfg.Mode = "test"
+	cfg.Logger = adapters.NewNoOpLogger()
+	cfg.EnableRateLimit = false
+	cfg.Authorizer = authz
+	srv, err := restserver.NewServer(storage, cfg)
+	if err != nil {
+		t.Fatalf("rest NewServer: %v", err)
+	}
+	return func(ctx context.Context, key, data string) error {
+		w := httptest.NewRecorder()
+		srv.Router().ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPut, "/objects/"+key, strings.NewReader(data)))
+		return httpPutResult(w.Code)
+	}
+}
+
+func quicPut(t *testing.T, authz adapters.Authorizer) putFunc {
+	t.Helper()
+	h, err := quicserver.NewHandler("default", 1<<20, 30*time.Second, 30*time.Second,
+		adapters.NewNoOpLogger(), adapters.NewNoOpAuthenticator(), authz, nil)
+	if err != nil {
+		t.Fatalf("quic NewHandler: %v", err)
+	}
+	return func(ctx context.Context, key, data string) error {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPut, "/objects/"+key, strings.NewReader(data)))
+		return httpPutResult(w.Code)
+	}
+}
+
+func unixPut(authz adapters.Authorizer) putFunc {
+	h := unixserver.NewHandler("default", adapters.NewNoOpLogger(), nil, authz)
+	return func(ctx context.Context, key, data string) error {
+		params, err := json.Marshal(unixserver.PutParams{Key: key, Data: base64.StdEncoding.EncodeToString([]byte(data))})
+		if err != nil {
+			return err
+		}
+		return rpcPutResult(h.Handle(ctx, &unixserver.Request{JSONRPC: jsonrpc.Version, Method: unixserver.MethodPut, Params: params, ID: 1}).Error)
+	}
+}
+
+func mcpPut(t *testing.T, authz adapters.Authorizer) putFunc {
+	t.Helper()
+	addr := freeTCPAddr(t)
+	srv, err := mcpserver.NewServer(&mcpserver.ServerConfig{
+		Mode: mcpserver.ModeHTTP, HTTPAddress: addr, Logger: adapters.NewNoOpLogger(), Authorizer: authz,
+	})
+	if err != nil {
+		t.Fatalf("mcp NewServer: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Start(ctx); close(done) }()
+	client := &http.Client{Transport: &http.Transport{}}
+	t.Cleanup(func() { client.CloseIdleConnections(); cancel(); <-done })
+	waitTCP(t, addr)
+	return func(ctx context.Context, key, data string) error {
+		body, err := json.Marshal(map[string]any{
+			"jsonrpc": jsonrpc.Version, "id": 1, "method": "tools/call",
+			"params": map[string]any{"name": "objstore_put", "arguments": map[string]string{
+				"key": key, "data": base64.StdEncoding.EncodeToString([]byte(data)),
+			}},
+		})
+		if err != nil {
+			return err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/", bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var reply jsonrpc.Response
+		if err := json.NewDecoder(resp.Body).Decode(&reply); err != nil {
+			return err
+		}
+		return rpcPutResult(reply.Error)
+	}
+}
+
+// grpcPuts returns the unary Put and the PutStream of one gRPC server.
+func grpcPuts(t *testing.T, authz adapters.Authorizer) (unary, stream putFunc) {
+	t.Helper()
+	addr := freeTCPAddr(t)
+	srv, err := grpcserver.NewServer(grpcserver.WithAddress(addr),
+		grpcserver.WithLogger(adapters.NewNoOpLogger()), grpcserver.WithAuthorizer(authz))
+	if err != nil {
+		t.Fatalf("grpc NewServer: %v", err)
+	}
+	go func() { _ = srv.Start() }()
+	t.Cleanup(srv.ForceStop)
+	waitTCP(t, addr)
+	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := objstorepb.NewObjectStoreClient(conn)
+
+	result := func(err error) error {
+		if status.Code(err) == codes.AlreadyExists {
+			return errKeyTaken
+		}
+		return err
+	}
+	unary = func(ctx context.Context, key, data string) error {
+		_, err := client.Put(ctx, &objstorepb.PutRequest{Key: key, Data: []byte(data)})
+		return result(err)
+	}
+	stream = func(ctx context.Context, key, data string) error {
+		st, err := client.PutStream(ctx)
+		if err != nil {
+			return result(err)
+		}
+		// A send error only says that the server has answered already; the
+		// answer comes from CloseAndRecv.
+		_ = st.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Header{
+			Header: &objstorepb.PutStreamHeader{Key: key},
+		}})
+		_ = st.Send(&objstorepb.PutStreamRequest{Payload: &objstorepb.PutStreamRequest_Chunk{Chunk: []byte(data)}})
+		_, err = st.CloseAndRecv()
+		return result(err)
+	}
+	return unary, stream
+}
+
+// allPuts returns the put of every transport over one facade. REST, gRPC and
+// MCP address the backend as the default one, QUIC and Unix by its name.
+func allPuts(t *testing.T, storage common.Storage, authz adapters.Authorizer) map[string]putFunc {
+	t.Helper()
+	unary, stream := grpcPuts(t, authz)
+	return map[string]putFunc{
+		"rest":           restPut(t, storage, authz),
+		"grpc_put":       unary,
+		"grpc_putstream": stream,
+		"quic":           quicPut(t, authz),
+		"unix":           unixPut(authz),
+		"mcp":            mcpPut(t, authz),
+	}
+}
+
+func storedBytes(t *testing.T, storage common.Storage, key string) string {
+	t.Helper()
+	rc, err := storage.GetWithContext(context.Background(), key)
+	if err != nil {
+		t.Fatalf("get %s: %v", key, err)
+	}
+	defer func() { _ = rc.Close() }()
+	data, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read %s: %v", key, err)
+	}
+	return string(data)
+}
+
+// checkOneWinner starts every put on one absent key at the same time and
+// checks that one stores its bytes and all others are refused.
+func checkOneWinner(t *testing.T, storage common.Storage, puts []putFunc) {
+	t.Helper()
+	const key = "race/snap"
+	results := make([]error, len(puts))
+	var wg sync.WaitGroup
+	for i, put := range puts {
+		wg.Go(func() { results[i] = put(context.Background(), key, "bytes of "+strconv.Itoa(i)) })
+	}
+	wg.Wait()
+
+	winner := -1
+	for i, err := range results {
+		switch {
+		case err == nil && winner >= 0:
+			t.Errorf("puts %d and %d both succeeded", winner, i)
+		case err == nil:
+			winner = i
+		case !errors.Is(err, errKeyTaken):
+			t.Errorf("put %d = %v, want %v", i, err, errKeyTaken)
+		}
+	}
+	if winner < 0 {
+		t.Fatal("no put succeeded")
+	}
+	if got, want := storedBytes(t, storage, key), "bytes of "+strconv.Itoa(winner); got != want {
+		t.Errorf("stored %q, want the winner's %q", got, want)
+	}
+}
+
+// putTransports are the keys of the map allPuts returns.
+var putTransports = []string{"rest", "grpc_put", "grpc_putstream", "quic", "unix", "mcp"}
+
+func TestServers_ConcurrentPutsOneWinner(t *testing.T) {
+	const callers = 8
+	for _, name := range putTransports {
+		t.Run(name, func(t *testing.T) {
+			storage := newLocalFacade(t)
+			put := allPuts(t, storage, noOverwrite{})[name]
+			checkOneWinner(t, storage, slices.Repeat([]putFunc{put}, callers))
+		})
+	}
+	t.Run("across_transports", func(t *testing.T) {
+		storage := newLocalFacade(t)
+		puts := slices.Collect(maps.Values(allPuts(t, storage, noOverwrite{})))
+		checkOneWinner(t, storage, slices.Repeat(puts, 2))
 	})
 }

@@ -567,9 +567,9 @@ func TestKeyRef(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.backend+":"+tt.key, func(t *testing.T) {
 			handler := &Handler{backend: tt.backend}
-			got := handler.keyRef(tt.key)
-			if got != tt.want {
-				t.Errorf("keyRef(%q) = %q, want %q", tt.key, got, tt.want)
+			got, err := handler.keyRef(tt.key)
+			if err != nil || got != tt.want {
+				t.Errorf("keyRef(%q) = %q, %v, want %q", tt.key, got, err, tt.want)
 			}
 		})
 	}

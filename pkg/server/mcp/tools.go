@@ -18,13 +18,17 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -55,8 +59,8 @@ func NewToolRegistry() *ToolRegistry {
 
 // RegisterDefaultTools registers all default objstore tools
 func (r *ToolRegistry) RegisterDefaultTools() {
-	r.tools["objstore_put"] = Tool{
-		Name:        "objstore_put",
+	r.tools[putTool] = Tool{
+		Name:        putTool,
 		Description: "Upload an object to the object store. Stores data with a given key.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -336,6 +340,12 @@ func (r *ToolRegistry) GetTool(name string) (Tool, bool) {
 type ToolExecutor struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // How client-supplied archive destinations are treated
+	// authorizer returns the server's authorizer, which the put tool asks for
+	// the overwrite permission; nil means allow-all, like the NoOp default.
+	authorizer func() adapters.Authorizer
+	// logger records puts refused because the backend has no atomic create
+	// (nil = none).
+	logger adapters.Logger
 }
 
 // NewToolExecutor creates a new tool executor
@@ -345,18 +355,16 @@ func NewToolExecutor(backend string) *ToolExecutor {
 	}
 }
 
-// keyRef builds a key reference with optional backend prefix.
-func (e *ToolExecutor) keyRef(key string) string {
-	if e.backend == "" {
-		return key
-	}
-	return e.backend + ":" + key
+// keyRef returns the facade key reference for a key or a list prefix a client
+// sent. A server without a backend name takes plain keys only.
+func (e *ToolExecutor) keyRef(key string) (string, error) {
+	return keyref.Ref(e.backend, key)
 }
 
 // Execute executes a tool call
 func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[string]any) (string, error) {
 	switch toolName {
-	case "objstore_put":
+	case putTool:
 		return e.executePut(ctx, args)
 	case "objstore_get":
 		return e.executeGet(ctx, args)
@@ -397,6 +405,82 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 	default:
 		return "", ErrUnknownTool
 	}
+}
+
+// putTool is the name of the tool that stores an object.
+const putTool = "objstore_put"
+
+// storeObject makes the storage call of a put to key. A call that passed no gate
+// is asked for the write permission first. Then, a principal that may
+// overwrite gets the plain put. Any other gets the create-only put (#238): the
+// backend decides whether the key is free, and refuses if it cannot decide that
+// atomically.
+func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	if err := e.authorizeDirectPut(ctx); err != nil {
+		return err
+	}
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return err
+	}
+	if !e.mayOverwrite(ctx, key) {
+		err := objstore.PutIfAbsent(ctx, ref, data, metadata)
+		if errors.Is(err, common.ErrNotSupported) && e.logger != nil {
+			e.logger.Warn(ctx, "MCP put without the overwrite permission refused",
+				adapters.Field{Key: fieldError, Value: err.Error()},
+				adapters.Field{Key: fieldKey, Value: key},
+			)
+		}
+		return err
+	}
+	if metadata != nil {
+		return objstore.PutWithMetadata(ctx, ref, data, metadata)
+	}
+	return objstore.PutWithContext(ctx, ref, data)
+}
+
+// passedGate reports whether a transport gate decided about the call: it left
+// the principal it authorized, or it marked a stdio call as exempt. A direct
+// call of Server.CallTool passed none.
+func passedGate(ctx context.Context) bool {
+	exempt, _ := ctx.Value(authzExemptContextKey).(bool)
+	return exempt || principalFromContext(ctx) != nil
+}
+
+// authorizeDirectPut asks the authorizer whether the anonymous principal may
+// write, if no gate asked it before. The question is the one a gate asks.
+func (e *ToolExecutor) authorizeDirectPut(ctx context.Context) error {
+	if e.authorizer == nil || passedGate(ctx) {
+		return nil
+	}
+	authz := e.authorizer()
+	if authz == nil {
+		return nil
+	}
+	if err := authz.Authorize(ctx, anonymousMCPPrincipal(), mcpToolActions[putTool], putTool); err != nil {
+		return fmt.Errorf("%w: %w", common.ErrPermissionDenied, err)
+	}
+	return nil
+}
+
+// mayOverwrite reports whether a put to key may replace an object. The principal
+// is the one the transport gate authorized: HTTP stores the authenticated
+// principal in the context, stdio with EnforceStdioAuthz stores the anonymous
+// principal. Only the stdio handler of a server without EnforceStdioAuthz marks
+// its calls as exempt. A missing principal exempts nothing: it is the anonymous
+// principal, as for a direct call of Server.CallTool.
+func (e *ToolExecutor) mayOverwrite(ctx context.Context, key string) bool {
+	if e.authorizer == nil {
+		return true
+	}
+	if exempt, _ := ctx.Value(authzExemptContextKey).(bool); exempt {
+		return true
+	}
+	principal := principalFromContext(ctx)
+	if principal == nil {
+		principal = anonymousMCPPrincipal()
+	}
+	return adapters.MayOverwrite(ctx, e.authorizer(), principal, key)
 }
 
 // executePut executes the objstore_put tool
@@ -444,13 +528,7 @@ func (e *ToolExecutor) executePut(ctx context.Context, args map[string]any) (str
 	}
 
 	// Store the object using facade
-	if metadata != nil {
-		err = objstore.PutWithMetadata(ctx, e.keyRef(key), reader, metadata)
-	} else {
-		err = objstore.PutWithContext(ctx, e.keyRef(key), reader)
-	}
-
-	if err != nil {
+	if err := e.storeObject(ctx, key, reader, metadata); err != nil {
 		return "", err
 	}
 
@@ -471,8 +549,13 @@ func (e *ToolExecutor) executeGet(ctx context.Context, args map[string]any) (str
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Get object using facade
-	reader, err := objstore.GetWithContext(ctx, e.keyRef(key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -502,8 +585,13 @@ func (e *ToolExecutor) executeDelete(ctx context.Context, args map[string]any) (
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Delete object using facade
-	err := objstore.DeleteWithContext(ctx, e.keyRef(key))
+	err = objstore.DeleteWithContext(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -521,6 +609,10 @@ func (e *ToolExecutor) executeDelete(ctx context.Context, args map[string]any) (
 // executeList executes the objstore_list tool
 func (e *ToolExecutor) executeList(ctx context.Context, args map[string]any) (string, error) {
 	prefix, _ := args[fieldPrefix].(string)
+
+	if _, err := e.keyRef(prefix); err != nil {
+		return "", err
+	}
 
 	opts := &common.ListOptions{
 		Prefix: prefix,
@@ -565,8 +657,13 @@ func (e *ToolExecutor) executeExists(ctx context.Context, args map[string]any) (
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Check existence using facade
-	exists, err := objstore.Exists(ctx, e.keyRef(key))
+	exists, err := objstore.Exists(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -588,8 +685,13 @@ func (e *ToolExecutor) executeGetMetadata(ctx context.Context, args map[string]a
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, e.keyRef(key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return "", err
 	}
@@ -614,6 +716,11 @@ func (e *ToolExecutor) executeUpdateMetadata(ctx context.Context, args map[strin
 	key, ok := args[fieldKey].(string)
 	if !ok || key == "" {
 		return "", ErrMissingParameter
+	}
+
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
 	}
 
 	metaRaw, ok := args["metadata"]
@@ -644,7 +751,7 @@ func (e *ToolExecutor) executeUpdateMetadata(ctx context.Context, args map[strin
 	}
 
 	// Update metadata using facade
-	err := objstore.UpdateMetadata(ctx, e.keyRef(key), metadata)
+	err = objstore.UpdateMetadata(ctx, ref, metadata)
 	if err != nil {
 		return "", err
 	}
@@ -677,6 +784,11 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 		return "", ErrMissingParameter
 	}
 
+	ref, err := e.keyRef(key)
+	if err != nil {
+		return "", err
+	}
+
 	destinationType, ok := args["destination_type"].(string)
 	if !ok || destinationType == "" {
 		return "", ErrMissingParameter
@@ -702,7 +814,7 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 	}
 
 	// Perform archive operation using facade
-	err = objstore.Archive(e.keyRef(key), archiver)
+	err = objstore.Archive(ref, archiver)
 	if err != nil {
 		return "", err
 	}
@@ -917,17 +1029,22 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 				continue
 			}
 
+			ref, err := e.keyRef(obj.Key)
+			if err != nil {
+				continue
+			}
+
 			// Apply action using facade
 			switch policy.Action {
 			case "delete":
-				if err := objstore.DeleteWithContext(ctx, e.keyRef(obj.Key)); err != nil {
+				if err := objstore.DeleteWithContext(ctx, ref); err != nil {
 					// Log error but continue
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(e.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(ref, policy.Destination); err != nil {
 						// Log error but continue
 						continue
 					}

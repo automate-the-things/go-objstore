@@ -24,8 +24,10 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
@@ -63,7 +65,17 @@ type Local struct {
 	// root itself is safe for concurrent use.
 	rootMu sync.Mutex
 	root   *os.Root
+
+	// Set by tests only. beforePublish runs when a create has staged its files
+	// and has not linked them, afterPublish between the link and the sidecar;
+	// linkFile replaces Root.Link, and lstat the Root.Lstat of checkWriteName.
+	beforePublish func()
+	afterPublish  func()
+	linkFile      func(root *os.Root, oldname, newname string) error
+	lstat         func(root *os.Root, name string) (fs.FileInfo, error)
 }
+
+var _ common.ConditionalPutter = (*Local)(nil)
 
 // fsRoot returns the store's root, opening it on first use for a Local built
 // without Configure.
@@ -253,7 +265,7 @@ func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (c
 	var file *os.File
 	for attempt := 1; ; attempt++ {
 		release := holdDirs(lfs.pruneMu)
-		if err := mkdirAllPruneSafe(lfs.root, filepath.Dir(name)); err != nil {
+		if _, err := mkdirAllPruneSafe(lfs.root, filepath.Dir(name)); err != nil {
 			release()
 			return nil, err
 		}
@@ -293,15 +305,32 @@ func (l *Local) PutWithContext(ctx context.Context, key string, data io.Reader) 
 	return l.PutWithMetadata(ctx, key, data, nil)
 }
 
-// validateKey checks if a key is safe to use (no path traversal attacks)
+// validateKey checks that a key is safe to use and names its file in the one
+// spelling that rootName keeps. An authorizer decides on the key as the caller
+// wrote it, so a second spelling of a file would pass a rule made for the first.
 func (l *Local) validateKey(key string) error {
-	if err := common.ValidateKey(key); err != nil {
+	if err := l.validatePrefix(key); err != nil {
 		return err
 	}
-	if l.policyFile != "" && common.SameKey(key, l.policyFile) {
+	if filepath.ToSlash(rootName(key)) != key {
 		return &common.ValidationError{
 			Field:   "key",
-			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", key),
+			Message: "key must be in its cleaned form, without \".\" elements or a trailing slash",
+		}
+	}
+	return nil
+}
+
+// validatePrefix checks a list prefix. A prefix is matched against keys and
+// opens no file, so it needs no cleaned form: "logs/" is a legal one.
+func (l *Local) validatePrefix(prefix string) error {
+	if err := common.ValidateKey(prefix); err != nil {
+		return err
+	}
+	if l.policyFile != "" && common.SameKey(prefix, l.policyFile) {
+		return &common.ValidationError{
+			Field:   "key",
+			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", prefix),
 		}
 	}
 	return nil
@@ -309,6 +338,33 @@ func (l *Local) validateKey(key string) error {
 
 // PutWithMetadata stores an object with associated metadata.
 func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	return l.put(ctx, key, data, metadata, false)
+}
+
+// PutIfAbsent implements common.ConditionalPutter. A hard link decides, so the
+// storage directory must be on a file system that has them; on one that does
+// not, the error wraps common.ErrNotSupported.
+func (l *Local) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	return l.put(ctx, key, data, metadata, true)
+}
+
+// contextReader reads from r until ctx is done, and then fails with the error
+// of ctx. It cannot interrupt a Read that is blocked.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
+// put stores an object and its sidecar. With createOnly it never replaces an
+// object: publishNew decides, and an existing key gives ErrAlreadyExists.
+func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *common.Metadata, createOnly bool) (putErr error) {
 	if err := l.validateKey(key); err != nil {
 		return err
 	}
@@ -325,6 +381,19 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	}
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
+	if err := l.checkWriteName(root, name); err != nil {
+		return err
+	}
+
+	if createOnly {
+		// This only saves the upload; publishNew makes the decision.
+		switch info, err := root.Stat(name); {
+		case err == nil:
+			return keyTaken(key, info)
+		case !errors.Is(err, fs.ErrNotExist):
+			return err
+		}
+	}
 
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
@@ -336,23 +405,42 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		}
 	}
 
-	// Encrypt data if encrypter is available
-	dataToWrite := data
+	// Encrypt data if encrypter is available. An encrypter may read all of data
+	// before it returns, so both sides of it stop when ctx is done.
+	dataToWrite := io.Reader(contextReader{ctx: ctx, r: data})
 	if encrypter != nil {
-		encryptedData, err := encrypter.Encrypt(ctx, data)
+		encryptedData, err := encrypter.Encrypt(ctx, dataToWrite)
 		if err != nil {
 			return fmt.Errorf("encryption failed: %w", err)
 		}
 		defer func() { _ = encryptedData.Close() }()
-		dataToWrite = encryptedData
+		dataToWrite = contextReader{ctx: ctx, r: encryptedData}
 	}
 
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	writeBody := func(w io.Writer) error {
 		n, werr := io.Copy(w, dataToWrite)
 		size = n
 		return werr
-	}); err != nil {
+	}
+	written := name // the file that holds the body when the metadata is made
+	if createOnly {
+		var created []string
+		written, created, err = stageFile(root, &l.pruneMu, name, 0644, true, writeBody)
+		// Whatever the outcome, the temporary name goes. After a create that
+		// failed, so do the directories made for it.
+		defer func() {
+			if written != "" {
+				_ = root.Remove(written)
+			}
+			if putErr != nil {
+				l.removeCreatedDirs(root, created)
+			}
+		}()
+	} else {
+		err = l.writeObjectContext(ctx, root, name, name, 0644, writeBody)
+	}
+	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
@@ -365,7 +453,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	metadata.LastModified = time.Now()
 
 	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
+	info, err := root.Stat(written)
 	if err == nil {
 		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
 	}
@@ -380,7 +468,14 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
 	}
 
-	if err := l.saveMetadata(key, metadata); err != nil {
+	if createOnly {
+		if err := l.publishNew(ctx, root, key, written, metadata); err != nil {
+			if !errors.Is(err, common.ErrAlreadyExists) {
+				log.Printf("[LOCAL] ✗ Failed to create object '%s': %v", key, err)
+			}
+			return err
+		}
+	} else if err := l.saveMetadata(key, metadata); err != nil {
 		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
 		return err
 	}
@@ -489,6 +584,205 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	return file, nil
 }
 
+// errKeyIsDirectory refuses a create whose key is a prefix of stored keys.
+var errKeyIsDirectory = errors.New("local: key names a directory of the store")
+
+// keyTaken is the answer of a create whose key info's file already has. info
+// must describe the file a symbolic link leads to, not the link. Only a regular
+// file is an object. A directory is not: other keys lie below it, and this one
+// cannot be stored at all. Nor is a socket, a FIFO or a device.
+func keyTaken(key string, info fs.FileInfo) error {
+	switch {
+	case info.Mode().IsRegular():
+		return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
+	case info.IsDir():
+		return fmt.Errorf("%w: %s", errKeyIsDirectory, key)
+	default:
+		return fmt.Errorf("%w: %s", errNoObject, key)
+	}
+}
+
+// publishNew gives the staged body the name of key, if that name is free, and
+// then puts the sidecar beside it. The link is the one step that decides
+// between threads, processes and hosts that share the file system: it refuses
+// an existing name. A create that loses has written only temporary files. The
+// caller removes the temporary name of the body.
+//
+// Between the link and the sidecar the object is complete and its metadata is
+// missing; a plain put has the same window. If the sidecar fails, the object
+// stays and the error is returned.
+func (l *Local) publishNew(ctx context.Context, root *os.Root, key, staged string, metadata *common.Metadata) error {
+	name := rootName(key)
+	sidecar, err := encodeMetadata(metadata)
+	if err != nil {
+		return err
+	}
+	// The staged body lies in the same directory, so there is none to make.
+	stagedSidecar, _, err := stageFile(root, &l.pruneMu, name+metadataSuffix, 0600, false, func(w io.Writer) error {
+		_, werr := w.Write(sidecar)
+		return werr
+	})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if stagedSidecar != "" {
+			_ = root.Remove(stagedSidecar)
+		}
+	}()
+
+	if l.beforePublish != nil {
+		l.beforePublish()
+	}
+	if err := l.linkNew(ctx, root, key, staged, name); err != nil {
+		return err
+	}
+	if l.afterPublish != nil {
+		l.afterPublish()
+	}
+
+	if err := root.Rename(stagedSidecar, name+metadataSuffix); err != nil {
+		return err
+	}
+	stagedSidecar = ""
+	_ = root.Remove(staged) // before the sync, so that the removal is durable too
+	return syncDir(root, filepath.Dir(name))
+}
+
+// linkNew links staged to name, which must be free. There is no fallback: a
+// rename would replace an object that appeared in the meantime. It makes no
+// attempt once ctx is done.
+func (l *Local) linkNew(ctx context.Context, root *os.Root, key, staged, name string) error {
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := l.checkWriteName(root, name); err != nil {
+			return err
+		}
+		err := l.link(root, staged, name)
+		switch {
+		case err == nil:
+			return nil
+		case errors.Is(err, fs.ErrExist):
+			info, statErr := root.Lstat(name)
+			if errors.Is(statErr, fs.ErrNotExist) && attempt < linkAttempts {
+				continue // the object was deleted since; the name is free again
+			}
+			return linkRefused(root, key, staged, name, info, statErr)
+		case noHardLinks(err):
+			return fmt.Errorf("%w: create-only put needs a file system with hard links: %w", common.ErrNotSupported, err)
+		default:
+			return err
+		}
+	}
+}
+
+// link is Root.Link, or its replacement in a test.
+func (l *Local) link(root *os.Root, oldname, newname string) error {
+	if l.linkFile != nil {
+		return l.linkFile(root, oldname, newname)
+	}
+	return root.Link(oldname, newname)
+}
+
+// noHardLinks reports whether err, the error of a link to a file this process
+// has just made, says that the file system has no hard links.
+func noHardLinks(err error) bool {
+	return errors.Is(err, errors.ErrUnsupported) || errors.Is(err, fs.ErrPermission)
+}
+
+// linkAttempts bounds how often a put or a create repeats a link whose name was
+// taken and then gone.
+const linkAttempts = 100
+
+// errNameUnsettled ends a put whose name was taken at every link and gone at
+// every look.
+var errNameUnsettled = errors.New("local: the name of the key is taken and freed again and again")
+
+// publishObject gives the staged body the name of an object, which may exist.
+// An existing name in the spelling of the key is replaced with a rename. A free
+// name is taken with a link, which refuses a name that appeared after the look:
+// a rename would replace it, also when the file system ignores letter case and
+// the name is that of another key. After such a refusal the name is looked at
+// again, unless ctx is done. The staged name is gone when it returns nil.
+//
+// Two windows stay, both between the look and the rename. An existing name can
+// be removed and stored again in other case. On a file system without hard
+// links a free name is taken with the rename too, so an object that appears
+// there in other case is replaced.
+func (l *Local) publishObject(ctx context.Context, root *os.Root, staged, name string) error {
+	lstat := (*os.Root).Lstat
+	if l.lstat != nil {
+		lstat = l.lstat
+	}
+	for attempt := 1; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// The look comes before the check. The other way round, a name that
+		// appears between the two would be replaced without a check.
+		info, statErr := lstat(root, name)
+		if err := l.checkWriteName(root, name); err != nil {
+			return err
+		}
+		if statErr == nil {
+			// A network file system may repeat a link whose answer was lost and
+			// then find the name taken by this put. A rename between two names
+			// of one file does nothing, and would leave the staged one.
+			if own, err := root.Lstat(staged); err == nil && os.SameFile(info, own) {
+				_ = root.Remove(staged)
+				return nil
+			}
+			return root.Rename(staged, name)
+		}
+		if !errors.Is(statErr, fs.ErrNotExist) {
+			return statErr
+		}
+		err := l.link(root, staged, name)
+		switch {
+		case err == nil:
+			_ = root.Remove(staged)
+			return nil
+		case noHardLinks(err):
+			return root.Rename(staged, name)
+		case !errors.Is(err, fs.ErrExist):
+			return err
+		case attempt == linkAttempts:
+			return fmt.Errorf("%w: %s", errNameUnsettled, filepath.ToSlash(name))
+		}
+	}
+}
+
+// errNoObject refuses a create whose name is taken by something that is not an
+// object: a dangling symbolic link, or a file that is not a regular one.
+var errNoObject = errors.New("local: the name of the key is taken, but not by an object")
+
+// linkRefused is the outcome of a link that found name taken. info and err are
+// the answer of Lstat for name. Only an object that is there gives
+// ErrAlreadyExists.
+func linkRefused(root *os.Root, key, staged, name string, info fs.FileInfo, err error) error {
+	if err == nil {
+		// A network file system may repeat a request whose answer was lost;
+		// the name it then finds taken is the one this create made.
+		if own, ownErr := root.Lstat(staged); ownErr == nil && os.SameFile(info, own) {
+			return nil
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			info, err = root.Stat(name)
+		}
+	}
+	switch {
+	case err == nil:
+		return keyTaken(key, info)
+	case errors.Is(err, fs.ErrNotExist):
+		// Not wrapped: "not found" is no answer to a put.
+		return fmt.Errorf("%w: %s", errNoObject, key)
+	default:
+		return fmt.Errorf("local: look up the taken name of %q: %w", key, err)
+	}
+}
+
 // GetMetadata retrieves only the metadata for an object.
 func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
 	if err := l.validateKey(key); err != nil {
@@ -521,7 +815,11 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err != nil {
 		return err
 	}
-	info, err := root.Stat(rootName(key))
+	name := rootName(key)
+	if err := l.checkWriteName(root, name); err != nil {
+		return err
+	}
+	info, err := root.Stat(name)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
@@ -613,7 +911,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
 // empty, stopping below the store's own directory. A directory that still holds
-// an object, a sidecar or an upload is kept, since os.Remove refuses it.
+// an object, a sidecar or an upload is kept, and so is a symlink to one.
 //
 // It holds the write side of pruneMu, so it waits for the writers that are
 // between creating a directory and creating a file in it.
@@ -625,10 +923,41 @@ func (l *Local) pruneEmptyDirs(dir string) {
 	l.pruneMu.Lock()
 	defer l.pruneMu.Unlock()
 	for dir = rootName(dir); dir != "." && dir != string(filepath.Separator); dir = filepath.Dir(dir) {
-		if err := root.Remove(dir); err != nil {
+		if err := removeDir(root, dir); err != nil {
 			return
 		}
 	}
+}
+
+// removeCreatedDirs removes the directories a failed create made, given
+// parents first. One that another writer uses by now is not empty and stays,
+// and with it its parents. It holds pruneMu as pruneEmptyDirs does.
+func (l *Local) removeCreatedDirs(root *os.Root, created []string) {
+	if len(created) == 0 {
+		return
+	}
+	l.pruneMu.Lock()
+	defer l.pruneMu.Unlock()
+	for _, dir := range slices.Backward(created) {
+		if err := removeDir(root, dir); err != nil {
+			return
+		}
+	}
+}
+
+// removeDir removes dir, which must be an empty directory. Root.Remove alone
+// also removes a file or a symlink. The check refuses both. Should another
+// process put one there after the check, the trailing separator still keeps the
+// call from removing it: only an empty directory can go.
+func removeDir(root *os.Root, dir string) error {
+	info, err := root.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return &fs.PathError{Op: "rmdir", Path: dir, Err: syscall.ENOTDIR}
+	}
+	return root.Remove(dir + string(filepath.Separator))
 }
 
 // Exists checks if an object exists in the backend.
@@ -666,7 +995,7 @@ func (l *Local) List(prefix string) ([]string, error) {
 func (l *Local) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
 	// Validate prefix if not empty (empty prefix is valid for listing all)
 	if prefix != "" {
-		if err := l.validateKey(prefix); err != nil {
+		if err := l.validatePrefix(prefix); err != nil {
 			return nil, err
 		}
 	}
@@ -714,7 +1043,7 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 
 	// Validate prefix if not empty (empty prefix is valid for listing all)
 	if opts.Prefix != "" {
-		if err := l.validateKey(opts.Prefix); err != nil {
+		if err := l.validatePrefix(opts.Prefix); err != nil {
 			return nil, err
 		}
 	}
@@ -871,6 +1200,16 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
+// encodeMetadata validates metadata and returns the content of its sidecar.
+func encodeMetadata(metadata *common.Metadata) ([]byte, error) {
+	if metadata.Custom != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(metadata)
+}
+
 // saveMetadata saves metadata to a sidecar file.
 func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
@@ -881,20 +1220,13 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 		return nil
 	}
 
-	// Validate custom metadata if present
-	if metadata.Custom != nil {
-		if err := common.ValidateMetadata(metadata.Custom); err != nil {
-			return err
-		}
-	}
-
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
 	}
-	metadataName := rootName(key) + metadataSuffix
+	name := rootName(key)
 
-	data, err := json.Marshal(metadata)
+	data, err := encodeMetadata(metadata)
 	if err != nil {
 		return err
 	}
@@ -902,7 +1234,7 @@ func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	// Write the sidecar atomically so a crash mid-write cannot leave a
 	// truncated or partial metadata file alongside the object. The parent
 	// directory is created under the prune lock.
-	return writeObjectAtomic(root, &l.pruneMu, metadataName, 0600, func(w io.Writer) error {
+	return l.writeObject(root, name, name+metadataSuffix, 0600, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
 	})
@@ -992,15 +1324,33 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
 func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, nil, name, mode, false, write)
+	rename := func(staged string) error { return root.Rename(staged, name) }
+	return writeAtomic(root, nil, name, mode, false, rename, write)
 }
 
-// writeObjectAtomic is writeFileAtomic for a file whose directory may not exist
-// yet. Deleting an object prunes the directories it leaves empty, so the
-// directory is created, and the temp file made in it, while holding off the
-// prune of mu's store (see createObjectTemp).
-func writeObjectAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, mu, name, mode, true, write)
+// writeObject is writeObjectContext for a write that no context ends.
+func (l *Local) writeObject(root *os.Root, name, file string, mode os.FileMode, write func(io.Writer) error) error {
+	return l.writeObjectContext(context.Background(), root, name, file, mode, write)
+}
+
+// writeObjectContext is writeFileAtomic for file, which is the object of the root
+// relative name or its sidecar. The directory may not exist yet. Deleting an
+// object prunes the directories it leaves empty, so the directory is created,
+// and the temp file made in it, while holding off the prune of the store (see
+// createObjectTemp). The caller has checked name with checkWriteName; the
+// check runs again before the file gets its name. The object gets it from
+// publishObject, which stops when ctx is done, the sidecar from a rename.
+func (l *Local) writeObjectContext(ctx context.Context, root *os.Root, name, file string, mode os.FileMode, write func(io.Writer) error) error {
+	publish := func(staged string) error {
+		if file == name {
+			return l.publishObject(ctx, root, staged, name)
+		}
+		if err := l.checkWriteName(root, name); err != nil {
+			return err
+		}
+		return root.Rename(staged, file)
+	}
+	return writeAtomic(root, &l.pruneMu, file, mode, true, publish, write)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1056,7 +1406,8 @@ func mkdirTemp(root *os.Root, dir string) (string, error) {
 }
 
 // createObjectTemp creates the temp file for a write to dir and returns it
-// with its name. With makeDirs it also creates dir. mu is held from the mkdir
+// with its name. With makeDirs it also creates dir, and returns the directories
+// it made, parents first, also on an error. mu is held from the mkdir
 // until the temp file exists, and a file in dir keeps a remove from pruning
 // it, so within one store no prune can land in that window.
 //
@@ -1065,19 +1416,21 @@ func mkdirTemp(root *os.Root, dir string) (string, error) {
 // pruneRetryAttempts and so only makes losing the race unlikely: a writer
 // that loses every round still fails. The store-level lock, not the retry, is
 // what makes writers within one process safe.
-func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool) (*os.File, string, error) {
+func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool) (f *os.File, name string, created []string, err error) {
 	for attempt := 1; ; attempt++ {
 		release := holdDirs(mu)
 		if makeDirs {
-			if err := mkdirAllPruneSafe(root, dir); err != nil {
+			made, err := mkdirAllPruneSafe(root, dir)
+			created = recordMade(created, made)
+			if err != nil {
 				release()
-				return nil, "", err
+				return nil, "", created, err
 			}
 		}
 		tmp, name, err := createTemp(root, dir)
 		release()
 		if err == nil || !makeDirs || !errors.Is(err, fs.ErrNotExist) || attempt == pruneRetryAttempts {
-			return tmp, name, err
+			return tmp, name, created, err
 		}
 	}
 }
@@ -1086,79 +1439,167 @@ func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool
 // sequence that a prune by another process interrupted.
 const pruneRetryAttempts = 100
 
-// mkdirAllPruneSafe is Root.MkdirAll that survives a prune removing the
-// directory, or one of its parents, while the path is being created. Within
-// a store the caller excludes pruneEmptyDirs with holdDirs; this retry covers
-// a prune by another process sharing the same root, which no in-process lock
-// can order. Each retry follows a prune that has already completed, and the
-// number of prunes is bounded by the deletes in flight, but the bound is not
-// a guarantee. EEXIST is retried too: MkdirAll reports it when the directory
-// it found was pruned again before its follow-up stat. A caller still has to
-// retry its own create step after this returns, since a prune can land
-// between the two.
-func mkdirAllPruneSafe(root *os.Root, dir string) error {
+// mkdirAllPruneSafe makes the directory dir and its missing parents, as
+// Root.MkdirAll does, and survives a prune removing one of them while the path
+// is being created. Within a store the caller excludes pruneEmptyDirs with
+// holdDirs; this retry covers a prune by another process sharing the same
+// root, which no in-process lock can order. Each retry follows a prune that has
+// already completed, and the number of prunes is bounded by the deletes in
+// flight, but the bound is not a guarantee. A caller still has to retry its own
+// create step after this returns, since a prune can land between the two.
+//
+// It returns the directories it made itself, parents first, also on an error.
+// Every directory is made by mkdirEach, which tells them from those of another
+// writer, and never by Root.MkdirAll, which does not say what it made.
+func mkdirAllPruneSafe(root *os.Root, dir string) (created []string, err error) {
 	if dir == "." || dir == "" {
-		return nil
+		return nil, nil
 	}
 	for attempt := 1; ; attempt++ {
-		err := root.MkdirAll(dir, 0750)
-		if err == nil || !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
-			return err
+		missing, err := missingDirs(root, dir)
+		if err != nil || len(missing) == 0 {
+			return created, err
+		}
+		made, err := mkdirEach(root, missing)
+		created = recordMade(created, made)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return created, err
+		}
+		if err == nil && len(made) > 0 && made[len(made)-1] == dir {
+			return created, nil
+		}
+		if attempt == pruneRetryAttempts {
+			if err == nil {
+				// The name is taken, and yet no directory is found under it: a
+				// symbolic link to nothing, for one.
+				err = &fs.PathError{Op: "mkdir", Path: dir, Err: syscall.EEXIST}
+			}
+			return created, err
 		}
 	}
 }
 
-func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
-	// A target that is a symlink leading out of the root is refused. The
-	// rename below would only replace the link, but the caller asked to
-	// write through it, which the root forbids.
-	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+// recordMade adds the directories made, parents first, to those that an
+// earlier attempt at the same path created. The first of made was missing, so
+// what created holds from there down was pruned and is dropped. This way no
+// directory is in the result twice, and parents stay first.
+func recordMade(created, made []string) []string {
+	if len(made) == 0 {
+		return created
 	}
+	created = slices.DeleteFunc(created, func(d string) bool { return len(d) >= len(made[0]) })
+	return append(created, made...)
+}
 
-	dir := filepath.Dir(name)
-	tmp, tmpName, err := createObjectTemp(root, mu, dir, makeDirs)
+// missingDirs returns the directories of the path dir that do not exist, dir
+// itself first. A file in the way is an error, and so is a failed lookup.
+func missingDirs(root *os.Root, dir string) (missing []string, err error) {
+	for d := dir; d != "." && d != string(filepath.Separator); d = filepath.Dir(d) {
+		info, err := root.Stat(d)
+		if errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, d)
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			cause := syscall.ENOTDIR
+			if d == dir {
+				cause = syscall.EEXIST
+			}
+			return nil, &fs.PathError{Op: "mkdir", Path: d, Err: cause}
+		}
+		break
+	}
+	return missing, nil
+}
+
+// mkdirEach makes the directories dirs, given parents last, and returns those
+// it made, parents first, also on an error. One that exists by now belongs to
+// another writer and is passed over. Any other failure ends it.
+func mkdirEach(root *os.Root, dirs []string) (created []string, err error) {
+	for _, d := range slices.Backward(dirs) {
+		err := root.Mkdir(d, 0750)
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return created, err
+		}
+		created = append(created, d)
+	}
+	return created, nil
+}
+
+// writeAtomic stages the file name and calls publish with the staged name, which
+// puts the file into place. An error of publish stops the write, and the staged
+// file is removed.
+func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, publish func(staged string) error, write func(io.Writer) error) error {
+	tmpName, _, err := stageFile(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
 	}
+	if err := publish(tmpName); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	return syncDir(root, filepath.Dir(name))
+}
 
-	// Ensure the temp file is cleaned up unless it was successfully renamed.
-	committed := false
+// stageFile writes a temporary file in the directory of name, with name's
+// final mode and its contents on stable storage, and returns its name. The
+// caller publishes or removes it. On an error no file is left and the returned
+// name is empty. created are the directories it made, also on an error.
+func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (stagedName string, created []string, err error) {
+	// A target that is a symlink leading out of the root is refused.
+	// Publishing would only replace the link, but the caller asked to
+	// write through it, which the root forbids.
+	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", nil, err
+	}
+
+	tmp, tmpName, created, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
+	if err != nil {
+		return "", created, err
+	}
+
+	// Ensure the temp file is cleaned up unless it was staged completely.
+	staged := false
 	defer func() {
-		if !committed {
+		if !staged {
 			_ = tmp.Close()
 			_ = root.Remove(tmpName)
 		}
 	}()
 
 	if err := write(tmp); err != nil {
-		return err
+		return "", created, err
 	}
 
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return err
+		return "", created, err
 	}
 
-	// Flush file contents to stable storage before the rename so the data is
+	// Flush file contents to stable storage before publishing so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return err
+		return "", created, err
 	}
 
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", created, err
 	}
+	staged = true
+	return tmpName, created, nil
+}
 
-	if err := root.Rename(tmpName, name); err != nil {
-		return err
-	}
-	committed = true
-
-	// Fsync the parent directory so the rename is durable on the inode level.
+// syncDir fsyncs dir, so that a name published in it is durable.
+func syncDir(root *os.Root, dir string) error {
 	d, err := root.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		// A concurrent delete removed the renamed file and pruned the now
+		// A concurrent delete removed the published file and pruned the now
 		// empty directory; there is nothing left to make durable.
 		return nil
 	}

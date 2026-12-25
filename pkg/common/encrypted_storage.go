@@ -15,7 +15,9 @@ package common
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"maps"
 	"strings"
 )
 
@@ -76,7 +78,7 @@ func (e *encryptedStorage) Put(key string, data io.Reader) error {
 func (e *encryptedStorage) PutWithContext(ctx context.Context, key string, data io.Reader) error {
 	// Store through the metadata path so the key ID is recorded (#226):
 	// without it the object only decrypts while the default key is unchanged.
-	return e.putEncrypted(ctx, key, data, &Metadata{})
+	return e.putEncrypted(ctx, key, data, &Metadata{}, e.underlying.PutWithMetadata)
 }
 
 // PutWithMetadata encrypts data and stores it with metadata
@@ -84,13 +86,35 @@ func (e *encryptedStorage) PutWithMetadata(ctx context.Context, key string, data
 	if metadata == nil {
 		metadata = &Metadata{}
 	}
-	return e.putEncrypted(ctx, key, data, metadata)
+	return e.putEncrypted(ctx, key, data, metadata, e.underlying.PutWithMetadata)
+}
+
+// PutIfAbsent encrypts data and creates the object with the atomic create of
+// the underlying storage, see ConditionalPutter. When that storage has none,
+// the error wraps ErrNotSupported and nothing is encrypted. A create that
+// fails does not change the caller's metadata.
+func (e *encryptedStorage) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *Metadata) error {
+	creator, ok := e.underlying.(ConditionalPutter)
+	if !ok {
+		return fmt.Errorf("%w: the encrypted storage has no atomic create (put if absent)", ErrNotSupported)
+	}
+	if metadata == nil {
+		metadata = &Metadata{}
+	}
+	stored := *metadata
+	stored.Custom = maps.Clone(metadata.Custom)
+	if err := e.putEncrypted(ctx, key, data, &stored, creator.PutIfAbsent); err != nil {
+		return err
+	}
+	*metadata = stored
+	return nil
 }
 
 // putEncrypted is the single write path of the encrypted storage: it encrypts
 // data with the default key, records the algorithm and key ID in metadata and
-// stores both in the underlying storage.
-func (e *encryptedStorage) putEncrypted(ctx context.Context, key string, data io.Reader, metadata *Metadata) error {
+// stores both with put, a method of the underlying storage.
+func (e *encryptedStorage) putEncrypted(ctx context.Context, key string, data io.Reader, metadata *Metadata,
+	put func(context.Context, string, io.Reader, *Metadata) error) error {
 	encrypter, err := e.encrypterFactory.GetEncrypter(e.defaultKeyID)
 	if err != nil {
 		return err
@@ -104,7 +128,7 @@ func (e *encryptedStorage) putEncrypted(ctx context.Context, key string, data io
 
 	recordEncryption(metadata, encrypter)
 
-	return e.underlying.PutWithMetadata(ctx, key, encryptedData, metadata)
+	return put(ctx, key, encryptedData, metadata)
 }
 
 // recordEncryption stores the encrypter's algorithm and key ID in the custom

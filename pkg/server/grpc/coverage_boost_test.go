@@ -68,10 +68,10 @@ func TestKeyRef_WithBackend(t *testing.T) {
 		t.Fatalf("NewServer failed: %v", err)
 	}
 
-	got := server.keyRef("mykey")
+	got, err := server.keyRef("mykey")
 	want := "s3:mykey"
-	if got != want {
-		t.Errorf("keyRef = %q, want %q", got, want)
+	if err != nil || got != want {
+		t.Errorf("keyRef = %q, %v, want %q", got, err, want)
 	}
 }
 
@@ -84,9 +84,9 @@ func TestKeyRef_EmptyBackend(t *testing.T) {
 		t.Fatalf("NewServer failed: %v", err)
 	}
 
-	got := server.keyRef("mykey")
-	if got != "mykey" {
-		t.Errorf("keyRef = %q, want %q", "mykey", got)
+	got, err := server.keyRef("mykey")
+	if err != nil || got != "mykey" {
+		t.Errorf("keyRef = %q, %v, want %q", got, err, "mykey")
 	}
 }
 

@@ -1,0 +1,111 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package local
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+// TestLinkStopsWithContext: a put whose link finds the name taken, and then
+// free again, makes no second attempt once its context is done. Neither an
+// object nor a temporary file stays.
+func TestLinkStopsWithContext(t *testing.T) {
+	for name, put := range map[string]func(ctx context.Context, l *Local) error{
+		"PutIfAbsent": func(ctx context.Context, l *Local) error {
+			return l.PutIfAbsent(ctx, condKey, strings.NewReader("new"), textMeta("text/new"))
+		},
+		"PutWithMetadata": func(ctx context.Context, l *Local) error {
+			return l.PutWithMetadata(ctx, condKey, strings.NewReader("new"), textMeta("text/new"))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			// The directory is there before, so that both puts leave it.
+			if err := os.Mkdir(filepath.Join(dir, "dir"), 0750); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			links := 0
+			l.linkFile = func(_ *os.Root, oldname, newname string) error {
+				links++
+				cancel()
+				return linkError(oldname, newname, syscall.EEXIST)
+			}
+
+			if err := put(ctx, l); !errors.Is(err, context.Canceled) {
+				t.Errorf("%s = %v, want %v", name, err, context.Canceled)
+			}
+			if links != 1 {
+				t.Errorf("links = %d, want 1", links)
+			}
+			conditionaltest.RequireAbsent(t, l, condKey)
+			requireFiles(t, filepath.Join(dir, "dir"))
+		})
+	}
+}
+
+// TestCompleteStopsWithContext: the completion of a multipart upload makes no
+// second attempt to link the object once its context is done. No object stays,
+// and the upload can still be completed with a new context.
+func TestCompleteStopsWithContext(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	// The directory is there before, so that the completion leaves it.
+	if err := os.Mkdir(filepath.Join(dir, "dir"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	id, err := l.InitiateMultipartUpload(context.Background(), condKey, textMeta("text/new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := l.UploadPart(context.Background(), condKey, id, 1, strings.NewReader("new"), 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	links := 0
+	l.linkFile = func(_ *os.Root, oldname, newname string) error {
+		links++
+		cancel()
+		return linkError(oldname, newname, syscall.EEXIST)
+	}
+	if err := l.CompleteMultipartUpload(ctx, condKey, id, parts); !errors.Is(err, context.Canceled) {
+		t.Errorf("CompleteMultipartUpload = %v, want %v", err, context.Canceled)
+	}
+	if links != 1 {
+		t.Errorf("links = %d, want 1", links)
+	}
+	conditionaltest.RequireAbsent(t, l, condKey)
+	requireFiles(t, filepath.Join(dir, "dir"))
+
+	l.linkFile = nil
+	if err := l.CompleteMultipartUpload(context.Background(), condKey, id, parts); err != nil {
+		t.Fatalf("CompleteMultipartUpload with a new context: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, condKey, "new", "text/new")
+}

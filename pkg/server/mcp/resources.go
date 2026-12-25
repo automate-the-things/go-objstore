@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
 )
 
 // Resource represents an MCP resource
@@ -46,16 +47,18 @@ func NewResourceManager(backend string, prefix string) *ResourceManager {
 	}
 }
 
-// keyRef builds a backend-qualified key reference
-func (m *ResourceManager) keyRef(key string) string {
-	if m.backend == "" {
-		return key
-	}
-	return m.backend + ":" + key
+// keyRef returns the facade key reference for a key or a list prefix. A server
+// without a backend name takes plain keys only.
+func (m *ResourceManager) keyRef(key string) (string, error) {
+	return keyref.Ref(m.backend, key)
 }
 
 // ListResources lists available resources
 func (m *ResourceManager) ListResources(ctx context.Context, cursor string) ([]Resource, error) {
+	if _, err := m.keyRef(m.prefix); err != nil {
+		return nil, err
+	}
+
 	// Use ListWithOptions for pagination support
 	opts := &common.ListOptions{
 		Prefix:       m.prefix,
@@ -63,7 +66,7 @@ func (m *ResourceManager) ListResources(ctx context.Context, cursor string) ([]R
 		ContinueFrom: cursor,
 	}
 
-	result, err := objstore.ListWithOptions(ctx, m.keyRef(""), opts)
+	result, err := objstore.ListWithOptions(ctx, m.backend, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -91,10 +94,13 @@ func (m *ResourceManager) ListResources(ctx context.Context, cursor string) ([]R
 
 // ReadResource reads a resource's content
 func (m *ResourceManager) ReadResource(ctx context.Context, uri string) (string, string, error) {
-	key := m.uriToObjectKey(uri)
+	ref, err := m.keyRef(m.uriToObjectKey(uri))
+	if err != nil {
+		return "", "", err
+	}
 
 	// Get metadata first to determine MIME type
-	metadata, err := objstore.GetMetadata(ctx, m.keyRef(key))
+	metadata, err := objstore.GetMetadata(ctx, ref)
 	if err != nil {
 		return "", "", err
 	}
@@ -105,7 +111,7 @@ func (m *ResourceManager) ReadResource(ctx context.Context, uri string) (string,
 	}
 
 	// Get the actual content
-	reader, err := objstore.GetWithContext(ctx, m.keyRef(key))
+	reader, err := objstore.GetWithContext(ctx, ref)
 	if err != nil {
 		return "", "", err
 	}

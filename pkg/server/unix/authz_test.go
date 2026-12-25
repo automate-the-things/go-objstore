@@ -16,10 +16,18 @@ package unix
 import (
 	"context"
 	"crypto/tls"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"google.golang.org/grpc/metadata"
 )
 
@@ -91,4 +99,79 @@ func TestUnixAuthorizationEnforced(t *testing.T) {
 			t.Errorf("health must remain public, got %+v", resp.Error)
 		}
 	})
+}
+
+// rpcAnswers are the refusals of a put over the Unix socket.
+var rpcAnswers = servertest.Answers{
+	Taken:       strconv.Itoa(int(jsonrpc.CodeAlreadyExists)),
+	Unsupported: strconv.Itoa(int(jsonrpc.CodeUnimplemented)),
+	Forbidden:   strconv.Itoa(int(ErrCodeForbidden)),
+}
+
+// unixPutRequest returns the request that puts body at key.
+func unixPutRequest(key, body string) *Request {
+	params, err := json.Marshal(PutParams{
+		Key:      key,
+		Data:     base64.StdEncoding.EncodeToString([]byte(body)),
+		Metadata: &MetadataParams{ContentType: servertest.ContentType},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return &Request{JSONRPC: jsonRPCVersion, Method: MethodPut, Params: params, ID: 1}
+}
+
+// TestUnixPut_WriteOnly: only a caller with write and overwrite can
+// replace an object.
+func TestUnixPut_WriteOnly(t *testing.T) {
+	servertest.Run(t, rpcAnswers, func(_ *testing.T, _ common.Storage, authz adapters.Authorizer) servertest.Put {
+		handler := NewHandler("", &mockLogger{}, readerAuthenticator{}, authz)
+		return func(key, body string) string {
+			resp := handler.Handle(context.Background(), unixPutRequest(key, body))
+			if resp.Error == nil {
+				return servertest.Stored
+			}
+			return strconv.Itoa(int(resp.Error.Code))
+		}
+	})
+}
+
+// changingAuthenticator returns a principal with the write role on its first
+// call and one with the overwrite role on every later call.
+type changingAuthenticator struct {
+	readerAuthenticator
+	calls int
+}
+
+func (a *changingAuthenticator) AuthenticateHTTP(_ context.Context, _ *http.Request) (*adapters.Principal, error) {
+	a.calls++
+	if a.calls == 1 {
+		return &adapters.Principal{ID: "writer", Roles: []string{"writer"}}, nil
+	}
+	return &adapters.Principal{ID: "overwriter", Roles: []string{"overwriter"}}, nil
+}
+
+// TestUnixPutUsesOnePrincipal verifies the write and the overwrite check of a
+// put use the same principal: the authenticator runs once per request.
+func TestUnixPutUsesOnePrincipal(t *testing.T) {
+	storage := servertest.NewLocal(t, t.TempDir())
+	_ = createTestHandler(t, storage)
+	if err := storage.PutWithMetadata(context.Background(), "snap", strings.NewReader("original"),
+		&common.Metadata{ContentType: "text/original"}); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	authn := &changingAuthenticator{}
+	handler := NewHandler("", &mockLogger{}, authn, adapters.NewRBACAuthorizer(map[string][]string{
+		"writer":     {adapters.ActionWrite},
+		"overwriter": {adapters.ActionOverwrite},
+	}))
+
+	resp := handler.Handle(context.Background(), unixPutRequest("snap", "replaced"))
+	if resp.Error == nil || resp.Error.Code != jsonrpc.CodeAlreadyExists {
+		t.Errorf("put = %+v, want already exists", resp.Error)
+	}
+	if authn.calls != 1 {
+		t.Errorf("authenticator calls = %d, want 1", authn.calls)
+	}
+	conditionaltest.RequireObject(t, storage, "snap", "original", "text/original")
 }
