@@ -78,7 +78,9 @@ The backend must be able to make that create:
 | Backend | Put with `write` and without `overwrite` |
 |---------|------------------------------------------|
 | `local` | served, on a file system with hard links |
-| `local` wrapped with a facade encrypter, every other backend | refused, also for a new key: HTTP 501, gRPC `Unimplemented`, JSON-RPC `-32006`; the server logs the backend's name |
+| `memory` | served |
+| a backend wrapped with a facade encrypter | as the backend it wraps |
+| every other backend | refused, also for a new key: HTTP 501, gRPC `Unimplemented`, JSON-RPC `-32006`; the server logs the backend's name |
 
 An identity that must write to a backend that refuses needs `overwrite`.
 
