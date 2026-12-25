@@ -23,7 +23,6 @@ Its only first-party dependency is go-enclave.
 - **storagefs** — filesystem abstraction over providers — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **protected-memory** — credentials and keys in go-enclave locked memory — [#66](../../issues/66) — done
 - **cli** — `objstore` command — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
-- **c-client** — `libobjstore` C library — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **sdks** — client SDKs in six languages — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **provider-buckets** — create, list and delete buckets on every provider, for go-quicbaas — [#151](../../issues/151) — done
 - **provider-multipart** — initiate, upload part, complete and abort on every provider, for go-quicbaas — [#151](../../issues/151) — done
@@ -39,6 +38,7 @@ Its only first-party dependency is go-enclave.
 ## Next
 
 - **storage-interface** — every provider behaves the same: metadata on put, a failed put leaves no object, delimiter listing — [#329](../../issues/329) — open
+- **c-client** — `libobjstore` C library: existence, listing, metadata and archive calls next to put, get and delete — open
 
 ## Later
 
@@ -47,7 +47,6 @@ Its only first-party dependency is go-enclave.
 - **qrdb-storage-provider** — go-objstore backends serve as a go-qrdb backend storage provider, configured per backend by go-quicbaas — [#329](../../issues/329) — open
 - **public-surface-stability** — the interface, the server APIs, the CLI, the C library, the SDKs and the stored forms listed with versions; additive-only from the platform's version 1 freeze; guarded by API and protobuf diffs, the conformance suite and golden stored objects — [#325](../../issues/325) — open
 - **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas — [#324](../../issues/324) — open
-- **lifecycle-keep-newest** — expiry by age never deletes the newest N objects of a prefix, on every backend or refused — [#367](../../issues/367) — open
 - **object-versioning** — earlier versions of an object kept, listed, restored and expired by age, on every backend or refused — [#364](../../issues/364) — open
 - **dispersal** — an object split, erasure-coded, encrypted per block and spread over several backends — [#331](../../issues/331) — open
 - **dispersal-retention** — lifecycle and retention rules for dispersed objects, with a minimum-retention lock — [#332](../../issues/332) — open
