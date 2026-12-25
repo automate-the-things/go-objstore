@@ -9,11 +9,12 @@ package objstore
 
 // Language-specific QUIC extras beyond the canonical matrix: malformed-body
 // decode failures, exists-query handling, full list/replication parsing,
-// transport errors, the nil-policy guard, and the Close no-op. These reach
+// transport errors, the nil-policy guard, the Close no-op, and the Close error. These reach
 // Go-specific branches in quic_client.go that the canonical cells do not.
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -170,6 +171,20 @@ func TestQUICClientNilPolicyGuards(t *testing.T) {
 
 func TestQUICClientCloseNoop(t *testing.T) {
 	assert.NoError(t, (&QUICClient{config: &ClientConfig{}}).Close())
+}
+
+// closerFunc is a transport whose Close runs the function.
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+func TestQUICClientCloseError(t *testing.T) {
+	want := errors.New("close failed")
+	c := &QUICClient{
+		config:    &ClientConfig{},
+		transport: closerFunc(func() error { return want }),
+	}
+	assert.Same(t, want, c.Close())
 }
 
 func TestQUICClientPutETagHeader(t *testing.T) {

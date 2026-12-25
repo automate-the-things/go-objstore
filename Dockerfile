@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Multi-stage build for go-objstore
 # Stage 1: Build the application
-FROM golang:1.27.4-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # Install build dependencies
 RUN apk add --no-cache git ca-certificates make
@@ -69,8 +69,11 @@ FROM alpine:3.24
 # 3.24 pin note above ("still receives patch updates … without freezing out
 # fixes"): the base layer shipped 3.5.7-r0, one patch behind the fix for
 # CVE-2026-14456 (OpenSSL DoS, HIGH), which is published as 3.5.8-r0.
+# busybox and busybox-binsh are upgraded for CVE-2026-140044 (HIGH), fixed in
+# 1.37.0-r32, and with ssl_client for CVE-2026-124747 (HIGH), fixed in
+# 1.37.0-r35.
 RUN apk add --no-cache ca-certificates tzdata \
-    && apk upgrade --no-cache libcrypto3 libssl3
+    && apk upgrade --no-cache libcrypto3 libssl3 busybox busybox-binsh ssl_client
 
 # Create non-root user
 RUN adduser -D -u 1000 appuser
