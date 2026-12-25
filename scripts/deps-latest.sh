@@ -22,8 +22,9 @@
 # last check. So a run that replaces or removes a file keeps the old one as the
 # .live file in a directory .deps-latest.* of its own, and names it. A run that
 # puts a file back keeps the new one, which was in place for a moment, in the same
-# way, and the error names it: it is the .live or the .edit file. Such a directory
-# can be deleted. A run that puts no new file in place and removes none leaves no
+# way, and the error names it: it is the .live or the .edit file. The same is true
+# for a file that was moved away when another program then takes its name. Such a
+# directory can be deleted. A run that puts no new file in place and removes none leaves no
 # directory, but for a file that the error names.
 #
 # One run at a time: the directory .deps-latest.lock is the lock. A killed run can
@@ -169,25 +170,31 @@ in_place() {
 # replace COPY FILE TEST: puts COPY, a file in $tmp, in place as FILE. The caller
 # has just checked FILE with TEST, which is untouched or in_place. An exchange
 # also shows which file was replaced: another than the checked one goes back. What
-# a program puts under the name before that is kept as .edit. Without an exchange,
-# FILE is moved away and checked there, and ln refuses a file made meanwhile.
+# has the name before that is kept as .edit, also COPY itself: a program that
+# opened it can still write to it. Only an unchanged .live stays where it is, and
+# put_back names it. Without an exchange, FILE is moved away and checked there, and
+# ln refuses a file made meanwhile; the file moved away is then kept as .edit.
 replace() {
   if [ -z "$exchange" ]; then
     remove "$2" "$3" || return 1
     ! ln "$tmp/$1" "$2" || return 0
-    if ! ln "$tmp/$2.edit" "$2" && { ! present "$2" || ! "$3" "$2" "$tmp/$2.edit"; }; then
-      kept="$kept; the removed $2 is $tmp/$2.edit"
-    fi
+    what=removed
+    [ "$1" != "$2.live" ] || what="replaced new"
+    ln "$tmp/$2.edit" "$2" || kept="$kept; the $what $2 is $tmp/$2.edit"
     return 1
   fi
   cp -p "$tmp/$1" "$tmp/$1.at" && mv -f --exchange -T "$tmp/$1" "$2" || return 1
   ! "$3" "$2" "$tmp/$1" || return 0
-  mv -f --exchange -T "$tmp/$1" "$2" || :
+  what="replaced new"
+  mv -f --exchange -T "$tmp/$1" "$2" || what=edited
   if [ -L "$tmp/$1" ] || ! cmp -s "$tmp/$1.at" "$tmp/$1"; then
-    mv -f "$tmp/$1" "$tmp/$2.edit"
-    mv -f "$tmp/$1.at" "$tmp/$1"
-    kept="$kept; the edited $2 is $tmp/$2.edit"
+    what=edited
+  elif [ "$1" = "$2.live" ]; then
+    return 1
   fi
+  mv -f "$tmp/$1" "${tmp:?}/$2.edit"
+  mv -f "$tmp/$1.at" "${tmp:?}/$1"
+  kept="$kept; the $what $2 is $tmp/$2.edit"
   return 1
 }
 
