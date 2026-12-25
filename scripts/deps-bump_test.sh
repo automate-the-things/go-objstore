@@ -359,6 +359,91 @@ expect "$name" "$tree/go.mod" "// an edit"
 cp "$tmp/before/go.mod" "$tree/go.mod"
 unchanged "$name"
 
+# mv and ln that first run the script $tmp/hook, where $step is the name of the
+# command and the number of its call, and then the real command.
+mkdir "$tmp/shim"
+cat >"$tmp/shim/mv" <<EOF
+#!/bin/sh
+name=\${0##*/}
+echo call >>"$tmp/calls.\$name"
+step=\$name\$(wc -l <"$tmp/calls.\$name")
+. "$tmp/hook"
+PATH=/usr/bin:/bin exec "\$name" "\$@"
+EOF
+chmod +x "$tmp/shim/mv"
+cp "$tmp/shim/mv" "$tmp/shim/ln"
+
+replaced() { # name, script for the hook, environment: the bump must fail
+	module . "$root" "$third v1.0.0"
+	module sub "$root/sub" "$inrepo" "$own v1.0.0"
+	ready "$1"
+	rerun "$@"
+}
+
+rerun() { # the same, with the tree as it is
+	rm -f "${tmp:?}/calls.mv" "${tmp:?}/calls.ln"
+	echo "$2" >"$tmp/hook"
+	real . env PATH="$tmp/shim:$goroot/bin:/usr/bin:/bin" "${@:3}" \
+		sh "$here/deps-bump.sh" . sub
+	check "$1" 1 $?
+	cp "$tmp/err" "$tmp/message"
+}
+
+only_edit() { # name, file: it has the edit, and all else is as before
+	expect "$1" "$tmp/message" "$2: another program changed it"
+	expect "$1" "$tree/$2" "// an edit"
+	cp "$tmp/before/$2" "$tree/$2"
+	unchanged "$1"
+}
+
+name="an edit after the check of the checksums"
+replaced "$name" "[ \$step != mv1 ] || echo '// an edit' >>'$tree/go.mod'"
+only_edit "$name" ./go.mod
+
+name="an edit of the third file after the check of the checksums"
+replaced "$name" "[ \$step != mv1 ] || echo '// an edit' >>'$tree/sub/go.mod'"
+only_edit "$name" sub/go.mod
+
+name="an edit through an open descriptor"
+replaced "$name" "[ \$step != ln2 ] || echo '// an edit' | tee -a '$tree/go.mod'.deps-bump-old.* >'$tmp/made'"
+only_edit "$name" ./go.mod
+
+name="a second rename that fails"
+replaced "$name" "[ \$step != mv2 ] || exit 1"
+expect "$name" "$tmp/message" "./go.sum: cannot rename it"
+unchanged "$name"
+
+name="a second link that fails"
+replaced "$name" "[ \$step != ln2 ] || exit 1"
+expect "$name" "$tmp/message" "./go.sum: cannot put the new file in its place"
+unchanged "$name"
+
+name="an edit of a new file before the rollback"
+replaced "$name" "[ \$step != mv2 ] || { echo '// an edit' >>'$tree/go.mod'; exit 1; }"
+expect "$name" "$tree/go.mod" "$third v1.1.0"
+expect "$name" "$tree/go.mod" "// an edit"
+displaced=$(cd "$tree" && echo ./go.mod.deps-bump-old.*)
+expect "$name" "$tmp/message" "./go.mod is not put back, its old content is in $displaced"
+mv -f "${tree:?}/${displaced:?}" "${tree:?}/go.mod"
+unchanged "$name"
+
+name="a file that another program makes before the link"
+replaced "$name" "[ \$step != ln1 ] || echo '// an edit' >'$tree/go.mod'"
+expect "$name" "$tree/go.mod" "// an edit"
+displaced=$(cd "$tree" && echo ./go.mod.deps-bump-old.*)
+expect "$name" "$tmp/message" "./go.mod is not put back, its old content is in $displaced"
+mv -f "${tree:?}/${displaced:?}" "${tree:?}/go.mod"
+unchanged "$name"
+
+# With -mod=mod the go command writes the go.sum that is missing here.
+name="a new go.sum in place when a later link fails"
+rm -f "${tree:?}/go.sum" "${tmp:?}/before/go.sum" "${tmp:?}/made"
+rerun "$name" "[ \$step != ln3 ] || { [ -f '$tree/go.sum' ] && : >'$tmp/made'; exit 1; }" \
+	GOFLAGS="-modcacherw -mod=mod"
+[ -e "$tmp/made" ]
+check "$name: go.sum was there before the failure" 0 $?
+unchanged "$name"
+
 # The proxy lists the latest release, but has no files of it.
 name="a version that the proxy does not have"
 module . "$root" "$third v1.0.0"
