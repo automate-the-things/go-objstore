@@ -16,31 +16,44 @@
 #                the arguments of its ELF constructor, which glibc passes and
 #                musl does not, so on Alpine it segfaults before main.
 #                `make capi-image` prints its tag.
+#   min-go       build-only: every module compiled on the minimum Go version,
+#                the go line of go.mod (scripts/build-min-go.sh). CI builds it
+#                with `make docker-build`, to the build cache alone (`make
+#                docker-build-min-go`): it is never an image, and no stage
+#                copies from it, so no image carries that older release.
 #   integration  base + the Go source, BAKED IN: the image CI names with
 #                `make it-image` and scans with `trivy image`. The integration
 #                suites under test/integration build their own images through
 #                their compose files.
 #
-# Build with `make docker-build`, which passes GO_IMAGE, GO_GLIBC_IMAGE,
-# GO_BUILD_PROXY and the gomodauth secret.
+# Build with `make docker-build`, which passes GO_IMAGE, GO_GLIBC_IMAGE and the
+# goproxy and gomodauth secrets.
 #
-# THE GO TOOLCHAIN is the one every go.mod declares (`go 1.27.4`), from the
+# THE GO TOOLCHAIN is the one on every go.mod's toolchain line, from the
 # official Alpine image. Raise the tag in the same change that moves go.mod; to
 # pin by digest, `docker buildx imagetools inspect golang:<ver>-alpine<branch>`
-# and append `@sha256:<index digest>` to the tag.
+# and append `@sha256:<index digest>` to the tag. The minimum
+# version, the one on the go line, is GO_MIN_IMAGE; only the min-go stage uses
+# it.
 #
 # MODULE AUTHENTICATION: github.com/jeremyhahn/go-enclave is fetched with the
 # forge credentials, which reach the build ONLY as the BuildKit secret
 # `gomodauth` (`make stage-gomodauth`): an env file of GOPRIVATE,
 # GIT_CONFIG_COUNT, GIT_CONFIG_KEY_0 and GIT_CONFIG_VALUE_0, `KEY=value` or
-# `export KEY=value` lines. A secret mount is never written to a layer, and
-# the RUN that reads it prints nothing of it. An empty or absent secret means
-# the modules resolve without credentials.
+# `export KEY=value` lines. scripts/gomodauth.sh reads it as data, never as
+# shell code, and refuses any other name and any git option but the rewrite of an
+# https address. A secret mount is never written to a layer, and the RUN that reads it prints no value of it. An empty or absent
+# secret means the modules resolve without credentials.
 #
-# FETCHING happens only at build time and only through GO_BUILD_PROXY. The
+# FETCHING happens only at build time and only through the module proxy, the
+# BuildKit secret `goproxy`: the value of GOPROXY for the steps that fetch. It is
+# a secret because the image history records a build argument, and a proxy
+# address can carry a credential. No step prints it. An empty or absent secret
+# means the public proxy alone: a public module that it does not have fails the
+# step. A private module that GOPRIVATE names does not use the proxy. The
 # images' ENV is GOPROXY=off, so a gate that reaches for a module fails instead
-# of fetching it. CI runs `make security` and `make deps-check` with the
-# network on, and they set their own proxy.
+# of fetching it. CI runs `make security` and `make
+# deps-check` with the network on, and they set their own proxy.
 #
 # There is deliberately no `# syntax=` directive: it would make every build
 # pull a frontend image by a floating tag. BuildKit's built-in frontend
@@ -52,15 +65,16 @@
 #
 # The Go base images are pinned by tag and multi-arch index digest; the
 # Makefile reads both from the two ARG lines below.
-ARG GO_IMAGE=golang:1.27.4-alpine3.24@sha256:0a5f7fe796599ff487605987432e7619ae45beeb2fba4c2ce0b907879932aebf
+ARG GO_IMAGE=golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 # The capi stage's base: the same Go release as GO_IMAGE, on glibc. Raise the
 # two tags, and their digests, together.
-ARG GO_GLIBC_IMAGE=golang:1.27.4-trixie@sha256:b54b2639de8c1bfe538ec5ffc45f29b1932235ac5f6d63c059853646677112d9
-ARG GO_BUILD_PROXY=https://proxy.golang.org,direct
+ARG GO_GLIBC_IMAGE=golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
+# The minimum Go version, for the min-go stage alone. Raise the tag and its
+# digest in the same change that moves the go line of go.mod.
+ARG GO_MIN_IMAGE=golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
-ARG GO_BUILD_PROXY
 
 # GOTOOLCHAIN=local: the Go tools are built by THIS toolchain. CGO_ENABLED=0:
 # static binaries.
@@ -73,11 +87,14 @@ RUN apk add --no-cache curl tar xz
 
 WORKDIR /build
 COPY scripts/tool-pins.sh scripts/install-tools.sh scripts/
-RUN GOPROXY="$GO_BUILD_PROXY" sh scripts/install-tools.sh /out
+RUN --mount=type=secret,id=goproxy \
+    set -eu; \
+    proxy=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
+    GOPROXY="$proxy" sh scripts/install-tools.sh /out
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS base
-ARG GO_BUILD_PROXY
 
 # GOTOOLCHAIN=local makes a go.mod asking for a newer toolchain FAIL rather
 # than download it. CGO_ENABLED=1 is for -race and for the C shared library
@@ -106,18 +123,23 @@ RUN set -eux; \
 # go.mod and go.sum, at its own path, because the nested modules replace the
 # root module by relative path. The credentials are exported from the secret
 # in this RUN's shell only; nothing echoes them and nothing writes them down.
+# GOPROXY is exported the same way, because go mod verify can fetch too.
 WORKDIR /build
 COPY go.mod go.sum ./
 COPY backup/go.mod backup/go.sum backup/
 COPY api/sdks/go/go.mod api/sdks/go/go.sum api/sdks/go/
 COPY examples/encryption/go.mod examples/encryption/go.sum examples/encryption/
 RUN --mount=type=secret,id=gomodauth \
+    --mount=type=secret,id=goproxy \
+    --mount=type=bind,source=scripts/gomodauth.sh,target=/run/gomodauth.sh \
     set -eu; \
-    if [ -s /run/secrets/gomodauth ]; then \
-        set -a; . /run/secrets/gomodauth; set +a; \
-    fi; \
+    . /run/gomodauth.sh; \
+    load_gomodauth /run/secrets/gomodauth; \
+    proxy=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY="$proxy"; \
     for m in . backup api/sdks/go examples/encryption; do \
-        (cd "$m" && GOPROXY="$GO_BUILD_PROXY" go mod download && go mod verify); \
+        (cd "$m" && go mod download && go mod verify); \
     done; \
     chmod -R a+rX /opt/go/mod; \
     find /opt/go/mod/cache -type d -exec chmod a+w {} +
@@ -180,6 +202,51 @@ WORKDIR /src
 CMD ["go", "version"]
 
 # ---------------------------------------------------------------------------
+# Build-only: nothing copies from this stage, and it is never tagged, run or
+# published. `make docker-build-min-go` builds it to the build cache.
+FROM ${GO_MIN_IMAGE} AS min-go
+
+# The base stage's Go settings, on the older release. CGO_ENABLED=1: the C API
+# package is part of the build.
+ENV GOTOOLCHAIN=local \
+    CGO_ENABLED=1 \
+    GOFLAGS=-mod=readonly
+
+RUN apk add --no-cache 'gcc~15.2' 'musl-dev~1.2.6' git
+
+# Dependencies first, as in base, with the credentials and GOPROXY in this RUN's
+# shell only.
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY backup/go.mod backup/go.sum backup/
+COPY api/sdks/go/go.mod api/sdks/go/go.sum api/sdks/go/
+COPY examples/encryption/go.mod examples/encryption/go.sum examples/encryption/
+RUN --mount=type=secret,id=gomodauth \
+    --mount=type=secret,id=goproxy \
+    --mount=type=bind,source=scripts/gomodauth.sh,target=/run/gomodauth.sh \
+    set -eu; \
+    . /run/gomodauth.sh; \
+    load_gomodauth /run/secrets/gomodauth; \
+    proxy=https://proxy.golang.org; \
+    if [ -s /run/secrets/goproxy ]; then proxy=$(cat /run/secrets/goproxy); fi; \
+    export GOPROXY="$proxy"; \
+    for m in . backup api/sdks/go examples/encryption; do \
+        (cd "$m" && go mod download && go mod verify); \
+    done
+
+# The whole context, not a list of directories: Dockerfile.dockerignore admits
+# every Go file of the checkout, so a new directory is built without a line
+# here. scripts/build-min-go_test.sh checks that no tracked Go file is left out.
+COPY . .
+
+# GOPROXY=off, so a GO_MIN_IMAGE that is not the go line's version fails the
+# build and go does not fetch the right one. The Makefile passes the root
+# module's build tags.
+ARG GO_BUILD_TAGS
+RUN : "${GO_BUILD_TAGS?use make docker-build-min-go}"; \
+    GOPROXY=off sh scripts/build-min-go.sh backup api/sdks/go examples/encryption
+
+# ---------------------------------------------------------------------------
 FROM base AS integration
 
 ENV HOME=/home/dev
@@ -189,7 +256,8 @@ RUN apk add --no-cache bash git tar nodejs
 USER dev:dev
 WORKDIR /src
 
-# By name, not `COPY . .`: the context also carries the toolchain's inputs.
+# By name, not `COPY . .`: the context also carries the toolchain's inputs and
+# the Go files only the min-go stage builds.
 COPY --chown=root:root go.mod go.sum ./
 COPY --chown=root:root api/proto/ api/proto/
 COPY --chown=root:root cmd/ cmd/

@@ -73,6 +73,38 @@ The compose files set the environment of the tests:
 
 The [integration suite page](../test/integration/README.md) lists the files, tests and server settings.
 
+## Module credentials
+
+The devcontainer images resolve every module from the public proxy, unless you
+name another one in `GO_BUILD_PROXY` or `GOPROXY`. The root `Dockerfile`,
+`api/sdks/go/Dockerfile` and the Dockerfiles under `test/integration` run
+`go mod download` with Go's own default: it asks the public proxy first, and goes
+to the source host, for example GitHub, when the proxy does not have a module.
+`make integration-test-local` is a target that uses this second kind.
+
+A public module needs no credential in either kind. For a private module, name a
+credential file in `MODULE_ENV_FILE`, one `NAME=value` per line:
+
+```bash
+GOPRIVATE=github.com/jeremyhahn/*
+GIT_CONFIG_COUNT=1
+GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/<owner>/.insteadOf
+GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/
+```
+
+The devcontainer images load the file as written, so without the `GOPRIVATE` line
+go asks the public proxy for the private module.
+
+```bash
+make integration-test-local MODULE_ENV_FILE=/path/to/gomodauth.env
+```
+
+`GIT_CONFIG_VALUE_0` must be exactly `https://github.com/jeremyhahn/`. The
+integration, SDK and release images get the key alone, and their Dockerfiles set
+this prefix. With another one, for example `https://github.com/`, git would look
+for the modules at a wrong path, so `make stage-gomodauth-secret`, which these
+targets run first, stops and leaves no staged secret.
+
 ## Real cloud tests
 
 These tests create real resources and can cost money.
@@ -141,6 +173,14 @@ A gate fails with an install hint when a tool is missing. `scripts/require-tool.
 | `make lint` | golangci-lint 2.14.0, and `actionlint` for `.github/workflows/*.yml` |
 | `make security` | gosec through `scripts/gosec-scan.sh`, govulncheck, `go mod verify` and a `trivy` filesystem scan |
 | `make trivy-image` | Builds the release image and scans it with `trivy`. Needs Docker |
+
+`scripts/deps-bump_test.sh` proves that `make deps-bump` moves every requirement
+that `make deps-check` refuses, in each module, and leaves the held ones alone. It
+also proves that a run which fails changes no file: the updates happen in a copy,
+and the tree gets the new `go.mod` and `go.sum` files only after every check. When
+the replacement of these files fails halfway, every file is put back, and an edit
+that another program made is kept. A release younger than 7 days stays out. The test
+needs no network and runs in `make lint-gates`.
 
 ## Writing tests
 

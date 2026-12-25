@@ -205,7 +205,7 @@ func (b *run) visit(ctx context.Context, root, path string, d fs.DirEntry) error
 // file chunks the file at path, stores its new chunks, and fills in the
 // node's size, digest and chunk list.
 func (b *run) file(ctx context.Context, path string, node *repo.Node) (err error) {
-	f, err := os.Open(path) //nolint:gosec // backing up the caller's tree is this package's purpose
+	f, err := os.Open(filepath.Clean(path))
 	if err != nil {
 		return newError("read file", path, ErrFilesystem, err)
 	}

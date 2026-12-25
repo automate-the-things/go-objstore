@@ -25,7 +25,7 @@ Archive destinations are write-only and cannot serve as a primary backend:
 
 A type whose tag is absent from the build is an unknown backend at run time. `make build-cli` and `make build-server` compile every type in; a plain `go build` compiles `local` and `memory` only.
 
-For path-style S3-compatible endpoints, use `s3` with `endpoint` and `forcePathStyle` set to `true`.
+For an S3-compatible, path-style store, use `s3` with `endpoint` and `forcePathStyle` set to `true`.
 
 ## Settings
 

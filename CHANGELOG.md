@@ -12,12 +12,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- deps: the TypeScript, C#, Rust, Ruby and Python SDK dependencies move to newer releases (Ruby `google-protobuf >= 3.25, < 5.0`, Python `pytest-timeout >=2.4.0`, C# `Microsoft.Extensions.*` and `System.Text.Json` 10.0.15), and every `uses:` in `release.yml` is pinned by full commit SHA at its latest release; new majors taken include TypeScript `@types/node` 26, `@grpc/proto-loader` 0.8 and `google-protobuf` 4, and Rust `reqwest` 0.13, `thiserror` 2, `base64` 0.23, `wiremock` 0.6 and `testcontainers` 0.28; the .NET 11 packages and Rust `tonic`, `prost`, `tonic-build` and `rcgen` are held back (#214)
 - **Upgrade:** replication: a replication policy file that holds a `local` source or destination now fails to load at start, so replication stays off until `replication.allow_client_local_backends: true` is set or the policy is removed (#230)
-- build: the Go toolchain moves to 1.27.4 (go.mod files, devcontainer and integration images, docs) for GO-2026-6859 in `net/http` (#233)
+- build: every go.mod states go 1.27.4, toolchain go1.27.5; the devcontainer and integration images build on 1.27.5. Go 1.27.4 is the minimum version, for GO-2026-6859 in `net/http` (#233)
 - ci: the labstrings gate reads the RELEASABILITY_PATTERNS secret as a 0600 runner temp file and fails on a push to main without it; the loader takes the file's class set (#212)
-- ci: the SDK Tests (go) and Integration jobs grant buildx bake the fs read of the out-of-tree module-auth secret (BUILDX_BAKE_ENTITLEMENTS_FS=0 in the job env); deps: cel.dev/expr v0.26.0
+- ci: the SDK Tests (go) and Integration jobs grant buildx bake the fs read of the out-of-tree module-auth secret (BUILDX_BAKE_ENTITLEMENTS_FS=0 in the job env; the Makefile never sets it); deps: cel.dev/expr v0.26.0
 - labstrings: the releasability rules load from the LABSTRINGS_PATTERNS file at test time; no rule or match is printed (IS-31)
 - deps: `golang.org/x/mod` v0.43.0 and `golang.org/x/text` v0.44.0 in the root module; `golang.org/x/text` v0.44.0 and the in-repo `go-objstore` require at v0.9.1-alpha (still replaced locally) in `backup` and `api/sdks/go`, so `make deps-check` passes
+- **Upgrade:** build: the module credential file (`MODULE_ENV_FILE`, the BuildKit secret `gomodauth`) accepts only a rewrite with https addresses; an earlier release documented a base with `http://`, which sends the token in clear text. Change the base of `GIT_CONFIG_KEY_0` to `https://`, end it with the path of the same owner, set `GIT_CONFIG_VALUE_0` to `https://github.com/jeremyhahn/`, and check that the server answers on https. `GIT_CONFIG_VALUE_0` must be exactly this prefix, the one the Dockerfiles rewrite: with another one `make stage-gomodauth-secret` stops and leaves no staged secret. For example: `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/jeremyhahn/.insteadOf`, `GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/`, one per line. Without the change the build stops with the message `gomodauth: GIT_CONFIG_KEY_0 is not url.<base>.insteadOf with a <base> that starts with https://[<user>:<key>@]<host>/ and has no control character` (#293)
 
 ### Fixed
 
