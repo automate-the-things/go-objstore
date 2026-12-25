@@ -3,6 +3,7 @@ package seal
 import (
 	"bytes"
 	"errors"
+	"math"
 	"strings"
 	"testing"
 
@@ -348,6 +349,18 @@ func TestRejects(t *testing.T) {
 	assertTyped(t, err, ErrMalformed)
 	_, err = decompress("open", Compression(2), nil)
 	assertTyped(t, err, ErrUnsupportedCompression)
+}
+
+// TestPayloadLimit checks lengths only: a payload at the limit is 64 GiB.
+func TestPayloadLimit(t *testing.T) {
+	for _, n := range []int{0, 1, maxPayload} {
+		if err := checkPayload("seal", n); err != nil {
+			t.Fatalf("checkPayload(%d): %v", n, err)
+		}
+	}
+	for _, n := range []int{maxPayload + 1, math.MaxInt} {
+		assertTyped(t, checkPayload("seal", n), ErrTooLarge)
+	}
 }
 
 func TestStrings(t *testing.T) {
