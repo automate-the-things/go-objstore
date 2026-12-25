@@ -145,22 +145,17 @@ func TestRetryWrapper_ContextCancellation(t *testing.T) {
 	}
 	callCount := 0
 
-	// Cancel context after first failure
-	go func() {
-		time.Sleep(20 * time.Millisecond)
-		cancel()
-	}()
-
+	// Cancel the context during the first call, so no timing is involved
 	result, err := retryWrapper(ctx, config, func() (string, error) {
 		callCount++
+		cancel()
 		return "", ErrConnectionFailed
 	})
 
 	assert.Error(t, err)
 	assert.Equal(t, "", result)
-	// Should stop retrying after context cancellation
-	// The initial call happens, then it may attempt one retry before checking context
-	assert.LessOrEqual(t, callCount, 3)
+	// No retry follows a cancelled context
+	assert.Equal(t, 1, callCount)
 }
 
 func TestRetryWrapper_CustomRetryableErrors(t *testing.T) {
