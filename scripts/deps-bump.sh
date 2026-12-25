@@ -80,9 +80,10 @@ sums() {
   done
 }
 
-# tree_sums: prints a checksum of every go.mod and go.sum below this directory.
+# tree_sums: prints a checksum of every go.mod and go.sum below this directory,
+# without those of the work directory.
 tree_sums() {
-  find . -name .git -prune -o \( -name go.mod -o -name go.sum \) -type f -exec cksum {} +
+  find . \( -name .git -o -samefile "$work" \) -prune -o \( -name go.mod -o -name go.sum \) -type f -exec cksum {} +
 }
 
 # tidy DIR ...: runs go mod tidy in every module until a pass changes nothing.
@@ -102,9 +103,14 @@ tidy() {
 }
 
 # The work directory has the copy, the list of the files to replace and the text
-# to print at the end. A new file is next to the old one until its rename.
+# to print at the end. A new file is next to the old one until its rename. TMPDIR
+# can be a relative path or a directory of the tree, so the work directory gets an
+# absolute path, is left out of the copy, and has the temporary files of go too.
 root=$PWD
 work=$(mktemp -d) || die "cannot make a temporary directory"
+work=$(cd "$work" && pwd -P) || die "cannot use the temporary directory"
+TMPDIR=$work
+export TMPDIR
 stage=$work/tree
 new=.deps-bump.$$
 cleanup() {
@@ -123,7 +129,8 @@ for dir in "$@"; do
 done
 mkdir "$stage"
 sums_before=$(tree_sums) || die "cannot read the go.mod and go.sum files"
-find . -name .git -prune -o \( -name go.mod -o -name go.sum -o -name '*.go' \) -type f \
+find . \( -name .git -o -samefile "$work" \) -prune -o \
+  \( -name go.mod -o -name go.sum -o -name '*.go' \) -type f \
   -exec cp -p --parents -t "$stage" {} + || die "cannot copy the modules"
 cd "$stage"
 
