@@ -34,6 +34,16 @@ const (
 	newBody = "new"
 )
 
+// mustLockArchive takes the archive lock through l.
+func mustLockArchive(t *testing.T, l *Local) (release func()) {
+	t.Helper()
+	release, err := l.lockArchive(t.Context())
+	if err != nil {
+		t.Fatalf("lockArchive() = %v", err)
+	}
+	return release
+}
+
 // passCopyName returns the name at the destination of the copy a pass makes
 // of key. A direct Archive writes to key itself.
 func passCopyName(key string) string { return key }
@@ -187,5 +197,132 @@ func TestArchive_DirectCallIsOrdered(t *testing.T) {
 			}
 			requireSource(t, l, key, true)
 		})
+	}
+}
+
+// orderedPolicies is a manager that returns its policies in a fixed order.
+type orderedPolicies struct {
+	*LifecycleManager
+	order []common.LifecyclePolicy
+}
+
+func (o *orderedPolicies) GetPolicies() ([]common.LifecyclePolicy, error) { return o.order, nil }
+
+// TestArchiveLock_OnlyArchivesWait: while another store archives, a pass and a
+// single archive give up after one wait and copy nothing. Every other call
+// goes on at once.
+func TestArchiveLock_OnlyArchivesWait(t *testing.T) {
+	setStoreLockWait(t, 500*time.Millisecond)
+	stores := openStores(t, t.TempDir(), 2)
+	a, b := stores[0], stores[1]
+	ctx := t.Context()
+	const first, second, later, expired = "logs/a", "logs/b", "more/a", "tmp/a"
+	for _, key := range []string{first, second, later, expired, "read"} {
+		putOldObject(t, a, key)
+	}
+
+	// Each call is prepared before the lock is taken, as a multipart upload
+	// has steps before its completion.
+	calls := map[string]func(context.Context) error{
+		"GetWithContext": func(ctx context.Context) error {
+			body, err := a.GetWithContext(ctx, "read")
+			if err != nil {
+				return err
+			}
+			return body.Close()
+		},
+	}
+	for _, p := range publishers {
+		key := "new/" + p.name
+		if p.stored {
+			if err := a.Put(key, strings.NewReader(newBody)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		calls[p.name] = p.prepare(t, a, key)
+	}
+	for name, remove := range map[string]func(ctx context.Context, key string) error{
+		"DeleteWithContext": a.DeleteWithContext,
+		"DeleteIfUnmodified": func(ctx context.Context, key string) error {
+			md, err := a.ObservedMetadata(ctx, key)
+			if err != nil {
+				return err
+			}
+			return a.DeleteIfUnmodified(ctx, key, md.LastModified)
+		},
+	} {
+		key := "removed/" + name
+		putOldObject(t, a, key)
+		calls[name] = func(ctx context.Context) error { return remove(ctx, key) }
+	}
+
+	release := sync.OnceFunc(mustLockArchive(t, b))
+	defer release()
+	for name, call := range calls {
+		start := time.Now()
+		if err := call(ctx); err != nil {
+			t.Errorf("%s beside an archive = %v", name, err)
+		}
+		if took := time.Since(start); took >= storeLockWait {
+			t.Errorf("%s waited %v for an archive", name, took)
+		}
+	}
+
+	// requireOneWait checks that call waited for the lock once.
+	requireOneWait := func(name string, call func()) {
+		t.Helper()
+		start := time.Now()
+		call()
+		if took := time.Since(start); took < storeLockWait || took >= 2*storeLockWait {
+			t.Errorf("%s took %v, want one wait of %v", name, took, storeLockWait)
+		}
+	}
+	destination := &archiveStore{}
+	policies := &orderedPolicies{LifecycleManager: NewLifecycleManager(), order: []common.LifecyclePolicy{
+		archivePolicy(destination),
+		{ID: "archive-more", Prefix: "more/", Retention: time.Hour, Action: actionArchive, Destination: destination},
+		{ID: "expire-tmp", Prefix: "tmp/", Retention: time.Hour, Action: actionDelete},
+	}}
+	logged := newPassRecorder()
+	a.SetLogger(logged)
+	requireOneWait("the pass", func() { a.applyLifecycle(ctx, policies) })
+	if len(logged.errors) != 1 || logged.errors[0][fieldKey] != first {
+		t.Errorf("logged errors = %v, want one for %s", logged.errors, first)
+	}
+	if len(logged.warnings) != 0 {
+		t.Errorf("logged warnings = %v, want none", logged.warnings)
+	}
+	for _, key := range []string{first, second, later} {
+		requireSource(t, a, key, true)
+	}
+	requireSource(t, a, expired, false)
+
+	judged := ageOf(t, a, first)
+	for name, archive := range map[string]func() error{
+		"ArchiveIfUnmodified": func() error { return a.ArchiveIfUnmodified(ctx, first, judged, destination) },
+		"Archive":             func() error { return a.Archive(first, destination) },
+	} {
+		requireOneWait(name, func() {
+			if err := archive(); !errors.Is(err, common.ErrUnavailable) {
+				t.Errorf("%s = %v, want ErrUnavailable", name, err)
+			}
+		})
+	}
+	cancelled, cancel := context.WithTimeout(ctx, storeLockWait/10)
+	defer cancel()
+	start := time.Now()
+	if err := a.ArchiveIfUnmodified(cancelled, first, judged, destination); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("ArchiveIfUnmodified with an ended context = %v, want its error", err)
+	}
+	if took := time.Since(start); took >= storeLockWait {
+		t.Errorf("ArchiveIfUnmodified waited %v after its context had ended", took)
+	}
+	requirePuts(t, destination, 0)
+
+	release()
+	a.applyLifecycle(ctx, policies)
+	for _, key := range []string{first, second, later} {
+		requireCopy(t, destination, passCopyName(key), oldBody)
+		requireSource(t, a, key, false)
 	}
 }

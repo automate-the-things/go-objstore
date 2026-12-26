@@ -135,32 +135,45 @@ func TestStoreLock_SharedAndExclusive(t *testing.T) {
 }
 
 func TestStoreLock_NameIsReserved(t *testing.T) {
-	dir := t.TempDir()
-	l := openStores(t, dir, 1)[0]
-	mustLockStore(t, l, true)()
-	info, err := os.Stat(filepath.Join(dir, common.StoreLockName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0600 {
-		t.Errorf("mode of the lock file = %v, want 0600", info.Mode().Perm())
-	}
+	for _, tc := range []struct {
+		name string
+		lock func(*testing.T, *Local) (release func())
+	}{
+		{common.StoreLockName, func(t *testing.T, l *Local) func() {
+			t.Helper()
+			return mustLockStore(t, l, true)
+		}},
+		{archiveLockName, mustLockArchive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			l := openStores(t, dir, 1)[0]
+			tc.lock(t, l)()
+			info, err := os.Stat(filepath.Join(dir, tc.name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Mode().Perm() != 0600 {
+				t.Errorf("mode of the lock file = %v, want 0600", info.Mode().Perm())
+			}
 
-	ctx, key := t.Context(), common.StoreLockName
-	calls := map[string]func() error{
-		"Put":            func() error { return l.Put(key, bytes.NewBufferString("x")) },
-		"Get":            func() error { _, err := l.Get(key); return err },
-		"Delete":         func() error { return l.Delete(key) },
-		"GetMetadata":    func() error { _, err := l.GetMetadata(ctx, key); return err },
-		"UpdateMetadata": func() error { return l.UpdateMetadata(ctx, key, &common.Metadata{}) },
-	}
-	for name, call := range calls {
-		if err := call(); !errors.Is(err, common.ErrInvalidArgument) {
-			t.Errorf("%s(%q) = %v, want ErrInvalidArgument", name, key, err)
-		}
-	}
+			ctx, key := t.Context(), tc.name
+			calls := map[string]func() error{
+				"Put":            func() error { return l.Put(key, bytes.NewBufferString("x")) },
+				"Get":            func() error { _, err := l.Get(key); return err },
+				"Delete":         func() error { return l.Delete(key) },
+				"GetMetadata":    func() error { _, err := l.GetMetadata(ctx, key); return err },
+				"UpdateMetadata": func() error { return l.UpdateMetadata(ctx, key, &common.Metadata{}) },
+			}
+			for name, call := range calls {
+				if err := call(); !errors.Is(err, common.ErrInvalidArgument) {
+					t.Errorf("%s(%q) = %v, want ErrInvalidArgument", name, key, err)
+				}
+			}
 
-	requireNoKeys(t, l)
+			requireNoKeys(t, l)
+		})
+	}
 }
 
 // requireNoKeys checks that neither listing shows a key.

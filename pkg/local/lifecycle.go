@@ -176,8 +176,8 @@ type policyReadError struct{ err error }
 func (e *policyReadError) Error() string { return e.err.Error() }
 func (e *policyReadError) Unwrap() error { return e.err }
 
-// storeLockError ends the walk: the store lock was not obtained, so the
-// expired object key stays.
+// storeLockError ends the walk: the store lock, or the archive lock, was not
+// obtained, so the expired object key stays.
 type storeLockError struct {
 	key string
 	err error
@@ -220,6 +220,10 @@ func (l *Local) logUnknownAge(key string, err error) {
 // platform has no store lock, nothing is deleted or archived and that is
 // logged once.
 //
+// When another archive keeps the archive lock for the whole wait, the pass logs
+// that once and archives nothing more: the archive policies left are skipped,
+// and the delete policies, which need no archive lock, still act.
+//
 // An archive policy without a destination, or with one that cannot be read
 // back, is left out of the pass with one warning and its objects stay. Without
 // a destination there is nowhere to copy them. Without the read back they could
@@ -241,8 +245,12 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 		return
 	}
 
+	archivesBusy := false
 	for _, policy := range common.EnforceablePolicies(ctx, policies) {
 		if policy.Action == actionArchive {
+			if archivesBusy {
+				continue
+			}
 			err := errNoArchiveDestination
 			if policy.Destination != nil {
 				_, err = readBackOf(policy.Destination)
@@ -286,6 +294,10 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 		case errors.As(err, &unread):
 			l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", unread.err)
 			return
+		case errors.As(err, &unlocked) && errors.Is(err, errArchiveBusy):
+			archivesBusy = true
+			l.logLifecycle(slog.LevelError, "lifecycle: expired objects not archived, another archive is under way", unlocked.err,
+				adapters.Field{Key: fieldKey, Value: unlocked.key})
 		case errors.As(err, &unlocked):
 			l.logLifecycle(slog.LevelError, "lifecycle: expired objects kept, the store lock was not obtained", unlocked.err,
 				adapters.Field{Key: fieldKey, Value: unlocked.key})

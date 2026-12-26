@@ -86,9 +86,19 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	// usedBucket returns the store of a bucket that was written to and
-	// emptied.
-	usedBucket := func(name string) *Local {
+	lockFiles := []string{common.StoreLockName, archiveLockName}
+	requireLockFiles := func(t *testing.T, bucket string) {
+		t.Helper()
+		for _, name := range lockFiles {
+			if _, err := os.Stat(filepath.Join(root, bucket, name)); err != nil {
+				t.Fatalf("lock file of the bucket: %v", err)
+			}
+		}
+	}
+	// usedBucket returns the store of a bucket that was written to, archived
+	// from and emptied.
+	usedBucket := func(t *testing.T, name string) *Local {
+		t.Helper()
 		if err := b.CreateBucket(ctx, name); err != nil {
 			t.Fatal(err)
 		}
@@ -98,61 +108,100 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 		}
 		l := st.(*Local)
 		t.Cleanup(l.Close)
-		if err := l.Put("a/b", strings.NewReader("x")); err != nil {
+		const key = "a/b"
+		if err := l.Put(key, strings.NewReader("x")); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.Delete("a/b"); err != nil {
+		if err := l.Archive(key, &archiveStore{}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := os.Stat(filepath.Join(root, name, common.StoreLockName)); err != nil {
-			t.Fatalf("lock file of a used bucket: %v", err)
+		if err := l.Delete(key); err != nil {
+			t.Fatal(err)
 		}
+		requireLockFiles(t, name)
 		return l
 	}
+	requireDeleted := func(t *testing.T, name string) {
+		t.Helper()
+		if err := b.DeleteBucket(ctx, name); err != nil {
+			t.Errorf("DeleteBucket(%s) = %v", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("directory of the deleted bucket: %v, want none", err)
+		}
+	}
 
-	usedBucket("emptied")
-	if err := b.DeleteBucket(ctx, "emptied"); err != nil {
-		t.Errorf("DeleteBucket(emptied) = %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(root, "emptied")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("directory of the deleted bucket: %v, want none", err)
-	}
+	t.Run("emptied", func(t *testing.T) {
+		usedBucket(t, "emptied")
+		requireDeleted(t, "emptied")
+	})
 
-	release := mustLockStore(t, usedBucket("in-use"), false)
-	if err := b.DeleteBucket(ctx, "in-use"); !errors.Is(err, common.ErrUnavailable) {
-		t.Errorf("DeleteBucket(in-use) = %v, want ErrUnavailable", err)
+	for bucket, lock := range map[string]func(*testing.T, *Local) (release func()){
+		"publishing": func(t *testing.T, l *Local) func() {
+			t.Helper()
+			return mustLockStore(t, l, false)
+		},
+		"archiving": mustLockArchive,
+	} {
+		t.Run(bucket, func(t *testing.T) {
+			release := lock(t, usedBucket(t, bucket))
+			if err := b.DeleteBucket(ctx, bucket); !errors.Is(err, common.ErrUnavailable) {
+				t.Errorf("DeleteBucket(%s) = %v, want ErrUnavailable", bucket, err)
+			}
+			requireLockFiles(t, bucket)
+			release()
+			requireDeleted(t, bucket)
+		})
 	}
-	if _, err := os.Stat(filepath.Join(root, "in-use", common.StoreLockName)); err != nil {
-		t.Errorf("lock file of the bucket in use: %v", err)
-	}
-	release()
+}
 
-	// A store that waited for a lock file that was removed meanwhile locks
-	// the one that has the name afterwards.
-	dir := t.TempDir()
-	stores := openStores(t, dir, 3)
-	holder := mustLockStore(t, stores[0], true)
-	type result struct {
-		release func()
-		err     error
+// TestStoreLock_WaiterLocksTheNewFile: a store that waited for a lock file
+// that was removed meanwhile locks the one that has the name afterwards.
+func TestStoreLock_WaiterLocksTheNewFile(t *testing.T) {
+	for name, lock := range map[string]func(*Local, context.Context) (release func(), err error){
+		common.StoreLockName: func(l *Local, ctx context.Context) (func(), error) { return l.lockStore(ctx, true) },
+		archiveLockName:      (*Local).lockArchive,
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			stores := openStores(t, dir, 3)
+			holder, err := lock(stores[0], t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			type result struct {
+				release func()
+				err     error
+			}
+			granted := make(chan result, 1)
+			go func() {
+				release, err := lock(stores[1], t.Context())
+				granted <- result{release, err}
+			}()
+			time.Sleep(50 * time.Millisecond)
+			if err := os.Remove(filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+			holder()
+			got := <-granted
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+
+			short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+			defer cancel()
+			if release, err := lock(stores[2], short); err == nil {
+				release()
+				t.Error("a third store got the lock the second one holds")
+			}
+			got.release()
+			release, err := lock(stores[2], t.Context())
+			if err != nil {
+				t.Fatalf("the lock after its release: %v", err)
+			}
+			release()
+		})
 	}
-	granted := make(chan result, 1)
-	go func() {
-		release, err := stores[1].lockStore(ctx, true)
-		granted <- result{release, err}
-	}()
-	time.Sleep(50 * time.Millisecond)
-	if err := os.Remove(filepath.Join(dir, common.StoreLockName)); err != nil {
-		t.Fatal(err)
-	}
-	holder()
-	got := <-granted
-	if got.err != nil {
-		t.Fatal(got.err)
-	}
-	requireStoreLock(t, stores[2], true, false)
-	got.release()
-	requireStoreLock(t, stores[2], true, true)
 }
 
 // formerLockName is an ordinary key: a store may hold an object or a
