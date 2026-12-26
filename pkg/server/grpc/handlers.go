@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
 	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/putauth"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -110,12 +111,12 @@ func (s *Server) mayOverwrite(ctx context.Context, key string) bool {
 	grants, _ := ctx.Value(authzGrantsContextKey).([]authzGrant)
 	asked := false
 	for _, g := range grants {
-		if !adapters.MayOverwrite(ctx, g.authorizer, g.principal, key) {
+		if !putauth.MayOverwrite(ctx, g.authorizer, g.principal, key) {
 			return false
 		}
 		asked = asked || (g.coversPut() && s.askedOwnAuthorizer(g) && reflect.DeepEqual(g.principal, principal))
 	}
-	return asked || adapters.MayOverwrite(ctx, s.opts.Authorizer, principal, key)
+	return asked || putauth.MayOverwrite(ctx, s.opts.Authorizer, principal, key)
 }
 
 // errAuthorizationDenied is the answer of the authorization interceptors to a

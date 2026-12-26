@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
 	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/putauth"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
@@ -369,7 +370,7 @@ func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
 // atomically.
 func (h *Handler) storeObject(ctx context.Context, key, ref string, data io.Reader, metadata *common.Metadata) error {
 	principal, _ := ctx.Value(principalContextKey).(*adapters.Principal)
-	if adapters.MayOverwrite(ctx, h.authorizer, principal, key) {
+	if putauth.MayOverwrite(ctx, h.authorizer, principal, key) {
 		return objstore.PutWithMetadata(ctx, ref, data, metadata)
 	}
 	err := objstore.PutIfAbsent(ctx, ref, data, metadata)
