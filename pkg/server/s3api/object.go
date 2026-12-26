@@ -277,6 +277,7 @@ func (h *Handler) abort(req *request, err error) {
 		adapters.Field{Key: "bucket", Value: req.bucket},
 		adapters.Field{Key: "key", Value: req.key},
 		adapters.Field{Key: "error", Value: err.Error()})
+	h.auditRead(req, err)
 	panic(http.ErrAbortHandler)
 }
 
