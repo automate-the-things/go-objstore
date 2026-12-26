@@ -70,16 +70,23 @@ func (t Type) String() string {
 // was sealed. It is recorded in the sealed header.
 type Compression uint8
 
-// CompressionNone stores the plaintext as is. It is the only algorithm this
-// version implements.
-const CompressionNone Compression = 0
+const (
+	// CompressionNone stores the plaintext as is.
+	CompressionNone Compression = 0
+	// CompressionZstd compresses the plaintext with Zstandard (RFC 8878).
+	CompressionZstd Compression = 1
+)
 
 // String returns the algorithm's name.
 func (c Compression) String() string {
-	if c == CompressionNone {
+	switch c {
+	case CompressionNone:
 		return "none"
+	case CompressionZstd:
+		return "zstd"
+	default:
+		return "compression(" + strconv.Itoa(int(c)) + ")"
 	}
-	return "compression(" + strconv.Itoa(int(c)) + ")"
 }
 
 const (
@@ -89,13 +96,16 @@ const (
 	offType       = len(magic) + 1
 	offCompress   = len(magic) + 2
 
-	// Overhead is how many bytes a sealed object adds to its compressed
-	// plaintext: the header, the nonce and the tag.
+	// Overhead is how many bytes sealing adds to an object's payload: the
+	// header, the nonce and the tag. The payload is the plaintext after
+	// compression, so a sealed object's length gives the plaintext's length
+	// only with CompressionNone.
 	Overhead = headerSize + gcm.Overhead
 )
 
 // Seal compresses plaintext with c and seals it as an object of type t named
-// id. It fails with ErrUnknownType, ErrUnsupportedCompression, or
+// id. It fails with ErrUnknownType, ErrUnsupportedCompression, ErrTooLarge for
+// a plaintext over MaxDecompressed that is to be compressed, or
 // ErrKeysDestroyed after Close.
 func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte, error) {
 	const op = "seal"
@@ -132,7 +142,9 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 // Open authenticates and decrypts sealed as an object of type t named id, and
 // returns its decompressed plaintext. Anything that does not authenticate (a
 // wrong type, ID or key, or any altered byte) fails with ErrOpen; input too
-// short or in an unknown format fails with ErrMalformed.
+// short, in an unknown format or that does not decompress fails with
+// ErrMalformed; input that would decompress past MaxDecompressed fails with
+// ErrTooLarge.
 func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 	const op = "open"
 	key, err := k.keyFor(op, t)
@@ -174,18 +186,4 @@ func additionalData(op string, header, id []byte) ([]byte, error) {
 	ad = append(ad, header...)
 	ad = binary.BigEndian.AppendUint32(ad, n)
 	return append(ad, id...), nil
-}
-
-func compress(op string, c Compression, plaintext []byte) ([]byte, error) {
-	if c != CompressionNone {
-		return nil, newError(op, ErrUnsupportedCompression, nil)
-	}
-	return plaintext, nil
-}
-
-func decompress(op string, c Compression, payload []byte) ([]byte, error) {
-	if c != CompressionNone {
-		return nil, newError(op, ErrUnsupportedCompression, nil)
-	}
-	return payload, nil
 }

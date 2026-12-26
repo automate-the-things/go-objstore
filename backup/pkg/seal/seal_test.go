@@ -334,7 +334,7 @@ func TestRejects(t *testing.T) {
 	assertTyped(t, err, ErrUnknownType)
 	_, err = k.Open(Type(9), nil, nil)
 	assertTyped(t, err, ErrUnknownType)
-	_, err = k.Seal(TypePack, nil, Compression(1), nil)
+	_, err = k.Seal(TypePack, nil, Compression(2), nil)
 	assertTyped(t, err, ErrUnsupportedCompression)
 
 	sealed, _ := k.Seal(TypePack, nil, CompressionNone, []byte("x"))
@@ -353,7 +353,7 @@ func TestRejects(t *testing.T) {
 func TestStrings(t *testing.T) {
 	for want, s := range map[string]interface{ String() string }{
 		"pack": TypePack, "index": TypeIndex, "snapshot": TypeSnapshot, "config": TypeConfig, "mark": TypeMark, "type(7)": Type(7),
-		"none": CompressionNone, "compression(3)": Compression(3),
+		"none": CompressionNone, "zstd": CompressionZstd, "compression(3)": Compression(3),
 	} {
 		if s.String() != want {
 			t.Errorf("String() = %q, want %q", s.String(), want)
