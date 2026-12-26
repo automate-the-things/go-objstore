@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -114,6 +115,33 @@ func TestWrapUnwrapRoundTrip(t *testing.T) {
 	}
 	if string(again[:passphraseHeaderSize]) == string(wrapped[:passphraseHeaderSize]) {
 		t.Fatal("rewrap reused the salt")
+	}
+}
+
+// TestUnwrapsKeyOfEnclaveV0130 opens a data key that this package wrapped when
+// it was built with go-enclave v0.13.0-alpha. Do not regenerate the fixture: a
+// failure means that existing backups no longer open.
+func TestUnwrapsKeyOfEnclaveV0130(t *testing.T) {
+	t.Parallel()
+	text, err := os.ReadFile("testdata/wrapped-key-enclave-v0.13.0-alpha.hex")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	wrapped, err := hex.DecodeString(strings.TrimSpace(string(text)))
+	if err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	k, err := OpenDataKey(context.Background(), newProvider(t, testPassphrase), wrapped)
+	if err != nil {
+		t.Fatalf("OpenDataKey: %v", err)
+	}
+	defer func() {
+		if err := k.Close(); err != nil {
+			t.Errorf("Close: %v", err)
+		}
+	}()
+	if got, want := keyBytes(t, k.Handle()), bytes.Repeat([]byte{0x5a}, DataKeySize); !bytes.Equal(got, want) {
+		t.Fatalf("data key = %x, want %x", got, want)
 	}
 }
 

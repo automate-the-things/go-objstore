@@ -2,7 +2,10 @@ package gcm
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -37,6 +40,29 @@ func TestNewRoundTrip(t *testing.T) {
 	}
 	if again := aead.Seal(nil, nil, []byte("plaintext"), []byte("ad")); bytes.Equal(again[:12], sealed[:12]) {
 		t.Fatal("two seals drew the same nonce")
+	}
+}
+
+// TestOpensBlockOfEnclaveV0130 opens a block that this package sealed when it
+// was built with go-enclave v0.13.0-alpha. Do not regenerate the fixture: a
+// failure means that existing backups no longer open.
+func TestOpensBlockOfEnclaveV0130(t *testing.T) {
+	text, err := os.ReadFile("testdata/block-enclave-v0.13.0-alpha.hex")
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	sealed, err := hex.DecodeString(strings.TrimSpace(string(text)))
+	if err != nil {
+		t.Fatalf("decode fixture: %v", err)
+	}
+	aead, err := New(newKey(t, KeySize))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	const want = "a block sealed for the compatibility test"
+	got, err := aead.Open(nil, nil, sealed, []byte("block 1"))
+	if err != nil || string(got) != want {
+		t.Fatalf("Open = %q, %v, want %q", got, err, want)
 	}
 }
 
