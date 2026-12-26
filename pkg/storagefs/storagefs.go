@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -40,6 +41,9 @@ var (
 	ErrIsDirectory = errors.New("is a directory")
 	// ErrNotDirectory indicates the path is not a directory
 	ErrNotDirectory = errors.New("not a directory")
+	// ErrListingStalled indicates the backend reported more results but gave no
+	// new token to read them with
+	ErrListingStalled = errors.New("listing is truncated without a new page token")
 )
 
 // fileMetadata represents metadata stored for each file/directory
@@ -520,9 +524,26 @@ func (sfs *StorageFS) readDirEntries(name string) ([]fs.DirEntry, error) {
 		Delimiter: "/",
 	}
 
-	result, err := sfs.storage.ListWithOptions(context.Background(), opts)
-	if err != nil {
-		return nil, err
+	// Read every page before building entries, so that a subdirectory wins over
+	// a file of the same name even when the two are on different pages.
+	var (
+		commonPrefixes []string
+		objects        []*common.ObjectInfo
+	)
+	for {
+		result, err := sfs.storage.ListWithOptions(context.Background(), opts)
+		if err != nil {
+			return nil, err
+		}
+		commonPrefixes = append(commonPrefixes, result.CommonPrefixes...)
+		objects = append(objects, result.Objects...)
+		if !result.Truncated {
+			break
+		}
+		if result.NextToken == "" || result.NextToken == opts.ContinueFrom {
+			return nil, fmt.Errorf("%w: directory %q, token %q", ErrListingStalled, name, result.NextToken)
+		}
+		opts.ContinueFrom = result.NextToken
 	}
 
 	// Pre-allocate with reasonable capacity to reduce allocations
@@ -530,7 +551,7 @@ func (sfs *StorageFS) readDirEntries(name string) ([]fs.DirEntry, error) {
 	seen := make(map[string]bool, 50)
 
 	// Add subdirectories from CommonPrefixes
-	for _, commonPrefix := range result.CommonPrefixes {
+	for _, commonPrefix := range commonPrefixes {
 		// Remove trailing slash and get the directory name
 		dirPath := strings.TrimSuffix(commonPrefix, "/")
 		if dirPath == "" {
@@ -564,7 +585,7 @@ func (sfs *StorageFS) readDirEntries(name string) ([]fs.DirEntry, error) {
 	}
 
 	// Add files from Objects
-	for _, obj := range result.Objects {
+	for _, obj := range objects {
 		// Skip metadata files and directory markers
 		if strings.HasPrefix(obj.Key, metadataPrefix) || strings.HasSuffix(obj.Key, dirMarker) {
 			continue
