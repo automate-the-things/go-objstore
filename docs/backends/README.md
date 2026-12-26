@@ -1,6 +1,6 @@
 # Storage Backends
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-11-12
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-26
 > Conflicts with this document are defects. Fix them here first.
 
 go-objstore provides a unified interface for multiple storage backends, letting you switch between local storage and cloud providers with no code changes.
@@ -155,6 +155,20 @@ err := storage.Delete("path/to/file.txt")
 keys, err := storage.List("path/to/")
 ```
 
+### Differences between backends
+
+| Behavior | `local` | `memory` | `s3` | `gcs` | `azure` |
+|----------|---------|----------|------|-------|---------|
+| `PutWithMetadata` keeps the metadata | yes | yes | yes | no | no |
+| `Delete` of a missing key returns | `ErrKeyNotFound` | `ErrKeyNotFound` | nil | SDK error | SDK error |
+| `GetMetadata` of a missing key returns | `ErrMetadataNotFound` | `ErrMetadataNotFound` | `ErrKeyNotFound` | `ErrKeyNotFound` | `ErrKeyNotFound` |
+| A cancelled context matches `context.Canceled` | yes | yes | no | yes, but `GetMetadata` returns no error | yes |
+
+On `gcs` and `azure`, call `UpdateMetadata` after the write to store metadata.
+[Context Support](../architecture/storage-layer.md#context-support) and
+[Error Handling](../architecture/storage-layer.md#error-handling) have the
+details.
+
 ## Backend Selection Guide
 
 | Backend | Cost | Speed | Durability | Use Case |
@@ -212,7 +226,11 @@ defer reader.Close()
 
 ## Thread Safety
 
-All backend implementations are thread-safe and can be used concurrently from multiple goroutines.
+The object operations of every backend can be used concurrently from multiple
+goroutines once `Configure` has returned. `Configure` and the setters are not
+safe to call while the backend is in use, and one `*common.Metadata` must not be
+passed to concurrent calls. See
+[Thread Safety](../architecture/storage-layer.md#thread-safety) for each backend.
 
 ## Resource Cleanup
 
