@@ -369,7 +369,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	// Get file info for ETag (using modification time as simple ETag)
 	info, err := root.Stat(name)
 	if err == nil {
-		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
+		metadata.ETag = objectETag(info.ModTime(), size)
 	}
 
 	// Add at-rest encryption metadata if encrypted
@@ -537,7 +537,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	}
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
+	metadata.ETag = objectETag(info.ModTime(), info.Size())
 
 	return l.saveMetadata(key, metadata)
 }
@@ -778,8 +778,14 @@ func (l *Local) listedMetadata(key string) (*common.Metadata, error) {
 	return &common.Metadata{
 		Size:         info.Size(),
 		LastModified: info.ModTime(),
-		ETag:         fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size()),
+		ETag:         objectETag(info.ModTime(), info.Size()),
 	}, nil
+}
+
+// objectETag builds the ETag of an object from its write time in nanoseconds
+// and its size, so two writes within one second get different ETags.
+func objectETag(written time.Time, size int64) string {
+	return fmt.Sprintf("%d-%d", written.UnixNano(), size)
 }
 
 // Archive copies an object to another backend for archival.
@@ -1081,6 +1087,12 @@ func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode,
 	if err := tmp.Chmod(mode); err != nil {
 		return err
 	}
+
+	// The kernel may stamp files with a clock that ticks only every few
+	// milliseconds, and the ETag of an object is built from this time, so set
+	// it from the precise clock. A filesystem that refuses keeps its own time.
+	now := time.Now()
+	_ = root.Chtimes(tmpName, now, now)
 
 	// Flush file contents to stable storage before the rename so the data is
 	// durable, not just the directory entry.
