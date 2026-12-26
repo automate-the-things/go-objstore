@@ -19,29 +19,29 @@ GOSEC_VERSION=v2.30.0
 # gosec is built against this x/tools: the v0.49.0 its go.mod names cannot read
 # the export data (version 5) Go 1.27 writes, so every import fails to type-check.
 XTOOLS_VERSION=v0.53.0
-# golang.org/x/net for the same gosec build module: gosec's own requirement
-# (v0.61.0) is older than the release the toolchain image's trivy scan accepts.
+# golang.org/x/net for the build modules of gosec and trivy: the versions their
+# own go.mod files name (v0.61.0 and v0.62.0) are older than the release the
+# toolchain image's trivy scan accepts (v0.64.0, for CVE-2026-97044).
 # Raise with `go list -m golang.org/x/net@latest`; never below the x/net the
 # go.mod of x/tools at XTOOLS_VERSION requires (v0.63.0 for x/tools v0.53.0).
-XNET_VERSION=v0.63.0
+XNET_VERSION=v0.65.0
 # Raise with `go list -m golang.org/x/vuln@latest`.
 GOVULNCHECK_VERSION=v1.8.0
 # Raise with `go list -m github.com/rhysd/actionlint@latest`.
 ACTIONLINT_VERSION=v1.7.12
-#
-# trivy and shellcheck are release archives pinned by four SHA-256s each: the
-# archive per Linux arch and the binary inside it (see scripts/install-tools.sh).
-# Raise a version and all four of its hashes together, or not at all.
-#
-# trivy's archive hashes are from the release's trivy_0.77.0_checksums.txt.
+# trivy is built from source (see scripts/install-tools.sh): the released binary
+# of v0.77.0 carries vulnerabilities that are fixed upstream, in x/net v0.62.0
+# and the Go 1.27.4 standard library, and the toolchain image's own scan refuses
+# it. Go back to the release archive when a trivy release passes that scan.
+# Raise with `go list -m github.com/aquasecurity/trivy@latest`.
 TRIVY_VERSION=v0.77.0
-TRIVY_SHA256_LINUX_AMD64=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
-TRIVY_SHA256_LINUX_ARM64=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
-TRIVY_BIN_SHA256_LINUX_AMD64=ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37
-TRIVY_BIN_SHA256_LINUX_ARM64=e6534bc9ee81c177b0c780eb555fa738e76f5d3206a359ae3493f2c1b3721c2c
-# The shellcheck pin (actionlint runs it). Upstream publishes no checksums;
-# these are the SHA-256s of the v0.11.0 release archives and of the binaries
-# inside them, computed from the downloads.
+#
+# The shellcheck pin (actionlint runs it) is a release archive with four
+# SHA-256s: the archive per Linux arch and the binary inside it (see
+# scripts/install-tools.sh). Raise the version and all four hashes together, or
+# not at all. Upstream publishes no checksums; these are the SHA-256s of the
+# v0.11.0 release archives and of the binaries inside them, computed from the
+# downloads.
 SHELLCHECK_VERSION=v0.11.0
 SHELLCHECK_SHA256_LINUX_AMD64=8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198
 SHELLCHECK_SHA256_LINUX_ARM64=12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588
