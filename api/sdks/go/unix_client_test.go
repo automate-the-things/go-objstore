@@ -674,6 +674,42 @@ func TestUnixClient_TriggerReplication(t *testing.T) {
 	assert.Equal(t, int64(1024), result.BytesTotal)
 }
 
+// TestUnixClient_CountAboveInt32 proves that a count above the int32 range is
+// an error and never a negative number in the result.
+func TestUnixClient_CountAboveInt32(t *testing.T) {
+	const tooLarge = int64(2147483648)
+
+	apply := func(c *UnixClient) (any, error) { return c.ApplyPolicies(context.Background()) }
+	trigger := func(c *UnixClient) (any, error) { return c.TriggerReplication(context.Background(), nil) }
+
+	tests := []struct {
+		field string
+		call  func(*UnixClient) (any, error)
+	}{
+		{"policies_count", apply},
+		{"objects_processed", apply},
+		{"objects_synced", trigger},
+		{"objects_failed", trigger},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.field, func(t *testing.T) {
+			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) {
+				return map[string]any{tt.field: tooLarge}, nil
+			})
+
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+
+			result, err := tt.call(client)
+			var typeErr *json.UnmarshalTypeError
+			require.ErrorAs(t, err, &typeErr)
+			assert.Equal(t, tt.field, typeErr.Field)
+			assert.Nil(t, result)
+		})
+	}
+}
+
 // TestUnixClient_GetReplicationStatus exercises get_replication_status.
 func TestUnixClient_GetReplicationStatus(t *testing.T) {
 	_, sockPath := newUnixTestServer(t, func(method string, _ json.RawMessage) (any, error) {
