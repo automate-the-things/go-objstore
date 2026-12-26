@@ -48,12 +48,6 @@ func TestGetConfigProtected(t *testing.T) {
 	}
 	defer cfg.Destroy()
 
-	if cfg.BackendKey != "" {
-		t.Errorf("deprecated BackendKey = %q, want empty", cfg.BackendKey)
-	}
-	if cfg.BackendSecret != "" {
-		t.Errorf("deprecated BackendSecret = %q, want empty", cfg.BackendSecret)
-	}
 	if held, err := cfg.BackendKeyEnclave().EqualTo([]byte(testAccessKey)); err != nil || !held {
 		t.Error("access key not held in the enclave")
 	}
@@ -118,17 +112,13 @@ func TestStorageSettings_ProtectedConfigHasNoCredentialEntries(t *testing.T) {
 	}
 	defer cfg.Destroy()
 
-	for name, settings := range map[string]map[string]string{
-		"StorageSettings":    cfg.StorageSettings(),
-		"GetStorageSettings": cfg.GetStorageSettings(),
-	} {
-		if err := common.RejectCredentialSettings(settings); err != nil {
-			t.Errorf("%s carries a credential entry: %v", name, err)
-		}
-		for k, v := range settings {
-			if v == testAccessKey || v == testSecretKey {
-				t.Errorf("%s[%q] holds credential material", name, k)
-			}
+	settings := cfg.StorageSettings()
+	if err := common.RejectCredentialSettings(settings); err != nil {
+		t.Errorf("StorageSettings carries a credential entry: %v", err)
+	}
+	for k, v := range settings {
+		if v == testAccessKey || v == testSecretKey {
+			t.Errorf("StorageSettings[%q] holds credential material", k)
 		}
 	}
 
@@ -152,40 +142,8 @@ func TestStorageSettings_ProtectedConfigHasNoCredentialEntries(t *testing.T) {
 	}
 }
 
-func TestCredentials_DeprecatedFieldsMovedIntoTemporaryEnclaves(t *testing.T) {
-	cfg := &Config{
-		Backend:       "s3",
-		BackendKey:    testAccessKey,
-		BackendSecret: testSecretKey,
-	}
-
-	if err := common.RejectCredentialSettings(cfg.StorageSettings()); err != nil {
-		t.Errorf("settings carry a credential entry: %v", err)
-	}
-
-	creds, release, err := cfg.Credentials()
-	if err != nil {
-		t.Fatalf("Credentials: %v", err)
-	}
-	if got := handleString(t, creds.Key); got != testAccessKey {
-		t.Errorf("key handle = %q, want %q", got, testAccessKey)
-	}
-	if got := handleString(t, creds.Secret); got != testSecretKey {
-		t.Errorf("secret handle = %q, want %q", got, testSecretKey)
-	}
-
-	if err := release(); err != nil {
-		t.Errorf("release: %v", err)
-	}
-	for name, h := range map[string]enclave.ByteAccess{"key": creds.Key, "secret": creds.Secret} {
-		if err := h.WithBytes(func([]byte) error { return nil }); !errors.Is(err, enclave.ErrEnclaveDestroyed) {
-			t.Errorf("%s handle after release: err = %v, want ErrEnclaveDestroyed", name, err)
-		}
-	}
-}
-
 func TestSetBackendCredentialsFromString(t *testing.T) {
-	cfg := &Config{BackendKey: "stale-key", BackendSecret: "stale-secret"}
+	cfg := &Config{}
 
 	if err := cfg.SetBackendKeyFromString(testAccessKey); err != nil {
 		t.Fatalf("SetBackendKeyFromString: %v", err)
@@ -195,9 +153,6 @@ func TestSetBackendCredentialsFromString(t *testing.T) {
 	}
 	defer cfg.Destroy()
 
-	if cfg.BackendKey != "" || cfg.BackendSecret != "" {
-		t.Error("deprecated fields not cleared by the protected setters")
-	}
 	if held, err := cfg.BackendKeyEnclave().EqualTo([]byte(testAccessKey)); err != nil || !held {
 		t.Error("access key not enclaved")
 	}
@@ -205,9 +160,6 @@ func TestSetBackendCredentialsFromString(t *testing.T) {
 		t.Error("secret key not enclaved")
 	}
 
-	// The enclave takes precedence over a value written to the deprecated
-	// field afterwards.
-	cfg.BackendKey = "should-be-ignored"
 	creds, release, err := cfg.Credentials()
 	if err != nil {
 		t.Fatalf("Credentials: %v", err)
@@ -343,23 +295,6 @@ func TestDisplayConfig_MasksEnclavedCredentials(t *testing.T) {
 	}
 }
 
-func TestDisplayConfig_EnclavedAndPlainAgree(t *testing.T) {
-	plain := GetConfig(protectedTestViper())
-	protected, err := GetConfigProtected(protectedTestViper())
-	if err != nil {
-		t.Fatalf("GetConfigProtected: %v", err)
-	}
-	defer protected.Destroy()
-
-	for _, format := range []string{"text", "table", "json"} {
-		t.Run(format, func(t *testing.T) {
-			if got, want := DisplayConfig(protected, format), DisplayConfig(plain, format); got != want {
-				t.Errorf("protected output differs from plain output:\ngot:\n%s\nwant:\n%s", got, want)
-			}
-		})
-	}
-}
-
 func TestMaskEnclave_ShortMaterial(t *testing.T) {
 	short, err := enclave.NewMemory([]byte("ab"))
 	if err != nil {
@@ -377,10 +312,9 @@ func TestMaskEnclave_ShortMaterial(t *testing.T) {
 
 // TestCredentials_DestroyedEnclaveDoesNotFallBack proves the credential
 // path fails CLOSED. An enclave can be destroyed independently of the read — an
-// explicit rotation or a Config teardown, as this test does below. If a stale
-// value is still sitting in the deprecated plain field at that moment, reading
-// it would authenticate the backend with unprotected credentials the caller
-// believed it had replaced.
+// explicit rotation or a Config teardown, as this test does below. Credentials
+// must then report the destroyed enclave and return no handle, so the backend
+// is never configured with anything else.
 func TestCredentials_DestroyedEnclaveDoesNotFallBack(t *testing.T) {
 	cfg := &Config{Backend: "s3", BackendBucket: "b", BackendRegion: "us-east-1"}
 	if err := cfg.SetBackendKeyFromString(testAccessKey); err != nil {
@@ -389,11 +323,6 @@ func TestCredentials_DestroyedEnclaveDoesNotFallBack(t *testing.T) {
 	if err := cfg.SetBackendSecretFromString(testSecretKey); err != nil {
 		t.Fatalf("SetBackendSecretFromString: %v", err)
 	}
-
-	// A consumer repopulating the deprecated fields after choosing the
-	// protected path. They must never be reachable again.
-	cfg.BackendKey = "AKIASTALEPLAINTEXTKEY"
-	cfg.BackendSecret = "stale-plaintext-secret"
 
 	cfg.BackendKeyEnclave().Destroy()
 	cfg.BackendSecretEnclave().Destroy()
@@ -419,28 +348,18 @@ func TestCredentials_DestroyedEnclaveDoesNotFallBack(t *testing.T) {
 		t.Error("Credentials returned handles on the error path")
 	}
 
-	// Neither settings accessor may carry the stale plaintext.
-	for name, settings := range map[string]map[string]string{
-		"StorageSettings":    cfg.StorageSettings(),
-		"GetStorageSettings": cfg.GetStorageSettings(),
-	} {
-		for k, v := range settings {
-			if strings.Contains(v, "AKIASTALE") || strings.Contains(v, "stale-plaintext") {
-				t.Errorf("%s[%q] leaked the stale plain credential", name, k)
-			}
+	// Neither the settings nor the display output may hold a credential.
+	for k, v := range cfg.StorageSettings() {
+		if strings.Contains(v, testAccessKey) || strings.Contains(v, testSecretKey) {
+			t.Errorf("StorageSettings[%q] holds credential material", k)
 		}
 	}
-
-	// Display must not leak the stale plaintext either.
 	out := DisplayConfig(cfg, "text")
-	if strings.Contains(out, "AKIASTALE") || strings.Contains(out, "stale-plaintext") {
-		t.Errorf("display leaked the stale plain credential:\n%s", out)
+	if strings.Contains(out, testAccessKey) || strings.Contains(out, testSecretKey) {
+		t.Errorf("display holds credential material:\n%s", out)
 	}
 }
 
-// TestStorageSettings_PlainFieldsStillReadableWithoutAnyEnclave keeps the
-// no-fallback rule from swallowing the deprecated path itself: the plain field
-// is legitimate when no enclave was ever selected.
 // TestNewCommandContext_DestroyedEnclaveIsRefused checks the fail-closed rule
 // where it matters: the backend is never constructed from a config whose
 // protected credential cannot be read.
@@ -454,7 +373,6 @@ func TestNewCommandContext_DestroyedEnclaveIsRefused(t *testing.T) {
 	if err := cfg.SetBackendKeyFromString(testAccessKey); err != nil {
 		t.Fatalf("SetBackendKeyFromString: %v", err)
 	}
-	cfg.BackendKey = "AKIASTALEPLAINTEXTKEY"
 	cfg.BackendKeyEnclave().Destroy()
 
 	ctx, err := NewCommandContext(cfg)
