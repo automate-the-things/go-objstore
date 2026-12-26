@@ -30,6 +30,12 @@ other permissions, or from standard input with --passphrase-stdin. It is never
 taken from an argument or the environment.
 `
 
+const guardHelp = `
+Before it reads the repository, the command lists the server's lifecycle
+policies, and fails if a delete or archive policy covers the repository or if
+they cannot be listed. Only prune may remove a repository's objects.
+`
+
 const initHelp = `Usage: objstore-backup init [flags]
 
 Create a repository: a new random data key, wrapped under a key derived from
@@ -59,7 +65,7 @@ const verifyHelp = `Usage: objstore-backup verify [flags] [<snapshot>...]
 
 Check every index, pack and chunk, and the files of the named snapshots (all
 snapshots by default), without writing files. Exits 3 if problems are found.
-` + connHelp
+` + guardHelp + connHelp
 
 const pruneHelp = `Usage: objstore-backup prune [flags]
 
@@ -74,12 +80,15 @@ Prune deletes objects, so it needs a delete-capable identity, which the
 backup identity must not be. It connects with its own settings, the
 --prune-* flags (--prune-address, --prune-token-file, ...), and does not
 take the backup identity's. --repo and the passphrase are the repository's.
-`
+` + guardHelp
 
 // repoOpts are the flags of a command that runs as the backup identity.
 type repoOpts struct {
 	conn connFlags
 	repo repoFlags
+	// guarded refuses a repository under a lifecycle policy, before any of it
+	// is read.
+	guarded bool
 }
 
 func (o *repoOpts) register(fs *flag.FlagSet) {
@@ -110,16 +119,34 @@ func (e *env) connect(ctx context.Context, conn *connFlags, rf *repoFlags, itera
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg, err := conn.config()
-	if err != nil {
-		return nil, nil, errors.Join(err, p.Close())
-	}
-	st, closer, err := e.open(ctx, cfg)
+	st, closer, err := e.dial(ctx, conn)
 	if err != nil {
 		return nil, nil, errors.Join(err, p.Close())
 	}
 	return &session{provider: p, closer: closer}, st, nil
 }
+
+// dial connects with conn.
+func (e *env) dial(ctx context.Context, conn *connFlags) (store.PruneStore, func() error, error) {
+	cfg, err := conn.config()
+	if err != nil {
+		return nil, nil, err
+	}
+	return e.open(ctx, cfg)
+}
+
+// guard fails if a lifecycle policy of the server deletes or archives objects
+// of the repository under prefix, or if the policies cannot be listed.
+func guard(ctx context.Context, st store.Store, prefix string) error {
+	l, ok := st.(store.PolicyLister)
+	if !ok {
+		return errNoPolicies
+	}
+	return store.CheckPolicies(ctx, l, prefix)
+}
+
+// errNoPolicies means the store cannot say which lifecycle policies apply.
+var errNoPolicies = errors.New("the lifecycle policies could not be read: the store cannot list them")
 
 // withRepo opens the repository as the backup identity, calls fn and
 // closes everything. fn returns the exit code and an error to print.
@@ -127,6 +154,11 @@ func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r 
 	s, st, err := e.connect(ctx, &o.conn, &o.repo, 0)
 	if err != nil {
 		return e.fail(name, err)
+	}
+	if o.guarded {
+		if err := guard(ctx, st, o.repo.repo); err != nil {
+			return e.fail(name, errors.Join(err, s.close()))
+		}
 	}
 	r, err := repo.Open(ctx, st, o.repo.repo, s.provider)
 	if err != nil {
@@ -406,7 +438,7 @@ type verifyReport struct {
 func cmdVerify(ctx context.Context, e *env, args []string) int {
 	const name = "verify"
 	fs := newFlags(name)
-	var o repoOpts
+	o := repoOpts{guarded: true}
 	o.register(fs)
 	asJSON := fs.Bool("json", false, "print the report as JSON")
 	pos, code, ok := e.parse(name, verifyHelp, fs, args, 0, -1)
@@ -522,6 +554,9 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 	s, st, err := e.connect(ctx, &conn, &rf, 0)
 	if err != nil {
 		return e.fail(name, err)
+	}
+	if err := guard(ctx, st, rf.repo); err != nil {
+		return e.fail(name, errors.Join(err, s.close()))
 	}
 	pr, err := prune.Open(ctx, st, rf.repo, s.provider)
 	if err != nil {

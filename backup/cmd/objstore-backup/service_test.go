@@ -289,6 +289,60 @@ func TestServiceCommand(t *testing.T) {
 	}
 }
 
+func TestServicePolicies(t *testing.T) {
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	config := h.serviceConfig(src, `, "prune": {"connection": {"address": "prune.example:9000"}, "keep_last": 1}`)
+	path := h.file("c.json", config, 0o600)
+	backupOnly := h.file("backup-only.json", h.serviceConfig(src, ""), 0o600)
+
+	// --check connects as each identity, and reads nothing of the repository.
+	h.configs = nil
+	h.must(exitOK, "service", "--config", path, "--check")
+	h.must(exitOK, "service", "--config", backupOnly, "--check")
+	var addrs []string
+	for _, c := range h.configs {
+		addrs = append(addrs, c.Address)
+	}
+	if want := "backup.example:9000 prune.example:9000 backup.example:9000"; strings.Join(addrs, " ") != want {
+		t.Errorf("--check connected to %v, want %s", addrs, want)
+	}
+
+	checkFails := func(what string, wants ...string) {
+		t.Helper()
+		code, out, errOut := h.run("", "service", "--config", path, "--check")
+		if code != exitFailure || out != "" {
+			t.Errorf("%s: --check = %d, stdout %q", what, code, out)
+		}
+		for _, want := range wants {
+			if !strings.Contains(errOut, want) {
+				t.Errorf("%s: --check stderr %q does not contain %q", what, errOut, want)
+			}
+		}
+	}
+	h.openErr = errors.New("connection refused")
+	checkFails("no server", "backup connection: connection refused", "prune connection: connection refused")
+	h.openErr = nil
+	h.st.SetPolicies(nil, errors.New("permission denied"))
+	checkFails("listing fails", "backup connection: the lifecycle policies", "prune connection: the lifecycle policies")
+	h.st.SetPolicies([]store.Policy{{ID: "cold", Prefix: "hosts/", Action: store.ActionArchive}}, nil)
+	checkFails("archive", `policy "cold" (action archive, prefix "hosts/")`)
+	h.st.SetPolicies([]store.Policy{{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete}}, nil)
+	checkFails("delete", `policy "expire" (action delete, prefix "hosts/a/")`)
+
+	// The service still backs up, but its prune is refused and removes nothing.
+	removes := 0
+	code, logs := h.serviceRun(config, func(run int) bool { return run == 2 }, &removes)
+	failed := pick(logs, "run failed")
+	if code != exitOK || len(failed) != 2 || len(pick(logs, "snapshot saved")) != 2 || len(pick(logs, "prune finished")) != 0 {
+		t.Fatalf("service = %d, logs %v", code, logs)
+	}
+	if removes != 0 || !strings.Contains(fmt.Sprint(failed), `policy "expire"`) {
+		t.Errorf("%d removals, failed runs %v", removes, failed)
+	}
+}
+
 func TestSecretFileAccess(t *testing.T) {
 	h := newHarness(t)
 	if _, err := readSecretFile(h.dir); !errors.Is(err, errSecretMode) {

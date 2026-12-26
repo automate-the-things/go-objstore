@@ -32,14 +32,18 @@ With source_snapshot set, each run reads the sources from snapshots of their
 volumes and removes them after; leftovers of an interrupted run are removed
 at start and before each run.
 
---check loads and checks the configuration file and exits.
+--check loads and checks the configuration file, connects with the backup
+connection and, if there is a prune section, the prune connection, and lists
+the server's lifecycle policies through each. It fails if a delete or archive
+policy covers the repository or if the policies cannot be listed. It reads and
+changes nothing in the repository, and exits.
 `
 
 func cmdService(ctx context.Context, e *env, args []string) int {
 	const name = "service"
 	fs := newFlags(name)
 	path := fs.String("config", "", "configuration file (required)")
-	check := fs.Bool("check", false, "check the configuration file and exit")
+	check := fs.Bool("check", false, "check the configuration file, the connections and the server's lifecycle policies, and exit")
 	if _, code, ok := e.parse(name, serviceHelp, fs, args, 0, 0); !ok {
 		return code
 	}
@@ -51,6 +55,9 @@ func cmdService(ctx context.Context, e *env, args []string) int {
 		return e.fail(name, err)
 	}
 	if *check {
+		if err := e.checkServers(ctx, cfg); err != nil {
+			return e.fail(name, err)
+		}
 		fmt.Fprintf(e.stdout, "configuration %s is valid: %d sources, %s\n", *path, len(cfg.sources), cfg.schedule)
 		return exitOK
 	}
@@ -65,6 +72,26 @@ func cmdService(ctx context.Context, e *env, args []string) int {
 		return e.fail(name, err)
 	}
 	return exitOK
+}
+
+// checkServers connects as the backup identity and, if the service prunes, as
+// the prune identity, and guards the repository through each connection.
+func (e *env) checkServers(ctx context.Context, cfg *serviceConfig) error {
+	check := func(what string, conn *connFlags) error {
+		st, closer, err := e.dial(ctx, conn)
+		if err != nil {
+			return fmt.Errorf("%s connection: %w", what, err)
+		}
+		if err := errors.Join(guard(ctx, st, cfg.repo.repo), closer()); err != nil {
+			return fmt.Errorf("%s connection: %w", what, err)
+		}
+		return nil
+	}
+	err := check("backup", &cfg.conn)
+	if cfg.prune != nil {
+		err = errors.Join(err, check("prune", &cfg.prune.conn))
+	}
+	return err
 }
 
 // logWriter is where the service logs: the log file if one is set, which
@@ -193,6 +220,9 @@ func (e *env) pruneOnce(ctx context.Context, cfg *serviceConfig, log *slog.Logge
 	s, st, err := e.connect(ctx, &cfg.prune.conn, &cfg.repo, 0)
 	if err != nil {
 		return err
+	}
+	if err := guard(ctx, st, cfg.repo.repo); err != nil {
+		return errors.Join(err, s.close())
 	}
 	pr, err := prune.Open(ctx, st, cfg.repo.repo, s.provider)
 	if err != nil {
