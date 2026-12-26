@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -228,7 +229,7 @@ func requireNoTempFiles(t *testing.T, dir string) {
 	t.Helper()
 	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && strings.HasPrefix(d.Name(), tmpFilePrefix) &&
-			d.Name() != common.StoreLockName && d.Name() != archiveLockName {
+			!slices.Contains([]string{common.StoreLockName, archiveLockName, archiveIDName}, d.Name()) {
 			t.Errorf("temporary file left: %s", path)
 		}
 		return err
