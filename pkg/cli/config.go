@@ -29,28 +29,10 @@ import (
 
 // Config holds the CLI configuration settings.
 type Config struct {
-	Backend       string
-	BackendPath   string
-	BackendBucket string
-	BackendRegion string
-	// BackendKey is the backend access key identifier.
-	//
-	// Deprecated: BackendKey holds credential material in an ordinary Go
-	// string, which is immutable and therefore cannot be zeroized — it stays
-	// readable in the heap until the garbage collector happens to reuse the
-	// memory, and is pageable to swap and visible in a core dump throughout.
-	// Use GetConfigProtected or SetBackendKeyEnclave, which hold the
-	// credential in a locked, zeroized memory enclave ([enclave.ByteAccess]). This field
-	// remains for compatibility and is removed in the next major version;
-	// when both are set, the enclave wins.
-	BackendKey string
-
-	// BackendSecret is the backend secret access key.
-	//
-	// Deprecated: same reasoning as BackendKey. Use GetConfigProtected or
-	// SetBackendSecretEnclave.
-	BackendSecret string
-
+	Backend        string
+	BackendPath    string
+	BackendBucket  string
+	BackendRegion  string
 	BackendURL     string
 	OutputFormat   string
 	Server         string // Server URL for remote operations (e.g., http://localhost:8080)
@@ -70,8 +52,7 @@ type Config struct {
 	// backendKeyEnclave and backendSecretEnclave hold the backend credentials
 	// in locked, zeroized memory. They are unexported so the credentials can
 	// only be reached through the enclave API, never copied out of the struct
-	// by a consumer, and they take precedence over the deprecated plain
-	// fields above wherever this package reads a credential.
+	// by a consumer.
 	backendKeyEnclave    enclave.ByteAccess
 	backendSecretEnclave enclave.ByteAccess
 }
@@ -116,38 +97,10 @@ func InitConfig(cfgFile string) (*viper.Viper, error) {
 	return v, nil
 }
 
-// GetConfig extracts the configuration from Viper into a Config struct.
-//
-// The backend credentials are placed in the deprecated plain-string
-// BackendKey and BackendSecret fields, where they cannot be zeroized. Prefer
-// GetConfigProtected, which puts them in locked memory instead. This function
-// remains for compatibility and keeps its current behavior.
-func GetConfig(v *viper.Viper) *Config {
-	return &Config{
-		Backend:        v.GetString("backend"),
-		BackendPath:    v.GetString("backend-path"),
-		BackendBucket:  v.GetString("backend-bucket"),
-		BackendRegion:  v.GetString("backend-region"),
-		BackendKey:     v.GetString("backend-key"),
-		BackendSecret:  v.GetString("backend-secret"),
-		BackendURL:     v.GetString("backend-url"),
-		OutputFormat:   v.GetString("output-format"),
-		Server:         v.GetString("server"),
-		ServerProtocol: v.GetString("server-protocol"),
-
-		ArchiveVaultName: v.GetString("archive-vault-name"),
-		ArchiveRegion:    v.GetString("archive-region"),
-	}
-}
-
 // GetConfigProtected extracts the configuration from Viper into a Config
-// struct, holding the backend credentials in locked, zeroized memory instead
-// of in the deprecated plain-string fields, which are left empty.
-//
-// This is the protected replacement for GetConfig. The returned Config owns
-// the enclaves; call [Config.Destroy] when it is no longer needed. Every
-// reader in this package prefers the enclaves, so display and backend
-// settings behave identically either way.
+// struct, holding the backend credentials in locked, zeroized memory. The
+// returned Config owns the enclaves; call [Config.Destroy] when it is no longer
+// needed.
 //
 // What this protects, precisely: custody of the credential inside this
 // package. It is NOT protection end to end, and callers should not treat it
@@ -164,15 +117,26 @@ func GetConfig(v *viper.Viper) *Config {
 //
 // Between those two boundaries the credential lives only in locked, zeroized
 // memory, and is never held as a plain string in a struct for the process
-// lifetime — which is what the deprecated BackendKey/BackendSecret fields did.
+// lifetime.
 func GetConfigProtected(v *viper.Viper) (*Config, error) {
-	cfg := GetConfig(v)
+	cfg := &Config{
+		Backend:        v.GetString("backend"),
+		BackendPath:    v.GetString("backend-path"),
+		BackendBucket:  v.GetString("backend-bucket"),
+		BackendRegion:  v.GetString("backend-region"),
+		BackendURL:     v.GetString("backend-url"),
+		OutputFormat:   v.GetString("output-format"),
+		Server:         v.GetString("server"),
+		ServerProtocol: v.GetString("server-protocol"),
 
-	// Both setters clear the plain field they read from.
-	if err := cfg.SetBackendKeyFromString(cfg.BackendKey); err != nil {
+		ArchiveVaultName: v.GetString("archive-vault-name"),
+		ArchiveRegion:    v.GetString("archive-region"),
+	}
+
+	if err := cfg.SetBackendKeyFromString(v.GetString("backend-key")); err != nil {
 		return nil, errors.Join(err, cfg.Destroy())
 	}
-	if err := cfg.SetBackendSecretFromString(cfg.BackendSecret); err != nil {
+	if err := cfg.SetBackendSecretFromString(v.GetString("backend-secret")); err != nil {
 		return nil, errors.Join(err, cfg.Destroy())
 	}
 
@@ -180,31 +144,28 @@ func GetConfigProtected(v *viper.Viper) (*Config, error) {
 }
 
 // SetBackendKeyEnclave sets the backend access key from a locked memory
-// enclave and clears the deprecated plain field. The Config TAKES OWNERSHIP of
-// the enclave; any previously held one is destroyed. e is installed whatever
-// the result: the error is the replaced enclave's release report.
+// enclave. The Config TAKES OWNERSHIP of the enclave; any previously held one
+// is destroyed. e is installed whatever the result: the error is the replaced
+// enclave's release report.
 func (c *Config) SetBackendKeyEnclave(e enclave.ByteAccess) error {
 	var err error
 	if c.backendKeyEnclave != nil && c.backendKeyEnclave != e {
 		err = c.backendKeyEnclave.Destroy()
 	}
 	c.backendKeyEnclave = e
-	c.BackendKey = ""
 	return err
 }
 
 // SetBackendSecretEnclave sets the backend secret access key from a locked
-// memory enclave and clears the deprecated plain field. The Config TAKES
-// OWNERSHIP of the enclave; any previously held one is destroyed. e is
-// installed whatever the result: the error is the replaced enclave's release
-// report.
+// memory enclave. The Config TAKES OWNERSHIP of the enclave; any previously
+// held one is destroyed. e is installed whatever the result: the error is the
+// replaced enclave's release report.
 func (c *Config) SetBackendSecretEnclave(e enclave.ByteAccess) error {
 	var err error
 	if c.backendSecretEnclave != nil && c.backendSecretEnclave != e {
 		err = c.backendSecretEnclave.Destroy()
 	}
 	c.backendSecretEnclave = e
-	c.BackendSecret = ""
 	return err
 }
 
@@ -237,21 +198,19 @@ func (c *Config) SetBackendSecretFromString(secret string) error {
 }
 
 // BackendKeyEnclave returns the enclave holding the backend access key, or
-// nil when the credential came from the deprecated plain field.
+// nil when no access key is configured.
 func (c *Config) BackendKeyEnclave() enclave.ByteAccess {
 	return c.backendKeyEnclave
 }
 
 // BackendSecretEnclave returns the enclave holding the backend secret access
-// key, or nil when the credential came from the deprecated plain field.
+// key, or nil when no secret key is configured.
 func (c *Config) BackendSecretEnclave() enclave.ByteAccess {
 	return c.backendSecretEnclave
 }
 
 // Destroy zeroizes the credentials this Config owns. It is idempotent, safe on
-// a nil *Config, and safe to defer. The deprecated plain-string fields are
-// cleared as well, though a Go string cannot actually be wiped — that is
-// precisely why they are deprecated.
+// a nil *Config, and safe to defer.
 //
 // The error joins both enclaves' release reports. The material is wiped
 // whatever they say, and a discarded error loses nothing: the next
@@ -269,92 +228,66 @@ func (c *Config) Destroy() error {
 		secretErr = c.backendSecretEnclave.Destroy()
 	}
 	c.backendSecretEnclave = nil
-	c.BackendKey = ""
-	c.BackendSecret = ""
 	return errors.Join(keyErr, secretErr)
 }
 
 // Credentials returns the backend credentials as protected-memory handles for
 // [common.Storage.Configure], plus a release func the caller must call once the
-// backend is configured. No credential is ever copied into a string or a
-// settings map.
+// backend is configured. The handles are the Config's own enclaves, which
+// [Config.Destroy] wipes, so the release func has nothing to destroy and
+// returns nil. No credential is ever copied into a string or a settings map.
 //
-// Once an enclave has been selected for a credential it is the ONLY source: a
-// destroyed enclave fails closed with a [*CredentialUnavailableError] rather
-// than falling back to the deprecated plain field. An enclave can be destroyed
+// The enclave is the ONLY source of a credential: a destroyed enclave fails
+// closed with a [*CredentialUnavailableError]. An enclave can be destroyed
 // independently of this call — a rotation or a Config teardown elsewhere — so
-// authenticating with whatever stale plaintext happened to be left in
-// BackendKey at that moment would be a fail-open. The deprecated plain field is
-// read only when no enclave was ever set; it is then moved into a temporary
-// enclave that the release func destroys. A credential that is not configured
-// is left nil, so the backend uses the SDK's default credential chain.
+// reporting it as not configured would let the backend authenticate with other
+// credentials. A credential that is not configured is left nil, so the backend
+// uses the SDK's default credential chain.
 func (c *Config) Credentials() (common.Credentials, func() error, error) {
-	var temp []enclave.ByteAccess
-	release := func() error {
-		var errs []error
-		for _, h := range temp {
-			errs = append(errs, h.Destroy())
-		}
-		return errors.Join(errs...)
-	}
+	release := func() error { return nil }
 
-	resolve := func(name string, protected enclave.ByteAccess, plain string) (enclave.ByteAccess, error) {
-		if protected != nil {
-			if err := protected.WithBytes(func([]byte) error { return nil }); err != nil {
-				return nil, &CredentialUnavailableError{Credential: name, Err: err}
-			}
-			return protected, nil
-		}
-		if plain == "" {
+	resolve := func(name string, protected enclave.ByteAccess) (enclave.ByteAccess, error) {
+		if protected == nil {
 			return nil, nil
 		}
-		h, err := enclave.NewMemory([]byte(plain))
-		if err != nil {
+		if err := protected.WithBytes(func([]byte) error { return nil }); err != nil {
 			return nil, &CredentialUnavailableError{Credential: name, Err: err}
 		}
-		temp = append(temp, h)
-		return h, nil
+		return protected, nil
 	}
 
-	key, err := resolve("backend access key", c.backendKeyEnclave, c.BackendKey)
+	key, err := resolve("backend access key", c.backendKeyEnclave)
 	if err != nil {
-		return common.Credentials{}, func() error { return nil }, errors.Join(err, release())
+		return common.Credentials{}, release, err
 	}
-	secret, err := resolve("backend secret key", c.backendSecretEnclave, c.BackendSecret)
+	secret, err := resolve("backend secret key", c.backendSecretEnclave)
 	if err != nil {
-		return common.Credentials{}, func() error { return nil }, errors.Join(err, release())
+		return common.Credentials{}, release, err
 	}
 	return common.Credentials{Key: key, Secret: secret}, release, nil
 }
 
 // hasBackendKey reports whether a backend access key is configured, without
 // materializing it. An enclave that has been destroyed still counts as
-// configured, so that reading it reports the failure instead of silently
-// selecting the deprecated plain field.
+// configured, so that reading it reports the failure.
 func (c *Config) hasBackendKey() bool {
-	return c.backendKeyEnclave != nil || c.BackendKey != ""
+	return c.backendKeyEnclave != nil
 }
 
 // hasBackendSecret reports whether a backend secret access key is configured,
 // without materializing it. Same rule as hasBackendKey.
 func (c *Config) hasBackendSecret() bool {
-	return c.backendSecretEnclave != nil || c.BackendSecret != ""
+	return c.backendSecretEnclave != nil
 }
 
 // maskedBackendKey renders the backend access key for display.
 func (c *Config) maskedBackendKey() string {
-	if c.backendKeyEnclave != nil {
-		return maskEnclave(c.backendKeyEnclave)
-	}
-	return maskSecret(c.BackendKey)
+	return maskEnclave(c.backendKeyEnclave)
 }
 
 // maskedBackendSecret renders the backend secret access key for display.
 func (c *Config) maskedBackendSecret() string {
-	if c.backendSecretEnclave != nil {
-		return maskEnclave(c.backendSecretEnclave)
-	}
-	return maskSecret(c.BackendSecret)
+	return maskEnclave(c.backendSecretEnclave)
 }
 
 // StorageSettings converts Config to the plain settings map of a storage
@@ -362,21 +295,6 @@ func (c *Config) maskedBackendSecret() string {
 // protected-memory handles [Config.Credentials] returns, so no credential is
 // ever an ordinary Go string that cannot be wiped.
 func (c *Config) StorageSettings() map[string]string {
-	return c.storageSettingsWithoutCredentials()
-}
-
-// GetStorageSettings converts Config to storage backend settings map.
-//
-// Deprecated: use StorageSettings. The two are identical; neither carries a
-// credential.
-func (c *Config) GetStorageSettings() map[string]string {
-	return c.StorageSettings()
-}
-
-// storageSettingsWithoutCredentials builds every backend setting that is not a
-// credential. The two callers differ only in how they report a credential they
-// cannot read, so the rest is shared here.
-func (c *Config) storageSettingsWithoutCredentials() map[string]string {
 	settings := make(map[string]string)
 
 	// Add non-empty settings
@@ -531,16 +449,8 @@ func formatConfigJSON(cfg *Config) string {
 	return result
 }
 
-// maskSecret masks sensitive information, showing only first 4 characters.
-func maskSecret(s string) string {
-	if len(s) < 5 {
-		return "****"
-	}
-	return s[:4] + "****"
-}
-
 // maskEnclave masks material held in a locked enclave for display. Only the
-// leading bytes maskSecret would reveal are copied out, so displaying a
+// first four bytes, which the output shows, are copied out, so displaying a
 // credential never materializes the whole of it in unprotected memory. The
 // copy is taken through WithBytes, so a concurrent Destroy waits rather than
 // unmapping the pages mid-read. A destroyed enclave masks completely.
