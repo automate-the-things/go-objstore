@@ -23,6 +23,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 // Error variables
@@ -81,7 +83,6 @@ func newStorageFile(fs *StorageFS, name string, flag int, perm os.FileMode) (*St
 	// Alternative: readMode := accMode != os.O_WRONLY
 
 	create := flag&os.O_CREATE != 0
-	append := flag&os.O_APPEND != 0
 	trunc := flag&os.O_TRUNC != 0
 
 	// For read mode, try to get existing file
@@ -110,22 +111,32 @@ func newStorageFile(fs *StorageFS, name string, flag int, perm os.FileMode) (*St
 			}
 		}
 	} else if writeMode {
-		// Write-only mode
-		if append || (create && !trunc) {
-			// Try to get existing content for append or create without truncate
+		// Write-only mode. Close and Sync write the whole buffer over the object,
+		// so the existing content is loaded unless O_TRUNC is set.
+		f.buf = new(bytes.Buffer)
+		if trunc {
+			if !create {
+				exists, err := fs.fileExists(name)
+				if err != nil {
+					return nil, err
+				}
+				if !exists {
+					return nil, os.ErrNotExist
+				}
+			}
+		} else {
 			data, err := fs.storage.Get(name)
-			if err == nil {
+			switch {
+			case err == nil:
 				defer func() { _ = data.Close() }()
-				f.buf = new(bytes.Buffer)
 				if _, err := io.Copy(f.buf, data); err != nil {
 					return nil, err
 				}
-			} else {
-				f.buf = new(bytes.Buffer)
+			case !isNotFoundError(err):
+				return nil, err
+			case !create:
+				return nil, os.ErrNotExist
 			}
-		} else {
-			// Create new or truncate
-			f.buf = new(bytes.Buffer)
 		}
 	}
 
@@ -145,6 +156,7 @@ func isNotFoundError(err error) bool {
 		return false
 	}
 	return errors.Is(err, os.ErrNotExist) ||
+		errors.Is(err, common.ErrKeyNotFound) ||
 		err.Error() == "key not found"
 }
 
