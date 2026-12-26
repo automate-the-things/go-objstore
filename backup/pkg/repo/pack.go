@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
@@ -102,10 +103,14 @@ func (p *Packer) Add(ctx context.Context, id seal.ID, data []byte) error {
 			return err
 		}
 	}
+	length, err := conv.Uint32(len(blob))
+	if err != nil {
+		return newError("pack chunk", "", ErrCorrupt, err)
+	}
 	p.pending = append(p.pending, Entry{
 		Chunk:  id,
 		Offset: uint64(len(p.buf)),
-		Length: uint32(len(blob)), //nolint:gosec // a chunk is at most chunker.MaxMax bytes
+		Length: length,
 	})
 	p.buf = append(p.buf, blob...)
 	p.held[id] = true
@@ -137,12 +142,20 @@ func (p *Packer) Flush(ctx context.Context) error {
 	for i := range p.pending {
 		p.pending[i].Pack = packID
 	}
-	trailer, err := p.r.keys.Seal(seal.TypePack, trailerAD(packID), seal.CompressionNone, encodeTrailer(p.pending))
+	plain, err := encodeTrailer(p.pending)
+	if err != nil {
+		return newError(op, "", ErrCorrupt, err)
+	}
+	trailer, err := p.r.keys.Seal(seal.TypePack, trailerAD(packID), seal.CompressionNone, plain)
 	if err != nil {
 		return fromSeal(op, "", err)
 	}
+	trailerLen, err := conv.Uint32(len(trailer))
+	if err != nil {
+		return newError(op, "", ErrCorrupt, err)
+	}
 	data := append(p.buf, trailer...)
-	data = binary.BigEndian.AppendUint32(data, uint32(len(trailer))) //nolint:gosec // a trailer is far below 4 GiB
+	data = binary.BigEndian.AppendUint32(data, trailerLen)
 	name := p.r.layout.Name(KindPack, packID)
 	switch err := p.r.st.Put(ctx, name, data); {
 	case err == nil:
@@ -178,16 +191,20 @@ func (p *Packer) Written() (written, reused int) {
 }
 
 // encodeTrailer returns the trailer's plaintext for entries.
-func encodeTrailer(entries []Entry) []byte {
+func encodeTrailer(entries []Entry) ([]byte, error) {
+	n, err := conv.Uint32(len(entries))
+	if err != nil {
+		return nil, err
+	}
 	b := make([]byte, 0, trailerHeader+len(entries)*trailerEntrySize)
 	b = append(b, trailerVersion)
-	b = binary.BigEndian.AppendUint32(b, uint32(len(entries))) //nolint:gosec // bounded by the pack size
+	b = binary.BigEndian.AppendUint32(b, n)
 	for _, e := range entries {
 		b = append(b, e.Chunk[:]...)
 		b = binary.BigEndian.AppendUint64(b, e.Offset)
 		b = binary.BigEndian.AppendUint32(b, e.Length)
 	}
-	return b
+	return b, nil
 }
 
 // decodeTrailer parses a trailer's plaintext and checks that its blobs are

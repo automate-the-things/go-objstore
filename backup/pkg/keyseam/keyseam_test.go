@@ -1,6 +1,7 @@
 package keyseam
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -116,6 +117,25 @@ func TestWrapUnwrapRoundTrip(t *testing.T) {
 	}
 }
 
+// TestWrapDrawsNewNonce wraps one data key twice and compares the nonces, the
+// 12 bytes after the header.
+func TestWrapDrawsNewNonce(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t, testPassphrase)
+	k, first := newDataKey(t, p)
+	second, err := k.Wrap(context.Background(), p)
+	if err != nil {
+		t.Fatalf("Wrap: %v", err)
+	}
+	const nonceEnd = passphraseHeaderSize + 12
+	if bytes.Equal(first[passphraseHeaderSize:nonceEnd], second[passphraseHeaderSize:nonceEnd]) {
+		t.Fatal("rewrap reused the nonce")
+	}
+	if bytes.Equal(first[nonceEnd:], second[nonceEnd:]) {
+		t.Fatal("two wraps of the same data key are equal")
+	}
+}
+
 func TestUnwrapWrongPassphrase(t *testing.T) {
 	t.Parallel()
 	p := newProvider(t, testPassphrase)
@@ -218,6 +238,19 @@ func TestWrapRejectsBadDataKey(t *testing.T) {
 		}
 	}()
 	_, err = p.WrapKey(context.Background(), short)
+	assertTyped(t, err, ErrInvalidKey)
+}
+
+// TestWrapRejectsIterationOverflow covers the bounds check on the header's
+// iteration field: a count that does not fit a uint32 is an error, not a
+// truncated header.
+func TestWrapRejectsIterationOverflow(t *testing.T) {
+	t.Parallel()
+	p := newProvider(t, testPassphrase)
+	k, _ := newDataKey(t, p)
+	bad := *p
+	bad.iterations = -1
+	_, err := bad.WrapKey(context.Background(), k.Handle())
 	assertTyped(t, err, ErrInvalidKey)
 }
 

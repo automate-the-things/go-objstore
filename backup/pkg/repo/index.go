@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"slices"
 
+	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 )
 
@@ -93,20 +94,28 @@ func (r *Repository) WriteIndex(ctx context.Context, entries []Entry) (seal.ID, 
 	sorted := slices.Clone(entries)
 	slices.SortStableFunc(sorted, func(a, b Entry) int { return bytes.Compare(a.Chunk[:], b.Chunk[:]) })
 	sorted = slices.CompactFunc(sorted, func(a, b Entry) bool { return a.Chunk == b.Chunk })
-	return r.putSealed(ctx, op, KindIndex, encodeIndex(sorted))
+	plain, err := encodeIndex(sorted)
+	if err != nil {
+		return seal.ID{}, newError(op, "", ErrInvalidOptions, err)
+	}
+	return r.putSealed(ctx, op, KindIndex, plain)
 }
 
-func encodeIndex(entries []Entry) []byte {
+func encodeIndex(entries []Entry) ([]byte, error) {
+	n, err := conv.Uint32(len(entries))
+	if err != nil {
+		return nil, err
+	}
 	b := make([]byte, 0, indexHeader+len(entries)*indexEntrySize)
 	b = append(b, indexVersion)
-	b = binary.BigEndian.AppendUint32(b, uint32(len(entries))) //nolint:gosec // an index lists far fewer than 4G chunks
+	b = binary.BigEndian.AppendUint32(b, n)
 	for _, e := range entries {
 		b = append(b, e.Chunk[:]...)
 		b = append(b, e.Pack[:]...)
 		b = binary.BigEndian.AppendUint64(b, e.Offset)
 		b = binary.BigEndian.AppendUint32(b, e.Length)
 	}
-	return b
+	return b, nil
 }
 
 // decodeIndex parses an index object's plaintext and checks that its

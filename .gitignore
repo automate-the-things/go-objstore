@@ -106,6 +106,9 @@ temp/
 *.seed
 *.lock
 
+# Lock and work directories of scripts/deps-latest.sh
+/.deps-latest.*
+
 # Dependency directories
 vendor/
 node_modules/

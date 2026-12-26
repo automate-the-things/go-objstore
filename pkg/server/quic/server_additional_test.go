@@ -313,3 +313,39 @@ func TestServerAddrBeforeStart(t *testing.T) {
 		t.Errorf("Expected nil address before start, got %v", addr)
 	}
 }
+
+// TestNewSetsReadHeaderTimeout checks that a client cannot hold a stream open
+// with an incomplete header: zero disables the limit in http3.Server.
+func TestNewSetsReadHeaderTimeout(t *testing.T) {
+	storage := local.New()
+	storage.Configure(map[string]string{"path": t.TempDir()}, noCreds)
+	initTestFacade(t, storage)
+	tlsConfig, _ := GenerateSelfSignedCert()
+
+	tests := []struct {
+		name        string
+		readTimeout time.Duration
+		want        time.Duration
+	}{
+		{name: "default", readTimeout: 0, want: 30 * time.Second},
+		{name: "given value", readTimeout: 7 * time.Second, want: 7 * time.Second},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := DefaultOptions().
+				WithAddr(":0").
+				WithBackend("").
+				WithTLSConfig(tlsConfig)
+			opts.ReadTimeout = tt.readTimeout
+
+			server, err := New(opts)
+			if err != nil {
+				t.Fatalf("Failed to create server: %v", err)
+			}
+			if got := server.server.ReadHeaderTimeout; got != tt.want {
+				t.Errorf("ReadHeaderTimeout = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

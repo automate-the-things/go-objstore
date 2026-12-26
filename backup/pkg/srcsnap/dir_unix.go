@@ -44,7 +44,7 @@ func lockDir(dir, name string) (func() error, error) {
 	case !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o022 != 0:
 		return nil, fail(ErrFilesystem, detail("must be owned by user %d and writable by no one else", os.Geteuid()))
 	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
+	f, err := os.OpenFile(filepath.Clean(filepath.Join(dir, name)), os.O_RDWR|os.O_CREATE|unix.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fail(ErrFilesystem, err)
 	}
@@ -64,4 +64,4 @@ func hostLockDir() string { return DefaultDir() }
 
 // readRecord reads a state file. The snapshot directory, checked by
 // lockDir, admits no one else's files.
-func readRecord(path string) ([]byte, error) { return os.ReadFile(path) }
+func readRecord(path string) ([]byte, error) { return os.ReadFile(filepath.Clean(path)) }

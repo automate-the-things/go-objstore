@@ -8,7 +8,7 @@ Task-oriented guide to storing and retrieving objects with go-objstore.
 ## Prerequisites
 
 - Go, to use the library or build the CLI.
-- A backend: the local filesystem for development, or S3 (including S3-compatible stores such as MinIO), GCS or Azure. A cloud backend needs its build tag; see [storage-backends.md](storage-backends.md).
+- A backend: the local filesystem for development, or S3 (including S3-compatible stores, through the `s3` backend's `endpoint`), GCS or Azure. A cloud backend needs its build tag; see [storage-backends.md](storage-backends.md).
 
 ## First run
 

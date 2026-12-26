@@ -28,7 +28,7 @@ type QUICClient struct {
 	baseURL    string
 	httpClient *http.Client
 	config     *ClientConfig
-	transport  *http3.Transport
+	transport  io.Closer
 }
 
 // newQUICClient creates a new QUIC client.
@@ -752,7 +752,7 @@ func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) 
 // Close closes the QUIC connection.
 func (c *QUICClient) Close() error {
 	if c.transport != nil {
-		c.transport.Close()
+		return c.transport.Close()
 	}
 	return nil
 }

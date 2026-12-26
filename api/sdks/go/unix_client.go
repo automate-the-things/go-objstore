@@ -76,7 +76,9 @@ func (c *UnixClient) dial() error {
 // permanently.  Callers must hold c.mu.
 func (c *UnixClient) dropConn() {
 	if c.conn != nil {
-		c.conn.Close()
+		// The connection is being dropped because it already failed; a
+		// close error on it says nothing the caller can act on.
+		_ = c.conn.Close()
 	}
 	c.conn = nil
 	c.reader = nil

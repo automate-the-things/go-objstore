@@ -2,13 +2,17 @@
 # <Dockerfile>.dockerignore in preference to a root .dockerignore).
 #
 # Everything is excluded, then exactly what the stages read is re-admitted:
-# the toolchain's inputs (every module's go.mod/go.sum and the tool installer
-# with its pins), and for the integration stage the Go sources of the root
-# module's api/proto, cmd, pkg and internal trees and of the integration
-# suite. Each stage COPYs its own part by name. Neither image can carry .git,
-# a credentials file, build output or a coverage profile — whatever lands in
-# the checkout tomorrow, it is excluded until someone admits it here on
-# purpose.
+# the toolchain's inputs (every module's go.mod/go.sum, the tool installer
+# with its pins and the credential reader), and for the integration and min-go
+# stages every Go source. The integration stage COPYs its directories by name.
+# The min-go stage, which is never an image, COPYs the whole context, so a new
+# directory with Go code is built without a line here or there. No image can
+# carry .git, a credentials file, build output or a coverage profile: whatever
+# lands in the checkout tomorrow, unless it is Go source, is excluded until
+# someone admits it here on purpose.
+#
+# scripts/build-min-go_test.sh reads this file and fails when a tracked Go file
+# is not admitted.
 *
 !go.mod
 !go.sum
@@ -20,9 +24,18 @@
 !examples/encryption/go.sum
 !scripts/tool-pins.sh
 !scripts/install-tools.sh
-!api/proto/**/*.go
-!cmd/**/*.go
+!scripts/gomodauth.sh
+!scripts/build-min-go.sh
+!**/*.go
 !cmd/**/*.h
-!pkg/**/*.go
-!internal/**/*.go
-!test/integration/**/*.go
+# The hidden, fetched and generated trees .gitignore names hold no source of
+# this repository, Go files included.
+**/.*
+**/bin
+**/dist
+**/node_modules
+**/obj
+**/target
+**/temp
+**/tmp
+**/vendor
