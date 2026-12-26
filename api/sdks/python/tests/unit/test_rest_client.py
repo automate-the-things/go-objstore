@@ -943,11 +943,12 @@ def _fail_once_then_store() -> list:
     """Answer 503 to the first upload and 201 to the next; return the bodies.
 
     ``responses`` does not consume a generator body, so the callback does it.
+    ``requests`` turns empty bytes into None, recorded here as b"".
     """
     bodies: list = []
 
     def _store(request):
-        body = request.body
+        body = request.body or b""
         bodies.append(body if isinstance(body, bytes) else b"".join(body))
         if len(bodies) == 1:
             return (503, {}, '{"message": "unavailable"}')
