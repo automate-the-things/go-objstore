@@ -1,5 +1,5 @@
 import { Readable } from 'stream';
-import axios, { AxiosHeaders, AxiosInstance, AxiosError } from 'axios';
+import axios, { AxiosInstance, AxiosResponseHeaders, AxiosError } from 'axios';
 import {
   ClientConfig,
   IObjectStoreClient,
@@ -120,7 +120,7 @@ export class RestClient implements IObjectStoreClient {
         responseType: 'arraybuffer',
       });
 
-      const headers = response.headers as AxiosHeaders;
+      const headers = response.headers as AxiosResponseHeaders;
       const metadata: Metadata = {
         contentType: this.headerString(headers.get('content-type')),
         contentEncoding: this.headerString(headers.get('content-encoding')),
@@ -201,7 +201,7 @@ export class RestClient implements IObjectStoreClient {
 
       // Custom metadata is carried as a JSON object in the X-Object-Metadata
       // response header; prefer it over the JSON body when present.
-      const metaHeaders = response.headers as AxiosHeaders;
+      const metaHeaders = response.headers as AxiosResponseHeaders;
       const headerCustom = this.parseCustomMetadataHeader(
         this.headerString(metaHeaders.get('x-object-metadata'))
       );
