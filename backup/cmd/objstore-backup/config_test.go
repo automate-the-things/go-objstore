@@ -26,6 +26,7 @@ const validConfig = `{
   "prune": {"connection": {"address": "prune.example:9000", "token_file": "/etc/prune-token"},
     "keep_last": 3, "keep_within": "30d", "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 6, "keep_yearly": 2,
     "grace": "2d"},
+  "verify": {"schedule": {"daily": "05:00", "jitter": "10m"}},
   "log_file": "/var/log/objstore-backup.log",
   "log_format": "json",
   "source_snapshot": {"method": "auto", "on_failure": "fallback", "dir": "/run/snaps",
@@ -55,6 +56,9 @@ func TestConfigValid(t *testing.T) {
 	if c.schedule.String() != "daily at 02:30" || c.schedule.Jitter() != 15*time.Minute {
 		t.Errorf("schedule = %v, jitter %v", c.schedule, c.schedule.Jitter())
 	}
+	if c.verify == nil || c.verify.String() != "daily at 05:00" || c.verify.Jitter() != 10*time.Minute {
+		t.Errorf("verify = %v", c.verify)
+	}
 	p := c.prune
 	if p == nil || p.conn.address != "prune.example:9000" || p.conn.protocol != "grpc" || p.conn.tokenFile != "/etc/prune-token" {
 		t.Fatalf("prune = %+v", p)
@@ -68,14 +72,14 @@ func TestConfigValid(t *testing.T) {
 		t.Errorf("source_snapshot = %+v, want %+v", c.snap, wantSnap)
 	}
 
-	// The defaults: grpc, an interval, no prune, the default grace.
+	// The defaults: grpc, an interval, no verify, the default grace.
 	c, err = parseConfig("c", []byte(`{"connection": {"address": "a:1"}, "passphrase_file": "/p",
 		"sources": ["/s"], "schedule": {"every": "6h"}, "prune": {"connection": {"address": "b:1"}, "keep_last": 1}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if c.conn.protocol != "grpc" || c.schedule.String() != "every 6h0m0s" || c.prune.opts.Grace != prune.DefaultGrace ||
-		c.snap.Method != srcsnap.None || c.snap.OnFailure != srcsnap.Fail {
+		c.verify != nil || c.snap.Method != srcsnap.None || c.snap.OnFailure != srcsnap.Fail {
 		t.Errorf("defaults = %+v", c)
 	}
 }
@@ -91,6 +95,9 @@ func TestConfigExample(t *testing.T) {
 	}
 	if c.prune == nil || c.prune.conn.tokenFile == c.conn.tokenFile {
 		t.Error("the example does not prune with its own identity")
+	}
+	if c.verify == nil {
+		t.Error("the example does not verify")
 	}
 }
 
@@ -122,6 +129,11 @@ func TestConfigRefused(t *testing.T) {
 		{"long jitter", `{` + base + `, "schedule": {"every": "1h", "jitter": "2h"}}`, errConfigInvalid, "schedule.jitter"},
 		{"bad duration", `{` + base + `, "schedule": {"every": "soon"}}`, errConfigInvalid, "invalid duration"},
 		{"number duration", `{` + base + `, "schedule": {"every": 60}}`, errConfigInvalid, "a duration must be a string"},
+		{"no verify schedule", `{` + base + `, ` + sched + `, "verify": {}}`, errConfigMissing, "verify.schedule.every or verify.schedule.daily"},
+		{"empty verify schedule", `{` + base + `, ` + sched + `, "verify": {"schedule": {}}}`, errConfigMissing, "verify.schedule.every"},
+		{"bad verify schedule", `{` + base + `, ` + sched + `, "verify": {"schedule": {"daily": "5:00"}}}`, errConfigInvalid, "verify.schedule.daily"},
+		{"long verify jitter", `{` + base + `, ` + sched + `, "verify": {"schedule": {"every": "1h", "jitter": "2h"}}}`, errConfigInvalid, "verify.schedule.jitter"},
+		{"unknown verify key", `{` + base + `, ` + sched + `, "verify": {"every": "1h"}}`, errConfigUnknown, `"every"`},
 		{"bad log format", `{` + base + `, ` + sched + `, "log_format": "xml"}`, errConfigInvalid, "log_format"},
 		{"wrong type", `{` + base + `, ` + sched + `, "host": 7}`, errConfigInvalid, "host must be a JSON string"},
 		{"prune without connection", `{` + base + `, ` + sched + `, "prune": {"keep_last": 1}}`, errConfigMissing, "prune.connection"},

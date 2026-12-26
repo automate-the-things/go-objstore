@@ -25,5 +25,8 @@
     "keep_monthly": 12,
     "grace": "24h"
   },
+  "verify": {
+    "schedule": {"daily": "05:00", "jitter": "30m"}
+  },
   "log_format": "text"
 }

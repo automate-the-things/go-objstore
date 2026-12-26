@@ -95,6 +95,11 @@ type pruneConfig struct {
 	Grace       *duration   `json:"grace"`
 }
 
+// verifyConfig is the scheduled verify of every snapshot.
+type verifyConfig struct {
+	Schedule *scheduleConfig `json:"schedule"`
+}
+
 // fileConfig is the configuration file's shape.
 type fileConfig struct {
 	Connection     *connConfig     `json:"connection"`
@@ -105,6 +110,7 @@ type fileConfig struct {
 	Host           string          `json:"host"`
 	Schedule       *scheduleConfig `json:"schedule"`
 	Prune          *pruneConfig    `json:"prune"`
+	Verify         *verifyConfig   `json:"verify"`
 	LogFile        string          `json:"log_file"`
 	LogFormat      string          `json:"log_format"`
 	SourceSnapshot *snapshotConfig `json:"source_snapshot"`
@@ -132,6 +138,7 @@ type serviceConfig struct {
 	host      string
 	schedule  schedule.Schedule
 	prune     *servicePrune
+	verify    *schedule.Schedule // nil when the service does not verify
 	logFile   string
 	logFormat string
 	snap      srcsnap.Config
@@ -210,7 +217,7 @@ func parseConfig(path string, b []byte) (*serviceConfig, error) {
 	default:
 		return nil, fail(errConfigInvalid, `log_format is not "text" or "json"`)
 	}
-	sched, err := checkSchedule(fc.Schedule, fail)
+	sched, err := checkSchedule(fc.Schedule, "schedule", fail)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +226,13 @@ func parseConfig(path string, b []byte) (*serviceConfig, error) {
 		if c.prune, err = checkPrune(fc.Prune, fail); err != nil {
 			return nil, err
 		}
+	}
+	if fc.Verify != nil {
+		v, err := checkSchedule(fc.Verify.Schedule, "verify.schedule", fail)
+		if err != nil {
+			return nil, err
+		}
+		c.verify = &v
 	}
 	if c.snap, err = checkSnapshot(fc.SourceSnapshot, fail); err != nil {
 		return nil, err
@@ -295,27 +309,28 @@ func checkConn(cc *connConfig, name string, out *connFlags, fail func(error, str
 	return nil
 }
 
-func checkSchedule(sc *scheduleConfig, fail func(error, string) error) (schedule.Schedule, error) {
+// checkSchedule checks the schedule object called name in the file.
+func checkSchedule(sc *scheduleConfig, name string, fail func(error, string) error) (schedule.Schedule, error) {
 	var (
 		s   schedule.Schedule
 		err error
 	)
 	switch {
 	case sc == nil || (sc.Every == 0 && sc.Daily == ""):
-		return s, fail(errConfigMissing, "schedule.every or schedule.daily")
+		return s, fail(errConfigMissing, name+".every or "+name+".daily")
 	case sc.Every != 0 && sc.Daily != "":
-		return s, fail(errConfigInvalid, "schedule.every and schedule.daily are exclusive")
+		return s, fail(errConfigInvalid, name+".every and "+name+".daily are exclusive")
 	case sc.Daily != "":
 		if s, err = schedule.Daily(sc.Daily); err != nil {
-			return s, fail(errConfigInvalid, "schedule.daily is not HH:MM")
+			return s, fail(errConfigInvalid, name+".daily is not HH:MM")
 		}
 	default:
 		if s, err = schedule.Every(time.Duration(sc.Every)); err != nil {
-			return s, fail(errConfigInvalid, "schedule.every is shorter than 1m")
+			return s, fail(errConfigInvalid, name+".every is shorter than 1m")
 		}
 	}
 	if s, err = s.WithJitter(time.Duration(sc.Jitter)); err != nil {
-		return s, fail(errConfigInvalid, "schedule.jitter is negative or not shorter than the schedule's period")
+		return s, fail(errConfigInvalid, name+".jitter is negative or not shorter than the schedule's period")
 	}
 	return s, nil
 }
