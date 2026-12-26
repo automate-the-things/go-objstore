@@ -97,6 +97,49 @@ func TestPacker(t *testing.T) {
 	}
 }
 
+// TestFlushReusesUncompressedPack flushes chunks whose pack an older agent
+// already stored, uncompressed and with a version 1 trailer.
+func TestFlushReusesUncompressedPack(t *testing.T) {
+	ctx := context.Background()
+	r, st := newRepo(t)
+	data := [][]byte{bytes.Repeat([]byte("a"), 500), bytes.Repeat([]byte("b"), 700)}
+	ids, err := r.WriteVersion1(ctx, data...)
+	if err != nil {
+		t.Fatalf("WriteVersion1: %v", err)
+	}
+	ix, err := r.LoadIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	var stored []Entry
+	for _, id := range ids {
+		e, _ := ix.Lookup(id)
+		stored = append(stored, e)
+	}
+
+	p, entries := pack(t, r, data, ids)
+	if written, reused := p.Written(); written != 0 || reused != 1 {
+		t.Fatalf("written %d reused %d, want 0 and 1", written, reused)
+	}
+	if !slices.Equal(entries, stored) {
+		t.Fatalf("Entries = %+v, want the stored %+v", entries, stored)
+	}
+	for i, e := range entries {
+		if got, err := r.ReadChunk(ctx, e); err != nil || !bytes.Equal(got, data[i]) {
+			t.Fatalf("ReadChunk(%d) = %d bytes, %v", i, len(got), err)
+		}
+	}
+	if packs, _ := st.List(ctx, r.Layout().Dir(KindPack)); len(packs) != 1 {
+		t.Fatalf("%d packs stored, want 1", len(packs))
+	}
+
+	// An entry with another plain size than the chunk's is refused.
+	wrong := entries[0]
+	wrong.Plain++
+	_, err = r.ReadChunk(ctx, wrong)
+	assertRepoError(t, err, ErrCorrupt)
+}
+
 func TestPackTampering(t *testing.T) {
 	ctx := context.Background()
 	r, st := newRepo(t)
