@@ -23,6 +23,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"syscall"
 )
 
 var (
@@ -297,11 +298,14 @@ func (lm *PersistentLifecycleManager) RemovePolicy(id string) error {
 // here with a Destination has it while the file holds the revision that add
 // wrote; once another process adds the policy again, also an equal one, it has
 // none here.
+//
+// On a PolicyLockFileSystem it waits for a save under way in another process,
+// so it never returns policies that save then takes back.
 func (lm *PersistentLifecycleManager) GetPolicies() ([]LifecyclePolicy, error) {
 	lm.mutex.RLock()
 	defer lm.mutex.RUnlock()
 
-	stored, err := lm.committed()
+	stored, err := lm.settled()
 	if err != nil {
 		return nil, err
 	}
@@ -321,18 +325,50 @@ func (lm *PersistentLifecycleManager) GetPolicies() ([]LifecyclePolicy, error) {
 // the save, so two processes never undo each other's change.
 // Must be called with mutex locked.
 func (lm *PersistentLifecycleManager) change(edit func([]persistedPolicy) []persistedPolicy) error {
-	if locker, ok := lm.fs.(PolicyLockFileSystem); ok {
-		unlock, err := locker.LockPolicyFile(PolicyLockName(lm.policyFile))
-		if err != nil {
-			return fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, err)
-		}
-		defer unlock()
+	unlock, err := lm.lockPolicyFile()
+	if err != nil {
+		return err
 	}
+	defer unlock()
 	policies, err := lm.committed()
 	if err != nil {
 		return err
 	}
 	return lm.save(edit(policies))
+}
+
+// lockPolicyFile takes the policy file's lock on a PolicyLockFileSystem. On any
+// other FileSystem there is none, and unlock does nothing.
+func (lm *PersistentLifecycleManager) lockPolicyFile() (unlock func(), err error) {
+	locker, ok := lm.fs.(PolicyLockFileSystem)
+	if !ok {
+		return func() {}, nil
+	}
+	unlock, err = locker.LockPolicyFile(PolicyLockName(lm.policyFile))
+	if err != nil {
+		return nil, fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, err)
+	}
+	return unlock, nil
+}
+
+// settled reads the policies while no save is under way. The lock is held for
+// the read only.
+//
+// A process that may not create the lock file, for want of permission or on a
+// read-only file system, reads without the lock. It cannot save policies, and
+// it cannot delete or archive an object either, so a policy another process is
+// about to take back does no harm there. Any other lock error is returned.
+// Must be called with mutex locked.
+func (lm *PersistentLifecycleManager) settled() ([]persistedPolicy, error) {
+	unlock, err := lm.lockPolicyFile()
+	switch {
+	case err == nil:
+		defer unlock()
+	case errors.Is(err, os.ErrPermission), errors.Is(err, syscall.EROFS):
+	default:
+		return nil, err
+	}
+	return lm.committed()
 }
 
 // committed reads the policies from the policy file, in its order. An ID the
@@ -566,8 +602,8 @@ type replacesInPlace interface {
 }
 
 // PolicyLockFileSystem is a FileSystem whose policy file several processes may
-// change. The manager holds the lock while it reads, changes and saves the
-// file; on any other FileSystem only changes made through one manager are
+// change. The manager holds the lock while it reads the file, and while it
+// reads, changes and saves it; on any other FileSystem only changes made through one manager are
 // safe from each other.
 type PolicyLockFileSystem interface {
 	FileSystem
