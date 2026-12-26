@@ -169,7 +169,7 @@ policy := common.LifecyclePolicy{
 local.AddPolicy(policy)
 ```
 
-**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. After a restart, you must re-register archive destinations before archive policies will work. A registered destination also stops applying when another process changes the policy.
+**Important Note**: Archive policies with `Destination` cannot be fully persisted, as the `Archiver` interface cannot be serialized. After a restart, you must re-register archive destinations before archive policies will work. A registered destination also stops applying when another process changes the policy or adds it again, also an equal one. Only the server that added the policy last archives, to its destination. The other servers log a warning and archive nothing for the policy until they add it again.
 
 **Object age**: an object's age is the time since its metadata `LastModified`, the value `GetMetadata` and `ListWithOptions` report (an object with no metadata sidecar falls back to the data file's modification time). The scheduled pass and a manual `ApplyPolicies` (`objstore policy apply`) both use it, so they expire the same objects. `UpdateMetadata` sets `LastModified` to the time of the update, so updating an object's metadata restarts its retention period.
 
@@ -274,22 +274,30 @@ What follows from this:
 - The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
 - The destination must not be the store itself.
+- One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
+- The destination holds one copy for a key of a store: the last revision archived.
 
-A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object.
+A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock it copies without it.
 
 ### Several processes on one directory
 
-Several processes, such as servers and the CLI, may use one `local` directory. A store lock keeps a pass in one process from deleting an object that another process has just replaced. This needs:
+Several processes, such as servers and the CLI, may use one `local` directory. A store lock keeps a pass in one process from deleting an object that another process has just replaced. A second lock, the archive lock, lets one archive run at a time. This needs:
 
-- a release with the store lock in every process;
-- the same user for every process, because only the owner can open the lock file;
+- a release with both locks in every process;
+- the same user for every process, because only the owner can open the lock files;
 - one host, or a file system that carries `flock` locks between hosts.
 
-The lock file is `.tmp-objstore.lock` in the root of the store. The name is reserved, so no object can have it. Do not remove the file while the store is in use.
+The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The names are reserved, so no object can have them. Do not remove the files while the store is in use.
 
-A put or a pass waits up to ten seconds for the lock. After that a put fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
+A put or a pass waits up to ten seconds for the store lock. After that a put fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
 
-The lock exists on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Puts work there without the lock.
+An archive waits up to ten seconds for the archive lock. After that `ApplyPolicies` stops with `common.ErrUnavailable`. The scheduled pass logs one error, archives nothing more in that pass and goes on with the `delete` policies. The next pass tries again.
+
+The locks exist on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Puts work there without the lock.
+
+### Backup repositories
+
+No lifecycle rule applies to a backup repository. Its retention is the prune of the backup agent. No policy may have a prefix that covers a repository, and the agent refuses such a policy (#384).
 
 ### Provider rules a manual pass does not apply
 
