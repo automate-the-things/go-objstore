@@ -47,8 +47,20 @@ func mustLockArchive(t *testing.T, l *Local) (release func()) {
 }
 
 // passCopyName returns the name at the destination of the copy a pass makes
-// of key. A direct Archive writes to key itself.
-func passCopyName(key string) string { return key }
+// of key in l, and makes the archive ID when l has none. A direct Archive
+// writes to key itself.
+func passCopyName(t *testing.T, l *Local, key string) string {
+	t.Helper()
+	name, err := l.archiveName(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+// directCopyName returns the name at the destination of the copy a direct
+// Archive makes of key.
+func directCopyName(_ *testing.T, _ *Local, key string) string { return key }
 
 // replaceWithOldObject stores newBody under key and makes it two days old, so
 // the replacement is expired as well.
@@ -102,9 +114,10 @@ func requireCopy(t *testing.T, destination *archiveStore, name, want string) {
 
 // requireSlowArchiveKeepsNewerRevision runs archive, a call that archives an
 // object through one store, and replaces the object through a second store
-// while the destination has not returned from the put. slowCopy is the name
-// of the copy the call makes.
-func requireSlowArchiveKeepsNewerRevision(t *testing.T, key, slowCopy string,
+// while the destination has not returned from the put. slowCopy names the copy
+// the call makes.
+func requireSlowArchiveKeepsNewerRevision(t *testing.T, key string,
+	slowCopy func(t *testing.T, l *Local, key string) string,
 	archive func(l *Local, destination *archiveStore) (wait func())) {
 	t.Helper()
 	setStoreLockWait(t, 100*time.Millisecond)
@@ -125,13 +138,13 @@ func requireSlowArchiveKeepsNewerRevision(t *testing.T, key, slowCopy string,
 
 	letGo()
 	wait()
-	requireCopy(t, destination, slowCopy, oldBody)
+	requireCopy(t, destination, slowCopy(t, a, key), oldBody)
 	requireSource(t, b, key, true)
 	wantContent(t, b, key, newBody)
 
 	b.processLifecycle(t.Context())
 	requirePuts(t, destination, 2)
-	requireCopy(t, destination, passCopyName(key), newBody)
+	requireCopy(t, destination, passCopyName(t, b, key), newBody)
 	requireSource(t, b, key, false)
 }
 
@@ -140,7 +153,7 @@ func requireSlowArchiveKeepsNewerRevision(t *testing.T, key, slowCopy string,
 // revision, or removes it, before the put has returned.
 func TestLifecycle_TwoStores_SlowArchiveKeepsNewerRevision(t *testing.T) {
 	const key = "logs/a"
-	requireSlowArchiveKeepsNewerRevision(t, key, passCopyName(key),
+	requireSlowArchiveKeepsNewerRevision(t, key, passCopyName,
 		func(l *Local, destination *archiveStore) func() {
 			mustAddPolicy(t, l, archivePolicy(destination))
 			return passInBackground(t.Context(), t, l)
@@ -152,7 +165,7 @@ func TestLifecycle_TwoStores_SlowArchiveKeepsNewerRevision(t *testing.T) {
 func TestArchive_DirectCallIsOrdered(t *testing.T) {
 	const key = "logs/a"
 	t.Run("slow", func(t *testing.T) {
-		requireSlowArchiveKeepsNewerRevision(t, key, key,
+		requireSlowArchiveKeepsNewerRevision(t, key, directCopyName,
 			func(l *Local, destination *archiveStore) func() {
 				done := make(chan error, 1)
 				go func() { done <- l.Archive(key, destination) }()
@@ -325,7 +338,7 @@ func TestArchiveLock_OnlyArchivesWait(t *testing.T) {
 	release()
 	a.applyLifecycle(ctx, policies)
 	for _, key := range []string{first, second, later} {
-		requireCopy(t, destination, passCopyName(key), oldBody)
+		requireCopy(t, destination, passCopyName(t, a, key), oldBody)
 		requireSource(t, a, key, false)
 	}
 }
@@ -357,12 +370,12 @@ func TestLifecycle_TwoProcesses_SlowArchiveKeepsNewerRevision(t *testing.T) {
 
 	sendSignal(t, slow.signals, "go")
 	slow.finish(t)
-	wantContent(t, destination, passCopyName(key), oldBody)
+	wantContent(t, destination, passCopyName(t, l, key), oldBody)
 	requireSource(t, l, key, true)
 	wantContent(t, l, key, newBody)
 
 	startArchive(t, "", dir, destinationDir).finish(t)
-	wantContent(t, destination, passCopyName(key), newBody)
+	wantContent(t, destination, passCopyName(t, l, key), newBody)
 	requireSource(t, l, key, false)
 	requireNoTempFiles(t, dir)
 	requireNoTempFiles(t, destinationDir)
@@ -397,7 +410,7 @@ func TestArchiveLock_ReleasedWhenHolderIsKilled(t *testing.T) {
 	if took := time.Since(start); took >= storeLockWait {
 		t.Errorf("the pass took %v after the holder was killed", took)
 	}
-	wantContent(t, destination, passCopyName(key), oldBody)
+	wantContent(t, destination, passCopyName(t, l, key), oldBody)
 	requireSource(t, l, key, false)
 	if _, err := os.Stat(filepath.Join(dir, archiveLockName)); err != nil {
 		t.Errorf("lock file: %v", err)

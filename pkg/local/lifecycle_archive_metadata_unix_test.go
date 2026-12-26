@@ -155,8 +155,8 @@ func TestArchive_EncryptedObjectReadableAfterKeyChange(t *testing.T) {
 				run(t, source, l, destination)
 
 				requireSource(t, l, key, false)
-				wantPlain(t, common.NewEncryptedStorage(destination, rotatedFactory("second")), key, "old")
-				md, err := destination.GetMetadata(t.Context(), key)
+				wantPlain(t, common.NewEncryptedStorage(destination, rotatedFactory("second")), passCopyName(t, l, key), "old")
+				md, err := destination.GetMetadata(t.Context(), passCopyName(t, l, key))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -190,8 +190,8 @@ func TestArchive_AtRestEntriesAreTheDestinations(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireSource(t, l, key, false)
-			wantContent(t, destination, key, "old")
-			md, err := destination.GetMetadata(t.Context(), key)
+			wantContent(t, destination, passCopyName(t, l, key), "old")
+			md, err := destination.GetMetadata(t.Context(), passCopyName(t, l, key))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -233,7 +233,7 @@ func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
 				t.Errorf("ArchiveIfUnmodified(plain) = %v", err)
 			}
 			requireSource(t, l, plain, false)
-			if got := tc.stored.bodies[plain]; got != "old" {
+			if got := tc.stored.bodies[passCopyName(t, l, plain)]; got != "old" {
 				t.Errorf("archived %q, want %q", got, "old")
 			}
 		})

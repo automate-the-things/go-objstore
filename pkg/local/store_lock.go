@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -160,12 +161,15 @@ func (l *Local) lockStoreToPublish(ctx context.Context) (release func(), err err
 	return release, err
 }
 
-// removeStoreLock removes the two lock files of the store in dir, a directory
-// below root, so the directory can be removed. It does so with the exclusive
+// removeStoreLock removes the archive ID file and then the two lock files of
+// the store in dir, a directory below root, so the directory can be removed. It does so with the exclusive
 // lock of each held, the archive lock's taken first, and does not wait for
-// them: a lock someone holds means the store is in use, neither file is
+// them: a lock someone holds means the store is in use, none of the files is
 // removed, and the error wraps common.ErrUnavailable. A store that waited for
 // a removed file notices, and locks the file that has the name by then.
+//
+// A directory that holds anything else keeps all three files: it cannot be
+// removed, and the store in it goes on archiving under the prefix it has.
 func removeStoreLock(root *os.Root, dir string) error {
 	var names []string
 	var releases []func()
@@ -185,6 +189,18 @@ func removeStoreLock(root *os.Root, dir string) error {
 		}
 		names = append(names, name)
 		releases = append(releases, release)
+	}
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
+		return !slices.Contains([]string{archiveIDName, archiveLockName, common.StoreLockName}, e.Name())
+	}) {
+		return nil
+	}
+	if err := root.Remove(filepath.Join(dir, archiveIDName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 	for _, name := range names {
 		if err := root.Remove(name); err != nil {

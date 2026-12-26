@@ -16,6 +16,7 @@ package local
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -222,7 +223,8 @@ func (l *Local) logUnknownAge(key string, err error) {
 //
 // When another archive keeps the archive lock for the whole wait, the pass logs
 // that once and archives nothing more: the archive policies left are skipped,
-// and the delete policies, which need no archive lock, still act.
+// and the delete policies, which need no archive lock, still act. It is the
+// same when the store's archive ID cannot be read or made.
 //
 // An archive policy without a destination, or with one that cannot be read
 // back, is left out of the pass with one warning and its objects stay. Without
@@ -245,10 +247,10 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 		return
 	}
 
-	archivesBusy := false
+	archivesStopped := false
 	for _, policy := range common.EnforceablePolicies(ctx, policies) {
 		if policy.Action == actionArchive {
-			if archivesBusy {
+			if archivesStopped {
 				continue
 			}
 			err := errNoArchiveDestination
@@ -295,9 +297,12 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", unread.err)
 			return
 		case errors.As(err, &unlocked) && errors.Is(err, errArchiveBusy):
-			archivesBusy = true
+			archivesStopped = true
 			l.logLifecycle(slog.LevelError, "lifecycle: expired objects not archived, another archive is under way", unlocked.err,
 				adapters.Field{Key: fieldKey, Value: unlocked.key})
+		case errors.Is(err, errArchivePrefix):
+			archivesStopped = true
+			l.logLifecycle(slog.LevelError, "lifecycle: expired objects not archived, the archive ID of the store cannot be used", err)
 		case errors.As(err, &unlocked):
 			l.logLifecycle(slog.LevelError, "lifecycle: expired objects kept, the store lock was not obtained", unlocked.err,
 				adapters.Field{Key: fieldKey, Value: unlocked.key})
@@ -393,7 +398,7 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 	var noReadBack *noReadBackError
 	var unreadable *sidecarError
 	switch {
-	case errors.As(err, &unlocked), errors.As(err, &noReadBack):
+	case errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchivePrefix):
 		return err
 	case errors.As(err, &unreadable):
 		l.logUnknownAge(key, err)
@@ -518,8 +523,8 @@ func (c *contextReader) Read(p []byte) (int, error) {
 }
 
 // ArchiveIfUnmodified moves key to destination if its LastModified still
-// equals lastModified: it copies the object with its metadata, reads the copy
-// back, and removes the object only when both have the same SHA-256 and the
+// equals lastModified: it copies the object with its metadata to the store's
+// own prefix at the destination, <archive ID>/<key>, reads the copy back, and removes the object only when both have the same SHA-256 and the
 // destination still has the custom metadata. A destination that stores no
 // metadata takes only objects without an encryption key ID, since that ID is
 // needed to decrypt the copy. It returns an error that
@@ -531,7 +536,8 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // While the destination works only the archive lock is held, which keeps other
 // archives of the store waiting and nothing else. When another archive keeps
 // it past storeLockWait the error wraps common.ErrUnavailable and nothing is
-// copied. An object replaced during the copy stays, the destination holds the
+// copied; the same when the store's archive ID cannot be read or made. An
+// object replaced during the copy stays, the destination holds the
 // revision named by lastModified, and the call returns nil.
 func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
@@ -546,10 +552,87 @@ func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModifie
 	return l.archiveRevision(ctx, key, lastModified, destination)
 }
 
+// archiveIDName is the file in the store's root that holds the store's archive
+// ID: archiveIDLength characters of the alphabet of rand.Text and a line end.
+// TempFilePrefix reserves the name.
+const (
+	archiveIDName     = common.TempFilePrefix + "objstore-archive-id"
+	archiveIDLength   = 26
+	archiveIDAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+)
+
+var (
+	// errArchivePrefix is why a store without a readable archive ID archives
+	// nothing: under another name the copy could replace that of another store.
+	errArchivePrefix = fmt.Errorf("%w: the store has no archive prefix", common.ErrUnavailable)
+	// errNoArchiveID reports an archive ID file with other content.
+	errNoArchiveID = errors.New("the file does not hold an archive ID")
+)
+
+// archiveName returns the name at a destination of the copy of key: the store's
+// archive ID, "/" and key. Stores that archive equal keys to one destination
+// so never replace one another's copies. The ID is made when the store has
+// none. The file is read on every call, so the stores on one directory always
+// agree. The caller holds the archive lock, which orders the making.
+//
+// The error wraps errArchivePrefix. A file with other content is left as it is:
+// the ID it held may be needed to find the copies made so far.
+func (l *Local) archiveName(key string) (string, error) {
+	id, err := l.archiveID()
+	if err != nil {
+		// The cause is in the message only: it says nothing about the object.
+		return "", fmt.Errorf("%w: %s: %v", errArchivePrefix, archiveIDName, err)
+	}
+	return id + "/" + key, nil
+}
+
+// archiveID returns the ID archiveIDName holds, and makes one when there is no
+// such file.
+func (l *Local) archiveID() (string, error) {
+	root, err := l.fsRoot()
+	if err != nil {
+		return "", err
+	}
+	file, err := root.Open(archiveIDName)
+	if errors.Is(err, fs.ErrNotExist) {
+		return l.makeArchiveID(root)
+	}
+	if err != nil {
+		return "", err
+	}
+	// One byte more than the content shows a file that is too long.
+	content, err := io.ReadAll(io.LimitReader(file, archiveIDLength+2))
+	if err := errors.Join(err, file.Close()); err != nil {
+		return "", err
+	}
+	id, ended := strings.CutSuffix(string(content), "\n")
+	if !ended || len(id) != archiveIDLength || strings.Trim(id, archiveIDAlphabet) != "" {
+		return "", errNoArchiveID
+	}
+	return id, nil
+}
+
+// makeArchiveID writes a new archive ID to archiveIDName and returns it.
+func (l *Local) makeArchiveID(root *os.Root) (string, error) {
+	id := rand.Text()
+	staged, err := stageFile(root, &l.pruneMu, archiveIDName, 0600, false, func(w io.Writer) error {
+		_, err := io.WriteString(w, id+"\n")
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	if err := root.Rename(staged, archiveIDName); err != nil {
+		return "", errors.Join(err, root.Remove(staged))
+	}
+	return id, syncDir(root, ".")
+}
+
 // archiveRevision archives the revision of key last modified at judged. The
 // archive lock is held throughout, so the copy cannot end after a later
 // archive has copied a replacement and removed it here. An error taking it is
-// a storeLockError. The key's lock and the exclusive store lock are held to
+// a storeLockError. The copy goes under archiveName; without that name nothing
+// is copied. The key's lock and the exclusive store lock are held to
 // open that revision, and again to remove it, but not in between. Writers
 // publish by rename, so the open file is the judged revision whatever is
 // written to key meanwhile.
@@ -563,6 +646,10 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 		return &storeLockError{key: key, err: err}
 	}
 	defer release()
+	name, err := l.archiveName(key)
+	if err != nil {
+		return err
+	}
 
 	file, metadata, err := l.openRevision(ctx, key, judged)
 	if err != nil {
@@ -575,7 +662,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 		l.afterArchiveOpen(key)
 	}
 
-	if err := l.copyRevision(ctx, key, file, metadata, destination, readBack); err != nil {
+	if err := l.copyRevision(ctx, key, name, file, metadata, destination, readBack); err != nil {
 		return err
 	}
 	return l.removeRevision(ctx, key, judged, file)
@@ -639,10 +726,10 @@ type keptOpen struct{ *os.File }
 // Close implements io.Closer.
 func (keptOpen) Close() error { return nil }
 
-// copyRevision sends the open file and its metadata to destination, reads the
-// copy back and compares the SHA-256 of both and the custom metadata. It leaves
-// the file open.
-func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+// copyRevision sends the open file and its metadata to destination under name,
+// reads the copy back and compares the SHA-256 of both and the custom metadata.
+// Its errors name the object by its key. It leaves the file open.
+func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
 	if metadata.Custom[encryptionKeyID] != "" && (!writes || !reads) {
@@ -662,9 +749,9 @@ func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, met
 		// The destination may add entries of its own to what it is given.
 		given := *metadata
 		given.Custom = maps.Clone(metadata.Custom)
-		err = writer.PutWithMetadata(ctx, key, source, &given)
+		err = writer.PutWithMetadata(ctx, name, source, &given)
 	} else {
-		err = destination.Put(key, source)
+		err = destination.Put(name, source)
 	}
 	if err == nil {
 		// What Put left unread belongs to the revision: with it in the sum,
@@ -680,7 +767,7 @@ func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, met
 	}
 
 	stored := sha256.New()
-	err = readCopy(ctx, key, readBack, stored)
+	err = readCopy(ctx, name, readBack, stored)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -695,17 +782,17 @@ func (l *Local) copyRevision(ctx context.Context, key string, file *os.File, met
 	if !writes || !reads {
 		return nil
 	}
-	return verifyCustom(ctx, key, metadata.Custom, metadataBack)
+	return verifyCustom(ctx, key, name, metadata.Custom, metadataBack)
 }
 
 // verifyCustom returns nil when the destination gives back every entry of sent
-// for key. Some destinations change the case of names, which is no loss, except
+// for name, the copy of key. Some destinations change the case of names, which is no loss, except
 // for the encryption entries: their reader looks for the exact name.
-func verifyCustom(ctx context.Context, key string, sent map[string]string, destination metadataReader) error {
+func verifyCustom(ctx context.Context, key, name string, sent map[string]string, destination metadataReader) error {
 	if len(sent) == 0 {
 		return nil
 	}
-	stored, err := destination.GetMetadata(ctx, key)
+	stored, err := destination.GetMetadata(ctx, name)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -720,13 +807,13 @@ func verifyCustom(ctx context.Context, key string, sent map[string]string, desti
 	for name, value := range stored.Custom {
 		folded[strings.ToLower(name)] = value
 	}
-	for name, value := range sent {
-		got, ok := stored.Custom[name]
-		if !ok && !strings.HasPrefix(name, encryptionPrefix) {
-			got, ok = folded[strings.ToLower(name)]
+	for entry, value := range sent {
+		got, ok := stored.Custom[entry]
+		if !ok && !strings.HasPrefix(entry, encryptionPrefix) {
+			got, ok = folded[strings.ToLower(entry)]
 		}
 		if !ok || got != value {
-			return fmt.Errorf("%w: %s: the destination did not keep its metadata entry %q", errArchiveNotVerified, key, name)
+			return fmt.Errorf("%w: %s: the destination did not keep its metadata entry %q", errArchiveNotVerified, key, entry)
 		}
 	}
 	return nil
@@ -744,9 +831,9 @@ func copyError(key string, err error) error {
 	return fmt.Errorf("archiving %s: %w", key, err)
 }
 
-// readCopy writes what the destination stored for key to w, to the end.
-func readCopy(ctx context.Context, key string, readBack archiveReadBack, w io.Writer) error {
-	stored, err := readBack.GetWithContext(ctx, key)
+// readCopy writes what the destination stored under name to w, to the end.
+func readCopy(ctx context.Context, name string, readBack archiveReadBack, w io.Writer) error {
+	stored, err := readBack.GetWithContext(ctx, name)
 	if err != nil {
 		return err
 	}

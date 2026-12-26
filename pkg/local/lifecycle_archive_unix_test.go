@@ -233,7 +233,8 @@ func TestLifecycle_ArchiveToSameStoreReturns(t *testing.T) {
 	putOldObject(t, l, "logs/a")
 	mustAddPolicy(t, l, archivePolicy(l))
 	passInBackground(t.Context(), t, l)()
-	wantContent(t, l, "logs/a", "old")
+	wantContent(t, l, passCopyName(t, l, "logs/a"), "old")
+	requireSource(t, l, "logs/a", false)
 }
 
 func TestLifecycle_ArchiveCopyHoldsNoLock(t *testing.T) {
@@ -278,7 +279,7 @@ func TestLifecycle_ArchiveCopyHoldsNoLock(t *testing.T) {
 			letGo()
 			wait()
 
-			if got := destination.bodies["logs/a"]; got != "old" {
+			if got := destination.bodies[passCopyName(t, a, "logs/a")]; got != "old" {
 				t.Errorf("archived %q, want the judged body %q", got, "old")
 			}
 			wantNewObject(t, a, "logs/a")
@@ -293,20 +294,21 @@ func TestLifecycle_ArchiveRemovesSource(t *testing.T) {
 		l := openStores(t, t.TempDir(), 1)[0]
 		putOldObject(t, l, key)
 		destination := &archiveStore{}
-		destination.onGet = func(key, stored string) (io.Reader, error) {
+		destination.onGet = func(_, stored string) (io.Reader, error) {
 			requireSource(t, l, key, true)
 			return strings.NewReader(stored), nil
 		}
 		mustAddPolicy(t, l, archivePolicy(destination))
+		copied := passCopyName(t, l, key)
 		for range 2 {
 			l.processLifecycle(t.Context())
-			if got := destination.bodies[key]; got != "old" {
+			if got := destination.bodies[copied]; got != "old" {
 				t.Errorf("archived %q, want %q", got, "old")
 			}
 			requireSource(t, l, key, false)
 			for call, keys := range map[string][]string{"Put": destination.puts, "GetWithContext": destination.gets, "end of the read back": destination.ended} {
-				if !slices.Equal(keys, []string{key}) {
-					t.Errorf("%s for %v, want %s once", call, keys, key)
+				if !slices.Equal(keys, []string{copied}) {
+					t.Errorf("%s for %v, want %s once", call, keys, copied)
 				}
 			}
 		}
@@ -318,7 +320,7 @@ func TestLifecycle_ArchiveRemovesSource(t *testing.T) {
 		mustAddPolicy(t, l, archivePolicy(destination))
 		l.processLifecycle(t.Context())
 		requireSource(t, l, key, false)
-		wantContent(t, destination, key, "old")
+		wantContent(t, destination, passCopyName(t, l, key), "old")
 	})
 
 	t.Run("encrypted local store", func(t *testing.T) {
@@ -328,8 +330,8 @@ func TestLifecycle_ArchiveRemovesSource(t *testing.T) {
 		mustAddPolicy(t, l, archivePolicy(destination))
 		l.processLifecycle(t.Context())
 		requireSource(t, l, key, false)
-		wantContent(t, under, key, "ENCRYPTED:old")
-		rc, err := destination.GetWithContext(t.Context(), key)
+		wantContent(t, under, passCopyName(t, l, key), "ENCRYPTED:old")
+		rc, err := destination.GetWithContext(t.Context(), passCopyName(t, l, key))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +349,7 @@ func TestLifecycle_ArchiveRemovesSource(t *testing.T) {
 		mustAddPolicy(t, l, archivePolicy(destination))
 		l.processLifecycle(t.Context())
 		requireSource(t, l, key, false)
-		if got := destination.bodies[key]; got != "old" {
+		if got := destination.bodies[passCopyName(t, l, key)]; got != "old" {
 			t.Errorf("archived %q, want %q", got, "old")
 		}
 	})
@@ -423,7 +425,7 @@ func TestArchiveIfUnmodified_FileOpenUntilRemoval(t *testing.T) {
 			if holdsOpen(t, source) {
 				t.Error("the file is still open after the archive")
 			}
-			if got := destination.bodies[key]; got != "old" {
+			if got := destination.bodies[passCopyName(t, l, key)]; got != "old" {
 				t.Errorf("archived %q, want %q", got, "old")
 			}
 			requireSource(t, l, key, false)
@@ -464,21 +466,29 @@ func keepsBadCopy(t *testing.T, breakIt func(*archiveStore)) (manual error) {
 	destination.onPut, destination.onGet = nil, nil
 	l.processLifecycle(t.Context())
 	requireSource(t, l, bad, false)
-	if want := []string{bad, good, bad, bad}; !slices.Equal(destination.puts, want) {
+	badCopy, goodCopy := passCopyName(t, l, bad), passCopyName(t, l, good)
+	if want := []string{badCopy, goodCopy, badCopy, badCopy}; !slices.Equal(destination.puts, want) {
 		t.Errorf("Put for %v, want %v", destination.puts, want)
 	}
-	if got := destination.bodies[bad]; got != "old" {
+	if got := destination.bodies[badCopy]; got != "old" {
 		t.Errorf("archived %q, want %q", got, "old")
 	}
 	return manual
+}
+
+// isCopyOf reports whether name is that of the copy a pass makes of key, in
+// whatever store the object is.
+func isCopyOf(name, key string) bool {
+	id, rest, _ := strings.Cut(name, "/")
+	return len(id) == archiveIDLength && rest == key
 }
 
 func TestLifecycle_ArchiveKeepsSourceWhenReadBackDiffers(t *testing.T) {
 	// readBack makes the read back of the first object return body.
 	readBack := func(body string) func(*archiveStore) {
 		return func(a *archiveStore) {
-			a.onGet = func(key, stored string) (io.Reader, error) {
-				if key == "logs/a" {
+			a.onGet = func(name, stored string) (io.Reader, error) {
+				if isCopyOf(name, "logs/a") {
 					stored = body
 				}
 				return strings.NewReader(stored), nil
@@ -489,8 +499,8 @@ func TestLifecycle_ArchiveKeepsSourceWhenReadBackDiffers(t *testing.T) {
 		"one byte changed": readBack("olD"),
 		"one byte short":   readBack("ol"),
 		"put reads half": func(a *archiveStore) {
-			a.onPut = func(key string, r io.Reader) (string, error) {
-				if key == "logs/a" {
+			a.onPut = func(name string, r io.Reader) (string, error) {
+				if isCopyOf(name, "logs/a") {
 					r = io.LimitReader(r, 1)
 				}
 				data, err := io.ReadAll(r)
@@ -511,8 +521,8 @@ func TestLifecycle_ArchiveKeepsSourceWhenReadBackDiffers(t *testing.T) {
 func TestLifecycle_ArchiveKeepsSourceWhenReadBackFails(t *testing.T) {
 	readBack := func(r func() io.Reader, err error) func(*archiveStore) {
 		return func(a *archiveStore) {
-			a.onGet = func(key, stored string) (io.Reader, error) {
-				if key == "logs/a" {
+			a.onGet = func(name, stored string) (io.Reader, error) {
+				if isCopyOf(name, "logs/a") {
 					return r(), err
 				}
 				return strings.NewReader(stored), nil
@@ -544,8 +554,8 @@ func TestLifecycle_ArchiveKeepsSourceWhenCopyFails(t *testing.T) {
 			var destination *archiveStore
 			err := keepsBadCopy(t, func(a *archiveStore) {
 				destination = a
-				a.onPut = func(key string, r io.Reader) (string, error) {
-					if key == "logs/a" {
+				a.onPut = func(name string, r io.Reader) (string, error) {
+					if isCopyOf(name, "logs/a") {
 						return "", cause
 					}
 					data, err := io.ReadAll(r)
@@ -555,8 +565,8 @@ func TestLifecycle_ArchiveKeepsSourceWhenCopyFails(t *testing.T) {
 			if got := errors.Is(err, cause); got != (cause == errDestination) {
 				t.Errorf("ArchiveIfUnmodified() = %v, wraps the destination's error: %v", err, got)
 			}
-			if want := []string{"logs/b", "logs/a"}; !slices.Equal(destination.gets, want) {
-				t.Errorf("read back %v, want %v: a failed copy is not read", destination.gets, want)
+			if gets := destination.gets; len(gets) != 2 || !isCopyOf(gets[0], "logs/b") || !isCopyOf(gets[1], "logs/a") {
+				t.Errorf("read back %v, want the copies of logs/b and logs/a: a failed copy is not read", gets)
 			}
 		})
 	}
@@ -734,7 +744,7 @@ func TestLifecycle_ArchiveKeepsSourceWhenCancelledInReadBack(t *testing.T) {
 		wait()
 		requireSource(t, l, "logs/a", true)
 		requireSource(t, l, "logs/b", true)
-		if !slices.Equal(destination.puts, []string{"logs/a"}) {
+		if !slices.Equal(destination.puts, []string{passCopyName(t, l, "logs/a")}) {
 			t.Errorf("Put for %v, want logs/a only", destination.puts)
 		}
 	})
@@ -785,7 +795,7 @@ func TestLifecycle_ArchiveStoreLockBusyEndsPass(t *testing.T) {
 	a.SetLogger(logged)
 	a.processLifecycle(t.Context())
 	release()
-	if !slices.Equal(destination.puts, []string{"logs/a"}) {
+	if !slices.Equal(destination.puts, []string{passCopyName(t, a, "logs/a")}) {
 		t.Errorf("Put for %v, want logs/a only", destination.puts)
 	}
 	if len(logged.errors) != 1 || logged.errors[0]["key"] != "logs/a" {
@@ -831,7 +841,8 @@ func TestArchiveIfUnmodified_ReplacedObjectIsNotCopied(t *testing.T) {
 	if err := a.ArchiveIfUnmodified(ctx, "logs/b", kept, destination); err != nil {
 		t.Errorf("ArchiveIfUnmodified() = %v", err)
 	}
-	if got := destination.bodies["logs/b"]; got != "old" || !slices.Equal(destination.ended, []string{"logs/b"}) {
+	copied := passCopyName(t, a, "logs/b")
+	if got := destination.bodies[copied]; got != "old" || !slices.Equal(destination.ended, []string{copied}) {
 		t.Errorf("archived %q and read back %v, want %q read back once", got, destination.ended, "old")
 	}
 	requireSource(t, a, "logs/b", false)
