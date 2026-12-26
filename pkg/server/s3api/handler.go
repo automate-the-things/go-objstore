@@ -176,15 +176,23 @@ func (h *Handler) serve(req *request) error {
 	case callListBuckets:
 		return h.listBuckets(req)
 	case callCreateBucket:
-		return h.createBucket(req)
+		err := h.createBucket(req)
+		h.auditBucket(req, auditlog.EventBucketCreated, http.StatusOK, err)
+		return err
 	case callHeadBucket:
 		return h.headBucket(req)
 	case callDeleteBucket:
-		return h.deleteBucket(req)
+		err := h.deleteBucket(req)
+		h.auditBucket(req, auditlog.EventBucketDeleted, http.StatusNoContent, err)
+		return err
 	case callGetObject, callHeadObject:
-		return h.getObject(req)
+		err := h.getObject(req)
+		h.auditRead(req, err)
+		return err
 	case callDeleteObject:
-		return h.deleteObject(req)
+		err := h.deleteObject(req)
+		h.auditDelete(req, err)
+		return err
 	case callBadMethod:
 		return errMethodNotAllowed
 	default:
@@ -210,6 +218,50 @@ func (h *Handler) auditRefusal(req *request, reason string) {
 	}
 	ctx := req.r.Context()
 	_ = h.audit.LogAuthFailure(ctx, id, name, clientIP(req.r), middleware.GetRequestIDFromContext(ctx), reason)
+}
+
+func auditResult(err error) auditlog.Result {
+	if err != nil {
+		return auditlog.ResultFailure
+	}
+	return auditlog.ResultSuccess
+}
+
+func (h *Handler) auditRead(req *request, err error) {
+	ctx := req.r.Context()
+	_ = h.audit.LogObjectAccess(ctx, req.principal.ID, req.principal.Name, req.bucket, req.key,
+		clientIP(req.r), middleware.GetRequestIDFromContext(ctx), auditResult(err), err)
+}
+
+func (h *Handler) auditDelete(req *request, err error) {
+	ctx := req.r.Context()
+	_ = h.audit.LogObjectMutation(ctx, auditlog.EventObjectDeleted, req.principal.ID, req.principal.Name,
+		req.bucket, req.key, clientIP(req.r), middleware.GetRequestIDFromContext(ctx), 0, auditResult(err), err)
+}
+
+// auditBucket records the creation or removal of a bucket. status is that of
+// a success.
+func (h *Handler) auditBucket(req *request, event auditlog.EventType, status int, err error) {
+	ctx := req.r.Context()
+	entry := &auditlog.AuditEvent{
+		Timestamp:  h.now(),
+		EventType:  event,
+		UserID:     req.principal.ID,
+		Principal:  req.principal.Name,
+		Resource:   req.bucket,
+		Bucket:     req.bucket,
+		Action:     string(req.call),
+		Result:     auditResult(err),
+		IPAddress:  clientIP(req.r),
+		RequestID:  middleware.GetRequestIDFromContext(ctx),
+		Method:     req.r.Method,
+		StatusCode: status,
+	}
+	if err != nil {
+		entry.ErrorMessage = err.Error()
+		entry.StatusCode = toAPIError(req.r, err).status
+	}
+	_ = h.audit.LogEvent(ctx, entry)
 }
 
 // Close closes the stores the handler opened. Shut the server down first: a
