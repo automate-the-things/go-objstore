@@ -163,3 +163,48 @@ func TestCreate_NewFileOnLocal(t *testing.T) {
 	}
 	requireObject(t, store, "new.txt", openWriteContent)
 }
+
+func TestStorageFile_NegativeOffsetAndSize(t *testing.T) {
+	tests := []struct {
+		name string
+		call func(file storagefs.File) (int, error)
+		want error
+	}{
+		{"ReadAt", func(file storagefs.File) (int, error) {
+			return file.ReadAt(make([]byte, 4), -1)
+		}, storagefs.ErrNegativeOffset},
+		{"WriteAt", func(file storagefs.File) (int, error) {
+			return file.WriteAt([]byte("ab"), -1)
+		}, storagefs.ErrNegativeOffset},
+		{"Truncate", func(file storagefs.File) (int, error) {
+			return 0, file.Truncate(-1)
+		}, os.ErrInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := newOpenWriteStore(t)
+			putObject(t, store, "f.txt", openWriteContent)
+			file, err := storagefs.New(store).OpenFile("f.txt", os.O_RDWR, 0o644)
+			if err != nil {
+				t.Fatalf("OpenFile: %v", err)
+			}
+
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Errorf("%s panicked: %v", tt.name, r)
+					}
+				}()
+				n, err := tt.call(file)
+				if n != 0 || !errors.Is(err, tt.want) {
+					t.Errorf("%s = %d, %v, want 0, %v", tt.name, n, err, tt.want)
+				}
+			}()
+
+			if err := file.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			requireObject(t, store, "f.txt", openWriteContent)
+		})
+	}
+}
