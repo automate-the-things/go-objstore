@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -66,13 +67,14 @@ func stopFirstPut(t *testing.T, destination *archiveStore) (stopped *gate, letGo
 	stopped = newGate()
 	letGo = sync.OnceFunc(func() { close(stopped.open) })
 	t.Cleanup(letGo)
-	var first sync.Once
+	// Not a sync.Once: a second put that comes meanwhile must not wait too.
+	var later atomic.Bool
 	destination.onPut = func(_ string, r io.Reader) (string, error) {
 		data, err := io.ReadAll(r)
-		first.Do(func() {
+		if !later.Swap(true) {
 			close(stopped.reached)
 			<-stopped.open
-		})
+		}
 		return string(data), err
 	}
 	return stopped, letGo
