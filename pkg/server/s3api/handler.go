@@ -181,6 +181,10 @@ func (h *Handler) serve(req *request) error {
 		return h.headBucket(req)
 	case callDeleteBucket:
 		return h.deleteBucket(req)
+	case callGetObject, callHeadObject:
+		return h.getObject(req)
+	case callDeleteObject:
+		return h.deleteObject(req)
 	case callBadMethod:
 		return errMethodNotAllowed
 	default:
