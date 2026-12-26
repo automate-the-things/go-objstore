@@ -366,10 +366,17 @@ func deriveActionResource(c *gin.Context) (action, resource string, ok bool) {
 	}
 	switch rule.resource {
 	case resourceFromKey:
-		return rule.action, strings.TrimPrefix(c.Param("key"), "/"), true
+		return rule.action, objectKey(c), true
 	default:
 		return rule.action, rule.resource, true
 	}
+}
+
+// objectKey returns the object key of a request: the "key" route parameter
+// without its leading separators. The authorizer and the object handlers both
+// take the key from here, so they always see the same one.
+func objectKey(c *gin.Context) string {
+	return strings.TrimLeft(c.Param(keyField), "/")
 }
 
 // apiV1Prefix is the prefix of the versioned route set; the unprefixed twins
