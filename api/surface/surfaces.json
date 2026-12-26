@@ -1,0 +1,231 @@
+{
+  "surfaces": [
+    {
+      "name": "go-storage-interface",
+      "kind": "go-api",
+      "spec": "`Storage` interface",
+      "version_source": {"file": "VERSION"},
+      "before_freeze": "Any exported symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No exported symbol is removed or changed within a major version. A method added to an exported interface is an incompatible change.",
+      "baseline": "api/surface/go-api.txt"
+    },
+    {
+      "name": "go-facade",
+      "kind": "go-api",
+      "spec": "`objstore` facade",
+      "version_source": {"file": "VERSION"},
+      "before_freeze": "Any exported symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No exported symbol is removed or changed within a major version. New symbols may be added.",
+      "baseline": "api/surface/go-api.txt"
+    },
+    {
+      "name": "grpc",
+      "kind": "protobuf",
+      "spec": "protobuf service",
+      "version_source": {"file": "api/proto/objstore.proto", "pattern": "^package objstore\\.(v[0-9]+);"},
+      "before_freeze": "Any message, field or RPC may change, with no compatibility or migration code.",
+      "after_freeze": "No message, field, enum value or RPC is removed, renamed, renumbered or retyped within a major version. New ones may be added under unused numbers.",
+      "baseline": "api/surface/objstore.protoset"
+    },
+    {
+      "name": "rest",
+      "kind": "http",
+      "spec": "REST",
+      "version_source": {"file": "pkg/server/rest/middleware.go", "pattern": "^const apiV1Prefix = \"/api/(v[0-9]+)\""},
+      "before_freeze": "Any route, parameter or body may change, with no compatibility or migration code.",
+      "after_freeze": "No route, parameter or response field is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "quic",
+      "kind": "http",
+      "spec": "QUIC",
+      "version_source": {"file": "VERSION"},
+      "note": "The paths carry no version, so the release version is the version of this surface.",
+      "before_freeze": "Any route, parameter or body may change, with no compatibility or migration code.",
+      "after_freeze": "No route, parameter or response field is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "unix-socket",
+      "kind": "json-rpc",
+      "spec": "Unix socket",
+      "version_source": {"file": "VERSION"},
+      "note": "The messages carry the JSON-RPC version only, so the release version is the version of the method list.",
+      "before_freeze": "Any method, parameter or result may change, with no compatibility or migration code.",
+      "after_freeze": "No method, parameter or result field is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "mcp",
+      "kind": "json-rpc",
+      "spec": "MCP",
+      "version_source": {"file": "VERSION"},
+      "note": "The protocolVersion the server answers is the version of MCP itself, not of the tool list, so the release version is the version of the tool list.",
+      "before_freeze": "Any tool, argument or result may change, with no compatibility or migration code.",
+      "after_freeze": "No tool, argument or result field is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "openapi",
+      "kind": "openapi",
+      "spec": "OpenAPI document",
+      "version_source": {"file": "api/openapi/objstore.yaml", "pattern": "^  version: ([^ \\n]+)$"},
+      "before_freeze": "Any path or schema may change, with no compatibility or migration code.",
+      "after_freeze": "No path, parameter or schema field is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "objstore-command",
+      "kind": "command",
+      "spec": "`objstore` command",
+      "version_source": {"file": "VERSION"},
+      "before_freeze": "Any verb, flag or output may change, with no compatibility or migration code.",
+      "after_freeze": "No verb, flag or output field is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "c-library",
+      "kind": "c-header",
+      "spec": "C library's header",
+      "version_source": {"file": "VERSION"},
+      "note": "The header is not committed: `make lib` generates it from the exports in cmd/objstorelib/main.go.",
+      "before_freeze": "Any exported function or type may change, with no compatibility or migration code.",
+      "after_freeze": "No exported function or type is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "sdk-go",
+      "kind": "sdk",
+      "spec": "client SDKs",
+      "version_source": {"file": "api/sdks/go/version.go", "constant": "Version"},
+      "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "sdk-python",
+      "kind": "sdk",
+      "spec": "client SDKs",
+      "version_source": {"file": "api/sdks/python/pyproject.toml", "pattern": "^version\\s*=\\s*\"([^\"]+)\""},
+      "also_in": [
+        {"file": "api/sdks/python/setup.py", "pattern": "^\\s*version=\"([^\"]+)\""},
+        {"file": "api/sdks/python/objstore/__init__.py", "pattern": "^__version__\\s*=\\s*\"([^\"]+)\""}
+      ],
+      "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "sdk-ruby",
+      "kind": "sdk",
+      "spec": "client SDKs",
+      "version_source": {"file": "api/sdks/ruby/lib/objstore/version.rb", "pattern": "^\\s*VERSION\\s*=\\s*\"([^\"]+)\""},
+      "also_in": [
+        {"file": "api/sdks/ruby/objstore.gemspec", "pattern": "^\\s*spec\\.version\\s*=\\s*\"([^\"]+)\""}
+      ],
+      "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "sdk-rust",
+      "kind": "sdk",
+      "spec": "client SDKs",
+      "version_source": {"file": "api/sdks/rust/Cargo.toml", "pattern": "^version\\s*=\\s*\"([^\"]+)\""},
+      "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "sdk-typescript",
+      "kind": "sdk",
+      "spec": "client SDKs",
+      "version_source": {"file": "api/sdks/typescript/package.json", "pattern": "^\\s*\"version\"\\s*:\\s*\"([^\"]+)\""},
+      "also_in": [
+        {"file": "api/sdks/typescript/package-lock.json", "pattern": "^\\s*\"version\"\\s*:\\s*\"([^\"]+)\""}
+      ],
+      "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "sdk-csharp",
+      "kind": "sdk",
+      "spec": "client SDKs",
+      "version_source": {"file": "api/sdks/csharp/ObjStore.SDK.csproj", "pattern": "<Version>([^<]+)</Version>"},
+      "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+    },
+    {
+      "name": "encrypted-object",
+      "kind": "stored-form",
+      "spec": "encrypted object envelope",
+      "version_source": {"file": "pkg/common/encrypted_storage.go", "pattern": "metadata\\.Custom\\[\"encryption_key_id\"\\] = ", "unversioned": true},
+      "note": "The library writes no ciphertext format of its own: the injected Encrypter does. Its part is the metadata fields encryption_algorithm and encryption_key_id and the at_rest_ pair, which carry no version.",
+      "before_freeze": "The metadata fields may change, with no compatibility or migration code.",
+      "after_freeze": "Objects written by an earlier release of the same major version stay readable. New metadata fields may be added.",
+      "baseline": "pkg/common/testdata/golden"
+    },
+    {
+      "name": "replication-changelog",
+      "kind": "stored-form",
+      "spec": "replication changelog",
+      "version_source": {"file": "pkg/replication/changelog.go", "pattern": "^type ChangeEvent struct", "implicit": "1"},
+      "note": "The records have no version field, so the present form is version 1 by definition.",
+      "before_freeze": "The record may change, with no compatibility or migration code.",
+      "after_freeze": "Changelogs written by an earlier release of the same major version stay readable. New record fields may be added.",
+      "baseline": "pkg/replication/testdata/golden"
+    },
+    {
+      "name": "backup-repository",
+      "kind": "stored-form",
+      "spec": "backup-agent snapshots",
+      "version_source": {"file": "backup/pkg/repo/repo.go", "constant": "formatVersion"},
+      "before_freeze": "The form may change, with no compatibility or migration code.",
+      "after_freeze": "Repositories written by an earlier release of the same major version stay readable.",
+      "baseline": "backup/pkg/repo/testdata/golden"
+    },
+    {
+      "name": "backup-snapshot",
+      "kind": "stored-form",
+      "spec": "backup-agent snapshots",
+      "version_source": {"file": "backup/pkg/repo/snapshot.go", "constant": "snapshotVersion"},
+      "before_freeze": "The form may change, with no compatibility or migration code.",
+      "after_freeze": "Snapshots written by an earlier release of the same major version stay readable.",
+      "baseline": "backup/pkg/repo/testdata/golden"
+    },
+    {
+      "name": "backup-index",
+      "kind": "stored-form",
+      "spec": "backup-agent snapshots",
+      "version_source": {"file": "backup/pkg/repo/index.go", "constant": "indexVersion"},
+      "before_freeze": "The form may change, with no compatibility or migration code.",
+      "after_freeze": "Indexes written by an earlier release of the same major version stay readable.",
+      "baseline": "backup/pkg/repo/testdata/golden"
+    },
+    {
+      "name": "backup-pack",
+      "kind": "stored-form",
+      "spec": "backup-agent snapshots",
+      "version_source": {"file": "backup/pkg/repo/pack.go", "constant": "trailerVersion"},
+      "before_freeze": "The form may change, with no compatibility or migration code.",
+      "after_freeze": "Packs written by an earlier release of the same major version stay readable.",
+      "baseline": "backup/pkg/repo/testdata/golden"
+    },
+    {
+      "name": "backup-prune-mark",
+      "kind": "stored-form",
+      "spec": "backup-agent snapshots",
+      "version_source": {"file": "backup/pkg/repo/mark.go", "constant": "markVersion"},
+      "before_freeze": "The form may change, with no compatibility or migration code.",
+      "after_freeze": "Marks written by an earlier release of the same major version stay readable.",
+      "baseline": "backup/pkg/repo/testdata/golden"
+    },
+    {
+      "name": "backup-seal",
+      "kind": "stored-form",
+      "spec": "backup-agent snapshots",
+      "version_source": {"file": "backup/pkg/seal/seal.go", "constant": "formatVersion"},
+      "before_freeze": "The form may change, with no compatibility or migration code.",
+      "after_freeze": "Objects sealed by an earlier release of the same major version stay readable.",
+      "baseline": "backup/pkg/repo/testdata/golden"
+    },
+    {
+      "name": "backup-passphrase-key",
+      "kind": "stored-form",
+      "spec": "backup-agent snapshots",
+      "version_source": {"file": "backup/pkg/keyseam/passphrase.go", "constant": "passphraseVersion"},
+      "before_freeze": "The form may change, with no compatibility or migration code.",
+      "after_freeze": "Data keys wrapped by an earlier release of the same major version stay readable."
+    }
+  ]
+}
