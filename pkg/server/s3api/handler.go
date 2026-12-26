@@ -1,0 +1,149 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package s3api serves the S3 REST API, path-style, over any
+// common.BucketManager. Every request is signed with Signature Version 4;
+// there is no anonymous access.
+package s3api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/middleware"
+	"github.com/jeremyhahn/go-objstore/pkg/server/s3api/sigv4"
+)
+
+var (
+	// ErrKeysRequired is returned by NewHandler for a Config without Keys.
+	ErrKeysRequired = errors.New("s3api: a key resolver is required")
+
+	// ErrAuthorizerRequired is returned by NewHandler for a Config without an
+	// Authorizer.
+	ErrAuthorizerRequired = errors.New("s3api: an authorizer is required")
+
+	// ErrRegionRequired is returned by NewHandler for a Config without a
+	// Region.
+	ErrRegionRequired = errors.New("s3api: a region is required")
+
+	// ErrBucketsRequired is returned by NewHandler for a Config without
+	// Buckets.
+	ErrBucketsRequired = errors.New("s3api: a bucket manager function is required")
+)
+
+// Config configures a Handler. Keys, Authorizer, Region and Buckets are
+// required.
+type Config struct {
+	// Keys resolves access keys.
+	Keys sigv4.KeyResolver
+
+	// Authorizer decides each call after its signature is verified.
+	Authorizer adapters.Authorizer
+
+	// Region is the region clients sign for and the only location constraint
+	// accepted.
+	Region string
+
+	// TLSTerminated states that TLS ends in front of this server; see
+	// sigv4.Verifier.
+	TLSTerminated bool
+
+	// MaxUploadSize is the largest object accepted, in bytes.
+	MaxUploadSize int64
+
+	// Now is the clock; nil means time.Now.
+	Now func() time.Time
+
+	// Logger receives the cause of each internal error; nil discards it.
+	Logger adapters.Logger
+
+	// Audit receives the audit events; nil discards them.
+	Audit auditlog.AuditLogger
+
+	// Buckets returns the manager that serves a principal. It keeps tenants
+	// apart: it must return the same, comparable value (such as a pointer) for
+	// the same tenant on every call, and different ones for tenants that must
+	// not see each other's buckets.
+	Buckets func(ctx context.Context, p *adapters.Principal) (common.BucketManager, error)
+}
+
+// Handler is the S3 API as an http.Handler. It must receive each request with
+// the path, query and headers the client signed.
+type Handler struct {
+	verifier   *sigv4.Verifier
+	authorizer adapters.Authorizer
+	region     string
+	maxUpload  int64
+	now        func() time.Time
+	logger     adapters.Logger
+	audit      auditlog.AuditLogger
+}
+
+// NewHandler returns a Handler for cfg. Call Close when it is no longer used.
+func NewHandler(cfg Config) (*Handler, error) {
+	switch {
+	case cfg.Keys == nil:
+		return nil, ErrKeysRequired
+	case cfg.Authorizer == nil:
+		return nil, ErrAuthorizerRequired
+	case cfg.Region == "":
+		return nil, ErrRegionRequired
+	case cfg.Buckets == nil:
+		return nil, ErrBucketsRequired
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = adapters.NewNoOpLogger()
+	}
+	if cfg.Audit == nil {
+		cfg.Audit = auditlog.NewNoOpAuditLogger()
+	}
+	return &Handler{
+		verifier: &sigv4.Verifier{
+			Keys:          cfg.Keys,
+			Region:        cfg.Region,
+			Now:           cfg.Now,
+			TLSTerminated: cfg.TLSTerminated,
+		},
+		authorizer: cfg.Authorizer,
+		region:     cfg.Region,
+		maxUpload:  cfg.MaxUploadSize,
+		now:        cfg.Now,
+		logger:     cfg.Logger,
+		audit:      cfg.Audit,
+	}, nil
+}
+
+// ServeHTTP verifies, authorizes and serves one request.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if id := middleware.GetRequestIDFromContext(r.Context()); id != "" {
+		w.Header().Set("X-Amz-Request-Id", id)
+	}
+	verified, err := h.verifier.Verify(r)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	defer func() { _ = verified.Body.Close() }()
+	h.writeError(w, r, errNotImplemented)
+}
+
+// Close releases what the handler holds. No request may be in progress.
+func (h *Handler) Close() {}
