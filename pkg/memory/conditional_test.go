@@ -16,6 +16,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -110,4 +111,39 @@ func TestPutIfAbsentCancelledAtTheLock(t *testing.T) {
 		t.Errorf("PutIfAbsent = %v, want %v", err, context.Canceled)
 	}
 	conditionaltest.RequireAbsent(t, m, "key")
+}
+
+// TestPutKeepsItsOwnMetadata: the store and the caller share no metadata, for
+// the create and for the plain put.
+func TestPutKeepsItsOwnMetadata(t *testing.T) {
+	type putFunc func(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error
+	m := New().(*Memory)
+	for name, put := range map[string]putFunc{"create": m.PutIfAbsent, "put": m.PutWithMetadata} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			md := &common.Metadata{Custom: map[string]string{"owner": "a"}}
+			if err := put(ctx, name+"/first", strings.NewReader("first"), md); err != nil {
+				t.Fatalf("first put: %v", err)
+			}
+			if md.Size != int64(len("first")) || md.ETag == "" {
+				t.Errorf("metadata of the caller = %+v, want the size and the ETag filled in", md)
+			}
+			firstETag := md.ETag
+			if err := put(ctx, name+"/second", strings.NewReader("the second body"), md); err != nil {
+				t.Fatalf("second put: %v", err)
+			}
+			md.Custom["owner"] = "b"
+
+			got, err := m.GetMetadata(ctx, name+"/first")
+			if err != nil {
+				t.Fatalf("GetMetadata: %v", err)
+			}
+			if got.Size != int64(len("first")) || got.ETag != firstETag {
+				t.Errorf("first object has size %d and ETag %q, want %d and %q", got.Size, got.ETag, len("first"), firstETag)
+			}
+			if got.Custom["owner"] != "a" {
+				t.Errorf("first object has owner %q, want %q", got.Custom["owner"], "a")
+			}
+		})
+	}
 }
