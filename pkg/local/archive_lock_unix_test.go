@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -325,4 +326,79 @@ func TestArchiveLock_OnlyArchivesWait(t *testing.T) {
 		requireCopy(t, destination, passCopyName(key), oldBody)
 		requireSource(t, a, key, false)
 	}
+}
+
+// startArchive starts a process that runs a pass over the store in dir, which
+// archives to a store in destination.
+func startArchive(t *testing.T, stop, dir, destination string) *helperProcess {
+	t.Helper()
+	return startHelper(t, roleArchive, stop, dir, "", helperDestination+"="+destination)
+}
+
+// TestLifecycle_TwoProcesses_SlowArchiveKeepsNewerRevision: while one process
+// copies an object, the pass of another one leaves its replacement alone. The
+// replacement is in the store or at the destination at every step.
+func TestLifecycle_TwoProcesses_SlowArchiveKeepsNewerRevision(t *testing.T) {
+	const key = "logs/a"
+	dir, destinationDir := t.TempDir(), t.TempDir()
+	l := openStores(t, dir, 1)[0]
+	destination := openStores(t, destinationDir, 1)[0]
+	putOldObject(t, l, key)
+
+	slow := startArchive(t, stopAfterArchiveOpen, dir, destinationDir)
+	awaitSignal(t, slow.signals, "stopped")
+	replaceWithOldObject(t, l, key)
+	startArchive(t, stopLockBusy, dir, destinationDir).finish(t)
+	requireNoKeys(t, destination)
+	requireSource(t, l, key, true)
+	wantContent(t, l, key, newBody)
+
+	sendSignal(t, slow.signals, "go")
+	slow.finish(t)
+	wantContent(t, destination, passCopyName(key), oldBody)
+	requireSource(t, l, key, true)
+	wantContent(t, l, key, newBody)
+
+	startArchive(t, "", dir, destinationDir).finish(t)
+	wantContent(t, destination, passCopyName(key), newBody)
+	requireSource(t, l, key, false)
+	requireNoTempFiles(t, dir)
+	requireNoTempFiles(t, destinationDir)
+}
+
+// TestArchiveLock_ReleasedWhenHolderIsKilled: the archive lock does not
+// outlive the process that held it, and its file means nothing by itself.
+func TestArchiveLock_ReleasedWhenHolderIsKilled(t *testing.T) {
+	const key = "logs/a"
+	dir, destinationDir := t.TempDir(), t.TempDir()
+	l := openStores(t, dir, 1)[0]
+	destination := openStores(t, destinationDir, 1)[0]
+	putOldObject(t, l, key)
+
+	holder := startArchive(t, stopAfterArchiveOpen, dir, destinationDir)
+	awaitSignal(t, holder.signals, "stopped")
+	short, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if release, err := l.lockArchive(short); err == nil {
+		release()
+		t.Error("the archive lock was granted while another process held it")
+	}
+	if err := holder.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-holder.done
+	requireNoKeys(t, destination)
+
+	mustAddPolicy(t, l, archivePolicy(destination))
+	start := time.Now()
+	l.processLifecycle(t.Context())
+	if took := time.Since(start); took >= storeLockWait {
+		t.Errorf("the pass took %v after the holder was killed", took)
+	}
+	wantContent(t, destination, passCopyName(key), oldBody)
+	requireSource(t, l, key, false)
+	if _, err := os.Stat(filepath.Join(dir, archiveLockName)); err != nil {
+		t.Errorf("lock file: %v", err)
+	}
+	requireNoKeys(t, l)
 }

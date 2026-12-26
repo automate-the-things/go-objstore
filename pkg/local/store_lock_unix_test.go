@@ -227,7 +227,8 @@ const newContentType = "text/new"
 func requireNoTempFiles(t *testing.T, dir string) {
 	t.Helper()
 	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && strings.HasPrefix(d.Name(), tmpFilePrefix) && d.Name() != common.StoreLockName {
+		if err == nil && strings.HasPrefix(d.Name(), tmpFilePrefix) &&
+			d.Name() != common.StoreLockName && d.Name() != archiveLockName {
 			t.Errorf("temporary file left: %s", path)
 		}
 		return err
@@ -265,6 +266,21 @@ const (
 	helperStore   = "OBJSTORE_TEST_LOCK_STORE"
 	helperSignals = "OBJSTORE_TEST_LOCK_SIGNALS"
 	helperKey     = "OBJSTORE_TEST_LOCK_KEY"
+
+	// helperDestination names the directory of the store that role archive
+	// archives to.
+	helperDestination = "OBJSTORE_TEST_LOCK_DESTINATION"
+)
+
+// Role archive runs one scheduled pass with archivePolicy. At stop
+// stopAfterArchiveOpen it holds the archive lock. At stop stopLockBusy it must
+// find that lock held, and end after one wait of helperBusyWait.
+const (
+	roleArchive          = "archive"
+	stopAfterArchiveOpen = "afterArchiveOpen"
+	stopLockBusy         = "lockBusy"
+
+	helperBusyWait = 500 * time.Millisecond
 )
 
 // TestStoreLockHelperProcess is the second process of the tests below. It
@@ -306,6 +322,20 @@ func TestStoreLockHelperProcess(t *testing.T) {
 		if err := l.PutWithMetadata(t.Context(), key, body, &common.Metadata{ContentType: newContentType}); err != nil {
 			t.Fatal(err)
 		}
+	case roleArchive:
+		busy := os.Getenv(helperStop) == stopLockBusy
+		if busy {
+			setStoreLockWait(t, helperBusyWait)
+		}
+		if os.Getenv(helperStop) == stopAfterArchiveOpen {
+			l.afterArchiveOpen = stop
+		}
+		mustAddPolicy(t, l, archivePolicy(openStores(t, os.Getenv(helperDestination), 1)[0]))
+		start := time.Now()
+		l.processLifecycle(t.Context())
+		if took := time.Since(start); busy && (took < helperBusyWait || took >= 2*helperBusyWait) {
+			t.Errorf("the pass took %v, want one wait of %v", took, helperBusyWait)
+		}
 	case "hold":
 		defer mustLockStore(t, l, true)()
 		stop("")
@@ -342,12 +372,15 @@ type helperProcess struct {
 	done    chan error
 }
 
-func startHelper(t *testing.T, role, stop, dir, key string) *helperProcess {
+// startHelper starts the helper process in role. env holds further variables
+// for it, each as "name=value".
+func startHelper(t *testing.T, role, stop, dir, key string, env ...string) *helperProcess {
 	t.Helper()
 	h := &helperProcess{signals: t.TempDir(), done: make(chan error, 1)}
 	h.cmd = exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestStoreLockHelperProcess$", "-test.v")
 	h.cmd.Env = append(os.Environ(), helperRole+"="+role, helperStop+"="+stop,
 		helperStore+"="+dir, helperSignals+"="+h.signals, helperKey+"="+key)
+	h.cmd.Env = append(h.cmd.Env, env...)
 	h.cmd.Stdout, h.cmd.Stderr = &h.out, &h.out
 	if err := h.cmd.Start(); err != nil {
 		t.Fatal(err)
