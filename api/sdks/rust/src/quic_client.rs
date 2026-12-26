@@ -441,46 +441,54 @@ impl QuicClient {
         }
 
         #[derive(serde::Deserialize)]
-        struct RestListResponse {
-            objects: Vec<RestObjectResponse>,
-            common_prefixes: Option<Vec<String>>,
+        struct QuicListResponse {
+            // Null when the backend found nothing: Go encodes a nil slice so.
+            objects: Option<Vec<QuicObject>>,
+            prefixes: Option<Vec<String>>,
             next_token: Option<String>,
             truncated: bool,
         }
 
         #[derive(serde::Deserialize)]
-        struct RestObjectResponse {
-            #[allow(dead_code)]
+        struct QuicObject {
             key: String,
-            size: i64,
-            modified: Option<String>,
-            etag: Option<String>,
-            metadata: Option<HashMap<String, String>>,
+            metadata: Option<QuicMetadata>,
         }
 
-        let list_response: RestListResponse = serde_json::from_slice(&data)?;
+        // The JSON form of common.Metadata (pkg/common/types.go).
+        #[derive(serde::Deserialize)]
+        struct QuicMetadata {
+            content_type: Option<String>,
+            content_encoding: Option<String>,
+            size: i64,
+            last_modified: String,
+            etag: Option<String>,
+            custom: Option<HashMap<String, String>>,
+        }
+
+        let list_response: QuicListResponse = serde_json::from_slice(&data)?;
 
         Ok(ListResponse {
             objects: list_response
                 .objects
+                .unwrap_or_default()
                 .into_iter()
                 .map(|obj| ObjectInfo {
                     key: obj.key,
-                    metadata: Metadata {
-                        content_type: None,
-                        content_encoding: None,
-                        size: obj.size,
-                        last_modified: obj.modified.and_then(|s| {
-                            chrono::DateTime::parse_from_rfc3339(&s)
-                                .ok()
-                                .map(|dt| dt.with_timezone(&chrono::Utc))
-                        }),
-                        etag: obj.etag,
-                        custom: obj.metadata.unwrap_or_default(),
-                    },
+                    metadata: obj
+                        .metadata
+                        .map(|m| Metadata {
+                            content_type: m.content_type,
+                            content_encoding: m.content_encoding,
+                            size: m.size,
+                            last_modified: parse_rfc3339(m.last_modified),
+                            etag: m.etag,
+                            custom: m.custom.unwrap_or_default(),
+                        })
+                        .unwrap_or_default(),
                 })
                 .collect(),
-            common_prefixes: list_response.common_prefixes.unwrap_or_default(),
+            common_prefixes: list_response.prefixes.unwrap_or_default(),
             next_token: list_response.next_token,
             truncated: list_response.truncated,
         })
@@ -1580,7 +1588,7 @@ mod tests {
         let server = one(
             "GET /objects?prefix=a%2F&delimiter=%2F&max=5&continue=tok",
             MockResponse::new(200).body(
-                r#"{"objects":[{"key":"a/1","size":12,"modified":"2024-01-01T00:00:00Z","etag":"e1","metadata":{"k":"v"}}],"common_prefixes":["a/b/"],"next_token":"n","truncated":true}"#,
+                r#"{"objects":[{"key":"a/1","metadata":{"content_type":"text/plain","size":12,"last_modified":"2024-01-01T00:00:00.5Z","etag":"e1","custom":{"k":"v"}}},{"key":"a/2","metadata":{"size":3,"last_modified":"0001-01-01T00:00:00Z"}},{"key":"a/3"}],"prefixes":["a/b/"],"next_token":"n","truncated":true}"#,
             ),
         )
         .await;
@@ -1592,11 +1600,54 @@ mod tests {
             continue_from: Some("tok".to_string()),
         };
         let resp = client.list(req).await.unwrap();
-        assert_eq!(resp.objects.len(), 1);
+        assert_eq!(resp.objects.len(), 3);
+
         assert_eq!(resp.objects[0].key, "a/1");
-        assert_eq!(resp.objects[0].metadata.size, 12);
+        let first = &resp.objects[0].metadata;
+        assert_eq!(first.size, 12);
+        assert_eq!(first.content_type.as_deref(), Some("text/plain"));
+        assert_eq!(first.etag.as_deref(), Some("e1"));
+        assert!(first.last_modified.is_some());
+        assert_eq!(first.custom.get("k").map(String::as_str), Some("v"));
+
+        assert_eq!(resp.objects[1].key, "a/2");
+        assert_eq!(resp.objects[1].metadata.size, 3);
+        assert!(resp.objects[1].metadata.custom.is_empty());
+
+        assert_eq!(resp.objects[2].key, "a/3");
+        assert_eq!(resp.objects[2].metadata.size, 0);
+
         assert_eq!(resp.common_prefixes, vec!["a/b/".to_string()]);
+        assert_eq!(resp.next_token.as_deref(), Some("n"));
         assert!(resp.truncated);
+    }
+
+    #[tokio::test]
+    async fn quic_list_empty() {
+        let server = one(
+            "GET /objects",
+            MockResponse::new(200).body(r#"{"objects":[],"truncated":false}"#),
+        )
+        .await;
+        let client = server.client().await;
+        let resp = client.list(ListRequest::default()).await.unwrap();
+        assert!(resp.objects.is_empty());
+        assert!(resp.common_prefixes.is_empty());
+        assert!(resp.next_token.is_none());
+        assert!(!resp.truncated);
+    }
+
+    #[tokio::test]
+    async fn quic_list_null_objects() {
+        let server = one(
+            "GET /objects",
+            MockResponse::new(200).body(r#"{"objects":null,"truncated":false}"#),
+        )
+        .await;
+        let client = server.client().await;
+        let resp = client.list(ListRequest::default()).await.unwrap();
+        assert!(resp.objects.is_empty());
+        assert!(!resp.truncated);
     }
 
     #[tokio::test]
