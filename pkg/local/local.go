@@ -82,10 +82,13 @@ type Local struct {
 	// staged its files and holds no store lock yet. afterJudge runs when
 	// lifecycle expiry has judged an object expired and holds no lock yet.
 	// underStoreLock runs in lifecycle expiry with the exclusive store lock
-	// held, before the object's age is read again.
-	afterStage     func(key string)
-	afterJudge     func(key string)
-	underStoreLock func(key string)
+	// held, before the object's age is read again. afterArchiveOpen runs when
+	// an archive has opened the revision it copies and holds the archive lock
+	// alone.
+	afterStage       func(key string)
+	afterJudge       func(key string)
+	underStoreLock   func(key string)
+	afterArchiveOpen func(key string)
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -1166,6 +1169,12 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 // The source stays, and the copy is not read back. A destination that takes no
 // metadata gets the bytes alone, but no object with an encryption key ID: that
 // ID is needed to decrypt the copy.
+//
+// The archive lock is held until the destination has returned, so the copy
+// cannot end after a later archive of the key. When another archive keeps it
+// past storeLockWait the error wraps common.ErrUnavailable; then, and when the
+// lock file cannot be opened, nothing is copied. A platform without the lock
+// copies without it.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -1174,6 +1183,13 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 		return common.ErrArchiveDestinationNil
 	}
 	ctx := context.Background()
+	release, err := lockArchiveFile(l, ctx)
+	switch {
+	case err == nil:
+		defer release()
+	case !errors.Is(err, common.ErrNotSupported):
+		return err
+	}
 	file, metadata, err := l.openToArchive(ctx, key)
 	if err != nil {
 		return err

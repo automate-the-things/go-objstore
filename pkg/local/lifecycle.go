@@ -516,9 +516,11 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // destination cannot be read back or the platform has no store lock; nothing
 // is copied then. After any error the object stays.
 //
-// No lock is held while the destination works. An object replaced during the
-// copy stays, the destination holds the revision named by lastModified, and
-// the call returns nil.
+// While the destination works only the archive lock is held, which keeps other
+// archives of the store waiting and nothing else. When another archive keeps
+// it past storeLockWait the error wraps common.ErrUnavailable and nothing is
+// copied. An object replaced during the copy stays, the destination holds the
+// revision named by lastModified, and the call returns nil.
 func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -533,14 +535,23 @@ func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModifie
 }
 
 // archiveRevision archives the revision of key last modified at judged. The
-// key's lock and the exclusive store lock are held to open that revision, and
-// again to remove it, but not in between. Writers publish by rename, so the
-// open file is the judged revision whatever is written to key meanwhile.
+// archive lock is held throughout, so the copy cannot end after a later
+// archive has copied a replacement and removed it here. An error taking it is
+// a storeLockError. The key's lock and the exclusive store lock are held to
+// open that revision, and again to remove it, but not in between. Writers
+// publish by rename, so the open file is the judged revision whatever is
+// written to key meanwhile.
 func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Time, destination common.Archiver) error {
 	readBack, err := readBackOf(destination)
 	if err != nil {
 		return err
 	}
+	release, err := lockArchiveFile(l, ctx)
+	if err != nil {
+		return &storeLockError{key: key, err: err}
+	}
+	defer release()
+
 	file, metadata, err := l.openRevision(ctx, key, judged)
 	if err != nil {
 		return err
@@ -548,6 +559,9 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 	// The file stays open until the source is removed or kept: its inode
 	// cannot pass to another file, so os.SameFile is exact.
 	defer func() { _ = file.Close() }()
+	if l.afterArchiveOpen != nil {
+		l.afterArchiveOpen(key)
+	}
 
 	if err := l.copyRevision(ctx, key, file, metadata, destination, readBack); err != nil {
 		return err
