@@ -94,6 +94,8 @@ type Handler struct {
 	now        func() time.Time
 	logger     adapters.Logger
 	audit      auditlog.AuditLogger
+	buckets    func(ctx context.Context, p *adapters.Principal) (common.BucketManager, error)
+	stores     storeCache
 }
 
 // NewHandler returns a Handler for cfg. Call Close when it is no longer used.
@@ -130,6 +132,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		now:        cfg.Now,
 		logger:     cfg.Logger,
 		audit:      cfg.Audit,
+		buckets:    cfg.Buckets,
 	}, nil
 }
 
@@ -170,6 +173,14 @@ type request struct {
 // was written yet.
 func (h *Handler) serve(req *request) error {
 	switch req.call {
+	case callListBuckets:
+		return h.listBuckets(req)
+	case callCreateBucket:
+		return h.createBucket(req)
+	case callHeadBucket:
+		return h.headBucket(req)
+	case callDeleteBucket:
+		return h.deleteBucket(req)
 	case callBadMethod:
 		return errMethodNotAllowed
 	default:
@@ -197,5 +208,11 @@ func (h *Handler) auditRefusal(req *request, reason string) {
 	_ = h.audit.LogAuthFailure(ctx, id, name, clientIP(req.r), middleware.GetRequestIDFromContext(ctx), reason)
 }
 
-// Close releases what the handler holds. No request may be in progress.
-func (h *Handler) Close() {}
+// Close closes the stores the handler opened. Shut the server down first: a
+// request that comes later fails.
+func (h *Handler) Close() {
+	if err := h.stores.close(); err != nil {
+		h.logger.Warn(context.Background(), "s3api: close bucket stores",
+			adapters.Field{Key: "error", Value: err.Error()})
+	}
+}
