@@ -84,7 +84,8 @@ A caller with `write` only gets these refusals:
 | MCP, Unix socket | `-32005` | `-32006` |
 
 - A server never falls back to an existence check and a plain put. It logs a refusal for a missing atomic create with the backend's name.
-- That refusal does not wait for a streamed body (`PutStream`, QUIC, a REST raw body). A REST form upload and the unary transports have received the body by then.
+- For a backend without `ConditionalPutter`, that refusal does not wait for a streamed body (`PutStream`, QUIC, a REST raw body). A REST form upload and the unary transports have received the body by then.
+- The `local` backend on a file system without hard links has the call, and finds out only when it links the staged body. The refusal then comes after the whole body, on every transport.
 - An "already exists" answer on `PutStream` can arrive before the client has sent the whole body.
 
 Which backends have the call: [auth.md](../configuration/auth.md#actions).
