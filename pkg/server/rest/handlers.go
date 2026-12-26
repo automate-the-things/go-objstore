@@ -73,15 +73,10 @@ func (h *Handler) keyRef(key string) (string, error) {
 
 // PutObject handles object upload
 func (h *Handler) PutObject(c *gin.Context) {
-	key := c.Param(keyField)
+	key := objectKey(c)
 	if key == "" {
 		RespondWithError(c, http.StatusBadRequest, "key parameter is required")
 		return
-	}
-
-	// Remove leading slashes if present
-	for len(key) > 0 && key[0] == '/' {
-		key = key[1:]
 	}
 
 	ref, err := h.keyRef(key)
@@ -210,15 +205,10 @@ func (h *Handler) storeObject(c *gin.Context, key, ref string, data io.Reader, m
 
 // GetObject handles object download
 func (h *Handler) GetObject(c *gin.Context) {
-	key := c.Param(keyField)
+	key := objectKey(c)
 	if key == "" {
 		RespondWithError(c, http.StatusBadRequest, "key parameter is required")
 		return
-	}
-
-	// Remove leading slashes if present
-	for len(key) > 0 && key[0] == '/' {
-		key = key[1:]
 	}
 
 	ref, err := h.keyRef(key)
@@ -282,15 +272,10 @@ func (h *Handler) GetObject(c *gin.Context) {
 
 // DeleteObject handles object deletion
 func (h *Handler) DeleteObject(c *gin.Context) {
-	key := c.Param(keyField)
+	key := objectKey(c)
 	if key == "" {
 		RespondWithError(c, http.StatusBadRequest, "key parameter is required")
 		return
-	}
-
-	// Remove leading slashes if present
-	for len(key) > 0 && key[0] == '/' {
-		key = key[1:]
 	}
 
 	ref, err := h.keyRef(key)
@@ -337,15 +322,10 @@ func (h *Handler) DeleteObject(c *gin.Context) {
 
 // HeadObject checks if an object exists
 func (h *Handler) HeadObject(c *gin.Context) {
-	key := c.Param(keyField)
+	key := objectKey(c)
 	if key == "" {
 		RespondWithError(c, http.StatusBadRequest, "key parameter is required")
 		return
-	}
-
-	// Remove leading slashes if present
-	for len(key) > 0 && key[0] == '/' {
-		key = key[1:]
 	}
 
 	ref, err := h.keyRef(key)
@@ -438,15 +418,10 @@ func (h *Handler) ListObjects(c *gin.Context) {
 
 // GetObjectMetadata retrieves object metadata
 func (h *Handler) GetObjectMetadata(c *gin.Context) {
-	key := c.Param(keyField)
+	key := objectKey(c)
 	if key == "" {
 		RespondWithError(c, http.StatusBadRequest, "key parameter is required")
 		return
-	}
-
-	// Remove leading slashes if present
-	for len(key) > 0 && key[0] == '/' {
-		key = key[1:]
 	}
 
 	ref, err := h.keyRef(key)
@@ -471,15 +446,10 @@ func (h *Handler) GetObjectMetadata(c *gin.Context) {
 
 // UpdateObjectMetadata updates object metadata
 func (h *Handler) UpdateObjectMetadata(c *gin.Context) {
-	key := c.Param(keyField)
+	key := objectKey(c)
 	if key == "" {
 		RespondWithError(c, http.StatusBadRequest, "key parameter is required")
 		return
-	}
-
-	// Remove leading slashes if present
-	for len(key) > 0 && key[0] == '/' {
-		key = key[1:]
 	}
 
 	ref, err := h.keyRef(key)
@@ -699,11 +669,7 @@ func (h *Handler) GetPolicies(c *gin.Context) {
 
 // ExistsObject handles GET /api/v1/objects/exists/*key - checks if an object exists.
 func (h *Handler) ExistsObject(c *gin.Context) {
-	key := c.Param(keyField)
-	if key != "" && key[0] == '/' {
-		key = key[1:]
-	}
-
+	key := objectKey(c)
 	if key == "" {
 		RespondWithError(c, http.StatusBadRequest, "key is required")
 		return

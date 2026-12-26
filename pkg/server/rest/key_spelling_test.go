@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -66,6 +67,56 @@ func TestPutObject_KeySpelling(t *testing.T) {
 		t.Errorf("put free key = %q, want %q", got, servertest.Stored)
 	}
 	conditionaltest.RequireObject(t, store, "a/c", "free", servertest.ContentType)
+}
+
+// resourceRecorder allows every action and records the resources it is asked
+// about.
+type resourceRecorder struct{ resources []string }
+
+func (a *resourceRecorder) Authorize(_ context.Context, _ *adapters.Principal, _, resource string) error {
+	a.resources = append(a.resources, resource)
+	return nil
+}
+
+// TestObjectKey_LeadingSeparators: the authorizer and the storage call see the
+// same key, however many separators the route parameter starts with.
+func TestObjectKey_LeadingSeparators(t *testing.T) {
+	const key = "a/b"
+	for _, op := range []struct{ name, method, route, body string }{
+		{"put", http.MethodPut, "/objects/", "replaced"},
+		{"get", http.MethodGet, "/objects/", ""},
+		{"head", http.MethodHead, "/objects/", ""},
+		{"delete", http.MethodDelete, "/objects/", ""},
+		{"exists", http.MethodHead, "/exists/", ""},
+		{"get metadata", http.MethodGet, "/metadata/", ""},
+		{"update metadata", http.MethodPut, "/metadata/", `{"content_type":"text/other"}`},
+	} {
+		for _, separators := range []string{"", "/", "//", "///"} {
+			t.Run(op.name+" "+separators, func(t *testing.T) {
+				store := servertest.NewLocal(t, t.TempDir())
+				servertest.InitFacade(t, map[string]common.Storage{"main": store})
+				if err := store.PutWithContext(context.Background(), key, strings.NewReader("original")); err != nil {
+					t.Fatalf("seed: %v", err)
+				}
+				authz := &resourceRecorder{}
+				// A success shows that the storage call used the seeded key.
+				if got := newRESTSend(t, "", authz)(op.method, op.route+separators+key, op.body); got < 200 || got > 299 {
+					t.Errorf("answer = %d, want a success", got)
+				}
+				if op.name == "put" {
+					conditionaltest.RequireObject(t, store, key, "replaced", "")
+				}
+				if len(authz.resources) == 0 {
+					t.Error("the authorizer was not asked")
+				}
+				for _, resource := range authz.resources {
+					if resource != key {
+						t.Errorf("the authorizer was asked about %q, want %q", resource, key)
+					}
+				}
+			})
+		}
+	}
 }
 
 // TestKeyWithColon_NoBackendName: a server without a backend name takes plain
@@ -162,9 +213,10 @@ func TestApplyPolicies_KeyWithColon(t *testing.T) {
 	conditionaltest.RequireAbsent(t, store, "a/b")
 }
 
-// newRESTSend returns a call that sends one request to a server without an
-// authorizer and returns the status code.
-func newRESTSend(t *testing.T, backend string) func(method, path, body string) int {
+// newRESTSend returns a call that sends one request to a server and returns the
+// status code. Each of authz gets an AuthorizationMiddleware of its own; without
+// any the server authorizes nothing.
+func newRESTSend(t *testing.T, backend string, authz ...adapters.Authorizer) func(method, path, body string) int {
 	t.Helper()
 	handler, err := NewHandler(backend)
 	if err != nil {
@@ -172,6 +224,11 @@ func newRESTSend(t *testing.T, backend string) func(method, path, body string) i
 	}
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
+	logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
+	router.Use(AuthenticationMiddleware(readerOnlyAuthenticator{}, logger, audit, false))
+	for _, a := range authz {
+		router.Use(AuthorizationMiddleware(a, logger, audit, false))
+	}
 	SetupRoutes(router, handler)
 	return func(method, path, body string) int {
 		w := httptest.NewRecorder()
