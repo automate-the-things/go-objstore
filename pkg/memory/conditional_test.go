@@ -67,3 +67,47 @@ func TestPutIfAbsentRefusedBeforeTheBody(t *testing.T) {
 	}
 	conditionaltest.RequireAbsent(t, m, "key")
 }
+
+// errHookContext is a context that calls onErr after each call of Err, with
+// the number of calls so far.
+type errHookContext struct {
+	context.Context
+	calls int
+	onErr func(calls int)
+}
+
+func (c *errHookContext) Err() error {
+	err := c.Context.Err()
+	c.calls++
+	c.onErr(c.calls)
+	return err
+}
+
+// TestPutIfAbsentCancelledAtTheLock: a create that is cancelled while it waits
+// for the lock stores nothing.
+func TestPutIfAbsentCancelledAtTheLock(t *testing.T) {
+	m := New().(*Memory)
+	parent, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// The second call of Err is the check after the body is read, the last one
+	// before the create asks for the lock.
+	bodyRead := make(chan struct{})
+	ctx := &errHookContext{Context: parent, onErr: func(calls int) {
+		if calls == 2 {
+			close(bodyRead)
+		}
+	}}
+
+	m.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- m.PutIfAbsent(ctx, "key", strings.NewReader("body"), nil) }()
+	<-bodyRead
+	cancel()
+	m.mu.Unlock()
+
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Errorf("PutIfAbsent = %v, want %v", err, context.Canceled)
+	}
+	conditionaltest.RequireAbsent(t, m, "key")
+}
