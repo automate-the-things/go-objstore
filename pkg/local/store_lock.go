@@ -160,41 +160,66 @@ func (l *Local) lockStoreToPublish(ctx context.Context) (release func(), err err
 	return release, err
 }
 
-// removeStoreLock removes the lock file of the store in dir, a directory
+// removeStoreLock removes the two lock files of the store in dir, a directory
 // below root, so the directory can be removed. It does so with the exclusive
-// lock held and does not wait for it: a lock someone holds means the store is
-// in use, and the error wraps common.ErrUnavailable. A store that waited for
-// the removed file notices, and locks the file that has the name by then.
+// lock of each held, the archive lock's taken first, and does not wait for
+// them: a lock someone holds means the store is in use, neither file is
+// removed, and the error wraps common.ErrUnavailable. A store that waited for
+// a removed file notices, and locks the file that has the name by then.
 func removeStoreLock(root *os.Root, dir string) error {
-	name := filepath.Join(dir, common.StoreLockName)
-	file, err := root.OpenFile(name, os.O_RDWR, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
+	var names []string
+	var releases []func()
+	defer func() {
+		for _, release := range releases {
+			release()
+		}
+	}()
+	for _, lockName := range []string{archiveLockName, common.StoreLockName} {
+		name := filepath.Join(dir, lockName)
+		release, err := lockToRemove(root, name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		names = append(names, name)
+		releases = append(releases, release)
 	}
-	if err != nil {
-		return err
+	for _, name := range names {
+		if err := root.Remove(name); err != nil {
+			return err
+		}
 	}
-	defer func() { _ = file.Close() }()
+	return nil
+}
 
+// lockToRemove makes one attempt to lock the file name below root exclusively.
+// The error wraps fs.ErrNotExist when there is no such file, and
+// common.ErrUnavailable when someone holds its lock.
+func lockToRemove(root *os.Root, name string) (release func(), err error) {
+	file, err := root.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return nil, err
+	}
 	locked, err := tryLockFile(file, true)
 	if errors.Is(err, common.ErrNotSupported) {
 		// Nobody can hold a lock here. The file is closed first because
 		// such a platform may refuse to remove an open one.
 		_ = file.Close()
-		return root.Remove(name)
+		return func() {}, nil
 	}
-	if err != nil {
-		return err
-	}
-	if locked {
+	if err == nil && locked {
 		// Another call may have removed this file meanwhile; the one that
 		// has the name now is then not the one locked here.
-		if locked, err = isNamedFile(root, name, file); err != nil {
-			return err
-		}
+		locked, err = isNamedFile(root, name, file)
 	}
-	if !locked {
-		return fmt.Errorf("%w: the store in %q is in use", common.ErrUnavailable, dir)
+	if err == nil && !locked {
+		err = fmt.Errorf("%w: the store in %q is in use", common.ErrUnavailable, filepath.Dir(name))
 	}
-	return root.Remove(name)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return func() { _ = file.Close() }, nil
 }
