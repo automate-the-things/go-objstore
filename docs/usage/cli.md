@@ -133,9 +133,9 @@ With `--server`, `policy apply` asks the server to run the pass. Without it, the
 - It deletes an object only if it is still the one it listed.
 - It archives nothing, because the policy file does not keep the destination of an `archive` policy. It names each such policy in its error and exits with a failure, also when none of the policy's objects is due.
 - If one object cannot be deleted, the pass prints the error, goes on with the next object, and still exits 0.
-- It waits up to ten seconds for the store lock. If another process still holds the lock then, the pass ends with an error. Run it again later.
+- It waits up to ten seconds for the store lock. If another process still holds the lock then, the pass ends with an error. Run it again later. It waits for the archive lock in the same way.
 
-See [How a pass archives](../lifecycle/README.md#how-a-pass-archives) for a pass that has a destination, and [Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory) for the store lock.
+See [How a pass archives](../lifecycle/README.md#how-a-pass-archives) for a pass that has a destination, and [Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory) for the two locks.
 
 ### replication
 
