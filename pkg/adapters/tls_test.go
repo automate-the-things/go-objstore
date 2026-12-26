@@ -65,26 +65,6 @@ func TestNewTLSConfig(t *testing.T) {
 	}
 }
 
-func TestTLSConfig_WithServerCertPEM(t *testing.T) {
-	config := NewTLSConfig()
-	certPEM := []byte("cert")
-	keyPEM := []byte("key")
-
-	result := config.WithServerCertPEM(certPEM, keyPEM)
-
-	if result.Mode != TLSModeServer {
-		t.Errorf("Mode = %v, want TLSModeServer", result.Mode)
-	}
-
-	if string(result.ServerCertPEM) != string(certPEM) {
-		t.Errorf("ServerCertPEM not set correctly")
-	}
-
-	if string(result.ServerKeyPEM) != string(keyPEM) {
-		t.Errorf("ServerKeyPEM not set correctly")
-	}
-}
-
 func TestTLSConfig_WithClientCAPEM(t *testing.T) {
 	config := NewTLSConfig()
 	caPEM := []byte("ca")
@@ -150,10 +130,10 @@ func TestTLSConfig_Build_MissingCertificate(t *testing.T) {
 
 func TestTLSConfig_Build_MissingCA(t *testing.T) {
 	config := NewTLSConfig()
-	config.Mode = TLSModeMutual
 	// Use PEM data instead of files to avoid file system dependencies
-	config.ServerCertPEM = []byte("fake-cert")
-	config.ServerKeyPEM = []byte("fake-key")
+	config.WithServerKeyEnclave([]byte("fake-cert"), newKeyEnclave(t, []byte("fake-key")))
+	defer config.Destroy()
+	config.Mode = TLSModeMutual
 
 	_, err := config.Build()
 	if err == nil {
@@ -186,9 +166,10 @@ func TestValidateClientCertificate(t *testing.T) {
 func TestTLSConfig_Chaining(t *testing.T) {
 	// Test that methods can be chained
 	config := NewTLSConfig().
-		WithServerCertPEM([]byte("cert"), []byte("key")).
+		WithServerKeyEnclave([]byte("cert"), newKeyEnclave(t, []byte("key"))).
 		WithMinVersion(tls.VersionTLS13).
 		WithInsecureSkipVerify(false)
+	defer config.Destroy()
 
 	if config.Mode != TLSModeServer {
 		t.Errorf("Mode = %v, want TLSModeServer", config.Mode)
@@ -288,7 +269,8 @@ func TestTLSConfig_Build_WithValidPEM(t *testing.T) {
 		t.Fatalf("Failed to generate test cert: %v", err)
 	}
 
-	config := NewTLSConfig().WithServerCertPEM(certPEM, keyPEM)
+	config := NewTLSConfig().WithServerKeyEnclave(certPEM, newKeyEnclave(t, keyPEM))
+	defer config.Destroy()
 
 	tlsConfig, err := config.Build()
 	if err != nil {
@@ -303,7 +285,8 @@ func TestTLSConfig_Build_WithValidPEM(t *testing.T) {
 }
 
 func TestTLSConfig_Build_WithInvalidPEM(t *testing.T) {
-	config := NewTLSConfig().WithServerCertPEM([]byte("invalid"), []byte("invalid"))
+	config := NewTLSConfig().WithServerKeyEnclave([]byte("invalid"), newKeyEnclave(t, []byte("invalid")))
+	defer config.Destroy()
 
 	_, err := config.Build()
 	if err == nil {
@@ -381,8 +364,9 @@ func TestTLSConfig_Build_MutualTLS_WithValidPEM(t *testing.T) {
 	}
 
 	config := NewTLSConfig().
-		WithServerCertPEM(certPEM, keyPEM).
+		WithServerKeyEnclave(certPEM, newKeyEnclave(t, keyPEM)).
 		WithClientCAPEM(caPEM)
+	defer config.Destroy()
 
 	tlsConfig, err := config.Build()
 	if err != nil {
@@ -406,8 +390,9 @@ func TestTLSConfig_Build_MutualTLS_WithInvalidCAPEM(t *testing.T) {
 	}
 
 	config := NewTLSConfig().
-		WithServerCertPEM(certPEM, keyPEM).
+		WithServerKeyEnclave(certPEM, newKeyEnclave(t, keyPEM)).
 		WithClientCAPEM([]byte("invalid ca"))
+	defer config.Destroy()
 
 	_, err = config.Build()
 	if err == nil {
@@ -503,9 +488,9 @@ func TestTLSConfig_Build_MutualTLS_MissingCA(t *testing.T) {
 	}
 
 	config := NewTLSConfig()
+	config.WithServerKeyEnclave(certPEM, newKeyEnclave(t, keyPEM))
+	defer config.Destroy()
 	config.Mode = TLSModeMutual
-	config.ServerCertPEM = certPEM
-	config.ServerKeyPEM = keyPEM
 	// Don't set CA
 
 	_, err = config.Build()
@@ -524,9 +509,9 @@ func TestTLSConfig_Build_MutualTLS_NonexistentCAFile(t *testing.T) {
 	}
 
 	config := NewTLSConfig()
+	config.WithServerKeyEnclave(certPEM, newKeyEnclave(t, keyPEM))
+	defer config.Destroy()
 	config.Mode = TLSModeMutual
-	config.ServerCertPEM = certPEM
-	config.ServerKeyPEM = keyPEM
 	config.ClientCAFile = "/nonexistent/ca.pem"
 
 	_, err = config.Build()
