@@ -245,6 +245,10 @@ func (f *StorageFile) ReadAt(p []byte, off int64) (n int, err error) {
 		return 0, os.ErrPermission
 	}
 
+	if off < 0 {
+		return 0, ErrNegativeOffset
+	}
+
 	if f.buf == nil {
 		return 0, io.EOF
 	}
@@ -368,6 +372,10 @@ func (f *StorageFile) WriteAt(p []byte, off int64) (n int, err error) {
 
 	if f.flag&(os.O_WRONLY|os.O_RDWR) == 0 {
 		return 0, os.ErrPermission
+	}
+
+	if off < 0 {
+		return 0, ErrNegativeOffset
 	}
 
 	if f.buf == nil {
@@ -573,6 +581,10 @@ func (f *StorageFile) Truncate(size int64) error {
 
 	if f.flag&(os.O_WRONLY|os.O_RDWR) == 0 {
 		return os.ErrPermission
+	}
+
+	if size < 0 {
+		return os.ErrInvalid
 	}
 
 	if f.buf == nil {

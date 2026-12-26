@@ -30,6 +30,8 @@ Created a complete filesystem abstraction with the following files:
 - Thread-safe using `sync.Mutex`
 - Lock-free closed state using `sync/atomic.Bool`
 - Supports all file modes: O_RDONLY, O_WRONLY, O_RDWR, O_CREATE, O_APPEND, O_TRUNC
+- An open for writing keeps the existing content unless O_TRUNC is set; a missing file needs O_CREATE, or the open returns `os.ErrNotExist`
+- ReadAt, WriteAt and Truncate return an error for a negative offset or size
 - Directory listing: Readdir, Readdirnames
 
 #### fileinfo.go (91 lines)
