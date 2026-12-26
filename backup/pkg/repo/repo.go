@@ -376,10 +376,10 @@ func (r *Repository) resolve() (Config, map[string]bool) {
 	cfg := r.base
 	names := make([]string, 0, len(r.gens))
 	void := make(map[string]bool)
-	for name, g := range r.gens {
+	for name := range r.gens {
 		names = append(names, name)
-		if g.Void != "" {
-			void[g.Void] = true
+		if v := r.gens[name].Void; v != "" {
+			void[v] = true
 		}
 	}
 	slices.Sort(names)
