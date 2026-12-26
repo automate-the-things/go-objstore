@@ -28,49 +28,81 @@ import (
 // storeLockRetry is the time between two attempts to take the store lock.
 const storeLockRetry = 2 * time.Millisecond
 
-// storeLockWait bounds the wait for the store lock. Tests shorten it.
+// archiveLockName is the file in the store's root that is locked by the one
+// archive under way in the store.
+const archiveLockName = common.TempFilePrefix + "objstore-archive.lock"
+
+// storeLockWait bounds the wait for the store lock, and for the archive lock.
+// Tests shorten it.
 var storeLockWait = 10 * time.Second
 
-// lockStoreFile takes the store lock. Tests replace it to act as a platform
-// without the lock.
-var lockStoreFile = (*Local).lockStore
+// What a wait for a lock answers when it has lasted storeLockWait.
+var (
+	errStoreLockBusy = fmt.Errorf("%w: the store lock is held by another operation", common.ErrUnavailable)
+	errArchiveBusy   = fmt.Errorf("%w: another archive of the store is under way", common.ErrUnavailable)
+)
+
+// lockStoreFile takes the store lock, and lockArchiveFile the archive lock.
+// Tests replace them to act as a platform without the lock.
+var (
+	lockStoreFile   = (*Local).lockStore
+	lockArchiveFile = (*Local).lockArchive
+)
 
 // lockStore takes the advisory lock that every process sharing the store's
 // directory uses: shared to publish an object, exclusive to judge an object's
 // age and delete it. The caller holds the key's lock already when it needs
-// both, and calls release when it is done.
+// both, and calls release when it is done. After storeLockWait the error is
+// errStoreLockBusy; see lockRootFile for the rest.
+func (l *Local) lockStore(ctx context.Context, exclusive bool) (release func(), err error) {
+	return l.lockRootFile(ctx, common.StoreLockName, exclusive, errStoreLockBusy)
+}
+
+// lockArchive takes the advisory lock that orders the archives of the store's
+// directory, in every process sharing it: one copy at a time, held from before
+// the object is opened until the destination has returned and the source is
+// removed or kept. So a slow copy cannot end after a later one and overwrite
+// it. The caller holds neither a key's lock nor the store lock: those are
+// taken after this one. Only archives take it, so nothing else waits for a
+// copy. After storeLockWait the error is errArchiveBusy; see lockRootFile for
+// the rest.
+func (l *Local) lockArchive(ctx context.Context) (release func(), err error) {
+	return l.lockRootFile(ctx, archiveLockName, true, errArchiveBusy)
+}
+
+// lockRootFile locks the file name in the store's root, which it creates when
+// it is not there.
 //
 // Each call opens the lock file anew, so the lock belongs to that call: two
 // holders in one Local do not release one another, and two Locals on one
 // directory exclude each other as two processes do. The lock ends with the
 // process that holds it.
 //
-// The wait ends with ctx, or after storeLockWait with an error that wraps
-// common.ErrUnavailable. Where the platform has no such lock the error wraps
-// common.ErrNotSupported.
-func (l *Local) lockStore(ctx context.Context, exclusive bool) (release func(), err error) {
+// The wait ends with ctx, or after storeLockWait with busy. Where the platform
+// has no such lock the error wraps common.ErrNotSupported.
+func (l *Local) lockRootFile(ctx context.Context, name string, exclusive bool, busy error) (release func(), err error) {
 	root, err := l.fsRoot()
 	if err != nil {
 		return nil, err
 	}
 	deadline := time.Now().Add(storeLockWait)
 	for {
-		file, err := root.OpenFile(common.StoreLockName, os.O_RDWR|os.O_CREATE, 0600)
+		file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
-			return nil, fmt.Errorf("opening the store lock: %w", err)
+			return nil, fmt.Errorf("opening the lock file %s: %w", name, err)
 		}
-		if err := waitFileLock(ctx, file, exclusive, deadline); err != nil {
+		if err := waitFileLock(ctx, file, exclusive, deadline, busy); err != nil {
 			_ = file.Close()
 			return nil, err
 		}
-		named, err := isNamedFile(root, common.StoreLockName, file)
+		named, err := isNamedFile(root, name, file)
 		if err == nil && named {
 			// Closing the file releases the lock.
 			return func() { _ = file.Close() }, nil
 		}
 		_ = file.Close()
 		if err != nil {
-			return nil, fmt.Errorf("checking the store lock: %w", err)
+			return nil, fmt.Errorf("checking the lock file %s: %w", name, err)
 		}
 		// The file was removed while this call waited for it, so its lock
 		// excludes nobody. Lock the one that has the name now.
@@ -78,21 +110,21 @@ func (l *Local) lockStore(ctx context.Context, exclusive bool) (release func(), 
 }
 
 // waitFileLock tries to lock file every storeLockRetry until it succeeds, ctx
-// ends or the deadline passes.
-func waitFileLock(ctx context.Context, file *os.File, exclusive bool, deadline time.Time) error {
+// ends or the deadline passes, which it answers with busy.
+func waitFileLock(ctx context.Context, file *os.File, exclusive bool, deadline time.Time, busy error) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		locked, err := tryLockFile(file, exclusive)
 		if err != nil {
-			return fmt.Errorf("locking the store: %w", err)
+			return fmt.Errorf("locking %s: %w", file.Name(), err)
 		}
 		if locked {
 			return nil
 		}
 		if !time.Now().Before(deadline) {
-			return fmt.Errorf("%w: the store lock is held by another operation", common.ErrUnavailable)
+			return busy
 		}
 		select {
 		case <-ctx.Done():
