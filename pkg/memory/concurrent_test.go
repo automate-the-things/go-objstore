@@ -158,6 +158,8 @@ func TestConcurrentPutGetSameKey(t *testing.T) {
 // TestConcurrentMixedOperations runs metadata, metadata update, existence,
 // delete and list operations over an overlapping key set from many goroutines.
 // The only error allowed is the not-found error a concurrent Delete can cause.
+// One key is seeded and never deleted: GetMetadata and UpdateMetadata must
+// succeed on it, so the test cannot pass on not-found errors alone.
 func TestConcurrentMixedOperations(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), concurrentTimeout)
 	defer cancel()
@@ -170,10 +172,16 @@ func TestConcurrentMixedOperations(t *testing.T) {
 
 	m := New()
 	keyName := func(i int) string { return fmt.Sprintf("mixed/k%d", i%keys) }
+	kept := keyName(0)
+	seed := &common.Metadata{ContentType: "text/plain", Custom: map[string]string{"updater": "seed"}}
+	if err := m.PutWithMetadata(ctx, kept, bytes.NewReader([]byte("seed")), seed); err != nil {
+		t.Fatalf("seed PutWithMetadata: %v", err)
+	}
 
+	var metaReads, metaUpdates atomic.Int64 // successful calls on the kept key
 	errs := newErrCollector(workers * 8)
 	check := func(op, key string, err error) bool {
-		if err == nil || isNotFound(err) {
+		if err == nil || (key != kept && isNotFound(err)) {
 			return true
 		}
 		errs.report(fmt.Errorf("%s(%q): %w", op, key, err))
@@ -207,9 +215,19 @@ func TestConcurrentMixedOperations(t *testing.T) {
 				if !check("GetMetadata", key, err) {
 					return
 				}
-				if err == nil && meta == nil {
-					errs.report(fmt.Errorf("GetMetadata(%q): nil metadata without error", key))
+				if err != nil {
+					continue
+				}
+				// PutWithMetadata writes writer and round, UpdateMetadata
+				// writes updater: a mix of the two is a torn read.
+				_, put := meta.Custom["writer"]
+				_, updated := meta.Custom["updater"]
+				if meta.ContentType != "text/plain" || put == updated {
+					errs.report(fmt.Errorf("GetMetadata(%q): torn metadata %+v", key, *meta))
 					return
+				}
+				if key == kept {
+					metaReads.Add(1)
 				}
 			}
 		}(w)
@@ -224,6 +242,9 @@ func TestConcurrentMixedOperations(t *testing.T) {
 				}
 				if !check("UpdateMetadata", key, m.UpdateMetadata(ctx, key, meta)) {
 					return
+				}
+				if key == kept {
+					metaUpdates.Add(1)
 				}
 			}
 		}(w)
@@ -243,6 +264,9 @@ func TestConcurrentMixedOperations(t *testing.T) {
 			defer wg.Done()
 			for i := 0; i < rounds && ctx.Err() == nil; i++ {
 				key := keyName(w + i + 4)
+				if key == kept {
+					continue
+				}
 				if !check("Delete", key, m.DeleteWithContext(ctx, key)) {
 					return
 				}
@@ -284,6 +308,10 @@ func TestConcurrentMixedOperations(t *testing.T) {
 
 	wg.Wait()
 	errs.drain(t)
+	if metaReads.Load() == 0 || metaUpdates.Load() == 0 {
+		t.Errorf("%q: %d metadata reads and %d updates succeeded, want both above zero",
+			kept, metaReads.Load(), metaUpdates.Load())
+	}
 	if err := ctx.Err(); err != nil {
 		t.Fatalf("test exceeded %v: %v", concurrentTimeout, err)
 	}

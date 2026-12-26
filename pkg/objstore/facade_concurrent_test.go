@@ -21,6 +21,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,7 +297,8 @@ func TestConcurrentBackendLookups(t *testing.T) {
 	defer cancel()
 
 	const readers, writers, rounds = 32, 8, 50
-	errCh := make(chan error, (readers+writers)*rounds)
+	errCh := make(chan error, (4*readers+writers)*rounds)
+	var lookups, roundTrips atomic.Int64 // rounds whose checks were all reached
 
 	var wg sync.WaitGroup
 	for i := 0; i < readers; i++ {
@@ -316,6 +318,7 @@ func TestConcurrentBackendLookups(t *testing.T) {
 				if !IsInitialized() {
 					errCh <- fmt.Errorf("reader %d IsInitialized() = false", i)
 				}
+				lookups.Add(1)
 			}
 		}(i)
 	}
@@ -325,7 +328,8 @@ func TestConcurrentBackendLookups(t *testing.T) {
 			defer wg.Done()
 			for r := 0; r < rounds && ctx.Err() == nil; r++ {
 				ref, _, _ := keyRef(i, fmt.Sprintf("-r%d", r))
-				if err := put(ctx, ref, strings.NewReader("v")); err != nil {
+				want := fmt.Sprintf("v-%d-%d", i, r)
+				if err := put(ctx, ref, strings.NewReader(want)); err != nil {
 					errCh <- fmt.Errorf("writer %d Put: %w", i, err)
 					continue
 				}
@@ -334,8 +338,17 @@ func TestConcurrentBackendLookups(t *testing.T) {
 					errCh <- fmt.Errorf("writer %d Get: %w", i, err)
 					continue
 				}
-				_, _ = io.Copy(io.Discard, rc)
+				got, err := io.ReadAll(rc)
 				_ = rc.Close()
+				if err != nil {
+					errCh <- fmt.Errorf("writer %d read: %w", i, err)
+					continue
+				}
+				if string(got) != want {
+					errCh <- fmt.Errorf("writer %d Get = %q, want %q", i, got, want)
+					continue
+				}
+				roundTrips.Add(1)
 			}
 		}(i)
 	}
@@ -343,5 +356,12 @@ func TestConcurrentBackendLookups(t *testing.T) {
 	close(errCh)
 	for err := range errCh {
 		t.Error(err)
+	}
+	// The loops stop early when ctx expires, so the work done is checked too.
+	if got := lookups.Load(); got != readers*rounds {
+		t.Errorf("%d lookup rounds ran, want %d", got, readers*rounds)
+	}
+	if got := roundTrips.Load(); got != writers*rounds {
+		t.Errorf("%d payloads were verified, want %d", got, writers*rounds)
 	}
 }
