@@ -140,6 +140,10 @@ func (m *Memory) PutIfAbsent(ctx context.Context, key string, data io.Reader, me
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// The wait for the lock can outlast the caller.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if _, taken := m.objects[key]; taken {
 		return fmt.Errorf("%w: %s", common.ErrAlreadyExists, key)
 	}
