@@ -5,7 +5,7 @@ from io import BytesIO
 from typing import BinaryIO, Dict, Iterator, List, Optional, Union
 
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import Retrying, retry, stop_after_attempt, wait_exponential
 
 from objstore._http import build_auth_headers, handle_http_error
 from objstore.exceptions import (
@@ -129,11 +129,6 @@ class RestClient:
             return {}
         return {str(k): str(v) for k, v in parsed.items()}
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        reraise=True,
-    )
     def put(
         self,
         key: str,
@@ -141,6 +136,9 @@ class RestClient:
         metadata: Optional[Metadata] = None,
     ) -> PutResponse:
         """Upload an object.
+
+        A file-like object is read once, before the first attempt, so that
+        every attempt sends the full body.
 
         Args:
             key: Object key/path
@@ -153,15 +151,24 @@ class RestClient:
         Raises:
             ObjectStoreError: On failure
         """
+        body = data if isinstance(data, bytes) else data.read()
+        return self._put_bytes(key, body, metadata)
+
+    @retry(
+        stop=stop_after_attempt(3),
+        wait=wait_exponential(multiplier=1, min=1, max=10),
+        reraise=True,
+    )
+    def _put_bytes(
+        self,
+        key: str,
+        body: bytes,
+        metadata: Optional[Metadata],
+    ) -> PutResponse:
+        """Upload bytes, with up to three attempts."""
         url = self._url(f"objects/{key}")
 
         try:
-            # Convert file-like objects to bytes
-            if isinstance(data, bytes):
-                body_data = data
-            else:
-                body_data = data.read()
-
             headers = {}
             if metadata:
                 if metadata.content_type:
@@ -172,7 +179,7 @@ class RestClient:
                     headers["X-Object-Metadata"] = json.dumps(metadata.custom)
 
             response = self.session.put(
-                url, data=body_data, headers=headers, timeout=self.timeout
+                url, data=body, headers=headers, timeout=self.timeout
             )
 
             if response.status_code == 201:
@@ -265,11 +272,6 @@ class RestClient:
         except requests.exceptions.ConnectionError as e:
             raise ConnectionError(f"Connection failed: {str(e)}")
 
-    @retry(
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=1, max=10),
-        reraise=True,
-    )
     def put_stream(
         self,
         key: str,
@@ -281,6 +283,12 @@ class RestClient:
 
         Streams the data directly from the provided source without loading
         the entire payload into memory, using chunked transfer encoding.
+
+        Bytes and seekable sources get up to three attempts. A seekable
+        source is rewound to the position it had at the call before each
+        attempt. A source that cannot seek is sent once only, and its error
+        is raised to the caller, because a second attempt would send only
+        what is left of it.
 
         Args:
             key: Object key/path
@@ -294,6 +302,32 @@ class RestClient:
         Raises:
             ObjectStoreError: On failure
         """
+        start = 0
+        if not isinstance(data, bytes):
+            seekable = getattr(data, "seekable", None)
+            if seekable is None or not seekable():
+                return self._put_stream_once(key, data, metadata, chunk_size)
+            start = data.tell()
+
+        def _attempt() -> PutResponse:
+            if not isinstance(data, bytes):
+                data.seek(start)
+            return self._put_stream_once(key, data, metadata, chunk_size)
+
+        return Retrying(
+            stop=stop_after_attempt(3),
+            wait=wait_exponential(multiplier=1, min=1, max=10),
+            reraise=True,
+        )(_attempt)
+
+    def _put_stream_once(
+        self,
+        key: str,
+        data: Union[bytes, BinaryIO],
+        metadata: Optional[Metadata],
+        chunk_size: int,
+    ) -> PutResponse:
+        """Make one attempt to upload from the current position of the source."""
         url = self._url(f"objects/{key}")
 
         def _chunked_iter(source: Union[bytes, BinaryIO]) -> Iterator[bytes]:

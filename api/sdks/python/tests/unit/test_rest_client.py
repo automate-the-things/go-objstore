@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import gzip
 import json
+from io import BytesIO
 
 import pytest
 import responses
@@ -936,6 +937,66 @@ def test_rest_put_stream_error() -> None:
     responses.add(responses.PUT, f"{API}/objects/k", json={"message": "fail"}, status=500)
     with pytest.raises(ServerError):
         _client().put_stream("k", b"data")
+
+
+def _fail_once_then_store() -> list:
+    """Answer 503 to the first upload and 201 to the next; return the bodies.
+
+    ``responses`` does not consume a generator body, so the callback does it.
+    """
+    bodies: list = []
+
+    def _store(request):
+        body = request.body
+        bodies.append(body if isinstance(body, bytes) else b"".join(body))
+        if len(bodies) == 1:
+            return (503, {}, '{"message": "unavailable"}')
+        return (201, {}, '{"message": "ok", "data": {}}')
+
+    responses.add_callback(responses.PUT, f"{API}/objects/k",
+                           callback=_store, content_type="application/json")
+    return bodies
+
+
+@responses.activate
+def test_retry_put_stream_rewinds() -> None:
+    bodies = _fail_once_then_store()
+    result = _client().put_stream("k", BytesIO(b"file bytes"))
+    assert result.success is True
+    assert bodies == [b"file bytes", b"file bytes"]
+
+
+@responses.activate
+def test_retry_put_stream_keeps_start_position() -> None:
+    bodies = _fail_once_then_store()
+    source = BytesIO(b"file bytes")
+    source.seek(5)
+    result = _client().put_stream("k", source)
+    assert result.success is True
+    assert bodies == [b"bytes", b"bytes"]
+
+
+@responses.activate
+def test_retry_put_stream_not_seekable_is_sent_once() -> None:
+    class _Pipe:
+        def __init__(self, data: bytes) -> None:
+            self._source = BytesIO(data)
+
+        def read(self, size: int = -1) -> bytes:
+            return self._source.read(size)
+
+    bodies = _fail_once_then_store()
+    with pytest.raises(ServerError):
+        _client().put_stream("k", _Pipe(b"file bytes"))
+    assert bodies == [b"file bytes"]
+
+
+@responses.activate
+def test_retry_put_file_sends_full_body() -> None:
+    bodies = _fail_once_then_store()
+    result = _client().put("k", BytesIO(b"file bytes"))
+    assert result.success is True
+    assert bodies == [b"file bytes", b"file bytes"]
 
 
 # =====================================================================
