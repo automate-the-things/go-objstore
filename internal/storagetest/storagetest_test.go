@@ -14,7 +14,11 @@
 package storagetest_test
 
 import (
+	"context"
 	"errors"
+	"io"
+	"maps"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/internal/storagetest"
@@ -22,21 +26,104 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
 
-// silentDelete is memory with the S3 behavior for an absent key: Delete
-// succeeds instead of reporting ErrKeyNotFound.
-type silentDelete struct{ common.Storage }
+// errSDK stands for a cloud SDK error that wraps no sentinel.
+var errSDK = errors.New("sdk error")
 
-func (s silentDelete) Delete(key string) error {
-	if err := s.Storage.Delete(key); !errors.Is(err, common.ErrKeyNotFound) {
-		return err
-	}
-	return nil
+// cloudLike is memory with what the cloud backends are free to do: Delete of
+// a missing key returns deleteErr, PutWithMetadata drops the metadata, and a
+// cancelled context gives an error that does not match context.Canceled.
+type cloudLike struct {
+	common.Storage
+	deleteErr error
 }
 
-func TestSilentDeleteContract(t *testing.T) {
-	storagetest.Run(t, func(t *testing.T) common.Storage {
-		return silentDelete{memory.New()}
-	})
+func (c cloudLike) Delete(key string) error {
+	if err := c.Storage.Delete(key); !errors.Is(err, common.ErrKeyNotFound) {
+		return err
+	}
+	return c.deleteErr
+}
+
+func (c cloudLike) PutWithMetadata(ctx context.Context, key string, data io.Reader, _ *common.Metadata) error {
+	return c.PutWithContext(ctx, key, data)
+}
+
+func (c cloudLike) PutWithContext(ctx context.Context, key string, data io.Reader) error {
+	return hideCancel(c.Storage.PutWithContext(ctx, key, data))
+}
+
+func (c cloudLike) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	r, err := c.Storage.GetWithContext(ctx, key)
+	return r, hideCancel(err)
+}
+
+func (c cloudLike) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
+	keys, err := c.Storage.ListWithContext(ctx, prefix)
+	return keys, hideCancel(err)
+}
+
+// hideCancel replaces a cancellation error by errSDK.
+func hideCancel(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return errSDK
+	}
+	return err
+}
+
+// TestCloudLikeContract shows that the suite accepts the differences between
+// the backends that its package comment lists.
+func TestCloudLikeContract(t *testing.T) {
+	for name, deleteErr := range map[string]error{"silent delete": nil, "sdk delete error": errSDK} {
+		t.Run(name, func(t *testing.T) {
+			storagetest.Run(t, func(t *testing.T) common.Storage {
+				return cloudLike{Storage: memory.New(), deleteErr: deleteErr}
+			})
+		})
+	}
+}
+
+// TestMemoryExpectations covers what memory does beyond the contract.
+func TestMemoryExpectations(t *testing.T) {
+	ctx := t.Context()
+	s := memory.New()
+
+	if err := s.Delete("missing"); !errors.Is(err, common.ErrKeyNotFound) {
+		t.Errorf("Delete of a missing key = %v, want ErrKeyNotFound", err)
+	}
+
+	md := &common.Metadata{ContentType: "text/plain", Custom: map[string]string{"owner": "alice"}}
+	if err := s.PutWithMetadata(ctx, "m", strings.NewReader("x"), md); err != nil {
+		t.Fatalf("PutWithMetadata: %v", err)
+	}
+	got, err := s.GetMetadata(ctx, "m")
+	if err != nil {
+		t.Fatalf("GetMetadata: %v", err)
+	}
+	if got.ContentType != "text/plain" || !maps.Equal(got.Custom, map[string]string{"owner": "alice"}) {
+		t.Errorf("metadata after PutWithMetadata = %+v", got)
+	}
+
+	cctx, cancel := context.WithCancel(ctx)
+	cancel()
+	_, getErr := s.GetWithContext(cctx, "m")
+	_, metaErr := s.GetMetadata(cctx, "m")
+	_, existsErr := s.Exists(cctx, "m")
+	_, listErr := s.ListWithContext(cctx, "")
+	_, optsErr := s.ListWithOptions(cctx, nil)
+	for op, err := range map[string]error{
+		"PutWithContext":    s.PutWithContext(cctx, "m", strings.NewReader("y")),
+		"GetWithContext":    getErr,
+		"GetMetadata":       metaErr,
+		"UpdateMetadata":    s.UpdateMetadata(cctx, "m", nil),
+		"DeleteWithContext": s.DeleteWithContext(cctx, "m"),
+		"Exists":            existsErr,
+		"ListWithContext":   listErr,
+		"ListWithOptions":   optsErr,
+	} {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s with a cancelled context = %v, want context.Canceled", op, err)
+		}
+	}
 }
 
 func TestMemoryContract(t *testing.T) {
