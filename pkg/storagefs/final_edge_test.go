@@ -120,22 +120,6 @@ func TestRemainingEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("listKeys", func(t *testing.T) {
-		storage := newMockStorage()
-		fs := New(storage)
-
-		// Create some files
-		storage.Put("test1.txt", bytes.NewReader([]byte("1")))
-		storage.Put("test2.txt", bytes.NewReader([]byte("2")))
-		storage.Put("other.txt", bytes.NewReader([]byte("3")))
-
-		// List keys with prefix
-		keys := fs.listKeys("test")
-		if len(keys) != 2 {
-			t.Errorf("expected 2 keys, got %d", len(keys))
-		}
-	})
-
 	t.Run("fileExists true", func(t *testing.T) {
 		storage := newMockStorage()
 		fs := New(storage)

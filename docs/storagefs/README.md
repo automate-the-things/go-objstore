@@ -156,6 +156,9 @@ err := fs.Remove("file.txt")
 err := fs.RemoveAll("path/to/dir")
 ```
 
+`RemoveAll` removes the path and everything below it. It tries every object and then returns the first error, and it returns nil when the path does not exist.
+It refuses the root: `RemoveAll("")`, `RemoveAll("/")` and `RemoveAll(".")` return `os.ErrInvalid` and remove nothing.
+
 ### File Information
 
 #### Get File Stats

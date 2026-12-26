@@ -28,14 +28,9 @@ import (
 
 // --- helpers -----------------------------------------------------------------
 
-// pureStorage implements just enough of the common.Storage interface to be
-// usable by StorageFS but has NO listKeys method, so StorageFS.listKeys falls
-// back to returning an empty slice.  We embed mockStorage for every method
-// except we must NOT promote its unexported listKeys — but since listKeys is
-// lowercase it is already not promoted across packages.  Inside the same
-// package however, embedding promotes it.  We therefore define a completely
-// separate concrete type with no embedding so the unexported lister interface
-// check fails.
+// minimalStorage implements common.Storage by delegation and embeds nothing, so
+// StorageFS sees only the methods of the public interface, as with a real
+// provider.
 type minimalStorage struct {
 	inner *mockStorage
 }
@@ -129,12 +124,6 @@ func (m *deleteMetaErrMock) Delete(key string) error {
 		return m.metaDelErr
 	}
 	return m.mockStorage.Delete(key)
-}
-
-// nonListerStorage wraps mockStorage but does NOT expose the listKeys method,
-// so the type assertion in StorageFS.listKeys falls back to returning "".
-type nonListerStorage struct {
-	*mockStorage
 }
 
 // listWithOptionsErrMock returns an error from ListWithOptions.
@@ -641,17 +630,18 @@ func TestRemove_DirDeleteMetadataError(t *testing.T) {
 
 // --- RemoveAll with delete errors --------------------------------------------
 
-// TestRemoveAll_DeleteErrors exercises RemoveAll when storage.Delete returns
-// errors; the function continues without propagating errors.
+// TestRemoveAll_DeleteErrors checks that RemoveAll returns the error when
+// storage.Delete fails for an object below the path.
 func TestRemoveAll_DeleteErrors(t *testing.T) {
 	base := newMockStorage()
+	if err := base.Put("someprefix/a", bytes.NewReader([]byte("a"))); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
 	base.deleteError = errors.New("delete error")
 	sfs := New(base)
 
-	// RemoveAll should return nil even when deletions fail (best-effort).
-	err := sfs.RemoveAll("someprefix")
-	if err != nil {
-		t.Fatalf("RemoveAll: expected nil, got %v", err)
+	if err := sfs.RemoveAll("someprefix"); !errors.Is(err, base.deleteError) {
+		t.Fatalf("RemoveAll: expected %v, got %v", base.deleteError, err)
 	}
 }
 
@@ -743,18 +733,28 @@ func TestPutMetadataInternal_PutError(t *testing.T) {
 	}
 }
 
-// --- listKeys: non-lister storage --------------------------------------------
+// --- RemoveAll: storage with only the public interface -----------------------
 
-// TestListKeys_NonLister exercises the fallback (empty list) when the storage
-// does not implement the unexported lister interface.  minimalStorage has no
-// listKeys method of its own (no embedding of mockStorage), so the type
-// assertion fails and the function returns [].
-func TestListKeys_NonLister(t *testing.T) {
-	sfs := New(newMinimalStorage())
+// TestRemoveAll_MinimalStorage checks that RemoveAll empties a directory
+// through the public Storage interface alone.
+func TestRemoveAll_MinimalStorage(t *testing.T) {
+	storage := newMinimalStorage()
+	for _, key := range []string{"dir/.dir", "dir/a", "dir/sub/b", ".meta/dir", ".meta/dir/a", "dir2/keep"} {
+		if err := storage.Put(key, bytes.NewReader([]byte("x"))); err != nil {
+			t.Fatalf("Put(%q): %v", key, err)
+		}
+	}
 
-	keys := sfs.listKeys("anything")
-	if len(keys) != 0 {
-		t.Fatalf("expected empty key list for non-lister storage, got %d", len(keys))
+	if err := New(storage).RemoveAll("dir"); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+
+	keys, err := storage.List("")
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(keys) != 1 || keys[0] != "dir2/keep" {
+		t.Errorf("keys = %q, want only dir2/keep", keys)
 	}
 }
 
@@ -872,15 +872,15 @@ func TestReaddir_FirstCallCountExceedsEntries(t *testing.T) {
 	}
 }
 
-// --- RemoveAll: delete errors are swallowed -----------------------------------
+// --- RemoveAll: delete errors are returned -----------------------------------
 
-// TestRemoveAll_KeyDeleteError exercises the loop body that calls continue on a
-// delete error so that RemoveAll does not propagate it.
+// TestRemoveAll_KeyDeleteError checks that RemoveAll returns a delete error for
+// a directory made through StorageFS.
 func TestRemoveAll_KeyDeleteError(t *testing.T) {
 	storage := newMockStorage()
 	sfs := New(storage)
 
-	// Create a directory with a file so listKeys returns at least one key.
+	// Create a directory with a file so there is something to delete.
 	_ = sfs.MkdirAll("toremove", 0755)
 	f, _ := sfs.Create("toremove/file.txt")
 	f.Close()
@@ -889,9 +889,8 @@ func TestRemoveAll_KeyDeleteError(t *testing.T) {
 	storage.deleteError = errors.New("disk full")
 
 	err := sfs.RemoveAll("toremove")
-	// RemoveAll silently ignores delete errors.
-	if err != nil {
-		t.Fatalf("RemoveAll should return nil even on delete errors, got %v", err)
+	if !errors.Is(err, storage.deleteError) {
+		t.Fatalf("RemoveAll: expected %v, got %v", storage.deleteError, err)
 	}
 
 	storage.deleteError = nil

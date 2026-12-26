@@ -182,28 +182,20 @@ func (fs *StorageFS) Remove(name string) error {
 	return os.ErrNotExist
 }
 
-// RemoveAll removes a path and any children it contains.
+// RemoveAll removes the object name, every object below name/ and their
+// metadata. It tries every object and returns the first error. A missing path
+// is not an error. The root is refused with os.ErrInvalid.
 func (fs *StorageFS) RemoveAll(name string) error {
 	name = normalizePath(name)
-
-	// List all keys with this prefix
-	keys := fs.listKeys(name)
-
-	// Delete all keys
-	for _, key := range keys {
-		if err := fs.storage.Delete(key); err != nil {
-			// Continue on error to delete as much as possible
-			continue
-		}
+	if name == "." {
+		return os.ErrInvalid
 	}
 
-	// Delete all metadata with this prefix
-	metaKeys := fs.listKeys(metadataPrefix + name)
-	for _, key := range metaKeys {
-		_ = fs.storage.Delete(key)
+	firstErr := fs.removeTree(name)
+	if err := fs.removeTree(metadataPrefix + name); err != nil && firstErr == nil {
+		firstErr = err
 	}
-
-	return nil
+	return firstErr
 }
 
 // Rename renames (moves) oldpath to newpath.
@@ -479,24 +471,40 @@ func (fs *StorageFS) deleteMetadata(name string) error {
 	return nil
 }
 
-// listKeys returns all keys with the given prefix.
-// This is a helper that assumes the storage backend can provide this functionality.
-func (fs *StorageFS) listKeys(prefix string) []string {
-	// Since the Storage interface doesn't have a List method yet,
-	// we'll need to use a type assertion to access it on the mock.
-	// In real implementations, we'd need to add this to the Storage interface
-	// or use a different approach.
-
-	type lister interface {
-		listKeys(prefix string) []string
+// removeTree deletes every key below root/ and then root itself. It continues
+// after an error and returns the first one. A key that is already gone is not
+// an error.
+func (fs *StorageFS) removeTree(root string) error {
+	var firstErr error
+	keep := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	remove := func(key string) {
+		err := fs.storage.Delete(key)
+		if errors.Is(err, common.ErrKeyNotFound) || errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		keep(err)
 	}
 
-	if l, ok := fs.storage.(lister); ok {
-		return l.listKeys(prefix)
+	// The slash keeps siblings such as root2 out of the listing.
+	keys, err := fs.storage.List(root + "/")
+	keep(err)
+	for _, key := range keys {
+		remove(key)
 	}
 
-	// Return empty list if not supported
-	return []string{}
+	// Some providers return their own error when a missing key is deleted, so
+	// ask first. The children go first because a file provider also reports a
+	// directory as existing until its last object is gone.
+	exists, err := fs.storage.Exists(context.Background(), root)
+	keep(err)
+	if exists {
+		remove(root)
+	}
+	return firstErr
 }
 
 // readDirEntries reads directory entries for the given directory path.
@@ -566,7 +574,7 @@ func (sfs *StorageFS) readDirEntries(name string) ([]fs.DirEntry, error) {
 	// Add files from Objects
 	for _, obj := range result.Objects {
 		// Skip metadata files and directory markers
-		if strings.HasPrefix(obj.Key, metadataPrefix) || strings.HasSuffix(obj.Key, dirMarker) {
+		if strings.HasPrefix(obj.Key, metadataPrefix) || path.Base(obj.Key) == dirMarker {
 			continue
 		}
 
