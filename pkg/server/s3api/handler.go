@@ -19,6 +19,8 @@ package s3api
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"time"
 
@@ -138,11 +140,61 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	verified, err := h.verifier.Verify(r)
 	if err != nil {
+		// The S3 code is the reason: the error could quote the request.
+		_ = h.audit.LogAuthFailure(r.Context(), "", "", clientIP(r),
+			middleware.GetRequestIDFromContext(r.Context()), toAPIError(r, err).code)
 		h.writeError(w, r, err)
 		return
 	}
 	defer func() { _ = verified.Body.Close() }()
-	h.writeError(w, r, errNotImplemented)
+	req := &request{w: w, r: r, body: verified.Body, principal: verified.Principal, target: parseTarget(r)}
+	if err := h.authorize(req); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if err := h.serve(req); err != nil {
+		h.writeError(w, r, err)
+	}
+}
+
+// request is a verified request.
+type request struct {
+	w         http.ResponseWriter
+	r         *http.Request
+	body      io.Reader // the verified payload; r.Body is never read
+	principal *adapters.Principal
+	target
+}
+
+// serve makes the call of an authorized request. An error means that nothing
+// was written yet.
+func (h *Handler) serve(req *request) error {
+	switch req.call {
+	case callBadMethod:
+		return errMethodNotAllowed
+	default:
+		return errNotImplemented
+	}
+}
+
+// clientIP is the address of the peer. A forwarding header is not trusted.
+func clientIP(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+// auditRefusal records a request whose signature is good but whose principal
+// may not make the call. An audit logger reports its own failures, here as in
+// the calls below, so its error does not stop the request.
+func (h *Handler) auditRefusal(req *request, reason string) {
+	var id, name string
+	if p := req.principal; p != nil {
+		id, name = p.ID, p.Name
+	}
+	ctx := req.r.Context()
+	_ = h.audit.LogAuthFailure(ctx, id, name, clientIP(req.r), middleware.GetRequestIDFromContext(ctx), reason)
 }
 
 // Close releases what the handler holds. No request may be in progress.
