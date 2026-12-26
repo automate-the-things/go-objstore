@@ -579,7 +579,8 @@ type PolicyLockFileSystem interface {
 
 // PolicyLockName returns the name of the lock file of policyFile. It sits
 // beside the policy file under the reserved temp prefix, so no object key can
-// name it and no listing shows it.
+// name it and no listing shows it. It is never a PolicyStagingName: a save
+// that renamed a lock file away would let two holders lock different files.
 func PolicyLockName(policyFile string) string {
-	return PolicyStagingName(policyFile) + ".lock"
+	return besidePolicyFile(policyFile, policyLockSuffix)
 }

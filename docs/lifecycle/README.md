@@ -561,7 +561,7 @@ This allows you to:
 
 - **CLI (local backend)**: Automatically uses persistent lifecycle manager, policies saved to `.lifecycle-policies.json`
 - **Local backend (programmatic)**: Defaults to in-memory for backwards compatibility, use `lifecycleManagerType: "persistent"` for disk persistence
-- **Persistent manager saves**: the policy file is written to `.tmp-<policy file name>` beside it and renamed into place; that name is reserved, so no object key can reach it. A policy change whose save fails is rolled back and never runs.
+- **Persistent manager saves**: the policy file is written to `.tmp-<policy file name>.staging` beside it and renamed into place; that name is reserved, so no object key can reach it. A policy change whose save fails is rolled back and never runs.
 - **Cloud backends**: Policies persisted in cloud provider configuration
 - **Archive operations**: Not atomic - a pass copies the object, verifies the copy, then removes the original
 - **Error handling**: Failed policy actions logged but don't stop execution
