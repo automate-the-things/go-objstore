@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
-# sync-version.sh — Propagate the root VERSION file to every SDK manifest.
+# sync-version.sh — Propagate the root VERSION file to every SDK manifest and
+# the OpenAPI document.
 #
 # The repository root VERSION file is the single source of truth for the
 # release version. This script writes that exact value into each SDK's
 # version declaration (Go, Python, Ruby, Rust, JavaScript, TypeScript, C#)
+# and into info.version of api/openapi/objstore.yaml,
 # using precise, anchored edits so only the version value is touched.
 #
 # The script is idempotent: running it twice produces no further changes.
@@ -61,7 +63,7 @@ apply() {
 	fi
 }
 
-echo "Syncing SDK versions to $VERSION (source: VERSION)"
+echo "Syncing SDK and OpenAPI versions to $VERSION (source: VERSION)"
 
 # Go SDK: const Version = "..."
 apply "go (version.go)" "$SDKS/go/version.go" \
@@ -188,8 +190,13 @@ sync_package_lock "typescript (package-lock.json)" "$SDKS/typescript/package-loc
 apply "csharp (ObjStore.SDK.csproj)" "$SDKS/csharp/ObjStore.SDK.csproj" \
 	"s/(<Version>)[^<]*(<\/Version>)/\1${VERSION_ESC}\2/"
 
+# OpenAPI: info.version. The range keeps the edit inside the info block, and
+# the two-space indent keeps it on a direct key of info.
+apply "openapi (objstore.yaml)" "$ROOT_DIR/api/openapi/objstore.yaml" \
+	"/^info:/,/^[^[:space:]#]/s/^(  version:[[:space:]]*).*$/\1${VERSION_ESC}/"
+
 if [[ "$CHANGED" -eq 0 ]]; then
-	echo "All SDK versions already match $VERSION (no changes)."
+	echo "All SDK and OpenAPI versions already match $VERSION (no changes)."
 else
-	echo "Done. SDK versions synced to $VERSION."
+	echo "Done. SDK and OpenAPI versions synced to $VERSION."
 fi
