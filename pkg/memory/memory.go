@@ -30,6 +30,12 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
+// objectETag builds the ETag of an object from its write time in nanoseconds
+// and its size, so two writes within one second get different ETags.
+func objectETag(written time.Time, size int64) string {
+	return fmt.Sprintf("%d-%d", written.UnixNano(), size)
+}
+
 // object represents a stored object with its data and metadata.
 type object struct {
 	data     []byte
@@ -117,7 +123,7 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	}
 	metadata.Size = int64(len(dataBytes))
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	metadata.ETag = objectETag(metadata.LastModified, metadata.Size)
 
 	m.mu.Lock()
 	m.objects[key] = &object{
@@ -219,7 +225,7 @@ func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *commo
 	}
 	metadata.Size = int64(len(obj.data))
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	metadata.ETag = objectETag(metadata.LastModified, metadata.Size)
 
 	obj.metadata = metadata
 	return nil
