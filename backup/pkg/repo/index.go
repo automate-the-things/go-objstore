@@ -14,15 +14,20 @@ import (
 // that stores new chunks writes one, and loading the index merges them all.
 // Its plaintext is
 //
-//	version (1) | count (4) | count × (chunk ID (32) | pack ID (32) | offset (8) | length (4))
+//	version (1) | count (4) | count × (chunk ID (32) | pack ID (32) | offset (8) | length (4) | plain size (4))
 //
-// with the entries sorted by chunk ID and no ID twice. It is sealed with the
-// index subkey, and its ID is the object ID of the plaintext.
+// with the entries sorted by chunk ID and no ID twice. The last three fields
+// are those of the pack's trailer. Version 1 has no plain size: it was only
+// written with uncompressed chunks, whose plain size is the length less
+// seal.Overhead. Version 2 is the only one written. The index is sealed with
+// the index subkey, and its ID is the object ID of the plaintext.
 
 const (
-	indexVersion   = 1
-	indexEntrySize = 2*seal.IDSize + 8 + 4
-	indexHeader    = 1 + 4
+	indexVersion     = 2
+	indexEntrySize   = 2*seal.IDSize + 8 + 4 + 4
+	indexHeader      = 1 + 4
+	indexVersion1    = 1
+	indexEntrySizeV1 = 2*seal.IDSize + 8 + 4
 )
 
 // Index maps chunk IDs to their entries.
@@ -114,27 +119,45 @@ func encodeIndex(entries []Entry) ([]byte, error) {
 		b = append(b, e.Pack[:]...)
 		b = binary.BigEndian.AppendUint64(b, e.Offset)
 		b = binary.BigEndian.AppendUint32(b, e.Length)
+		b = binary.BigEndian.AppendUint32(b, e.Plain)
 	}
 	return b, nil
 }
 
 // decodeIndex parses an index object's plaintext and checks that its
-// entries are sorted with no chunk twice.
+// entries are sorted with no chunk twice. It reads version 1 indexes too.
 func decodeIndex(b []byte) ([]Entry, bool) {
-	if len(b) < indexHeader || b[0] != indexVersion {
+	if len(b) < indexHeader {
+		return nil, false
+	}
+	var size int
+	switch b[0] {
+	case indexVersion:
+		size = indexEntrySize
+	case indexVersion1:
+		size = indexEntrySizeV1
+	default:
 		return nil, false
 	}
 	n := uint64(binary.BigEndian.Uint32(b[1:]))
-	if n == 0 || uint64(len(b)) != indexHeader+n*indexEntrySize {
+	if n == 0 || uint64(len(b)) != indexHeader+n*uint64(size) {
 		return nil, false
 	}
 	entries := make([]Entry, 0, n)
-	for rest := b[indexHeader:]; len(rest) > 0; rest = rest[indexEntrySize:] {
+	for rest := b[indexHeader:]; len(rest) > 0; rest = rest[size:] {
 		var e Entry
 		copy(e.Chunk[:], rest)
 		copy(e.Pack[:], rest[seal.IDSize:])
 		e.Offset = binary.BigEndian.Uint64(rest[2*seal.IDSize:])
 		e.Length = binary.BigEndian.Uint32(rest[2*seal.IDSize+8:])
+		switch {
+		case size == indexEntrySize:
+			e.Plain = binary.BigEndian.Uint32(rest[2*seal.IDSize+12:])
+		case e.Length < uint32(seal.Overhead):
+			return nil, false
+		default:
+			e.Plain = e.Length - uint32(seal.Overhead)
+		}
 		if k := len(entries); k > 0 && bytes.Compare(entries[k-1].Chunk[:], e.Chunk[:]) >= 0 {
 			return nil, false
 		}

@@ -62,15 +62,18 @@ func TestVerifyIndexMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadIndex: %v", err)
 	}
-	wrong := entries[0]
-	wrong.Length++
-	id, err := fx.r.WriteIndex(ctx, []repo.Entry{wrong})
-	if err != nil {
-		t.Fatalf("WriteIndex: %v", err)
-	}
-	rep, err := Verify(ctx, fx.r, VerifyOptions{})
-	if !errors.Is(err, errMismatch) || !hasProblem(rep, ErrCorrupt, fx.r.Layout().Name(repo.KindIndex, id)) {
-		t.Fatalf("Verify = %v", err)
+	length, plain := entries[0], entries[0]
+	length.Length++
+	plain.Plain++
+	for name, wrong := range map[string]repo.Entry{"length": length, "plain size": plain} {
+		id, err := fx.r.WriteIndex(ctx, []repo.Entry{wrong})
+		if err != nil {
+			t.Fatalf("%s: WriteIndex: %v", name, err)
+		}
+		rep, err := Verify(ctx, fx.r, VerifyOptions{})
+		if !errors.Is(err, errMismatch) || !hasProblem(rep, ErrCorrupt, fx.r.Layout().Name(repo.KindIndex, id)) {
+			t.Fatalf("%s: Verify = %v", name, err)
+		}
 	}
 }
 

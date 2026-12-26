@@ -118,6 +118,5 @@ var (
 	errThrough   = errors.New("an existing symlink is in the way")
 	errSize      = errors.New("file size does not match its chunks")
 	errDigest    = errors.New("file digest does not match")
-	errLength    = errors.New("chunk length does not match its entry")
 	errMismatch  = errors.New("index entry does not match the pack")
 )

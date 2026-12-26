@@ -206,19 +206,13 @@ func (w *writer) place(ix *repo.Index) (map[seal.ID][]placement, []seal.ID, erro
 				order = append(order, e.Pack)
 			}
 			byPack[e.Pack] = append(byPack[e.Pack], placement{file: i, off: off, entry: e})
-			off += plainSize(e)
+			off += int64(e.Plain)
 		}
 		if off != n.Size {
 			return nil, nil, newError("locate chunk", w.snap, n.Path, ErrCorrupt, errSize)
 		}
 	}
 	return byPack, order, nil
-}
-
-// plainSize is the size of an entry's chunk once opened. Chunks are sealed
-// without compression, so it is fixed by the sealed length.
-func plainSize(e repo.Entry) int64 {
-	return int64(e.Length) - int64(seal.Overhead)
 }
 
 func (w *writer) makeDirs() error {
@@ -283,11 +277,6 @@ func (w *writer) fill(id seal.ID, places []placement) error {
 		if !ok {
 			if data, err = p.Chunk(pc.entry); err != nil {
 				e := fromRepo("read chunk", err)
-				e.Chunk = pc.entry.Chunk.String()
-				return e
-			}
-			if int64(len(data)) != plainSize(pc.entry) {
-				e := newError("read chunk", w.r.Layout().Name(repo.KindPack, id), "", ErrCorrupt, errLength)
 				e.Chunk = pc.entry.Chunk.String()
 				return e
 			}
