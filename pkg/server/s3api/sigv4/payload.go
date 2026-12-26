@@ -19,7 +19,6 @@ import (
 	"errors"
 	"hash"
 	"io"
-	"net/http"
 )
 
 // The values of x-amz-content-sha256 that are not a digest.
@@ -75,29 +74,22 @@ func parsePayload(value string) (payloadMode, error) {
 	return modeDigest, nil
 }
 
-// newPayloadReader returns the reader that checks the body of r.
-func newPayloadReader(r *http.Request, mode payloadMode, payload string) (io.ReadCloser, error) {
-	src := r.Body
-	if src == nil {
-		src = http.NoBody
+// newDigestReader returns a reader that checks src against a digest in
+// hexadecimal. A negative length means that it is not known.
+func newDigestReader(src io.ReadCloser, digest string, length int64) (*digestReader, error) {
+	want, ok := decodeDigest(digest)
+	if !ok {
+		return nil, ErrInvalidPayloadMode
 	}
-	switch mode {
-	case modeUnsigned:
-		return src, nil
-	case modeDigest:
-		want, _ := decodeDigest(payload)
-		body := &digestReader{src: src, want: want, sum: sha256.New(), left: r.ContentLength}
-		if body.left == 0 {
-			// Nothing will be read from an empty body, so check it now.
-			if err := body.check(); err != nil {
-				return nil, err
-			}
-			body.err = io.EOF
+	d := &digestReader{src: src, want: want, sum: sha256.New(), left: length}
+	if length == 0 {
+		// Nobody may read an empty body, so check it now.
+		if err := d.check(); err != nil {
+			return nil, err
 		}
-		return body, nil
-	default:
-		return nil, ErrNotImplemented
+		d.err = io.EOF
 	}
+	return d, nil
 }
 
 // digestReader compares the SHA-256 of a body with the signed one.
