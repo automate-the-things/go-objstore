@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -27,6 +29,52 @@ type grpcStore struct {
 	mu      sync.Mutex
 	objs    map[string][]byte
 	largest int
+
+	policies    []*objstorepb.LifecyclePolicy
+	policiesErr error
+}
+
+// GetPolicies filters by exact prefix, as the server does.
+func (s *grpcStore) GetPolicies(_ context.Context, req *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.policiesErr != nil {
+		return nil, s.policiesErr
+	}
+	resp := &objstorepb.GetPoliciesResponse{Success: true}
+	for _, p := range s.policies {
+		if req.GetPrefix() == "" || req.GetPrefix() == p.GetPrefix() {
+			resp.Policies = append(resp.Policies, p)
+		}
+	}
+	return resp, nil
+}
+
+func (s *grpcStore) setPolicies(err error, policies ...*objstorepb.LifecyclePolicy) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.policies, s.policiesErr = policies, err
+}
+
+func (s *grpcStore) names() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.objs))
+}
+
+// serveGRPC starts a server over an empty store and returns its address.
+func serveGRPC(t *testing.T) (*grpcStore, string) {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &grpcStore{objs: map[string][]byte{}}
+	gs := grpc.NewServer(grpc.MaxRecvMsgSize(64<<20), grpc.MaxSendMsgSize(64<<20))
+	objstorepb.RegisterObjectStoreServer(gs, srv)
+	go func() { _ = gs.Serve(l) }()
+	t.Cleanup(gs.Stop)
+	return srv, l.Addr().String()
 }
 
 func (s *grpcStore) Put(_ context.Context, req *objstorepb.PutRequest) (*objstorepb.PutResponse, error) {
@@ -80,22 +128,13 @@ func (s *grpcStore) Exists(_ context.Context, req *objstorepb.ExistsRequest) (*o
 // repository whose pack is larger than gRPC's default 4 MiB message limit.
 func TestGRPCLargePacks(t *testing.T) {
 	t.Parallel()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &grpcStore{objs: map[string][]byte{}}
-	gs := grpc.NewServer(grpc.MaxRecvMsgSize(64<<20), grpc.MaxSendMsgSize(64<<20))
-	objstorepb.RegisterObjectStoreServer(gs, srv)
-	go func() { _ = gs.Serve(l) }()
-	t.Cleanup(gs.Stop)
-
+	srv, addr := serveGRPC(t)
 	h := newHarness(t)
 	run := func(want int, args ...string) string {
 		t.Helper()
 		var stdout, stderr bytes.Buffer
 		e := &env{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, open: openSDK}
-		args = append(args, "--address", l.Addr().String(), "--repo", "hosts/a", "--passphrase-file", h.pass)
+		args = append(args, "--address", addr, "--repo", "hosts/a", "--passphrase-file", h.pass)
 		if code := runWith(context.Background(), e, args); code != want {
 			t.Fatalf("%s = %d, want %d\nstderr: %s", args[0], code, want, stderr.String())
 		}
@@ -122,5 +161,73 @@ func TestGRPCLargePacks(t *testing.T) {
 	}
 	if out := run(exitOK, "verify"); !strings.Contains(out, "no problems found") {
 		t.Errorf("verify: %q", out)
+	}
+}
+
+// TestGRPCPolicies runs the guarded commands against a gRPC server with
+// lifecycle policies.
+func TestGRPCPolicies(t *testing.T) {
+	t.Parallel()
+	srv, addr := serveGRPC(t)
+	h := newHarness(t)
+	run := func(args ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		e := &env{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, open: openSDK}
+		return runWith(context.Background(), e, args), stderr.String()
+	}
+	repo := []string{"--repo", "hosts/a", "--passphrase-file", h.pass}
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	for _, args := range [][]string{{"init"}, {"backup", src}, {"backup", src}} {
+		if code, errOut := run(append(append(args, "--address", addr), repo...)...); code != exitOK {
+			t.Fatalf("%s = %d: %s", args[0], code, errOut)
+		}
+	}
+	cfg := h.file("service.json", fmt.Sprintf(`{
+  "connection": {"address": %[1]q}, "repo": "hosts/a", "passphrase_file": %[2]q, "sources": [%[3]q],
+  "schedule": {"every": "1h"}, "prune": {"connection": {"address": %[1]q}, "keep_last": 1}
+}`, addr, h.pass, src), 0o600)
+	commands := [][]string{
+		append([]string{"verify", "--address", addr}, repo...),
+		append([]string{"prune", "--prune-address", addr, "--keep-last", "1", "--dry-run"}, repo...),
+		{"service", "--config", cfg, "--check"},
+		append([]string{"prune", "--prune-address", addr, "--keep-last", "1"}, repo...),
+	}
+	tests := []struct {
+		name   string
+		err    error
+		policy *objstorepb.LifecyclePolicy
+		want   string // in standard error; empty if the commands succeed
+	}{
+		{name: "delete", policy: &objstorepb.LifecyclePolicy{Id: "expire", Prefix: "hosts/a/", Action: "delete"}, want: `policy "expire" (action delete`},
+		{name: "archive on a parent", policy: &objstorepb.LifecyclePolicy{Id: "cold", Prefix: "hosts/", Action: "archive"}, want: `policy "cold" (action archive`},
+		{name: "denied", err: status.Error(codes.PermissionDenied, "insufficient permissions"), want: "policies of the server could not be read"},
+		{name: "elsewhere", policy: &objstorepb.LifecyclePolicy{Id: "logs", Prefix: "hosts/ab", Action: "delete"}},
+	}
+	before := srv.names()
+	for _, tt := range tests {
+		var policies []*objstorepb.LifecyclePolicy
+		if tt.policy != nil {
+			policies = append(policies, tt.policy)
+		}
+		srv.setPolicies(tt.err, policies...)
+		for _, args := range commands {
+			code, errOut := run(args...)
+			if tt.want == "" {
+				if code != exitOK {
+					t.Errorf("%s: %s = %d: %s", tt.name, args[0], code, errOut)
+				}
+				continue
+			}
+			if code != exitFailure || !strings.Contains(errOut, tt.want) {
+				t.Errorf("%s: %s = %d, stderr %q, want %q", tt.name, args[0], code, errOut, tt.want)
+			}
+			if after := srv.names(); !slices.Equal(after, before) {
+				t.Fatalf("%s: %s changed the objects from %v to %v", tt.name, args[0], before, after)
+			}
+		}
+	}
+	if after := srv.names(); slices.Equal(after, before) {
+		t.Error("the allowed prune removed nothing, so the refused ones prove nothing")
 	}
 }

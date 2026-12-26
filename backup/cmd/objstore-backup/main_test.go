@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -372,6 +373,57 @@ func TestVerifyProblems(t *testing.T) {
 
 	h.st.Delete(packs[0])
 	h.must(exitProblems, h.repo("verify")...)
+}
+
+// names lists every object of the store.
+func (h *harness) names() []string {
+	h.t.Helper()
+	names, err := h.st.List(context.Background(), "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return names
+}
+
+func TestPolicyGuard(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	h.must(exitOK, h.repo("init")...)
+	h.must(exitOK, h.repo("backup", src)...)
+	h.must(exitOK, h.repo("backup", src)...)
+	commands := [][]string{h.repo("verify"), h.pruner("prune", "--keep-last", "1")}
+	before := h.names()
+	refused := func(what, want string) {
+		t.Helper()
+		for _, args := range commands {
+			if code, out, errOut := h.run("", args...); code != exitFailure || out != "" || !strings.Contains(errOut, want) {
+				t.Errorf("%s: %s = %d, stdout %q, stderr %q, want %q", what, args[0], code, out, errOut, want)
+			}
+			if after := h.names(); !slices.Equal(after, before) {
+				t.Fatalf("%s: %s changed the objects from %v to %v", what, args[0], before, after)
+			}
+		}
+	}
+	h.st.SetPolicies([]store.Policy{{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete}}, nil)
+	refused("delete", `policy "expire" (action delete, prefix "hosts/a/")`)
+	h.st.SetPolicies([]store.Policy{{ID: "cold", Prefix: "hosts/a/packs/", Action: store.ActionArchive}}, nil)
+	refused("archive", `policy "cold" (action archive, prefix "hosts/a/packs/")`)
+	h.st.SetPolicies(nil, errors.New("permission denied"))
+	refused("listing fails", "lifecycle policies of the server could not be read")
+
+	h.st.SetPolicies([]store.Policy{{ID: "logs", Prefix: "logs/", Action: store.ActionDelete}}, nil)
+	for _, args := range commands {
+		h.must(exitOK, args...)
+	}
+	if slices.Equal(h.names(), before) {
+		t.Error("the allowed prune removed nothing, so the refused ones prove nothing")
+	}
+
+	// A store that cannot list policies is refused too.
+	if err := guard(context.Background(), struct{ store.Store }{h.st}, "hosts/a"); !errors.Is(err, errNoPolicies) {
+		t.Errorf("a store without policies = %v", err)
+	}
 }
 
 func TestOutputFailures(t *testing.T) {
