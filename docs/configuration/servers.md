@@ -138,12 +138,13 @@ refuses to start while the file exists there and not below `.tmp-lifecycle`. See
 [Move a policy file with a custom name](../lifecycle/README.md#persistent-manager-cli-default).
 
 Several servers, and the CLI, may use one `path` with the `local` backend. Every
-process must run a release with the store lock, and run as the same user. They
-must be on one host, or on a file system that carries `flock` locks between
-hosts. The lock file is `.tmp-objstore.lock` in `path`; do not remove it while a
-server runs. A put or a pass that waits longer than ten seconds for the lock
-fails as unavailable. On a platform without the lock, such as Windows, a pass
-deletes and archives nothing. See
+process must run a release with both locks, the store lock and the archive lock,
+and run as the same user. They must be on one host, or on a file system that
+carries `flock` locks between hosts. The lock files are `.tmp-objstore.lock` and
+`.tmp-objstore-archive.lock` in `path`; do not remove them while a server runs.
+A put or a pass that waits longer than ten seconds for the store lock fails as
+unavailable. An archive waits as long for the archive lock. On a platform
+without the locks, such as Windows, a pass deletes and archives nothing. See
 [Several processes on one directory](../lifecycle/README.md#several-processes-on-one-directory).
 
 `archive.allow_client_local_destinations` is off by default: gRPC, REST, QUIC,
