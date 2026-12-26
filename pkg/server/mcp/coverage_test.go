@@ -222,7 +222,7 @@ func TestJSONRPCRequest_EdgeCases(t *testing.T) {
 
 	// Test tools/call with missing name
 	paramsJSON := json.RawMessage([]byte(`{"arguments": {}}`))
-	_, err = handler.handleToolsCall(context.Background(), &paramsJSON)
+	_, err = handler.handleToolsCall(context.Background(), gateNone, &paramsJSON)
 	if err == nil {
 		t.Error("expected error for missing tool name")
 	}

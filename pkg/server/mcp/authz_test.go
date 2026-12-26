@@ -448,6 +448,88 @@ func TestMCPMissingPrincipal(t *testing.T) {
 	})
 }
 
+// contextKeeper is a storage that keeps the context of the last read.
+type contextKeeper struct {
+	common.Storage
+	ctx context.Context
+}
+
+func (k *contextKeeper) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	k.ctx = ctx
+	return k.Storage.GetWithContext(ctx, key)
+}
+
+// authorizerFunc is an Authorizer made of one function.
+type authorizerFunc func(principal *adapters.Principal, action string) error
+
+func (f authorizerFunc) Authorize(_ context.Context, principal *adapters.Principal, action, _ string) error {
+	return f(principal, action)
+}
+
+// TestMCPDirectCallAsksForWrite: Server.CallTool asks for the write permission
+// also when its context comes from a call that passed a gate or was exempt.
+func TestMCPDirectCallAsksForWrite(t *testing.T) {
+	denyWrite := authorizerFunc(func(_ *adapters.Principal, action string) error {
+		if action == adapters.ActionWrite {
+			return adapters.ErrInsufficientPermissions
+		}
+		return nil
+	})
+	denyAnonymous := authorizerFunc(func(principal *adapters.Principal, _ string) error {
+		if principal.ID == anonymousMCPPrincipal().ID {
+			return adapters.ErrInsufficientPermissions
+		}
+		return nil
+	})
+	tests := []struct {
+		name    string
+		mode    ServerMode
+		enforce bool
+		authz   adapters.Authorizer
+		want    error
+	}{
+		{"HTTP, write denied", ModeHTTP, false, denyWrite, common.ErrPermissionDenied},
+		{"HTTP, principal may write", ModeHTTP, false, denyAnonymous, nil},
+		{"stdio enforced, write denied", ModeStdio, true, denyWrite, common.ErrPermissionDenied},
+		{"stdio exempt, write denied", ModeStdio, false, denyWrite, common.ErrPermissionDenied},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			storage := &contextKeeper{Storage: servertest.NewLocal(t, t.TempDir())}
+			if err := storage.PutWithContext(context.Background(), "snap", strings.NewReader("original")); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			server := createTestServer(t, storage, tt.mode)
+			server.config.Authenticator = rolesAuth{roles: []string{servertest.Role}}
+			server.config.Authorizer = tt.authz
+			server.config.EnforceStdioAuthz = tt.enforce
+
+			if tt.mode == ModeHTTP {
+				call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"objstore_get","arguments":{"key":"snap"}}}`
+				NewHTTPHandler(server).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", strings.NewReader(call)))
+			} else {
+				params := json.RawMessage(`{"name":"objstore_get","arguments":{"key":"snap"}}`)
+				if _, err := NewRPCHandler(server).Handle(context.Background(), nil, &jsonrpc2.Request{Method: methodToolsCall, Params: &params}); err != nil {
+					t.Fatalf("get: %v", err)
+				}
+			}
+			if storage.ctx == nil {
+				t.Fatal("the read did not reach the storage")
+			}
+
+			_, err := server.CallTool(context.WithoutCancel(storage.ctx), putTool, map[string]any{
+				"key": "new", "data": base64.StdEncoding.EncodeToString([]byte("data")),
+			})
+			if !errors.Is(err, tt.want) {
+				t.Errorf("direct put = %v, want %v", err, tt.want)
+			}
+			if tt.want != nil {
+				conditionaltest.RequireAbsent(t, storage, "new")
+			}
+		})
+	}
+}
+
 // countingAuthorizer allows everything and counts the questions.
 type countingAuthorizer struct{ calls atomic.Int32 }
 

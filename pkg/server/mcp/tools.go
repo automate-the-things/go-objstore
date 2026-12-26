@@ -361,11 +361,17 @@ func (e *ToolExecutor) keyRef(key string) (string, error) {
 	return keyref.Ref(e.backend, key)
 }
 
-// Execute executes a tool call
+// Execute executes a tool call that passed no transport gate.
 func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[string]any) (string, error) {
+	return e.execute(ctx, gateNone, toolName, args)
+}
+
+// execute executes a tool call about which a transport gate decided as passed
+// says.
+func (e *ToolExecutor) execute(ctx context.Context, passed gate, toolName string, args map[string]any) (string, error) {
 	switch toolName {
 	case putTool:
-		return e.executePut(ctx, args)
+		return e.executePut(ctx, passed, args)
 	case "objstore_get":
 		return e.executeGet(ctx, args)
 	case "objstore_delete":
@@ -410,20 +416,37 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 // putTool is the name of the tool that stores an object.
 const putTool = "objstore_put"
 
+// gate says what a transport gate decided about a tool call. The transport
+// handlers pass it down as an argument: a context reaches the backend, which can
+// use it for another call.
+type gate int
+
+const (
+	// gateNone: no gate decided, as for a direct call of Server.CallTool.
+	gateNone gate = iota
+	// gateAuthorized: the gate authorized the principal in the context.
+	gateAuthorized
+	// gateExempt: a stdio call of a server without EnforceStdioAuthz, the only
+	// calls that are not authorized.
+	gateExempt
+)
+
 // storeObject makes the storage call of a put to key. A call that passed no gate
 // is asked for the write permission first. Then, a principal that may
 // overwrite gets the plain put. Any other gets the create-only put (#238): the
 // backend decides whether the key is free, and refuses if it cannot decide that
 // atomically.
-func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
-	if err := e.authorizeDirectPut(ctx); err != nil {
-		return err
+func (e *ToolExecutor) storeObject(ctx context.Context, passed gate, key string, data io.Reader, metadata *common.Metadata) error {
+	if passed == gateNone {
+		if err := e.authorizeDirectPut(ctx); err != nil {
+			return err
+		}
 	}
 	ref, err := e.keyRef(key)
 	if err != nil {
 		return err
 	}
-	if !e.mayOverwrite(ctx, key) {
+	if passed != gateExempt && !e.mayOverwrite(ctx, key) {
 		err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 		if errors.Is(err, common.ErrNotSupported) && e.logger != nil {
 			e.logger.Warn(ctx, "MCP put without the overwrite permission refused",
@@ -439,52 +462,40 @@ func (e *ToolExecutor) storeObject(ctx context.Context, key string, data io.Read
 	return objstore.PutWithContext(ctx, ref, data)
 }
 
-// passedGate reports whether a transport gate decided about the call: it left
-// the principal it authorized, or it marked a stdio call as exempt. A direct
-// call of Server.CallTool passed none.
-func passedGate(ctx context.Context) bool {
-	exempt, _ := ctx.Value(authzExemptContextKey).(bool)
-	return exempt || principalFromContext(ctx) != nil
+// callPrincipal returns the principal a call acts for: the one an HTTP or stdio
+// gate stored in the context, else the anonymous one. It says who calls, not that
+// a gate decided about this call.
+func callPrincipal(ctx context.Context) *adapters.Principal {
+	if principal := principalFromContext(ctx); principal != nil {
+		return principal
+	}
+	return anonymousMCPPrincipal()
 }
 
-// authorizeDirectPut asks the authorizer whether the anonymous principal may
-// write, if no gate asked it before. The question is the one a gate asks.
+// authorizeDirectPut asks the authorizer whether the principal of a call that
+// passed no gate may write. The question is the one a gate asks.
 func (e *ToolExecutor) authorizeDirectPut(ctx context.Context) error {
-	if e.authorizer == nil || passedGate(ctx) {
+	if e.authorizer == nil {
 		return nil
 	}
 	authz := e.authorizer()
 	if authz == nil {
 		return nil
 	}
-	if err := authz.Authorize(ctx, anonymousMCPPrincipal(), mcpToolActions[putTool], putTool); err != nil {
+	if err := authz.Authorize(ctx, callPrincipal(ctx), mcpToolActions[putTool], putTool); err != nil {
 		return fmt.Errorf("%w: %w", common.ErrPermissionDenied, err)
 	}
 	return nil
 }
 
-// mayOverwrite reports whether a put to key may replace an object. The principal
-// is the one the transport gate authorized: HTTP stores the authenticated
-// principal in the context, stdio with EnforceStdioAuthz stores the anonymous
-// principal. Only the stdio handler of a server without EnforceStdioAuthz marks
-// its calls as exempt. A missing principal exempts nothing: it is the anonymous
-// principal, as for a direct call of Server.CallTool.
+// mayOverwrite reports whether the principal of the call may replace an object
+// with a put to key.
 func (e *ToolExecutor) mayOverwrite(ctx context.Context, key string) bool {
-	if e.authorizer == nil {
-		return true
-	}
-	if exempt, _ := ctx.Value(authzExemptContextKey).(bool); exempt {
-		return true
-	}
-	principal := principalFromContext(ctx)
-	if principal == nil {
-		principal = anonymousMCPPrincipal()
-	}
-	return adapters.MayOverwrite(ctx, e.authorizer(), principal, key)
+	return e.authorizer == nil || adapters.MayOverwrite(ctx, e.authorizer(), callPrincipal(ctx), key)
 }
 
 // executePut executes the objstore_put tool
-func (e *ToolExecutor) executePut(ctx context.Context, args map[string]any) (string, error) {
+func (e *ToolExecutor) executePut(ctx context.Context, passed gate, args map[string]any) (string, error) {
 	key, ok := args[fieldKey].(string)
 	if !ok || key == "" {
 		return "", ErrMissingParameter
@@ -528,7 +539,7 @@ func (e *ToolExecutor) executePut(ctx context.Context, args map[string]any) (str
 	}
 
 	// Store the object using facade
-	if err := e.storeObject(ctx, key, reader, metadata); err != nil {
+	if err := e.storeObject(ctx, passed, key, reader, metadata); err != nil {
 		return "", err
 	}
 
