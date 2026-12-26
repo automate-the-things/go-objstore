@@ -327,6 +327,62 @@ func TestOtherCaseDuringWriteRefused(t *testing.T) {
 	}
 }
 
+// TestCreateOfNameTakenInOtherCase: an entry in other case appears after a
+// check of the create, and the next step finds the name taken. The entry has
+// another key, so the answer is the one of the check, whatever the entry is.
+func TestCreateOfNameTakenInOtherCase(t *testing.T) {
+	entries := map[string]func(path string) error{
+		"object":        func(path string) error { return os.WriteFile(path, []byte("old"), 0600) },
+		"directory":     func(path string) error { return os.Mkdir(path, 0750) },
+		"dangling link": func(path string) error { return os.Symlink("none", path) },
+	}
+	for name, place := range entries {
+		t.Run("before the upload/"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			if err := os.Mkdir(filepath.Join(dir, "dir"), 0750); err != nil {
+				t.Fatal(err)
+			}
+			looks := 0
+			l.lstat = func(root *os.Root, name string) (fs.FileInfo, error) {
+				info, err := ignoreCase(root, name)
+				if filepath.ToSlash(name) == condKey {
+					if looks++; looks == 1 {
+						if err := place(filepath.Join(dir, "dir", "KEY")); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				return info, err
+			}
+			body := &readHook{r: strings.NewReader("new"), hook: func() {
+				t.Error("the body was read")
+			}}
+			requireRefusedKey(t, l.PutIfAbsent(context.Background(), condKey, body, nil))
+			requireFiles(t, dir, "dir", "dir/KEY")
+		})
+		t.Run("at the link/"+name, func(t *testing.T) {
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			l.lstat = ignoreCase
+			links := 0
+			l.linkFile = func(root *os.Root, oldname, newname string) error {
+				if links++; links == 1 {
+					if err := place(filepath.Join(dir, "dir", "KEY")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return linkIgnoringCase(root, oldname, newname)
+			}
+			requireRefusedKey(t, l.PutIfAbsent(context.Background(), condKey, strings.NewReader("new"), nil))
+			if links != 1 {
+				t.Errorf("links = %d, want 1", links)
+			}
+			requireFiles(t, dir, "dir", "dir/KEY")
+		})
+	}
+}
+
 // objectPuts are the writes that may replace an object. Each stores body with
 // the content type "text/new".
 var objectPuts = map[string]func(l *Local, key, body string) error{

@@ -68,7 +68,7 @@ type Local struct {
 
 	// Set by tests only. beforePublish runs when a create has staged its files
 	// and has not linked them, afterPublish between the link and the sidecar;
-	// linkFile replaces Root.Link, and lstat the Root.Lstat of checkWriteName.
+	// linkFile replaces Root.Link, and lstat the Root.Lstat of a name in a write.
 	beforePublish func()
 	afterPublish  func()
 	linkFile      func(root *os.Root, oldname, newname string) error
@@ -387,9 +387,9 @@ func (l *Local) put(ctx context.Context, key string, data io.Reader, metadata *c
 
 	if createOnly {
 		// This only saves the upload; publishNew makes the decision.
-		switch info, err := root.Stat(name); {
+		switch info, err := l.look(root, name); {
 		case err == nil:
-			return keyTaken(key, info)
+			return l.nameTaken(root, key, name, info)
 		case !errors.Is(err, fs.ErrNotExist):
 			return err
 		}
@@ -665,17 +665,25 @@ func (l *Local) linkNew(ctx context.Context, root *os.Root, key, staged, name st
 		case err == nil:
 			return nil
 		case errors.Is(err, fs.ErrExist):
-			info, statErr := root.Lstat(name)
+			info, statErr := l.look(root, name)
 			if errors.Is(statErr, fs.ErrNotExist) && attempt < linkAttempts {
 				continue // the object was deleted since; the name is free again
 			}
-			return linkRefused(root, key, staged, name, info, statErr)
+			return l.linkRefused(root, key, staged, name, info, statErr)
 		case noHardLinks(err):
 			return fmt.Errorf("%w: create-only put needs a file system with hard links: %w", common.ErrNotSupported, err)
 		default:
 			return err
 		}
 	}
+}
+
+// look is Root.Lstat, or its replacement in a test.
+func (l *Local) look(root *os.Root, name string) (fs.FileInfo, error) {
+	if l.lstat != nil {
+		return l.lstat(root, name)
+	}
+	return root.Lstat(name)
 }
 
 // link is Root.Link, or its replacement in a test.
@@ -759,28 +767,46 @@ func (l *Local) publishObject(ctx context.Context, root *os.Root, staged, name s
 var errNoObject = errors.New("local: the name of the key is taken, but not by an object")
 
 // linkRefused is the outcome of a link that found name taken. info and err are
-// the answer of Lstat for name. Only an object that is there gives
-// ErrAlreadyExists.
-func linkRefused(root *os.Root, key, staged, name string, info fs.FileInfo, err error) error {
-	if err == nil {
-		// A network file system may repeat a request whose answer was lost;
-		// the name it then finds taken is the one this create made.
-		if own, ownErr := root.Lstat(staged); ownErr == nil && os.SameFile(info, own) {
-			return nil
-		}
-		if info.Mode()&fs.ModeSymlink != 0 {
-			info, err = root.Stat(name)
-		}
-	}
+// the answer of look for name.
+func (l *Local) linkRefused(root *os.Root, key, staged, name string, info fs.FileInfo, err error) error {
 	switch {
-	case err == nil:
-		return keyTaken(key, info)
 	case errors.Is(err, fs.ErrNotExist):
 		// Not wrapped: "not found" is no answer to a put.
 		return fmt.Errorf("%w: %s", errNoObject, key)
-	default:
-		return fmt.Errorf("local: look up the taken name of %q: %w", key, err)
+	case err != nil:
+		return lookupFailed(key, err)
 	}
+	// A network file system may repeat a request whose answer was lost; the
+	// name it then finds taken is the one this create made.
+	if own, ownErr := root.Lstat(staged); ownErr == nil && os.SameFile(info, own) {
+		return nil
+	}
+	return l.nameTaken(root, key, name, info)
+}
+
+// nameTaken is the answer of a create that found name taken. info is the answer
+// of look for name. An entry stored in other case has another key, so the error
+// is then that of checkWriteName. Only an object that is there gives
+// ErrAlreadyExists.
+func (l *Local) nameTaken(root *os.Root, key, name string, info fs.FileInfo) error {
+	if err := l.checkWriteName(root, name); err != nil {
+		return err
+	}
+	if info.Mode()&fs.ModeSymlink != 0 {
+		target, err := root.Stat(name)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return fmt.Errorf("%w: %s", errNoObject, key)
+		case err != nil:
+			return lookupFailed(key, err)
+		}
+		info = target
+	}
+	return keyTaken(key, info)
+}
+
+func lookupFailed(key string, err error) error {
+	return fmt.Errorf("local: look up the taken name of %q: %w", key, err)
 }
 
 // GetMetadata retrieves only the metadata for an object.

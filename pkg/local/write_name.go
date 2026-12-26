@@ -41,7 +41,8 @@ import (
 // Every write of an object or its metadata calls it twice: before it makes or
 // reads anything, and again right before the step that places the file. The
 // second call and that step are two operations, and another writer can act
-// between them.
+// between them. A create that finds its name taken calls it once more, so that
+// an entry in other case gets the same answer at every step.
 //
 // Closed: an object whose name was free at the check does not replace one that
 // appears after it. The step is then a hard link, which refuses an existing
