@@ -125,7 +125,31 @@ func (s *SDK) Remove(ctx context.Context, name string) error {
 	return nil
 }
 
-var _ PruneStore = (*SDK)(nil)
+// Policies returns every lifecycle policy of the server. It asks for all of
+// them, because the server's own filter matches a policy's prefix exactly and
+// would leave out a policy on a parent of the repository.
+func (s *SDK) Policies(ctx context.Context) ([]Policy, error) {
+	const op, name = "list", "lifecycle policies"
+	if err := ctx.Err(); err != nil {
+		return nil, newError(op, name, ErrBackend, err)
+	}
+	listed, err := s.c.GetPolicies(ctx, "")
+	if err != nil {
+		return nil, mapError(op, name, err)
+	}
+	policies := make([]Policy, 0, len(listed))
+	for _, p := range listed {
+		if p != nil {
+			policies = append(policies, Policy{ID: p.ID, Prefix: p.Prefix, Action: p.Action})
+		}
+	}
+	return policies, nil
+}
+
+var (
+	_ PruneStore   = (*SDK)(nil)
+	_ PolicyLister = (*SDK)(nil)
+)
 
 // mapError maps the SDK's sentinels onto the store's.
 func mapError(op, name string, err error) *Error {
