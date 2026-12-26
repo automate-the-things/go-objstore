@@ -2,9 +2,52 @@ package seal
 
 import (
 	"bytes"
+	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/klauspost/compress/zstd"
 )
+
+// testLimit is the decoder limit of the size bound tests.
+const testLimit = 1 << 20
+
+func testDecoder(t testing.TB) *zstd.Decoder {
+	t.Helper()
+	dec, err := newDecoder(testLimit)
+	if err != nil {
+		t.Fatalf("newDecoder: %v", err)
+	}
+	t.Cleanup(dec.Close)
+	return dec
+}
+
+// frame returns plain as one zstd frame that records its content size.
+func frame(t testing.TB, plain []byte) []byte {
+	t.Helper()
+	enc, err := zstdEncoder()
+	if err != nil {
+		t.Fatalf("zstdEncoder: %v", err)
+	}
+	return enc.EncodeAll(plain, nil)
+}
+
+// streamedFrame returns plain as one zstd frame without a content size.
+func streamedFrame(t testing.TB, plain []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := zstd.NewWriter(&buf, zstd.WithWindowSize(64<<10))
+	if err != nil {
+		t.Fatalf("NewWriter: %v", err)
+	}
+	if _, err := w.Write(plain); err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	return buf.Bytes()
+}
 
 // repeatedText returns n bytes of a repeated sentence.
 func repeatedText(n int) []byte {
@@ -71,6 +114,69 @@ func TestUnknownCompressionIsNamed(t *testing.T) {
 		assertTyped(t, err, ErrUnsupportedCompression)
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not name %s", err, want)
+		}
+	}
+}
+
+func TestDecompressBound(t *testing.T) {
+	dec := testDecoder(t)
+	zeros := make([]byte, 2*testLimit)
+	part := frame(t, zeros[:768<<10])
+	for name, payload := range map[string][]byte{
+		"content size":    frame(t, zeros),
+		"no content size": streamedFrame(t, zeros),
+		"two frames":      append(bytes.Clone(part), part...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := decodeZstd("open", dec, payload)
+			assertTyped(t, err, ErrTooLarge)
+			if got != nil {
+				t.Fatalf("%d bytes returned with the error", len(got))
+			}
+		})
+	}
+
+	t.Run("at the limit", func(t *testing.T) {
+		for _, payload := range [][]byte{frame(t, zeros[:testLimit]), streamedFrame(t, zeros[:testLimit])} {
+			got, err := decodeZstd("open", dec, payload)
+			if err != nil || len(got) != testLimit {
+				t.Fatalf("got %d bytes, error %v; want %d bytes", len(got), err, testLimit)
+			}
+		}
+	})
+
+	t.Run("plaintext", func(t *testing.T) {
+		enc, err := zstdEncoder()
+		if err != nil {
+			t.Fatalf("zstdEncoder: %v", err)
+		}
+		if _, err := encodeZstd("seal", enc, testLimit, zeros[:testLimit]); err != nil {
+			t.Fatalf("a plaintext at the limit: %v", err)
+		}
+		got, err := encodeZstd("seal", enc, testLimit, zeros[:testLimit+1])
+		assertTyped(t, err, ErrTooLarge)
+		if got != nil {
+			t.Fatalf("%d bytes returned with the error", len(got))
+		}
+	})
+}
+
+func TestZstdDamagedPayload(t *testing.T) {
+	whole := frame(t, repeatedText(4<<10))
+	random := make([]byte, 4<<10)
+	rng := rand.New(rand.NewPCG(1, 2))
+	for i := range random {
+		random[i] = byte(rng.Uint32())
+	}
+	damaged := [][]byte{random}
+	for n := 1; n < len(whole); n++ {
+		damaged = append(damaged, whole[:n])
+	}
+	for _, payload := range damaged {
+		got, err := decompress("open", CompressionZstd, payload)
+		assertTyped(t, err, ErrMalformed)
+		if got != nil {
+			t.Fatalf("%d bytes returned with the error", len(got))
 		}
 	}
 }
