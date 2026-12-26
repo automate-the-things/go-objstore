@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/putauth"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -491,7 +492,7 @@ func (e *ToolExecutor) authorizeDirectPut(ctx context.Context) error {
 // mayOverwrite reports whether the principal of the call may replace an object
 // with a put to key.
 func (e *ToolExecutor) mayOverwrite(ctx context.Context, key string) bool {
-	return e.authorizer == nil || adapters.MayOverwrite(ctx, e.authorizer(), callPrincipal(ctx), key)
+	return e.authorizer == nil || putauth.MayOverwrite(ctx, e.authorizer(), callPrincipal(ctx), key)
 }
 
 // executePut executes the objstore_put tool

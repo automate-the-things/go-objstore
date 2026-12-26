@@ -421,19 +421,6 @@ func NewRBACAuthorizer(rolePermissions map[string][]string) *RBACAuthorizer {
 	return &RBACAuthorizer{rolePermissions: permissions}
 }
 
-// MayOverwrite reports whether a put to resource may replace an object. The
-// servers use it to choose the storage call of a put: the plain put when it is
-// true, objstore.PutIfAbsent when it is false. It never permits a put by itself;
-// the caller must already have authorized ActionWrite (the transport gate does
-// that).
-//
-// A nil authorizer allows everything, matching the servers' NoOpAuthorizer
-// default. An authorizer that fails counts as a refusal, so the put can still
-// only create.
-func MayOverwrite(ctx context.Context, authz Authorizer, principal *Principal, resource string) bool {
-	return authz == nil || authz.Authorize(ctx, principal, ActionOverwrite, resource) == nil
-}
-
 // Authorize permits the action when any role held by the principal grants the
 // requested action (or the wildcard "*"). A nil principal, or a principal whose
 // roles grant neither the action nor the wildcard, yields ErrInsufficientPermissions.

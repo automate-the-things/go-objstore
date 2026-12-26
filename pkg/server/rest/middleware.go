@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/putauth"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
@@ -79,7 +80,7 @@ func mayOverwrite(c *gin.Context, key string) bool {
 	value, _ := c.Get(authzGrantsContextKey)
 	grants, _ := value.([]authzGrant)
 	for _, g := range grants {
-		if !adapters.MayOverwrite(c.Request.Context(), g.authorizer, g.principal, key) {
+		if !putauth.MayOverwrite(c.Request.Context(), g.authorizer, g.principal, key) {
 			return false
 		}
 	}

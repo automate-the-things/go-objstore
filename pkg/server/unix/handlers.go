@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
 	"github.com/jeremyhahn/go-objstore/pkg/server/internal/keyref"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/putauth"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -216,7 +217,7 @@ func (h *Handler) resolvePrincipal(ctx context.Context, req *Request) (*adapters
 // backend decides whether the key is free, and refuses if it cannot decide that
 // atomically.
 func (h *Handler) storeObject(ctx context.Context, principal *adapters.Principal, key, ref string, data io.Reader, metadata *common.Metadata) error {
-	if !adapters.MayOverwrite(ctx, h.authorizer, principal, key) {
+	if !putauth.MayOverwrite(ctx, h.authorizer, principal, key) {
 		err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 		if errors.Is(err, common.ErrNotSupported) {
 			h.logger.Warn(ctx, "unix put without the overwrite permission refused",
