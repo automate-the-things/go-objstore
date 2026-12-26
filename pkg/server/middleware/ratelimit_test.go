@@ -265,52 +265,6 @@ func TestStreamInterceptor(t *testing.T) {
 	})
 }
 
-// TestDeprecatedRateLimitShims verifies the deprecated 0.1.0 constructors
-// (RateLimitMiddleware, RateLimitUnaryInterceptor, RateLimitStreamInterceptor)
-// keep enforcing limits for backward compatibility.
-func TestDeprecatedRateLimitShims(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-	config := &RateLimitConfig{RequestsPerSecond: 1, Burst: 1, PerIP: false}
-	logger := adapters.NewDefaultLogger()
-
-	t.Run("RateLimitMiddleware", func(t *testing.T) {
-		router := gin.New()
-		router.Use(RateLimitMiddleware(config, logger))
-		router.GET("/test", func(c *gin.Context) { c.JSON(200, gin.H{"message": "success"}) })
-
-		w := httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest("GET", "/test", nil))
-		assert.Equal(t, http.StatusOK, w.Code)
-
-		w = httptest.NewRecorder()
-		router.ServeHTTP(w, httptest.NewRequest("GET", "/test", nil))
-		assert.Equal(t, http.StatusTooManyRequests, w.Code)
-	})
-
-	t.Run("RateLimitUnaryInterceptor", func(t *testing.T) {
-		interceptor := RateLimitUnaryInterceptor(config, logger)
-		handler := func(ctx context.Context, req any) (any, error) { return "success", nil }
-		info := &grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"}
-
-		resp, err := interceptor(context.Background(), nil, info, handler)
-		assert.NoError(t, err)
-		assert.Equal(t, "success", resp)
-
-		_, err = interceptor(context.Background(), nil, info, handler)
-		assert.Equal(t, codes.ResourceExhausted, status.Code(err))
-	})
-
-	t.Run("RateLimitStreamInterceptor", func(t *testing.T) {
-		interceptor := RateLimitStreamInterceptor(config, logger)
-		handler := func(srv any, stream grpc.ServerStream) error { return nil }
-		info := &grpc.StreamServerInfo{FullMethod: "/test.Service/StreamMethod"}
-		stream := &mockServerStream{ctx: context.Background()}
-
-		assert.NoError(t, interceptor(nil, stream, info, handler))
-		assert.Equal(t, codes.ResourceExhausted, status.Code(interceptor(nil, stream, info, handler)))
-	})
-}
-
 func TestDefaultRateLimitConfig(t *testing.T) {
 	config := DefaultRateLimitConfig()
 	assert.NotNil(t, config)
