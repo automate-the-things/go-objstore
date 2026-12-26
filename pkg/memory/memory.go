@@ -154,7 +154,8 @@ func (m *Memory) PutIfAbsent(ctx context.Context, key string, data io.Reader, me
 }
 
 // newObject returns the object to store for data. It fills in the size, the
-// modification time and the ETag of metadata, which may be nil.
+// modification time and the ETag of metadata, which may be nil, and stores a
+// deep copy of it, so that the store and the caller share nothing.
 func newObject(data []byte, metadata *common.Metadata) *object {
 	if metadata == nil {
 		metadata = &common.Metadata{}
@@ -162,7 +163,7 @@ func newObject(data []byte, metadata *common.Metadata) *object {
 	metadata.Size = int64(len(data))
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
-	return &object{data: data, metadata: metadata}
+	return &object{data: data, metadata: multipart.CloneMetadata(metadata)}
 }
 
 // Get retrieves an object from the backend.
