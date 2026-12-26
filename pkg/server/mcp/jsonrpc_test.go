@@ -142,7 +142,7 @@ func TestRPCHandler_HandleToolsCall(t *testing.T) {
 			paramsJSON, _ := json.Marshal(tt.params)
 			rawParams := json.RawMessage(paramsJSON)
 
-			result, err := handler.handleToolsCall(context.Background(), &rawParams)
+			result, err := handler.handleToolsCall(context.Background(), gateNone, &rawParams)
 			if tt.wantError {
 				if err == nil {
 					t.Error("expected error, got nil")
@@ -177,14 +177,14 @@ func TestRPCHandler_HandleToolsCallInvalidParams(t *testing.T) {
 	handler := NewRPCHandler(server)
 
 	// Test with nil params
-	_, err := handler.handleToolsCall(context.Background(), nil)
+	_, err := handler.handleToolsCall(context.Background(), gateNone, nil)
 	if err == nil {
 		t.Error("expected error for nil params")
 	}
 
 	// Test with invalid JSON
 	invalidJSON := json.RawMessage([]byte("invalid"))
-	_, err = handler.handleToolsCall(context.Background(), &invalidJSON)
+	_, err = handler.handleToolsCall(context.Background(), gateNone, &invalidJSON)
 	if err == nil {
 		t.Error("expected error for invalid JSON")
 	}

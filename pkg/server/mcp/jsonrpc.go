@@ -141,7 +141,7 @@ func (h *RPCHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 		}
 	}
 
-	ctx, err = h.authorize(ctx, req)
+	ctx, passed, err := h.authorize(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +152,7 @@ func (h *RPCHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 	case "tools/list":
 		return h.handleToolsList(ctx)
 	case methodToolsCall:
-		return h.handleToolsCall(ctx, req.Params)
+		return h.handleToolsCall(ctx, passed, req.Params)
 	case "resources/list":
 		return h.handleResourcesList(ctx, req.Params)
 	case "resources/read":
@@ -168,30 +168,30 @@ func (h *RPCHandler) Handle(ctx context.Context, conn *jsonrpc2.Conn, req *jsonr
 }
 
 // authorize applies the gate of the handler's transport and returns the context
-// for the call.
+// for the call and what the gate decided.
 //
 //   - HTTP: authenticationMiddleware already authorized the request and stored
 //     its principal. A request without one did not pass that gate and is refused.
 //   - stdio with EnforceStdioAuthz: the anonymous principal is authorized here
 //     and stored for the put tool's overwrite check.
 //   - stdio without it: the call is marked as exempt from authorization.
-func (h *RPCHandler) authorize(ctx context.Context, req *jsonrpc2.Request) (context.Context, error) {
+func (h *RPCHandler) authorize(ctx context.Context, req *jsonrpc2.Request) (context.Context, gate, error) {
 	forbidden := &jsonrpc2.Error{Code: ErrCodeForbidden, Message: "forbidden"}
 	if h.transport != ModeStdio {
 		if principalFromContext(ctx) == nil {
-			return ctx, forbidden
+			return ctx, gateNone, forbidden
 		}
-		return ctx, nil
+		return ctx, gateAuthorized, nil
 	}
 	if !h.enforceAuthz {
-		return context.WithValue(ctx, authzExemptContextKey, true), nil
+		return ctx, gateExempt, nil
 	}
 	action, resource := stdioActionResource(req)
 	principal := anonymousMCPPrincipal()
 	if err := h.server.config.Authorizer.Authorize(ctx, principal, action, resource); err != nil {
-		return ctx, forbidden
+		return ctx, gateNone, forbidden
 	}
-	return context.WithValue(ctx, principalContextKey, principal), nil
+	return context.WithValue(ctx, principalContextKey, principal), gateAuthorized, nil
 }
 
 // anonymousMCPPrincipal returns the anonymous principal used for stdio authz.
@@ -263,8 +263,9 @@ func (h *RPCHandler) handleToolsList(ctx context.Context) (any, error) {
 	}, nil
 }
 
-// handleToolsCall handles the tools/call request
-func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessage) (any, error) {
+// handleToolsCall handles the tools/call request, about which the gate of the
+// transport decided as passed says.
+func (h *RPCHandler) handleToolsCall(ctx context.Context, passed gate, params *json.RawMessage) (any, error) {
 	if params == nil {
 		return nil, &jsonrpc2.Error{
 			Code:    ErrCodeInvalidParams,
@@ -284,7 +285,7 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 		}
 	}
 
-	result, err := h.server.CallTool(ctx, callParams.Name, callParams.Arguments)
+	result, err := h.server.callTool(ctx, passed, callParams.Name, callParams.Arguments)
 	if err != nil {
 		// Map backend errors through the shared taxonomy so not-found and
 		// permission errors surface with their proper JSON-RPC codes.

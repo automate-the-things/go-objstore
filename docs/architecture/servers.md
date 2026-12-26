@@ -68,7 +68,7 @@ Each put path asks the authorizer that granted `write` one more question, whethe
 
 - **gRPC**: `AuthorizationUnaryInterceptor` and `AuthorizationStreamInterceptor` hand their authorizer to the handler, so a policy an application installs with them also decides about `overwrite`. With such a policy next to the server's own authorizer, both must allow the overwrite.
 - **REST**: each `AuthorizationMiddleware` hands its authorizer and the principal it checked to the handler. A router with more than one of them replaces an object only when every one allows the overwrite.
-- **MCP**: `mcp.NewHTTPHandler` authenticates and authorizes each request itself, mounted by `Server.Start` or by an application. A request without a principal is refused. Only stdio without `EnforceStdioAuthz` skips the question. A put by a direct call of `Server.CallTool` has passed no gate, so it is asked for `write` and `overwrite` as the anonymous principal.
+- **MCP**: `mcp.NewHTTPHandler` authenticates and authorizes each request itself, mounted by `Server.Start` or by an application. A request without a principal is refused. Only stdio without `EnforceStdioAuthz` skips the question. A put by a direct call of `Server.CallTool` has passed no gate, so it is always asked for `write` and `overwrite`: as the anonymous principal, or as the principal of the MCP request its context comes from. The handlers tell the put as an argument, not in the context, that their gate decided.
 
 The answer picks the call:
 

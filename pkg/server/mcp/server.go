@@ -41,9 +41,6 @@ type contextKey string
 const (
 	// principalContextKey holds the *adapters.Principal a gate authorized.
 	principalContextKey contextKey = "principal"
-	// authzExemptContextKey marks a stdio call of a server without
-	// EnforceStdioAuthz: the only calls the overwrite check does not restrict.
-	authzExemptContextKey contextKey = "authz-exempt"
 )
 
 // principalFromContext returns the principal a gate authorized, nil if none.
@@ -476,16 +473,23 @@ func (s *Server) ListTools() []Tool {
 }
 
 // CallTool executes a tool. It is a direct call that passed no transport gate:
-// a put stores an object only when the server's Authorizer grants write to the
-// anonymous principal, and replaces one only when it grants overwrite too. The
-// default one grants both.
+// a put stores an object only when the server's Authorizer grants write, and
+// replaces one only when it grants overwrite too. The question is about the
+// anonymous principal, or about the principal of the MCP request that ctx comes
+// from. The default Authorizer grants both.
 func (s *Server) CallTool(ctx context.Context, name string, args map[string]any) (string, error) {
+	return s.callTool(ctx, gateNone, name, args)
+}
+
+// callTool executes a tool for a transport handler, which says what its gate
+// decided about the call.
+func (s *Server) callTool(ctx context.Context, passed gate, name string, args map[string]any) (string, error) {
 	// Verify tool exists
 	if _, ok := s.toolRegistry.GetTool(name); !ok {
 		return "", ErrUnknownTool
 	}
 
-	return s.toolExecutor.Execute(ctx, name, args)
+	return s.toolExecutor.execute(ctx, passed, name, args)
 }
 
 // ListResources returns available resources
