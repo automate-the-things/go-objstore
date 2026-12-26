@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,7 +46,17 @@ func (c *stepClock) After(d time.Duration) <-chan time.Time {
 // if anything is removed through it.
 type noRemove struct {
 	*store.Memory
-	t *testing.T
+	t      *testing.T
+	onList func(prefix string) error
+}
+
+func (s noRemove) List(ctx context.Context, prefix string) ([]string, error) {
+	if s.onList != nil {
+		if err := s.onList(prefix); err != nil {
+			return nil, err
+		}
+	}
+	return s.Memory.List(ctx, prefix)
 }
 
 func (s noRemove) Remove(context.Context, string) error {
@@ -64,15 +75,50 @@ func (s countRemove) Remove(ctx context.Context, name string) error {
 	return s.Memory.Remove(ctx, name)
 }
 
+// logBuffer is a log the service's loops write while a test reads it.
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// count is how many records msg has.
+func (l *logBuffer) count(msg string) int {
+	return strings.Count(l.String(), fmt.Sprintf(`"msg":%q`, msg))
+}
+
 // serviceRun runs the service with config until stop returns true after a
 // run, and returns the exit code and every log record.
 func (h *harness) serviceRun(config string, stop func(run int) bool, removes *int) (int, []map[string]any) {
+	h.t.Helper()
+	return h.serviceRunWith(config, func(run int, _ *logBuffer) bool { return stop(run) }, removes, nil)
+}
+
+// serviceRunWith is serviceRun with a stop that also sees the log, and with
+// onList, if set, called before the backup identity lists names; its error
+// fails the listing. A verify counts as a run. It fails the test if two
+// connections are ever open at once, which means two runs overlap.
+func (h *harness) serviceRunWith(config string, stop func(run int, log *logBuffer) bool, removes *int,
+	onList func(cancel func(), prefix string) error) (int, []map[string]any) {
 	h.t.Helper()
 	h.secrets = append(h.secrets, token)
 	path := h.file("service.json", config, 0o600)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	var stderr, stdout bytes.Buffer
+	var stdout bytes.Buffer
+	var stderr logBuffer
+	var sessions atomic.Int32
 	runs := 0
 	e := &env{
 		stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr,
@@ -81,21 +127,35 @@ func (h *harness) serviceRun(config string, stop func(run int) bool, removes *in
 			if err != nil {
 				return nil, nil, err
 			}
-			if strings.HasPrefix(cfg.Address, "prune.") {
-				return countRemove{h.st, removes}, closer, nil
+			if n := sessions.Add(1); n != 1 {
+				h.t.Errorf("%d connections are open: two runs overlap", n)
 			}
-			return noRemove{h.st, h.t}, closer, nil
+			done := func() error {
+				sessions.Add(-1)
+				return closer()
+			}
+			if strings.HasPrefix(cfg.Address, "prune.") {
+				return countRemove{h.st, removes}, done, nil
+			}
+			st := noRemove{Memory: h.st, t: h.t}
+			if onList != nil {
+				st.onList = func(prefix string) error { return onList(cancel, prefix) }
+			}
+			return st, done, nil
 		},
 		clock: &stepClock{now: time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)},
 		snap:  h.snap,
 		ran: func() {
 			runs++
-			if stop(runs) {
+			if stop(runs, &stderr) {
 				cancel()
 			}
 		},
 	}
 	code := runWith(ctx, e, []string{"service", "--config", path})
+	if n := sessions.Load(); n != 0 {
+		h.t.Errorf("the service returned with %d connections open", n)
+	}
 	for _, s := range h.secrets {
 		if strings.Contains(stderr.String(), s) || strings.Contains(stdout.String(), s) {
 			h.t.Fatalf("a secret reached the output:\n%s", stderr.String())
@@ -340,6 +400,176 @@ func TestServicePolicies(t *testing.T) {
 	}
 	if removes != 0 || !strings.Contains(fmt.Sprint(failed), `policy "expire"`) {
 		t.Errorf("%d removals, failed runs %v", removes, failed)
+	}
+}
+
+func TestServiceVerify(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	h.must(exitOK, h.repo("backup", src)...)
+	config := strings.Replace(h.serviceConfig(src, `, "verify": {"schedule": {"daily": "10:30"}}`),
+		`"every": "1h"`, `"daily": "23:00"`, 1)
+
+	// The first verify runs on a sound repository, the second on one with a
+	// damaged pack, and the third cannot read the lifecycle policies. None of
+	// them stops the service: the fourth runs again.
+	verifies := 0
+	code, logs := h.serviceRunWith(config, func(_ int, log *logBuffer) bool {
+		n := log.count("verify finished") + log.count("verify failed")
+		if n == verifies {
+			return false // a backup
+		}
+		verifies = n
+		switch n {
+		case 1:
+			h.damagePack()
+		case 2:
+			h.st.SetPolicies(nil, errors.New("connection reset"))
+		case 3:
+			h.st.SetPolicies(nil, nil)
+		}
+		return n == 4
+	}, nil, nil)
+	if code != exitOK || len(pick(logs, "service stopped")) != 1 {
+		t.Fatalf("service = %d, logs %v", code, logs)
+	}
+
+	due := pick(logs, "next verify")
+	if len(due) != 4 {
+		t.Fatalf("verify due %d times, want 4: %v", len(due), due)
+	}
+	// The backup loop moves the same clock, so a day may pass between two due
+	// times, but each is at the time of day and after the one before.
+	last := ""
+	for i, rec := range due {
+		at := fmt.Sprint(rec["at"])
+		if !strings.HasSuffix(at, "T10:30:00Z") || at <= last {
+			t.Errorf("verify %d due at %s after %q, want a later day at 10:30", i+1, at, last)
+		}
+		last = at
+	}
+	finished := pick(logs, "verify finished")
+	if len(finished) != 3 {
+		t.Fatalf("finished verifies = %v", finished)
+	}
+	if r := finished[0]; r["level"] != "INFO" || r["problems"] != 0.0 || r["snapshots"].(float64) < 1 || r["duration"] == nil {
+		t.Errorf("verify of a sound repository = %v", r)
+	}
+	problems := 0.0
+	for _, r := range finished[1:] {
+		if r["level"] != "ERROR" || r["problems"].(float64) < 1 {
+			t.Errorf("verify of a damaged repository = %v", r)
+		}
+		problems += r["problems"].(float64)
+	}
+	lines := pick(logs, "verify problem")
+	if float64(len(lines)) != problems {
+		t.Errorf("%d problem lines, want %v", len(lines), problems)
+	}
+	for _, r := range lines {
+		if r["level"] != "ERROR" || r["object"] == "" || r["error"] == "" {
+			t.Errorf("problem line = %v", r)
+		}
+	}
+	failed := pick(logs, "verify failed")
+	if len(failed) != 1 || failed[0]["level"] != "ERROR" || !strings.Contains(fmt.Sprint(failed[0]["error"]), "connection reset") {
+		t.Errorf("failed verifies = %v", failed)
+	}
+	if len(pick(logs, "run finished")) == 0 || len(pick(logs, "run failed")) != 0 {
+		t.Errorf("the verifies stopped the backups: %v", logs)
+	}
+}
+
+// damagePack overwrites one pack of the repository.
+func (h *harness) damagePack() {
+	h.t.Helper()
+	for _, name := range h.names() {
+		if strings.Contains(name, "/packs/") {
+			h.st.Replace(name, []byte("not a pack"))
+			return
+		}
+	}
+	h.t.Error("no pack to damage")
+}
+
+// TestServiceVerifyOverlap has a backup, its prune and a verify due at the
+// same times; serviceRunWith fails the test if two of them overlap.
+func TestServiceVerifyOverlap(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	removes := 0
+	config := h.serviceConfig(src, `, "prune": {"connection": {"address": "prune.example:9000"}, "keep_last": 1},
+  "verify": {"schedule": {"every": "1h"}}`)
+	code, logs := h.serviceRunWith(config, func(_ int, log *logBuffer) bool {
+		return log.count("run finished") >= 2 && log.count("verify finished") >= 2
+	}, &removes, nil)
+	if code != exitOK || len(pick(logs, "run failed")) != 0 || len(pick(logs, "verify failed")) != 0 {
+		t.Fatalf("service = %d, logs %v", code, logs)
+	}
+	for _, r := range pick(logs, "verify finished") {
+		if r["problems"] != 0.0 {
+			t.Errorf("a verify saw a half-written repository: %v", r)
+		}
+	}
+}
+
+func TestServiceVerifyShutdown(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	config := strings.Replace(h.serviceConfig(src, `, "verify": {"schedule": {"every": "1h"}}`),
+		`"every": "1h"`, `"daily": "23:00"`, 1)
+
+	// Only a verify lists the packs, so the stop comes in the middle of one.
+	stopped := false
+	code, logs := h.serviceRunWith(config, func(int, *logBuffer) bool { return false }, nil,
+		func(cancel func(), prefix string) error {
+			if !strings.Contains(prefix, "/packs/") {
+				return nil
+			}
+			stopped = true
+			cancel()
+			return context.Canceled
+		})
+	if code != exitOK || !stopped {
+		t.Fatalf("service = %d, stopped in a verify: %t, logs %v", code, stopped, logs)
+	}
+	if len(pick(logs, "verify canceled")) != 1 || len(pick(logs, "verify failed")) != 0 || len(pick(logs, "verify finished")) != 0 {
+		t.Errorf("logs %v", logs)
+	}
+	if last := logs[len(logs)-1]; last["msg"] != "service stopped" {
+		t.Errorf("the service logged %v after it stopped", last)
+	}
+}
+
+func TestTurns(t *testing.T) {
+	turn := make(turns, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	never := func() { t.Error("a job ran out of turn") }
+	calls := 0
+	turn.take(ctx, func() {
+		calls++
+		// The turn is taken, so a second job waits until its context ends.
+		waiting := make(chan struct{})
+		go func() {
+			defer close(waiting)
+			turn.take(ctx, never, never)
+		}()
+		cancel()
+		<-waiting
+	}, func() { calls++ })
+	if calls != 2 {
+		t.Errorf("%d calls, want the job and ran", calls)
+	}
+	turn.take(ctx, never, never) // the turn is free, but the context is done
+	turn.take(context.Background(), func() { calls++ }, nil)
+	if calls != 3 {
+		t.Error("the turn was not given back")
 	}
 }
 
