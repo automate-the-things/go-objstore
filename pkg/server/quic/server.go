@@ -81,6 +81,9 @@ func New(opts *Options) (*Server, error) {
 		TLSConfig:  opts.TLSConfig,
 		QUICConfig: opts.QUICConfig,
 		Handler:    h,
+		// Zero means no limit: a client could then hold a stream open with a
+		// header it never completes. Validate has set a value above zero.
+		ReadHeaderTimeout: opts.ReadTimeout,
 	}
 
 	return &Server{

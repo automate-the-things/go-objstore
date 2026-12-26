@@ -23,9 +23,11 @@ package seal
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/binary"
 	"strconv"
 
+	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/internal/gcm"
 )
 
@@ -114,8 +116,17 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 	out[len(magic)] = formatVersion
 	out[offType] = byte(t)
 	out[offCompress] = byte(c)
-	ad := additionalData(out[:headerSize], id)
-	return aead.Seal(out, nil, payload, ad), nil //nolint:gosec // G407: the AEAD draws a random nonce itself
+	ad, err := additionalData(op, out[:headerSize], id)
+	if err != nil {
+		return nil, err
+	}
+	// The gcm AEAD's NonceSize is 0: it draws the 96-bit nonce itself and puts
+	// it in front of the ciphertext.
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, newError(op, ErrInvalidKey, err)
+	}
+	return aead.Seal(out, nonce, payload, ad), nil
 }
 
 // Open authenticates and decrypts sealed as an object of type t named id, and
@@ -141,7 +152,11 @@ func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 		return nil, newError(op, ErrInvalidKey, err)
 	}
 	header := sealed[:headerSize]
-	payload, err := aead.Open(nil, nil, sealed[headerSize:], additionalData(header, id))
+	ad, err := additionalData(op, header, id)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := aead.Open(nil, nil, sealed[headerSize:], ad)
 	if err != nil {
 		// The AEAD's own error says only that authentication failed.
 		return nil, newError(op, ErrOpen, nil)
@@ -150,11 +165,15 @@ func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 }
 
 // additionalData binds the header and the object's ID.
-func additionalData(header, id []byte) []byte {
+func additionalData(op string, header, id []byte) ([]byte, error) {
+	n, err := conv.Uint32(len(id))
+	if err != nil {
+		return nil, newError(op, ErrMalformedID, err)
+	}
 	ad := make([]byte, 0, len(header)+4+len(id))
 	ad = append(ad, header...)
-	ad = binary.BigEndian.AppendUint32(ad, uint32(len(id))) //nolint:gosec // an ID is far below 4 GiB
-	return append(ad, id...)
+	ad = binary.BigEndian.AppendUint32(ad, n)
+	return append(ad, id...), nil
 }
 
 func compress(op string, c Compression, plaintext []byte) ([]byte, error) {

@@ -1,6 +1,6 @@
 # Configuration: API
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Configuration has no endpoint, RPC or frame on any transport; it is read at startup and is not changeable at runtime. Its programmatic surface is Go only.

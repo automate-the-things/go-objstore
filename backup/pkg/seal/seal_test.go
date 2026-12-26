@@ -89,6 +89,41 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	}
 }
 
+// TestSealDrawsNewNonce seals the same plaintext twice under one key: a
+// repeated nonce would break AES-GCM for every object of that type.
+func TestSealDrawsNewNonce(t *testing.T) {
+	const nonceSize = 12 // the gcm AEAD puts it in front of the ciphertext
+	k := newKeys(t, 7)
+	id := []byte("object-id")
+	plain := bytes.Repeat([]byte("same plaintext "), 10)
+	for _, typ := range allTypes {
+		var sealed [2][]byte
+		for i := range sealed {
+			var err error
+			sealed[i], err = k.Seal(typ, id, CompressionNone, plain)
+			if err != nil {
+				t.Fatalf("Seal(%v): %v", typ, err)
+			}
+			got, err := k.Open(typ, id, sealed[i])
+			if err != nil {
+				t.Fatalf("Open(%v): %v", typ, err)
+			}
+			if !bytes.Equal(got, plain) {
+				t.Fatalf("Open(%v) does not return the plaintext", typ)
+			}
+		}
+		const body = headerSize + nonceSize
+		if bytes.Equal(sealed[0][headerSize:body], sealed[1][headerSize:body]) {
+			t.Errorf("%v: two seals share a nonce", typ)
+		}
+		// Without the tag, so that only the ciphertext is compared.
+		end := body + len(plain)
+		if bytes.Equal(sealed[0][body:end], sealed[1][body:end]) {
+			t.Errorf("%v: two seals of the same plaintext have the same ciphertext", typ)
+		}
+	}
+}
+
 func TestOpenRejectsEveryFlippedBit(t *testing.T) {
 	k := newKeys(t, 2)
 	id := []byte("pack-0001")

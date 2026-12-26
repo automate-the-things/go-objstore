@@ -1,6 +1,6 @@
 # Protected Memory
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-25
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
 > Conflicts with this document are defects. Fix them here first.
 
 Keys, passphrases, tokens and credentials live in protected storage for their
@@ -15,20 +15,13 @@ preceded by a random canary, and wiped when the enclave is destroyed. Core dumps
 are kept out at two levels: `RLIMIT_CORE` is lowered process-wide on import (best
 effort, reported by `CoreDumpsDisabled` rather than assumed) and every enclave's
 pages are additionally marked `MADV_DONTDUMP` (and, on Linux, `MADV_DONTFORK`,
-so a forked child has no mapping there). This repository builds against
-go-enclave v0.9.0-alpha, which maps the pages itself with `golang.org/x/sys`;
-there is no memguard or memcall in the module graph. Since v0.9.0-alpha the
-enclave's concrete type is internal to go-enclave: `NewMemory` hands it out as
-an `enclave.ByteAccess`, and that interface is what this repository holds and
-passes around.
+so a forked child has no mapping there). The enclave's concrete type is
+internal to go-enclave: `NewMemory` hands it out as an `enclave.ByteAccess`, and
+that interface is what this repository holds and passes around.
 
-The primitive lived in this repository as `pkg/enclave` until 2026-08-25. It was
-extracted to its own Layer 0 module (issue #29, owner-ruled 2026-08-23) so that
-libraries which do not sit above go-objstore can consume it; go-objstore is now
-an ordinary consumer. **go-enclave is the normative source for the mechanism.**
-What this document specifies is how *this repository* uses it — the sections
-below on borrow discipline are the contract go-objstore's own call sites honour,
-and go-enclave's own documentation governs if the two ever disagree.
+**go-enclave is the normative source for the mechanism.** This page specifies
+how this repository uses it: the borrow discipline below is the contract its own
+call sites honour.
 
 ```go
 import "github.com/jeremyhahn/go-enclave"
@@ -54,9 +47,8 @@ is returned to catch. Swapping the buffer handle under an atomic would keep
 discipline is a lock over the whole access, not a flag:
 
 - `WithBytes`, `EqualTo`, `Size`, `IsAlive` and `String` hold the
-  enclave's read lock across the entire access. Strings are read through
-  `WithBytes`; `OpenString` and `Open` no longer exist, and string material
-  comes in as `NewMemory([]byte(s))`.
+  enclave's read lock across the entire access. String material comes
+  in as `NewMemory([]byte(s))` and is read through `WithBytes`.
 - `Destroy` takes the write lock, so it **blocks** until every in-flight borrow
   has returned. It never wipes memory a reader is still holding. It returns an
   error (never panics): `ErrEnclaveCorrupted` when the guards were overwritten,
@@ -72,10 +64,8 @@ discipline is a lock over the whole access, not a flag:
   deadlocks and a nested read deadlocks whenever a `Destroy` is already waiting
   for the write lock. It **may** construct, destroy or borrow **other** enclaves
   — there is no shared purge lock to forbid it.
-- `ByteAccess` has no accessor that returns a slice outliving the lock: the
-  old `Open`, `OpenString` and `NewMemoryEnclaveFromString` were removed in
-  go-enclave v0.8.0-alpha for exactly that reason. Every read is a `WithBytes`
-  borrow, and string material enters through `NewMemory([]byte(s))`.
+- `ByteAccess` has no accessor that returns a slice outliving the lock. Every
+  read is a `WithBytes` borrow.
 - An enclave built by `NewMemory` is frozen (read-only): a write through
   the `WithBytes` view faults. `EqualTo` returns `(bool, error)` — a destroyed
   enclave is `ErrEnclaveDestroyed`, never a bare `false`.
@@ -142,23 +132,19 @@ ever set; the rule closes a fallback, not the compatibility path.
 The mechanism is the memory enclave — a region of locked memory — and this
 repository's names come from it (`WithServerKeyEnclave`, `BackendKeyEnclave`).
 The handle type is go-enclave's `ByteAccess`, built by `NewMemory` and read with
-`WithBytes`; go-enclave's own `MemoryEnclave` name is gone as of v0.9.0-alpha.
+`WithBytes`.
 
 `Secret` is deliberately **not** used: in this codebase it already means a
 configuration value and a secret *reference*, so a reader cannot tell which is
 meant. `SecureString`, `SecureBytes` and `ProtectedBuffer` are likewise not
-used. One vocabulary across the portfolio is the point — it is what makes a
-later audit a `grep`.
+used. One vocabulary makes an audit a `grep`.
 
 ## FIPS
 
 A memory enclave performs no cryptography. It maps, locks and wipes memory; the
 only cryptographic primitive anywhere near it is `crypto/rand` filling the guard
-canary, a FIPS-approved DRBG. go-enclave has no memguard in its graph, so the
-non-approved NaCl secretbox that memguard's unused `Enclave`/`Seal` paths
-carried is not in this repository's build graph. go-enclave's own CI covers the
-primitive under `GODEBUG=fips140=only`; this repository's FIPS job runs its whole
-unit suite — every consumer of the enclave included — under the same setting.
+canary. `make test-fips` runs this repository's tests with the FIPS setting of
+the Go cryptographic module.
 
 ## Failure behavior
 
@@ -178,15 +164,11 @@ The ownership contract holds on that path too: `NewMemory` wipes the
 caller's slice before **every** return, failures included — so even on the
 mapping-failure path, where nothing was copied out, the secret does not survive
 in the caller's memory on precisely the resource-exhaustion case this handling
-exists for. A subprocess fault-injection test in go-enclave lowers
-`RLIMIT_MEMLOCK` to one page and asserts both the typed error and the wiped
-source.
+exists for.
 
-## Migration status
+## Protected entry points
 
-Protected entry points are **additive**. The plain-memory entry points remain,
-deprecated, until the coordinated portfolio-wide breaking change; consumers are
-not broken by this release.
+The plain-memory entry points are deprecated. Use the protected ones.
 
 | Site | Deprecated (plain) | Protected replacement |
 |---|---|---|
@@ -232,11 +214,10 @@ here rather than silently left:
   `*azblob.SharedKeyCredential`). Strings cannot be wiped and the SDKs are not
   ours to change; destroying the enclave removes the custody copy, not the
   SDK's. `pkg/gcs` and `pkg/glacier` ignore the handles and authenticate
-  through the vendor SDK's own chain. Closed by issue #16.
+  through the vendor SDK's own chain.
 - **Server archive `DestinationSettings` and the C library — handle inside the
   process, plain string on the wire.** The REST, gRPC, QUIC, unix and MCP
-  servers accept archive credentials in `destination_settings` exactly as
-  before. At the API boundary `factory.NewArchiverFromWire` moves the
+  servers accept archive credentials in `destination_settings`. At the API boundary `factory.NewArchiverFromWire` moves the
   credential entries out of the map into go-enclave handles, builds the
   archiver with `Configure(settings, creds)` (the settings it sees hold no
   credential), and destroys the handles when the call returns. The C library's
@@ -264,8 +245,8 @@ here rather than silently left:
   the RSA or ECDSA private parameters then live in ordinary, pageable Go heap
   memory for the lifetime of the `tls.Config`. Destroying the enclave removes
   the PEM encoding, not the parsed key. **This is a custody stop, not an
-  oversight**: Go's TLS stack signs with an in-heap `crypto.Signer`, so no
-  Layer 0 library can close it without either a protected `crypto.Signer`
+  oversight**: Go's TLS stack signs with an in-heap `crypto.Signer`, so it
+  cannot be closed without either a protected `crypto.Signer`
   backed by a KMS/HSM or a custom TLS stack — both architecture decisions
   above this repository. What the enclave buys is that the key spends its life
   at rest in locked memory and is exposed to the parser for the duration of

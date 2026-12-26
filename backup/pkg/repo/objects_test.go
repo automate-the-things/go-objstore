@@ -153,7 +153,7 @@ func TestPackTampering(t *testing.T) {
 
 	// A trailer that authenticates but lists other chunks than the packer's
 	// is not reused.
-	trailer, _ := r.keys.Seal(seal.TypePack, trailerAD(a[0].Pack), seal.CompressionNone, encodeTrailer(a[:1]))
+	trailer, _ := r.keys.Seal(seal.TypePack, trailerAD(a[0].Pack), seal.CompressionNone, mustEncodeTrailer(t, a[:1]))
 	short := slices.Concat(orig[:a[0].Length], trailer, binary.BigEndian.AppendUint32(nil, uint32(len(trailer))))
 	st.Replace(nameA, short)
 	p := r.NewPacker()
@@ -170,7 +170,7 @@ func TestPackTampering(t *testing.T) {
 
 func TestDecodeTrailer(t *testing.T) {
 	e := Entry{Offset: 0, Length: 100}
-	good := encodeTrailer([]Entry{e})
+	good := mustEncodeTrailer(t, []Entry{e})
 	if got, ok := decodeTrailer(good, seal.ID{1}, 100); !ok || len(got) != 1 || got[0].Pack != (seal.ID{1}) {
 		t.Fatalf("decodeTrailer(good) = %v, %v", got, ok)
 	}
@@ -185,9 +185,9 @@ func TestDecodeTrailer(t *testing.T) {
 		"empty":   {nil, 0},
 		"version": {append([]byte{2}, good[1:]...), 100},
 		"count":   {good[:len(good)-1], 100},
-		"none":    {encodeTrailer(nil), 0},
-		"gap":     {encodeTrailer([]Entry{gap}), 105},
-		"tiny":    {encodeTrailer([]Entry{tiny}), 1},
+		"none":    {mustEncodeTrailer(t, nil), 0},
+		"gap":     {mustEncodeTrailer(t, []Entry{gap}), 105},
+		"tiny":    {mustEncodeTrailer(t, []Entry{tiny}), 1},
 		"end":     {good, 99},
 	} {
 		if _, ok := decodeTrailer(tc.b, seal.ID{}, tc.end); ok {
@@ -305,7 +305,7 @@ func TestIndex(t *testing.T) {
 
 func TestDecodeIndex(t *testing.T) {
 	a, b := Entry{Chunk: seal.ID{1}}, Entry{Chunk: seal.ID{2}}
-	good := encodeIndex([]Entry{a, b})
+	good := mustEncodeIndex(t, []Entry{a, b})
 	if got, ok := decodeIndex(good); !ok || len(got) != 2 {
 		t.Fatalf("decodeIndex(good) = %v, %v", got, ok)
 	}
@@ -313,9 +313,9 @@ func TestDecodeIndex(t *testing.T) {
 		"empty":    nil,
 		"version":  append([]byte{2}, good[1:]...),
 		"length":   good[:len(good)-1],
-		"none":     encodeIndex(nil),
-		"unsorted": encodeIndex([]Entry{b, a}),
-		"twice":    encodeIndex([]Entry{a, a}),
+		"none":     mustEncodeIndex(t, nil),
+		"unsorted": mustEncodeIndex(t, []Entry{b, a}),
+		"twice":    mustEncodeIndex(t, []Entry{a, a}),
 	} {
 		if _, ok := decodeIndex(in); ok {
 			t.Fatalf("%s: decodeIndex accepted %x", name, in)
@@ -379,4 +379,22 @@ func TestSnapshot(t *testing.T) {
 	// A manifest that cannot be encoded.
 	_, err = r.WriteSnapshot(ctx, &Snapshot{Time: time.Date(-1, 1, 1, 0, 0, 0, 0, time.UTC)})
 	assertRepoError(t, err, ErrCorrupt)
+}
+
+func mustEncodeTrailer(t *testing.T, entries []Entry) []byte {
+	t.Helper()
+	b, err := encodeTrailer(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func mustEncodeIndex(t *testing.T, entries []Entry) []byte {
+	t.Helper()
+	b, err := encodeIndex(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
