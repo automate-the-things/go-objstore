@@ -22,16 +22,24 @@ import (
 // binds the pack ID, so a pack renamed to another's name does not open. The
 // trailer's plaintext is
 //
-//	version (1) | count (4) | count × (chunk ID (32) | offset (8) | length (4))
+//	version (1) | count (4) | count × (chunk ID (32) | offset (8) | length (4) | plain size (4))
 //
-// with the blobs in order and contiguous from offset 0. The pack ID is the
-// object ID of the chunk IDs in order, so the same chunks always make the
-// same pack, byte for byte apart from the nonces.
+// with the blobs in order and contiguous from offset 0. The length is the
+// sealed blob's, and the plain size is the chunk's once opened. Version 1 has
+// no plain size: it was only written with uncompressed chunks, whose plain
+// size is the length less seal.Overhead. Version 2 is the only one written.
+//
+// The pack ID is the object ID of the chunk IDs in order, so the same chunks
+// always make a pack with the same ID. The blobs can differ in length between
+// two such packs, because another version of the agent or of the compression
+// library can compress the same chunk to another size.
 
 const (
-	trailerVersion   = 1
-	trailerEntrySize = seal.IDSize + 8 + 4
-	trailerHeader    = 1 + 4
+	trailerVersion     = 2
+	trailerEntrySize   = seal.IDSize + 8 + 4 + 4
+	trailerHeader      = 1 + 4
+	trailerVersion1    = 1
+	trailerEntrySizeV1 = seal.IDSize + 8 + 4
 )
 
 // Additional-data prefixes keep a chunk blob and a trailer from opening as
@@ -49,13 +57,14 @@ func trailerAD(pack seal.ID) []byte {
 	return append([]byte{adTrailer}, pack[:]...)
 }
 
-// Entry locates a chunk: the pack holding it, and the offset and length of
-// its sealed blob in the pack.
+// Entry locates a chunk: the pack holding it, the offset and length of its
+// sealed blob in the pack, and the size of the chunk once opened.
 type Entry struct {
 	Chunk  seal.ID
 	Pack   seal.ID
 	Offset uint64
 	Length uint32
+	Plain  uint32
 }
 
 // Packer groups chunks into packs of about the repository's pack size and
@@ -87,14 +96,14 @@ func (p *Packer) Has(id seal.ID) bool {
 	return p.held[id]
 }
 
-// Add seals the chunk into the current pack, writing the pack first if the
-// chunk would take it past the pack size. A chunk the packer already holds
-// is ignored. data is not retained.
+// Add compresses the chunk and seals it into the current pack, writing the
+// pack first if the chunk would take it past the pack size. A chunk the
+// packer already holds is ignored. data is not retained.
 func (p *Packer) Add(ctx context.Context, id seal.ID, data []byte) error {
 	if p.held[id] {
 		return nil
 	}
-	blob, err := p.r.keys.Seal(seal.TypePack, blobAD(id), seal.CompressionNone, data)
+	blob, err := p.r.keys.Seal(seal.TypePack, blobAD(id), seal.CompressionZstd, data)
 	if err != nil {
 		return fromSeal("pack chunk", "", err)
 	}
@@ -107,10 +116,15 @@ func (p *Packer) Add(ctx context.Context, id seal.ID, data []byte) error {
 	if err != nil {
 		return newError("pack chunk", "", ErrCorrupt, err)
 	}
+	plain, err := conv.Uint32(len(data))
+	if err != nil {
+		return newError("pack chunk", "", ErrCorrupt, err)
+	}
 	p.pending = append(p.pending, Entry{
 		Chunk:  id,
 		Offset: uint64(len(p.buf)),
 		Length: length,
+		Plain:  plain,
 	})
 	p.buf = append(p.buf, blob...)
 	p.held[id] = true
@@ -119,7 +133,9 @@ func (p *Packer) Add(ctx context.Context, id seal.ID, data []byte) error {
 
 // Flush writes the current pack, if it holds any chunks. If a pack with the
 // same ID already exists, as after an interrupted run, Flush reads it and
-// uses it when its trailer lists the same chunks at the same places.
+// uses it when its trailer lists the same chunks in the same order. The
+// places of the chunks are then the existing pack's, whose blobs can have
+// other lengths.
 func (p *Packer) Flush(ctx context.Context) error {
 	const op = "write pack"
 	if len(p.pending) == 0 {
@@ -165,9 +181,11 @@ func (p *Packer) Flush(ctx context.Context) error {
 		if rerr != nil {
 			return rerr
 		}
-		if !slices.Equal(existing.Entries, p.pending) {
+		sameChunk := func(a, b Entry) bool { return a.Chunk == b.Chunk }
+		if !slices.EqualFunc(existing.Entries, p.pending, sameChunk) {
 			return newError(op, name, ErrCorrupt, nil)
 		}
+		p.pending = existing.Entries
 		p.reused++
 	default:
 		return fromStore(op, name, err)
@@ -203,29 +221,44 @@ func encodeTrailer(entries []Entry) ([]byte, error) {
 		b = append(b, e.Chunk[:]...)
 		b = binary.BigEndian.AppendUint64(b, e.Offset)
 		b = binary.BigEndian.AppendUint32(b, e.Length)
+		b = binary.BigEndian.AppendUint32(b, e.Plain)
 	}
 	return b, nil
 }
 
 // decodeTrailer parses a trailer's plaintext and checks that its blobs are
-// contiguous from 0 to end.
+// contiguous from 0 to end. It reads version 1 trailers too.
 func decodeTrailer(b []byte, pack seal.ID, end uint64) ([]Entry, bool) {
-	if len(b) < trailerHeader || b[0] != trailerVersion {
+	if len(b) < trailerHeader {
+		return nil, false
+	}
+	var size int
+	switch b[0] {
+	case trailerVersion:
+		size = trailerEntrySize
+	case trailerVersion1:
+		size = trailerEntrySizeV1
+	default:
 		return nil, false
 	}
 	n := uint64(binary.BigEndian.Uint32(b[1:]))
-	if uint64(len(b)) != trailerHeader+n*trailerEntrySize {
+	if uint64(len(b)) != trailerHeader+n*uint64(size) {
 		return nil, false
 	}
 	entries := make([]Entry, 0, n)
 	var off uint64
-	for rest := b[trailerHeader:]; len(rest) > 0; rest = rest[trailerEntrySize:] {
+	for rest := b[trailerHeader:]; len(rest) > 0; rest = rest[size:] {
 		e := Entry{Pack: pack}
 		copy(e.Chunk[:], rest)
 		e.Offset = binary.BigEndian.Uint64(rest[seal.IDSize:])
 		e.Length = binary.BigEndian.Uint32(rest[seal.IDSize+8:])
 		if e.Offset != off || e.Length < uint32(seal.Overhead) {
 			return nil, false
+		}
+		if size == trailerEntrySizeV1 {
+			e.Plain = e.Length - uint32(seal.Overhead)
+		} else {
+			e.Plain = binary.BigEndian.Uint32(rest[seal.IDSize+12:])
 		}
 		off += uint64(e.Length)
 		entries = append(entries, e)
@@ -274,7 +307,7 @@ func (r *Repository) LoadPack(ctx context.Context, id seal.ID) (*Pack, error) {
 }
 
 // Chunk opens the chunk at e, which must name this pack, and checks that its
-// content has e's chunk ID. It fails with ErrCorrupt otherwise.
+// content has e's plain size and chunk ID. It fails with ErrCorrupt otherwise.
 func (p *Pack) Chunk(e Entry) ([]byte, error) {
 	const op = "read chunk"
 	name := p.r.layout.Name(KindPack, p.ID)
@@ -284,6 +317,9 @@ func (p *Pack) Chunk(e Entry) ([]byte, error) {
 	plain, err := p.r.keys.Open(seal.TypePack, blobAD(e.Chunk), p.data[e.Offset:e.Offset+uint64(e.Length)])
 	if err != nil {
 		return nil, fromSeal(op, name, err)
+	}
+	if int64(len(plain)) != int64(e.Plain) {
+		return nil, newError(op, name, ErrCorrupt, nil)
 	}
 	got, err := p.r.ChunkID(plain)
 	if err != nil {
