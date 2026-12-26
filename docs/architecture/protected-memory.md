@@ -1,6 +1,6 @@
 # Protected Memory
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-26
 > Conflicts with this document are defects. Fix them here first.
 
 Keys, passphrases, tokens and credentials live in protected storage for their
@@ -77,41 +77,24 @@ discipline is a lock over the whole access, not a flag:
   report of the enclave they replaced. The fluent `TLSConfig.With*` setters have
   no error to return, so they discard it; the next `WipeAll` still reports it.
 
-## Selecting the protected path removes the plain copy
+## One key source at a time
 
-Choosing an enclave does not merely change which field is authoritative — it
-zeroizes the one it supersedes. `TLSConfig.WithServerKeyEnclave` wipes and
-clears `ServerKeyPEM`, and the `cli.Config` setters clear `BackendKey` /
-`BackendSecret`, so a caller migrating incrementally off the deprecated API
-does not leave a complete private key or credential resident in ordinary heap
-memory for the object's lifetime. `Build` ignoring the old copy is not the same
-as the old copy being gone.
-
-`TLSConfig` carries three mutually exclusive server-key sources — enclave, PEM
-and files — and `Build` ranks the enclave first, so each setter selects exactly
-one and clears the rest. Reconfiguring a config that already holds an enclave
-destroys it; without that, a later `WithServerCertFiles` or `WithServerCertPEM`
-would leave the old enclave attached and `Build` would keep serving the
-superseded key, which is a certificate rotation that appears to have happened
-and has not.
-
-`WithServerCertPEM` copies the key it is handed, so the config owns its plain
-copy outright: replacing or destroying a source wipes only memory this
-repository allocated, never the caller's array, and a replacement that aliases
-the value being replaced cannot be zeroized on its way in. A caller holding its
-own copy is responsible for wiping it.
+`TLSConfig` has two server-key sources, enclave and files. Each setter selects
+one and clears the other, and an enclave that is replaced is destroyed, so
+`Build` cannot keep serving a superseded key. Without that rule, a later
+`WithServerCertFiles` would leave the old enclave attached, which is a
+certificate rotation that appears to have happened and has not.
 
 ## Fail-closed on the credential path
 
 Once an enclave has been selected for a credential or key, it is the **only**
-source for it. A destroyed enclave reports `ErrEnclaveDestroyed`; it never
-falls back to the deprecated plain field beside it.
+source for it. A destroyed enclave reports `ErrEnclaveDestroyed`, and nothing
+else is read in its place.
 
 This matters because an enclave can be destroyed independently of the code
 reading it — an explicit `Destroy` during credential rotation, or a `Config`
-teardown — after which the plain field beside it may still hold a stale value.
-If a fallback read that field, it would silently authenticate with unprotected
-material the caller believed it had replaced.
+teardown. If the read then used another source, it would silently authenticate
+with material the caller did not select.
 
 - `cli.Config.Credentials` returns a `*cli.CredentialUnavailableError`
   wrapping `ErrEnclaveDestroyed`, so the command context is never built from
@@ -121,11 +104,8 @@ material the caller believed it had replaced.
   `*common.CredentialUnavailableError`, and the backend is left unconfigured.
   The SDK default credential chain is never substituted for a credential that
   was supplied but is unusable.
-- `adapters.TLSConfig.Build` returns `ErrEnclaveDestroyed` rather than serving
-  TLS from `ServerKeyPEM`.
-
-The deprecated plain fields are still read normally when **no** enclave was
-ever set; the rule closes a fallback, not the compatibility path.
+- `adapters.TLSConfig.Build` returns `ErrEnclaveDestroyed`. It does not serve
+  TLS from the certificate files instead.
 
 ## Naming
 
@@ -168,23 +148,21 @@ exists for.
 
 ## Protected entry points
 
-The plain-memory entry points are deprecated. Use the protected ones.
+These are the only entry points.
 
-| Site | Deprecated (plain) | Protected replacement |
-|---|---|---|
-| `adapters.TLSConfig` server key | `ServerKeyPEM`, `WithServerCertPEM` | `WithServerKeyEnclave`, `ServerKeyEnclave`, `Destroy` |
-| `cli.Config` backend credentials | `BackendKey`, `BackendSecret`, credentials from `GetConfig` | `GetConfigProtected`, `SetBackendKeyEnclave`, `SetBackendSecretEnclave`, `Destroy` |
+| Site | Entry points |
+|---|---|
+| `adapters.TLSConfig` server key | `WithServerKeyEnclave`, `WithServerCertFiles`, `ServerKeyEnclave`, `Destroy` |
+| `cli.Config` backend credentials | `GetConfigProtected`, `SetBackendKeyEnclave`, `SetBackendSecretEnclave`, `SetBackendKeyFromString`, `SetBackendSecretFromString`, `Destroy` |
 
-Where both are set, the enclave wins. This repository's own callers use the
-protected path: the `objstore` CLI loads its configuration with
+This repository's own callers use them: the `objstore` CLI loads its configuration with
 `GetConfigProtected`, and `TLSConfig.Build` reads a key file into an enclave
 rather than through `tls.LoadX509KeyPair`.
 
 **What "protected" claims, and what it does not.** These entry points protect
 *custody within this repository*: between the boundaries listed below, a
 credential lives only in locked, zeroized memory and is never held as a plain
-string in a struct for the process lifetime, which is exactly what the
-deprecated fields did. They are not end-to-end protection. The backend copies
+string in a struct for the process lifetime. They are not end-to-end protection. The backend copies
 a credential out of its handle to build the vendor SDK credential, and the SDK
 retains its own copy for the SDK's lifetime; `Config.Destroy` wipes the
 enclaves and cannot reach the SDK's copy. Read the boundary list as part of the
