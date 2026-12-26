@@ -131,6 +131,15 @@ type Result struct {
 	// an error where io.EOF would be. The payload is therefore only verified
 	// once Body has returned io.EOF. It is never nil.
 	Body io.ReadCloser
+
+	// ContentLength is the length of what Body yields, or -1 when the request
+	// does not state it. For a streamed payload it is the decoded length.
+	ContentLength int64
+
+	// Trailer holds the trailer of a streamed payload, such as a checksum. It
+	// is empty until Body has returned io.EOF. The names are those the request
+	// declared; comparing a checksum with the payload is left to the caller.
+	Trailer http.Header
 }
 
 // Verify checks the signature of r, a request as an http.Server received it:
@@ -191,12 +200,31 @@ func (v *Verifier) Verify(r *http.Request) (*Result, error) {
 func (v *Verifier) result(r *http.Request, headers map[string][]string, auth *authentication,
 	mode payloadMode, principal *adapters.Principal, key *signingKey,
 ) (*Result, error) {
-	key.clear()
-	body, err := newPayloadReader(r, mode, auth.payload)
-	if err != nil {
-		return nil, err
+	src := r.Body
+	if src == nil {
+		src = http.NoBody
 	}
-	return &Result{Principal: principal, Body: body}, nil
+	res := &Result{Principal: principal, ContentLength: r.ContentLength}
+	switch mode {
+	case modeUnsigned:
+		key.clear()
+		res.Body = src
+	case modeDigest:
+		key.clear()
+		body, err := newDigestReader(src, auth.payload, r.ContentLength)
+		if err != nil {
+			return nil, err
+		}
+		res.Body = body
+	default:
+		body, err := newChunkReader(r.Context(), src, headers, auth, mode, key)
+		if err != nil {
+			key.clear()
+			return nil, err
+		}
+		res.Body, res.Trailer, res.ContentLength = body, body.trailer, body.left
+	}
+	return res, nil
 }
 
 // checkScope compares the credential scope with the request date and with the
