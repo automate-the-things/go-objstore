@@ -4,7 +4,7 @@ info:
   description: |
     REST API for the go-objstore library providing unified access to multiple storage backends
     including local filesystem, AWS S3, Google Cloud Storage, and Azure Blob Storage.
-  version: 0.1.0-beta
+  version: 0.9.0-alpha
   contact:
     name: Go ObjectStore
   license:
