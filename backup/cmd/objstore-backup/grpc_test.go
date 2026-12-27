@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -46,6 +48,17 @@ func (s *grpcStore) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.objs)
+}
+
+// damagePacks overwrites every stored pack.
+func (s *grpcStore) damagePacks() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for name := range s.objs {
+		if strings.Contains(name, "/packs/") {
+			s.objs[name] = []byte("not a pack")
+		}
+	}
 }
 
 // setPolicies sets what GetPolicies answers.
@@ -156,6 +169,75 @@ func TestPruneServerPolicy(t *testing.T) {
 	}
 	srv.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "logs", Prefix: "logs/", Action: "delete"})
 	runSDK(t, exitOK, prune...)
+}
+
+// TestVerifyServerPolicy verifies through the SDK: a policy that covers the
+// repository is a problem next to the damage that is there, and policies that
+// cannot be read are a failure.
+func TestVerifyServerPolicy(t *testing.T) {
+	t.Parallel()
+	srv, addr := newGRPCStore(t)
+	h := newHarness(t)
+	flags := []string{"--address", addr, "--repo", "hosts/a", "--passphrase-file", h.pass}
+	runSDK(t, exitOK, append([]string{"init"}, flags...)...)
+	runSDK(t, exitOK, append([]string{"backup", h.source(map[string]string{"a.txt": "alpha"})}, flags...)...)
+	verify := append([]string{"verify"}, flags...)
+
+	srv.setPolicies(nil,
+		&objstorepb.LifecyclePolicy{Id: "logs", Prefix: "logs/", Action: "delete"},
+		&objstorepb.LifecyclePolicy{Id: "archive-all", Action: "archive"})
+	out, _ := runSDK(t, exitProblems, verify...)
+	if !strings.Contains(out, `"archive-all"`) || strings.Contains(out, `"logs"`) || !strings.Contains(out, "1 problems found") {
+		t.Errorf("verify does not report the one policy: %s", out)
+	}
+	srv.damagePacks()
+	out, _ = runSDK(t, exitProblems, append(slices.Clone(verify), "--json")...)
+	var rep verifyReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Problems) < 2 || !strings.Contains(rep.Problems[0].Object, `"archive-all"`) {
+		t.Errorf("verify --json problems %+v, want the policy and the damaged pack", rep.Problems)
+	}
+
+	srv.setPolicies(status.Error(codes.PermissionDenied, "no right to read policies"))
+	if _, errOut := runSDK(t, exitFailure, verify...); !strings.Contains(errOut, "check server policies") {
+		t.Errorf("verify with unreadable policies: %s", errOut)
+	}
+}
+
+// TestServiceCheckServerPolicy checks a service configuration through the SDK.
+// The check asks as the prune identity when there is one.
+func TestServiceCheckServerPolicy(t *testing.T) {
+	t.Parallel()
+	own, ownAddr := newGRPCStore(t)
+	pruner, prunerAddr := newGRPCStore(t)
+	h := newHarness(t)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	config := func(name, extra string) []string {
+		return []string{"service", "--check", "--config", h.file(name, fmt.Sprintf(`{"connection": {"address": %q},
+  "repo": "hosts/a", "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"}%s}`, ownAddr, h.pass, src, extra), 0o600)}
+	}
+	alone := config("alone.json", "")
+	pruned := config("pruned.json", fmt.Sprintf(`, "prune": {"connection": {"address": %q}, "keep_last": 1}`, prunerAddr))
+
+	runSDK(t, exitOK, alone...)
+	own.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-hosts", Prefix: "hosts/a/packs/", Action: "delete"})
+	if out, errOut := runSDK(t, exitFailure, alone...); !strings.Contains(errOut, `"expire-hosts"`) || strings.Contains(out, "is valid") {
+		t.Errorf("--check = %q, %q, want the policy named", out, errOut)
+	}
+	own.setPolicies(status.Error(codes.PermissionDenied, "no right to read policies"))
+	if _, errOut := runSDK(t, exitFailure, alone...); !strings.Contains(errOut, "check server policies") {
+		t.Errorf("--check with unreadable policies: %s", errOut)
+	}
+	runSDK(t, exitOK, pruned...)
+	pruner.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-all", Action: "delete"})
+	if _, errOut := runSDK(t, exitFailure, pruned...); !strings.Contains(errOut, `"expire-all"`) {
+		t.Errorf("--check as the prune identity: %s", errOut)
+	}
+	if n := own.count() + pruner.count(); n != 0 {
+		t.Errorf("--check wrote %d objects", n)
+	}
 }
 
 // TestGRPCLargePacks backs up, restores and verifies through a gRPC server a

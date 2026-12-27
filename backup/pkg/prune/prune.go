@@ -175,7 +175,7 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 
 func (ru *run) run(pol Policy) error {
 	r := ru.p.r
-	if err := checkServerPolicies(ru.ctx, ru.p.st, r.Layout().Prefix()); err != nil {
+	if err := CheckServerPolicies(ru.ctx, ru.p.st, r.Layout().Prefix()); err != nil {
 		return err
 	}
 	start := ru.now().UTC()
