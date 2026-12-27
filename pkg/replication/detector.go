@@ -15,9 +15,15 @@ package replication
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
+
+// ErrListingStalled reports a listing that says it is truncated but gives no
+// token for the next page, or gives back the token of the page just read.
+var ErrListingStalled = errors.New("listing is truncated but has no new continuation token")
 
 // ChangeDetector detects changes between source and destination storage backends.
 type ChangeDetector struct {
@@ -36,6 +42,7 @@ func NewChangeDetector(source, dest common.Storage) *ChangeDetector {
 // DetectChanges compares source and destination to find objects that need syncing.
 // It uses ETag and LastModified metadata for comparison.
 // Returns a list of keys that have changed or are new.
+// A listing that cannot advance to its next page ends with ErrListingStalled.
 func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]string, error) {
 	var changedKeys []string
 
@@ -60,6 +67,9 @@ func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]s
 
 		if !result.Truncated {
 			break
+		}
+		if result.NextToken == "" || result.NextToken == opts.ContinueFrom {
+			return nil, fmt.Errorf("%w: prefix %q", ErrListingStalled, prefix)
 		}
 		opts.ContinueFrom = result.NextToken
 	}
