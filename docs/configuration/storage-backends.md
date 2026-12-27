@@ -82,6 +82,14 @@ and, for an object that has them, to set them (`s3:PutObjectRetention`,
 `s3:PutObjectLegalHold`). When they cannot be read or set again the update fails
 and nothing is written.
 
+The owner of the object keeps full control of it, also when another account makes
+the update. An object whose ACL grants anything else is refused with an error that
+wraps `common.ErrNotSupported`: an update that repeats the grants could give back
+one that is revoked in the meantime. The caller needs permission to read the ACL
+(`s3:GetObjectAcl`) and to name the owner in the copy (`s3:PutObjectAcl`), in a
+bucket with ACLs disabled too. An endpoint that names no owner gets a copy without
+a grant.
+
 An object that another writer replaces with other bytes during the update is
 kept, and the update fails with `s3.ErrObjectChanged`.
 
@@ -98,7 +106,7 @@ the object itself, gets the update refused with `common.ErrNotSupported`.
 Directly before the upload is completed the object is read again. The update
 fails with `s3.ErrObjectChanged` when it is another version, was written again,
 or has other user metadata, content headers, storage class, encryption, tags,
-annotations or Object Lock settings. S3 cannot guard the short time that remains:
+annotations, owner, grants or Object Lock settings. S3 cannot guard the short time that remains:
 a change that keeps the ETag, made between that read and the end of the
 completion, is lost.
 
