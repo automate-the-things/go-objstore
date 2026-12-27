@@ -1,34 +1,46 @@
-package store
+package policyguard
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"google.golang.org/grpc"
+
+	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
-// policyMemory is a Memory that plays a server with lifecycle policies.
-type policyMemory struct {
-	*Memory
+// fixed is a Lister with a fixed answer.
+type fixed struct {
 	policies []Policy
 	err      error
 }
 
-func (m policyMemory) Policies(ctx context.Context) ([]Policy, error) {
-	if err := errors.Join(ctx.Err(), m.err); err != nil {
-		return nil, newError("list", "lifecycle policies", ErrBackend, err)
+func (f fixed) Policies(ctx context.Context) ([]Policy, error) {
+	if err := errors.Join(ctx.Err(), f.err); err != nil {
+		return nil, &store.Error{Op: "list", Name: "lifecycle policies", Err: store.ErrBackend, Cause: err}
 	}
-	return m.policies, nil
+	return f.policies, nil
 }
 
-func TestCheckPoliciesPrefix(t *testing.T) {
+func assertStoreError(t *testing.T, err, want error) {
+	t.Helper()
+	var e *store.Error
+	if !errors.Is(err, want) || !errors.As(err, &e) || e.Op == "" {
+		t.Fatalf("error %v is not a *store.Error matching %v", err, want)
+	}
+}
+
+func TestCheckPrefix(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name   string
@@ -46,8 +58,11 @@ func TestCheckPoliciesPrefix(t *testing.T) {
 		{name: "the packs only", repo: "backup", prefix: "backup/packs/", action: ActionDelete, want: true},
 		{name: "part of a pack name", repo: "backup", prefix: "backup/packs/0", action: ActionArchive, want: true},
 		{name: "repository given with a slash", repo: "backup/", prefix: "backup", action: ActionDelete, want: true},
+		{name: "repository given with two slashes", repo: "backup//", prefix: "backup/packs/", action: ActionDelete, want: true},
+		{name: "repository given with two slashes, a longer name", repo: "backup//", prefix: "backup2", action: ActionDelete},
 		{name: "repository at the root", repo: "", prefix: "logs/", action: ActionDelete, want: true},
 		{name: "repository at the root, everything", repo: "", prefix: "", action: ActionDelete, want: true},
+		{name: "repository at the root given as a slash", repo: "/", prefix: "logs/", action: ActionDelete, want: true},
 		{name: "a longer name", repo: "backup", prefix: "backup2", action: ActionDelete},
 		{name: "a longer name with a dash", repo: "backup", prefix: "backup-old", action: ActionDelete},
 		{name: "a sibling", repo: "hosts/a", prefix: "hosts/b/", action: ActionDelete},
@@ -55,16 +70,16 @@ func TestCheckPoliciesPrefix(t *testing.T) {
 		{name: "another action", repo: "backup", prefix: "backup/", action: "report"},
 	}
 	for _, tt := range tests {
-		m := policyMemory{Memory: NewMemory(), policies: []Policy{{ID: "p1", Prefix: tt.prefix, Action: tt.action}}}
-		err := CheckPolicies(context.Background(), m, tt.repo)
+		l := fixed{policies: []Policy{{ID: "p1", Prefix: tt.prefix, Action: tt.action}}}
+		err := Check(context.Background(), l, tt.repo)
 		if !tt.want {
 			if err != nil {
 				t.Errorf("%s: %v, want no conflict", tt.name, err)
 			}
 			continue
 		}
-		if !errors.Is(err, ErrPolicyConflict) {
-			t.Errorf("%s: %v, want ErrPolicyConflict", tt.name, err)
+		if !errors.Is(err, ErrConflict) {
+			t.Errorf("%s: %v, want ErrConflict", tt.name, err)
 		}
 	}
 }
@@ -99,7 +114,7 @@ func localWithPolicy(t *testing.T, prefix string) common.Storage {
 
 // The local backend cleans a name, so a repository at "./hosts/a" is stored
 // below "hosts/a/", where the policy deletes it.
-func TestCheckPoliciesRefusesUncleanRepository(t *testing.T) {
+func TestCheckRefusesUncleanRepository(t *testing.T) {
 	t.Parallel()
 	b := localWithPolicy(t, "hosts/a/")
 	if err := b.Put("./hosts/a/config", strings.NewReader("x")); err != nil {
@@ -113,15 +128,15 @@ func TestCheckPoliciesRefusesUncleanRepository(t *testing.T) {
 		{"./hosts/a", "hosts/a"},
 		{"hosts/./a", "hosts/a"},
 		{"hosts//a", "hosts/a"},
+		{"hosts//a//", "hosts/a/"},
 		{"hosts/b/../a", "hosts/a"},
+		{"hosts/a/.", "hosts/a"},
 		{"/hosts/a", "hosts/a"},
-		{"hosts/a//", "hosts/a/"},
 		{".", ""},
-		{"/", ""},
 	}
 	for _, tt := range tests {
-		err := CheckPolicies(context.Background(), localPolicies{b}, tt.repo)
-		if !errors.Is(err, ErrInvalidName) {
+		err := Check(context.Background(), localPolicies{b}, tt.repo)
+		if !errors.Is(err, store.ErrInvalidName) {
 			t.Errorf("%q: %v, want ErrInvalidName", tt.repo, err)
 			continue
 		}
@@ -132,15 +147,15 @@ func TestCheckPoliciesRefusesUncleanRepository(t *testing.T) {
 			t.Errorf("%q: %v, want it to name the clean form: %s", tt.repo, err, want)
 		}
 	}
-	for _, repo := range []string{"hosts/a", "hosts/a/", ""} {
-		if err := CheckPolicies(context.Background(), localPolicies{b}, repo); !errors.Is(err, ErrPolicyConflict) {
-			t.Errorf("%q: %v, want ErrPolicyConflict", repo, err)
+	for _, repo := range []string{"hosts/a", "hosts/a/", "hosts/a//", "", "/"} {
+		if err := Check(context.Background(), localPolicies{b}, repo); !errors.Is(err, ErrConflict) {
+			t.Errorf("%q: %v, want ErrConflict", repo, err)
 		}
 	}
 }
 
 // A policy prefix is compared as written and in its clean form.
-func TestCheckPoliciesUncleanPolicy(t *testing.T) {
+func TestCheckUncleanPolicy(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		prefix string
@@ -155,9 +170,9 @@ func TestCheckPoliciesUncleanPolicy(t *testing.T) {
 		{"/logs//", false},
 	}
 	for _, tt := range tests {
-		err := CheckPolicies(context.Background(), localPolicies{localWithPolicy(t, tt.prefix)}, "hosts/a")
-		if tt.want && !errors.Is(err, ErrPolicyConflict) {
-			t.Errorf("%q: %v, want ErrPolicyConflict", tt.prefix, err)
+		err := Check(context.Background(), localPolicies{localWithPolicy(t, tt.prefix)}, "hosts/a")
+		if tt.want && !errors.Is(err, ErrConflict) {
+			t.Errorf("%q: %v, want ErrConflict", tt.prefix, err)
 		}
 		if !tt.want && err != nil {
 			t.Errorf("%q: %v, want no conflict", tt.prefix, err)
@@ -165,47 +180,37 @@ func TestCheckPoliciesUncleanPolicy(t *testing.T) {
 	}
 }
 
-func TestCheckPoliciesNamesEach(t *testing.T) {
+func TestCheckNamesEach(t *testing.T) {
 	t.Parallel()
-	m := policyMemory{Memory: NewMemory()}
-	if err := CheckPolicies(context.Background(), m, "backup"); err != nil {
+	if err := Check(context.Background(), fixed{}, "backup"); err != nil {
 		t.Fatalf("no policies: %v", err)
 	}
-	m.policies = []Policy{
+	err := Check(context.Background(), fixed{policies: []Policy{
 		{ID: "expire", Prefix: "backup/", Action: ActionDelete},
 		{ID: "logs", Prefix: "logs/", Action: ActionDelete},
 		{ID: "cold", Prefix: "", Action: ActionArchive},
-	}
-	err := CheckPolicies(context.Background(), m, "backup")
-	assertStoreError(t, err, ErrPolicyConflict)
-	for _, want := range []string{
-		`policy "expire" (action delete, prefix "backup/")`,
-		`policy "cold" (action archive, prefix "")`,
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("%q does not name %s", err, want)
-		}
-	}
-	if strings.Contains(err.Error(), `"logs"`) {
-		t.Errorf("%q names a policy that is not in conflict", err)
+	}}, "backup")
+	assertStoreError(t, err, ErrConflict)
+	const want = `store check policies backup/: store: lifecycle policy conflict: ` +
+		`policy "expire" (action delete, prefix "backup/"), policy "cold" (action archive, prefix "")`
+	if err.Error() != want {
+		t.Errorf("message %q, want %q", err, want)
 	}
 }
 
-func TestCheckPoliciesListingFails(t *testing.T) {
+func TestCheckListingFails(t *testing.T) {
 	t.Parallel()
 	denied := errors.New("permission denied")
-	m := policyMemory{Memory: NewMemory(), err: denied}
-	err := CheckPolicies(context.Background(), m, "backup")
-	if !errors.Is(err, denied) || !errors.Is(err, ErrBackend) || errors.Is(err, ErrPolicyConflict) ||
+	err := Check(context.Background(), fixed{err: denied}, "backup")
+	if !errors.Is(err, denied) || !errors.Is(err, store.ErrBackend) || errors.Is(err, ErrConflict) ||
 		!strings.Contains(err.Error(), "lifecycle policies of the server could not be read") {
 		t.Fatalf("a failed listing = %v", err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	s, _ := NewSDK(&policyClient{})
-	for _, l := range []PolicyLister{policyMemory{Memory: NewMemory()}, s} {
-		if err := CheckPolicies(ctx, l, "backup"); !errors.Is(err, context.Canceled) {
+	for _, l := range []Lister{fixed{}, NewSDKLister(&policyClient{})} {
+		if err := Check(ctx, l, "backup"); !errors.Is(err, context.Canceled) {
 			t.Errorf("%T with a done context = %v", l, err)
 		}
 	}
@@ -224,18 +229,15 @@ func (c *policyClient) GetPolicies(_ context.Context, prefix string) ([]*objstor
 	return c.policies, c.err
 }
 
-func TestSDKPolicies(t *testing.T) {
+func TestSDKLister(t *testing.T) {
 	t.Parallel()
 	c := &policyClient{policies: []*objstore.LifecyclePolicy{
 		{ID: "expire", Prefix: "hosts/", Action: ActionDelete, RetentionSeconds: 60},
 		nil,
 		{ID: "cold", Action: ActionArchive},
 	}}
-	s, err := NewSDK(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Policies(context.Background())
+	l := NewSDKLister(c)
+	got, err := l.Policies(context.Background())
 	want := []Policy{{ID: "expire", Prefix: "hosts/", Action: ActionDelete}, {ID: "cold", Action: ActionArchive}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("Policies = %v, %v, want %v", got, err, want)
@@ -245,7 +247,70 @@ func TestSDKPolicies(t *testing.T) {
 		t.Errorf("asked the server for prefixes %q", c.asked)
 	}
 	c.err = errors.New("permission denied")
-	_, err = s.Policies(context.Background())
-	assertStoreError(t, err, ErrBackend)
+	_, err = l.Policies(context.Background())
+	assertStoreError(t, err, store.ErrBackend)
 	assertStoreError(t, err, c.err)
+	c.err = objstore.ErrObjectNotFound
+	_, err = l.Policies(context.Background())
+	assertStoreError(t, err, store.ErrNotFound)
+}
+
+// slowServer answers a policy listing after a delay.
+type slowServer struct {
+	objstorepb.UnimplementedObjectStoreServer
+	delay time.Duration
+}
+
+func (s slowServer) GetPolicies(ctx context.Context, _ *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(s.delay):
+		return &objstorepb.GetPoliciesResponse{Success: true}, nil
+	}
+}
+
+// slowLister returns a lister over gRPC, with its own timeout, on a server
+// that answers after delay.
+func slowLister(t *testing.T, delay, timeout time.Duration) *SDKLister {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gs := grpc.NewServer()
+	objstorepb.RegisterObjectStoreServer(gs, slowServer{delay: delay})
+	go func() { _ = gs.Serve(l) }()
+	t.Cleanup(gs.Stop)
+	c, err := objstore.NewClient(&objstore.ClientConfig{Protocol: objstore.ProtocolGRPC, Address: l.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	s := NewSDKLister(c)
+	if s.timeout != defaultTimeout {
+		t.Errorf("a new lister has timeout %v", s.timeout)
+	}
+	s.timeout = timeout
+	return s
+}
+
+func TestSDKListerTimeout(t *testing.T) {
+	t.Parallel()
+	const short, long = 100 * time.Millisecond, time.Minute
+
+	// Without a deadline of the caller, the lister's own limit applies.
+	assertStoreError(t, Check(context.Background(), slowLister(t, long, short), "backup"), store.ErrBackend)
+
+	// A shorter limit of the caller wins.
+	ctx, cancel := context.WithTimeout(context.Background(), short)
+	defer cancel()
+	assertStoreError(t, Check(ctx, slowLister(t, long, time.Hour), "backup"), store.ErrBackend)
+
+	// So does a longer one.
+	ctx, cancel = context.WithTimeout(context.Background(), long)
+	defer cancel()
+	if err := Check(ctx, slowLister(t, 5*short, short), "backup"); err != nil {
+		t.Errorf("a longer limit of the caller = %v", err)
+	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+	"github.com/jeremyhahn/go-objstore/backup/internal/policyguard"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
@@ -386,9 +387,9 @@ func TestServicePolicies(t *testing.T) {
 	h.openErr = nil
 	h.st.setPolicies(errors.New("permission denied"))
 	checkFails("listing fails", "backup connection: the lifecycle policies", "prune connection: the lifecycle policies")
-	h.st.setPolicies(nil, store.Policy{ID: "cold", Prefix: "hosts/", Action: store.ActionArchive})
+	h.st.setPolicies(nil, policyguard.Policy{ID: "cold", Prefix: "hosts/", Action: policyguard.ActionArchive})
 	checkFails("archive", `policy "cold" (action archive, prefix "hosts/")`)
-	h.st.setPolicies(nil, store.Policy{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete})
+	h.st.setPolicies(nil, policyguard.Policy{ID: "expire", Prefix: "hosts/a/", Action: policyguard.ActionDelete})
 	checkFails("delete", `policy "expire" (action delete, prefix "hosts/a/")`)
 
 	// The service still backs up, but its prune is refused and removes nothing.
