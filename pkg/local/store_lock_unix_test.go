@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -202,7 +203,13 @@ var expirePolicy = common.LifecyclePolicy{ID: "expire-logs", Prefix: "logs/", Re
 // putOldObject stores "old" under key and makes it two days old.
 func putOldObject(t *testing.T, l *Local, key string) {
 	t.Helper()
-	if err := l.Put(key, strings.NewReader("old")); err != nil {
+	putOldBody(t, l, key, oldBody)
+}
+
+// putOldBody stores body under key through l and makes the object 48 hours old.
+func putOldBody(t *testing.T, l *Local, key, body string) {
+	t.Helper()
+	if err := l.Put(key, strings.NewReader(body)); err != nil {
 		t.Fatal(err)
 	}
 	ageObject(t, l, l.path, key, time.Now().Add(-48*time.Hour))
@@ -804,4 +811,241 @@ func TestDeleteIfUnmodified_SecondStorePutSurvives(t *testing.T) {
 		t.Errorf("DeleteIfUnmodified(old revision) = %v, want ErrObjectChanged", err)
 	}
 	wantNewObject(t, a, "logs/a")
+}
+
+var archiveIDPattern = regexp.MustCompile("^[A-Z2-7]{26}$")
+
+// requireArchiveID returns the archive ID in the directory of l.
+func requireArchiveID(t *testing.T, l *Local) string {
+	t.Helper()
+	path := filepath.Join(l.path, archiveIDName)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, ended := strings.CutSuffix(string(content), "\n")
+	if !ended || !archiveIDPattern.MatchString(id) {
+		t.Fatalf("archive ID file holds %q, want an ID of 26 characters and a line end", content)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Errorf("mode of the archive ID file = %v, want 0600", info.Mode().Perm())
+	}
+	return id
+}
+
+// requireKeys fails the test when l holds other objects than those of want.
+func requireKeys(t *testing.T, l *Local, want ...string) {
+	t.Helper()
+	keys, err := l.List("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(keys)
+	slices.Sort(want)
+	if !slices.Equal(keys, want) {
+		t.Errorf("List() = %v, want %v", keys, want)
+	}
+}
+
+// TestArchivePrefix_TwoStoresOneDestinationKeepBothCopies: stores that archive
+// one key to one destination keep both copies, each below its own store's
+// archive ID.
+func TestArchivePrefix_TwoStoresOneDestinationKeepBothCopies(t *testing.T) {
+	const key = "logs/a"
+	bodies := []string{"of the first store", "of the second store"}
+	for name, tc := range map[string]struct {
+		open    func(*testing.T) []*Local
+		archive func(*testing.T, *Local, common.Archiver)
+	}{
+		"a pass of each of two directories": {
+			open: func(t *testing.T) []*Local {
+				t.Helper()
+				return append(openStores(t, t.TempDir(), 1), openStores(t, t.TempDir(), 1)...)
+			},
+			archive: func(t *testing.T, l *Local, destination common.Archiver) {
+				t.Helper()
+				mustAddPolicy(t, l, archivePolicy(destination))
+				l.processLifecycle(t.Context())
+			},
+		},
+		"ArchiveIfUnmodified on two buckets": {
+			open: func(t *testing.T) []*Local {
+				t.Helper()
+				b, err := NewBuckets(map[string]string{"bucketRoot": t.TempDir()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				stores := make([]*Local, 0, len(bodies))
+				for _, bucket := range []string{"first", "second"} {
+					if err := b.CreateBucket(t.Context(), bucket); err != nil {
+						t.Fatal(err)
+					}
+					st, err := b.Bucket(t.Context(), bucket)
+					if err != nil {
+						t.Fatal(err)
+					}
+					l := st.(*Local)
+					t.Cleanup(l.Close)
+					stores = append(stores, l)
+				}
+				return stores
+			},
+			archive: func(t *testing.T, l *Local, destination common.Archiver) {
+				t.Helper()
+				if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stores := tc.open(t)
+			destination := openStores(t, t.TempDir(), 1)[0]
+			for i, l := range stores {
+				putOldBody(t, l, key, bodies[i])
+			}
+			for _, l := range stores {
+				tc.archive(t, l, destination)
+			}
+
+			first, second := requireArchiveID(t, stores[0]), requireArchiveID(t, stores[1])
+			if first == second {
+				t.Errorf("both stores have the archive ID %s", first)
+			}
+			wantContent(t, destination, first+"/"+key, bodies[0])
+			wantContent(t, destination, second+"/"+key, bodies[1])
+			requireKeys(t, destination, first+"/"+key, second+"/"+key)
+			for _, l := range stores {
+				requireSource(t, l, key, false)
+			}
+		})
+	}
+}
+
+// TestArchivePrefix_OneForTheDirectory: all stores on a directory, also one
+// opened later, archive below one prefix. The file that holds it is no object,
+// and a store that lost it archives below a new one.
+func TestArchivePrefix_OneForTheDirectory(t *testing.T) {
+	dir := t.TempDir()
+	destination := openStores(t, t.TempDir(), 1)[0]
+	// pass archives a new object key in a pass of l and returns the archive ID.
+	pass := func(l *Local, key string) string {
+		t.Helper()
+		putOldBody(t, l, key, key)
+		mustAddPolicy(t, l, archivePolicy(destination))
+		l.processLifecycle(t.Context())
+		requireSource(t, l, key, false)
+		return requireArchiveID(t, l)
+	}
+
+	stores := openStores(t, dir, 2)
+	id := pass(stores[0], "logs/a")
+	if got := pass(stores[1], "logs/b"); got != id {
+		t.Errorf("archive ID after the second store's pass = %s, want %s", got, id)
+	}
+	reopened := openStores(t, dir, 1)[0]
+	if got := pass(reopened, "logs/c"); got != id {
+		t.Errorf("archive ID after the pass of a store opened again = %s, want %s", got, id)
+	}
+	copies := []string{id + "/logs/a", id + "/logs/b", id + "/logs/c"}
+	requireKeys(t, destination, copies...)
+
+	requireNoKeys(t, reopened)
+	for name, call := range map[string]func() error{
+		"Put":    func() error { return reopened.Put(archiveIDName, strings.NewReader("x")) },
+		"Get":    func() error { _, err := reopened.Get(archiveIDName); return err },
+		"Delete": func() error { return reopened.Delete(archiveIDName) },
+	} {
+		if err := call(); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("%s(%q) = %v, want ErrInvalidArgument", name, archiveIDName, err)
+		}
+	}
+	if got := requireArchiveID(t, reopened); got != id {
+		t.Errorf("archive ID after the refused calls = %s, want %s", got, id)
+	}
+
+	if err := os.Remove(filepath.Join(dir, archiveIDName)); err != nil {
+		t.Fatal(err)
+	}
+	renewed := pass(reopened, "logs/d")
+	if renewed == id {
+		t.Errorf("archive ID after the file was removed = %s, want a new one", renewed)
+	}
+	requireKeys(t, destination, append(copies, renewed+"/logs/d")...)
+	wantContent(t, destination, id+"/logs/a", "logs/a")
+}
+
+// TestArchivePrefix_DamagedFileArchivesNothing: a store whose archive ID file
+// holds other content archives nothing and leaves the file as it is. A pass
+// logs that once and still deletes.
+func TestArchivePrefix_DamagedFileArchivesNothing(t *testing.T) {
+	id := strings.Repeat("A", archiveIDLength)
+	for name, content := range map[string]string{
+		"empty":        "",
+		"other text":   "other content\n",
+		"no line end":  id,
+		"a second ID":  id + "\n" + id + "\n",
+		"a path":       "../" + id[3:] + "\n",
+		"a lower case": strings.ToLower(id) + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := openStores(t, t.TempDir(), 1)[0]
+			destination := openStores(t, t.TempDir(), 1)[0]
+			path := filepath.Join(l.path, archiveIDName)
+			if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			kept := []string{"logs/a", "logs/b", "data/a"}
+			for _, key := range append(kept, "tmp/a") {
+				putOldObject(t, l, key)
+			}
+			mustAddPolicy(t, l, archivePolicy(destination))
+			mustAddPolicy(t, l, common.LifecyclePolicy{ID: "archive-data", Prefix: "data/", Retention: time.Hour, Action: "archive", Destination: destination})
+			mustAddPolicy(t, l, common.LifecyclePolicy{ID: "expire-tmp", Prefix: "tmp/", Retention: time.Hour, Action: "delete"})
+
+			logged := newPassRecorder()
+			l.SetLogger(logged)
+			l.processLifecycle(t.Context())
+			if len(logged.errors) != 1 || len(logged.warnings) != 0 ||
+				!strings.Contains(fmt.Sprint(logged.errors[0]["error"]), archiveIDName) {
+				t.Errorf("the pass logged errors %v and warnings %v, want one error that names %s", logged.errors, logged.warnings, archiveIDName)
+			}
+			requireSource(t, l, "tmp/a", false)
+
+			err := l.ArchiveIfUnmodified(t.Context(), kept[0], ageOf(t, l, kept[0]), destination)
+			if !errors.Is(err, common.ErrUnavailable) {
+				t.Errorf("ArchiveIfUnmodified() = %v, want ErrUnavailable", err)
+			}
+			for _, key := range kept {
+				requireSource(t, l, key, true)
+			}
+			requireNoKeys(t, destination)
+			if got, err := os.ReadFile(path); err != nil || string(got) != content {
+				t.Errorf("archive ID file holds %q, %v, want %q as before", got, err, content)
+			}
+		})
+	}
+}
+
+// TestArchivePrefix_EarlierCopyUnderOwnKeyStays: a copy an earlier release made
+// under the object's own key is neither replaced nor removed.
+func TestArchivePrefix_EarlierCopyUnderOwnKeyStays(t *testing.T) {
+	const key = "logs/a"
+	l, destination := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
+	if err := destination.Put(key, strings.NewReader("earlier copy")); err != nil {
+		t.Fatal(err)
+	}
+	putOldObject(t, l, key)
+	mustAddPolicy(t, l, archivePolicy(destination))
+	l.processLifecycle(t.Context())
+
+	name := requireArchiveID(t, l) + "/" + key
+	wantContent(t, destination, name, oldBody)
+	wantContent(t, destination, key, "earlier copy")
+	requireKeys(t, destination, name, key)
+	requireSource(t, l, key, false)
 }
