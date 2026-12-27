@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -80,6 +81,9 @@ type Guard struct {
 	// Compare returns the difference from the committed baseline to Current.
 	// A committed baseline it cannot read is an error.
 	Compare func(committed []byte) (Difference, error)
+	// Record is the command that writes the baseline. Empty stands for
+	// `make surface-update`.
+	Record string
 }
 
 // Run records the current surface in the repository at root when update is
@@ -117,16 +121,17 @@ func (g Guard) check(root, version string, freeze Freeze) error {
 			return err
 		}
 	}
+	command := cmp.Or(g.Record, "make surface-update")
 	switch {
 	case d.Empty():
 		return nil
 	case d.Incompatible():
 		return fmt.Errorf("the %s %w:\n%s"+
-			"undo it or, if it is intended, run `make surface-update` to record it in %s",
-			g.What, errIncompatible, d, g.File)
+			"undo it or, if it is intended, run `%s` to record it in %s",
+			g.What, errIncompatible, d, command, g.File)
 	default:
 		return fmt.Errorf("the %s %w:\n%s"+
-			"run `make surface-update` to record it in %s", g.What, errUnrecorded, d, g.File)
+			"run `%s` to record it in %s", g.What, errUnrecorded, d, command, g.File)
 	}
 }
 
