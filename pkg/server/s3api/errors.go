@@ -137,6 +137,13 @@ var errorTable = []struct {
 
 var errNoSuchKey = &apiError{"NoSuchKey", http.StatusNotFound, "The key does not exist."}
 
+// errWeakChecksum refuses a digest that is never accepted. name is fixed text,
+// not what the request holds.
+func errWeakChecksum(name string) *apiError {
+	return &apiError{"InvalidRequest", http.StatusBadRequest,
+		name + " is not accepted. The accepted checksum algorithms are CRC32, CRC32C, CRC64NVME and SHA256."}
+}
+
 // toAPIError returns what S3 reports for err. An error it does not know is an
 // internal error.
 func toAPIError(r *http.Request, err error) *apiError {

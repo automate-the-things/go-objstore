@@ -38,11 +38,11 @@ const (
 var errUnreadBody = errors.New("s3api: the store did not read the whole body")
 
 // refusedPutHeaders are the headers without the prefix of S3 that ask for
-// something a put does not do: a condition, a part of an object, a digest, or
-// a property common.Metadata has no field for.
+// something a put does not do: a condition, a part of an object, or a property
+// common.Metadata has no field for.
 var refusedPutHeaders = []string{
 	"If-Match", "If-None-Match", "If-Modified-Since", "If-Unmodified-Since", "If-Range",
-	"Content-Range", "Content-Md5",
+	"Content-Range",
 	"Cache-Control", "Content-Disposition", "Content-Language", "Expires",
 }
 
@@ -56,6 +56,9 @@ var servedPutHeaders = []string{
 }
 
 func checkPutHeaders(header http.Header) error {
+	if err := refuseWeakChecksum(header); err != nil {
+		return err
+	}
 	for name, values := range header {
 		if slices.Contains(refusedPutHeaders, name) || strings.HasPrefix(name, amzPrefix) &&
 			!strings.HasPrefix(name, metaPrefix) && !strings.HasPrefix(name, checksumPrefix) &&
