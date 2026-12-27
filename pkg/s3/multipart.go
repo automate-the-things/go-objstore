@@ -16,7 +16,9 @@
 package s3
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -689,10 +691,68 @@ func (s *S3) keepEncryption(ctx context.Context, create *s3.CreateMultipartUploa
 	return nil
 }
 
+// maxSubresourceSize is the largest answer to a tagging or an annotation query
+// that is read. A page holds at most 1000 annotations of under 4 KiB each.
+const maxSubresourceSize = 4 << 20
+
+// knownXML refuses a successful answer that is not an XML document whose root
+// starts with root, and any answer over maxSubresourceSize, with an error that
+// wraps common.ErrNotSupported. An endpoint that ignores the query of a
+// subresource answers with the object itself. The SDK reads that as an empty
+// list, because it does not look at the root and takes a body without any
+// element for an empty one.
+func knownXML(root string) func(*s3.Options) {
+	return func(o *s3.Options) {
+		o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+			// After puts it next to the transport, before the SDK decodes.
+			return stack.Deserialize.Add(middleware.DeserializeMiddlewareFunc("objstoreKnownXML",
+				func(ctx context.Context, in middleware.DeserializeInput, next middleware.DeserializeHandler) (middleware.DeserializeOutput, middleware.Metadata, error) {
+					out, md, err := next.HandleDeserialize(ctx, in)
+					resp, ok := out.RawResponse.(*smithyhttp.Response)
+					if err != nil || !ok {
+						return out, md, err
+					}
+					body, err := io.ReadAll(io.LimitReader(resp.Body, maxSubresourceSize+1))
+					_ = resp.Body.Close()
+					resp.Body = io.NopCloser(bytes.NewReader(body))
+					switch {
+					case err != nil:
+						return out, md, err
+					case len(body) > maxSubresourceSize:
+						return out, md, fmt.Errorf("%w: the endpoint answers with more than %d bytes", common.ErrNotSupported, maxSubresourceSize)
+					case resp.StatusCode/100 == 2 && !hasRoot(body, root):
+						return out, md, fmt.Errorf("%w: the endpoint does not answer with a %s document", common.ErrNotSupported, root)
+					}
+					return out, md, nil
+				}), middleware.After)
+		})
+	}
+}
+
+// hasRoot reports whether body is XML that starts with an element whose name
+// starts with root.
+func hasRoot(body []byte, root string) bool {
+	dec := xml.NewDecoder(bytes.NewReader(body))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		switch tok := tok.(type) {
+		case xml.StartElement:
+			return strings.HasPrefix(tok.Name.Local, root)
+		case xml.CharData:
+			if len(bytes.TrimSpace(tok)) > 0 {
+				return false
+			}
+		}
+	}
+}
+
 // objectTagging returns the tags of an object in the URL query form that
 // CreateMultipartUpload takes, or nil when it has none.
 func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, error) {
-	out, err := s.svc.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key})
+	out, err := s.svc.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key}, knownXML("Tagging"))
 	if err != nil {
 		return nil, fmt.Errorf("s3: read the object tags: %w", objectError(err, aws.ToString(key)))
 	}
@@ -709,11 +769,12 @@ func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, e
 }
 
 // hasAnnotations reports whether the object has annotations, which a multipart
-// copy would drop. A store that does not implement annotations has none.
+// copy would drop. A store that refuses the query as not implemented has none;
+// an answer that is not an annotation list says nothing and is an error.
 func (s *S3) hasAnnotations(ctx context.Context, bucket, key *string) (bool, error) {
 	in := &s3.ListObjectAnnotationsInput{Bucket: bucket, Key: key}
 	for {
-		out, err := s.svc.ListObjectAnnotations(ctx, in)
+		out, err := s.svc.ListObjectAnnotations(ctx, in, knownXML("ListObjectAnnotations"))
 		switch awsCode(err) {
 		case codeNotImplemented, codeMethodNotAllowed:
 			return false, nil
