@@ -5,7 +5,12 @@ module.exports = {
   testMatch: ['**/__tests__/**/*.ts', '**/?(*.)+(spec|test).ts'],
   transform: {
     '^.+\\.ts$': 'ts-jest',
+    // nock and its dependencies ship ES modules only; transpile them to CommonJS.
+    '^.+\\.m?js$': '<rootDir>/scripts/jest-esm-transform.cjs',
   },
+  transformIgnorePatterns: [
+    '/node_modules/(?!(nock|@mswjs/interceptors|@open-draft/until|rettime)/)',
+  ],
   collectCoverageFrom: [
     'src/**/*.ts',
     '!src/**/*.d.ts',
@@ -22,6 +27,6 @@ module.exports = {
       statements: 93,
     },
   },
-  moduleFileExtensions: ['ts', 'tsx', 'js', 'jsx', 'json', 'node'],
+  moduleFileExtensions: ['ts', 'tsx', 'js', 'mjs', 'jsx', 'json', 'node'],
   testTimeout: 30000,
 };
