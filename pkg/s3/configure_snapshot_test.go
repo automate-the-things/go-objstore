@@ -202,7 +202,7 @@ func TestS3_ConfigureNextToOperations(t *testing.T) {
 		"GetWithContext":     func() { _, _ = s.GetWithContext(ctx, "k") },
 		"GetMetadata":        func() { _, _ = s.GetMetadata(ctx, "k") },
 		"UpdateMetadata":     func() { _ = s.UpdateMetadata(ctx, "k", nil) },
-		"UpdateIfMatch":      func() { _ = s.UpdateMetadataIfMatch(ctx, "k", "e", nil) },
+		"EncryptedUpdate":    func() { _ = common.NewEncryptedStorage(s, keyFactory("key")).UpdateMetadata(ctx, "k", nil) },
 		"Exists":             func() { _, _ = s.Exists(ctx, "k") },
 		"Delete":             func() { _ = s.Delete("k") },
 		"DeleteWithContext":  func() { _ = s.DeleteWithContext(ctx, "k") },
@@ -242,10 +242,11 @@ func TestS3_ConfigureNextToOperations(t *testing.T) {
 
 // updateServer is an endpoint that answers every request of a metadata update:
 // of the key "big", which is over the CopyObject limit, and of any other key. A
-// request that names another bucket or the upload of another endpoint fails the
-// test. It runs onRequest before each answer.
+// request that names another bucket, the upload of another endpoint or the
+// encryption key of its object fails the test. It runs onRequest before each answer.
 func updateServer(t *testing.T, bucket string, onRequest func(what string)) string {
 	t.Helper()
+	const keyID = "X-Amz-Meta-Encryption_key_id"
 	const inXML = `<?xml version="1.0" encoding="UTF-8"?>`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -284,6 +285,9 @@ func updateServer(t *testing.T, bucket string, onRequest func(what string)) stri
 			q.Has("uploadId") && q.Get("uploadId") != bucket {
 			t.Errorf("the endpoint of %s got %s %s, copy source %q", bucket, r.Method, r.URL, source)
 		}
+		if id := r.Header.Get(keyID); id != "" && id != bucket {
+			t.Errorf("the endpoint of %s got the key ID of %s: %s %s", bucket, id, r.Method, r.URL)
+		}
 		onRequest(what)
 		if what != "head" {
 			_, _ = io.WriteString(w, inXML+answer)
@@ -296,6 +300,7 @@ func updateServer(t *testing.T, bucket string, onRequest func(what string)) stri
 		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		w.Header().Set("ETag", `"read"`)
 		w.Header().Set("X-Amz-Version-Id", "v1")
+		w.Header().Set(keyID, bucket)
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
@@ -306,8 +311,8 @@ var metadataUpdates = map[string]func(s *S3, key string) error{
 	"UpdateMetadata": func(s *S3, key string) error {
 		return s.UpdateMetadata(context.Background(), key, &common.Metadata{ContentType: "text/plain"})
 	},
-	"UpdateMetadataIfMatch": func(s *S3, key string) error {
-		return s.UpdateMetadataIfMatch(context.Background(), key, `"read"`, &common.Metadata{ContentType: "text/plain"})
+	"encrypted UpdateMetadata": func(s *S3, key string) error {
+		return common.NewEncryptedStorage(s, keyFactory("key")).UpdateMetadata(context.Background(), key, &common.Metadata{ContentType: "text/plain"})
 	},
 }
 
