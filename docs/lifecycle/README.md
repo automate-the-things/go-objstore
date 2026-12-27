@@ -304,6 +304,14 @@ Several processes, such as servers and the CLI, may use one `local` directory. A
 
 The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The publication lock files are `.tmp-objstore-publish-00.lock` to `.tmp-objstore-publish-15.lock`. A hash of the key selects one of them, so writers of different keys seldom wait for each other. A symbolic link to a directory inside the store gives an object a second key. A write to a key below such a link takes all publication locks, so it takes turns with every other write, also one that uses the other key. A directory that is mounted at a second place in the store (a bind mount) is not noticed: write its objects under one key only. The archive ID file, `.tmp-objstore-archive-id`, is beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
 
+A key with a character outside ASCII takes all publication locks too. Some file systems take two spellings for one name, such as the composed and the decomposed form of `café`, or `straße` and `strasse`. Which spellings are equal depends on the file system, so the store does not guess. The cost:
+
+- Such a write takes turns with every other write to the store directory, in all processes. It opens 16 lock files instead of one.
+- The locks are held only while the finished files get their names, or while an object is deleted. The data is written before that, so a large object does not keep other writes waiting for its upload.
+- Within one process a metadata update also keeps its turn while it writes the new metadata file.
+- Reads and listings take no publication lock and do not wait.
+- With many writers at the same moment, keys in plain ASCII are faster.
+
 A put, a metadata update, a delete or a pass waits up to ten seconds for the store lock, and the first three as long again for the publication lock. After that such a call fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
 
 An archive waits up to ten seconds for the archive lock. After that `ApplyPolicies` stops with `common.ErrUnavailable`. The scheduled pass logs one error, archives nothing more in that pass and goes on with the `delete` policies. The next pass tries again.
