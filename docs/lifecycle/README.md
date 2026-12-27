@@ -182,7 +182,7 @@ GCS policies use **native GCS lifecycle management**:
 - `archive` moves the object to the Archive storage class and ignores `Destination`
 - The policy `ID` is not stored: `GetPolicies` returns `rule-0`, `rule-1` and so on, and `RemovePolicy` takes that ID. The number is the position in the list, so read the list again after each change
 - `RemovePolicy` removes every rule with the same prefix and age as the named one. An unknown ID returns `ErrPolicyNotFound`
-- `AddPolicy` replaces the rules with the same prefix and age, also when their action is different
+- `AddPolicy` replaces the rules with the same prefix and age, also when their action is different. It does not replace a rule for a `Retention` below one day: that rule is stored with one day, and each `AddPolicy` adds another one
 - May take up to 24 hours
 
 ```go
@@ -205,6 +205,7 @@ Azure policies use **blob lifecycle management**:
 - Policies configured in Azure Blob service
 - `archive` moves the blob to the Archive tier and ignores `Destination`
 - Applied automatically
+- The rules of all containers of the storage account share one list of IDs, and `GetPolicies` shows only those of its own container. `AddPolicy` and `RemovePolicy` with an ID that another container uses replace or remove the rule of that container
 - Needs an Azure AD credential from the default credential chain, and the settings `subscriptionID` and `resourceGroup`; without these settings `AddPolicy` and `RemovePolicy` fail with `azure.ErrLifecycleNotAvailable`, and `GetPolicies` returns an empty list
 - An error while reading the existing policy counts as "no policy": `GetPolicies` returns an empty list, `RemovePolicy` returns no error, and `AddPolicy` writes a policy that holds only the new rule
 
