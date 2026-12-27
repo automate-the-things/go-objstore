@@ -109,7 +109,8 @@
         {"file": "api/sdks/python/objstore/__init__.py", "pattern": "^__version__\\s*=\\s*\"([^\"]+)\""}
       ],
       "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
-      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/sdk-python.txt"
     },
     {
       "name": "sdk-ruby",
@@ -120,7 +121,8 @@
         {"file": "api/sdks/ruby/objstore.gemspec", "pattern": "^\\s*spec\\.version\\s*=\\s*\"([^\"]+)\""}
       ],
       "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
-      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/sdk-ruby.txt"
     },
     {
       "name": "sdk-rust",
@@ -128,7 +130,8 @@
       "spec": "client SDKs",
       "version_source": {"file": "api/sdks/rust/Cargo.toml", "pattern": "^version\\s*=\\s*\"([^\"]+)\""},
       "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
-      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/sdk-rust.txt"
     },
     {
       "name": "sdk-typescript",
@@ -139,7 +142,8 @@
         {"file": "api/sdks/typescript/package-lock.json", "pattern": "^\\s*\"version\"\\s*:\\s*\"([^\"]+)\""}
       ],
       "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
-      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/sdk-typescript.txt"
     },
     {
       "name": "sdk-csharp",
@@ -147,7 +151,8 @@
       "spec": "client SDKs",
       "version_source": {"file": "api/sdks/csharp/ObjStore.SDK.csproj", "pattern": "<Version>([^<]+)</Version>"},
       "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
-      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/sdk-csharp.txt"
     },
     {
       "name": "encrypted-object",

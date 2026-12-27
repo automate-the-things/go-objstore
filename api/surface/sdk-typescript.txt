@@ -1,0 +1,554 @@
+AddPolicyRequest interface
+AddPolicyRequest.policy field LifecyclePolicy
+AddPolicyResponse interface
+AddPolicyResponse.message field optional string
+AddPolicyResponse.success field boolean
+AddReplicationPolicyRequest interface
+AddReplicationPolicyRequest.policy field ReplicationPolicy
+AddReplicationPolicyResponse interface
+AddReplicationPolicyResponse.message field optional string
+AddReplicationPolicyResponse.success field boolean
+AlreadyExistsError class extends ObjectStoreError
+AlreadyExistsError.constructor method
+AlreadyExistsError.constructor.1 required-parameter message: string
+ApplyPoliciesRequest interface
+ApplyPoliciesResponse interface
+ApplyPoliciesResponse.message field optional string
+ApplyPoliciesResponse.objectsProcessed field number
+ApplyPoliciesResponse.policiesCount field number
+ApplyPoliciesResponse.success field boolean
+ArchiveRequest interface
+ArchiveRequest.destinationSettings field optional Record<string, string>
+ArchiveRequest.destinationType field string
+ArchiveRequest.key field string
+ArchiveResponse interface
+ArchiveResponse.message field optional string
+ArchiveResponse.success field boolean
+AuthConfig interface
+AuthConfig.headers field optional Record<string, string>
+AuthConfig.tenantId field optional string
+AuthConfig.token field optional string
+AuthenticationError class extends ObjectStoreError
+AuthenticationError.constructor method
+AuthenticationError.constructor.1 required-parameter message: string
+AuthorizationError class extends ObjectStoreError
+AuthorizationError.constructor method
+AuthorizationError.constructor.1 required-parameter message: string
+ClientConfig interface extends AuthConfig
+ClientConfig.baseUrl field string
+ClientConfig.timeout field optional number
+ConnectionError class extends ObjectStoreError
+ConnectionError.constructor method
+ConnectionError.constructor.1 required-parameter message: string
+ConnectionError.constructor.2 parameter statusCode: number
+DeleteRequest interface
+DeleteRequest.key field string
+DeleteResponse interface
+DeleteResponse.message field optional string
+DeleteResponse.success field boolean
+EncryptionConfig interface
+EncryptionConfig.defaultKey field string
+EncryptionConfig.enabled field boolean
+EncryptionConfig.provider field string
+EncryptionPolicy interface
+EncryptionPolicy.backend field optional EncryptionConfig
+EncryptionPolicy.destination field optional EncryptionConfig
+EncryptionPolicy.source field optional EncryptionConfig
+ExistsRequest interface
+ExistsRequest.key field string
+ExistsResponse interface
+ExistsResponse.exists field boolean
+GetMetadataRequest interface
+GetMetadataRequest.key field string
+GetPoliciesRequest interface
+GetPoliciesRequest.prefix field optional string
+GetPoliciesResponse interface
+GetPoliciesResponse.message field optional string
+GetPoliciesResponse.policies field LifecyclePolicy[]
+GetPoliciesResponse.success field boolean
+GetReplicationPoliciesRequest interface
+GetReplicationPoliciesResponse interface
+GetReplicationPoliciesResponse.policies field ReplicationPolicy[]
+GetReplicationPolicyRequest interface
+GetReplicationPolicyRequest.id field string
+GetReplicationPolicyResponse interface
+GetReplicationPolicyResponse.policy field optional ReplicationPolicy
+GetReplicationStatusRequest interface
+GetReplicationStatusRequest.id field string
+GetReplicationStatusResponse interface
+GetReplicationStatusResponse.message field optional string
+GetReplicationStatusResponse.status field optional ReplicationStatus
+GetReplicationStatusResponse.success field boolean
+GetRequest interface
+GetRequest.key field string
+GetResponse interface
+GetResponse.data field Buffer
+GetResponse.metadata field optional Metadata
+GrpcClient class implements IObjectStoreClient
+GrpcClient.addPolicy method Promise<AddPolicyResponse>
+GrpcClient.addPolicy.1 required-parameter request: AddPolicyRequest
+GrpcClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
+GrpcClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
+GrpcClient.applyPolicies method Promise<ApplyPoliciesResponse>
+GrpcClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
+GrpcClient.archive method Promise<ArchiveResponse>
+GrpcClient.archive.1 required-parameter request: ArchiveRequest
+GrpcClient.close method Promise<void>
+GrpcClient.constructor method
+GrpcClient.constructor.1 required-parameter config: GrpcClientConfig
+GrpcClient.delete method Promise<DeleteResponse>
+GrpcClient.delete.1 required-parameter request: DeleteRequest
+GrpcClient.exists method Promise<ExistsResponse>
+GrpcClient.exists.1 required-parameter request: ExistsRequest
+GrpcClient.get method Promise<GetResponse>
+GrpcClient.get.1 required-parameter request: GetRequest
+GrpcClient.getMetadata method Promise<MetadataResponse>
+GrpcClient.getMetadata.1 required-parameter request: GetMetadataRequest
+GrpcClient.getPolicies method Promise<GetPoliciesResponse>
+GrpcClient.getPolicies.1 parameter request: GetPoliciesRequest
+GrpcClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+GrpcClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
+GrpcClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
+GrpcClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
+GrpcClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
+GrpcClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
+GrpcClient.getStream method Readable
+GrpcClient.getStream.1 required-parameter key: string
+GrpcClient.health method Promise<HealthResponse>
+GrpcClient.health.1 parameter request: HealthRequest
+GrpcClient.list method Promise<ListResponse>
+GrpcClient.list.1 parameter request: ListRequest
+GrpcClient.put method Promise<PutResponse>
+GrpcClient.put.1 required-parameter request: PutRequest
+GrpcClient.putStream method Promise<PutResponse>
+GrpcClient.putStream.1 required-parameter key: string
+GrpcClient.putStream.2 required-parameter stream: Readable | AsyncIterable<Buffer>
+GrpcClient.removePolicy method Promise<RemovePolicyResponse>
+GrpcClient.removePolicy.1 required-parameter request: RemovePolicyRequest
+GrpcClient.removeReplicationPolicy method Promise<RemoveReplicationPolicyResponse>
+GrpcClient.removeReplicationPolicy.1 required-parameter request: RemoveReplicationPolicyRequest
+GrpcClient.triggerReplication method Promise<TriggerReplicationResponse>
+GrpcClient.triggerReplication.1 required-parameter request: TriggerReplicationRequest
+GrpcClient.updateMetadata method Promise<UpdateMetadataResponse>
+GrpcClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
+GrpcClientConfig interface extends AuthConfig
+GrpcClientConfig.address field string
+GrpcClientConfig.credentials field optional grpc.ChannelCredentials
+GrpcClientConfig.options field optional grpc.ClientOptions
+GrpcClientConfig.secure field optional boolean
+HealthRequest interface
+HealthRequest.service field optional string
+HealthResponse interface
+HealthResponse.message field optional string
+HealthResponse.status field HealthStatus
+HealthStatus enum
+HealthStatus.NOT_SERVING value = 2
+HealthStatus.SERVING value = 1
+HealthStatus.UNKNOWN value = 0
+IObjectStoreClient interface
+IObjectStoreClient.addPolicy required-method Promise<AddPolicyResponse>
+IObjectStoreClient.addPolicy.1 required-parameter request: AddPolicyRequest
+IObjectStoreClient.addReplicationPolicy required-method Promise<AddReplicationPolicyResponse>
+IObjectStoreClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
+IObjectStoreClient.applyPolicies required-method Promise<ApplyPoliciesResponse>
+IObjectStoreClient.applyPolicies.1 parameter request: ApplyPoliciesRequest
+IObjectStoreClient.archive required-method Promise<ArchiveResponse>
+IObjectStoreClient.archive.1 required-parameter request: ArchiveRequest
+IObjectStoreClient.close required-method Promise<void>
+IObjectStoreClient.delete required-method Promise<DeleteResponse>
+IObjectStoreClient.delete.1 required-parameter request: DeleteRequest
+IObjectStoreClient.exists required-method Promise<ExistsResponse>
+IObjectStoreClient.exists.1 required-parameter request: ExistsRequest
+IObjectStoreClient.get required-method Promise<GetResponse>
+IObjectStoreClient.get.1 required-parameter request: GetRequest
+IObjectStoreClient.getMetadata required-method Promise<MetadataResponse>
+IObjectStoreClient.getMetadata.1 required-parameter request: GetMetadataRequest
+IObjectStoreClient.getPolicies required-method Promise<GetPoliciesResponse>
+IObjectStoreClient.getPolicies.1 parameter request: GetPoliciesRequest
+IObjectStoreClient.getReplicationPolicies required-method Promise<GetReplicationPoliciesResponse>
+IObjectStoreClient.getReplicationPolicies.1 parameter request: GetReplicationPoliciesRequest
+IObjectStoreClient.getReplicationPolicy required-method Promise<GetReplicationPolicyResponse>
+IObjectStoreClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
+IObjectStoreClient.getReplicationStatus required-method Promise<GetReplicationStatusResponse>
+IObjectStoreClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
+IObjectStoreClient.health required-method Promise<HealthResponse>
+IObjectStoreClient.health.1 parameter request: HealthRequest
+IObjectStoreClient.list required-method Promise<ListResponse>
+IObjectStoreClient.list.1 required-parameter request: ListRequest
+IObjectStoreClient.put required-method Promise<PutResponse>
+IObjectStoreClient.put.1 required-parameter request: PutRequest
+IObjectStoreClient.removePolicy required-method Promise<RemovePolicyResponse>
+IObjectStoreClient.removePolicy.1 required-parameter request: RemovePolicyRequest
+IObjectStoreClient.removeReplicationPolicy required-method Promise<RemoveReplicationPolicyResponse>
+IObjectStoreClient.removeReplicationPolicy.1 required-parameter request: RemoveReplicationPolicyRequest
+IObjectStoreClient.triggerReplication required-method Promise<TriggerReplicationResponse>
+IObjectStoreClient.triggerReplication.1 required-parameter request: TriggerReplicationRequest
+IObjectStoreClient.updateMetadata required-method Promise<UpdateMetadataResponse>
+IObjectStoreClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
+LifecyclePolicy interface
+LifecyclePolicy.action field string
+LifecyclePolicy.destinationSettings field optional Record<string, string>
+LifecyclePolicy.destinationType field optional string
+LifecyclePolicy.id field string
+LifecyclePolicy.prefix field string
+LifecyclePolicy.retentionSeconds field number
+ListRequest interface
+ListRequest.continueFrom field optional string
+ListRequest.delimiter field optional string
+ListRequest.maxResults field optional number
+ListRequest.prefix field optional string
+ListResponse interface
+ListResponse.commonPrefixes field string[]
+ListResponse.nextToken field optional string
+ListResponse.objects field ObjectInfo[]
+ListResponse.truncated field boolean
+McpClient class implements IObjectStoreClient
+McpClient.addPolicy method Promise<AddPolicyResponse>
+McpClient.addPolicy.1 required-parameter request: AddPolicyRequest
+McpClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
+McpClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
+McpClient.applyPolicies method Promise<ApplyPoliciesResponse>
+McpClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
+McpClient.archive method Promise<ArchiveResponse>
+McpClient.archive.1 required-parameter request: ArchiveRequest
+McpClient.close method Promise<void>
+McpClient.constructor method
+McpClient.constructor.1 required-parameter config: McpClientConfig
+McpClient.delete method Promise<DeleteResponse>
+McpClient.delete.1 required-parameter request: DeleteRequest
+McpClient.exists method Promise<ExistsResponse>
+McpClient.exists.1 required-parameter request: ExistsRequest
+McpClient.get method Promise<GetResponse>
+McpClient.get.1 required-parameter request: GetRequest
+McpClient.getMetadata method Promise<MetadataResponse>
+McpClient.getMetadata.1 required-parameter request: GetMetadataRequest
+McpClient.getPolicies method Promise<GetPoliciesResponse>
+McpClient.getPolicies.1 parameter request: GetPoliciesRequest
+McpClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+McpClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
+McpClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
+McpClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
+McpClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
+McpClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
+McpClient.health method Promise<HealthResponse>
+McpClient.health.1 parameter _request: HealthRequest
+McpClient.list method Promise<ListResponse>
+McpClient.list.1 parameter request: ListRequest
+McpClient.put method Promise<PutResponse>
+McpClient.put.1 required-parameter request: PutRequest
+McpClient.removePolicy method Promise<RemovePolicyResponse>
+McpClient.removePolicy.1 required-parameter request: RemovePolicyRequest
+McpClient.removeReplicationPolicy method Promise<RemoveReplicationPolicyResponse>
+McpClient.removeReplicationPolicy.1 required-parameter request: RemoveReplicationPolicyRequest
+McpClient.triggerReplication method Promise<TriggerReplicationResponse>
+McpClient.triggerReplication.1 required-parameter request: TriggerReplicationRequest
+McpClient.updateMetadata method Promise<UpdateMetadataResponse>
+McpClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
+McpClientConfig interface extends AuthConfig
+McpClientConfig.baseUrl field string
+McpClientConfig.timeout field optional number
+Metadata interface
+Metadata.contentEncoding field optional string
+Metadata.contentType field optional string
+Metadata.custom field optional Record<string, string>
+Metadata.etag field optional string
+Metadata.lastModified field optional Date
+Metadata.size field optional number
+MetadataResponse interface
+MetadataResponse.message field optional string
+MetadataResponse.metadata field optional Metadata
+MetadataResponse.success field boolean
+ObjectInfo interface
+ObjectInfo.key field string
+ObjectInfo.metadata field optional Metadata
+ObjectNotFoundError class extends ObjectStoreError
+ObjectNotFoundError.constructor method
+ObjectNotFoundError.constructor.1 required-parameter key: string
+ObjectStoreClient class implements IObjectStoreClient
+ObjectStoreClient.addPolicy method Promise<AddPolicyResponse>
+ObjectStoreClient.addPolicy.1 required-parameter request: AddPolicyRequest
+ObjectStoreClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
+ObjectStoreClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
+ObjectStoreClient.applyPolicies method Promise<ApplyPoliciesResponse>
+ObjectStoreClient.applyPolicies.1 parameter request: ApplyPoliciesRequest
+ObjectStoreClient.archive method Promise<ArchiveResponse>
+ObjectStoreClient.archive.1 required-parameter request: ArchiveRequest
+ObjectStoreClient.close method Promise<void>
+ObjectStoreClient.constructor method
+ObjectStoreClient.constructor.1 required-parameter config: ObjectStoreClientConfig
+ObjectStoreClient.delete method Promise<DeleteResponse>
+ObjectStoreClient.delete.1 required-parameter request: DeleteRequest
+ObjectStoreClient.exists method Promise<ExistsResponse>
+ObjectStoreClient.exists.1 required-parameter request: ExistsRequest
+ObjectStoreClient.get method Promise<GetResponse>
+ObjectStoreClient.get.1 required-parameter request: GetRequest
+ObjectStoreClient.getMetadata method Promise<MetadataResponse>
+ObjectStoreClient.getMetadata.1 required-parameter request: GetMetadataRequest
+ObjectStoreClient.getPolicies method Promise<GetPoliciesResponse>
+ObjectStoreClient.getPolicies.1 parameter request: GetPoliciesRequest
+ObjectStoreClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+ObjectStoreClient.getReplicationPolicies.1 parameter request: GetReplicationPoliciesRequest
+ObjectStoreClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
+ObjectStoreClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
+ObjectStoreClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
+ObjectStoreClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
+ObjectStoreClient.health method Promise<HealthResponse>
+ObjectStoreClient.health.1 parameter request: HealthRequest
+ObjectStoreClient.list method Promise<ListResponse>
+ObjectStoreClient.list.1 parameter request: ListRequest
+ObjectStoreClient.put method Promise<PutResponse>
+ObjectStoreClient.put.1 required-parameter request: PutRequest
+ObjectStoreClient.removePolicy method Promise<RemovePolicyResponse>
+ObjectStoreClient.removePolicy.1 required-parameter request: RemovePolicyRequest
+ObjectStoreClient.removeReplicationPolicy method Promise<RemoveReplicationPolicyResponse>
+ObjectStoreClient.removeReplicationPolicy.1 required-parameter request: RemoveReplicationPolicyRequest
+ObjectStoreClient.triggerReplication method Promise<TriggerReplicationResponse>
+ObjectStoreClient.triggerReplication.1 required-parameter request: TriggerReplicationRequest
+ObjectStoreClient.updateMetadata method Promise<UpdateMetadataResponse>
+ObjectStoreClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
+ObjectStoreClientConfig interface
+ObjectStoreClientConfig.grpc field optional GrpcClientConfig
+ObjectStoreClientConfig.mcp field optional McpClientConfig
+ObjectStoreClientConfig.protocol field ProtocolType
+ObjectStoreClientConfig.quic field optional QuicClientConfig
+ObjectStoreClientConfig.rest field optional ClientConfig
+ObjectStoreClientConfig.unix field optional UnixClientConfig
+ObjectStoreError class extends Error
+ObjectStoreError.code readonly-field string
+ObjectStoreError.constructor method
+ObjectStoreError.constructor.1 required-parameter message: string
+ObjectStoreError.constructor.2 required-parameter code: string
+ObjectStoreError.constructor.3 parameter statusCode: number
+ObjectStoreError.statusCode readonly-field optional number
+PolicyNotFoundError class extends ObjectStoreError
+PolicyNotFoundError.constructor method
+PolicyNotFoundError.constructor.1 required-parameter policyId: string
+ProtocolType type = 'rest' | 'grpc' | 'quic' | 'mcp' | 'unix'
+PutRequest interface
+PutRequest.data field Buffer
+PutRequest.key field string
+PutRequest.metadata field optional Metadata
+PutResponse interface
+PutResponse.etag field optional string
+PutResponse.message field optional string
+PutResponse.success field boolean
+QuicClient class implements IObjectStoreClient
+QuicClient.addPolicy method Promise<AddPolicyResponse>
+QuicClient.addPolicy.1 required-parameter request: AddPolicyRequest
+QuicClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
+QuicClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
+QuicClient.applyPolicies method Promise<ApplyPoliciesResponse>
+QuicClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
+QuicClient.archive method Promise<ArchiveResponse>
+QuicClient.archive.1 required-parameter request: ArchiveRequest
+QuicClient.close method Promise<void>
+QuicClient.constructor method
+QuicClient.constructor.1 required-parameter config: QuicClientConfig
+QuicClient.delete method Promise<DeleteResponse>
+QuicClient.delete.1 required-parameter request: DeleteRequest
+QuicClient.exists method Promise<ExistsResponse>
+QuicClient.exists.1 required-parameter request: ExistsRequest
+QuicClient.get method Promise<GetResponse>
+QuicClient.get.1 required-parameter request: GetRequest
+QuicClient.getMetadata method Promise<MetadataResponse>
+QuicClient.getMetadata.1 required-parameter request: GetMetadataRequest
+QuicClient.getPolicies method Promise<GetPoliciesResponse>
+QuicClient.getPolicies.1 parameter request: GetPoliciesRequest
+QuicClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+QuicClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
+QuicClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
+QuicClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
+QuicClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
+QuicClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
+QuicClient.getStream method Promise<Readable>
+QuicClient.getStream.1 required-parameter key: string
+QuicClient.health method Promise<HealthResponse>
+QuicClient.health.1 parameter request: HealthRequest
+QuicClient.list method Promise<ListResponse>
+QuicClient.list.1 parameter request: ListRequest
+QuicClient.put method Promise<PutResponse>
+QuicClient.put.1 required-parameter request: PutRequest
+QuicClient.putStream method Promise<PutResponse>
+QuicClient.putStream.1 required-parameter key: string
+QuicClient.putStream.2 required-parameter stream: Readable | AsyncIterable<Buffer>
+QuicClient.removePolicy method Promise<RemovePolicyResponse>
+QuicClient.removePolicy.1 required-parameter request: RemovePolicyRequest
+QuicClient.removeReplicationPolicy method Promise<RemoveReplicationPolicyResponse>
+QuicClient.removeReplicationPolicy.1 required-parameter request: RemoveReplicationPolicyRequest
+QuicClient.triggerReplication method Promise<TriggerReplicationResponse>
+QuicClient.triggerReplication.1 required-parameter request: TriggerReplicationRequest
+QuicClient.updateMetadata method Promise<UpdateMetadataResponse>
+QuicClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
+QuicClientConfig interface extends AuthConfig
+QuicClientConfig.address field string
+QuicClientConfig.certificates field optional {ca?: Buffer; cert?: Buffer; key?: Buffer; }
+QuicClientConfig.secure field optional boolean
+RateLimitError class extends ObjectStoreError
+RateLimitError.constructor method
+RateLimitError.constructor.1 required-parameter message: string
+RemovePolicyRequest interface
+RemovePolicyRequest.id field string
+RemovePolicyResponse interface
+RemovePolicyResponse.message field optional string
+RemovePolicyResponse.success field boolean
+RemoveReplicationPolicyRequest interface
+RemoveReplicationPolicyRequest.id field string
+RemoveReplicationPolicyResponse interface
+RemoveReplicationPolicyResponse.message field optional string
+RemoveReplicationPolicyResponse.success field boolean
+ReplicationMode enum
+ReplicationMode.OPAQUE value = 1
+ReplicationMode.TRANSPARENT value = 0
+ReplicationPolicy interface
+ReplicationPolicy.checkIntervalSeconds field number
+ReplicationPolicy.destinationBackend field string
+ReplicationPolicy.destinationSettings field Record<string, string>
+ReplicationPolicy.enabled field boolean
+ReplicationPolicy.encryption field optional EncryptionPolicy
+ReplicationPolicy.id field string
+ReplicationPolicy.lastSyncTime field optional Date
+ReplicationPolicy.replicationMode field ReplicationMode
+ReplicationPolicy.sourceBackend field string
+ReplicationPolicy.sourcePrefix field string
+ReplicationPolicy.sourceSettings field Record<string, string>
+ReplicationStatus interface
+ReplicationStatus.averageSyncDurationMs field number
+ReplicationStatus.destinationBackend field string
+ReplicationStatus.enabled field boolean
+ReplicationStatus.lastSyncTime field optional Date
+ReplicationStatus.policyId field string
+ReplicationStatus.sourceBackend field string
+ReplicationStatus.syncCount field number
+ReplicationStatus.totalBytesSynced field number
+ReplicationStatus.totalErrors field number
+ReplicationStatus.totalObjectsDeleted field number
+ReplicationStatus.totalObjectsSynced field number
+RestClient class implements IObjectStoreClient
+RestClient.addPolicy method Promise<AddPolicyResponse>
+RestClient.addPolicy.1 required-parameter request: AddPolicyRequest
+RestClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
+RestClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
+RestClient.applyPolicies method Promise<ApplyPoliciesResponse>
+RestClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
+RestClient.archive method Promise<ArchiveResponse>
+RestClient.archive.1 required-parameter request: ArchiveRequest
+RestClient.close method Promise<void>
+RestClient.constructor method
+RestClient.constructor.1 required-parameter config: ClientConfig
+RestClient.delete method Promise<DeleteResponse>
+RestClient.delete.1 required-parameter request: DeleteRequest
+RestClient.exists method Promise<ExistsResponse>
+RestClient.exists.1 required-parameter request: ExistsRequest
+RestClient.get method Promise<GetResponse>
+RestClient.get.1 required-parameter request: GetRequest
+RestClient.getMetadata method Promise<MetadataResponse>
+RestClient.getMetadata.1 required-parameter request: GetMetadataRequest
+RestClient.getPolicies method Promise<GetPoliciesResponse>
+RestClient.getPolicies.1 parameter request: GetPoliciesRequest
+RestClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+RestClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
+RestClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
+RestClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
+RestClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
+RestClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
+RestClient.getStream method Promise<Readable>
+RestClient.getStream.1 required-parameter key: string
+RestClient.health method Promise<HealthResponse>
+RestClient.health.1 parameter request: HealthRequest
+RestClient.list method Promise<ListResponse>
+RestClient.list.1 parameter request: ListRequest
+RestClient.put method Promise<PutResponse>
+RestClient.put.1 required-parameter request: PutRequest
+RestClient.putStream method Promise<PutResponse>
+RestClient.putStream.1 required-parameter key: string
+RestClient.putStream.2 required-parameter stream: Readable | AsyncIterable<Buffer>
+RestClient.removePolicy method Promise<RemovePolicyResponse>
+RestClient.removePolicy.1 required-parameter request: RemovePolicyRequest
+RestClient.removeReplicationPolicy method Promise<RemoveReplicationPolicyResponse>
+RestClient.removeReplicationPolicy.1 required-parameter request: RemoveReplicationPolicyRequest
+RestClient.triggerReplication method Promise<TriggerReplicationResponse>
+RestClient.triggerReplication.1 required-parameter request: TriggerReplicationRequest
+RestClient.updateMetadata method Promise<UpdateMetadataResponse>
+RestClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
+ServerError class extends ObjectStoreError
+ServerError.constructor method
+ServerError.constructor.1 required-parameter message: string
+ServerError.constructor.2 parameter statusCode: number
+SyncResult interface
+SyncResult.bytesTotal field number
+SyncResult.deleted field number
+SyncResult.durationMs field number
+SyncResult.errors field string[]
+SyncResult.failed field number
+SyncResult.policyId field string
+SyncResult.synced field number
+TimeoutError class extends ObjectStoreError
+TimeoutError.constructor method
+TimeoutError.constructor.1 required-parameter message: string
+TriggerReplicationRequest interface
+TriggerReplicationRequest.parallel field optional boolean
+TriggerReplicationRequest.policyId field optional string
+TriggerReplicationRequest.workerCount field optional number
+TriggerReplicationResponse interface
+TriggerReplicationResponse.message field optional string
+TriggerReplicationResponse.result field optional SyncResult
+TriggerReplicationResponse.success field boolean
+UnixClient class implements IObjectStoreClient
+UnixClient._socketPath getter string
+UnixClient.addPolicy method Promise<AddPolicyResponse>
+UnixClient.addPolicy.1 required-parameter request: AddPolicyRequest
+UnixClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
+UnixClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
+UnixClient.applyPolicies method Promise<ApplyPoliciesResponse>
+UnixClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
+UnixClient.archive method Promise<ArchiveResponse>
+UnixClient.archive.1 required-parameter request: ArchiveRequest
+UnixClient.close method Promise<void>
+UnixClient.constructor method
+UnixClient.constructor.1 required-parameter config: UnixClientConfig
+UnixClient.delete method Promise<DeleteResponse>
+UnixClient.delete.1 required-parameter request: DeleteRequest
+UnixClient.exists method Promise<ExistsResponse>
+UnixClient.exists.1 required-parameter request: ExistsRequest
+UnixClient.get method Promise<GetResponse>
+UnixClient.get.1 required-parameter request: GetRequest
+UnixClient.getMetadata method Promise<MetadataResponse>
+UnixClient.getMetadata.1 required-parameter request: GetMetadataRequest
+UnixClient.getPolicies method Promise<GetPoliciesResponse>
+UnixClient.getPolicies.1 parameter _request: GetPoliciesRequest
+UnixClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+UnixClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
+UnixClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
+UnixClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
+UnixClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
+UnixClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
+UnixClient.health method Promise<HealthResponse>
+UnixClient.health.1 parameter _request: HealthRequest
+UnixClient.list method Promise<ListResponse>
+UnixClient.list.1 parameter request: ListRequest
+UnixClient.put method Promise<PutResponse>
+UnixClient.put.1 required-parameter request: PutRequest
+UnixClient.removePolicy method Promise<RemovePolicyResponse>
+UnixClient.removePolicy.1 required-parameter request: RemovePolicyRequest
+UnixClient.removeReplicationPolicy method Promise<RemoveReplicationPolicyResponse>
+UnixClient.removeReplicationPolicy.1 required-parameter request: RemoveReplicationPolicyRequest
+UnixClient.triggerReplication method Promise<TriggerReplicationResponse>
+UnixClient.triggerReplication.1 required-parameter request: TriggerReplicationRequest
+UnixClient.updateMetadata method Promise<UpdateMetadataResponse>
+UnixClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
+UnixClientConfig interface
+UnixClientConfig.socketPath field string
+UnixClientConfig.timeout field optional number
+UpdateMetadataRequest interface
+UpdateMetadataRequest.key field string
+UpdateMetadataRequest.metadata field Metadata
+UpdateMetadataResponse interface
+UpdateMetadataResponse.message field optional string
+UpdateMetadataResponse.success field boolean
+ValidationError class extends ObjectStoreError
+ValidationError.constructor method
+ValidationError.constructor.1 required-parameter message: string
+replicationModeToString function string
+replicationModeToString.1 required-parameter mode: ReplicationMode
+stringToReplicationMode function ReplicationMode
+stringToReplicationMode.1 required-parameter mode: string | number

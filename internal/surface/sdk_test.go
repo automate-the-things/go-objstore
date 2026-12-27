@@ -1,0 +1,300 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"io/fs"
+	"os"
+	"path"
+	"strings"
+	"testing"
+	"testing/fstest"
+)
+
+// TestSDKs compares the public API of every SDK that is not written in Go
+// with its baseline, and proves that the list of surfaces names each one.
+func TestSDKs(t *testing.T) {
+	guarded := map[string]bool{}
+	for _, s := range mustLoad(t).Surfaces {
+		if s.Kind != kindSDK || s.Name == "sdk-go" {
+			continue
+		}
+		name := strings.TrimPrefix(s.Name, sdkNamePrefix)
+		guarded[name] = true
+		t.Run(name, func(t *testing.T) {
+			if s.Baseline != SDKFile(name) {
+				t.Errorf("the baseline is %q, want %q", s.Baseline, SDKFile(name))
+			}
+			g, err := SDKGuard("../..", name)
+			runGuard(t, g, err)
+		})
+	}
+	for name := range sdkReaders {
+		if !guarded[name] {
+			t.Errorf("the list has no SDK %s", name)
+		}
+	}
+	if t.Failed() {
+		t.Log("to record an intended change of an SDK: go test -count=1 -run '^TestSDKs$' ./internal/surface -update")
+	}
+	_, err := SDKGuard("../..", "cobol")
+	wantErr(t, err, "cobol")
+}
+
+// sdkWith returns the source of an SDK with one text of one file replaced.
+func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
+	t.Helper()
+	source := os.DirFS(path.Join("../..", sdkDir, name))
+	changed := fstest.MapFS{}
+	for _, dir := range []string{"objstore", "lib", "src", "."} {
+		if _, err := fs.Stat(source, dir); err != nil || dir == "." && name != "csharp" {
+			continue
+		}
+		err := fs.WalkDir(source, dir, func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			if !strings.Contains(".py .rb .rs .ts .cs", path.Ext(name)) || path.Ext(name) == "" {
+				return nil
+			}
+			data, err := fs.ReadFile(source, name)
+			changed[name] = &fstest.MapFile{Data: data}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if changed[file] == nil || !strings.Contains(string(changed[file].Data), old) {
+		t.Fatalf("%s does not hold %q", file, old)
+	}
+	changed[file].Data = []byte(strings.Replace(string(changed[file].Data), old, text, 1))
+	return changed
+}
+
+// TestSDKChanges changes the real source of each SDK and compares it with the
+// committed baseline, as the guard does.
+func TestSDKChanges(t *testing.T) {
+	for _, tc := range []struct {
+		sdk, name, file, old, text string
+		// incompatible holds the text of the refusal. Empty means the change is
+		// an addition.
+		incompatible string
+	}{
+		{
+			"python", "renamed constructor keyword", "objstore/rest_client.py",
+			"base_url: str", "url: str", "rest_client.RestClient.__init__.1 parameter base_url",
+		},
+		{"python", "renamed method", "objstore/mcp_client.py", "def exists(", "def has(", "mcp_client.McpClient.exists method"},
+		{"python", "removed export", "objstore/__init__.py", "from objstore.unix_client import UnixClient\n", "", "UnixClient export"},
+		{"python", "added method", "objstore/rest_client.py", "    def close(self)", "    def ping(self) -> None:\n        pass\n\n    def close(self)", ""},
+		{"ruby", "renamed keyword", "lib/objstore/client.rb", "def list(prefix: nil", "def list(start: nil", "ObjectStore.Client.list.prefix: keyword-parameter"},
+		{"ruby", "removed attribute", "lib/objstore/models.rb", ":content_encoding, ", "", "ObjectStore.Models.Metadata.content_encoding reader"},
+		{"ruby", "added method", "lib/objstore/client.rb", "    def close\n", "    def ping\n    end\n\n    def close\n", ""},
+		{"rust", "renamed method", "src/unix_client.rs", "pub fn new(", "pub fn open(", "unix_client.UnixClient.new method"},
+		{"rust", "hidden module", "src/lib.rs", "pub mod duration;", "mod duration;", "duration module"},
+		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
+		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
+		{"typescript", "removed export", "src/index.ts", "export { McpClient } from './clients/mcp-client';", "", "McpClient class"},
+		{"typescript", "added class", "src/errors.ts", "export class ObjectStoreError", "export class NewError extends Error {}\nexport class ObjectStoreError", ""},
+		{
+			"csharp", "renamed parameter", "Clients/McpClient.cs", "public McpClient(string baseUrl",
+			"public McpClient(string url", "required-parameter baseUrl",
+		},
+		{"csharp", "hidden class", "Models/ObjectInfo.cs", "public class", "internal class", "ObjStore.SDK.Models.ObjectInfo class"},
+		{"csharp", "added property", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public int Added { get; set; }", ""},
+	} {
+		t.Run(tc.sdk+", "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, tc.sdk, tc.file, tc.old, tc.text), tc.sdk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile(tc.sdk), lines).Run("../..", false)
+			if tc.incompatible == "" {
+				wantErr(t, err, errUnrecorded.Error())
+				return
+			}
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, tc.incompatible)
+		})
+	}
+}
+
+// sdkEntry holds the file that each reader starts at.
+var sdkEntry = map[string]string{
+	"python": "objstore/a.py", "ruby": "lib/a.rb", "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
+}
+
+// TestSDKForms gives each reader one small source.
+func TestSDKForms(t *testing.T) {
+	for _, tc := range []struct{ sdk, source, want string }{
+		{"python", `
+class A(Base):
+    """Text with def x() and "quotes"."""
+    size: int
+    name: str = Field(
+        ..., description="a (b")
+    note: str = Field(description="no default")
+    tag: str = Field(None)
+    tags: dict = Field(default_factory=dict)
+    _hidden = 1
+
+    @staticmethod
+    async def make(a, *, b, c=1): return a
+
+    def _private(self): pass
+    def call(self, *args, **kw):
+        def inner(): pass
+
+try:
+    import grpc
+    OK = True
+except ImportError:
+    OK = False
+`, `a.A class; a.A extends Base; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: keyword-parameter; a.A.name required-field; a.A.note required-field; a.A.size required-field; a.A.tag field; a.A.tags field; a.OK constant`},
+		{"ruby", `
+# comment
+module M
+  LIMIT = 3
+  class E < StandardError; end
+  class A
+    attr_reader :x,
+                :y
+    def initialize(a, b = {}, c:, d: 1, *r, **o, &blk)
+      if a
+        def_not_a_method
+      end
+    rescue E
+      nil
+    end
+    private
+    def hidden; end
+  end
+end
+`, `M module; M.A class; M.A.initialize method; M.A.initialize.& block; M.A.initialize.* arguments; M.A.initialize.** keywords; M.A.initialize.1 required-parameter a; M.A.initialize.2 parameter b; M.A.initialize.c: required-keyword-parameter; M.A.initialize.d: keyword-parameter; M.A.x reader; M.A.y reader; M.E class; M.E extends StandardError; M.LIMIT constant`},
+		{"rust", `
+//! docs /* nested /* comment */ */
+#[derive(Clone, Debug)]
+pub struct A<'a, T: Copy> { pub x: &'a str, y: char, pub(crate) z: Vec<T>, }
+pub struct Pair(pub u8, u8);
+struct Hidden { x: u8 }
+pub enum E { One, #[error("a")] Two(#[from] Hidden), Three { a: u8 } }
+pub trait T { fn must(&self, n: u8) -> u8; fn may(&self) {} }
+impl<'a, T: Copy> A<'a, T> {
+    pub const MAX: usize = 3;
+    pub async fn go(&mut self, key: impl Into<String>,) -> Result<(), E> { let c = '{'; let s = r#"}""#; }
+    fn no(&self) {}
+}
+impl Hidden { pub fn not_listed(&self) {} }
+impl<'a, T: Copy> Drop for A<'a, T> { fn drop(&mut self) {} }
+#[cfg(test)]
+mod tests { pub fn t() {} }
+`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E.One variant; E.Three variant {a: u8}; E.Two variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
+		{"typescript", `
+import x from 'y';
+export abstract class A extends Error {
+  private readonly p: string = 'a}';
+  protected q = /[/}]/g;
+  static made?: number;
+  constructor(public readonly host: string, private port = 1) { super(); }
+  async go<T>(o: { a: string }, ...rest: T[]): Promise<{ b: T }> { return ` + "`${o.a + '}'}`" + `; }
+  private no(): void {}
+  get v(): string { return ''; }
+}
+export interface I { a: string; b?: number; m(x?: string): void }
+export enum E { X = 'x', Y = 'y' }
+export type U = 'a' | 'b';
+function hidden(): void {}
+export { hidden as shown };
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; E enum; E.X value = 'x'; E.Y value = 'y'; I interface; I.a field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown export`},
+		{"csharp", `
+using System;
+namespace N;
+#region r
+[Obsolete("x]")]
+public sealed class A<T> : IDisposable where T : class
+{
+    private int _x = 1;
+    public const string S = @"a""}";
+    public A(string a = "{") : this(1) { }
+    public T Get<U>(ref U u, int n = 0) => throw new E($"{n:x} {(n > 0 ? "}" : "")}");
+    public T Get() { return default; }
+    public (int A, int B) P { get; private set; } = (1, 2);
+    void IDisposable.Dispose() { }
+    protected virtual void D(params string[] a) { }
+}
+#endregion
+public interface I { int P { get; } void M(string a); }
+public enum E { X, Y = 5 }
+class Hidden { public int Z; }
+`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P required-property int`},
+	} {
+		t.Run(tc.sdk, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{sdkEntry[tc.sdk]: {Data: []byte(tc.source)}}, tc.sdk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			diff := CompareLines(strings.Split(tc.want, "; "), lines)
+			if len(diff.Removed)+len(diff.Changed)+len(diff.Required)+len(diff.Added) > 0 {
+				t.Errorf("the lines differ: %+v", diff)
+			}
+		})
+	}
+}
+
+// TestSDKUnreadable gives each reader forms that it must refuse, because a
+// public name could be in them.
+func TestSDKUnreadable(t *testing.T) {
+	for _, tc := range []struct{ sdk, source, want string }{
+		{"python", "@dataclass\nclass A:\n    x: int\n", "a decorated class"},
+		{"python", "class A:\n    @wrapped\n    def f(self): pass\n", "unknown decorator"},
+		{"python", "class A(_Base):\n    pass\n", "private base _Base"},
+		{"python", "A = namedtuple('A', 'x y')\n", "a type"},
+		{"python", "if X:\n    def f(): pass\n", "unknown form"},
+		{"python", "for x in y: pass\n", "unknown form"},
+		{"python", "class A:\n    x: int = Field(1, alias='y')\n", "a field"},
+		{"python", "def f(a,\n", "has no end"},
+		{"python", "x = '''a\n", "a string has no end"},
+		{"python", "_x = 1\n", "declares no public name"},
+		{"ruby", "class A\n  define_method(:x) { 1 }\nend\n", "unknown form"},
+		{"ruby", "class A\n    def x\n    end\nend\n", "unknown form"},
+		{"ruby", "class A\n  def x\n  end\n", "has no end"},
+		{"ruby", "A = Struct.new(:x)\n", "unknown form"},
+		{"ruby", "class A\n  attr_reader(*NAMES)\nend\n", "unknown form"},
+		{"rust", "make_client!(A);\n", "unknown form"},
+		{"rust", "#[cfg(feature = \"x\")]\npub fn a() {}\n", "a condition"},
+		{"rust", "mod a { pub struct B; }\npub use a::B;\n", "not public"},
+		{"rust", "pub mod a;\n", "src/a.rs"},
+		{"rust", "pub fn a() {\n", "has no end"},
+		{"typescript", "export default class A {}\n", "unknown form"},
+		{"typescript", "export * from 'package';\n", "from the package"},
+		{"typescript", "export { A } from './a';\n", "src/a.ts"},
+		{"typescript", "class B {}\nexport class A extends B {}\n", "base B, which is not exported"},
+		{"typescript", "export const a = 1\nexport const b = 2;\n", "without a semicolon"},
+		{"csharp", "#if NET\npublic class A { }\n#endif\n", "unknown directive"},
+		{"csharp", "public record A(int X);\n", "unknown form"},
+		{"csharp", "public class A(int x) { }\n", "unknown form"},
+		{"csharp", "public class A { public event X Y; }\n", "unknown form"},
+		{"csharp", "public class A { public int this[int i] { get; } }\n", "unknown form"},
+	} {
+		lines, err := SDKAPI(fstest.MapFS{sdkEntry[tc.sdk]: {Data: []byte(tc.source)}}, tc.sdk)
+		if err == nil {
+			t.Errorf("%s: %q is read as %q", tc.sdk, tc.source, lines)
+			continue
+		}
+		wantErr(t, err, errSDKSourceForm.Error())
+		wantErr(t, err, tc.want)
+	}
+}

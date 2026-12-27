@@ -85,6 +85,7 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | Source of the gRPC contract, `api/proto/objstore.proto` | `objstore.proto.sha256` | `TestProto` in `internal/surface` |
 | MCP tools: names, arguments, types, allowed values | `mcp-tools.txt` | `TestMCPTools` in `internal/surface` |
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
+| Client SDKs for Python, Ruby, Rust, TypeScript and C#: public types, functions, methods, fields, parameters | `sdk-<name>.txt` | `TestSDKs` in `internal/surface` |
 | `objstore` command: commands, arguments, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
 
 `TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. After an intended change, write them again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. This also works under the freeze, so review must refuse an incompatible change of these files.
@@ -99,8 +100,24 @@ After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` an
 
 A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. In `api/proto` a method added to a generated interface is an addition, because every new RPC adds one.
 
+`TestSDKs` reads the source of the SDKs, so it needs no other language tool. To record a change of an SDK, run `go test -count=1 -run '^TestSDKs$' ./internal/surface -update`.
+
+| SDK | What is public |
+|---|---|
+| Python | The modules of `objstore` without a leading underscore, and the names that the package itself exports |
+| Ruby | The library in `lib`, without the methods below `private` |
+| Rust | The public modules of the crate, from `src/lib.rs` on |
+| TypeScript | What `src/index.ts` exports |
+| C# | The `public` and `protected` members of the public types |
+
+- A parameter has its position and its name, so a new name or another order is an incompatible change. A new parameter is an addition only if a caller can leave it out. A C# overload has the types of its parameters in its name, so any new parameter there replaces the overload and is incompatible.
+- Rust, TypeScript and C# lines also hold the types.
+- A new method without a body in a Rust trait or in a TypeScript or C# interface is incompatible, because a caller can implement it.
+- The test knows the forms that the SDKs use. It fails with the file and the line at any other form that can declare a public name, for example a new Python decorator or a Rust macro. Then add the form to `internal/surface/sdk.go`, or write the declaration in a known form.
+
 The guards do not see:
 
+- in the SDKs: the code generated from the gRPC contract, default values of parameters, types in Python and Ruby, attributes that a Python method sets on `self`, the C# constructor that a class without one gets, and a new mandatory field of a Rust struct or a TypeScript interface, which counts as an addition;
 - the output of the other `objstore` commands, such as the replication commands, and values that a flag accepts;
 - the results of the MCP tools;
 - a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that;

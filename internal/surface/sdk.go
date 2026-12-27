@@ -1,0 +1,1935 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+var (
+	errSDKSourceForm = errors.New("the public API of the SDK cannot be read")
+	errSDKNoGuard    = errors.New("no guard reads the public API of")
+)
+
+// sdkReaders holds what lists the public API of each SDK that is not written
+// in Go. The file system is the SDK's directory.
+var sdkReaders = map[string]func(fs.FS) []string{
+	"python":     pythonAPI,
+	"ruby":       rubyAPI,
+	"rust":       rustAPI,
+	"typescript": typescriptAPI,
+	"csharp":     csharpAPI,
+}
+
+// SDKFile returns the path of an SDK's baseline from the repository root.
+func SDKFile(name string) string { return "api/surface/sdk-" + name + ".txt" }
+
+// SDKGuard compares the public API of the SDK in api/sdks/<name> with its
+// baseline.
+func SDKGuard(root, name string) (Guard, error) {
+	lines, err := SDKAPI(os.DirFS(filepath.Join(root, sdkDir, name)), name)
+	if err != nil {
+		return Guard{}, err
+	}
+	return LineGuard("public API of the "+name+" SDK", SDKFile(name), lines), nil
+}
+
+// SDKAPI returns the public API of an SDK, read from its source in fsys. It
+// has one sorted line per class, function, method, field and parameter:
+//
+//	rest_client.RestClient.put method
+//	rest_client.RestClient.put.1 required-parameter key
+//
+// A parameter that a caller gives by position has its position in the symbol.
+// The readers know the forms the SDKs use. Any other form in a place that can
+// declare a public name is an error, so no name goes missing unseen.
+func SDKAPI(fsys fs.FS, name string) (lines []string, err error) {
+	read := sdkReaders[name]
+	if read == nil {
+		return nil, fmt.Errorf("%w %s", errSDKNoGuard, name)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			failure, ok := r.(sdkFailure)
+			if !ok {
+				panic(r)
+			}
+			lines, err = nil, fmt.Errorf("%s/%s/%w", sdkDir, name, failure.err)
+		}
+	}()
+	lines = read(fsys)
+	if len(lines) == 0 {
+		sdkFail(".", 0, "it declares no public name")
+	}
+	slices.Sort(lines)
+	return slices.Compact(lines), nil
+}
+
+// sdkFailure carries an error from the depth of a reader to SDKAPI.
+type sdkFailure struct{ err error }
+
+func sdkFail(file string, line int, format string, args ...any) {
+	panic(sdkFailure{fmt.Errorf("%s:%d: %w: %s", file, line, errSDKSourceForm, fmt.Sprintf(format, args...))})
+}
+
+func sdkRead(fsys fs.FS, file string) string {
+	data, err := fs.ReadFile(fsys, file)
+	if err != nil {
+		panic(sdkFailure{fmt.Errorf("%s: %w: %w", file, errSDKSourceForm, err)})
+	}
+	return string(data)
+}
+
+// sdkFiles returns the files with the extension ext below dir, without the
+// directories in skip.
+func sdkFiles(fsys fs.FS, dir, ext string, skip ...string) []string {
+	var files []string
+	err := fs.WalkDir(fsys, dir, func(name string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && slices.Contains(skip, name):
+			return fs.SkipDir
+		case !d.IsDir() && path.Ext(name) == ext:
+			files = append(files, name)
+		}
+		return nil
+	})
+	if err != nil {
+		panic(sdkFailure{fmt.Errorf("%s: %w: %w", dir, errSDKSourceForm, err)})
+	}
+	return files
+}
+
+// sdkLine is one line without the start of its symbol, which is not known
+// while a declaration is read when it can be exported under another name.
+type sdkLine struct{ suffix, kind, detail string }
+
+func (l sdkLine) at(symbol string) string {
+	return strings.TrimSpace(symbol + l.suffix + " " + l.kind + " " + l.detail)
+}
+
+func requiredIf(required bool, kind string) string {
+	if required {
+		return requiredPrefix + kind
+	}
+	return kind
+}
+
+// The lexer.
+
+type language int
+
+const (
+	python language = iota
+	ruby
+	rust
+	typescript
+	csharp
+)
+
+type sdkToken struct {
+	text      string
+	line, col int
+	// quoted is set for a string or character literal.
+	quoted bool
+}
+
+func (t sdkToken) word() bool {
+	r, _ := utf8.DecodeRuneInString(t.text)
+	return t.quoted || isWordRune(r) || r == '\'' || r == '$'
+}
+
+func isWordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+type lexer struct {
+	file, src string
+	lang      language
+	tokens    []sdkToken
+}
+
+var (
+	rustRaw      = regexp.MustCompile(`^b?r(#*)"`)
+	csharpString = regexp.MustCompile(`^[$@]*"`)
+	csharpIgnore = regexp.MustCompile(`^#(region|endregion|pragma|nullable)\b`)
+	operators    = []string{"...", "=>", "->", "::", "**"}
+)
+
+func (x *lexer) line(at int) int { return strings.Count(x.src[:at], "\n") + 1 }
+
+func (x *lexer) unended(at int, what string) {
+	sdkFail(x.file, x.line(at), "a %s has no end", what)
+}
+
+// lex splits src into tokens and drops the comments.
+func lex(file, src string, lang language) []sdkToken {
+	x := &lexer{file: file, src: src, lang: lang}
+	line, lineStart := 1, 0
+	for i := 0; i < len(src); {
+		end := x.comment(i)
+		quoted := false
+		if end == i {
+			end = x.literal(i)
+			quoted = end > i
+		}
+		if end == i {
+			end = x.plain(i)
+		}
+		text := src[i:end]
+		if quoted || (!x.isComment(i) && strings.TrimSpace(text) != "") {
+			x.tokens = append(x.tokens, sdkToken{text: text, line: line, col: i - lineStart, quoted: quoted})
+		}
+		if n := strings.Count(text, "\n"); n > 0 {
+			line += n
+			lineStart = i + strings.LastIndexByte(text, '\n') + 1
+		}
+		i = end
+	}
+	return x.tokens
+}
+
+func (x *lexer) isComment(i int) bool { return x.comment(i) > i }
+
+// comment returns the end of the comment at i, or i.
+func (x *lexer) comment(i int) int {
+	rest := x.src[i:]
+	toLineEnd := func() int {
+		if n := strings.IndexByte(rest, '\n'); n >= 0 {
+			return i + n
+		}
+		return len(x.src)
+	}
+	switch x.lang {
+	case python, ruby:
+		if rest[0] == '#' {
+			return toLineEnd()
+		}
+		return i
+	case csharp:
+		if rest[0] == '#' {
+			if !csharpIgnore.MatchString(rest) {
+				sdkFail(x.file, x.line(i), "unknown directive %q", x.src[i:toLineEnd()])
+			}
+			return toLineEnd()
+		}
+	case rust, typescript:
+	}
+	if strings.HasPrefix(rest, "//") {
+		return toLineEnd()
+	}
+	if !strings.HasPrefix(rest, "/*") {
+		return i
+	}
+	depth := 0
+	for j := i; j < len(x.src)-1; j++ {
+		switch {
+		case x.src[j:j+2] == "/*" && (depth == 0 || x.lang == rust):
+			depth++
+			j++
+		case x.src[j:j+2] == "*/":
+			depth--
+			j++
+			if depth == 0 {
+				return j + 1
+			}
+		}
+	}
+	x.unended(i, "comment")
+	return i
+}
+
+// literal returns the end of the string, character or pattern at i, or i.
+func (x *lexer) literal(i int) int {
+	rest := x.src[i:]
+	c := rest[0]
+	afterWord := i > 0 && isWordRune(rune(x.src[i-1]))
+	switch x.lang {
+	case python:
+		if c == '"' || c == '\'' {
+			if triple := strings.Repeat(string(c), 3); strings.HasPrefix(rest, triple) {
+				return x.quoted(i, 3, triple, true, "")
+			}
+			return x.quoted(i, 1, string(c), false, "")
+		}
+	case ruby:
+		if c == '"' {
+			return x.quoted(i, 1, `"`, false, "#{")
+		}
+		if c == '\'' {
+			return x.quoted(i, 1, "'", false, "")
+		}
+	case rust:
+		if m := rustRaw.FindStringSubmatch(rest); m != nil && !afterWord {
+			return x.verbatim(i, len(m[0]), `"`+m[1])
+		}
+		if c == '"' {
+			return x.quoted(i, 1, `"`, true, "")
+		}
+		if c == '\'' {
+			_, size := utf8.DecodeRuneInString(rest[1:])
+			if strings.HasPrefix(rest[1:], `\`) || strings.HasPrefix(rest[1+size:], "'") {
+				return x.quoted(i, 1, "'", false, "")
+			}
+		}
+	case typescript:
+		switch c {
+		case '"', '\'':
+			return x.quoted(i, 1, string(c), false, "")
+		case '`':
+			return x.quoted(i, 1, "`", true, "${")
+		case '/':
+			if x.patternCanStart() {
+				return x.pattern(i)
+			}
+		}
+	case csharp:
+		if c == '\'' {
+			return x.quoted(i, 1, "'", false, "")
+		}
+		prefix := csharpString.FindString(rest)
+		hole := ""
+		if strings.Contains(prefix, "$") {
+			hole = "{"
+		}
+		switch {
+		case prefix == "":
+		case strings.HasPrefix(rest[len(prefix)-1:], `"""`):
+			return x.verbatim(i, len(prefix)+2, `"""`)
+		case strings.Contains(prefix, "@") && hole != "":
+			sdkFail(x.file, x.line(i), "a verbatim string with values")
+		case strings.Contains(prefix, "@"):
+			end := x.verbatim(i, len(prefix), `"`)
+			for strings.HasPrefix(x.src[end:], `"`) { // "" stands for one quote
+				end = x.verbatim(end, 1, `"`)
+			}
+			return end
+		default:
+			return x.quoted(i, len(prefix), `"`, false, hole)
+		}
+	}
+	return i
+}
+
+func (x *lexer) verbatim(i, open int, end string) int {
+	n := strings.Index(x.src[i+open:], end)
+	if n < 0 {
+		x.unended(i, "string")
+	}
+	return i + open + n + len(end)
+}
+
+// quoted returns the end of a string with escapes. hole starts a value inside
+// the string, which ends at the matching brace and can hold strings itself.
+func (x *lexer) quoted(i, open int, end string, lines bool, hole string) int {
+	for j := i + open; j < len(x.src); {
+		rest := x.src[j:]
+		switch {
+		case rest[0] == '\\':
+			j += 2
+		case strings.HasPrefix(rest, end):
+			return j + len(end)
+		case hole == "{" && strings.HasPrefix(rest, "{{"):
+			j += 2
+		case hole != "" && strings.HasPrefix(rest, hole):
+			j = x.value(j + len(hole))
+		case rest[0] == '\n' && !lines:
+			x.unended(i, "string")
+		default:
+			j++
+		}
+	}
+	x.unended(i, "string")
+	return i
+}
+
+func (x *lexer) value(i int) int {
+	for j := i; j < len(x.src); {
+		if end := x.literal(j); end > j {
+			j = end
+			continue
+		}
+		switch x.src[j] {
+		case '}':
+			return j + 1
+		case '{':
+			j = x.value(j + 1)
+		default:
+			j++
+		}
+	}
+	x.unended(i, "value in a string")
+	return i
+}
+
+// patternCanStart tells a regular expression from a division.
+func (x *lexer) patternCanStart() bool {
+	if len(x.tokens) == 0 {
+		return true
+	}
+	last := x.tokens[len(x.tokens)-1]
+	return last.text == "return" || !last.word() && !slices.Contains([]string{")", "]", "}"}, last.text)
+}
+
+func (x *lexer) pattern(i int) int {
+	class := false
+	for j := i + 1; j < len(x.src) && x.src[j] != '\n'; j++ {
+		switch x.src[j] {
+		case '\\':
+			j++
+		case '[':
+			class = true
+		case ']':
+			class = false
+		case '/':
+			if !class {
+				return j + 1
+			}
+		}
+	}
+	x.unended(i, "regular expression")
+	return i
+}
+
+// plain returns the end of the word, space or operator at i.
+func (x *lexer) plain(i int) int {
+	rest := x.src[i:]
+	r, size := utf8.DecodeRuneInString(rest)
+	start := 0
+	if x.lang == rust && r == '\'' || x.lang == typescript && r == '$' { // a lifetime, a name
+		start = size
+	}
+	word := func(r rune) bool { return isWordRune(r) || x.lang == typescript && r == '$' }
+	if start > 0 || word(r) {
+		if n := strings.IndexFunc(rest[start:], func(r rune) bool { return !word(r) }); n >= 0 {
+			return i + start + max(n, 1-start)
+		}
+		return len(x.src)
+	}
+	for _, op := range operators {
+		if strings.HasPrefix(rest, op) {
+			return i + len(op)
+		}
+	}
+	return i + size
+}
+
+// The token reader, shared by the languages.
+
+type sdkReader struct {
+	file   string
+	lang   language
+	tokens []sdkToken
+}
+
+func newReader(fsys fs.FS, file string, lang language) *sdkReader {
+	return &sdkReader{file: file, lang: lang, tokens: lex(file, sdkRead(fsys, file), lang)}
+}
+
+func (r *sdkReader) inside(tokens []sdkToken) *sdkReader {
+	return &sdkReader{file: r.file, lang: r.lang, tokens: tokens}
+}
+
+func (r *sdkReader) done() bool { return len(r.tokens) == 0 }
+
+func (r *sdkReader) peek() string {
+	if r.done() {
+		return ""
+	}
+	return r.tokens[0].text
+}
+
+func (r *sdkReader) next() string {
+	if r.done() {
+		sdkFail(r.file, 0, "a declaration has no end")
+	}
+	text := r.tokens[0].text
+	r.tokens = r.tokens[1:]
+	return text
+}
+
+func (r *sdkReader) fail(what string) {
+	line := 0
+	if !r.done() {
+		line = r.tokens[0].line
+	}
+	sdkFail(r.file, line, "unknown form of %s at %q", what, r.peek())
+}
+
+func (r *sdkReader) accept(text string) bool {
+	if r.done() || r.tokens[0].quoted || r.peek() != text {
+		return false
+	}
+	r.next()
+	return true
+}
+
+func (r *sdkReader) expect(text, what string) {
+	if !r.accept(text) {
+		r.fail(what)
+	}
+}
+
+func (r *sdkReader) name(what string) string {
+	if r.done() || r.tokens[0].quoted || !r.tokens[0].word() {
+		r.fail(what)
+	}
+	return r.next()
+}
+
+func (r *sdkReader) end(what string) {
+	if !r.done() {
+		r.fail(what)
+	}
+}
+
+var closers = map[string]string{"(": ")", "[": "]", "{": "}", "<": ">"}
+
+// group takes the bracketed tokens at the start and returns what is inside.
+func (r *sdkReader) group(what string) []sdkToken {
+	if r.done() || closers[r.peek()] == "" || r.tokens[0].quoted {
+		r.fail(what)
+	}
+	n := r.match(0, r.peek() == "<")
+	inside := r.tokens[1:n]
+	r.tokens = r.tokens[n+1:]
+	return inside
+}
+
+// match returns the index of the bracket that closes the one at from.
+func (r *sdkReader) match(from int, angles bool) int {
+	var open []string
+	for i := from; i < len(r.tokens); i++ {
+		t := r.tokens[i]
+		switch {
+		case t.quoted, !angles && (t.text == "<" || t.text == ">"):
+		case closers[t.text] != "":
+			open = append(open, closers[t.text])
+		case slices.Contains([]string{")", "]", "}", ">"}, t.text):
+			if t.text != open[len(open)-1] {
+				sdkFail(r.file, t.line, "the bracket %q closes nothing", t.text)
+			}
+			open = open[:len(open)-1]
+			if len(open) == 0 {
+				return i
+			}
+		}
+	}
+	sdkFail(r.file, r.tokens[from].line, "the bracket %q has no end", r.tokens[from].text)
+	return 0
+}
+
+// until takes the tokens before the first of stops outside brackets. In
+// TypeScript a brace that follows one of these tokens starts a type, not a
+// body.
+func (r *sdkReader) until(angles bool, stops ...string) []sdkToken {
+	for i := 0; i < len(r.tokens); i++ {
+		t := r.tokens[i]
+		if t.quoted {
+			continue
+		}
+		objectType := r.lang == typescript && t.text == "{" && i > 0 &&
+			slices.Contains([]string{":", "|", "&", "=>", "=", ","}, r.tokens[i-1].text)
+		if !objectType && slices.Contains(stops, t.text) {
+			taken := r.tokens[:i]
+			r.tokens = r.tokens[i:]
+			return taken
+		}
+		if closers[t.text] != "" && (angles || t.text != "<") {
+			i = r.match(i, angles)
+		}
+	}
+	taken := r.tokens
+	r.tokens = nil
+	return taken
+}
+
+// split cuts tokens at each separator outside brackets.
+func (r *sdkReader) split(tokens []sdkToken, separator string) []*sdkReader {
+	var parts []*sdkReader
+	in := r.inside(tokens)
+	for !in.done() {
+		part := in.until(true, separator)
+		if len(part) == 0 {
+			in.fail("a list")
+		}
+		parts = append(parts, r.inside(part))
+		in.accept(separator)
+	}
+	return parts
+}
+
+// typeText writes tokens in one way, whatever the line breaks and spaces in
+// the source are.
+func typeText(tokens []sdkToken) string {
+	var b strings.Builder
+	is := func(t sdkToken, texts ...string) bool { return !t.quoted && slices.Contains(texts, t.text) }
+	var last sdkToken
+	for i, t := range tokens {
+		if t.text == "," && (i+1 == len(tokens) || is(tokens[i+1], ")", "]", "}", ">")) {
+			continue
+		}
+		operator := is(t, "|", "=>", "->", "=", "+") || is(last, "|", "=>", "->", "=", "+", ",", ":", ";")
+		words := t.word() && last.text != "" && (last.word() || is(last, ")", "]", "}", ">", "?"))
+		if b.Len() > 0 && (operator || words) {
+			b.WriteByte(' ')
+		}
+		b.WriteString(t.text)
+		last = t
+	}
+	return b.String()
+}
+
+// Python.
+
+// pythonAPI lists every module of the package without a leading underscore,
+// and the names the package itself exports. The generated code in proto is
+// covered by the guard of the gRPC contract.
+func pythonAPI(fsys fs.FS) []string {
+	var lines []string
+	for _, file := range sdkFiles(fsys, "objstore", ".py", "objstore/proto") {
+		module := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(file, "objstore/"), ".py"), "/", ".")
+		p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file))}
+		switch {
+		case module == "__init__":
+			p.exports()
+		case strings.HasPrefix(module, "_"):
+			continue
+		default:
+			p.block(module+".", 0, pythonModule)
+		}
+		lines = append(lines, p.out...)
+	}
+	return lines
+}
+
+type pythonScope int
+
+const (
+	pythonModule pythonScope = iota
+	pythonClass
+	pythonEnum
+	// pythonBranch is the body of a try or if statement.
+	pythonBranch
+)
+
+// pythonTypeCall matches a call that makes a class, whose names are values.
+var pythonTypeCall = regexp.MustCompile(`^([\w.]+\.)?(namedtuple|NamedTuple|TypedDict|Enum|type|make_dataclass|create_model)\(`)
+
+type pythonReader struct {
+	file  string
+	lines []*sdkReader
+	out   []string
+}
+
+// pythonLines joins the tokens of each logical line.
+func pythonLines(file, src string) []*sdkReader {
+	var lines []*sdkReader
+	r := &sdkReader{file: file, lang: python, tokens: lex(file, src, python)}
+	for !r.done() {
+		n := 0
+		for {
+			if t := r.tokens[n]; !t.quoted && slices.Contains([]string{"(", "[", "{"}, t.text) {
+				n = r.match(n, false)
+			}
+			last := r.tokens[n]
+			n++
+			lastLine := last.line + strings.Count(last.text, "\n")
+			if n == len(r.tokens) || last.text != `\` && r.tokens[n].line > lastLine {
+				break
+			}
+		}
+		lines = append(lines, r.inside(r.tokens[:n]))
+		r.tokens = r.tokens[n:]
+	}
+	return lines
+}
+
+func (p *pythonReader) add(format string, args ...any) {
+	p.out = append(p.out, strings.TrimSpace(fmt.Sprintf(format, args...)))
+}
+
+// exports reads __init__.py, where only imports from the package export names.
+func (p *pythonReader) exports() {
+	for _, l := range p.lines {
+		switch {
+		case l.tokens[0].quoted:
+		case l.accept("from"):
+			l.until(false, "import")
+			l.expect("import", "an import")
+			names := l.tokens
+			if l.peek() == "(" {
+				names = l.group("an import")
+				l.end("an import")
+			}
+			for _, name := range l.split(names, ",") {
+				exported := name.name("an import")
+				if name.accept("as") {
+					exported = name.name("an import")
+				}
+				name.end("an import")
+				p.add("%s export", exported)
+			}
+		case l.peek() == "__all__" || l.peek() == "__version__":
+		default:
+			l.fail("an export")
+		}
+	}
+}
+
+func pythonPrivate(name string) bool {
+	return strings.HasPrefix(name, "_") && !(strings.HasPrefix(name, "__") && strings.HasSuffix(name, "__"))
+}
+
+// skipBody drops the lines that belong to a statement at indent.
+func (p *pythonReader) skipBody(indent int) {
+	for len(p.lines) > 0 && p.lines[0].tokens[0].col > indent {
+		p.lines = p.lines[1:]
+	}
+}
+
+func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
+	var decorators []string
+	for len(p.lines) > 0 {
+		l := p.lines[0]
+		switch col := l.tokens[0].col; {
+		case col < indent:
+			return
+		case col > indent:
+			l.fail("an indented line")
+		}
+		p.lines = p.lines[1:]
+		declares := scope != pythonBranch
+		switch first := l.peek(); {
+		case l.tokens[0].quoted, first == "import", first == "from", first == "pass", first == "...":
+		case first == "@" && declares:
+			l.next()
+			decorators = append(decorators, typeText(l.until(false, "(")))
+			continue
+		case first == "class" && declares:
+			if decorators != nil {
+				l.fail("a decorated class")
+			}
+			p.class(prefix, indent, l)
+		case (first == "def" || first == "async") && declares:
+			p.function(prefix, scope, decorators, l)
+			p.skipBody(indent)
+		case slices.Contains([]string{"try", "except", "else", "finally", "if"}, first) &&
+			(scope == pythonModule || scope == pythonBranch):
+			if len(p.lines) == 0 || p.lines[0].tokens[0].col <= indent {
+				l.fail("a branch")
+			}
+			p.block(prefix, p.lines[0].tokens[0].col, pythonBranch)
+		default:
+			p.assignment(prefix, scope, l)
+		}
+		decorators = nil
+	}
+}
+
+func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
+	l.next()
+	name := l.name("a class")
+	var bases []string
+	if l.peek() == "(" {
+		for _, base := range l.split(l.group("a class"), ",") {
+			bases = append(bases, typeText(base.tokens))
+		}
+	}
+	if l.peek() != ":" {
+		l.fail("a class")
+	}
+	if pythonPrivate(name) {
+		p.skipBody(indent)
+		return
+	}
+	p.add("%s%s class", prefix, name)
+	for _, base := range bases {
+		if pythonPrivate(base[strings.LastIndexByte(base, '.')+1:]) {
+			sdkFail(p.file, l.tokens[0].line, "the public class %s has the private base %s", name, base)
+		}
+		p.add("%s%s extends %s", prefix, name, base)
+	}
+	l.next()
+	if !l.done() { // the body is on the same line
+		if l.peek() != "pass" && l.peek() != "..." {
+			l.fail("a class body")
+		}
+		return
+	}
+	if len(p.lines) == 0 || p.lines[0].tokens[0].col <= indent {
+		l.fail("a class body")
+	}
+	scope := pythonClass
+	if slices.Contains(bases, "Enum") {
+		scope = pythonEnum
+	}
+	p.block(prefix+name+".", p.lines[0].tokens[0].col, scope)
+}
+
+func (p *pythonReader) function(prefix string, scope pythonScope, decorators []string, l *sdkReader) {
+	kind := "function"
+	if scope != pythonModule {
+		kind = "method"
+	}
+	receiver := scope != pythonModule
+	async := l.accept("async")
+	l.expect("def", "a function")
+	name := l.name("a function")
+	for _, decorator := range decorators {
+		switch decorator {
+		case "retry", "model_validator", "field_validator": // they keep the parameters
+		case "property":
+			kind = "property"
+		case "staticmethod":
+			kind, receiver = "static-method", false
+		case "classmethod":
+			kind = "class-method"
+		case name + ".setter":
+			kind = "setter"
+		default:
+			sdkFail(p.file, l.tokens[0].line, "unknown decorator %q", decorator)
+		}
+	}
+	if async {
+		kind = "async-" + kind
+	}
+	parameters := l.split(l.group("a function"), ",")
+	if pythonPrivate(name) {
+		return
+	}
+	symbol := prefix + name
+	p.add("%s %s", symbol, kind)
+	if receiver {
+		if len(parameters) == 0 {
+			l.fail("a method without self")
+		}
+		parameters = parameters[1:]
+	}
+	position, keywordOnly := 0, false
+	for _, param := range parameters {
+		switch {
+		case param.accept("**"):
+			p.add("%s.** keywords", symbol)
+			continue
+		case param.accept("*"):
+			keywordOnly = true
+			if !param.done() {
+				p.add("%s.* arguments", symbol)
+			}
+			continue
+		}
+		name := param.name("a parameter")
+		if param.accept(":") {
+			param.until(false, "=")
+		}
+		required := !param.accept("=")
+		if required {
+			param.end("a parameter")
+		}
+		if keywordOnly {
+			p.add("%s.%s: %s", symbol, name, requiredIf(required, "keyword-parameter"))
+			continue
+		}
+		position++
+		p.add("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name)
+	}
+}
+
+// assignment reads a constant, an enum value or a field. A field of a model
+// is also a keyword of its constructor.
+func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader) {
+	name := l.name("a statement")
+	annotated := l.accept(":")
+	if annotated {
+		l.until(false, "=")
+	}
+	assigned := l.accept("=")
+	if !annotated && !assigned {
+		l.fail("a statement")
+	}
+	required := !assigned
+	value := typeText(l.tokens)
+	if !pythonPrivate(name) && pythonTypeCall.MatchString(value) {
+		l.fail("a type")
+	}
+	if l.accept("Field") {
+		arguments := l.split(l.group("a field"), ",")
+		required = true
+		for i, argument := range arguments {
+			keyword := len(argument.tokens) > 1 && argument.tokens[1].text == "="
+			switch {
+			case keyword && strings.HasSuffix(argument.peek(), "alias"):
+				argument.fail("a field")
+			case keyword && strings.HasPrefix(argument.peek(), "default"), i == 0 && !keyword:
+				required = argument.peek() == "..."
+			}
+		}
+	}
+	switch {
+	case pythonPrivate(name):
+	case scope == pythonEnum:
+		p.add("%s%s value %s", prefix, name, value)
+	case scope == pythonClass && annotated:
+		p.add("%s%s %s", prefix, name, requiredIf(required, "field"))
+	default:
+		p.add("%s%s constant", prefix, name)
+	}
+}
+
+// Ruby.
+
+var (
+	rubyScope     = regexp.MustCompile(`^(class|module)\s+([A-Z]\w*)(?:\s*<\s*([A-Z][\w:]*))?(\s*;\s*end)?$`)
+	rubyMethod    = regexp.MustCompile(`^def\s+((?:self\.)?[A-Za-z_]\w*[?!=]?|(?:self\.)?(?:\[\]=?|==|<=>))\s*(\(.*\))?(\s*;\s*end)?$`)
+	rubyConstant  = regexp.MustCompile(`^([A-Z]\w*)\s*=[^=]`)
+	rubyTypeCall  = regexp.MustCompile(`=\s*(Struct|Class|Module|Data)\.(new|define)\b`)
+	rubyAttribute = regexp.MustCompile(`^attr_(accessor|reader|writer)\s+(.+)$`)
+	rubyMixin     = regexp.MustCompile(`^(include|extend|prepend)\s+([A-Z][\w:]*)$`)
+	rubyAlias     = regexp.MustCompile(`^alias(?:_method)?\s+:?([\w?!]+),?\s+:?([\w?!]+)$`)
+	rubyRequire   = regexp.MustCompile(`^require(_relative)?\s+"[^"]+"$`)
+	rubyClause    = regexp.MustCompile(`^(rescue|ensure|else)\b`)
+)
+
+type rubyBlock struct {
+	prefix  string
+	indent  int
+	private bool
+	// method is set for the body of a method, which declares nothing.
+	method bool
+}
+
+// rubyAPI lists the library without its generated code in proto. The source
+// is read by its indentation: a declaration ends at the "end" below its first
+// letter, and a class has its members two spaces deeper.
+func rubyAPI(fsys fs.FS) []string {
+	var lines []string
+	for _, file := range sdkFiles(fsys, "lib", ".rb", "lib/objstore/proto") {
+		lines = append(lines, rubyFile(file, sdkRead(fsys, file))...)
+	}
+	return lines
+}
+
+func rubyFile(file, src string) []string {
+	var out []string
+	add := func(format string, args ...any) { out = append(out, strings.TrimSpace(fmt.Sprintf(format, args...))) }
+	blocks := []rubyBlock{{indent: -2}}
+	raw := strings.Split(src, "\n")
+	for i := 0; i < len(raw); i++ {
+		number := i + 1
+		text := strings.TrimSpace(raw[i])
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		indent := len(raw[i]) - len(strings.TrimLeft(raw[i], " "))
+		block := &blocks[len(blocks)-1]
+		if indent == block.indent && text == "end" {
+			blocks = blocks[:len(blocks)-1]
+			continue
+		}
+		if block.method {
+			if indent <= block.indent && !(indent == block.indent && rubyClause.MatchString(text)) {
+				sdkFail(file, number, "a method has no end before %q", text)
+			}
+			continue
+		}
+		if indent != block.indent+2 {
+			sdkFail(file, number, "unknown form at %q", text)
+		}
+		// A declaration goes on while a bracket is open or a comma ends the line.
+		tokens := lex(file, text, ruby)
+		for rubyContinues(tokens) {
+			i++
+			if i == len(raw) {
+				sdkFail(file, number, "a declaration has no end")
+			}
+			text += " " + strings.TrimSpace(raw[i])
+			tokens = append(tokens, lex(file, strings.TrimSpace(raw[i]), ruby)...)
+		}
+		public := !block.private
+		if m := rubyScope.FindStringSubmatch(text); m != nil {
+			symbol := block.prefix + m[2]
+			add("%s %s", symbol, m[1])
+			if m[3] != "" {
+				add("%s extends %s", symbol, m[3])
+			}
+			if m[4] == "" {
+				blocks = append(blocks, rubyBlock{prefix: symbol + ".", indent: indent})
+			}
+		} else if text == "class << self" {
+			blocks = append(blocks, rubyBlock{prefix: block.prefix + "self.", indent: indent})
+		} else if m := rubyMethod.FindStringSubmatch(text); m != nil {
+			// "private" does not hide a method defined on self.
+			if public || strings.HasPrefix(m[1], "self.") {
+				symbol := block.prefix + m[1]
+				add("%s method", symbol)
+				if m[2] != "" {
+					out = append(out, rubyParameters(file, number, symbol, m[2])...)
+				}
+			}
+			if m[3] == "" {
+				blocks = append(blocks, rubyBlock{indent: indent, method: true})
+			}
+		} else if m := rubyAttribute.FindStringSubmatch(text); m != nil {
+			for name := range strings.SplitSeq(m[2], ",") {
+				name, ok := strings.CutPrefix(strings.TrimSpace(name), ":")
+				if !ok {
+					sdkFail(file, number, "unknown form of an attribute at %q", text)
+				}
+				if public && m[1] != "writer" {
+					add("%s%s reader", block.prefix, name)
+				}
+				if public && m[1] != "reader" {
+					add("%s%s= writer", block.prefix, name)
+				}
+			}
+		} else if m := rubyMixin.FindStringSubmatch(text); m != nil {
+			add("%s %s %s", strings.TrimSuffix(block.prefix, "."), m[1], m[2])
+		} else if m := rubyConstant.FindStringSubmatch(text); m != nil && !rubyTypeCall.MatchString(text) {
+			add("%s%s constant", block.prefix, m[1])
+		} else if m := rubyAlias.FindStringSubmatch(text); m != nil {
+			if public {
+				add("%s%s alias %s", block.prefix, m[1], m[2])
+			}
+		} else if text == "private" || text == "protected" || text == "public" {
+			block.private = text != "public"
+		} else if !rubyRequire.MatchString(text) {
+			sdkFail(file, number, "unknown form at %q", text)
+		}
+	}
+	if len(blocks) != 1 {
+		sdkFail(file, len(raw), "a declaration has no end")
+	}
+	return out
+}
+
+func rubyContinues(tokens []sdkToken) bool {
+	depth := 0
+	for _, t := range tokens {
+		switch {
+		case t.quoted:
+		case t.text == "(" || t.text == "[" || t.text == "{":
+			depth++
+		case t.text == ")" || t.text == "]" || t.text == "}":
+			depth--
+		}
+	}
+	return depth > 0 || len(tokens) > 0 && tokens[len(tokens)-1].text == ","
+}
+
+func rubyParameters(file string, line int, symbol, text string) []string {
+	var out []string
+	r := &sdkReader{file: file, lang: ruby, tokens: lex(file, text, ruby)}
+	for i := range r.tokens {
+		r.tokens[i].line = line
+	}
+	position := 0
+	for _, param := range r.split(r.group("parameters"), ",") {
+		switch {
+		case param.accept("**"):
+			out = append(out, symbol+".** keywords")
+		case param.accept("*"):
+			out = append(out, symbol+".* arguments")
+		case param.accept("&"):
+			out = append(out, symbol+".& block")
+		default:
+			name := param.name("a parameter")
+			switch {
+			case param.accept(":"):
+				out = append(out, fmt.Sprintf("%s.%s: %s", symbol, name, requiredIf(param.done(), "keyword-parameter")))
+			default:
+				position++
+				required := !param.accept("=")
+				if required {
+					param.end("a parameter")
+				}
+				out = append(out, fmt.Sprintf("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name))
+			}
+		}
+	}
+	return out
+}
+
+// Rust.
+
+// rustAPI lists the public modules of the crate, from src/lib.rs on.
+func rustAPI(fsys fs.FS) []string {
+	c := &rustCrate{fsys: fsys, types: map[string][]string{}}
+	c.items(newReader(fsys, "src/lib.rs", rust), "")
+	// An impl block can be in another module than its type.
+	for _, m := range c.members {
+		switch symbols := c.types[m.owner]; {
+		case len(symbols) == 0: // a private type
+		case len(symbols) > 1:
+			sdkFail(m.file, m.line, "%q names the types %s", m.owner, strings.Join(symbols, " and "))
+		default:
+			c.out = append(c.out, m.at(symbols[0]))
+		}
+	}
+	return c.out
+}
+
+type rustCrate struct {
+	fsys fs.FS
+	out  []string
+	// types holds the symbols of the public types by their last name.
+	types   map[string][]string
+	members []rustMember
+}
+
+type rustMember struct {
+	sdkLine
+	owner, file string
+	line        int
+}
+
+type rustAttributes struct {
+	test    bool
+	exports bool
+	derives []string
+}
+
+func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
+	var a rustAttributes
+	for r.accept("#") {
+		r.accept("!")
+		in := r.inside(r.group("an attribute"))
+		switch in.peek() {
+		case "cfg":
+			in.next()
+			if typeText(in.tokens) != "(test)" {
+				in.fail("a condition")
+			}
+			a.test = true
+		case "derive":
+			in.next()
+			for _, d := range in.split(in.group("a derive"), ",") {
+				a.derives = append(a.derives, typeText(d.tokens))
+			}
+		case "macro_export":
+			a.exports = true
+		}
+	}
+	return a
+}
+
+// skip drops the rest of an item: its body, or the text to the semicolon.
+func (r *sdkReader) skip() {
+	r.until(false, "{", ";")
+	if !r.accept(";") {
+		r.group("a body")
+	}
+}
+
+func (c *rustCrate) add(symbol, kind, detail string) {
+	c.out = append(c.out, sdkLine{"", kind, detail}.at(symbol))
+}
+
+func (c *rustCrate) items(r *sdkReader, prefix string) {
+	for !r.done() {
+		a := c.attributes(r)
+		if r.done() {
+			return // attributes of the module itself
+		}
+		public := r.accept("pub")
+		if public && r.peek() == "(" { // pub(crate)
+			r.group("a visibility")
+			public = false
+		}
+		public = public && !a.test
+		switch item := r.peek(); item {
+		case "impl":
+			r.next()
+			c.impl(r, a.test)
+		case "use", "type", "static":
+			r.next()
+			c.simple(r, prefix, item, public)
+		case "mod":
+			r.next()
+			c.module(r, prefix, public)
+		case "struct", "enum", "trait":
+			r.next()
+			if !public {
+				r.skip()
+				continue
+			}
+			c.typeItem(r, prefix, item, a)
+		case "macro_rules":
+			if a.exports {
+				r.fail("an item")
+			}
+			r.skip()
+		case "const", "async", "unsafe", "fn", "extern":
+			if item == "const" && len(r.tokens) > 2 && r.tokens[2].text == ":" {
+				r.next()
+				c.simple(r, prefix, item, public)
+				continue
+			}
+			lines := c.function(r, "function")
+			if public {
+				for _, l := range lines {
+					c.out = append(c.out, l.at(prefix))
+				}
+			}
+		default:
+			r.fail("an item")
+		}
+	}
+}
+
+func (c *rustCrate) simple(r *sdkReader, prefix, item string, public bool) {
+	tokens := r.until(false, ";")
+	r.expect(";", "an item")
+	if !public {
+		return
+	}
+	in := r.inside(tokens)
+	switch item {
+	case "use":
+		from := typeText(in.until(false, "{", "*", "as"))
+		// The members of a type are listed at its module, so it must be public.
+		module := strings.TrimPrefix(from[:max(strings.LastIndex(from, "::"), 0)], "crate::")
+		if !slices.ContainsFunc(c.out, func(l string) bool {
+			return l == strings.ReplaceAll(module, "::", ".")+" module"
+		}) {
+			sdkFail(r.file, tokens[0].line, "%q is exported from a module that is not public", from)
+		}
+		switch {
+		case in.accept("*"):
+			c.add(prefix+from+"*", "use", "")
+		case in.peek() == "{":
+			for _, name := range in.split(in.group("a use"), ",") {
+				if len(name.tokens) != 1 {
+					name.fail("a use")
+				}
+				c.add(prefix+name.peek(), "use", from+name.peek())
+			}
+		case in.accept("as"):
+			c.add(prefix+in.name("a use"), "use", from)
+		default:
+			c.add(prefix+from[strings.LastIndex(from, ":")+1:], "use", from)
+		}
+		in.end("a use")
+	case "type":
+		name := in.name("a type")
+		c.add(prefix+name, "type", typeText(in.tokens))
+	default:
+		name := in.name("a constant")
+		in.expect(":", "a constant")
+		c.add(prefix+name, item, typeText(in.until(true, "=")))
+	}
+}
+
+func (c *rustCrate) module(r *sdkReader, prefix string, public bool) {
+	name := r.name("a module")
+	symbol := prefix + name
+	if r.accept(";") {
+		if !public {
+			// Its impl blocks still count.
+			hidden := &rustCrate{fsys: c.fsys, types: map[string][]string{}}
+			hidden.items(newReader(c.fsys, "src/"+strings.ReplaceAll(symbol, ".", "/")+".rs", rust), symbol+".")
+			c.members = append(c.members, hidden.members...)
+			return
+		}
+		c.add(symbol, "module", "")
+		c.items(newReader(c.fsys, "src/"+strings.ReplaceAll(symbol, ".", "/")+".rs", rust), symbol+".")
+		return
+	}
+	in := r.inside(r.group("a module"))
+	switch {
+	case !public:
+	case in.peek() == "include": // generated from the gRPC contract
+		c.add(symbol, "generated-module", "")
+	default:
+		c.add(symbol, "module", "")
+		c.items(in, symbol+".")
+	}
+}
+
+func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes) {
+	name := r.name("a type")
+	symbol := prefix + name
+	c.types[name] = append(c.types[name], symbol)
+	head := typeText(r.until(true, "{", "(", ";"))
+	c.add(symbol, item, head)
+	for _, derive := range a.derives {
+		c.add(symbol, "derives", derive)
+	}
+	if r.accept(";") {
+		return
+	}
+	tuple := r.peek() == "("
+	body := r.group("a type")
+	if tuple {
+		r.expect(";", "a tuple type")
+	}
+	if item == "trait" {
+		in := r.inside(body)
+		for !in.done() {
+			c.attributes(in)
+			for _, l := range c.function(in, "method") {
+				c.out = append(c.out, l.at(symbol+"."))
+			}
+		}
+		return
+	}
+	for i, member := range r.split(body, ",") {
+		c.attributes(member)
+		if item == "enum" {
+			variant := member.name("a variant")
+			c.add(symbol+"."+variant, "variant", rustVariant(member))
+			continue
+		}
+		if !member.accept("pub") || member.peek() == "(" && !tuple {
+			continue
+		}
+		field := fmt.Sprint(i)
+		if !tuple {
+			field = member.name("a field")
+			member.expect(":", "a field")
+		}
+		c.add(symbol+"."+field, "field", typeText(member.tokens))
+	}
+}
+
+// rustVariant returns the values of a variant without their attributes.
+func rustVariant(member *sdkReader) string {
+	if member.done() {
+		return ""
+	}
+	if member.peek() == "=" {
+		return typeText(member.tokens)
+	}
+	open := member.peek()
+	var values []string
+	for _, value := range member.split(member.group("a variant"), ",") {
+		for value.accept("#") {
+			value.group("an attribute")
+		}
+		values = append(values, typeText(value.tokens))
+	}
+	member.end("a variant")
+	return open + strings.Join(values, ", ") + closers[open]
+}
+
+func (c *rustCrate) impl(r *sdkReader, test bool) {
+	line := r.tokens[0].line
+	if r.peek() == "<" {
+		r.group("an impl")
+	}
+	head := r.inside(r.until(true, "{"))
+	body := r.inside(r.group("an impl"))
+	if test {
+		return
+	}
+	first := head.until(true, "for", "where")
+	owner := first
+	trait := head.accept("for")
+	if trait {
+		owner = head.until(true, "where")
+	}
+	if len(owner) == 0 {
+		head.fail("an impl")
+	}
+	name := typeText(r.inside(owner).until(false, "<"))
+	name = name[strings.LastIndexAny(name, ":&")+1:]
+	add := func(l sdkLine) { c.members = append(c.members, rustMember{l, name, r.file, line}) }
+	if trait {
+		add(sdkLine{"", "implements", typeText(first)})
+		return
+	}
+	for !body.done() {
+		a := c.attributes(body)
+		public := body.accept("pub")
+		if public && body.peek() == "(" {
+			body.group("a visibility")
+			public = false
+		}
+		if body.peek() == "const" && len(body.tokens) > 2 && body.tokens[2].text == ":" {
+			body.next()
+			constant := body.name("a constant")
+			body.next()
+			typ := typeText(body.until(true, "=", ";"))
+			body.until(false, ";")
+			body.expect(";", "a constant")
+			if public && !a.test {
+				add(sdkLine{"." + constant, "const", typ})
+			}
+			continue
+		}
+		for _, l := range c.function(body, "method") {
+			if public && !a.test {
+				l.suffix = "." + l.suffix
+				add(l)
+			}
+		}
+	}
+}
+
+// function reads one function. The suffix of each line starts with its name.
+// A method without a body is one that every implementation must have.
+func (c *rustCrate) function(r *sdkReader, kind string) []sdkLine {
+	qualifiers := typeText(r.until(false, "fn", "{", ";"))
+	r.expect("fn", "an item")
+	name := r.name("a function")
+	generics := ""
+	if r.peek() == "<" {
+		generics = "<" + typeText(r.group("a function")) + ">"
+	}
+	parameters := r.split(r.group("a function"), ",")
+	result := typeText(r.until(true, "{", ";"))
+	required := r.accept(";")
+	if !required {
+		r.group("a function")
+	}
+	receiver := ""
+	var lines []sdkLine
+	position := 0
+	for i, param := range parameters {
+		text := typeText(param.tokens)
+		if i == 0 && regexp.MustCompile(`^(&('\w+ )?)?(mut )?self\b`).MatchString(text) {
+			receiver = text
+			continue
+		}
+		position++
+		param.accept("mut")
+		parameter := param.name("a parameter")
+		param.expect(":", "a parameter")
+		lines = append(lines, sdkLine{
+			fmt.Sprintf("%s.%d", name, position), requiredPrefix + "parameter",
+			parameter + ": " + typeText(param.tokens),
+		})
+	}
+	detail := strings.Join(strings.Fields(qualifiers+" "+generics+"("+receiver+") "+result), " ")
+	return append(lines, sdkLine{name, requiredIf(required, kind), detail})
+}
+
+// TypeScript.
+
+// typescriptAPI lists what src/index.ts exports.
+func typescriptAPI(fsys fs.FS) []string {
+	const index = "src/index.ts"
+	p := &typescriptPackage{fsys: fsys, modules: map[string]map[string][]sdkLine{}}
+	var out []string
+	exports := p.module(index)
+	for name, lines := range exports {
+		for _, l := range lines {
+			if strings.HasSuffix(l.kind, "class") || l.kind == "interface" {
+				for _, base := range typescriptName.FindAllString(l.detail, -1) {
+					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
+						sdkFail(index, 0, "%s has the base %s, which is not exported", name, base)
+					}
+				}
+			}
+			out = append(out, l.at(name))
+		}
+	}
+	return out
+}
+
+var typescriptName = regexp.MustCompile(`[\w$]+`)
+
+type typescriptPackage struct {
+	fsys fs.FS
+	// modules holds the exports of each module that was read, by name.
+	modules map[string]map[string][]sdkLine
+}
+
+func (p *typescriptPackage) module(file string) map[string][]sdkLine {
+	if exports, ok := p.modules[file]; ok {
+		return exports
+	}
+	exports := map[string][]sdkLine{}
+	p.modules[file] = exports
+	r := newReader(p.fsys, file, typescript)
+	for !r.done() {
+		if r.accept("import") {
+			r.statement()
+			continue
+		}
+		public := r.accept("export")
+		switch {
+		case public && r.accept("*"):
+			for name, lines := range p.from(r) {
+				exports[name] = append(exports[name], lines...)
+			}
+		case public && r.peek() == "{":
+			p.list(r, exports)
+		default:
+			name, lines := typescriptDeclaration(r)
+			if public {
+				exports[name] = append(exports[name], lines...)
+			}
+		}
+	}
+	return exports
+}
+
+// from reads the module that the rest of an export statement names.
+func (p *typescriptPackage) from(r *sdkReader) map[string][]sdkLine {
+	r.expect("from", "an export")
+	if r.done() || !r.tokens[0].quoted {
+		r.fail("an export")
+	}
+	name := strings.Trim(r.next(), `'"`)
+	r.expect(";", "an export")
+	if !strings.HasPrefix(name, ".") {
+		sdkFail(r.file, 0, "an export from the package %q", name)
+	}
+	return p.module(path.Join(path.Dir(r.file), name) + ".ts")
+}
+
+func (p *typescriptPackage) list(r *sdkReader, exports map[string][]sdkLine) {
+	names := r.split(r.group("an export"), ",")
+	var source map[string][]sdkLine
+	if !r.accept(";") {
+		source = p.from(r)
+	}
+	for _, n := range names {
+		name := n.name("an export")
+		exported := name
+		if n.accept("as") {
+			exported = n.name("an export")
+		}
+		n.end("an export")
+		lines := []sdkLine{{"", "export", ""}}
+		if source != nil {
+			if lines = source[name]; lines == nil {
+				sdkFail(r.file, 0, "%q is not exported by its module", name)
+			}
+		}
+		exports[exported] = append(exports[exported], lines...)
+	}
+}
+
+// statement drops the tokens to the semicolon. A declaration before it means
+// that the semicolon is missing.
+func (r *sdkReader) statement() []sdkToken {
+	tokens := r.until(false, ";")
+	r.expect(";", "a statement")
+	for i, t := range tokens {
+		if i > 0 && t.col == 0 && slices.Contains([]string{"export", "import", "class", "function", "interface"}, t.text) {
+			sdkFail(r.file, t.line, "a statement without a semicolon before %q", t.text)
+		}
+	}
+	return tokens
+}
+
+func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
+	r.accept("declare")
+	abstract := r.accept("abstract")
+	async := r.accept("async")
+	kind := r.next()
+	switch kind {
+	case "class", "interface":
+		name = r.name("a type")
+		if abstract {
+			kind = "abstract-class"
+		}
+		lines = append(lines, sdkLine{"", kind, typeText(r.until(true, "{"))})
+		in := r.inside(r.group("a type"))
+		for !in.done() {
+			lines = append(lines, typescriptMember(in, kind == "interface")...)
+		}
+	case "enum":
+		name = r.name("an enum")
+		lines = append(lines, sdkLine{"", kind, ""})
+		for _, value := range r.split(r.group("an enum"), ",") {
+			lines = append(lines, sdkLine{"." + value.name("a value"), "value", typeText(value.tokens)})
+		}
+	case "function":
+		name = r.name("a function")
+		if async {
+			kind = "async-function"
+		}
+		lines = typescriptFunction(r, "", kind, false)
+	case "const", "let":
+		name = r.name("a constant")
+		in := r.inside(r.statement())
+		typ := ""
+		if in.accept(":") {
+			typ = typeText(in.until(true, "="))
+		}
+		lines = append(lines, sdkLine{"", "constant", typ})
+	case "type":
+		name = r.name("a type")
+		lines = append(lines, sdkLine{"", kind, typeText(r.statement())})
+	default:
+		sdkFail(r.file, 0, "unknown form of a declaration: %q before %q", kind, r.peek())
+	}
+	return name, lines
+}
+
+func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
+	modifiers := map[string]bool{}
+	for slices.Contains([]string{
+		"public", "private", "protected", "static", "abstract", "async", "readonly", "get", "set", "override", "declare",
+	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
+		modifiers[r.next()] = true
+	}
+	prefix := ""
+	for _, m := range []string{"protected", "static", "abstract", "readonly"} {
+		if modifiers[m] {
+			prefix += m + "-"
+		}
+	}
+	private := modifiers["private"] || r.accept("#")
+	var lines []sdkLine
+	if inInterface && r.peek() == "[" {
+		lines = []sdkLine{{".[]", "index", typeText(r.until(true, ";", ","))}}
+		if !r.accept(";") {
+			r.expect(",", "an index")
+		}
+		return lines
+	}
+	name := r.name("a member")
+	optional := r.accept("?")
+	r.accept("!")
+	switch {
+	case r.peek() == "(" || r.peek() == "<":
+		kind := "method"
+		if modifiers["get"] {
+			kind = "getter"
+		} else if modifiers["set"] {
+			kind = "setter"
+		}
+		if inInterface && !optional {
+			kind = requiredPrefix + kind
+		}
+		lines = typescriptFunction(r, "."+name, prefix+kind, name == "constructor")
+	default:
+		typ := ""
+		if r.accept(":") {
+			typ = typeText(r.until(true, "=", ";", ","))
+		}
+		if optional {
+			typ = strings.TrimSpace("optional " + typ)
+		}
+		if r.accept("=") {
+			r.until(false, ";")
+		}
+		if !r.accept(";") && !(inInterface && (r.accept(",") || r.done())) {
+			r.fail("a member")
+		}
+		lines = []sdkLine{{"." + name, prefix + "field", typ}}
+	}
+	if private {
+		return nil
+	}
+	return lines
+}
+
+func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []sdkLine {
+	generics := ""
+	if r.peek() == "<" {
+		generics = "<" + typeText(r.group("a function")) + ">"
+	}
+	parameters := r.split(r.group("a function"), ",")
+	result := ""
+	if r.peek() == ":" {
+		tokens := r.until(true, "{", ";", ",")
+		result = typeText(tokens[1:])
+	}
+	// The last method of an interface can go without a separator.
+	if !r.accept(";") && !r.accept(",") && !r.done() {
+		r.group("a function")
+	}
+	lines := []sdkLine{{suffix, kind, strings.TrimSpace(generics + " " + result)}}
+	for i, param := range parameters {
+		property := false
+		for constructor && slices.Contains([]string{"public", "readonly", "private", "protected"}, param.peek()) {
+			property = property || param.peek() == "public" || param.peek() == "readonly"
+			if m := param.next(); m == "private" || m == "protected" {
+				property = false
+				param.accept("readonly")
+			}
+		}
+		rest := param.accept("...")
+		name := param.name("a parameter")
+		optional := param.accept("?") || rest
+		typ := ""
+		if param.accept(":") {
+			typ = typeText(param.until(true, "="))
+		}
+		optional = param.accept("=") || optional
+		if !optional {
+			param.end("a parameter")
+		}
+		detail := strings.TrimSuffix(name+": "+typ, ": ")
+		if rest {
+			detail = "..." + detail
+		}
+		lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), requiredIf(!optional, "parameter"), detail})
+		if property {
+			lines = append(lines, sdkLine{"." + name, "field", typ})
+		}
+	}
+	return lines
+}
+
+// C#.
+
+// csharpAPI lists the public types of the library. An overload has the types
+// of its parameters in its symbol.
+func csharpAPI(fsys fs.FS) []string {
+	c := &csharpReader{}
+	for _, file := range sdkFiles(fsys, ".", ".cs", "Tests", "bin", "obj") {
+		c.namespace(newReader(fsys, file, csharp), "")
+	}
+	return c.out
+}
+
+type csharpReader struct{ out []string }
+
+func (c *csharpReader) add(public bool, symbol, kind, detail string) {
+	if public {
+		c.out = append(c.out, sdkLine{"", kind, detail}.at(symbol))
+	}
+}
+
+var csharpModifiers = []string{
+	"public", "private", "protected", "internal", "static", "abstract", "sealed", "virtual", "override",
+	"async", "readonly", "const", "partial", "required", "new", "unsafe", "extern", "volatile", "file",
+}
+
+func csharpHead(r *sdkReader) map[string]bool {
+	for r.peek() == "[" {
+		r.group("an attribute")
+	}
+	modifiers := map[string]bool{}
+	for slices.Contains(csharpModifiers, r.peek()) {
+		modifiers[r.next()] = true
+	}
+	return modifiers
+}
+
+func (c *csharpReader) namespace(r *sdkReader, prefix string) {
+	for !r.done() {
+		if r.accept("global") || r.peek() == "using" {
+			r.until(false, ";")
+			r.expect(";", "a using")
+			continue
+		}
+		if r.accept("namespace") {
+			name := typeText(r.until(false, ";", "{")) + "."
+			if r.accept(";") {
+				prefix = name
+			} else {
+				c.namespace(r.inside(r.group("a namespace")), prefix+name)
+			}
+			continue
+		}
+		if r.peek() == "[" && len(r.tokens) > 1 && r.tokens[1].text == "assembly" {
+			r.group("an attribute")
+			continue
+		}
+		modifiers := csharpHead(r)
+		if !c.typeItem(r, prefix, modifiers, modifiers["public"]) {
+			r.fail("a declaration")
+		}
+	}
+}
+
+// typeItem reads a type when there is one at the start of r.
+func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
+	kind := r.peek()
+	if !slices.Contains([]string{"class", "struct", "interface", "enum", "record", "delegate"}, kind) {
+		return false
+	}
+	if !public {
+		r.skip()
+		return true
+	}
+	r.next()
+	if kind == "record" || kind == "delegate" {
+		r.fail("a type")
+	}
+	simple := r.name("a type")
+	name := prefix + simple
+	if r.peek() == "<" {
+		name += "<" + strings.ReplaceAll(typeText(r.group("a type")), " ", "") + ">"
+	}
+	for _, m := range []string{"sealed", "abstract", "static"} {
+		if modifiers[m] {
+			kind = m + "-" + kind
+		}
+	}
+	c.add(true, name, kind, "")
+	if r.accept(":") {
+		for _, base := range r.split(r.until(true, "{", "where"), ",") {
+			c.add(true, name, "extends", typeText(base.tokens))
+		}
+	}
+	if r.peek() == "where" {
+		c.add(true, name, "constraint", typeText(r.until(true, "{")))
+	}
+	if r.peek() != "{" { // a constructor in the head of the type
+		r.fail("a type")
+	}
+	body := r.group("a type")
+	if strings.HasSuffix(kind, "enum") {
+		for i, value := range r.split(body, ",") {
+			csharpHead(value)
+			label := value.name("a value")
+			number := fmt.Sprint(i)
+			if value.accept("=") {
+				number = typeText(value.tokens)
+			}
+			c.add(true, name+"."+label, "value", number)
+		}
+		return true
+	}
+	in := r.inside(body)
+	for !in.done() {
+		c.member(in, name, simple, strings.HasSuffix(kind, "interface"))
+	}
+	return true
+}
+
+func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bool) {
+	modifiers := csharpHead(r)
+	public := modifiers["public"] || modifiers["protected"] && !modifiers["private"] ||
+		inInterface && !modifiers["private"] && !modifiers["internal"]
+	if c.typeItem(r, owner+".", modifiers, public) {
+		return
+	}
+	prefix := ""
+	if modifiers["protected"] {
+		prefix = "protected-"
+	}
+	for _, m := range []string{"static", "abstract", "const", "readonly"} {
+		if modifiers[m] {
+			prefix += m + "-"
+		}
+	}
+	if r.accept("~") {
+		r.skip()
+		return
+	}
+	if r.peek() == "event" || slices.ContainsFunc(r.tokens[:min(2, len(r.tokens))], func(t sdkToken) bool {
+		return t.text == "operator" || t.text == "this"
+	}) {
+		r.fail("a member")
+	}
+	var head []sdkToken
+	if r.peek() == "(" { // a tuple
+		n := r.match(0, false)
+		head = append(head, r.tokens[:n+1]...)
+		r.tokens = r.tokens[n+1:]
+	}
+	head = append(head, r.until(true, "(", "{", "=", "=>", ";")...)
+	generics := ""
+	if r.peek() == "(" && len(head) > 1 && head[len(head)-1].text == ">" {
+		at := len(head) - 1
+		for depth := 0; ; at-- {
+			if head[at].text == ">" {
+				depth++
+			} else if head[at].text == "<" {
+				if depth--; depth == 0 {
+					break
+				}
+			}
+		}
+		generics = strings.ReplaceAll(typeText(head[at:]), " ", "")
+		head = head[:at]
+	}
+	if len(head) == 0 || !head[len(head)-1].word() {
+		r.fail("a member")
+	}
+	name := head[len(head)-1].text
+	typ := typeText(head[:len(head)-1])
+	switch {
+	case r.peek() == "(":
+		kind := "method"
+		if typ == "" {
+			if name != simple {
+				r.fail("a method without a type")
+			}
+			name, kind = "new", "constructor"
+		}
+		c.method(r, public, owner+"."+name+generics, prefix+kind, typ, inInterface)
+	case typ == "":
+		r.fail("a member")
+	case r.accept("=>"):
+		r.until(false, ";")
+		r.expect(";", "a property")
+		c.add(public, owner+"."+name, prefix+"property", typ)
+		c.add(public, owner+"."+name, "get", "")
+	case r.peek() == "{":
+		c.add(public, owner+"."+name, requiredIf(modifiers["required"] || inInterface, prefix+"property"), typ)
+		in := r.inside(r.group("a property"))
+		for !in.done() {
+			limits := csharpHead(in)
+			accessor := in.next()
+			if !slices.Contains([]string{"get", "set", "init"}, accessor) {
+				sdkFail(r.file, 0, "unknown accessor %q of %s.%s", accessor, owner, name)
+			}
+			c.add(public && !limits["private"] && !limits["internal"], owner+"."+name, accessor, "")
+			in.skip()
+		}
+		if r.accept("=") {
+			r.until(false, ";")
+			r.expect(";", "a property")
+		}
+	default:
+		r.until(false, ";")
+		r.expect(";", "a field")
+		c.add(public, owner+"."+name, prefix+"field", typ)
+	}
+}
+
+func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result string, inInterface bool) {
+	var types, lines []string
+	for i, param := range r.split(r.group("parameters"), ",") {
+		for param.peek() == "[" {
+			param.group("an attribute")
+		}
+		tokens := param.until(true, "=")
+		if len(tokens) < 2 {
+			param.fail("a parameter")
+		}
+		types = append(types, strings.ReplaceAll(typeText(tokens[:len(tokens)-1]), " ", "_"))
+		lines = append(lines, fmt.Sprintf(".%d %s %s", i+1, requiredIf(param.done(), "parameter"), tokens[len(tokens)-1].text))
+	}
+	constraint := typeText(r.until(true, "{", ";", "=>"))
+	if strings.HasPrefix(constraint, ":") { // the call of another constructor
+		constraint = ""
+	}
+	body := !r.accept(";")
+	if body {
+		if r.accept("=>") {
+			r.until(false, ";")
+			r.expect(";", "a method")
+		} else {
+			r.group("a method")
+		}
+	}
+	// A dot ends the symbol of the parent, so a type must not hold one.
+	symbol += "(" + strings.ReplaceAll(strings.Join(types, ","), ".", ":") + ")"
+	c.add(public, symbol, requiredIf(inInterface && !body, kind), strings.TrimSpace(result+" "+constraint))
+	for _, l := range lines {
+		if public {
+			c.out = append(c.out, symbol+l)
+		}
+	}
+}
