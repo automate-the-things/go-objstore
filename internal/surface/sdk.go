@@ -153,6 +153,7 @@ const (
 const (
 	keywordPrivate = "private"
 	keywordStatic  = "static"
+	keywordConst   = "const"
 )
 
 type sdkToken struct {
@@ -1185,8 +1186,8 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 				r.fail("an item")
 			}
 			r.skip()
-		case "const", "async", "unsafe", "fn", "extern":
-			if item == "const" && len(r.tokens) > 2 && r.tokens[2].text == ":" {
+		case keywordConst, "async", "unsafe", "fn", "extern":
+			if item == keywordConst && len(r.tokens) > 2 && r.tokens[2].text == ":" {
 				r.next()
 				c.simple(r, prefix, item, public)
 				continue
@@ -1371,7 +1372,7 @@ func (c *rustCrate) impl(r *sdkReader, test bool) {
 			body.group("a visibility")
 			public = false
 		}
-		if body.peek() == "const" && len(body.tokens) > 2 && body.tokens[2].text == ":" {
+		if body.peek() == keywordConst && len(body.tokens) > 2 && body.tokens[2].text == ":" {
 			body.next()
 			constant := body.name("a constant")
 			body.next()
@@ -1379,7 +1380,7 @@ func (c *rustCrate) impl(r *sdkReader, test bool) {
 			body.until(false, ";")
 			body.expect(";", "a constant")
 			if public && !a.test {
-				add(sdkLine{"." + constant, "const", typ})
+				add(sdkLine{"." + constant, keywordConst, typ})
 			}
 			continue
 		}
@@ -1569,7 +1570,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 			kind = "async-function"
 		}
 		lines = typescriptFunction(r, "", kind, false)
-	case "const", "let":
+	case keywordConst, "let":
 		name = r.name("a constant")
 		in := r.inside(r.statement())
 		typ := ""
@@ -1715,7 +1716,7 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 
 var csharpModifiers = []string{
 	"public", keywordPrivate, "protected", "internal", keywordStatic, "abstract", "sealed", "virtual", "override",
-	"async", "readonly", "const", "partial", "required", "new", "unsafe", "extern", "volatile", "file",
+	"async", "readonly", keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
 func csharpHead(r *sdkReader) map[string]bool {
@@ -1823,7 +1824,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	if modifiers["protected"] {
 		prefix = "protected-"
 	}
-	for _, m := range []string{keywordStatic, "abstract", "const", "readonly"} {
+	for _, m := range []string{keywordStatic, "abstract", keywordConst, "readonly"} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
