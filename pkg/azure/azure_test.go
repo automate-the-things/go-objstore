@@ -119,10 +119,10 @@ func TestAzure_LifecycleMethods(t *testing.T) {
 		t.Error("Expected error without management client, got nil")
 	}
 
-	// Test GetPolicies - should return empty list without management client
+	// Test GetPolicies - the rules cannot be read without management client
 	policies, err := storage.GetPolicies()
-	if err != nil {
-		t.Errorf("Expected no error from GetPolicies, got %v", err)
+	if !errors.Is(err, azure.ErrLifecycleNotAvailable) {
+		t.Errorf("Expected ErrLifecycleNotAvailable from GetPolicies, got %v", err)
 	}
 	if len(policies) != 0 {
 		t.Errorf("Expected 0 policies without management client, got %d", len(policies))
@@ -132,9 +132,6 @@ func TestAzure_LifecycleMethods(t *testing.T) {
 	err = storage.RemovePolicy(policy.ID)
 	if err == nil {
 		t.Error("Expected error without management client, got nil")
-	}
-	if len(policies) != 0 {
-		t.Errorf("Expected 0 policies after removal, got %d", len(policies))
 	}
 }
 
