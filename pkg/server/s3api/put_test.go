@@ -61,6 +61,13 @@ func (s *testServer) putDirect(ctx context.Context, t testing.TB, path, payload 
 	t.Helper()
 	r := httptest.NewRequestWithContext(ctx, http.MethodPut, path, body)
 	r.ContentLength = length
+	return s.direct(t, r, payload, header...)
+}
+
+// direct signs r for payload, the value of x-amz-content-sha256, and hands it
+// to the handler.
+func (s *testServer) direct(t testing.TB, r *http.Request, payload string, header ...string) response {
+	t.Helper()
 	for i := 0; i+1 < len(header); i += 2 {
 		r.Header.Add(header[i], header[i+1])
 	}

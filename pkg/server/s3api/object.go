@@ -15,6 +15,7 @@ package s3api
 
 import (
 	"context"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
@@ -31,6 +32,11 @@ import (
 const (
 	metaPrefix         = "X-Amz-Meta-"
 	defaultContentType = "binary/octet-stream"
+
+	// The limits of a delete of several keys. The body holds that many of the
+	// longest keys, with some characters escaped.
+	maxDeleteKeys = 1000
+	maxDeleteBody = 2 << 20
 )
 
 // markerFields are the custom metadata fields in which an encrypting store
@@ -315,11 +321,150 @@ func (h *Handler) deleteObject(req *request) error {
 		}
 	}
 	return h.withStore(req, func(store common.Storage) error {
-		err := store.DeleteWithContext(req.r.Context(), req.key)
-		if err != nil && !errors.Is(err, common.ErrKeyNotFound) {
+		if err := deleteKey(req, store); err != nil {
 			return err
 		}
 		req.w.WriteHeader(http.StatusNoContent)
 		return nil
 	})
+}
+
+// deleteKey deletes the object that req names. One that does not exist counts
+// as deleted.
+func deleteKey(req *request, store common.Storage) error {
+	err := store.DeleteWithContext(req.r.Context(), req.key)
+	if errors.Is(err, common.ErrKeyNotFound) {
+		return nil
+	}
+	return err
+}
+
+type deleteRequest struct {
+	XMLName xml.Name   `xml:"Delete"`
+	Quiet   bool       `xml:"Quiet"`
+	Objects deleteList `xml:"Object"`
+	Other   []struct{} `xml:",any"`
+}
+
+// deleteEntry names one object to delete. Any field but the key asks for a
+// version or states a condition.
+type deleteEntry struct {
+	Key       *string    `xml:"Key"`
+	VersionID *string    `xml:"VersionId"`
+	Other     []struct{} `xml:",any"`
+}
+
+// deleteList stops the decoder at the largest number of keys.
+type deleteList []deleteEntry
+
+// UnmarshalXML implements xml.Unmarshaler for one element of the list.
+func (l *deleteList) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	if len(*l) == maxDeleteKeys {
+		return errMalformedXML
+	}
+	var entry deleteEntry
+	if err := d.DecodeElement(&entry, &start); err != nil {
+		return err
+	}
+	if entry.Key == nil {
+		return errMalformedXML
+	}
+	*l = append(*l, entry)
+	return nil
+}
+
+// parseDelete reads the document that names the objects to delete. Its body
+// must be verified by the signature or by a checksum: a damaged one could name
+// other objects.
+func parseDelete(req *request) (*deleteRequest, error) {
+	body, err := newVerifiedBody(req)
+	switch {
+	case err != nil:
+		return nil, err
+	case !req.signed && body.sum == nil:
+		return nil, errInvalidChecksum
+	case req.length > maxDeleteBody:
+		return nil, errMalformedXML
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	var doc deleteRequest
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		return nil, errMalformedXML
+	}
+	switch {
+	case len(doc.Other) > 0:
+		return nil, errNotImplemented
+	case len(doc.Objects) == 0:
+		return nil, errMalformedXML
+	}
+	return &doc, nil
+}
+
+type deletedKey struct {
+	Key string `xml:"Key"`
+}
+
+type deleteError struct {
+	Key       string  `xml:"Key"`
+	VersionID *string `xml:"VersionId"`
+	Code      string  `xml:"Code"`
+	Message   string  `xml:"Message"`
+}
+
+type deleteBody struct {
+	XMLName xml.Name      `xml:"DeleteResult"`
+	Xmlns   string        `xml:"xmlns,attr"`
+	Deleted []deletedKey  `xml:"Deleted"`
+	Errors  []deleteError `xml:"Error"`
+}
+
+// deleteObjects deletes several objects. One that cannot be deleted is an entry
+// of the answer and does not stop the others.
+func (h *Handler) deleteObjects(req *request) error {
+	if err := checkPartHeaders(req.r.Header); err != nil {
+		return err
+	}
+	doc, err := parseDelete(req)
+	if err != nil {
+		return err
+	}
+	return h.withStore(req, func(store common.Storage) error {
+		answer := deleteBody{Xmlns: s3Namespace}
+		for _, entry := range doc.Objects {
+			err := h.deleteEntry(req, store, &entry)
+			switch {
+			case errors.Is(err, common.ErrBucketNotFound):
+				return err
+			case err != nil:
+				api := h.reportError(req.r, err, adapters.Field{Key: "key", Value: *entry.Key})
+				answer.Errors = append(answer.Errors, deleteError{*entry.Key, entry.VersionID, api.code, api.message})
+			case !doc.Quiet:
+				answer.Deleted = append(answer.Deleted, deletedKey{*entry.Key})
+			}
+		}
+		h.writeXML(req.w, req.r, http.StatusOK, answer)
+		return nil
+	})
+}
+
+// deleteEntry deletes one of several objects with the checks and the audit
+// event of a DeleteObject call.
+func (h *Handler) deleteEntry(req *request, store common.Storage, entry *deleteEntry) error {
+	one := *req
+	one.target = target{call: callDeleteObject, level: levelObject, bucket: req.bucket, key: *entry.Key}
+	if err := h.authorize(&one); err != nil {
+		return err
+	}
+	err := checkKey(one.key)
+	if err == nil && (entry.VersionID != nil || len(entry.Other) > 0) {
+		err = errNotImplemented
+	}
+	if err == nil {
+		err = deleteKey(&one, store)
+	}
+	h.auditDelete(&one, err)
+	return err
 }

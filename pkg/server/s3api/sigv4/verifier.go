@@ -136,6 +136,10 @@ type Result struct {
 	// does not state it. For a streamed payload it is the decoded length.
 	ContentLength int64
 
+	// PayloadSigned reports whether the signature covers the payload. If not,
+	// Body yields whatever arrived.
+	PayloadSigned bool
+
 	// Trailer holds the trailer of a streamed payload, such as a checksum. It
 	// is empty until Body has returned io.EOF. The names are those the request
 	// declared; comparing a checksum with the payload is left to the caller.
@@ -204,7 +208,7 @@ func (v *Verifier) result(r *http.Request, headers map[string][]string, auth *au
 	if src == nil {
 		src = http.NoBody
 	}
-	res := &Result{Principal: principal, ContentLength: r.ContentLength}
+	res := &Result{Principal: principal, ContentLength: r.ContentLength, PayloadSigned: !mode.unsigned()}
 	switch mode {
 	case modeUnsigned:
 		key.clear()
