@@ -125,10 +125,13 @@ endpoint.
 An automatic multipart upload on AWS is created with a CRC32 of the full object.
 An upload that you start with `InitiateMultipartUpload` names no checksum
 algorithm, because S3 completes an upload that names one only with the parts 1,
-2, 3 and so on. A part of it whose body can seek is signed with its SHA-256, on
-every endpoint, and has a `Content-MD5` on AWS. A part whose body cannot seek is
-sent unsigned, without a checksum and only over https; a bucket with an Object
-Lock retention may refuse it, so use a seekable body there.
+2, 3 and so on. A part of it whose body can seek is signed with its SHA-256 and
+has a `Content-MD5`, on every endpoint and with every checksum setting. The
+exception is FIPS 140 mode, which does not allow MD5: there the part has neither
+a `Content-MD5` nor a checksum, so a bucket with an Object Lock retention refuses
+it. A part whose body cannot seek is sent unsigned, without a checksum and only
+over https; a bucket with an Object Lock retention may refuse it, so use a
+seekable body there.
 
 An upload that was started with a checksum algorithm may refuse the parts that
 this version sends for it: complete or abort such uploads before you update.
