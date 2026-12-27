@@ -54,9 +54,10 @@ type encryptedStorage struct {
 // MultipartUploader nor BucketManager, whatever the wrapped storage offers,
 // and the facade reports ErrNotSupported for a wrapped backend.
 //
-// The result is a ConditionalDeleter or a ConditionalArchiver exactly when
-// underlying is, so a caller's type assertion on the wrapper gives the answer
-// of the wrapped storage. The conditional calls go to it unchanged.
+// The result is a ConditionalDeleter or a ConditionalArchiver, or has a
+// CurrentPolicy method, exactly when underlying is or has, so a caller's type
+// assertion on the wrapper gives the answer of the wrapped storage. These calls
+// go to it unchanged. UnwrapStorage returns underlying.
 func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) Storage {
 	e := &encryptedStorage{
 		underlying:       underlying,
@@ -65,36 +66,65 @@ func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) 
 	}
 	deleter, deletes := underlying.(ConditionalDeleter)
 	archiver, archives := underlying.(ConditionalArchiver)
+	policies, rereads := underlying.(currentPolicyReader)
+	// Each struct holds the wrapped storage in its embedded interfaces, and
+	// shows the methods of those only.
 	switch {
+	case deletes && archives && rereads:
+		return &struct {
+			*encryptedStorage
+			ConditionalDeleter
+			ConditionalArchiver
+			currentPolicyReader
+		}{e, deleter, archiver, policies}
 	case deletes && archives:
-		return &encryptedDeleterArchiver{encryptedStorage: e, ConditionalDeleter: deleter, ConditionalArchiver: archiver}
+		return &struct {
+			*encryptedStorage
+			ConditionalDeleter
+			ConditionalArchiver
+		}{e, deleter, archiver}
+	case deletes && rereads:
+		return &struct {
+			*encryptedStorage
+			ConditionalDeleter
+			currentPolicyReader
+		}{e, deleter, policies}
+	case archives && rereads:
+		return &struct {
+			*encryptedStorage
+			ConditionalArchiver
+			currentPolicyReader
+		}{e, archiver, policies}
 	case deletes:
-		return &encryptedDeleter{encryptedStorage: e, ConditionalDeleter: deleter}
+		return &struct {
+			*encryptedStorage
+			ConditionalDeleter
+		}{e, deleter}
 	case archives:
-		return &encryptedArchiver{encryptedStorage: e, ConditionalArchiver: archiver}
+		return &struct {
+			*encryptedStorage
+			ConditionalArchiver
+		}{e, archiver}
+	case rereads:
+		return &struct {
+			*encryptedStorage
+			currentPolicyReader
+		}{e, policies}
 	default:
 		return e
 	}
 }
 
-// encryptedDeleter is the wrapper of a storage that deletes conditionally. The
-// embedded interface holds the wrapped storage and shows that one method only.
-type encryptedDeleter struct {
-	*encryptedStorage
-	ConditionalDeleter
+// currentPolicyReader is a storage that can look a lifecycle policy up again
+// when a pass is about to act for it.
+type currentPolicyReader interface {
+	CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy, bool, error)
 }
 
-// encryptedArchiver is the wrapper of a storage that archives conditionally.
-type encryptedArchiver struct {
-	*encryptedStorage
-	ConditionalArchiver
-}
-
-// encryptedDeleterArchiver is the wrapper of a storage that does both.
-type encryptedDeleterArchiver struct {
-	*encryptedStorage
-	ConditionalDeleter
-	ConditionalArchiver
+// UnwrapStorage returns the storage that holds the encrypted objects. An archive
+// uses it to see that a destination is the archived store itself.
+func (e *encryptedStorage) UnwrapStorage() Storage {
+	return e.underlying
 }
 
 // Configure passes the settings and the credential handles through to the
