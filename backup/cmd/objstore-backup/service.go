@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/schedule"
@@ -33,9 +34,12 @@ volumes and removes them after; leftovers of an interrupted run are removed
 at start and before each run.
 
 --check loads and checks the configuration file and exits. It also connects to
-the server, as the prune identity if there is a prune section and as the backup
-identity if not, and fails if a lifecycle policy of the server deletes or
-archives objects of the repository, or if it cannot read the policies.
+the server that takes the backups and fails if a lifecycle policy of the server
+deletes or archives objects of the repository, or if it cannot read the
+policies. It asks as the backup identity, or as the prune identity if there is
+a prune section whose connection has the same protocol, address, tls and tenant
+settings. If one of these differs, it checks both connections, each as its own
+identity.
 `
 
 func cmdService(ctx context.Context, e *env, args []string) int {
@@ -73,19 +77,39 @@ func cmdService(ctx context.Context, e *env, args []string) int {
 	return exitOK
 }
 
-// checkPolicies fails when a lifecycle policy of the server covers the
-// repository. It connects as the prune identity, which needs the right to read
-// policies anyway, and as the backup identity only when there is no other.
+// checkPolicies fails when a lifecycle policy of the server that takes the
+// backups covers the repository. The prune identity needs the right to read
+// policies anyway, so it alone asks when it connects to that same server. When
+// it connects elsewhere, both servers are checked, each as its own identity.
 func (e *env) checkPolicies(ctx context.Context, cfg *serviceConfig) error {
-	conn := &cfg.conn
-	if cfg.prune != nil {
-		conn = &cfg.prune.conn
+	if cfg.prune == nil {
+		return e.checkPoliciesOf(ctx, &cfg.conn, cfg.repo.repo)
 	}
+	err := e.checkPoliciesOf(ctx, &cfg.prune.conn, cfg.repo.repo)
+	if !cfg.prune.conn.sameServer(&cfg.conn) {
+		err = errors.Join(e.checkPoliciesOf(ctx, &cfg.conn, cfg.repo.repo), err)
+	}
+	return err
+}
+
+// checkPoliciesOf checks the policies of the server conn names, for the
+// repository under prefix. Its error names the connection.
+func (e *env) checkPoliciesOf(ctx context.Context, conn *connFlags, prefix string) error {
 	st, closer, err := e.openStore(ctx, conn)
-	if err != nil {
-		return err
+	if err == nil {
+		err = errors.Join(prune.CheckServerPolicies(ctx, st, prefix), closer())
 	}
-	return errors.Join(prune.CheckServerPolicies(ctx, st, cfg.repo.repo), closer())
+	if err != nil {
+		return fmt.Errorf("%s: %w", strings.TrimSuffix(conn.prefix, "."), err)
+	}
+	return nil
+}
+
+// sameServer reports whether c and o reach the same store: the same transport
+// to the same address, as the same tenant. It compares the settings as they are
+// written, so two spellings of one address count as two servers.
+func (c *connFlags) sameServer(o *connFlags) bool {
+	return c.protocol == o.protocol && c.address == o.address && c.tls == o.tls && c.tenant == o.tenant
 }
 
 // logWriter is where the service logs: the log file if one is set, which

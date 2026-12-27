@@ -59,8 +59,11 @@ const verifyHelp = `Usage: objstore-backup verify [flags] [<snapshot>...]
 
 Check every index, pack and chunk, and the files of the named snapshots (all
 snapshots by default), without writing files. A lifecycle policy of the server
-that deletes or archives objects of the repository is a problem too, so the
-identity needs the right to read those policies. Exits 3 if problems are found.
+that deletes or archives objects of the repository is a problem too. The data
+is checked first, so an identity without the right to read those policies gets
+the result of the data check, with the refused policy check as a problem next
+to it. Exits 3 if the data is damaged or a policy covers the repository, and 1
+if the only problem is that the policies cannot be read.
 ` + connHelp
 
 const pruneHelp = `Usage: objstore-backup prune [flags]
@@ -441,26 +444,25 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 			}
 			ids = append(ids, id)
 		}
-		// A policy that covers the repository is a problem like the others, so
-		// the report also says what is damaged already.
-		var covered *prune.Error
-		perr := prune.CheckServerPolicies(ctx, st, o.repo.repo)
-		if perr != nil && (!errors.Is(perr, prune.ErrServerPolicy) || !errors.As(perr, &covered)) {
-			return exitFailure, perr
-		}
+		// The data comes first: an identity that may read the repository and not
+		// the policies still learns what is damaged.
 		rep, err := restore.Verify(ctx, r, restore.VerifyOptions{Snapshots: ids})
+		perr := prune.CheckServerPolicies(ctx, st, o.repo.repo)
 		if err != nil && (rep == nil || len(rep.Problems) == 0 ||
 			errors.Is(err, restore.ErrRepository) || errors.Is(err, restore.ErrCanceled)) {
-			return exitFailure, errors.Join(perr, err)
+			return exitFailure, errors.Join(err, perr)
 		}
 		out := verifyReport{
 			Snapshots: rep.Snapshots, Indexes: rep.Indexes, Packs: rep.Packs,
 			Chunks: rep.Chunks, Files: rep.Files, Bytes: rep.Bytes,
 			Problems: make([]problem, 0, len(rep.Problems)+1),
 		}
-		if covered != nil {
+		// A policy that covers the repository is a problem like the others, and
+		// so are policies that cannot be read.
+		var policy *prune.Error
+		if errors.As(perr, &policy) {
 			out.Problems = append(out.Problems, problem{
-				Op: covered.Op, Object: covered.Object, Kind: covered.Err.Error(), Error: covered.Error(),
+				Op: policy.Op, Object: policy.Object, Kind: policy.Err.Error(), Error: policy.Error(),
 			})
 		}
 		for _, p := range rep.Problems {
@@ -468,12 +470,18 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 				Op: p.Op, Object: p.Object, Chunk: p.Chunk, Kind: p.Err.Error(), Error: p.Error(),
 			})
 		}
+		// Policies that cannot be read are a check not made, so on their own
+		// they fail the command instead of counting as a fault found.
 		code := exitOK
-		if len(out.Problems) > 0 {
+		var failure error
+		switch {
+		case len(rep.Problems) > 0 || errors.Is(perr, prune.ErrServerPolicy):
 			code = exitProblems
+		case perr != nil:
+			code, failure = exitFailure, perr
 		}
 		if *asJSON {
-			return code, writeJSON(w, out)
+			return code, errors.Join(writeJSON(w, out), failure)
 		}
 		fmt.Fprintf(w, "checked %d snapshots, %d indexes, %d packs, %d chunks, %d files (%d bytes)\n",
 			out.Snapshots, out.Indexes, out.Packs, out.Chunks, out.Files, out.Bytes)
@@ -485,7 +493,7 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 		} else {
 			fmt.Fprintf(w, "%d problems found\n", len(out.Problems))
 		}
-		return code, nil
+		return code, failure
 	})
 }
 
