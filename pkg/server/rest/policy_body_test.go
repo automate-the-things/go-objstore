@@ -66,6 +66,7 @@ func TestPolicyRequests_RefuseBadBody(t *testing.T) {
 		}{
 			{"cut off", strings.NewReader(`{"bucket":`), http.StatusBadRequest},
 			{"no JSON", strings.NewReader("bucket=photos"), http.StatusBadRequest},
+			{"null", strings.NewReader("null"), http.StatusBadRequest},
 			{"array", strings.NewReader(`[{"bucket":"photos"}]`), http.StatusBadRequest},
 			{"second value", strings.NewReader(route.valid + `{"bucket":"photos"}`), http.StatusBadRequest},
 			{"read error", broken(), http.StatusBadRequest},
