@@ -311,7 +311,7 @@ func TestListMultipartUploads(t *testing.T) {
 			}
 		}
 		for _, query := range []string{
-			"delimiter=/", "encoding-type=url", "key-marker=a", "upload-id-marker=x", "max-uploads=1",
+			"delimiter=/", "key-marker=a", "upload-id-marker=x", "max-uploads=1",
 		} {
 			srv.do(t, "GET", "/bucket?uploads&"+query, "").wantError(t, 501, "NotImplemented")
 		}

@@ -58,11 +58,19 @@ func (b *listBody) entries() string {
 	return strings.Join(names, " ")
 }
 
+// count returns the KeyCount, -1 when the answer has none.
+func (b *listBody) count() int {
+	if b.KeyCount == nil {
+		return -1
+	}
+	return *b.KeyCount
+}
+
 func TestListObjectsV2(t *testing.T) {
 	eachManager(t, func(t *testing.T, m common.BucketManager) {
 		store := openBucket(t, m)
 		srv := newServer(t, m, nil)
-		if got := listPage(t, srv.do(t, "GET", "/bucket?list-type=2", "")); got.KeyCount != 0 || got.IsTruncated {
+		if got := listPage(t, srv.do(t, "GET", "/bucket?list-type=2", "")); got.count() != 0 || got.IsTruncated {
 			t.Errorf("empty bucket: %+v", got)
 		}
 		for _, key := range []string{"a.txt", "a/1", "a/2", "b&c", "c/d/1"} {
@@ -88,8 +96,8 @@ func TestListObjectsV2(t *testing.T) {
 			{"&start-after=", "a.txt a/1 a/2 b&c c/d/1", 1000, false},
 		} {
 			got := listPage(t, srv.do(t, "GET", "/bucket?list-type=2"+tc.query, ""))
-			if got.entries() != tc.entries || got.KeyCount != len(strings.Fields(tc.entries)) {
-				t.Errorf("%q: %d entries %q, want %q", tc.query, got.KeyCount, got.entries(), tc.entries)
+			if got.entries() != tc.entries || got.count() != len(strings.Fields(tc.entries)) {
+				t.Errorf("%q: %d entries %q, want %q", tc.query, got.count(), got.entries(), tc.entries)
 			}
 			if got.MaxKeys != tc.maxKeys || got.IsTruncated != tc.truncated || (got.NextToken != "") != tc.truncated {
 				t.Errorf("%q: max-keys %d, truncated %t, next token %q", tc.query, got.MaxKeys, got.IsTruncated, got.NextToken)
@@ -136,14 +144,207 @@ func TestListObjectsV2(t *testing.T) {
 		} {
 			srv.do(t, "GET", "/bucket?"+query, "").wantError(t, 400, "InvalidArgument")
 		}
-		srv.do(t, "GET", "/bucket?list-type=2&start-after=a", "").wantError(t, 501, "NotImplemented")
-		srv.do(t, "GET", "/bucket?list-type=2&encoding-type=url", "").wantError(t, 501, "NotImplemented")
 		srv.do(t, "GET", "/no-bucket?list-type=2", "").wantError(t, 404, "NoSuchBucket")
 		srv.do(t, "GET", "/no-bucket?list-type=2&max-keys=0", "").wantError(t, 404, "NoSuchBucket")
 	})
 }
 
-// A listing states only what the store knows about an object.
+func TestListObjectsV1(t *testing.T) {
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		for _, key := range []string{"a.txt", "a/1", "a/2", "b&c", "c/d/1"} {
+			put(t, store, key, "body", nil)
+		}
+		srv := newServer(t, m, nil)
+
+		for _, tc := range []struct{ query, pages string }{
+			{"max-keys=1", "a.txt|a/1|a/2|b&c|c/d/1"},
+			{"max-keys=2", "a.txt a/1|a/2 b&c|c/d/1"},
+			{"max-keys=5", "a.txt a/1 a/2 b&c c/d/1"},
+			{"max-keys=1&delimiter=/", "a.txt|a/|b&c|c/"},
+			{"max-keys=1&prefix=a/", "a/1|a/2"},
+			{"max-keys=0", ""},
+			// None of these markers ever was a key.
+			{"max-keys=2&marker=0", "a.txt a/1|a/2 b&c|c/d/1"},
+			{"max-keys=2&marker=a/1x", "a/2 b&c|c/d/1"},
+			// The entry a/ comes before this marker, though a/2 comes after it.
+			{"delimiter=/&marker=a/1x", "b&c c/"},
+			{"delimiter=/&marker=a/", "b&c c/"},
+			{"marker=z", ""},
+			{"marker=", "a.txt a/1 a/2 b&c c/d/1"},
+		} {
+			var pages []string
+			target := "/bucket?" + tc.query
+			for range 10 {
+				got := listPage(t, srv.do(t, "GET", target, ""))
+				pages = append(pages, got.entries())
+				if got.IsTruncated != (got.NextMarker != "") || got.NextToken != "" || got.count() != -1 {
+					t.Errorf("%q: not an answer of version 1: %+v", target, got)
+				}
+				if query, err := url.Parse(target); err != nil || got.Marker == nil || *got.Marker != query.Query().Get("marker") {
+					t.Errorf("%q: marker = %v (%v)", target, got.Marker, err)
+				}
+				if !got.IsTruncated {
+					break
+				}
+				query, _, _ := strings.Cut(tc.query, "&marker=")
+				target = "/bucket?" + query + "&marker=" + url.QueryEscape(got.NextMarker)
+			}
+			if got := strings.Join(pages, "|"); got != tc.pages {
+				t.Errorf("%q: pages %q, want %q", tc.query, got, tc.pages)
+			}
+		}
+
+		got := listPage(t, srv.do(t, "GET", "/bucket?prefix=a.txt", ""))
+		if len(got.Contents) != 1 || got.Contents[0].Owner == nil || got.Contents[0].Owner.ID != "alice-id" {
+			t.Errorf("listing = %+v, want one object with its owner", got)
+		}
+		if got := srv.do(t, "GET", "/bucket", ""); strings.Contains(got.body, "KeyCount") || !strings.Contains(got.body, "<Marker></Marker>") {
+			t.Errorf("answer of version 1 = %s", got.body)
+		}
+		listPage(t, srv.do(t, "GET", "/bucket?marker="+strings.Repeat("m", server.MaxKeyLength), ""))
+		for _, query := range []string{
+			"marker=" + strings.Repeat("m", server.MaxKeyLength+1), "max-keys=x",
+			"start-after=a", "fetch-owner=true", "continuation-token=" + wrapListToken(listScope("bucket", "", ""), "a.txt"),
+		} {
+			srv.do(t, "GET", "/bucket?"+query, "").wantError(t, 400, "InvalidArgument")
+		}
+		srv.do(t, "GET", "/no-bucket", "").wantError(t, 404, "NoSuchBucket")
+	})
+}
+
+func TestListStartAfter(t *testing.T) {
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		for _, key := range []string{"a.txt", "a/1", "a/2", "b", "c/1"} {
+			put(t, store, key, "body", nil)
+		}
+		srv := newServer(t, m, nil)
+		for query, want := range map[string]string{
+			"&start-after=a/1":              "a/2 b c/1",
+			"&start-after=a/1x":             "a/2 b c/1",
+			"&start-after=0":                "a.txt a/1 a/2 b c/1",
+			"&start-after=z":                "",
+			"&start-after=a/1&prefix=a":     "a/2",
+			"&start-after=a/&delimiter=/":   "b c/",
+			"&start-after=a/1&max-keys=0":   "",
+			"&start-after=a.txt&max-keys=1": "a/1",
+		} {
+			got := listPage(t, srv.do(t, "GET", "/bucket?list-type=2"+query, ""))
+			if got.entries() != want || got.count() != len(strings.Fields(want)) {
+				t.Errorf("%q: %d entries %q, want %q", query, got.count(), got.entries(), want)
+			}
+			if !strings.HasPrefix(query, "&start-after="+got.StartAfter) || got.StartAfter == "" || got.Marker != nil {
+				t.Errorf("%q: start-after %q, marker %v", query, got.StartAfter, got.Marker)
+			}
+		}
+
+		// A client repeats its start-after with each token.
+		first := listPage(t, srv.do(t, "GET", "/bucket?list-type=2&max-keys=2&start-after=a.txt", ""))
+		next := listPage(t, srv.do(t, "GET", "/bucket?list-type=2&max-keys=2&start-after=a.txt&continuation-token="+
+			url.QueryEscape(first.NextToken), ""))
+		if first.entries() != "a/1 a/2" || next.entries() != "b c/1" || next.IsTruncated {
+			t.Errorf("pages = %q and %q", first.entries(), next.entries())
+		}
+
+		long := "/bucket?list-type=2&start-after=" + strings.Repeat("k", server.MaxKeyLength)
+		listPage(t, srv.do(t, "GET", long, ""))
+		srv.do(t, "GET", long+"k", "").wantError(t, 400, "InvalidArgument")
+	})
+}
+
+func TestListEncodingType(t *testing.T) {
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		srv := multipartServer(t, m)
+		for _, key := range []string{"d +/100%", "d +/a&b~", "d +/é/1", "d +/é/2"} {
+			put(t, store, key, "body", nil)
+			srv.createUpload(t, "/bucket/"+encodeURL(key))
+		}
+		const all = "d%20%2B/100%25 d%20%2B/a%26b~ d%20%2B/%C3%A9/1 d%20%2B/%C3%A9/2"
+		list := func(query string) listBody {
+			t.Helper()
+			got := listPage(t, srv.do(t, "GET", "/bucket?encoding-type=url&"+query, ""))
+			if got.EncodingType != "url" {
+				t.Errorf("%q: encoding type %q", query, got.EncodingType)
+			}
+			return got
+		}
+
+		if got := list("list-type=2&prefix=d%20%2B/&start-after=%20%2B"); got.entries() != all ||
+			got.Prefix != "d%20%2B/" || got.StartAfter != "%20%2B" {
+			t.Errorf("version 2 = %+v", got)
+		}
+		if got := list("prefix=d%20%2B/&delimiter=%C3%A9/&marker=d%20%2B/100%25"); got.Marker == nil ||
+			*got.Marker != "d%20%2B/100%25" || got.Delimiter != "%C3%A9/" ||
+			got.entries() != "d%20%2B/a%26b~ d%20%2B/%C3%A9/" {
+			t.Errorf("version 1 = %+v", got)
+		}
+		// Decoded, the marker leads to the next page.
+		first := list("max-keys=1")
+		if first.NextMarker != "d%20%2B/100%25" {
+			t.Errorf("next marker = %q", first.NextMarker)
+		}
+		if got := list("max-keys=1&marker=" + first.NextMarker); got.entries() != "d%20%2B/a%26b~" {
+			t.Errorf("second page = %q", got.entries())
+		}
+		// So does a token, which is not encoded.
+		if got := list("list-type=2&max-keys=3&continuation-token=" + list("list-type=2&max-keys=1").NextToken); got.entries() !=
+			strings.TrimPrefix(all, "d%20%2B/100%25 ") {
+			t.Errorf("page after the token = %q", got.entries())
+		}
+
+		if got := srv.uploads(t, "&encoding-type=url&prefix=d%20%2B/"); got != all {
+			t.Errorf("uploads = %q, want %q", got, all)
+		}
+		if got := srv.do(t, "GET", "/bucket?uploads&encoding-type=url&prefix=d%20%2B/", "").body; !strings.Contains(got,
+			"<Prefix>d%20%2B/</Prefix><EncodingType>url</EncodingType>") {
+			t.Errorf("upload listing = %s", got)
+		}
+
+		for _, listing := range []string{"", "list-type=2&", "uploads&"} {
+			for _, value := range []string{"", "URL", "base64"} {
+				srv.do(t, "GET", "/bucket?"+listing+"encoding-type="+value, "").wantError(t, 400, "InvalidArgument")
+			}
+			if got := srv.do(t, "GET", "/bucket?"+strings.TrimSuffix(listing, "&"), ""); strings.Contains(got.body, "EncodingType") {
+				t.Errorf("%q: encoding named without being asked for: %s", listing, got.body)
+			}
+		}
+	})
+}
+
+// opaqueStore says itself that its tokens are no keys.
+type opaqueStore struct{ common.Storage }
+
+func (opaqueStore) KeyTokens() bool { return false }
+
+func TestListMarkerUnsupportedStore(t *testing.T) {
+	for name, inner := range map[string]common.Storage{
+		"no capability":    &listStore{},
+		"answered with no": opaqueStore{&listStore{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := newServer(t, &storeManager{store: inner}, nil)
+			for _, query := range []string{
+				"", "?marker=a", "?marker=", "?max-keys=0", "?list-type=2&start-after=a", "?list-type=2&start-after=a&max-keys=0",
+			} {
+				srv.do(t, "GET", "/bucket"+query, "").wantError(t, 501, "NotImplemented")
+			}
+			srv.do(t, "GET", "/bucket?list-type=2&encoding-type=url", "").wantStatus(t, 200)
+			srv.do(t, "GET", "/bucket?list-type=2&start-after=", "").wantStatus(t, 200)
+		})
+	}
+}
+
+// storeManager has one store for every bucket.
+type storeManager struct {
+	common.BucketManager
+	store common.Storage
+}
+
+func (m *storeManager) Bucket(context.Context, string) (common.Storage, error) { return m.store, nil }
+
+// A token belongs to the listing it was made for.
 func TestListTokenMismatch(t *testing.T) {
 	eachManager(t, func(t *testing.T, m common.BucketManager) {
 		store := openBucket(t, m)
@@ -244,6 +445,7 @@ func TestListAcrossDeletedKey(t *testing.T) {
 	}
 }
 
+// A listing states only what the store knows about an object.
 func TestListObjectDetails(t *testing.T) {
 	written := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 	store := &fakeStore{Storage: &listStore{page: common.ListResult{Objects: []*common.ObjectInfo{
