@@ -507,6 +507,12 @@ conformance-test:
 	@cd api/sdks/go && go test -tags conformance -run TestConformance -count=1 -timeout 300s -v .
 	@echo "$(GREEN)✓ Conformance suite complete$(RESET)"
 
+.PHONY: upgrade-data
+## upgrade-data: Record the data directory a release writes, for the upgrade test (usage: make upgrade-data FROM=<tag or commit>)
+upgrade-data:
+	@test -n "$(FROM)" || { echo "$(RED)✗ FROM is missing (usage: make upgrade-data FROM=<tag or commit>)$(RESET)"; exit 1; }
+	cd api/sdks/go && go test -tags conformance -run '^TestConformanceUpgrade$$' -count=1 -timeout 600s -v . -args -upgrade-from='$(FROM)'
+
 .PHONY: sdk-smoke
 ## sdk-smoke: Run SDK e2e smoke tests against a locally launched server (MCP + Unix transports)
 sdk-smoke:
