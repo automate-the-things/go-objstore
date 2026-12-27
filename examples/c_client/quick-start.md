@@ -70,6 +70,38 @@ int n = ObjstoreGet(h, "key", buf, 1024);  // Returns bytes or -1
 ObjstoreDelete(h, "key");  // Returns 0 or -1
 ```
 
+### Check Existence
+```c
+int found = ObjstoreExists(h, "key");  // Returns 1, 0 (does not exist) or -1
+```
+
+### List
+```c
+char *next = NULL;
+char *page = ObjstoreList(h, "logs/", NULL, NULL, 100, &next);  // JSON or NULL
+// next is NULL on the last page; otherwise pass it as the fourth argument
+ObjstoreFreeString(page);
+ObjstoreFreeString(next);
+```
+
+### Metadata
+```c
+char *names[] = {"author"};
+char *values[] = {"alice"};
+ObjstorePutWithMetadata(h, "key", data, data_len, "text/plain", NULL, names, values, 1);  // Returns 0 or -1
+ObjstoreUpdateMetadata(h, "key", "text/html", NULL, names, values, 1);  // Replaces all; returns 0 or -1
+
+char *metadata = ObjstoreGetMetadata(h, "key");  // JSON or NULL
+ObjstoreFreeString(metadata);
+```
+
+### Archive
+```c
+char *akeys[] = {"path"};
+char *avals[] = {"/tmp/archive"};
+ObjstoreArchive(h, "key", "local", akeys, avals, 1, NULL, 0, NULL, 0);  // Returns 0 or -1
+```
+
 ### Error Handling
 ```c
 if (result < 0) {
@@ -193,7 +225,7 @@ if (err) {
 
 - **You allocate**: Buffers for Get operations
 - **You free**: Nothing from Put/Get/Delete
-- **You must free**: Strings from `ObjstoreVersion()` and `ObjstoreGetLastError()`
+- **You must free**: Strings from `ObjstoreVersion()`, `ObjstoreGetLastError()`, `ObjstoreList()` (the page and `*nextToken`) and `ObjstoreGetMetadata()`, with `ObjstoreFreeString()`
 - **Always call**: `ObjstoreClose()` when done
 
 ## Need Help?

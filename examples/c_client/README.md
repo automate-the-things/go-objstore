@@ -134,6 +134,42 @@ Parameters:
 - `handle`: Storage handle
 - `key`: Object key/path to delete
 
+#### Check Existence
+
+```c
+int ObjstoreExists(int handle, char* key);
+```
+
+Returns 1 if the object exists, 0 if it does not exist (no error is set), or -1 on error.
+
+#### List Objects
+
+```c
+char* ObjstoreList(int handle, char* prefix, char* delimiter, char* continueFrom, int maxResults, char** nextToken);
+```
+
+Returns one page of objects as a JSON string, or NULL on error. `*nextToken` receives the token of the next page, or NULL on the last page. Pass it unchanged as `continueFrom` to read that page. Free both strings with `ObjstoreFreeString()`.
+
+#### Metadata
+
+```c
+char* ObjstoreGetMetadata(int handle, char* key);
+int ObjstoreUpdateMetadata(int handle, char* key, char* contentType, char* contentEncoding, char** customKeys, char** customValues, int customCount);
+int ObjstorePutWithMetadata(int handle, char* key, char* data, int dataLen, char* contentType, char* contentEncoding, char** customKeys, char** customValues, int customCount);
+```
+
+`ObjstoreGetMetadata` returns the metadata as a JSON string, or NULL on error. Free the string with `ObjstoreFreeString()`. The other two return 0 on success, -1 on error. `ObjstoreUpdateMetadata` replaces the content type, the encoding and all custom entries; it does not merge.
+
+#### Archive an Object
+
+```c
+int ObjstoreArchive(int handle, char* key, char* destinationType, char** settingsKeys, char** settingsValues, int settingsCount, char* credKey, int credKeyLen, char* credSecret, int credSecretLen);
+```
+
+Copies an object to a destination of type `local`, `glacier` or `azurearchive` (the last two only when built in). Returns 0 on success, -1 on error. The source object stays. Pass a credential in the two buffers, never in the settings, and wipe your buffers after the call.
+
+See the [C API reference](../../docs/c_client/README.md) for all parameters and the full paging loop.
+
 #### Close Storage
 
 ```c
@@ -151,7 +187,7 @@ Parameters:
 void ObjstoreFreeString(char* str);
 ```
 
-Frees a string returned by objstore functions (e.g., from `ObjstoreVersion()` or `ObjstoreGetLastError()`).
+Frees a string returned by objstore functions: from `ObjstoreVersion()`, `ObjstoreGetLastError()`, `ObjstoreList()` (the page and `*nextToken`) and `ObjstoreGetMetadata()`.
 
 ## Backend Configuration
 
@@ -207,7 +243,7 @@ if (result != 0) {
 
 ## Memory Management
 
-1. All strings returned by objstore functions (version, errors) must be freed with `ObjstoreFreeString()`
+1. All strings returned by objstore functions (version, errors, list pages and their next tokens, metadata) must be freed with `ObjstoreFreeString()`
 2. Always call `ObjstoreClose()` when done with a storage handle
 3. Data buffers for Put/Get operations are managed by the caller
 
@@ -244,7 +280,12 @@ The test program includes comprehensive tests:
 6. Delete operation
 7. Error handling (invalid handle)
 8. Error handling (buffer too small)
-9. Binary data handling
+9. Error handling (negative lengths)
+10. Binary data handling
+11. Existence check
+12. Paged listing
+13. Metadata (store, read, replace)
+14. Archive to a second local directory
 
 Run tests:
 ```bash
