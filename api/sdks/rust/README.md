@@ -84,7 +84,7 @@ The caller chooses the transport. There is no fallback from one transport to ano
 | Bearer token, tenant and extra headers | `MISSING` | `MISSING` | `MISSING` | `AuthConfig` | `MISSING` |
 | Client certificate | `MISSING` | `MISSING` | `MISSING` | `MISSING` | not applicable |
 
-Over QUIC, `list` returns `Error::Serialization` when the page has objects: the client cannot read the server's answer. Use another transport to list.
+Over QUIC, `list` returns `Error::Serialization` when the page has objects, and on a `local` or `memory` backend also when it has none: the client cannot read the server's answer. Use another transport to list.
 
 These clients send or return only a part of the data, without an error:
 
@@ -96,10 +96,12 @@ These clients send or return only a part of the data, without an error:
 | `list` returns for each object | all but `content_type` and `content_encoding` | all fields | fails | key only | key, `size`, `last_modified`, `etag` |
 | `list` with a `delimiter` | yes | yes | fails | ignores it | `common_prefixes` is always empty |
 | `trigger_replication` uses `parallel` and `worker_count` | yes | yes | no | no | no |
+| `get_policies` returns the destination of an `archive` policy | no | no | no | no | no |
+| `get_policies` returns `retention_seconds` in | seconds | seconds | seconds | nanoseconds | seconds |
 
 The Unix client also has these limits:
 
-- `add_policy` drops the destination, so an `archive` policy has none.
+- `add_policy` drops the destination, so an `archive` policy is stored but never archives an object.
 - `get_policies` ignores the prefix and returns every policy.
 - `add_replication_policy` sends no source backend, source settings or check interval, so the policy cannot run. Use another transport.
 - `get_replication_policy` and `get_replication_policies` leave the source backend, the settings of the source, the interval and the last sync time empty.
@@ -119,7 +121,7 @@ The server limits the size of one request. A deployment can change two of the li
 
 Check the size before a `put` over QUIC. The server stores a larger object cut off at `quic.max_body_size`, and the call still succeeds.
 
-The client sets no time limit on a call, except that a QUIC connection closes after 30 seconds without traffic. Use `tokio::time::timeout` to set one. After a timeout on a `UnixClient`, call `close()`: the late answer otherwise makes the next call fail with `InvalidResponse`.
+The client sets no time limit on a call, except that a QUIC connection closes after 30 seconds without traffic. Use `tokio::time::timeout` to set one. The server has its own limits: over REST and MCP it closes the connection when an upload or a download takes more than 60 seconds. After a timeout on a `UnixClient`, call `close()`: the late answer otherwise makes the next call fail with `InvalidResponse`.
 
 A `QuicClient` opens a new connection for each call.
 
@@ -210,7 +212,7 @@ client.add_policy(LifecyclePolicy {
 let (policies, objects) = client.apply_policies().await?;
 ```
 
-The server runs policies only when `apply_policies` is called.
+The server runs policies only when `apply_policies` is called. One call checks only the first page of the object list, 1000 objects by default, over all prefixes. An object that the server fails to delete or archive is not in the count, and the call still succeeds.
 
 ### Archive
 
@@ -280,7 +282,7 @@ while let Some(chunk) = stream.next().await {
 
 ## Authentication
 
-`AuthConfig` applies to the MCP client only. It sends `Authorization: Bearer <token>`, `X-Tenant-ID` and any extra headers. The server binaries in this repository do not check bearer tokens, so the token is for a proxy or an embedding server that does.
+`AuthConfig` applies to the MCP client only. It sends `Authorization: Bearer <token>`, `X-Tenant-ID` and any extra headers. A value that is not valid in an HTTP header, such as a token that ends in a newline, is left out without an error. The server binaries in this repository do not check bearer tokens, so the token is for a proxy or an embedding server that does.
 
 ```rust
 use go_objstore::{AuthConfig, ObjectStoreClient};

@@ -13,6 +13,8 @@ The binaries take one backend setting, `path`, so they serve the `local` and `me
 
 Lifecycle and replication policies run only when a client asks (`policy apply`, `replication trigger`); the binaries run neither on a schedule. Call them from a timer.
 
+One `policy apply` request to a server looks only at the first 1000 objects of the backend. Objects after those are reached only when enough earlier ones have been removed. An object that cannot be deleted or archived is skipped, and the answer still reports success; compare its count of processed objects with what you expect.
+
 ## First run
 
 ```bash
@@ -58,17 +60,18 @@ objstore-server -config /etc/objstore/objstore.yaml
 
 ## systemd
 
-[`packaging/systemd/objstore-server.service`](../../packaging/systemd/objstore-server.service) runs the server as the unprivileged `objstore` user with a read-only file system except its storage root. Its header lists the install commands. The configuration template is [`configs/objstore-server.yaml.example`](../../configs/objstore-server.yaml.example). Keep `path` inside the unit's `ReadWritePaths=`. The unit sets `OBJSTORE_UNIX_SOCKET`, which overrides `unix.socket` in the file.
+[`packaging/systemd/objstore-server.service`](../../packaging/systemd/objstore-server.service) runs the server as the unprivileged `objstore` user with a read-only file system except its storage root, `/run/objstore` and a private `/tmp`. Its header lists the install commands. The configuration template is [`configs/objstore-server.yaml.example`](../../configs/objstore-server.yaml.example). Keep `path` inside the unit's `ReadWritePaths=`. The unit sets `OBJSTORE_UNIX_SOCKET`, which overrides `unix.socket` in the file.
 
-The unit restarts the server only after a failure exit status. When a listener fails, for example because its port is in use, the server logs the error and exits with status 0, so systemd does not restart it. Check the log and start the unit again.
+The unit restarts the server only after a failure: a non-zero exit status or a kill, for example when memory runs out. When a listener cannot start, for example because its port is in use, the server logs the error and exits with status 0, so systemd does not restart it. Check the log and start the unit again.
 
 ## Container
 
 The root `Dockerfile` builds an image with `/app/objstore-server` and `/app/objstore`, run as user ID 1000. `BUILD_BACKENDS` is `all` (default) or `local`.
 
-The default command stores objects in `/tmp/objstore` and serves gRPC, REST and MCP on every interface, unauthenticated. It also turns QUIC on but gives no certificate, so the server logs a warning and runs without QUIC. To keep the objects, mount a volume writable by user ID 1000 and name its path in the command, with the transports to serve:
+The default command stores objects in `/tmp/objstore` and serves gRPC, REST and MCP on every interface, unauthenticated. It also turns QUIC on but gives no certificate, so the server logs a warning and runs without QUIC. To keep the objects, mount a volume writable by user ID 1000 and name its path in the command, with the transports to serve. A new named volume belongs to root, so change its owner once:
 
 ```bash
+docker run --rm --user 0 -v objstore-data:/data <image> chown 1000:1000 /data
 docker run -p 127.0.0.1:8080:8080 -v objstore-data:/data <image> \
   /app/objstore-server -path /data -rest-host 0.0.0.0 -grpc=false
 ```
@@ -90,7 +93,7 @@ REST serves Prometheus metrics at `GET /metrics`; they need authorization unless
 | Server exits naming a missing file | `-config` or `OBJSTORE_CONFIG` names a file that does not exist. |
 | Server stops with TLS set | The certificate and key must both be given and loadable. There is no plaintext fallback. |
 | Server stops with status 0 and `Server error` in the log | A listener could not start or failed, often because the address is in use. Free the address or change it. |
-| REST answers `413` | The request body is over 100 MiB. See [Limits](README.md#limits). |
+| REST answers `413` | The request body is over 100 MiB. Without `Content-Length` the answer is `500` or `400`. See [Limits](README.md#limits). |
 | A long transfer is cut off | It took longer than the transport's time limit. See [Limits](README.md#limits). |
 | A flag seems ignored | A flag overrides lower layers only when passed on the command line. Check the flag name against `-h`. |
 | Server exits with a missing bucket or account name | The server binaries cannot configure a cloud backend. Embed the server package instead. |
