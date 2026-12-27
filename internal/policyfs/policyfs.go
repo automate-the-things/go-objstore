@@ -11,38 +11,40 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package storagefs
+// Package policyfs keeps the lifecycle policy file of a
+// common.PersistentLifecycleManager on a storagefs.StorageFS.
+package policyfs
 
 import (
 	"os"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/storagefs"
 )
 
-// lifecycleFileSystem gives a StorageFS the OpenFile signature of
-// common.FileSystem. Remove, Rename and ReplacesInPlace are those of the
-// StorageFS.
-type lifecycleFileSystem struct {
-	*StorageFS
+// fileSystem gives a StorageFS the OpenFile signature of common.FileSystem.
+// Remove, Rename and ReplacesInPlace are those of the StorageFS.
+type fileSystem struct {
+	*storagefs.StorageFS
 }
 
-var _ common.InPlaceFileSystem = lifecycleFileSystem{}
+var _ common.InPlaceFileSystem = fileSystem{}
 
-// NewLifecycleFileSystem returns fs as the common.FileSystem that
+// New returns fs as the common.FileSystem that
 // common.NewPersistentLifecycleManager keeps its policy file on. It returns
 // nil, which the manager refuses, when fs is nil.
-func NewLifecycleFileSystem(fs *StorageFS) common.FileSystem {
+func New(fs *storagefs.StorageFS) common.FileSystem {
 	if fs == nil {
 		return nil
 	}
-	return lifecycleFileSystem{StorageFS: fs}
+	return fileSystem{StorageFS: fs}
 }
 
 // OpenFile opens a file with the specified flag and perm.
-func (l lifecycleFileSystem) OpenFile(name string, flag int, perm os.FileMode) (common.LifecycleFile, error) {
-	f, err := l.StorageFS.OpenFile(name, flag, perm)
+func (f fileSystem) OpenFile(name string, flag int, perm os.FileMode) (common.LifecycleFile, error) {
+	file, err := f.StorageFS.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}
-	return f, nil
+	return file, nil
 }

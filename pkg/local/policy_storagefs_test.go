@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/policyfs"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/storagefs"
 )
@@ -44,7 +45,7 @@ func TestPersistentLifecycle_ThroughStorageFS(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			fsys := storagefs.NewLifecycleFileSystem(storagefs.New(store))
+			fsys := policyfs.New(storagefs.New(store))
 
 			lm, err := common.NewPersistentLifecycleManager(fsys, "policies.json")
 			if err != nil {
