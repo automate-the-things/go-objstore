@@ -131,9 +131,28 @@ rule removes data that kept snapshots still need, because it knows only the age
 of an object. The retention of a repository is the `prune` of the
 [backup agent](../backup-agent/README.md) and nothing else. The server does not
 check this. The check belongs to the backup agent, which is to refuse to run
-beside such a rule (#384). The agent does not have that check yet, so compare
-`objstore policy list` with the prefix of each repository before you add a rule
-or start the server on a store with backups.
+beside such a rule (#384). The agent does not have that check yet, so make it
+yourself before you start the server on a store with backups:
+
+1. Start the server with the configuration it will run with (the same flags,
+   environment and config file) and add `-lifecycle-run=false`. A flag wins over
+   the environment and the file, so no scheduled pass runs. Send no apply
+   request.
+2. List the policies through that server, for example over REST:
+
+   ```bash
+   objstore --server http://localhost:8080 policy list
+   ```
+
+   Compare the prefix of each rule with the prefix of every repository. Remove a
+   rule that covers one through the same server.
+3. Only then start the server without `-lifecycle-run=false`.
+
+Make the same comparison before you add a rule. Do not make it with
+`objstore policy list` without `--server`: that command opens a store of its own,
+`./storage` unless `--backend-path` names another, and reads
+`.lifecycle-policies.json` there. The server uses the store in its own `path` and
+the policy file below, so the two lists can differ.
 
 The policy file is `.lifecycle-policies.json` in `path`. With
 `lifecycle.policy_file` set to another name it is a file below `.tmp-lifecycle`
