@@ -6,13 +6,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"weak"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
@@ -553,6 +556,123 @@ func TestRestoreErrors(t *testing.T) {
 	_, err = Restore(cctx, fx.r, fx.id, dst, Options{})
 	assertError(t, err, ErrCanceled)
 	empty(t, dst)
+}
+
+// TestWriteChunksReleasesChunks restores a pack of large chunks, each used by
+// more files than may be open at once, and checks before each decode that no
+// chunk decoded earlier is still in memory.
+func TestWriteChunksReleasesChunks(t *testing.T) {
+	const (
+		nChunks = 8
+		nFiles  = maxOpenFiles + 4
+		size    = 64 << 10
+	)
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+	w := &writer{ctx: context.Background(), root: root, plan: &plan{}, temps: make([]string, nFiles)}
+	var places []placement
+	for i := range nFiles {
+		n := fileNode(fmt.Sprintf("f%d", i))
+		w.plan.files = append(w.plan.files, &n)
+		// Every file holds the chunks in reverse pack order.
+		for c := range nChunks {
+			e := repo.Entry{Chunk: seal.ID{byte(nChunks - c)}, Offset: uint64(nChunks - c), Plain: size}
+			places = append(places, placement{file: i, off: int64(c) * size, entry: e})
+		}
+	}
+	if err := w.makeTemps(); err != nil {
+		t.Fatalf("makeTemps: %v", err)
+	}
+
+	var decoded []weak.Pointer[byte]
+	decode := func(e repo.Entry) ([]byte, error) {
+		runtime.GC()
+		for i, p := range decoded {
+			if p.Value() != nil {
+				t.Errorf("chunk %d is still held at decode %d", i, len(decoded))
+			}
+		}
+		data := bytes.Repeat(e.Chunk[:1], size)
+		decoded = append(decoded, weak.Make(&data[0]))
+		return data, nil
+	}
+	if err := w.writeChunks(decode, places); err != nil {
+		t.Fatalf("writeChunks: %v", err)
+	}
+	if len(decoded) != nChunks {
+		t.Fatalf("%d decodes, want one for each of %d chunks", len(decoded), nChunks)
+	}
+	var want []byte
+	for c := range nChunks {
+		want = append(want, bytes.Repeat([]byte{byte(nChunks - c)}, size)...)
+	}
+	for i, temp := range w.temps {
+		if got, err := os.ReadFile(filepath.Join(dir, temp)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("file %d: %d bytes, %v; content differs", i, len(got), err)
+		}
+	}
+}
+
+// TestOpenFilesBounded checks that the least recently used file is closed
+// when one more than the limit is needed.
+func TestOpenFilesBounded(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer func() { _ = root.Close() }()
+	w := &writer{root: root, plan: &plan{}, temps: make([]string, maxOpenFiles+1)}
+	for i := range w.temps {
+		n := fileNode(fmt.Sprintf("f%d", i))
+		w.plan.files = append(w.plan.files, &n)
+	}
+	if err := w.makeTemps(); err != nil {
+		t.Fatalf("makeTemps: %v", err)
+	}
+	o := openFiles{w: w, files: map[int]*os.File{}}
+	get := func(i int) *os.File {
+		t.Helper()
+		f, err := o.get(i)
+		if err != nil {
+			t.Fatalf("get(%d): %v", i, err)
+		}
+		if len(o.files) > maxOpenFiles || len(o.order) != len(o.files) {
+			t.Fatalf("%d files open, %d in order, limit %d", len(o.files), len(o.order), maxOpenFiles)
+		}
+		return f
+	}
+	first := get(0)
+	second := get(1)
+	for i := 2; i < maxOpenFiles; i++ {
+		get(i)
+	}
+	if get(0) != first {
+		t.Fatal("an open file was opened again")
+	}
+	get(maxOpenFiles)
+	if _, err := second.Write(nil); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("write to the least recently used file: %v, want it closed", err)
+	}
+	if get(0) != first {
+		t.Fatal("the file used last was closed")
+	}
+
+	// A file that fails to close is reported under its own path, and the
+	// others are closed too.
+	if err := o.files[o.order[0]].Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	failed := w.plan.files[o.order[0]].Path
+	if e := assertError(t, o.close(), ErrFilesystem); e.Path != failed {
+		t.Fatalf("error path %q, want %q", e.Path, failed)
+	}
+	if _, err := first.Write(nil); !errors.Is(err, os.ErrClosed) {
+		t.Fatalf("write after close: %v, want it closed", err)
+	}
 }
 
 func TestReadOnlyTarget(t *testing.T) {
