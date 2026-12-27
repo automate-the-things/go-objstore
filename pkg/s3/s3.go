@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -449,7 +450,7 @@ func rulePolicy(rule *s3.LifecycleRule) (policy common.LifecyclePolicy, whole, o
 		return common.LifecyclePolicy{}, false, false
 	}
 	var err error
-	policy.Retention, err = common.RetentionFromDays(days)
+	policy.Retention, err = lifecycle.RetentionFromDays(days)
 	return policy, err == nil && onlyPrefix && reflect.ValueOf(rest).IsZero(), true
 }
 
