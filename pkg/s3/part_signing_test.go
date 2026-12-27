@@ -29,9 +29,14 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // firstReadCanceler cancels a context in its first read and counts the reads.
@@ -251,4 +256,38 @@ func TestS3_UpdateMetadata_AnnotationsMethodNotAllowed(t *testing.T) {
 			t.Errorf("aborts = %+v, want one", f.aborts)
 		}
 	})
+}
+
+// A remote client learns of a conflict as a failed precondition, also when the
+// other writer left grants that an update does not support.
+func TestS3_UpdateMetadata_ConflictForRemoteClients(t *testing.T) {
+	refused := &selfCopyFake{etag: aws.String(`"read"`), completeErr: awsErr(codePreconditionFailed)}
+	shared := &grantedFake{lockedFake: newLockedFake(maxCopyObjectSize + 1), acl: aclOf()}
+	shared.afterRead = func(*lockedFake) { shared.acl = aclOf(grantTo("reader", types.PermissionRead)) }
+	for _, tt := range []struct {
+		name   string
+		update func() error
+	}{
+		{"replaced object", refused.update},
+		{"new grant", shared.update},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.update()
+			if !errors.Is(err, ErrObjectChanged) {
+				t.Fatalf("err = %v, want ErrObjectChanged", err)
+			}
+			if got := common.Classify(err); got != common.CodeFailedPrecondition {
+				t.Errorf("Classify = %v, want %v", got, common.CodeFailedPrecondition)
+			}
+			if got, _ := servererrors.HTTPStatus(err); got != http.StatusPreconditionFailed {
+				t.Errorf("HTTPStatus = %d, want %d", got, http.StatusPreconditionFailed)
+			}
+			if got := status.Code(servererrors.GRPCStatus(err)); got != codes.FailedPrecondition {
+				t.Errorf("GRPCStatus = %v, want %v", got, codes.FailedPrecondition)
+			}
+			if got, _ := servererrors.JSONRPCError(err); got != jsonrpc.CodePreconditionFailed {
+				t.Errorf("JSONRPCError = %d, want %d", got, jsonrpc.CodePreconditionFailed)
+			}
+		})
+	}
 }

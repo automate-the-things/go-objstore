@@ -48,6 +48,7 @@ func TestTaxonomyMatrix(t *testing.T) {
 		{"unavailable", common.ErrUnavailable, http.StatusServiceUnavailable, codes.Unavailable, jsonrpc.CodeUnavailable},
 		{"not supported", common.ErrNotSupported, http.StatusNotImplemented, codes.Unimplemented, jsonrpc.CodeUnimplemented},
 		{"replication not supported", common.ErrReplicationNotSupported, http.StatusNotImplemented, codes.Unimplemented, jsonrpc.CodeUnimplemented},
+		{"failed precondition", fmt.Errorf("update: %w", common.ErrFailedPrecondition), http.StatusPreconditionFailed, codes.FailedPrecondition, jsonrpc.CodePreconditionFailed},
 		{"bucket not empty", common.ErrBucketNotEmpty, http.StatusPreconditionFailed, codes.FailedPrecondition, jsonrpc.CodePreconditionFailed},
 		{"bucket not found", common.ErrBucketNotFound, http.StatusNotFound, codes.NotFound, jsonrpc.CodeNotFound},
 		{"upload not found", common.ErrUploadNotFound, http.StatusNotFound, codes.NotFound, jsonrpc.CodeNotFound},
