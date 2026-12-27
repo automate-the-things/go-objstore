@@ -57,6 +57,9 @@ func (m *mockS3Client) HeadObject(ctx context.Context, input *s3.HeadObjectInput
 	if m.headObjectError != nil {
 		return nil, m.headObjectError
 	}
+	if m.headObjectOutput == nil {
+		return &s3.HeadObjectOutput{ETag: aws.String(`"src"`)}, nil
+	}
 	return m.headObjectOutput, nil
 }
 
@@ -397,7 +400,7 @@ func TestS3_UpdateMetadata_KeepsStorageClass(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mockS3 := &mockS3Client{
-				headObjectOutput: &s3.HeadObjectOutput{StorageClass: tt.class},
+				headObjectOutput: &s3.HeadObjectOutput{ETag: aws.String(`"src"`), StorageClass: tt.class},
 				copyObjectOutput: &s3.CopyObjectOutput{},
 			}
 			s := &S3{svc: mockS3, bucket: "test-bucket"}
@@ -446,7 +449,7 @@ func TestS3_UpdateMetadata_KeepsEncryption(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mock := &mockS3Client{
-				headObjectOutput: &s3.HeadObjectOutput{ServerSideEncryption: tt.alg, SSEKMSKeyId: tt.key, BucketKeyEnabled: tt.bucketKey},
+				headObjectOutput: &s3.HeadObjectOutput{ETag: aws.String(`"src"`), ServerSideEncryption: tt.alg, SSEKMSKeyId: tt.key, BucketKeyEnabled: tt.bucketKey},
 				copyObjectOutput: &s3.CopyObjectOutput{},
 			}
 			s := &S3{svc: mock, bucket: "test-bucket"}
@@ -478,6 +481,7 @@ func TestS3_UpdateMetadata_UnknownEncryptionCopiesNothing(t *testing.T) {
 		"other algorithm":  {ServerSideEncryption: "aws:other"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			head.ETag = aws.String(`"src"`)
 			mock := &mockS3Client{headObjectOutput: head, copyObjectOutput: &s3.CopyObjectOutput{}}
 			s := &S3{svc: mock, bucket: "test-bucket"}
 			if err := s.UpdateMetadata(context.Background(), "key", nil); !errors.Is(err, common.ErrNotSupported) {

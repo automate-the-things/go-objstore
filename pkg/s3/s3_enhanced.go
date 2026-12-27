@@ -131,8 +131,23 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 // encryption; encryption that cannot be repeated is refused with an error that
 // wraps common.ErrNotSupported. It also keeps its legal hold and its retention;
 // when these cannot be read the update fails. An object that another writer replaces in the
-// meantime is kept, and the update returns ErrObjectChanged.
+// meantime is kept, and the update returns ErrObjectChanged. An endpoint that
+// does not name the ETag of the object cannot give that guarantee, and the update
+// fails.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
+	return s.updateMetadata(ctx, key, nil, metadata)
+}
+
+// UpdateMetadataIfMatch is UpdateMetadata for the object that has etag, as
+// GetMetadata reports it. Another object under the key is kept, and the update
+// returns ErrObjectChanged.
+func (s *S3) UpdateMetadataIfMatch(ctx context.Context, key, etag string, metadata *common.Metadata) error {
+	return s.updateMetadata(ctx, key, &etag, metadata)
+}
+
+// updateMetadata copies the object onto itself with metadata. With an etag it
+// does so only for the object that has it.
+func (s *S3) updateMetadata(ctx context.Context, key string, etag *string, metadata *common.Metadata) error {
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
 		// S3 URL-decodes the copy source, so it is sent escaped.
@@ -150,9 +165,13 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 	if err != nil {
 		return s.missingObjectError(ctx, objectError(err, key))
 	}
-	if head != nil && head.StorageClass != "" {
-		input.StorageClass = head.StorageClass
+	if aws.ToString(head.ETag) == "" {
+		return fmt.Errorf("%w: %s", errNoSourceETag, key)
 	}
+	if etag != nil && *etag != *head.ETag {
+		return fmt.Errorf("%w: %s has another ETag now", ErrObjectChanged, key)
+	}
+	input.StorageClass = head.StorageClass
 
 	if metadata != nil {
 		if metadata.ContentType != "" {
@@ -168,26 +187,23 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 
 	// CopyObject takes sources up to 5 GiB; Put stores larger seekable
 	// bodies as multipart uploads, so those are copied part by part.
-	if head != nil {
-		if aws.ToInt64(head.ContentLength) > maxCopyObjectSize {
-			return s.copyMultipart(ctx, input, head)
-		}
-		if err := copyEncryption(input, head); err != nil {
-			return err
-		}
-		// The copy is a new version, which has only the protection that the
-		// request names.
-		lock, err := s.objectLock(ctx, input.Bucket, input.Key, head, time.Now())
-		if err != nil {
-			return err
-		}
-		input.ObjectLockMode, input.ObjectLockRetainUntilDate, input.ObjectLockLegalHoldStatus = lock.mode, lock.until, lock.hold
-		// The class, the encryption and the lock belong to this version of the
-		// object, so a copy of another one is refused.
-		if aws.ToString(head.ETag) != "" {
-			input.CopySourceIfMatch = head.ETag
-		}
+	if aws.ToInt64(head.ContentLength) > maxCopyObjectSize {
+		return s.copyMultipart(ctx, input, head)
 	}
+	if err := copyEncryption(input, head); err != nil {
+		return err
+	}
+	// The copy is a new version, which has only the protection that the
+	// request names.
+	lock, err := s.objectLock(ctx, input.Bucket, input.Key, head, time.Now())
+	if err != nil {
+		return err
+	}
+	input.ObjectLockMode, input.ObjectLockRetainUntilDate, input.ObjectLockLegalHoldStatus = lock.mode, lock.until, lock.hold
+	// The metadata, the class, the encryption and the lock belong to the object
+	// that head describes. The first condition refuses another source, the second
+	// a write that lands after S3 has selected the source.
+	input.CopySourceIfMatch, input.IfMatch = head.ETag, head.ETag
 
 	_, err = s.svc.CopyObject(ctx, input)
 	return changedError(objectError(err, key))
