@@ -1,6 +1,6 @@
 # Backup Agent
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `objstore-backup` backs directories up to a repository on an objstore server.
@@ -69,7 +69,7 @@ For a server on another host, turn on TLS and client certificates; see
 
 | Command | What it does |
 |---|---|
-| `init` | Creates a repository. `--iterations` sets the PBKDF2 iteration count (default and minimum 600000). |
+| `init` | Creates a repository. `--iterations` sets the PBKDF2 iteration count (default and minimum 600000, maximum 100000000). |
 | `backup [--host <name>] <path>...` | Backs up one or more directories and writes one snapshot for each. `--snapshot` and its related flags read from volume snapshots; see [Source snapshots](#source-snapshots). |
 | `snapshots [--json]` | Lists the snapshots. |
 | `restore [--overwrite] <snapshot> <target>` | Restores a snapshot into a directory. Without `--overwrite`, an entry that already exists is refused. |
@@ -80,6 +80,11 @@ For a server on another host, turn on TLS and client certificates; see
 
 A snapshot is named by its ID or by a prefix that matches one snapshot only.
 
+A path given to `backup` must be a directory; a symbolic link to one is
+refused. A file or directory that cannot be read fails the backup of that path,
+and no snapshot of it is written. `backup` stops at the first path that fails;
+the snapshots of the paths before it stay.
+
 Exit status: 0 success, 1 failure, 2 usage error, 3 `verify` found problems.
 
 Every command except `service` and `help` takes these flags:
@@ -89,6 +94,9 @@ Every command except `service` and `help` takes these flags:
 - `--passphrase-file` or `--passphrase-stdin`, exactly one. The file must be a
   regular file with no group or other permission bits. The passphrase is never
   taken from an argument or the environment.
+
+A passphrase or token is at most 4096 bytes and not empty. One line ending at
+its end is dropped.
 
 ## Connection and identities
 
@@ -103,11 +111,12 @@ Every command except `prune`, `service` and `help` takes these flags:
 | `--cert-file`, `--key-file` | Client certificate and private key |
 | `--token-file` | File that holds a bearer token, under the passphrase file's permission rule |
 | `--tenant` | Tenant ID sent with each request |
-| `--timeout` | Request timeout. 0 uses the SDK default. |
+| `--timeout` | Request timeout, as a Go duration such as `5m`. The default, 0, is the SDK's: 30 seconds for `rest` and `mcp`, no limit for `quic` and `unix`. `grpc` ignores it. |
 
 `prune` takes the same set under a `--prune-` prefix (`--prune-address`,
 `--prune-cert-file` and so on), so that it can connect with its own identity. Use
-different credentials for the two connections, and give only that identity the right to delete; the backup identity does not need it.
+different credentials for the two connections, and give only the prune identity
+the right to delete; the backup identity does not need it.
 
 The server binaries in this repository authenticate network clients by client
 certificate and do not accept bearer tokens. Use `--tls`, `--ca-file`,
@@ -123,9 +132,11 @@ objstore-backup backup --address objstore.example.com:50051 --tls \
   --repo hosts/web1 --passphrase-file passphrase /srv
 ```
 
-**Message size.** Each pack is uploaded in one request, and a pack is up to
-16 MiB by default. The gRPC receive limit of the server
-(`grpc.max_recv_msg_size`, 32 MiB by default) must stay above the pack size.
+**Message size.** Each pack is uploaded in one request. A pack holds up to
+16 MiB of encrypted chunks, and a list with one 44-byte entry for each chunk;
+the binary has no setting for the pack size. The gRPC receive limit of the
+server (`grpc.max_recv_msg_size`, 32 MiB by default) must stay above that. The
+REST, QUIC and MCP servers take request bodies of up to 100 MiB by default.
 The Unix socket server reads at most 10 MiB per request, base64 encoding
 included, so a full pack does not fit: do not use `--protocol unix` for a
 backup that can fill a pack.
@@ -144,13 +155,19 @@ targets.
 `restore` sets the permission bits and modification times of files and
 directories. Restored entries belong to the user that runs the command. File
 content is written under temporary names, and renamed into place only after
-every digest has matched.
+every digest has matched. The setuid, setgid and sticky bits are not restored.
+`--overwrite` replaces files and symbolic links, never a directory, and leaves
+entries the snapshot does not hold as they are.
 
 A snapshot that holds a symbolic link with an absolute target, or one that
 leads outside the restored tree, is refused as a whole before anything is
 written. Do not rely on a backup of a tree that has such links, `/etc` on many
-systems included, until a test restore has succeeded. `backup` reports no error for such
-a link; `verify` does.
+systems included, until a test restore has succeeded. `backup` reports no error
+for such a link; `verify` does.
+
+`verify` also reports a pack that no index names. An interrupted backup leaves
+such packs, and one that is still running has them until it writes its index.
+`prune` removes them like any other unused pack.
 
 ## Repository format
 
@@ -158,7 +175,8 @@ Objects are written once under `config`, `keys/`, `packs/`, `index/`,
 `snapshots/` and `marks/`. Packs, indexes and snapshots are named by a keyed ID
 of their content. Host names, paths and times are only inside encrypted objects.
 
-- **Chunking.** FastCDC splits each file into content-defined chunks, so an
+- **Chunking.** FastCDC splits each file into content-defined chunks of 512 KiB
+  to 8 MiB, 1 MiB on average (a smaller file is one chunk), so an
   edit inside a large file uploads only the changed chunks.
 - **Chunk identity.** A chunk ID is the HMAC-SHA-256 of the chunk under a
   repository secret. Chunks the index already holds are not uploaded again.
@@ -202,7 +220,13 @@ row in the [specification](../SPEC.md) are not:
 - **Planned:** a go-xkms key provider behind `keyseam.Provider`.
 - **Planned:** key management commands. The binary has no command to change the
   passphrase.
-- **Undecided:** compression. Chunks are stored uncompressed.
+- **Planned:** zstd compression. Chunks are stored uncompressed.
+- **Planned:** a provider opened in process as the repository store. The binary
+  reaches a repository only through an objstore server.
+- **Planned:** a check of the server's lifecycle policies. No command looks at
+  them, so make sure that no `delete` or `archive` policy covers the repository
+  prefix: it would remove data that snapshots need.
+- **Planned:** a schedule for `verify` in the service. Run the command yourself.
 
 ## Prune
 
@@ -214,10 +238,10 @@ objstore-backup prune --prune-address <host:port> --repo <prefix> --passphrase-f
 
 A policy keeps the last N snapshots, those within a duration, and the newest
 snapshot of each of the N most recent days, ISO weeks, months and years (UTC)
-that hold a snapshot. A snapshot
-that any rule keeps is kept. The policy applies on its own to each group of
-snapshots with the same host and source directory. A policy that would keep no
-snapshot of a group is refused.
+that hold a snapshot. A snapshot that any rule keeps is kept. The policy applies
+on its own to each group of snapshots with the same host and source directory. A policy that would keep no
+snapshot of a group is refused, and so is a run on a repository without
+snapshots.
 
 Prune takes no lock. It marks unused packs first and removes them later:
 
@@ -230,26 +254,27 @@ Prune takes no lock. It marks unused packs first and removes them later:
 The grace period must be longer than the longest backup, and only one prune may
 run at a time. The command does not check either.
 
-A run writes the new index before it removes anything, so an interrupted run
-leaves every kept snapshot restorable, and a rerun completes it. Partly used
-packs are kept and their unused bytes reported; they are not repacked.
+A run that has to replace the index writes the new one before it removes
+anything, so an interrupted run leaves every kept snapshot restorable, and a
+rerun completes it. Partly used packs are kept and their unused bytes reported;
+they are not repacked.
 
 ## Service
 
-`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, prunes if every source succeeded, and closes the repository, so the data key is destroyed until the next run; nothing secret is held between runs. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses what reached the server), closes the repository and exits 0.
+`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits; it does not read the passphrase or connect to a server. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, prunes if every source succeeded, and closes the repository, so the data key is destroyed until the next run; nothing secret is held between runs. A source that fails does not stop the ones after it, but the run then counts as failed. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses what reached the server), closes the repository and exits 0.
 
 ### Configuration file
 
-One JSON object (see [config.example.json](../../backup/packaging/config.example.json); its token files suit only a server that reads bearer tokens, so use `cert_file` and `key_file` with this repository's servers). The file must be a regular file that group and others cannot write (on Windows: whose ACL grants no write right to Everyone, Authenticated Users, Users, Guests or Anonymous). Unknown settings, a missing required setting, and a passphrase or token given inline are refused, naming the setting and never its value.
+One JSON object of at most 1 MiB (see [config.example.json](../../backup/packaging/config.example.json); its token files suit only a server that reads bearer tokens, so use `cert_file` and `key_file` with this repository's servers). The file must be a regular file that group and others cannot write (on Windows: whose ACL grants no write right to Everyone, Authenticated Users, Users, Guests or Anonymous). Unknown settings, a missing required setting, and a passphrase or token given inline are refused, naming the setting and never its value.
 
 | Setting | Required | Meaning |
 |---|---|---|
 | `connection` | yes | The backup identity's server connection: `protocol` (rest, grpc, quic, mcp, unix; default grpc), `address` (required), `tls`, `ca_file`, `cert_file`, `key_file`, `token_file`, `tenant`, `timeout`. These are the CLI's connection flags. |
 | `repo` | no | The repository prefix, as `--repo`. |
-| `passphrase_file` | yes | The passphrase file, under the CLI's rule: a regular file with no group or other permission (on Windows: no ACL entry for those groups). `passphrase` is refused. |
+| `passphrase_file` | yes | The passphrase file, under the CLI's rule: a regular file with no group or other permission (on Windows: no ACL entry that grants those groups read or write). `passphrase` is refused. |
 | `sources` | yes | The directories to back up, absolute paths; each run writes one snapshot per source. There is no exclude setting. |
 | `host` | no | The host name recorded in the snapshots (default: the system's). |
-| `schedule` | yes | `every` or `daily`, and optional `jitter` (below). |
+| `schedule` | yes | Exactly one of `every` and `daily`, and optional `jitter` (below). |
 | `prune` | no | `connection`, the prune identity's own connection (required; the backup identity's is never used for it), `keep_last`, `keep_within`, `keep_daily`, `keep_weekly`, `keep_monthly`, `keep_yearly` (at least one) and `grace` (default 24h): the `prune` command's policy. Prune runs only after a backup run that succeeded. |
 | `log_file` | no | Append the log to this file, created with no group or other permission, instead of standard error. Needed on Windows, where a service has no standard error. |
 | `log_format` | no | `text` (default) or `json`. |
@@ -267,7 +292,7 @@ Runs never overlap: a due time that passes while a run is still going is skipped
 
 ### Logging
 
-Records are written with `log/slog`: `service started`, `next run`, `run started`, `snapshot saved` (source, snapshot ID, files, dirs, symlinks, skipped, bytes, new chunks and bytes, deduplicated chunks, packs written, duration), `backup failed`, `prune group` for each host and source directory (host, root, kept, forgotten), `prune finished` (kept, forgotten, marked, removed packs and bytes, partial packs, unused bytes, duration), `run finished` or `run failed` (snapshots, duration, error) and `service stopped`. With source snapshots on, each step is logged with its method, volume and snapshot name: `source snapshot created`, `mounted`, `unmounted`, `removed`, `leftover removed` and `leftover unmounted`, and warnings for `source snapshot sweep failed` and, under the fallback policy, `source snapshot failed; backing up the live sources`. No passphrase, key, token or credential is ever logged; errors name a secret's file, never its content.
+Records are written with `log/slog`: `service started`, `next run`, `run started`, `snapshot saved` (source, snapshot ID, files, dirs, symlinks, skipped, bytes, new chunks and bytes, deduplicated chunks, packs written, duration), `backup failed`, `prune group` for each host and source directory (host, root, kept, forgotten), `prune finished` (kept, forgotten, marked, removed packs and bytes, partial packs, unused bytes, duration), `run finished` or `run failed` (snapshots, duration, error), `service failed` (error), and `service stopped` (runs). With source snapshots on, each step is logged with its method, volume and snapshot name: `source snapshot created`, `mounted`, `unmounted`, `removed`, `leftover removed` and `leftover unmounted`, and warnings for `source snapshot sweep failed` and, under the fallback policy, `source snapshot failed; backing up the live sources`. No passphrase, key, token or credential is ever logged; errors name a secret's file, never its content.
 
 ### Linux (systemd)
 
@@ -284,9 +309,11 @@ systemctl daemon-reload && systemctl enable --now objstore-backup
 journalctl -u objstore-backup -f
 ```
 
+The unit makes the file system read-only for the service. If you set `log_file`, add a drop-in with `ReadWritePaths=` for its directory.
+
 ### macOS (launchd)
 
-`backup/packaging/launchd/com.github.jeremyhahn.objstore-backup.plist` is a launch daemon: launchd starts it at boot and restarts it if it fails. It runs as root, which macOS needs to read other users' files; give the binary Full Disk Access (System Settings, Privacy and Security) to read the folders macOS protects.
+`backup/packaging/launchd/com.github.jeremyhahn.objstore-backup.plist` is a launch daemon: launchd starts it at boot and restarts it if it fails. It runs as root, which macOS needs to read other users' files; give the binary Full Disk Access (System Settings, Privacy and Security) to read the folders macOS protects. The log goes to `/var/log/objstore-backup.log`.
 
 ```
 sudo install -m 0755 objstore-backup /usr/local/bin/objstore-backup
@@ -319,17 +346,17 @@ A backup of a live file system can catch a file halfway through a write, or two 
 
 | Method | Tool | What it does | Privileges |
 |---|---|---|---|
-| `lvm` | `lvs`, `lvcreate`, `mount`, `umount`, `lvremove` | `lvcreate --snapshot` of the source's logical volume, sized by `lvm.size` (`--snapshot-lvm-size`; a size such as `4G` or extents such as `10%ORIGIN`, the default), mounted read-only (`nouuid` for XFS) under the snapshot directory; cleanup unmounts and runs `lvremove`. A snapshot that fills its copy-on-write space becomes invalid and the run fails. | root (`CAP_SYS_ADMIN`) |
+| `lvm` | `lvs`, `lvcreate`, `mount`, `umount`, `lvremove` | `lvcreate --snapshot` of the source's logical volume, sized by `lvm.size` (`--snapshot-lvm-size`; a size such as `4G`, or 1 to 100 percent of `ORIGIN`, `FREE` or `VG` such as `10%ORIGIN`, the default), mounted read-only (`nouuid` for XFS) under the snapshot directory; cleanup unmounts and runs `lvremove`. A snapshot that fills its copy-on-write space becomes invalid and the run fails. | root (`CAP_SYS_ADMIN`) |
 | `btrfs` | `btrfs` | A read-only `btrfs subvolume snapshot -r` of the subvolume that holds the source, made beside it or in `btrfs.dir` (`--snapshot-btrfs-dir`), which must be on the same file system; cleanup runs `btrfs subvolume delete`. When the subvolume is the mount point itself, as with btrfs at `/home` on another root file system, the default is a private `.objstore-backup-snapshots` directory at the top of that mount, which the run creates and removes when empty, the sweep covers, and the backup never reads. Nested subvolumes and other mounts below a source are not part of the snapshot. | root |
 | `zfs` | `zfs` | `zfs snapshot` of the source's dataset, read through its `.zfs/snapshot/<name>` directory; cleanup runs `zfs destroy`. A source under a bind mount of a directory in a dataset is refused before any snapshot is made: the bind mount has no `.zfs`; name the source under the dataset's own mount point. | root, or `zfs allow` of snapshot, destroy and mount |
 | `apfs` | `tmutil`, `mount_apfs`, `umount` | `tmutil localsnapshot`, then `mount_apfs -s` of that snapshot read-only under the snapshot directory; cleanup unmounts and runs `tmutil deletelocalsnapshots`. macOS only. | root, and Full Disk Access |
 | `vss` | Windows PowerShell | The `Win32_ShadowCopy` CIM class: `Create` with the `ClientAccessible` context, then reading through the shadow copy's `\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopyN\` device; cleanup removes the shadow copy. Windows only; Microsoft documents this class for Windows Server, not for client editions. | Administrator or LocalSystem |
-| `auto` | as picked | Picks per volume by file system: btrfs, zfs, apfs, NTFS or ReFS to VSS, and ext2/3/4 or XFS to LVM when the device is a device-mapper device. | as picked |
+| `auto` | as picked | Picks per volume by file system: btrfs, zfs, apfs, NTFS or ReFS to VSS, and ext2/3/4 or XFS to LVM when the device is a device-mapper device. Any other file system is an error, handled by the failure policy. | as picked |
 
 The default, `none`, reads the live sources.
 
 - **Tools.** Each tool is resolved once, by absolute path, from the system's tool directories (never `$PATH`), and run with an argument vector, never through a shell.
-- **Names.** Every snapshot, mount point and record is named `objstore-backup-` and 16 random hex digits, checked before it is used. At service start and before each run, leftovers of an interrupted run that carry the prefix are removed and logged; nothing without the prefix is ever touched.
+- **Names.** Every LVM, btrfs and ZFS snapshot, mount point and record is named `objstore-backup-` and 16 random hex digits, checked before it is used. The system chooses the names of APFS and VSS snapshots, so the agent writes a record for each and removes only recorded ones. At service start and before each run, leftovers of an interrupted run that carry the prefix or have a record are removed and logged; no other snapshot is touched.
 - **Snapshot directory.** `dir` (`--snapshot-dir`) holds the mount points, the records of APFS and VSS snapshots, and a lock. Default `/run/objstore-backup` on Linux, `/var/run/objstore-backup` on macOS and `%ProgramData%\objstore-backup\snapshots` on Windows. It must be private: on Linux and macOS, a directory owned by the agent's user that group and others cannot write; on Windows, one owned by SYSTEM, Administrators or the agent's user whose DACL grants no one else write, delete, permission or ownership change, and so must every record in it. A missing directory is made so on Windows, with a protected DACL; one that is not is refused before anything in it is read.
 - **Host lock.** Every run also takes a host lock, in the default snapshot directory whatever `dir` is (on Windows, under the system's ProgramData folder), so it must exist or be creatable, private, for the agent's user even when `dir` is elsewhere. The ZFS and LVM sweeps remove prefixed snapshots anywhere on the host, and the btrfs one those in its snapshot directory, the hidden one included; the host lock keeps any sweep from running beside a live run, whatever directories the two use. One snapshotting run at a time per host: a second fails as busy, it does not wait.
 - **Failure policy.** `on_failure` (`--snapshot-on-failure`) is `fail`, the default: a run whose snapshot cannot be made backs nothing up and fails. `fallback` logs a warning and backs the live sources up instead. Cancellation is never a fallback.
