@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -86,6 +87,22 @@ func (s outputStorage) ListWithOptions(context.Context, *common.ListOptions) (*c
 	}}, nil
 }
 
+func (outputStorage) PutWithContext(_ context.Context, _ string, data io.Reader) error {
+	_, err := io.Copy(io.Discard, data)
+	return err
+}
+
+func (outputStorage) PutWithMetadata(_ context.Context, _ string, data io.Reader, _ *common.Metadata) error {
+	_, err := io.Copy(io.Discard, data)
+	return err
+}
+
+func (outputStorage) DeleteWithContext(context.Context, string) error { return nil }
+
+func (outputStorage) AddPolicy(common.LifecyclePolicy) error { return nil }
+
+func (outputStorage) RemovePolicy(string) error { return nil }
+
 func (outputStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return []common.LifecyclePolicy{
 		{ID: "expire-logs", Prefix: "logs/", Retention: 30 * 24 * time.Hour, Action: "delete"},
@@ -107,6 +124,10 @@ func (outputReplication) policy() common.ReplicationPolicy {
 		CheckInterval: time.Hour, LastSyncTime: outputTime, Enabled: true, ReplicationMode: common.ReplicationModeTransparent,
 	}
 }
+
+func (outputReplication) AddPolicy(common.ReplicationPolicy) error { return nil }
+
+func (outputReplication) RemovePolicy(string) error { return nil }
 
 func (r outputReplication) GetPolicies() ([]common.ReplicationPolicy, error) {
 	return []common.ReplicationPolicy{r.policy()}, nil
@@ -200,11 +221,19 @@ func TestCommandOutput(t *testing.T) {
 		"get-file":      append([]string{"get", "reports/2026.txt", "report.txt"}, remote...),
 		"list":          append([]string{"list", "reports/"}, remote...),
 		"exists":        append([]string{"exists", "reports/2026.txt"}, remote...),
+		"put":           append([]string{"put", "upload.txt", "reports/2026.txt"}, remote...),
+		"delete":        append([]string{"delete", "reports/2026.txt"}, remote...),
+		"archive":       append([]string{"archive", "2026.txt", "local", "--destination-path", "archive"}, local...),
+		"policy-add":    append([]string{"policy", "add", "expire-logs", "logs/", "30", "delete"}, remote...),
+		"policy-remove": append([]string{"policy", "remove", "expire-logs"}, remote...),
+		"policy-apply":  append([]string{"policy", "apply"}, remote...),
 		"config":        append([]string{"config"}, local...),
 		"config-server": append([]string{"config"}, remote...),
 		"health":        append([]string{"health"}, local...),
 		"health-server": append([]string{"health"}, remote...),
 
+		"replication-add":     append([]string{"replication", "add", "mirror", "local", "s3", "--dest-bucket", "copies"}, remote...),
+		"replication-remove":  append([]string{"replication", "remove", "mirror"}, remote...),
 		"replication-list":    append([]string{"replication", "list"}, remote...),
 		"replication-get":     append([]string{"replication", "get", "mirror"}, remote...),
 		"replication-status":  append([]string{"replication", "status", "mirror"}, remote...),
@@ -215,6 +244,15 @@ func TestCommandOutput(t *testing.T) {
 			t.Run(name+"/"+format, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
+				for file, data := range map[string]string{"upload.txt": "a report", "storage/2026.txt": "a report"} {
+					file = filepath.Join(dir, file)
+					if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(file, []byte(data), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
 				flags := []string{"-o", format}
 				if format == "default" {
 					flags = nil
