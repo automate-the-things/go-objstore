@@ -151,9 +151,10 @@ const (
 
 // Keywords of the SDK languages that the readers match in more than one place.
 const (
-	keywordPrivate = "private"
-	keywordStatic  = "static"
-	keywordConst   = "const"
+	keywordPrivate  = "private"
+	keywordStatic   = "static"
+	keywordConst    = "const"
+	keywordAbstract = "abstract"
 	// keywordInterface is the word in the source; kindInterface is the kind in the surface.
 	keywordInterface = "interface"
 )
@@ -1546,7 +1547,7 @@ func (r *sdkReader) statement() []sdkToken {
 
 func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 	r.accept("declare")
-	abstract := r.accept("abstract")
+	abstract := r.accept(keywordAbstract)
 	async := r.accept("async")
 	kind := r.next()
 	switch kind {
@@ -1592,12 +1593,12 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
-		"public", keywordPrivate, "protected", keywordStatic, "abstract", "async", "readonly", "get", "set", "override", "declare",
+		"public", keywordPrivate, "protected", keywordStatic, keywordAbstract, "async", "readonly", "get", "set", "override", "declare",
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
 	prefix := ""
-	for _, m := range []string{"protected", keywordStatic, "abstract", "readonly"} {
+	for _, m := range []string{"protected", keywordStatic, keywordAbstract, "readonly"} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
@@ -1717,7 +1718,7 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 }
 
 var csharpModifiers = []string{
-	"public", keywordPrivate, "protected", "internal", keywordStatic, "abstract", "sealed", "virtual", "override",
+	"public", keywordPrivate, "protected", "internal", keywordStatic, keywordAbstract, "sealed", "virtual", "override",
 	"async", "readonly", keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
@@ -1778,7 +1779,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	if r.peek() == "<" {
 		name += "<" + strings.ReplaceAll(typeText(r.group("a type")), " ", "") + ">"
 	}
-	for _, m := range []string{"sealed", "abstract", keywordStatic} {
+	for _, m := range []string{"sealed", keywordAbstract, keywordStatic} {
 		if modifiers[m] {
 			kind = m + "-" + kind
 		}
@@ -1826,7 +1827,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	if modifiers["protected"] {
 		prefix = "protected-"
 	}
-	for _, m := range []string{keywordStatic, "abstract", keywordConst, "readonly"} {
+	for _, m := range []string{keywordStatic, keywordAbstract, keywordConst, "readonly"} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
