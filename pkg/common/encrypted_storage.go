@@ -58,7 +58,7 @@ type encryptedStorage struct {
 // The result is a ConditionalDeleter or a ConditionalArchiver, or has a
 // CurrentPolicy method, exactly when underlying is or has, so a caller's type
 // assertion on the wrapper gives the answer of the wrapped storage. These calls
-// go to it unchanged. UnwrapStorage returns underlying.
+// go to it unchanged.
 func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) Storage {
 	e := &encryptedStorage{
 		underlying:       underlying,
@@ -122,12 +122,6 @@ type currentPolicyReader interface {
 	CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy, bool, error)
 }
 
-// UnwrapStorage returns the storage that holds the encrypted objects. An archive
-// uses it to see that a destination is the archived store itself.
-func (e *encryptedStorage) UnwrapStorage() Storage {
-	return e.underlying
-}
-
 // storeDirectory is a storage that can tell whether its objects are in a
 // directory.
 type storeDirectory interface {
@@ -144,6 +138,19 @@ func (e *encryptedStorage) IsStoreDirectory(dir fs.FileInfo) (bool, error) {
 		return false, nil
 	}
 	return store.IsStoreDirectory(dir)
+}
+
+// IsStoreInside reports whether the encrypted objects are in a directory
+// somewhere below the one that dir describes. It asks the wrapped storage as
+// IsStoreDirectory does, and is false for a storage that has no directory.
+func (e *encryptedStorage) IsStoreInside(dir fs.FileInfo) (bool, error) {
+	store, ok := e.underlying.(interface {
+		IsStoreInside(dir fs.FileInfo) (bool, error)
+	})
+	if !ok {
+		return false, nil
+	}
+	return store.IsStoreInside(dir)
 }
 
 // Configure passes the settings and the credential handles through to the
