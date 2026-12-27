@@ -587,12 +587,29 @@ func (h *Handler) handleAddReplicationPolicy(ctx context.Context, req *Request) 
 		return h.backendErrorResponse(req.ID, err)
 	}
 
+	if params.SourceBackend == "" {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, "source_backend is required")
+	}
+
+	mode := common.ReplicationMode(params.ReplicationMode)
+	switch mode {
+	case "":
+		mode = common.ReplicationModeTransparent
+	case common.ReplicationModeTransparent, common.ReplicationModeOpaque:
+	default:
+		return h.errorResponse(req.ID, ErrCodeInvalidParams,
+			"invalid replication_mode: must be 'transparent' or 'opaque'")
+	}
+
 	policy := common.ReplicationPolicy{
 		ID:                  params.ID,
+		SourceBackend:       params.SourceBackend,
+		SourceSettings:      params.SourceSettings,
 		SourcePrefix:        params.SourcePrefix,
 		DestinationBackend:  params.DestinationType,
 		DestinationSettings: params.Destination,
 		Enabled:             params.Enabled,
+		ReplicationMode:     mode,
 	}
 
 	if params.Schedule != "" {
@@ -658,11 +675,14 @@ func (h *Handler) handleGetReplicationPolicy(ctx context.Context, req *Request) 
 
 	result := &ReplicationPolicyParams{
 		ID:              policy.ID,
+		SourceBackend:   policy.SourceBackend,
+		SourceSettings:  policy.SourceSettings,
 		SourcePrefix:    policy.SourcePrefix,
 		DestinationType: policy.DestinationBackend,
 		Destination:     policy.DestinationSettings,
 		Schedule:        policy.CheckInterval.String(),
 		Enabled:         policy.Enabled,
+		ReplicationMode: string(policy.ReplicationMode),
 	}
 
 	return h.successResponse(req.ID, result)
@@ -685,11 +705,14 @@ func (h *Handler) handleGetReplicationPolicies(ctx context.Context, req *Request
 	for _, p := range policies {
 		result = append(result, ReplicationPolicyParams{
 			ID:              p.ID,
+			SourceBackend:   p.SourceBackend,
+			SourceSettings:  p.SourceSettings,
 			SourcePrefix:    p.SourcePrefix,
 			DestinationType: p.DestinationBackend,
 			Destination:     p.DestinationSettings,
 			Schedule:        p.CheckInterval.String(),
 			Enabled:         p.Enabled,
+			ReplicationMode: string(p.ReplicationMode),
 		})
 	}
 

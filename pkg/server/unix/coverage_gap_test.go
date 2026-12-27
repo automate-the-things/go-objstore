@@ -1084,7 +1084,7 @@ func TestHandleAddReplicationPolicyManagerError(t *testing.T) {
 	handler := NewHandler("", &mockLogger{}, nil, nil)
 
 	params, _ := json.Marshal(ReplicationPolicyParams{
-		ID: "fail-policy", SourcePrefix: "src/", DestinationType: "local", Enabled: true,
+		ID: "fail-policy", SourceBackend: "local", SourcePrefix: "src/", DestinationType: "local", Enabled: true,
 	})
 	resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodAddReplPolicy, Params: params, ID: 1})
 	if resp.Error == nil {
@@ -1100,6 +1100,7 @@ func TestHandleAddReplicationPolicyInvalidSchedule(t *testing.T) {
 	// still created with a zero CheckInterval (no error returned to the client).
 	params, _ := json.Marshal(ReplicationPolicyParams{
 		ID:              "sched-policy",
+		SourceBackend:   "local",
 		SourcePrefix:    "src/",
 		DestinationType: "local",
 		Enabled:         true,
