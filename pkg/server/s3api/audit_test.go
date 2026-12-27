@@ -39,7 +39,7 @@ func (a *recordingAudit) add(format string, args ...any) {
 }
 
 func (a *recordingAudit) LogEvent(_ context.Context, e *auditlog.AuditEvent) error {
-	a.add("%s %s %s %s %s %s %s %d", e.EventType, e.UserID, e.Principal, e.Bucket, e.IPAddress, e.RequestID,
+	a.add("%s %s %s %s %s %s %s %d", e.EventType, e.UserID, e.Principal, e.Resource, e.IPAddress, e.RequestID,
 		e.Result, e.StatusCode)
 	return nil
 }
@@ -141,6 +141,40 @@ func TestAuditOfPut(t *testing.T) {
 			t.Errorf("PUT %s audited\n%s, want\n%s", tc.path, got, want)
 		}
 	}
+}
+
+// Completing and aborting an upload are audited once each. Its other calls
+// change no object and are not.
+func TestAuditOfMultipart(t *testing.T) {
+	audit := &recordingAudit{}
+	m := memoryManager(t)
+	openBucket(t, m)
+	srv := multipartServer(t, m)
+	srv.handler.audit = audit
+	const who = " alice-id alice "
+	check := func(what, want string) {
+		t.Helper()
+		if got := strings.Join(audit.lines, "\n"); got != want {
+			t.Errorf("%s audited\n%s, want\n%s", what, got, want)
+		}
+		audit.lines = nil
+	}
+
+	upload := srv.createUpload(t, "/bucket/a/b")
+	parts := completeXML(srv.uploadPart(t, upload, 1, bigPart), srv.uploadPart(t, upload, 2, "tail"))
+	check("create and upload", "")
+	srv.do(t, "POST", upload, parts).wantStatus(t, 200)
+	check("complete", fmt.Sprintf("OBJECT_CREATED%sbucket/a/b 127.0.0.1  %d SUCCESS false", who, len(bigPart)+4))
+	srv.do(t, "POST", upload, parts).wantError(t, 404, "NoSuchUpload")
+	check("a second complete", "OBJECT_CREATED"+who+"bucket/a/b 127.0.0.1  0 FAILURE true")
+	srv.do(t, "POST", "/bucket/a//b?uploadId=1", parts).wantError(t, 400, "InvalidArgument")
+	check("complete of a bad key", "OBJECT_CREATED"+who+"bucket/a//b 127.0.0.1  0 FAILURE true")
+
+	upload = srv.createUpload(t, "/bucket/a/b")
+	srv.do(t, "DELETE", upload, "").wantStatus(t, 204)
+	check("abort", "MULTIPART_UPLOAD_ABORTED"+who+"bucket/a/b 127.0.0.1  SUCCESS 204")
+	srv.do(t, "DELETE", upload, "").wantError(t, 404, "NoSuchUpload")
+	check("a second abort", "MULTIPART_UPLOAD_ABORTED"+who+"bucket/a/b 127.0.0.1  FAILURE 404")
 }
 
 // A download that breaks off is audited as a failure, once.

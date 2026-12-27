@@ -130,6 +130,7 @@ var errorTable = []struct {
 	{common.ErrPartMismatch, &apiError{"InvalidPart", http.StatusBadRequest,
 		"A part was not found, or its entity tag does not match."}},
 	{common.ErrAlreadyExists, errPreconditionFailed}, // a lost conditional put
+	{common.ErrPartTooLarge, errEntityTooLarge},      // wraps ErrInvalidArgument
 	{common.ErrInvalidArgument, errInvalidArgument},
 	{common.ErrNotSupported, errNotImplemented},
 }

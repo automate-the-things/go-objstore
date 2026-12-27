@@ -128,10 +128,9 @@ func TestUnauthorizedReadsNoBody(t *testing.T) {
 func TestNotImplementedCalls(t *testing.T) {
 	srv := newServer(t, memoryManager(t), nil)
 	for _, call := range [][2]string{
-		{"GET", "/bucket"}, {"GET", "/bucket?location"}, {"GET", "/bucket?uploads"}, {"POST", "/bucket?delete"},
+		{"GET", "/bucket"}, {"GET", "/bucket?location"}, {"POST", "/bucket?delete"},
 		{"GET", "/bucket?acl"}, {"GET", "/bucket/key?acl"}, {"GET", "/bucket/key?uploadId=1"},
-		{"PUT", "/bucket/key?tagging"}, {"POST", "/bucket/key?uploads"},
-		{"DELETE", "/bucket/key?tagging"},
+		{"PUT", "/bucket/key?tagging"}, {"DELETE", "/bucket/key?tagging"},
 	} {
 		srv.do(t, call[0], call[1], "").wantError(t, 501, "NotImplemented")
 	}

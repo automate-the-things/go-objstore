@@ -120,36 +120,19 @@ func (h *Handler) putObject(req *request) error {
 	if err != nil {
 		return err
 	}
-	sum, err := parseChecksum(req)
+	body, err := h.newPutBody(req)
 	if err != nil {
 		return err
 	}
-	switch {
-	case req.length < 0:
-		return errMissingContentLength
-	case req.length > h.maxUpload:
-		return errEntityTooLarge
-	}
 	return h.withStore(req, func(store common.Storage) error {
 		ctx := req.r.Context()
-		body := &putBody{src: &contextReader{ctx, req.body}, left: req.length, sum: sum}
-		err := store.PutWithMetadata(ctx, req.key, body, md)
-		if body.err != nil && !errors.Is(body.err, io.EOF) {
-			// The cause, whatever the store made of it.
-			return body.err
-		}
-		if err != nil {
+		if err := body.result(store.PutWithMetadata(ctx, req.key, body, md)); err != nil {
 			return err
-		}
-		if body.err == nil {
-			return errUnreadBody
 		}
 		if etag := h.putETag(ctx, store, req, md); etag != "" {
 			req.w.Header().Set("ETag", `"`+etag+`"`)
 		}
-		if sum != nil {
-			req.w.Header().Set(sum.name, sum.value())
-		}
+		body.setChecksum(req.w.Header())
 		req.w.WriteHeader(http.StatusOK)
 		return nil
 	})
@@ -161,17 +144,25 @@ func (h *Handler) putObject(req *request) error {
 // stored in any case, so a tag that cannot be read is left out.
 func (h *Handler) putETag(ctx context.Context, store common.Storage, req *request, md *common.Metadata) string {
 	if md.ETag == "" {
-		stored, err := store.GetMetadata(ctx, req.key)
-		if err != nil {
-			h.logger.Warn(ctx, "s3api: read the entity tag of a stored object",
-				adapters.Field{Key: "bucket", Value: req.bucket},
-				adapters.Field{Key: "key", Value: req.key},
-				adapters.Field{Key: "error", Value: err.Error()})
+		if md = h.storedMetadata(ctx, store, req); md == nil {
 			return ""
 		}
-		md = stored
 	}
 	return opaqueTag(md.ETag)
+}
+
+// storedMetadata returns the metadata of an object just stored, or nil when it
+// cannot be read.
+func (h *Handler) storedMetadata(ctx context.Context, store common.Storage, req *request) *common.Metadata {
+	md, err := store.GetMetadata(ctx, req.key)
+	if err != nil {
+		h.logger.Warn(ctx, "s3api: read the metadata of a stored object",
+			adapters.Field{Key: "bucket", Value: req.bucket},
+			adapters.Field{Key: "key", Value: req.key},
+			adapters.Field{Key: "error", Value: err.Error()})
+		return nil
+	}
+	return md
 }
 
 // putBody is the body a store reads. It returns io.EOF only for a payload that
@@ -182,6 +173,41 @@ type putBody struct {
 	left int64     // bytes of the stated length not read yet
 	sum  *checksum // nil when the request states none
 	err  error     // how the body ended
+}
+
+// newPutBody returns the body of a request that stores it, after the checks
+// that need none of its bytes.
+func (h *Handler) newPutBody(req *request) (*putBody, error) {
+	sum, err := parseChecksum(req)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case req.length < 0:
+		return nil, errMissingContentLength
+	case req.length > h.maxUpload:
+		return nil, errEntityTooLarge
+	}
+	return &putBody{src: &contextReader{req.r.Context(), req.body}, left: req.length, sum: sum}, nil
+}
+
+// result returns how a write of the body ended, given what the store reports.
+func (b *putBody) result(err error) error {
+	if b.err != nil && !errors.Is(b.err, io.EOF) {
+		// The cause, whatever the store made of it.
+		return b.err
+	}
+	if err == nil && b.err == nil {
+		return errUnreadBody
+	}
+	return err
+}
+
+// setChecksum repeats the verified checksum in an answer.
+func (b *putBody) setChecksum(header http.Header) {
+	if b.sum != nil {
+		header.Set(b.sum.name, b.sum.value())
+	}
 }
 
 // Read implements io.Reader.
