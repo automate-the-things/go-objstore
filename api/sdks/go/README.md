@@ -146,6 +146,10 @@ domain socket.  `Address` is the filesystem path to the socket file.
 Authentication is handled server-side via OS peercred; the client dials without
 any credential.
 
+`NewClient` connects at once and fails if the socket does not answer. The server
+closes a connection that is idle for 30 seconds. The first call after that
+returns an error, and the call after it reconnects.
+
 ```go
 config := &objstore.ClientConfig{
     Protocol:          objstore.ProtocolUnix,
@@ -264,6 +268,9 @@ The metadata fields that a client fills in depend on the protocol:
 - MCP sets only `Size` in `Get`.
 - Unix sets only `ContentType`, `ContentEncoding` and `Custom` in `Get` and `GetMetadata`.
 - MCP and Unix return no `ETag` from `Put`.
+- `GetStream` over REST does not set `Custom`.
+
+Over REST and QUIC, `Get` and `GetStream` decompress an object whose `ContentEncoding` is `gzip`. The returned metadata then has no `ContentEncoding`, and `Size` is not the stored size.
 
 ### Lifecycle Policies
 
@@ -297,6 +304,8 @@ fmt.Printf("Processed %d objects\n", result.ObjectsProcessed)
 // Remove policy
 err = client.RemovePolicy(ctx, "delete-old-logs")
 ```
+
+A policy with the action `archive` also needs `DestinationType` and `DestinationSettings`. The Unix client does not send them, so add such a policy over another protocol. Only gRPC returns `DestinationSettings` from `GetPolicies`; QUIC and Unix do not return `DestinationType` either.
 
 ### Replication
 
@@ -344,6 +353,12 @@ fmt.Printf("Total synced: %d objects, %d bytes\n",
 ```
 
 The server refuses policies with a `local` source or destination unless it runs with `-replication-allow-client-local-backends`.
+
+Not every client sends every field:
+
+- Only gRPC sends `Encryption`. The other clients drop it without an error.
+- Unix does not send `SourceBackend`, `SourceSettings` or `CheckIntervalSeconds`, and the server ignores the `ReplicationMode` it sends. Add replication policies over another protocol.
+- `Parallel` and `WorkerCount` take effect only over REST. The gRPC server ignores them, and the QUIC, MCP and Unix clients do not send them.
 
 ### Archive Operations
 
@@ -412,7 +427,7 @@ Available error constants:
 - `ErrAlreadyExists` - Resource being created already exists
 - `ErrRateLimited` - Server throttled the request (retryable; also matches `ErrTemporaryFailure`)
 
-Server-side failures map to the same sentinels on every transport:
+Server-side failures map to the same sentinels on every transport, except in a gRPC `GetStream` (see [Streaming](#streaming)):
 
 | Sentinel              | HTTP (REST/QUIC/MCP) | gRPC                | JSON-RPC (unix/MCP) |
 | --------------------- | -------------------- | ------------------- | ------------------- |
@@ -516,7 +531,9 @@ if streamer, ok := client.(objstore.Streamer); ok {
 }
 ```
 
-Over gRPC, `GetStream` returns `nil` metadata. Call `GetMetadata` for it.
+Over gRPC, `GetStream` returns `nil` metadata. Call `GetMetadata` for it. A server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
+
+Over gRPC, `PutStream` ignores the size. If the server does not know the streaming call, the client reads the whole body into memory and sends it with `Put`.
 
 `RequestTimeout` covers the whole transfer of a REST or QUIC stream. Over REST the default is 30 seconds, so raise it for large objects.
 
@@ -627,9 +644,9 @@ The retry logic automatically handles:
 
 - `Protocol`: Protocol to use (REST, gRPC, QUIC, MCP, Unix)
 - `Address`: Server address (host:port) or Unix socket path for ProtocolUnix
-- `UseTLS`: Enable TLS encryption
-- `CertFile`: Path to client certificate
-- `KeyFile`: Path to client private key
+- `UseTLS`: Enable TLS encryption (REST, gRPC, MCP); without it the certificate settings are ignored. QUIC always uses TLS, Unix never
+- `CertFile`: Path to client certificate; ignored unless `KeyFile` is set too
+- `KeyFile`: Path to client private key; ignored unless `CertFile` is set too
 - `CAFile`: Path to CA certificate
 - `InsecureSkipVerify`: Skip TLS verification (testing only)
 - `ConnectionTimeout`: Dial timeout (Unix, default: 10s) or idle timeout of the connection (QUIC, default: 30s); ignored by REST, gRPC and MCP
@@ -645,7 +662,7 @@ The retry logic automatically handles:
 ### RetryConfig Fields
 
 - `Enabled`: Enable retry logic (default: false)
-- `MaxRetries`: Maximum number of retry attempts (default: 3)
+- `MaxRetries`: Maximum number of retry attempts after the first call (default: 3; 0 also means 3)
 - `InitialBackoff`: Initial backoff duration (default: 100ms)
 - `MaxBackoff`: Maximum backoff duration (default: 5s)
 - `RetryableErrors`: Sentinel errors that trigger retries (default: `ErrConnectionFailed`, `ErrTimeout`, `ErrTemporaryFailure`). The gRPC status codes and message patterns above are retried whatever the list holds
