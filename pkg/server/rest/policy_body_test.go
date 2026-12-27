@@ -119,3 +119,23 @@ func TestPolicyRequests_AcceptBody(t *testing.T) {
 		}
 	}
 }
+
+// TestPolicyRequests_BodyLimitWithoutMiddleware: handlers mounted without the
+// size limit of the server still refuse a policy body that is too large.
+func TestPolicyRequests_BodyLimitWithoutMiddleware(t *testing.T) {
+	h := newTestHandler(t, memory.New())
+	handler := gin.New()
+	handler.DELETE("/policies/:id", h.RemovePolicy)
+	handler.POST("/policies/apply", h.ApplyPolicies)
+	body := "{}" + strings.Repeat(" ", 1<<20)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/policies/apply"},
+		{http.MethodDelete, "/policies/p"},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(route.method, route.path, strings.NewReader(body)))
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Errorf("%s %s: status %d, body %s, want 413", route.method, route.path, w.Code, w.Body)
+		}
+	}
+}

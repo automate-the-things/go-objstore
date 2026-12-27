@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
@@ -39,6 +40,14 @@ var ErrPolicyNamesBucket = fmt.Errorf("%w: a lifecycle policy request cannot nam
 // ErrPolicyRequestMalformed refuses a lifecycle policy request whose body is
 // not one JSON object.
 var ErrPolicyRequestMalformed = fmt.Errorf("%w: the body of a lifecycle policy request must be one JSON object", common.ErrInvalidArgument)
+
+// ErrPolicyQueryMalformed refuses a lifecycle policy request whose query cannot
+// be decoded: the part that is lost could name a bucket.
+var ErrPolicyQueryMalformed = fmt.Errorf("%w: the query of a lifecycle policy request cannot be decoded", common.ErrInvalidArgument)
+
+// maxPolicyRequestBody is the largest body of a lifecycle policy request that
+// is read, 1 MiB, also when the server sets no limit or a higher one.
+const maxPolicyRequestBody = 1 << 20
 
 // RefusePolicyBucket returns ErrPolicyNamesBucket when the JSON object of a
 // lifecycle policy request names a bucket, or has more than one bucket entry. A
@@ -87,12 +96,18 @@ func RefusePolicyBucketName(bucket any) error {
 }
 
 // RefusePolicyBucketRequest is RefusePolicyBucket for an HTTP request, which can
-// name the bucket in its query or, unless it is a GET, in its body. It reads the
-// whole body, which the caller has bounded with http.MaxBytesReader; a body over
-// that limit gives an *http.MaxBytesError. An accepted body can be read again.
+// name the bucket in its query or, unless it is a GET, in its body. A query that
+// cannot be decoded is refused with ErrPolicyQueryMalformed. A body over
+// maxPolicyRequestBody, or over a lower limit the caller has set with
+// http.MaxBytesReader, gives an *http.MaxBytesError. An accepted body can be
+// read again.
 func RefusePolicyBucketRequest(r *http.Request) error {
+	// r.URL.Query() would drop a pair it cannot decode.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return ErrPolicyQueryMalformed
+	}
 	// A repeated parameter is refused whatever its values are.
-	query := r.URL.Query()
 	if len(query["bucket"]) > 1 {
 		return ErrPolicyNamesBucket
 	}
@@ -102,7 +117,7 @@ func RefusePolicyBucketRequest(r *http.Request) error {
 	if r.Method == http.MethodGet || r.Body == nil {
 		return nil
 	}
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxPolicyRequestBody))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrPolicyRequestMalformed, err)
 	}
@@ -117,7 +132,7 @@ func RefusePolicyBucketRequest(r *http.Request) error {
 // argument. The fixed text of the policy refusals is given in full, so the
 // caller learns what to change; it holds no detail of the server.
 func invalidArgumentMessage(err error) string {
-	for _, known := range []error{ErrPolicyNamesBucket, ErrPolicyRequestMalformed, common.ErrProviderOnlyPolicy} {
+	for _, known := range []error{ErrPolicyNamesBucket, ErrPolicyRequestMalformed, ErrPolicyQueryMalformed, common.ErrProviderOnlyPolicy} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
