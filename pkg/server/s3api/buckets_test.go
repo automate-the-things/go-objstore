@@ -120,6 +120,36 @@ func TestBuckets(t *testing.T) {
 	})
 }
 
+func TestGetBucketLocation(t *testing.T) {
+	const element = `<LocationConstraint xmlns="` + s3Namespace + `">`
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		openBucket(t, m)
+		srv := newServer(t, m, nil)
+		got := srv.do(t, "GET", "/bucket?location", "")
+		got.wantStatus(t, 200)
+		if !strings.HasSuffix(got.body, element+testRegion+"</LocationConstraint>") {
+			t.Errorf("location = %q", got.body)
+		}
+		srv.do(t, "GET", "/no-bucket?location", "").wantError(t, 404, "NoSuchBucket")
+		srv.do(t, "GET", "/Not_A_Bucket?location", "").wantError(t, 400, "InvalidBucketName")
+
+		// The test client signs for testRegion only, so this one is not sent.
+		srv = newServer(t, m, func(c *Config) { c.Region = "us-east-1" })
+		w := httptest.NewRecorder()
+		req := &request{w: w, r: requestFor(t, "/bucket?location"), principal: &adapters.Principal{},
+			target: target{bucket: "bucket"}}
+		if err := srv.handler.bucketLocation(req); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(w.Body.String(), element+"</LocationConstraint>") {
+			t.Errorf("location in us-east-1 = %q", w.Body.String())
+		}
+
+		denied := newServer(t, m, func(c *Config) { c.Authorizer = adapters.NewRBACAuthorizer(map[string][]string{}) })
+		denied.do(t, "GET", "/bucket?location", "").wantError(t, 403, "AccessDenied")
+	})
+}
+
 func TestTenantManagersAreIsolated(t *testing.T) {
 	managers := map[string]common.BucketManager{"a": localManager(t), "b": localManager(t)}
 	srv := newServer(t, nil, func(c *Config) {

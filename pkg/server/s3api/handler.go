@@ -189,6 +189,8 @@ func (h *Handler) serve(req *request) error {
 		return err
 	case callHeadBucket:
 		return h.headBucket(req)
+	case callGetBucketLocation:
+		return h.bucketLocation(req)
 	case callDeleteBucket:
 		err := h.deleteBucket(req)
 		h.auditCall(req, auditlog.EventBucketDeleted, http.StatusNoContent, err)
