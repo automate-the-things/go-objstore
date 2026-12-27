@@ -1,0 +1,631 @@
+add-archive-policy.request fixed object
+add-archive-policy.request.body required-object
+add-archive-policy.request.body.action required-string "archive"
+add-archive-policy.request.body.destination_settings object
+add-archive-policy.request.body.destination_settings.path string "/srv/archive"
+add-archive-policy.request.body.destination_type required-string "wire-destination"
+add-archive-policy.request.body.id required-string "archive-reports"
+add-archive-policy.request.body.prefix string "reports/"
+add-archive-policy.request.body.retention_seconds number 90
+add-archive-policy.request.method fixed string "POST"
+add-archive-policy.request.path fixed string "/policies"
+add-archive-policy.response object
+add-archive-policy.response.body object
+add-archive-policy.response.body.id string "archive-reports"
+add-archive-policy.response.body.message string of any value
+add-archive-policy.response.header object
+add-archive-policy.response.header.Access-Control-Allow-Headers string of any value
+add-archive-policy.response.header.Access-Control-Allow-Methods string of any value
+add-archive-policy.response.header.Access-Control-Allow-Origin string "*"
+add-archive-policy.response.header.Content-Type string "application/json"
+add-archive-policy.response.status number 201
+add-archive-policy.storage.add_policy object
+add-archive-policy.storage.add_policy.action string "archive"
+add-archive-policy.storage.add_policy.destination boolean true
+add-archive-policy.storage.add_policy.id string "archive-reports"
+add-archive-policy.storage.add_policy.prefix string "reports/"
+add-archive-policy.storage.add_policy.retention string "1m30s"
+add-archive-policy.storage.configure object
+add-archive-policy.storage.configure.settings object
+add-archive-policy.storage.configure.settings.path string "/srv/archive"
+add-policy.request fixed object
+add-policy.request.body required-object
+add-policy.request.body.action required-string "delete"
+add-policy.request.body.id required-string "expire-reports"
+add-policy.request.body.prefix string "reports/"
+add-policy.request.body.retention_seconds number 90
+add-policy.request.method fixed string "POST"
+add-policy.request.path fixed string "/policies"
+add-policy.response object
+add-policy.response.body object
+add-policy.response.body.id string "expire-reports"
+add-policy.response.body.message string of any value
+add-policy.response.header object
+add-policy.response.header.Access-Control-Allow-Headers string of any value
+add-policy.response.header.Access-Control-Allow-Methods string of any value
+add-policy.response.header.Access-Control-Allow-Origin string "*"
+add-policy.response.header.Content-Type string "application/json"
+add-policy.response.status number 201
+add-policy.storage.add_policy object
+add-policy.storage.add_policy.action string "delete"
+add-policy.storage.add_policy.destination boolean false
+add-policy.storage.add_policy.id string "expire-reports"
+add-policy.storage.add_policy.prefix string "reports/"
+add-policy.storage.add_policy.retention string "1m30s"
+add-replication-policy.request fixed object
+add-replication-policy.request.body required-object
+add-replication-policy.request.body.check_interval required-number 300
+add-replication-policy.request.body.destination_backend required-string "s3"
+add-replication-policy.request.body.destination_settings object
+add-replication-policy.request.body.destination_settings.bucket string "copies"
+add-replication-policy.request.body.enabled boolean true
+add-replication-policy.request.body.encryption object
+add-replication-policy.request.body.encryption.backend object
+add-replication-policy.request.body.encryption.backend.default_key string "backend-id"
+add-replication-policy.request.body.encryption.backend.enabled boolean true
+add-replication-policy.request.body.encryption.backend.provider string "noop"
+add-replication-policy.request.body.encryption.destination object
+add-replication-policy.request.body.encryption.destination.default_key string "destination-id"
+add-replication-policy.request.body.encryption.destination.enabled boolean true
+add-replication-policy.request.body.encryption.destination.provider string "noop"
+add-replication-policy.request.body.encryption.source object
+add-replication-policy.request.body.encryption.source.default_key string "source-id"
+add-replication-policy.request.body.encryption.source.enabled boolean true
+add-replication-policy.request.body.encryption.source.provider string "noop"
+add-replication-policy.request.body.id required-string "copy-reports"
+add-replication-policy.request.body.replication_mode string "opaque"
+add-replication-policy.request.body.source_backend required-string "local"
+add-replication-policy.request.body.source_prefix string "reports/"
+add-replication-policy.request.body.source_settings object
+add-replication-policy.request.body.source_settings.path string "/srv/source"
+add-replication-policy.request.method fixed string "POST"
+add-replication-policy.request.path fixed string "/replication/policies"
+add-replication-policy.response object
+add-replication-policy.response.body object
+add-replication-policy.response.body.id string "copy-reports"
+add-replication-policy.response.body.message string of any value
+add-replication-policy.response.body.success boolean true
+add-replication-policy.response.header object
+add-replication-policy.response.header.Access-Control-Allow-Headers string of any value
+add-replication-policy.response.header.Access-Control-Allow-Methods string of any value
+add-replication-policy.response.header.Access-Control-Allow-Origin string "*"
+add-replication-policy.response.header.Content-Type string "application/json"
+add-replication-policy.response.status number 201
+add-replication-policy.storage.add_replication_policy object
+add-replication-policy.storage.add_replication_policy.check_interval string "5m0s"
+add-replication-policy.storage.add_replication_policy.destination_backend string "s3"
+add-replication-policy.storage.add_replication_policy.destination_settings object
+add-replication-policy.storage.add_replication_policy.destination_settings.bucket string "copies"
+add-replication-policy.storage.add_replication_policy.enabled boolean true
+add-replication-policy.storage.add_replication_policy.encryption object
+add-replication-policy.storage.add_replication_policy.encryption.backend object
+add-replication-policy.storage.add_replication_policy.encryption.backend.default_key string "backend-id"
+add-replication-policy.storage.add_replication_policy.encryption.backend.enabled boolean true
+add-replication-policy.storage.add_replication_policy.encryption.backend.provider string "noop"
+add-replication-policy.storage.add_replication_policy.encryption.destination object
+add-replication-policy.storage.add_replication_policy.encryption.destination.default_key string "destination-id"
+add-replication-policy.storage.add_replication_policy.encryption.destination.enabled boolean true
+add-replication-policy.storage.add_replication_policy.encryption.destination.provider string "noop"
+add-replication-policy.storage.add_replication_policy.encryption.source object
+add-replication-policy.storage.add_replication_policy.encryption.source.default_key string "source-id"
+add-replication-policy.storage.add_replication_policy.encryption.source.enabled boolean true
+add-replication-policy.storage.add_replication_policy.encryption.source.provider string "noop"
+add-replication-policy.storage.add_replication_policy.id string "copy-reports"
+add-replication-policy.storage.add_replication_policy.replication_mode string "opaque"
+add-replication-policy.storage.add_replication_policy.source_backend string "local"
+add-replication-policy.storage.add_replication_policy.source_prefix string "reports/"
+add-replication-policy.storage.add_replication_policy.source_settings object
+add-replication-policy.storage.add_replication_policy.source_settings.path string "/srv/source"
+apply-policies.request fixed object
+apply-policies.request.method fixed string "POST"
+apply-policies.request.path fixed string "/policies/apply"
+apply-policies.response object
+apply-policies.response.body object
+apply-policies.response.body.message string of any value
+apply-policies.response.body.objects_processed number 1
+apply-policies.response.body.policies_count number 1
+apply-policies.response.header object
+apply-policies.response.header.Access-Control-Allow-Headers string of any value
+apply-policies.response.header.Access-Control-Allow-Methods string of any value
+apply-policies.response.header.Access-Control-Allow-Origin string "*"
+apply-policies.response.header.Content-Type string "application/json"
+apply-policies.response.status number 200
+apply-policies.storage.delete object
+apply-policies.storage.delete.key string "reports/2026.txt"
+archive.request fixed object
+archive.request.body required-object
+archive.request.body.destination_settings object
+archive.request.body.destination_settings.path string "/srv/archive"
+archive.request.body.destination_type required-string "wire-destination"
+archive.request.body.key required-string "reports/2026.txt"
+archive.request.method fixed string "POST"
+archive.request.path fixed string "/archive"
+archive.response object
+archive.response.body object
+archive.response.body.destination string "wire-destination"
+archive.response.body.key string "reports/2026.txt"
+archive.response.body.message string of any value
+archive.response.header object
+archive.response.header.Access-Control-Allow-Headers string of any value
+archive.response.header.Access-Control-Allow-Methods string of any value
+archive.response.header.Access-Control-Allow-Origin string "*"
+archive.response.header.Content-Type string "application/json"
+archive.response.status number 200
+archive.storage.archive object
+archive.storage.archive.key string "reports/2026.txt"
+archive.storage.configure object
+archive.storage.configure.settings object
+archive.storage.configure.settings.path string "/srv/archive"
+delete-object.request fixed object
+delete-object.request.method fixed string "DELETE"
+delete-object.request.path fixed string "/objects/reports/2026.txt"
+delete-object.response object
+delete-object.response.header object
+delete-object.response.header.Access-Control-Allow-Headers string of any value
+delete-object.response.header.Access-Control-Allow-Methods string of any value
+delete-object.response.header.Access-Control-Allow-Origin string "*"
+delete-object.response.status number 204
+delete-object.storage.delete object
+delete-object.storage.delete.key string "reports/2026.txt"
+delete-policy.request fixed object
+delete-policy.request.method fixed string "DELETE"
+delete-policy.request.path fixed string "/policies/expire-reports"
+delete-policy.response object
+delete-policy.response.body object
+delete-policy.response.body.id string "expire-reports"
+delete-policy.response.body.message string of any value
+delete-policy.response.header object
+delete-policy.response.header.Access-Control-Allow-Headers string of any value
+delete-policy.response.header.Access-Control-Allow-Methods string of any value
+delete-policy.response.header.Access-Control-Allow-Origin string "*"
+delete-policy.response.header.Content-Type string "application/json"
+delete-policy.response.status number 200
+delete-policy.storage.remove_policy object
+delete-policy.storage.remove_policy.id string "expire-reports"
+delete-replication-policy.request fixed object
+delete-replication-policy.request.method fixed string "DELETE"
+delete-replication-policy.request.path fixed string "/replication/policies/copy-reports"
+delete-replication-policy.response object
+delete-replication-policy.response.body object
+delete-replication-policy.response.body.id string "copy-reports"
+delete-replication-policy.response.body.message string of any value
+delete-replication-policy.response.body.success boolean true
+delete-replication-policy.response.header object
+delete-replication-policy.response.header.Access-Control-Allow-Headers string of any value
+delete-replication-policy.response.header.Access-Control-Allow-Methods string of any value
+delete-replication-policy.response.header.Access-Control-Allow-Origin string "*"
+delete-replication-policy.response.header.Content-Type string "application/json"
+delete-replication-policy.response.status number 200
+delete-replication-policy.storage.remove_replication_policy object
+delete-replication-policy.storage.remove_replication_policy.id string "copy-reports"
+get-metadata.request fixed object
+get-metadata.request.method fixed string "GET"
+get-metadata.request.path fixed string "/metadata/reports/2026.txt"
+get-metadata.response object
+get-metadata.response.body object
+get-metadata.response.body.content_type string "text/plain"
+get-metadata.response.body.etag string "etag-1"
+get-metadata.response.body.key string "reports/2026.txt"
+get-metadata.response.body.metadata object
+get-metadata.response.body.metadata.owner string "finance"
+get-metadata.response.body.modified string "2020-01-02T03:04:05Z"
+get-metadata.response.body.size number 13
+get-metadata.response.header object
+get-metadata.response.header.Access-Control-Allow-Headers string of any value
+get-metadata.response.header.Access-Control-Allow-Methods string of any value
+get-metadata.response.header.Access-Control-Allow-Origin string "*"
+get-metadata.response.header.Content-Type string "application/json"
+get-metadata.response.status number 200
+get-metadata.storage.get_metadata object
+get-metadata.storage.get_metadata.key string "reports/2026.txt"
+get-object-exists.request fixed object
+get-object-exists.request.method fixed string "GET"
+get-object-exists.request.path fixed string "/objects/reports/2026.txt"
+get-object-exists.request.query object
+get-object-exists.request.query.exists string "true"
+get-object-exists.response object
+get-object-exists.response.body object
+get-object-exists.response.body.exists boolean true
+get-object-exists.response.header object
+get-object-exists.response.header.Access-Control-Allow-Headers string of any value
+get-object-exists.response.header.Access-Control-Allow-Methods string of any value
+get-object-exists.response.header.Access-Control-Allow-Origin string "*"
+get-object-exists.response.header.Content-Type string "application/json"
+get-object-exists.response.status number 200
+get-object-exists.storage.exists object
+get-object-exists.storage.exists.key string "reports/2026.txt"
+get-object.request fixed object
+get-object.request.method fixed string "GET"
+get-object.request.path fixed string "/objects/reports/2026.txt"
+get-object.response object
+get-object.response.body string "annual report"
+get-object.response.header object
+get-object.response.header.Access-Control-Allow-Headers string of any value
+get-object.response.header.Access-Control-Allow-Methods string of any value
+get-object.response.header.Access-Control-Allow-Origin string "*"
+get-object.response.header.Content-Encoding string "identity"
+get-object.response.header.Content-Length string "13"
+get-object.response.header.Content-Type string "text/plain"
+get-object.response.header.Etag string "etag-1"
+get-object.response.header.Last-Modified string "Thu, 02 Jan 2020 03:04:05 GMT"
+get-object.response.header.X-Meta-Owner string "finance"
+get-object.response.status number 200
+get-object.storage.get object
+get-object.storage.get.key string "reports/2026.txt"
+get-replication-policy.request fixed object
+get-replication-policy.request.method fixed string "GET"
+get-replication-policy.request.path fixed string "/replication/policies/copy-reports"
+get-replication-policy.response object
+get-replication-policy.response.body object
+get-replication-policy.response.body.check_interval number 300
+get-replication-policy.response.body.destination_backend string "s3"
+get-replication-policy.response.body.destination_settings object
+get-replication-policy.response.body.destination_settings.bucket string "copies"
+get-replication-policy.response.body.enabled boolean true
+get-replication-policy.response.body.encryption object
+get-replication-policy.response.body.encryption.backend object
+get-replication-policy.response.body.encryption.backend.default_key string "backend-id"
+get-replication-policy.response.body.encryption.backend.enabled boolean true
+get-replication-policy.response.body.encryption.backend.provider string "noop"
+get-replication-policy.response.body.encryption.destination object
+get-replication-policy.response.body.encryption.destination.default_key string "destination-id"
+get-replication-policy.response.body.encryption.destination.enabled boolean true
+get-replication-policy.response.body.encryption.destination.provider string "noop"
+get-replication-policy.response.body.encryption.source object
+get-replication-policy.response.body.encryption.source.default_key string "source-id"
+get-replication-policy.response.body.encryption.source.enabled boolean true
+get-replication-policy.response.body.encryption.source.provider string "noop"
+get-replication-policy.response.body.id string "copy-reports"
+get-replication-policy.response.body.last_sync_time string "2020-01-02T03:04:05Z"
+get-replication-policy.response.body.replication_mode string "transparent"
+get-replication-policy.response.body.source_backend string "local"
+get-replication-policy.response.body.source_prefix string "reports/"
+get-replication-policy.response.body.source_settings object
+get-replication-policy.response.body.source_settings.path string "/srv/source"
+get-replication-policy.response.body.success boolean true
+get-replication-policy.response.header object
+get-replication-policy.response.header.Access-Control-Allow-Headers string of any value
+get-replication-policy.response.header.Access-Control-Allow-Methods string of any value
+get-replication-policy.response.header.Access-Control-Allow-Origin string "*"
+get-replication-policy.response.header.Content-Type string "application/json"
+get-replication-policy.response.status number 200
+get-replication-policy.storage.get_replication_policy object
+get-replication-policy.storage.get_replication_policy.id string "copy-reports"
+get-replication-status.request fixed object
+get-replication-status.request.method fixed string "GET"
+get-replication-status.request.path fixed string "/replication/status/copy-reports"
+get-replication-status.response object
+get-replication-status.response.body object
+get-replication-status.response.body.average_sync_duration string "1.5s"
+get-replication-status.response.body.destination_backend string "s3"
+get-replication-status.response.body.enabled boolean true
+get-replication-status.response.body.last_sync_time string "2020-01-02T03:04:05Z"
+get-replication-status.response.body.policy_id string "copy-reports"
+get-replication-status.response.body.source_backend string "local"
+get-replication-status.response.body.success boolean true
+get-replication-status.response.body.sync_count number 4
+get-replication-status.response.body.total_bytes_synced number 2048
+get-replication-status.response.body.total_errors number 1
+get-replication-status.response.body.total_objects_deleted number 2
+get-replication-status.response.body.total_objects_synced number 3
+get-replication-status.response.header object
+get-replication-status.response.header.Access-Control-Allow-Headers string of any value
+get-replication-status.response.header.Access-Control-Allow-Methods string of any value
+get-replication-status.response.header.Access-Control-Allow-Origin string "*"
+get-replication-status.response.header.Content-Type string "application/json"
+get-replication-status.response.status number 200
+get-replication-status.storage.get_replication_status object
+get-replication-status.storage.get_replication_status.id string "copy-reports"
+head-exists.request fixed object
+head-exists.request.method fixed string "HEAD"
+head-exists.request.path fixed string "/exists/reports/2026.txt"
+head-exists.response object
+head-exists.response.header object
+head-exists.response.header.Access-Control-Allow-Headers string of any value
+head-exists.response.header.Access-Control-Allow-Methods string of any value
+head-exists.response.header.Access-Control-Allow-Origin string "*"
+head-exists.response.status number 200
+head-exists.storage.exists object
+head-exists.storage.exists.key string "reports/2026.txt"
+head-object.request fixed object
+head-object.request.method fixed string "HEAD"
+head-object.request.path fixed string "/objects/reports/2026.txt"
+head-object.response object
+head-object.response.header object
+head-object.response.header.Access-Control-Allow-Headers string of any value
+head-object.response.header.Access-Control-Allow-Methods string of any value
+head-object.response.header.Access-Control-Allow-Origin string "*"
+head-object.response.header.Content-Encoding string "identity"
+head-object.response.header.Content-Length string "13"
+head-object.response.header.Content-Type string "text/plain"
+head-object.response.header.Etag string "etag-1"
+head-object.response.header.Last-Modified string "Thu, 02 Jan 2020 03:04:05 GMT"
+head-object.response.header.X-Meta-Owner string "finance"
+head-object.response.status number 200
+head-object.storage.get_metadata object
+head-object.storage.get_metadata.key string "reports/2026.txt"
+health.request fixed object
+health.request.method fixed string "GET"
+health.request.path fixed string "/health"
+health.response object
+health.response.body object
+health.response.body.protocol string "HTTP/3"
+health.response.body.status string "healthy"
+health.response.header object
+health.response.header.Access-Control-Allow-Headers string of any value
+health.response.header.Access-Control-Allow-Methods string of any value
+health.response.header.Access-Control-Allow-Origin string "*"
+health.response.header.Content-Type string "application/json"
+health.response.status number 200
+list-objects.request fixed object
+list-objects.request.method fixed string "GET"
+list-objects.request.path fixed string "/objects"
+list-objects.request.query object
+list-objects.request.query.continue string "page-2"
+list-objects.request.query.delimiter string "/"
+list-objects.request.query.max string "25"
+list-objects.request.query.prefix string "reports/"
+list-objects.response object
+list-objects.response.body object
+list-objects.response.body.next_token string "page-3"
+list-objects.response.body.objects list
+list-objects.response.body.objects.[] object
+list-objects.response.body.objects.[].key string "reports/2026.txt"
+list-objects.response.body.objects.[].metadata object
+list-objects.response.body.objects.[].metadata.content_encoding string "identity"
+list-objects.response.body.objects.[].metadata.content_type string "text/plain"
+list-objects.response.body.objects.[].metadata.custom object
+list-objects.response.body.objects.[].metadata.custom.owner string "finance"
+list-objects.response.body.objects.[].metadata.etag string "etag-1"
+list-objects.response.body.objects.[].metadata.last_modified string "2020-01-02T03:04:05Z"
+list-objects.response.body.objects.[].metadata.size number 13
+list-objects.response.body.prefixes list
+list-objects.response.body.prefixes.[] string "reports/old/"
+list-objects.response.body.truncated boolean true
+list-objects.response.header object
+list-objects.response.header.Access-Control-Allow-Headers string of any value
+list-objects.response.header.Access-Control-Allow-Methods string of any value
+list-objects.response.header.Access-Control-Allow-Origin string "*"
+list-objects.response.header.Content-Type string "application/json"
+list-objects.response.status number 200
+list-objects.storage.list object
+list-objects.storage.list.continue_from string "page-2"
+list-objects.storage.list.delimiter string "/"
+list-objects.storage.list.max_results number 25
+list-objects.storage.list.prefix string "reports/"
+list-policies.request fixed object
+list-policies.request.method fixed string "GET"
+list-policies.request.path fixed string "/policies"
+list-policies.request.query object
+list-policies.request.query.prefix string "reports/"
+list-policies.response object
+list-policies.response.body object
+list-policies.response.body.count number 1
+list-policies.response.body.policies list
+list-policies.response.body.policies.[] object
+list-policies.response.body.policies.[].action string "delete"
+list-policies.response.body.policies.[].id string "expire-reports"
+list-policies.response.body.policies.[].prefix string "reports/"
+list-policies.response.body.policies.[].retention_seconds number 2592000
+list-policies.response.header object
+list-policies.response.header.Access-Control-Allow-Headers string of any value
+list-policies.response.header.Access-Control-Allow-Methods string of any value
+list-policies.response.header.Access-Control-Allow-Origin string "*"
+list-policies.response.header.Content-Type string "application/json"
+list-policies.response.status number 200
+list-policies.storage.get_policies null
+list-replication-policies.request fixed object
+list-replication-policies.request.method fixed string "GET"
+list-replication-policies.request.path fixed string "/replication/policies"
+list-replication-policies.response object
+list-replication-policies.response.body object
+list-replication-policies.response.body.count number 1
+list-replication-policies.response.body.policies list
+list-replication-policies.response.body.policies.[] object
+list-replication-policies.response.body.policies.[].check_interval number 300
+list-replication-policies.response.body.policies.[].destination_backend string "s3"
+list-replication-policies.response.body.policies.[].destination_settings object
+list-replication-policies.response.body.policies.[].destination_settings.bucket string "copies"
+list-replication-policies.response.body.policies.[].enabled boolean true
+list-replication-policies.response.body.policies.[].encryption object
+list-replication-policies.response.body.policies.[].encryption.backend object
+list-replication-policies.response.body.policies.[].encryption.backend.default_key string "backend-id"
+list-replication-policies.response.body.policies.[].encryption.backend.enabled boolean true
+list-replication-policies.response.body.policies.[].encryption.backend.provider string "noop"
+list-replication-policies.response.body.policies.[].encryption.destination object
+list-replication-policies.response.body.policies.[].encryption.destination.default_key string "destination-id"
+list-replication-policies.response.body.policies.[].encryption.destination.enabled boolean true
+list-replication-policies.response.body.policies.[].encryption.destination.provider string "noop"
+list-replication-policies.response.body.policies.[].encryption.source object
+list-replication-policies.response.body.policies.[].encryption.source.default_key string "source-id"
+list-replication-policies.response.body.policies.[].encryption.source.enabled boolean true
+list-replication-policies.response.body.policies.[].encryption.source.provider string "noop"
+list-replication-policies.response.body.policies.[].id string "copy-reports"
+list-replication-policies.response.body.policies.[].last_sync_time string "2020-01-02T03:04:05Z"
+list-replication-policies.response.body.policies.[].replication_mode string "transparent"
+list-replication-policies.response.body.policies.[].source_backend string "local"
+list-replication-policies.response.body.policies.[].source_prefix string "reports/"
+list-replication-policies.response.body.policies.[].source_settings object
+list-replication-policies.response.body.policies.[].source_settings.path string "/srv/source"
+list-replication-policies.response.body.success boolean true
+list-replication-policies.response.header object
+list-replication-policies.response.header.Access-Control-Allow-Headers string of any value
+list-replication-policies.response.header.Access-Control-Allow-Methods string of any value
+list-replication-policies.response.header.Access-Control-Allow-Origin string "*"
+list-replication-policies.response.header.Content-Type string "application/json"
+list-replication-policies.response.status number 200
+list-replication-policies.storage.get_replication_policies null
+patch-object.request fixed object
+patch-object.request.body required-object
+patch-object.request.body.content_encoding string "identity"
+patch-object.request.body.content_type string "text/plain"
+patch-object.request.body.custom object
+patch-object.request.body.custom.owner string "finance"
+patch-object.request.method fixed string "PATCH"
+patch-object.request.path fixed string "/objects/reports/2026.txt"
+patch-object.response object
+patch-object.response.body object
+patch-object.response.body.key string "reports/2026.txt"
+patch-object.response.body.message string of any value
+patch-object.response.header object
+patch-object.response.header.Access-Control-Allow-Headers string of any value
+patch-object.response.header.Access-Control-Allow-Methods string of any value
+patch-object.response.header.Access-Control-Allow-Origin string "*"
+patch-object.response.header.Content-Type string "application/json"
+patch-object.response.status number 200
+patch-object.storage.update_metadata object
+patch-object.storage.update_metadata.key string "reports/2026.txt"
+patch-object.storage.update_metadata.metadata object
+patch-object.storage.update_metadata.metadata.content_encoding string "identity"
+patch-object.storage.update_metadata.metadata.content_type string "text/plain"
+patch-object.storage.update_metadata.metadata.custom object
+patch-object.storage.update_metadata.metadata.custom.owner string "finance"
+put-object.request fixed object
+put-object.request.body string "annual report"
+put-object.request.header object
+put-object.request.header.Content-Encoding string "identity"
+put-object.request.header.Content-Type string "text/plain"
+put-object.request.header.X-Meta-Owner string "finance"
+put-object.request.method fixed string "PUT"
+put-object.request.path fixed string "/objects/reports/2026.txt"
+put-object.response object
+put-object.response.body object
+put-object.response.body.key string "reports/2026.txt"
+put-object.response.body.message string of any value
+put-object.response.header object
+put-object.response.header.Access-Control-Allow-Headers string of any value
+put-object.response.header.Access-Control-Allow-Methods string of any value
+put-object.response.header.Access-Control-Allow-Origin string "*"
+put-object.response.status number 201
+put-object.storage.put object
+put-object.storage.put.data string "annual report"
+put-object.storage.put.key string "reports/2026.txt"
+put-object.storage.put.metadata object
+put-object.storage.put.metadata.content_encoding string "identity"
+put-object.storage.put.metadata.content_type string "text/plain"
+put-object.storage.put.metadata.custom object
+put-object.storage.put.metadata.custom.Owner string "finance"
+refused-body.request fixed object
+refused-body.request.body fixed string "no JSON"
+refused-body.request.method fixed string "POST"
+refused-body.request.path fixed string "/archive"
+refused-body.response object
+refused-body.response.header object
+refused-body.response.header.Access-Control-Allow-Headers string of any value
+refused-body.response.header.Access-Control-Allow-Methods string of any value
+refused-body.response.header.Access-Control-Allow-Origin string "*"
+refused-body.response.header.Content-Type string "text/plain; charset=utf-8"
+refused-body.response.header.X-Content-Type-Options string "nosniff"
+refused-body.response.status number 400
+refused-body.response.text string of any value
+refused-exists.request fixed object
+refused-exists.request.method fixed string "HEAD"
+refused-exists.request.path fixed string "/exists/missing"
+refused-exists.response object
+refused-exists.response.header object
+refused-exists.response.header.Access-Control-Allow-Headers string of any value
+refused-exists.response.header.Access-Control-Allow-Methods string of any value
+refused-exists.response.header.Access-Control-Allow-Origin string "*"
+refused-exists.response.status number 404
+refused-method.request fixed object
+refused-method.request.method fixed string "DELETE"
+refused-method.request.path fixed string "/archive"
+refused-method.response object
+refused-method.response.header object
+refused-method.response.header.Access-Control-Allow-Headers string of any value
+refused-method.response.header.Access-Control-Allow-Methods string of any value
+refused-method.response.header.Access-Control-Allow-Origin string "*"
+refused-method.response.header.Content-Type string "text/plain; charset=utf-8"
+refused-method.response.header.X-Content-Type-Options string "nosniff"
+refused-method.response.status number 405
+refused-method.response.text string of any value
+refused-object.request fixed object
+refused-object.request.method fixed string "GET"
+refused-object.request.path fixed string "/objects/missing"
+refused-object.response object
+refused-object.response.header object
+refused-object.response.header.Access-Control-Allow-Headers string of any value
+refused-object.response.header.Access-Control-Allow-Methods string of any value
+refused-object.response.header.Access-Control-Allow-Origin string "*"
+refused-object.response.header.Content-Type string "text/plain; charset=utf-8"
+refused-object.response.header.X-Content-Type-Options string "nosniff"
+refused-object.response.status number 404
+refused-object.response.text string of any value
+refused-path.request fixed object
+refused-path.request.method fixed string "GET"
+refused-path.request.path fixed string "/unknown"
+refused-path.response object
+refused-path.response.header object
+refused-path.response.header.Access-Control-Allow-Headers string of any value
+refused-path.response.header.Access-Control-Allow-Methods string of any value
+refused-path.response.header.Access-Control-Allow-Origin string "*"
+refused-path.response.header.Content-Type string "text/plain; charset=utf-8"
+refused-path.response.header.X-Content-Type-Options string "nosniff"
+refused-path.response.status number 404
+refused-path.response.text string of any value
+refused-policy.request fixed object
+refused-policy.request.method fixed string "GET"
+refused-policy.request.path fixed string "/replication/policies/missing"
+refused-policy.response object
+refused-policy.response.header object
+refused-policy.response.header.Access-Control-Allow-Headers string of any value
+refused-policy.response.header.Access-Control-Allow-Methods string of any value
+refused-policy.response.header.Access-Control-Allow-Origin string "*"
+refused-policy.response.header.Content-Type string "text/plain; charset=utf-8"
+refused-policy.response.header.X-Content-Type-Options string "nosniff"
+refused-policy.response.status number 404
+refused-policy.response.text string of any value
+trigger-replication-all.request fixed object
+trigger-replication-all.request.method fixed string "POST"
+trigger-replication-all.request.path fixed string "/replication/trigger"
+trigger-replication-all.response object
+trigger-replication-all.response.body object
+trigger-replication-all.response.body.message string of any value
+trigger-replication-all.response.body.result object
+trigger-replication-all.response.body.result.bytes_total number 2048
+trigger-replication-all.response.body.result.deleted number 2
+trigger-replication-all.response.body.result.duration string "1.5s"
+trigger-replication-all.response.body.result.errors list
+trigger-replication-all.response.body.result.errors.[] string "reports/2025.txt: access denied"
+trigger-replication-all.response.body.result.failed number 1
+trigger-replication-all.response.body.result.policy_id string ""
+trigger-replication-all.response.body.result.synced number 3
+trigger-replication-all.response.body.success boolean true
+trigger-replication-all.response.header object
+trigger-replication-all.response.header.Access-Control-Allow-Headers string of any value
+trigger-replication-all.response.header.Access-Control-Allow-Methods string of any value
+trigger-replication-all.response.header.Access-Control-Allow-Origin string "*"
+trigger-replication-all.response.header.Content-Type string "application/json"
+trigger-replication-all.response.status number 200
+trigger-replication-all.storage.sync object
+trigger-replication-all.storage.sync.id string ""
+trigger-replication-all.storage.sync.workers number 0
+trigger-replication.request fixed object
+trigger-replication.request.method fixed string "POST"
+trigger-replication.request.path fixed string "/replication/trigger"
+trigger-replication.request.query object
+trigger-replication.request.query.parallel string "true"
+trigger-replication.request.query.policy_id string "copy-reports"
+trigger-replication.request.query.worker_count string "4"
+trigger-replication.response object
+trigger-replication.response.body object
+trigger-replication.response.body.message string of any value
+trigger-replication.response.body.result object
+trigger-replication.response.body.result.bytes_total number 2048
+trigger-replication.response.body.result.deleted number 2
+trigger-replication.response.body.result.duration string "1.5s"
+trigger-replication.response.body.result.errors list
+trigger-replication.response.body.result.errors.[] string "reports/2025.txt: access denied"
+trigger-replication.response.body.result.failed number 1
+trigger-replication.response.body.result.policy_id string "copy-reports"
+trigger-replication.response.body.result.synced number 3
+trigger-replication.response.body.success boolean true
+trigger-replication.response.header object
+trigger-replication.response.header.Access-Control-Allow-Headers string of any value
+trigger-replication.response.header.Access-Control-Allow-Methods string of any value
+trigger-replication.response.header.Access-Control-Allow-Origin string "*"
+trigger-replication.response.header.Content-Type string "application/json"
+trigger-replication.response.status number 200
+trigger-replication.storage.sync object
+trigger-replication.storage.sync.id string "copy-reports"
+trigger-replication.storage.sync.workers number 4

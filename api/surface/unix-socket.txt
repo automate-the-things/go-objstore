@@ -1,0 +1,439 @@
+add_policy-days.request fixed object
+add_policy-days.request.id fixed number 1
+add_policy-days.request.jsonrpc fixed string "2.0"
+add_policy-days.request.method fixed string "add_policy"
+add_policy-days.request.params required-object
+add_policy-days.request.params.action string "delete"
+add_policy-days.request.params.after_days number 2
+add_policy-days.request.params.id string "expire-reports"
+add_policy-days.request.params.prefix string "reports/"
+add_policy-days.response object
+add_policy-days.response.id number 1
+add_policy-days.response.jsonrpc string "2.0"
+add_policy-days.response.result object
+add_policy-days.response.result.status string "ok"
+add_policy-days.storage.add_policy object
+add_policy-days.storage.add_policy.action string "delete"
+add_policy-days.storage.add_policy.destination boolean false
+add_policy-days.storage.add_policy.id string "expire-reports"
+add_policy-days.storage.add_policy.prefix string "reports/"
+add_policy-days.storage.add_policy.retention string "48h0m0s"
+add_policy.request fixed object
+add_policy.request.id fixed number 1
+add_policy.request.jsonrpc fixed string "2.0"
+add_policy.request.method fixed string "add_policy"
+add_policy.request.params required-object
+add_policy.request.params.action string "delete"
+add_policy.request.params.id string "expire-reports"
+add_policy.request.params.prefix string "reports/"
+add_policy.request.params.retention_seconds number 90
+add_policy.response object
+add_policy.response.id number 1
+add_policy.response.jsonrpc string "2.0"
+add_policy.response.result object
+add_policy.response.result.status string "ok"
+add_policy.storage.add_policy object
+add_policy.storage.add_policy.action string "delete"
+add_policy.storage.add_policy.destination boolean false
+add_policy.storage.add_policy.id string "expire-reports"
+add_policy.storage.add_policy.prefix string "reports/"
+add_policy.storage.add_policy.retention string "1m30s"
+add_replication_policy.request fixed object
+add_replication_policy.request.id fixed number 1
+add_replication_policy.request.jsonrpc fixed string "2.0"
+add_replication_policy.request.method fixed string "add_replication_policy"
+add_replication_policy.request.params required-object
+add_replication_policy.request.params.destination object
+add_replication_policy.request.params.destination.bucket string "copies"
+add_replication_policy.request.params.destination_type string "s3"
+add_replication_policy.request.params.enabled boolean true
+add_replication_policy.request.params.id string "copy-reports"
+add_replication_policy.request.params.schedule string "5m"
+add_replication_policy.request.params.source_prefix string "reports/"
+add_replication_policy.response object
+add_replication_policy.response.id number 1
+add_replication_policy.response.jsonrpc string "2.0"
+add_replication_policy.response.result object
+add_replication_policy.response.result.status string "ok"
+add_replication_policy.storage.add_replication_policy object
+add_replication_policy.storage.add_replication_policy.check_interval string "5m0s"
+add_replication_policy.storage.add_replication_policy.destination_backend string "s3"
+add_replication_policy.storage.add_replication_policy.destination_settings object
+add_replication_policy.storage.add_replication_policy.destination_settings.bucket string "copies"
+add_replication_policy.storage.add_replication_policy.enabled boolean true
+add_replication_policy.storage.add_replication_policy.encryption null
+add_replication_policy.storage.add_replication_policy.id string "copy-reports"
+add_replication_policy.storage.add_replication_policy.replication_mode string ""
+add_replication_policy.storage.add_replication_policy.source_backend string ""
+add_replication_policy.storage.add_replication_policy.source_prefix string "reports/"
+add_replication_policy.storage.add_replication_policy.source_settings null
+apply_policies.request fixed object
+apply_policies.request.id fixed number 1
+apply_policies.request.jsonrpc fixed string "2.0"
+apply_policies.request.method fixed string "apply_policies"
+apply_policies.response object
+apply_policies.response.id number 1
+apply_policies.response.jsonrpc string "2.0"
+apply_policies.response.result object
+apply_policies.response.result.objects_processed number 1
+apply_policies.response.result.policies_count number 1
+apply_policies.storage.delete object
+apply_policies.storage.delete.key string "reports/2026.txt"
+archive.request fixed object
+archive.request.id fixed number 1
+archive.request.jsonrpc fixed string "2.0"
+archive.request.method fixed string "archive"
+archive.request.params required-object
+archive.request.params.destination_settings object
+archive.request.params.destination_settings.path string "/srv/archive"
+archive.request.params.destination_type required-string "wire-destination"
+archive.request.params.key required-string "reports/2026.txt"
+archive.response object
+archive.response.id number 1
+archive.response.jsonrpc string "2.0"
+archive.response.result object
+archive.response.result.status string "ok"
+archive.storage.archive object
+archive.storage.archive.key string "reports/2026.txt"
+archive.storage.configure object
+archive.storage.configure.settings object
+archive.storage.configure.settings.path string "/srv/archive"
+delete.request fixed object
+delete.request.id fixed number 1
+delete.request.jsonrpc fixed string "2.0"
+delete.request.method fixed string "delete"
+delete.request.params required-object
+delete.request.params.key required-string "reports/2026.txt"
+delete.response object
+delete.response.id number 1
+delete.response.jsonrpc string "2.0"
+delete.response.result object
+delete.response.result.status string "ok"
+delete.storage.delete object
+delete.storage.delete.key string "reports/2026.txt"
+exists.request fixed object
+exists.request.id fixed number 1
+exists.request.jsonrpc fixed string "2.0"
+exists.request.method fixed string "exists"
+exists.request.params required-object
+exists.request.params.key required-string "reports/2026.txt"
+exists.response object
+exists.response.id number 1
+exists.response.jsonrpc string "2.0"
+exists.response.result object
+exists.response.result.exists boolean true
+exists.storage.exists object
+exists.storage.exists.key string "reports/2026.txt"
+get.request fixed object
+get.request.id fixed number 1
+get.request.jsonrpc fixed string "2.0"
+get.request.method fixed string "get"
+get.request.params required-object
+get.request.params.key required-string "reports/2026.txt"
+get.response object
+get.response.id number 1
+get.response.jsonrpc string "2.0"
+get.response.result object
+get.response.result.data string "YW5udWFsIHJlcG9ydA=="
+get.response.result.metadata object
+get.response.result.metadata.content_encoding string "identity"
+get.response.result.metadata.content_type string "text/plain"
+get.response.result.metadata.custom object
+get.response.result.metadata.custom.owner string "finance"
+get.storage.get object
+get.storage.get.key string "reports/2026.txt"
+get_metadata.request fixed object
+get_metadata.request.id fixed number 1
+get_metadata.request.jsonrpc fixed string "2.0"
+get_metadata.request.method fixed string "get_metadata"
+get_metadata.request.params required-object
+get_metadata.request.params.key required-string "reports/2026.txt"
+get_metadata.response object
+get_metadata.response.id number 1
+get_metadata.response.jsonrpc string "2.0"
+get_metadata.response.result object
+get_metadata.response.result.content_encoding string "identity"
+get_metadata.response.result.content_type string "text/plain"
+get_metadata.response.result.custom object
+get_metadata.response.result.custom.owner string "finance"
+get_metadata.storage.get_metadata object
+get_metadata.storage.get_metadata.key string "reports/2026.txt"
+get_policies.request fixed object
+get_policies.request.id fixed number 1
+get_policies.request.jsonrpc fixed string "2.0"
+get_policies.request.method fixed string "get_policies"
+get_policies.response object
+get_policies.response.id number 1
+get_policies.response.jsonrpc string "2.0"
+get_policies.response.result list
+get_policies.response.result.[] object
+get_policies.response.result.[].action string "delete"
+get_policies.response.result.[].after_days number 30
+get_policies.response.result.[].id string "expire-reports"
+get_policies.response.result.[].prefix string "reports/"
+get_policies.response.result.[].retention_seconds number 2592000
+get_policies.storage.get_policies null
+get_replication_policies.request fixed object
+get_replication_policies.request.id fixed number 1
+get_replication_policies.request.jsonrpc fixed string "2.0"
+get_replication_policies.request.method fixed string "get_replication_policies"
+get_replication_policies.response object
+get_replication_policies.response.id number 1
+get_replication_policies.response.jsonrpc string "2.0"
+get_replication_policies.response.result list
+get_replication_policies.response.result.[] object
+get_replication_policies.response.result.[].destination object
+get_replication_policies.response.result.[].destination.bucket string "copies"
+get_replication_policies.response.result.[].destination_type string "s3"
+get_replication_policies.response.result.[].enabled boolean true
+get_replication_policies.response.result.[].id string "copy-reports"
+get_replication_policies.response.result.[].schedule string "5m0s"
+get_replication_policies.response.result.[].source_prefix string "reports/"
+get_replication_policies.storage.get_replication_policies null
+get_replication_policy.request fixed object
+get_replication_policy.request.id fixed number 1
+get_replication_policy.request.jsonrpc fixed string "2.0"
+get_replication_policy.request.method fixed string "get_replication_policy"
+get_replication_policy.request.params required-object
+get_replication_policy.request.params.id required-string "copy-reports"
+get_replication_policy.response object
+get_replication_policy.response.id number 1
+get_replication_policy.response.jsonrpc string "2.0"
+get_replication_policy.response.result object
+get_replication_policy.response.result.destination object
+get_replication_policy.response.result.destination.bucket string "copies"
+get_replication_policy.response.result.destination_type string "s3"
+get_replication_policy.response.result.enabled boolean true
+get_replication_policy.response.result.id string "copy-reports"
+get_replication_policy.response.result.schedule string "5m0s"
+get_replication_policy.response.result.source_prefix string "reports/"
+get_replication_policy.storage.get_replication_policy object
+get_replication_policy.storage.get_replication_policy.id string "copy-reports"
+get_replication_status.request fixed object
+get_replication_status.request.id fixed number 1
+get_replication_status.request.jsonrpc fixed string "2.0"
+get_replication_status.request.method fixed string "get_replication_status"
+get_replication_status.request.params required-object
+get_replication_status.request.params.id required-string "copy-reports"
+get_replication_status.response object
+get_replication_status.response.id number 1
+get_replication_status.response.jsonrpc string "2.0"
+get_replication_status.response.result object
+get_replication_status.response.result.last_sync_time string "2020-01-02T03:04:05Z"
+get_replication_status.response.result.objects_failed number 1
+get_replication_status.response.result.objects_pending number 0
+get_replication_status.response.result.objects_synced number 3
+get_replication_status.response.result.policy_id string "copy-reports"
+get_replication_status.response.result.status string "active"
+get_replication_status.storage.get_replication_status object
+get_replication_status.storage.get_replication_status.id string "copy-reports"
+health.request fixed object
+health.request.id fixed number 1
+health.request.jsonrpc fixed string "2.0"
+health.request.method fixed string "health"
+health.response object
+health.response.id number 1
+health.response.jsonrpc string "2.0"
+health.response.result object
+health.response.result.status string "ok"
+health.response.result.version string of any value
+list.request fixed object
+list.request.id fixed number 1
+list.request.jsonrpc fixed string "2.0"
+list.request.method fixed string "list"
+list.request.params object
+list.request.params.continue_from string "page-2"
+list.request.params.delimiter string "/"
+list.request.params.max_results number 25
+list.request.params.prefix string "reports/"
+list.response object
+list.response.id number 1
+list.response.jsonrpc string "2.0"
+list.response.result object
+list.response.result.is_truncated boolean true
+list.response.result.next_cursor string "page-3"
+list.response.result.objects list
+list.response.result.objects.[] object
+list.response.result.objects.[].etag string "etag-1"
+list.response.result.objects.[].key string "reports/2026.txt"
+list.response.result.objects.[].last_modified string "2020-01-02T03:04:05Z"
+list.response.result.objects.[].size number 13
+list.storage.list object
+list.storage.list.continue_from string "page-2"
+list.storage.list.delimiter string "/"
+list.storage.list.max_results number 25
+list.storage.list.prefix string "reports/"
+ping.request fixed object
+ping.request.id fixed number 1
+ping.request.jsonrpc fixed string "2.0"
+ping.request.method fixed string "ping"
+ping.response object
+ping.response.id number 1
+ping.response.jsonrpc string "2.0"
+ping.response.result object
+ping.response.result.status string "ok"
+ping.response.result.version string of any value
+put.request fixed object
+put.request.id fixed number 1
+put.request.jsonrpc fixed string "2.0"
+put.request.method fixed string "put"
+put.request.params required-object
+put.request.params.data string "YW5udWFsIHJlcG9ydA=="
+put.request.params.key required-string "reports/2026.txt"
+put.request.params.metadata object
+put.request.params.metadata.content_encoding string "identity"
+put.request.params.metadata.content_type string "text/plain"
+put.request.params.metadata.custom object
+put.request.params.metadata.custom.owner string "finance"
+put.response object
+put.response.id number 1
+put.response.jsonrpc string "2.0"
+put.response.result object
+put.response.result.status string "ok"
+put.storage.put object
+put.storage.put.data string "annual report"
+put.storage.put.key string "reports/2026.txt"
+put.storage.put.metadata object
+put.storage.put.metadata.content_encoding string "identity"
+put.storage.put.metadata.content_type string "text/plain"
+put.storage.put.metadata.custom object
+put.storage.put.metadata.custom.owner string "finance"
+refused-method.request fixed object
+refused-method.request.id fixed number 1
+refused-method.request.jsonrpc fixed string "2.0"
+refused-method.request.method fixed string "rename"
+refused-method.response object
+refused-method.response.error object
+refused-method.response.error.code number -32601
+refused-method.response.error.message string of any value
+refused-method.response.id number 1
+refused-method.response.jsonrpc string "2.0"
+refused-object.request fixed object
+refused-object.request.id fixed number 1
+refused-object.request.jsonrpc fixed string "2.0"
+refused-object.request.method fixed string "get"
+refused-object.request.params fixed object
+refused-object.request.params.key fixed string "missing"
+refused-object.response object
+refused-object.response.error object
+refused-object.response.error.code number -32004
+refused-object.response.error.message string of any value
+refused-object.response.id number 1
+refused-object.response.jsonrpc string "2.0"
+refused-parameters.request fixed object
+refused-parameters.request.id fixed number 1
+refused-parameters.request.jsonrpc fixed string "2.0"
+refused-parameters.request.method fixed string "get"
+refused-parameters.request.params fixed object
+refused-parameters.request.params.key fixed number 7
+refused-parameters.response object
+refused-parameters.response.error object
+refused-parameters.response.error.code number -32602
+refused-parameters.response.error.message string of any value
+refused-parameters.response.id number 1
+refused-parameters.response.jsonrpc string "2.0"
+refused-policy.request fixed object
+refused-policy.request.id fixed number 1
+refused-policy.request.jsonrpc fixed string "2.0"
+refused-policy.request.method fixed string "get_replication_policy"
+refused-policy.request.params fixed object
+refused-policy.request.params.id fixed string "missing"
+refused-policy.response object
+refused-policy.response.error object
+refused-policy.response.error.code number -32004
+refused-policy.response.error.message string of any value
+refused-policy.response.id number 1
+refused-policy.response.jsonrpc string "2.0"
+refused-version.request fixed object
+refused-version.request.id fixed number 1
+refused-version.request.jsonrpc fixed string "1.0"
+refused-version.request.method fixed string "ping"
+refused-version.response object
+refused-version.response.error object
+refused-version.response.error.code number -32600
+refused-version.response.error.message string of any value
+refused-version.response.id number 1
+refused-version.response.jsonrpc string "2.0"
+remove_policy.request fixed object
+remove_policy.request.id fixed number 1
+remove_policy.request.jsonrpc fixed string "2.0"
+remove_policy.request.method fixed string "remove_policy"
+remove_policy.request.params required-object
+remove_policy.request.params.id required-string "expire-reports"
+remove_policy.response object
+remove_policy.response.id number 1
+remove_policy.response.jsonrpc string "2.0"
+remove_policy.response.result object
+remove_policy.response.result.status string "ok"
+remove_policy.storage.remove_policy object
+remove_policy.storage.remove_policy.id string "expire-reports"
+remove_replication_policy.request fixed object
+remove_replication_policy.request.id fixed number 1
+remove_replication_policy.request.jsonrpc fixed string "2.0"
+remove_replication_policy.request.method fixed string "remove_replication_policy"
+remove_replication_policy.request.params required-object
+remove_replication_policy.request.params.id required-string "copy-reports"
+remove_replication_policy.response object
+remove_replication_policy.response.id number 1
+remove_replication_policy.response.jsonrpc string "2.0"
+remove_replication_policy.response.result object
+remove_replication_policy.response.result.status string "ok"
+remove_replication_policy.storage.remove_replication_policy object
+remove_replication_policy.storage.remove_replication_policy.id string "copy-reports"
+trigger_replication-all.request fixed object
+trigger_replication-all.request.id fixed number 1
+trigger_replication-all.request.jsonrpc fixed string "2.0"
+trigger_replication-all.request.method fixed string "trigger_replication"
+trigger_replication-all.response object
+trigger_replication-all.response.id number 1
+trigger_replication-all.response.jsonrpc string "2.0"
+trigger_replication-all.response.result object
+trigger_replication-all.response.result.bytes_transferred number 2048
+trigger_replication-all.response.result.errors list
+trigger_replication-all.response.result.errors.[] string "reports/2025.txt: access denied"
+trigger_replication-all.response.result.objects_failed number 1
+trigger_replication-all.response.result.objects_synced number 3
+trigger_replication-all.storage.sync object
+trigger_replication-all.storage.sync.id string ""
+trigger_replication-all.storage.sync.workers number 0
+trigger_replication.request fixed object
+trigger_replication.request.id fixed number 1
+trigger_replication.request.jsonrpc fixed string "2.0"
+trigger_replication.request.method fixed string "trigger_replication"
+trigger_replication.request.params object
+trigger_replication.request.params.id string "copy-reports"
+trigger_replication.response object
+trigger_replication.response.id number 1
+trigger_replication.response.jsonrpc string "2.0"
+trigger_replication.response.result object
+trigger_replication.response.result.bytes_transferred number 2048
+trigger_replication.response.result.errors list
+trigger_replication.response.result.errors.[] string "reports/2025.txt: access denied"
+trigger_replication.response.result.objects_failed number 1
+trigger_replication.response.result.objects_synced number 3
+trigger_replication.storage.sync object
+trigger_replication.storage.sync.id string "copy-reports"
+trigger_replication.storage.sync.workers number 0
+update_metadata.request fixed object
+update_metadata.request.id fixed number 1
+update_metadata.request.jsonrpc fixed string "2.0"
+update_metadata.request.method fixed string "update_metadata"
+update_metadata.request.params required-object
+update_metadata.request.params.key required-string "reports/2026.txt"
+update_metadata.request.params.metadata object
+update_metadata.request.params.metadata.content_encoding string "identity"
+update_metadata.request.params.metadata.content_type string "text/plain"
+update_metadata.request.params.metadata.custom object
+update_metadata.request.params.metadata.custom.owner string "finance"
+update_metadata.response object
+update_metadata.response.id number 1
+update_metadata.response.jsonrpc string "2.0"
+update_metadata.response.result object
+update_metadata.response.result.status string "ok"
+update_metadata.storage.update_metadata object
+update_metadata.storage.update_metadata.key string "reports/2026.txt"
+update_metadata.storage.update_metadata.metadata object
+update_metadata.storage.update_metadata.metadata.content_encoding string "identity"
+update_metadata.storage.update_metadata.metadata.content_type string "text/plain"
+update_metadata.storage.update_metadata.metadata.custom object
+update_metadata.storage.update_metadata.metadata.custom.owner string "finance"

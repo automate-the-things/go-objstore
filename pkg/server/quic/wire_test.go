@@ -1,0 +1,316 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package quic
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/surface"
+	"github.com/jeremyhahn/go-objstore/internal/surface/wire"
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+)
+
+var updateSurface = flag.Bool("update", false, "write the baseline of the QUIC requests instead of comparing with it")
+
+var errWireRequest = errors.New("a request needs a method, a path and string values")
+
+// wireRequests holds at least one request for each route. They are written out
+// on purpose: a constant or a type of this package would follow a rename.
+var wireRequests = []wire.Request{
+	{Name: "put-object", Reaches: []string{"put"}, Document: `{"method":"PUT","path":"/objects/reports/2026.txt",
+		"header":{"Content-Type":"text/plain","Content-Encoding":"identity","X-Meta-Owner":"finance"},"body":"annual report"}`},
+	{Name: "get-object", Reaches: []string{"get"}, Document: `{"method":"GET","path":"/objects/reports/2026.txt"}`},
+	{Name: "get-object-exists", Reaches: []string{"exists"}, Document: `{"method":"GET","path":"/objects/reports/2026.txt","query":{"exists":"true"}}`},
+	{Name: "head-object", Reaches: []string{"get_metadata"}, Document: `{"method":"HEAD","path":"/objects/reports/2026.txt"}`},
+	{Name: "patch-object", Reaches: []string{"update_metadata"}, Document: `{"method":"PATCH","path":"/objects/reports/2026.txt",
+		"body":{"content_type":"text/plain","content_encoding":"identity","custom":{"owner":"finance"}}}`},
+	{Name: "delete-object", Reaches: []string{"delete"}, Document: `{"method":"DELETE","path":"/objects/reports/2026.txt"}`},
+	{Name: "list-objects", Reaches: []string{"list"}, Document: `{"method":"GET","path":"/objects",
+		"query":{"prefix":"reports/","delimiter":"/","continue":"page-2","max":"25"}}`},
+	{Name: "get-metadata", Reaches: []string{"get_metadata"}, Document: `{"method":"GET","path":"/metadata/reports/2026.txt"}`},
+	{Name: "head-exists", Reaches: []string{"exists"}, Document: `{"method":"HEAD","path":"/exists/reports/2026.txt"}`},
+	{Name: "archive", Reaches: []string{"configure", "archive"}, Document: `{"method":"POST","path":"/archive",
+		"body":{"key":"reports/2026.txt","destination_type":"wire-destination","destination_settings":{"path":"/srv/archive"}}}`},
+	{Name: "list-policies", Reaches: []string{"get_policies"}, Document: `{"method":"GET","path":"/policies","query":{"prefix":"reports/"}}`},
+	{Name: "add-policy", Reaches: []string{"add_policy"}, Document: `{"method":"POST","path":"/policies",
+		"body":{"id":"expire-reports","prefix":"reports/","retention_seconds":90,"action":"delete"}}`},
+	{Name: "add-archive-policy", Reaches: []string{"configure", "add_policy"}, Document: `{"method":"POST","path":"/policies",
+		"body":{"id":"archive-reports","prefix":"reports/","retention_seconds":90,"action":"archive",
+		"destination_type":"wire-destination","destination_settings":{"path":"/srv/archive"}}}`},
+	{Name: "delete-policy", Reaches: []string{"remove_policy"}, Document: `{"method":"DELETE","path":"/policies/expire-reports"}`},
+	{Name: "apply-policies", Reaches: []string{"delete"}, Document: `{"method":"POST","path":"/policies/apply"}`},
+	{Name: "list-replication-policies", Reaches: []string{"get_replication_policies"}, Document: `{"method":"GET","path":"/replication/policies"}`},
+	{Name: "add-replication-policy", Reaches: []string{"add_replication_policy"}, Document: `{"method":"POST","path":"/replication/policies",
+		"body":{"id":"copy-reports","source_backend":"local","source_settings":{"path":"/srv/source"},"source_prefix":"reports/",
+		"destination_backend":"s3","destination_settings":{"bucket":"copies"},"check_interval":300,"enabled":true,
+		"replication_mode":"opaque","encryption":{
+		"backend":{"enabled":true,"provider":"noop","default_key":"backend-id"},
+		"source":{"enabled":true,"provider":"noop","default_key":"source-id"},
+		"destination":{"enabled":true,"provider":"noop","default_key":"destination-id"}}}}`},
+	{Name: "get-replication-policy", Reaches: []string{"get_replication_policy"}, Document: `{"method":"GET","path":"/replication/policies/copy-reports"}`},
+	{Name: "delete-replication-policy", Reaches: []string{"remove_replication_policy"}, Document: `{"method":"DELETE","path":"/replication/policies/copy-reports"}`},
+	{Name: "trigger-replication", Reaches: []string{"sync"}, Document: `{"method":"POST","path":"/replication/trigger",
+		"query":{"policy_id":"copy-reports","parallel":"true","worker_count":"4"}}`},
+	{Name: "trigger-replication-all", Reaches: []string{"sync"}, Document: `{"method":"POST","path":"/replication/trigger"}`},
+	{Name: "get-replication-status", Reaches: []string{"get_replication_status"}, Document: `{"method":"GET","path":"/replication/status/copy-reports"}`},
+	{Name: "health", Document: `{"method":"GET","path":"/health"}`},
+
+	{Name: "refused-object", Document: `{"method":"GET","path":"/objects/missing"}`},
+	{Name: "refused-exists", Document: `{"method":"HEAD","path":"/exists/missing"}`},
+	{Name: "refused-policy", Document: `{"method":"GET","path":"/replication/policies/missing"}`},
+	{Name: "refused-body", Document: `{"method":"POST","path":"/archive","body":"no JSON"}`},
+	{Name: "refused-method", Document: `{"method":"DELETE","path":"/archive"}`},
+	{Name: "refused-path", Document: `{"method":"GET","path":"/unknown"}`},
+}
+
+func wireHandler(t *testing.T, storage *wire.Storage) *Handler {
+	t.Helper()
+	return createHandlerWithStorage(t, storage, 1<<20, time.Minute, time.Minute,
+		adapters.NewNoOpLogger(), adapters.NewNoOpAuthenticator())
+}
+
+// httpRequest builds the request a document describes: a method, a path, and
+// optional query values, headers and a body.
+func httpRequest(t *testing.T, document map[string]any) (*http.Request, error) {
+	t.Helper()
+	method, hasMethod := document["method"].(string)
+	path, hasPath := document["path"].(string)
+	if !hasMethod || !hasPath {
+		return nil, errWireRequest
+	}
+	query, header := url.Values{}, http.Header{}
+	for member, add := range map[string]func(name, value string){"query": query.Add, "header": header.Add} {
+		values, _ := document[member].(map[string]any)
+		for name, value := range values {
+			text, ok := value.(string)
+			if !ok {
+				return nil, errWireRequest
+			}
+			add(name, text)
+		}
+	}
+	var body string
+	switch value := document["body"].(type) {
+	case nil:
+	case string:
+		body = value
+	default:
+		data, err := json.Marshal(value)
+		if err != nil {
+			return nil, err
+		}
+		body = string(data)
+	}
+	if len(query) > 0 {
+		path += "?" + query.Encode()
+	}
+	r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	r.Header = header
+	return r, nil
+}
+
+func httpTransport(t *testing.T, handler http.Handler) wire.Transport {
+	t.Helper()
+	return wire.Transport{
+		Fields: []string{"query", "header", "body"},
+		Varies: []string{
+			"body.message", "text",
+			// Lists that grow with every new method or header.
+			"header.Access-Control-Allow-Headers", "header.Access-Control-Allow-Methods",
+		},
+		Send: func(document map[string]any) (wire.Reply, error) {
+			r, err := httpRequest(t, document)
+			if err != nil {
+				return wire.Reply{}, err
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			return httpReply(w.Result())
+		},
+	}
+}
+
+// httpReply describes a response. The text of a refusal is for people, so it is
+// kept apart from the bodies whose content counts.
+func httpReply(response *http.Response) (wire.Reply, error) {
+	defer response.Body.Close()
+	data, err := io.ReadAll(response.Body)
+	if err != nil {
+		return wire.Reply{}, err
+	}
+	header := map[string]any{}
+	for name := range response.Header {
+		header[name] = response.Header.Get(name)
+	}
+	refused := response.StatusCode >= http.StatusBadRequest
+	reply := map[string]any{"status": response.StatusCode, "header": header}
+	var body any
+	switch {
+	case len(data) == 0:
+	case json.Unmarshal(data, &body) == nil:
+		reply["body"] = body
+	case refused:
+		reply["text"] = string(data)
+	default:
+		reply["body"] = string(data)
+	}
+	return wire.Reply{Document: reply, Refused: refused}, nil
+}
+
+func recordWire(t *testing.T, requests []wire.Request, wrap func(http.Handler) http.Handler) []string {
+	t.Helper()
+	storage := wire.NewStorage()
+	lines, err := wire.Record(storage, httpTransport(t, wrap(wireHandler(t, storage))), requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lines
+}
+
+func unchanged(handler http.Handler) http.Handler { return handler }
+
+// TestWireSurface compares the requests and responses with
+// api/surface/quic.txt.
+func TestWireSurface(t *testing.T) {
+	guard := surface.LineGuard("the QUIC requests", "api/surface/quic.txt", recordWire(t, wireRequests, unchanged))
+	if err := guard.Run("../../..", *updateSurface); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestWireRequestsAreComplete holds the requests to the routes in ServeHTTP and
+// to the methods each route answers.
+func TestWireRequestsAreComplete(t *testing.T) {
+	recorded := map[string]bool{}
+	var paths []string
+	for _, request := range wireRequests {
+		var document struct{ Method, Path string }
+		if err := json.Unmarshal([]byte(request.Document), &document); err != nil {
+			t.Fatal(err)
+		}
+		recorded[document.Method+" "+document.Path] = true
+		if !strings.HasPrefix(request.Name, "refused-") && !slices.Contains(paths, document.Path) {
+			paths = append(paths, document.Path)
+		}
+	}
+
+	routes := servedRoutes(t)
+	if len(routes) == 0 {
+		t.Error("ServeHTTP names no route")
+	}
+	for _, route := range routes {
+		if !slices.ContainsFunc(paths, func(path string) bool {
+			return path == route || strings.HasSuffix(route, "/") && strings.HasPrefix(path, route)
+		}) {
+			t.Errorf("no request is recorded for the route %s", route)
+		}
+	}
+
+	// These two answer every method. Clients use GET, and only GET is recorded.
+	anyMethod := []string{"/health", "/replication/status/copy-reports"}
+	handler := wireHandler(t, wire.NewStorage())
+	for _, path := range paths {
+		if slices.Contains(anyMethod, path) {
+			continue
+		}
+		for _, method := range []string{
+			http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+		} {
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), method, path, http.NoBody))
+			if w.Code != http.StatusMethodNotAllowed && !recorded[method+" "+path] {
+				t.Errorf("%s %s is answered with %d, but no request is recorded for it", method, path, w.Code)
+			}
+		}
+	}
+}
+
+// servedRoutes returns the paths ServeHTTP compares the request with.
+func servedRoutes(t *testing.T) []string {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "handlers.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes []string
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Name.Name != "ServeHTTP" {
+			continue
+		}
+		ast.Inspect(function, func(node ast.Node) bool {
+			literal, ok := node.(*ast.BasicLit)
+			if !ok || literal.Kind != token.STRING {
+				return true
+			}
+			if text, err := strconv.Unquote(literal.Value); err == nil && strings.HasPrefix(text, "/") {
+				routes = append(routes, text)
+			}
+			return true
+		})
+	}
+	return routes
+}
+
+// TestWireChanges renames a path or a field in the server and in the requests
+// at once, as a change of the server together with its clients does.
+func TestWireChanges(t *testing.T) {
+	recorded := recordWire(t, wireRequests, unchanged)
+	for _, tt := range []struct{ name, old, renamed string }{
+		{"path", "/policies/apply", "/policies/run"},
+		{"body field", `"destination_type":`, `"destination_kind":`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := slices.Clone(wireRequests)
+			for i := range requests {
+				requests[i].Document = strings.ReplaceAll(requests[i].Document, tt.old, tt.renamed)
+			}
+			lines := recordWire(t, requests, func(handler http.Handler) http.Handler {
+				return renamedServer(t, handler, strings.NewReplacer(tt.renamed, tt.old))
+			})
+			if !surface.CompareLines(recorded, lines).Incompatible() {
+				t.Errorf("the rename of %s to %s is accepted", tt.old, tt.renamed)
+			}
+		})
+	}
+}
+
+// renamedServer stands in for a server that reads the new name.
+func renamedServer(t *testing.T, handler http.Handler, names *strings.Replacer) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		r.URL.Path = names.Replace(r.URL.Path)
+		body := names.Replace(string(data))
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		handler.ServeHTTP(w, r)
+	})
+}

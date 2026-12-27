@@ -43,7 +43,8 @@
       "version_source": {"file": "VERSION"},
       "note": "The paths carry no version, so the release version is the version of this surface.",
       "before_freeze": "Any route, parameter or body may change, with no compatibility or migration code.",
-      "after_freeze": "No route, parameter or response field is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No route, parameter or response field is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/quic.txt"
     },
     {
       "name": "unix-socket",
@@ -52,7 +53,8 @@
       "version_source": {"file": "VERSION"},
       "note": "The messages carry the JSON-RPC version only, so the release version is the version of the method list.",
       "before_freeze": "Any method, parameter or result may change, with no compatibility or migration code.",
-      "after_freeze": "No method, parameter or result field is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No method, parameter or result field is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/unix-socket.txt"
     },
     {
       "name": "mcp",
