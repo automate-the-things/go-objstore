@@ -207,10 +207,16 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	isDir := false
 	if exists, _ := fs.dirExists(oldpath); exists {
 		isDir = true
-	} else if exists, _ := fs.fileExists(oldpath); exists {
-		isDir = false
-	} else {
+	} else if exists, _ := fs.fileExists(oldpath); !exists {
 		return os.ErrNotExist
+	}
+
+	if oldpath == newpath {
+		return nil
+	}
+	// The root is not a key prefix, and a directory cannot move into itself.
+	if oldpath == "." || newpath == "." || (isDir && strings.HasPrefix(newpath, oldpath+"/")) {
+		return os.ErrInvalid
 	}
 
 	// Get metadata
@@ -223,56 +229,22 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	meta.Name = path.Base(newpath)
 
 	if isDir {
-		// For directories, move the marker
-		oldMarker := path.Join(oldpath, dirMarker)
-		newMarker := path.Join(newpath, dirMarker)
-
-		// Read old marker
-		data, err := fs.storage.Get(oldMarker)
-		if err != nil {
-			return err
-		}
-		_ = data.Close() // #nosec G104 -- Closing read-only resource, error not actionable
-
-		// Write new marker
-		if err := fs.storage.Put(newMarker, bytes.NewReader([]byte{})); err != nil {
-			return err
-		}
-
-		// Delete old marker
-		if err := fs.storage.Delete(oldMarker); err != nil {
-			_ = fs.storage.Delete(newMarker) // Cleanup
-			return err
-		}
-	} else {
-		// For files, move the data
-		data, err := fs.storage.Get(oldpath)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = data.Close() }()
-
-		// Write to new location
-		if err := fs.storage.Put(newpath, data); err != nil {
-			return err
-		}
-
-		// Delete old location
-		if err := fs.storage.Delete(oldpath); err != nil {
-			_ = fs.storage.Delete(newpath) // Cleanup
-			return err
-		}
+		return fs.renameDir(oldpath, newpath, meta)
 	}
 
-	// Move metadata
+	// Copy the data and the metadata before anything old is deleted. The new
+	// object is never deleted on an error: a delete that reports an error can
+	// still have removed the old object, and then the new one is the only copy.
+	if err := fs.copyObject(oldpath, newpath); err != nil {
+		return err
+	}
 	if err := fs.putMetadataInternal(newpath, meta); err != nil {
 		return err
 	}
-	if err := fs.deleteMetadata(oldpath); err != nil {
+	if err := fs.storage.Delete(oldpath); err != nil {
 		return err
 	}
-
-	return nil
+	return fs.deleteMetadata(oldpath)
 }
 
 // Stat returns a FileInfo describing the named file.
@@ -469,6 +441,82 @@ func (fs *StorageFS) deleteMetadata(name string) error {
 		return err
 	}
 	return nil
+}
+
+// copyObject copies the object at oldKey to newKey.
+func (fs *StorageFS) copyObject(oldKey, newKey string) error {
+	data, err := fs.storage.Get(oldKey)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = data.Close() }()
+
+	return fs.storage.Put(newKey, data)
+}
+
+// renameDir moves the directory oldpath, with every object and all metadata
+// below it, to newpath. meta is the metadata of the directory at its new
+// name. Nothing old is deleted before every copy is in place.
+func (fs *StorageFS) renameDir(oldpath, newpath string, meta fileMetadata) error {
+	oldMarker := path.Join(oldpath, dirMarker)
+	newMarker := path.Join(newpath, dirMarker)
+
+	// List matches the prefix byte by byte: the final slash keeps siblings
+	// such as "older" out of a rename of "old".
+	existing, err := fs.storage.List(newpath + "/")
+	if err != nil {
+		return err
+	}
+	for _, key := range existing {
+		if key != newMarker {
+			return os.ErrExist
+		}
+	}
+
+	type move struct{ from, to string }
+	var moves []move
+	for _, prefix := range []string{"", metadataPrefix} {
+		oldPrefix := prefix + oldpath + "/"
+		keys, err := fs.storage.List(oldPrefix)
+		if err != nil {
+			return err
+		}
+		for _, key := range keys {
+			if key != oldMarker {
+				moves = append(moves, move{key, prefix + newpath + "/" + strings.TrimPrefix(key, oldPrefix)})
+			}
+		}
+	}
+	// The marker is last, so an unfinished rename still has the old directory.
+	moves = append(moves, move{oldMarker, newMarker})
+
+	// undo deletes the copies. It keeps the marker, which can be older than
+	// this call. A Put that fails can still have stored its object, so the
+	// copy that failed is deleted too.
+	undo := func(copies []move) {
+		for _, m := range copies {
+			if m.to != newMarker {
+				_ = fs.storage.Delete(m.to) // #nosec G104 -- Best effort, the first error is returned
+			}
+		}
+	}
+	for i, m := range moves {
+		if err := fs.copyObject(m.from, m.to); err != nil {
+			undo(moves[:i+1])
+			return err
+		}
+	}
+	if err := fs.putMetadataInternal(newpath, meta); err != nil {
+		undo(moves)
+		return err
+	}
+
+	for _, m := range moves {
+		if err := fs.storage.Delete(m.from); err != nil {
+			return err
+		}
+	}
+	return fs.deleteMetadata(oldpath)
 }
 
 // removeTree deletes every key below root/ and then root itself. It continues
