@@ -8,9 +8,10 @@ Binary data is base64-encoded in the ``data`` field of put/get params/results.
 import base64
 import binascii
 import json
+import re
 import socket
 import threading
-from typing import BinaryIO, Dict, Iterator, List, Optional, Union
+from typing import Any, BinaryIO, Dict, Iterator, List, Optional, Union
 
 from objstore._jsonrpc import raise_rpc_error
 from objstore.exceptions import (
@@ -34,6 +35,7 @@ from objstore.models import (
     ObjectInfo,
     PolicyResponse,
     PutResponse,
+    ReplicationMode,
     ReplicationPolicy,
     ReplicationStatus,
     SyncResult,
@@ -42,6 +44,48 @@ from objstore.models import (
 )
 
 _RECV_CHUNK = 4096
+
+# One "<number><unit>" part of a Go duration string such as "1h0m0s".
+_DURATION_PART = re.compile(r"(\d+(?:\.\d+)?)(ns|us|\u00b5s|\u03bcs|ms|s|m|h)")
+_DURATION_UNIT_SECONDS = {
+    "ns": 1e-9,
+    "us": 1e-6,
+    "\u00b5s": 1e-6,
+    "\u03bcs": 1e-6,
+    "ms": 1e-3,
+    "s": 1,
+    "m": 60,
+    "h": 3600,
+}
+
+
+def _duration_to_seconds(schedule: Optional[str]) -> int:
+    """Convert a Go duration string to whole seconds.
+
+    An empty or malformed string gives 0.
+    """
+    parts = _DURATION_PART.findall(schedule or "")
+    if not parts or "".join(number + unit for number, unit in parts) != schedule:
+        return 0
+    return int(sum(float(number) * _DURATION_UNIT_SECONDS[unit] for number, unit in parts))
+
+
+def _replication_policy_from_wire(p: Dict[str, Any]) -> ReplicationPolicy:
+    """Build a ReplicationPolicy from the server's replication policy fields."""
+    mode = ReplicationMode.TRANSPARENT
+    if p.get("replication_mode") == ReplicationMode.OPAQUE.value:
+        mode = ReplicationMode.OPAQUE
+    return ReplicationPolicy(
+        id=p.get("id", ""),
+        source_backend=p.get("source_backend") or "",
+        source_settings=p.get("source_settings") or {},
+        source_prefix=p.get("source_prefix", ""),
+        destination_backend=p.get("destination_type", p.get("destination_backend", "")),
+        destination_settings=p.get("destination") or p.get("destination_settings") or {},
+        check_interval_seconds=_duration_to_seconds(p.get("schedule")),
+        enabled=p.get("enabled", True),
+        replication_mode=mode,
+    )
 
 
 class UnixClient:
@@ -649,11 +693,17 @@ class UnixClient:
         """
         params: Dict = {
             "id": policy.id,
+            "source_backend": policy.source_backend,
+            "source_settings": policy.source_settings,
             "source_prefix": policy.source_prefix or "",
             "destination_type": policy.destination_backend,
             "destination": policy.destination_settings,
             "enabled": policy.enabled,
+            "replication_mode": policy.replication_mode.value,
         }
+        if policy.check_interval_seconds > 0:
+            # The server parses schedule as a Go duration string.
+            params["schedule"] = f"{policy.check_interval_seconds}s"
         self._send_request("add_replication_policy", params)
         return PolicyResponse(success=True, message="Replication policy added successfully")
 
@@ -692,16 +742,7 @@ class UnixClient:
                 items = result["policies"]
 
         for p in items:
-            policies.append(
-                ReplicationPolicy(
-                    id=p.get("id", ""),
-                    source_backend=p.get("source_backend", p.get("destination_type", "")),
-                    destination_backend=p.get("destination_type", p.get("destination_backend", "")),
-                    destination_settings=p.get("destination") or p.get("destination_settings") or {},
-                    source_prefix=p.get("source_prefix", ""),
-                    enabled=p.get("enabled", True),
-                )
-            )
+            policies.append(_replication_policy_from_wire(p))
 
         return GetReplicationPoliciesResponse(policies=policies)
 
@@ -722,14 +763,7 @@ class UnixClient:
             return ReplicationPolicy(id="", source_backend="", destination_backend="")
 
         p = result if isinstance(result, dict) else {}
-        return ReplicationPolicy(
-            id=p.get("id", ""),
-            source_backend=p.get("source_backend", p.get("destination_type", "")),
-            destination_backend=p.get("destination_type", p.get("destination_backend", "")),
-            destination_settings=p.get("destination") or p.get("destination_settings") or {},
-            source_prefix=p.get("source_prefix", ""),
-            enabled=p.get("enabled", True),
-        )
+        return _replication_policy_from_wire(p)
 
     def trigger_replication(self, opts: TriggerReplicationOptions) -> TriggerReplicationResponse:
         """Trigger replication synchronization.
