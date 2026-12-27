@@ -98,6 +98,14 @@ func TestSDKChanges(t *testing.T) {
 		},
 		{"python", "renamed method", "objstore/mcp_client.py", "def exists(", "def has(", "mcp_client.McpClient.exists method"},
 		{"python", "removed export", "objstore/__init__.py", "from objstore.unix_client import UnixClient\n", "", "UnixClient export"},
+		{
+			"python", "changed type of a required field", "objstore/models.py",
+			"    key: str = Field(...", "    key: int = Field(...", "models.ObjectInfo.key required-field str",
+		},
+		{
+			"python", "changed type of an optional field", "objstore/models.py",
+			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field Dict[str, str]",
+		},
 		{"python", "added method", "objstore/rest_client.py", "    def close(self)", "    def ping(self) -> None:\n        pass\n\n    def close(self)", ""},
 		{"python", "removed attribute", "objstore/exceptions.py", "        self.status_code = status_code\n", "", "exceptions.ObjectStoreError.status_code attribute"},
 		{"python", "hidden attribute", "objstore/exceptions.py", "self.key = key", "self._key = key", "exceptions.ObjectNotFoundError.key attribute"},
@@ -175,7 +183,13 @@ class A(Base):
         ..., description="a (b")
     note: str = Field(description="no default")
     tag: str = Field(None)
-    tags: dict = Field(default_factory=dict)
+    tags: Dict[ str,int ] = Field(default_factory=dict)
+    parts: Optional[
+        List[str],
+    ] = None
+    joined: \
+        int = 1
+    either: str|None = None
     _hidden = 1
 
     @staticmethod
@@ -198,7 +212,7 @@ try:
     OK = True
 except ImportError:
     OK = False
-`, `a.A class; a.A extends Base; a.A.__init__ method; a.A.__init__.1 required-parameter n; a.A.last attribute; a.A.n attribute; a.A.typed attribute; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: keyword-parameter; a.A.name required-field; a.A.note required-field; a.A.size required-field; a.A.tag field; a.A.tags field; a.OK constant`},
+`, `a.A class; a.A extends Base; a.A.__init__ method; a.A.__init__.1 required-parameter n; a.A.last attribute; a.A.n attribute; a.A.typed attribute; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.either field str | None; a.A.joined field int; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: keyword-parameter; a.A.name required-field str; a.A.note required-field str; a.A.parts field Optional[List[str]]; a.A.size required-field int; a.A.tag field str; a.A.tags field Dict[str, int]; a.OK constant`},
 		{"ruby", `
 # comment
 module M
