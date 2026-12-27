@@ -665,6 +665,11 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 		Key:                       in.Key,
 		ContentType:               in.ContentType,
 		ContentEncoding:           in.ContentEncoding,
+		CacheControl:              in.CacheControl,
+		ContentDisposition:        in.ContentDisposition,
+		ContentLanguage:           in.ContentLanguage,
+		Expires:                   in.Expires,
+		WebsiteRedirectLocation:   in.WebsiteRedirectLocation,
 		Metadata:                  in.Metadata,
 		StorageClass:              in.StorageClass,
 		Tagging:                   tagging,
@@ -674,6 +679,10 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 		ObjectLockMode:            lock.mode,
 		ObjectLockRetainUntilDate: lock.until,
 		ObjectLockLegalHoldStatus: lock.hold,
+
+		ObjectLockEventHold:              lock.event,
+		ObjectLockEventHoldDurationDays:  lock.days,
+		ObjectLockEventHoldDurationYears: lock.years,
 	}
 	var out *s3.CreateMultipartUploadOutput
 	err = withOwnerGrant(grant, func(grant *string) (err error) {
@@ -825,6 +834,17 @@ func headChange(was, now *s3.HeadObjectOutput) string {
 		return "content type"
 	case aws.ToString(now.ContentEncoding) != aws.ToString(was.ContentEncoding):
 		return "content encoding"
+	case aws.ToString(now.CacheControl) != aws.ToString(was.CacheControl):
+		return "cache control"
+	case aws.ToString(now.ContentDisposition) != aws.ToString(was.ContentDisposition):
+		return "content disposition"
+	case aws.ToString(now.ContentLanguage) != aws.ToString(was.ContentLanguage):
+		return "content language"
+	case aws.ToString(now.ExpiresString) != aws.ToString(was.ExpiresString),
+		!aws.ToTime(now.Expires).Equal(aws.ToTime(was.Expires)):
+		return "expiry date"
+	case aws.ToString(now.WebsiteRedirectLocation) != aws.ToString(was.WebsiteRedirectLocation):
+		return "website redirect"
 	case now.StorageClass != was.StorageClass:
 		return "storage class"
 	case now.ServerSideEncryption != was.ServerSideEncryption,

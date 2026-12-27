@@ -146,6 +146,61 @@ func TestS3_UpdateMetadata_KeepsObjectLock(t *testing.T) {
 	}
 }
 
+// The new version has the event hold of the old one and the time that it stays
+// protected after the release, from HEAD or from the retention query.
+func TestS3_UpdateMetadata_KeepsEventHold(t *testing.T) {
+	const on = types.ObjectLockEventHoldOn
+	later, past := time.Now().Add(48*time.Hour), time.Now().Add(-time.Hour)
+	for _, tt := range []struct {
+		name        string
+		setup       func(*lockedFake)
+		until       *time.Time
+		event       types.ObjectLockEventHold
+		days, years int32
+	}{
+		{"days, from the query", func(f *lockedFake) {
+			f.retention = &types.ObjectLockRetention{Mode: types.ObjectLockRetentionModeCompliance, RetainUntilDate: &later,
+				EventHold: on, EventHoldDuration: &types.EventHoldDuration{Days: aws.Int32(30)}}
+		}, &later, on, 30, 0},
+		{"years, from HEAD", func(f *lockedFake) {
+			h := f.headObjectOutput
+			h.ObjectLockMode, h.ObjectLockRetainUntilDate = types.ObjectLockModeCompliance, &later
+			h.ObjectLockEventHold, h.ObjectLockEventHoldDurationYears = on, aws.Int32(2)
+		}, &later, on, 0, 2},
+		{"date in the past", func(f *lockedFake) {
+			f.retention = &types.ObjectLockRetention{Mode: types.ObjectLockRetentionModeCompliance, RetainUntilDate: &past, EventHold: on}
+		}, &past, on, 0, 0},
+		{"off", func(f *lockedFake) {
+			f.retention = &types.ObjectLockRetention{Mode: types.ObjectLockRetentionModeCompliance, RetainUntilDate: &later,
+				EventHold: types.ObjectLockEventHoldOff}
+		}, &later, "", 0, 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bothCopies(t, func(t *testing.T, f *lockedFake) {
+				tt.setup(f)
+				if err := f.update(); err != nil {
+					t.Fatalf("UpdateMetadata: %v", err)
+				}
+				ok, _, until, _ := f.published()
+				if !ok || !until.Equal(*tt.until) {
+					t.Fatalf("published = %v until %v, want %v", ok, until, *tt.until)
+				}
+				var event types.ObjectLockEventHold
+				var days, years *int32
+				if c := f.copied; c != nil {
+					event, days, years = c.ObjectLockEventHold, c.ObjectLockEventHoldDurationDays, c.ObjectLockEventHoldDurationYears
+				} else {
+					c := f.create
+					event, days, years = c.ObjectLockEventHold, c.ObjectLockEventHoldDurationDays, c.ObjectLockEventHoldDurationYears
+				}
+				if event != tt.event || aws.ToInt32(days) != tt.days || aws.ToInt32(years) != tt.years {
+					t.Errorf("event hold = %q, %d days, %d years, want %q, %d, %d", event, aws.ToInt32(days), aws.ToInt32(years), tt.event, tt.days, tt.years)
+				}
+			})
+		})
+	}
+}
+
 // Settings that cannot be read may be there, so nothing is written.
 func TestS3_UpdateMetadata_UnreadableObjectLock(t *testing.T) {
 	denied := awsErr("AccessDenied")
