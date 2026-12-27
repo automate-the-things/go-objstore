@@ -126,7 +126,7 @@ func TestKeyHasOneSpelling(t *testing.T) {
 			}
 		})
 		for _, key := range []string{
-			"/", "/a", "//a", "a//b", "a//", ".", "./", "./a", "a/.", "a/./", "a/./b",
+			"/", "/a", "//a", "a//b", "a/", "a//", ".", "./", "./a", "a/.", "a/./", "a/./b",
 			"..", "../", "../a", "a/..", "a/../", "a/../b", "a/b/../../c",
 		} {
 			for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "POST", "PATCH"} {
@@ -145,11 +145,11 @@ func TestKeyHasOneSpelling(t *testing.T) {
 		}
 	})
 
-	// Dots inside a name are part of it, and one slash may end a key.
+	// Dots inside a name are part of it.
 	eachManager(t, func(t *testing.T, m common.BucketManager) {
 		openBucket(t, m)
 		srv := putServer(t, m)
-		for _, key := range []string{"dir/", "a.b", "a..b", ".a/b.", "..a/b..", "x/...", "x/.../y"} {
+		for _, key := range []string{"a.b", "a..b", ".a/b.", "..a/b..", "x/...", "x/.../y"} {
 			if key == "x/.../y" {
 				// local stores a key as a file, which cannot hold another one.
 				srv.do(t, "DELETE", "/bucket/x/...", "").wantStatus(t, 204)
@@ -158,9 +158,50 @@ func TestKeyHasOneSpelling(t *testing.T) {
 			srv.putWantObject(t, "/bucket/"+key, key)
 			srv.do(t, "HEAD", "/bucket/"+key, "").wantStatus(t, 200)
 		}
-		srv.do(t, "DELETE", "/bucket/dir/", "").wantStatus(t, 204)
-		srv.do(t, "GET", "/bucket/dir/", "").wantError(t, 404, "NoSuchKey")
 	})
+}
+
+// local keeps "a/" and "a" in one file, so a call on the first would reach an
+// object the authorizer was not asked about.
+func TestKeyWithTrailingSlashIsRefused(t *testing.T) {
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		srv := multipartServer(t, m)
+		put(t, store, "a", "kept", nil)
+		upload := srv.createUpload(t, "/bucket/a")
+		part := srv.uploadPart(t, upload, 1, "changed")
+		id := strings.TrimPrefix(upload, "/bucket/a")
+
+		for _, call := range [][3]string{
+			{"GET", ""}, {"HEAD", ""}, {"PUT", "", "changed"}, {"DELETE", ""},
+			{"POST", "?uploads"}, {"PUT", id + "&partNumber=1", "changed"},
+			{"POST", id, completeXML(part)}, {"DELETE", id},
+		} {
+			got := srv.do(t, call[0], "/bucket/a/"+call[1], call[2])
+			if got.status != 400 || call[0] != "HEAD" && !strings.Contains(got.body, "<Code>InvalidArgument</Code>") {
+				t.Errorf("%s %q = %d %s", call[0], call[1], got.status, got.body)
+			}
+		}
+
+		if got := srv.do(t, "GET", "/bucket/a", ""); got.body != "kept" {
+			t.Errorf("the object is now %d %q", got.status, got.body)
+		}
+		if got := bucketKeys(t, store); got != "a" {
+			t.Errorf("the bucket holds %q", got)
+		}
+		if got := srv.uploads(t, ""); got != "a" {
+			t.Errorf("uploads = %q", got)
+		}
+	})
+}
+
+func bucketKeys(t testing.TB, store common.Storage) string {
+	t.Helper()
+	keys, err := store.ListWithContext(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Join(keys, " ")
 }
 
 func TestRange(t *testing.T) {
