@@ -170,6 +170,12 @@ func newRESTPut(t *testing.T, backend string, authz ...adapters.Authorizer) func
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
+	return newHandlerPut(t, handler, authz...)
+}
+
+// newHandlerPut is newRESTPut for a handler the caller made.
+func newHandlerPut(t *testing.T, handler *Handler, authz ...adapters.Authorizer) func(key string, body io.Reader) string {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
 	logger, audit := adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger()
@@ -286,6 +292,18 @@ func TestNewHandler_LogsRefusedCreate(t *testing.T) {
 			t.Errorf("log = %q, want %q in it", logged, want)
 		}
 	}
+}
+
+// TestZeroHandler_RefusedCreate: a handler made without NewHandler has no
+// logger; a create its backend refuses is still answered with 501.
+func TestZeroHandler_RefusedCreate(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": servertest.Plain(store)})
+	put := newHandlerPut(t, &Handler{}, servertest.Authorizer(adapters.ActionWrite))
+	if got := put("key", strings.NewReader("body")); got != "501" {
+		t.Errorf("answer = %q, want 501", got)
+	}
+	conditionaltest.RequireAbsent(t, store, "key")
 }
 
 // TestPutObject_WriteOnly_StoppedUploadPublishesNothing: a body that ends with
