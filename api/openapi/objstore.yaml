@@ -856,7 +856,7 @@ components:
         size:
           type: integer
           format: int64
-          description: Size in bytes
+          description: Size in bytes. It is 0 for an empty object, and also when the storage provider gives no size.
           example: 1048576
         modified:
           type: string
