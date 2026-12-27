@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -66,4 +67,41 @@ func TestSDKPoliciesTimeout(t *testing.T) {
 	ctx, cancel = context.WithTimeout(context.Background(), short)
 	defer cancel()
 	list("the caller's deadline", ctx, time.Hour)
+}
+
+// pagedClient answers each List with the next of its pages.
+type pagedClient struct {
+	objstore.Client
+	pages []*objstore.ListResult
+}
+
+func (c *pagedClient) List(context.Context, *objstore.ListOptions) (*objstore.ListResult, error) {
+	if len(c.pages) == 0 {
+		return nil, errors.New("asked for a page after the last")
+	}
+	page := c.pages[0]
+	c.pages = c.pages[1:]
+	return page, nil
+}
+
+func TestSDKListStuck(t *testing.T) {
+	t.Parallel()
+	page := func(key, token string) *objstore.ListResult {
+		return &objstore.ListResult{Objects: []*objstore.ObjectInfo{{Key: key}}, Truncated: true, NextToken: token}
+	}
+	for name, pages := range map[string][]*objstore.ListResult{
+		"an empty token":             {page("p/a", "")},
+		"an empty token on page two": {page("p/a", "1"), page("p/b", "")},
+		"a repeated token":           {page("p/a", "1"), page("p/b", "1")},
+		"a token from earlier":       {page("p/a", "1"), page("p/b", "2"), page("p/c", "1")},
+	} {
+		s, err := NewSDK(&pagedClient{pages: pages})
+		if err != nil {
+			t.Fatal(err)
+		}
+		names, err := s.List(context.Background(), "p/")
+		if names != nil || !errors.Is(err, ErrBackend) || !errors.Is(err, errListStuck) {
+			t.Errorf("%s: List = %q, %v, want errListStuck", name, names, err)
+		}
+	}
 }

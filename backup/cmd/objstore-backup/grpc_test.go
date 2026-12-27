@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -32,6 +33,10 @@ type grpcStore struct {
 
 	policies    []*objstorepb.LifecyclePolicy
 	policiesErr error
+
+	// stuckDir is a prefix whose listing says there is more to come, with
+	// stuckToken as the token of every page.
+	stuckDir, stuckToken string
 }
 
 // GetPolicies filters by exact prefix, as the server does.
@@ -113,6 +118,9 @@ func (s *grpcStore) List(_ context.Context, req *objstorepb.ListRequest) (*objst
 		if strings.HasPrefix(key, req.GetPrefix()) {
 			resp.Objects = append(resp.Objects, &objstorepb.ObjectInfo{Key: key})
 		}
+	}
+	if s.stuckDir != "" && req.GetPrefix() == s.stuckDir {
+		resp.Truncated, resp.NextToken = true, s.stuckToken
 	}
 	return resp, nil
 }
@@ -229,5 +237,47 @@ func TestGRPCPolicies(t *testing.T) {
 	}
 	if after := srv.names(); slices.Equal(after, before) {
 		t.Error("the allowed prune removed nothing, so the refused ones prove nothing")
+	}
+}
+
+// TestGRPCVerifyStuckListing has a server that cannot finish listing the
+// snapshots: the scheduled verify must fail, and not report the part it saw.
+func TestGRPCVerifyStuckListing(t *testing.T) {
+	t.Parallel()
+	for name, token := range map[string]string{"empty token": "", "repeated token": "again"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, addr := serveGRPC(t)
+			srv.stuckDir, srv.stuckToken = "hosts/a/snapshots/", token
+			h := newHarness(t)
+			src := h.source(map[string]string{"a.txt": "alpha"})
+			cfg := h.file("service.json", fmt.Sprintf(`{
+  "connection": {"address": %q}, "repo": "hosts/a", "passphrase_file": %q, "sources": [%q],
+  "schedule": {"every": "1h"}, "verify": {"schedule": {"every": "1h"}}, "log_format": "json"
+}`, addr, h.pass, src), 0o600)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var stdout bytes.Buffer
+			var logs logBuffer
+			e := &env{
+				stdin: strings.NewReader(""), stdout: &stdout, stderr: &logs, open: openSDK,
+				clock: &stepClock{now: time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)},
+				ran: func() {
+					if log := logs.String(); strings.Contains(log, `"msg":"verify f`) {
+						cancel()
+					}
+				},
+			}
+			if code := runWith(ctx, e, []string{"init", "--address", addr, "--repo", "hosts/a", "--passphrase-file", h.pass}); code != exitOK {
+				t.Fatalf("init = %d: %s", code, logs.String())
+			}
+			if code := runWith(ctx, e, []string{"service", "--config", cfg}); code != exitOK {
+				t.Fatalf("service = %d: %s", code, logs.String())
+			}
+			if logs.count("verify failed") != 1 || logs.count("verify finished") != 0 ||
+				!strings.Contains(logs.String(), "the listing could not go on") {
+				t.Errorf("want one failed verify and no finished one:\n%s", logs.String())
+			}
+		})
 	}
 }

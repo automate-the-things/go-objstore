@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"time"
@@ -80,10 +81,17 @@ func (s *SDK) Get(ctx context.Context, name string) ([]byte, error) {
 	return data, nil
 }
 
+// errListStuck is the cause of an ErrBackend for a listing with more names to
+// come and no way to ask for them.
+var errListStuck = errors.New("the listing could not go on: the server gave no new continuation token")
+
 // List returns the names that begin with prefix, sorted, reading every page.
+// It fails if a page says there are more names but gives an empty continuation
+// token or one the listing has used: a partial list must not look complete.
 func (s *SDK) List(ctx context.Context, prefix string) ([]string, error) {
 	const op = "list"
 	var names []string
+	seen := make(map[string]bool)
 	opts := &objstore.ListOptions{Prefix: prefix}
 	for {
 		res, err := s.c.List(ctx, opts)
@@ -98,9 +106,13 @@ func (s *SDK) List(ctx context.Context, prefix string) ([]string, error) {
 				names = append(names, o.Key)
 			}
 		}
-		if !res.Truncated || res.NextToken == "" || res.NextToken == opts.ContinueFrom {
+		if !res.Truncated {
 			break
 		}
+		if res.NextToken == "" || seen[res.NextToken] {
+			return nil, newError(op, prefix, ErrBackend, fmt.Errorf("%w: token %q", errListStuck, res.NextToken))
+		}
+		seen[res.NextToken] = true
 		opts = &objstore.ListOptions{Prefix: prefix, ContinueFrom: res.NextToken}
 	}
 	sort.Strings(names)
