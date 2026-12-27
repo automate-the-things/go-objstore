@@ -31,10 +31,10 @@ The backup module (`backup/`) does its own cryptography. The packages of the mai
 
 | Standard | Use | Package |
 |---|---|---|
-| RFC 9110, HTTP Semantics | Object API: methods, status codes, and the `ETag`, `Last-Modified` and `Retry-After` headers | `pkg/server/rest`, `pkg/server/quic`, `pkg/server/middleware` |
+| RFC 9110, HTTP Semantics | Object API: methods, status codes, and the `ETag`, `Last-Modified` and `Retry-After` headers. With the `local` and `memory` backends `Last-Modified` is correct only when the server's time zone is UTC: the header carries the server's local time labelled `GMT` | `pkg/server/rest`, `pkg/server/quic`, `pkg/server/middleware` |
 | RFC 7578, `multipart/form-data` | Upload of an object as a form file | `pkg/server/rest` |
 | RFC 6750, Bearer Token Usage | `Authorization` header read by the bearer token authenticator, for programs that embed the servers | `pkg/adapters` |
-| RFC 6797, HTTP Strict Transport Security | Response header of the REST server, off by default | `pkg/server/middleware` |
+| RFC 6797, HTTP Strict Transport Security | Response header of the REST server, off by default. Only a program that embeds the server can turn it on, and it is sent only over TLS | `pkg/server/middleware` |
 | WHATWG Fetch, CORS protocol | Browser access from other origins | `pkg/server/rest`, `pkg/server/quic` |
 | RFC 9000, QUIC version 1 | QUIC server and client, through `quic-go` | `pkg/server/quic`, `pkg/cli/client`, `api/sdks/go` |
 | RFC 9114, HTTP/3 | Object API over QUIC, with the ALPN value `h3` | `pkg/server/quic`, `pkg/cli/client`, `api/sdks/go` |
@@ -51,7 +51,7 @@ The backup module (`backup/`) does its own cryptography. The packages of the mai
 
 | Standard | Use | Package |
 |---|---|---|
-| RFC 3339 | Timestamps in server responses and CLI output | `pkg/server/rest`, `pkg/server/mcp`, `pkg/server/quic`, `pkg/server/unix`, `pkg/cli` |
+| RFC 3339 | Timestamps in server responses and CLI output. The CLI's object list and replication tables and the MCP resource text use `2006-01-02 15:04:05` or a shorter form, without a zone | `pkg/server/rest`, `pkg/server/mcp`, `pkg/server/quic`, `pkg/server/unix`, `pkg/cli` |
 | RFC 9562, UUID version 4 | Request IDs that the audit log creates when a request has none | `pkg/audit` |
 | Prometheus text exposition format 0.0.4 | Server metrics | `pkg/server/metrics` |
 | FastCDC (Xia et al., USENIX ATC 2016) | Splitting of backup data into chunks | `backup/pkg/chunker` |
