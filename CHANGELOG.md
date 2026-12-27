@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - server: with `auth` set, any authenticated identity may call the objstore gRPC `Health` RPC whatever its roles; it needed `admin` before. A call with no principal is still refused, and any other unknown gRPC method still needs `admin`. The standard health and reflection services skip authorization by exact service prefix instead of a substring match (#239)
 - memory: a put whose context ends while the body is read stops reading, stores nothing and returns the error of the context (#238)
 - encryption: the storage of `common.NewEncryptedStorage` is a `common.ConditionalPutter` only when the storage it wraps is one, also with several wrappers; a create that cannot be served is refused before the body is read or encrypted (#238)
+- **Upgrade:** QUIC: the object and metadata routes check a key as the client sent it, before it is cleaned, so `old:name/../item`, `dir/../item` and `a//b` are refused with 400; before, they were served as `item` and `a/b` (#238)
 
 ### Security
 

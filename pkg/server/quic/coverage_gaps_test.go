@@ -640,7 +640,7 @@ func TestHandleGetMetadataJSONEncodeError(t *testing.T) {
 	}
 	bw := &gapWriteOnceWriter{}
 	req := httptest.NewRequest(http.MethodGet, "/metadata/enc-key", nil)
-	handler.handleGetMetadata(bw, req)
+	handler.handleGetMetadata(bw, req, "enc-key")
 	// No panic; encode error is logged.
 }
 
@@ -809,7 +809,10 @@ func TestHandleApplyPoliciesJSONEncodeError(t *testing.T) {
 
 func TestDeriveActionResourceMetadataPath(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/metadata/some/key", nil)
-	action, resource := deriveActionResource(req)
+	action, resource, err := gapHandler(t).deriveActionResource(req)
+	if err != nil {
+		t.Fatalf("deriveActionResource: %v", err)
+	}
 	if action != adapters.ActionRead {
 		t.Errorf("action = %q, want %q", action, adapters.ActionRead)
 	}
