@@ -15,8 +15,6 @@ package surface
 
 import (
 	"bytes"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,28 +26,8 @@ import (
 
 // TestProto compares the contract in the generated code with the committed one.
 func TestProto(t *testing.T) {
-	current, err := ProtoSet()
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join("../..", ProtoFile)
-	if *update {
-		data, err := marshalProto(current)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	committed, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := checkProto(committed, current); err != nil {
-		t.Error(err)
-	}
+	g, err := ProtoGuard()
+	runGuard(t, g, err)
 }
 
 func TestProtoCheck(t *testing.T) {
@@ -70,7 +48,7 @@ func TestProtoCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = checkProto(committed, parseProtoSet(t, tc.current))
+			err = checkProtoAt(t, committed, tc.current)
 			if tc.want == nil && err != nil {
 				t.Fatalf("got %v, want no error", err)
 			}
@@ -80,8 +58,19 @@ func TestProtoCheck(t *testing.T) {
 		})
 	}
 	t.Run("damaged file", func(t *testing.T) {
-		wantErr(t, checkProto([]byte("damaged"), parseProtoSet(t, one)), ProtoFile)
+		wantErr(t, checkProtoAt(t, []byte("damaged"), one), ProtoFile)
 	})
+}
+
+// checkProtoAt runs the guard for the contract current in a tree with the
+// baseline committed.
+func checkProtoAt(t *testing.T, committed []byte, current string) error {
+	t.Helper()
+	g, err := protoGuard(parseProtoSet(t, current))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g.Run(guardTree(t, "0.9.0-alpha", ProtoFile, committed), false)
 }
 
 // TestProtoSnapshot checks what the baseline must have: the imports, the JSON

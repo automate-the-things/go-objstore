@@ -72,6 +72,20 @@ func GoAPI(root, version string) ([]string, error) {
 	return s.sorted(), nil
 }
 
+// GoAPIGuard compares the exported Go API of the repository at root with
+// GoAPIFile.
+func GoAPIGuard(root string) (Guard, error) {
+	version, err := Source{File: versionFile}.Read(os.DirFS(root))
+	if err != nil {
+		return Guard{}, err
+	}
+	lines, err := GoAPI(root, version)
+	if err != nil {
+		return Guard{}, err
+	}
+	return LineGuard("exported Go API", GoAPIFile, lines), nil
+}
+
 var goLine = regexp.MustCompile(`(?m)^go \S+$`)
 
 func loadPackages(root string) (_ []*packages.Package, err error) {

@@ -14,46 +14,50 @@
 package surface
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 )
 
-// Each line of a Go API list starts with the symbol it describes and a word
-// for its kind:
+// Each line of a baseline that is a list starts with the symbol it describes
+// and a word for its kind. The part of a symbol after its last dot is a
+// member of the part before it:
 //
 //	import/path.Name kind ...
 //	import/path.Type.Member kind ...
 const (
 	kindInterface       = "interface"
 	kindInterfaceMethod = "interface-method"
+
+	// requiredPrefix starts the kind of a flag or an argument that a caller
+	// must give.
+	requiredPrefix = "required-"
 )
 
-// APIDiff is the difference between two Go API lists.
-type APIDiff struct {
+// LineDiff is the difference between two lists of lines.
+type LineDiff struct {
 	// Removed holds the lines that are gone. A changed symbol has its old
 	// line here and its new line in Changed.
 	Removed []string
 	// Changed holds the new lines of symbols whose old line is in Removed.
 	Changed []string
-	// InterfaceMethods holds the methods added to an interface that was in
-	// the old list: a type outside this module that implements the interface
-	// stops compiling.
-	InterfaceMethods []string
+	// Required holds what every user of an existing symbol must now have: a
+	// method added to an interface, which stops a type outside this module
+	// that implements it from compiling, or a new required flag or argument.
+	Required []string
 	// Added holds every other new line.
 	Added []string
 }
 
-// Incompatible reports whether the difference can break a user of the API.
-func (d APIDiff) Incompatible() bool {
-	return len(d.Removed)+len(d.Changed)+len(d.InterfaceMethods) > 0
+// Incompatible reports whether the difference can break a user of the surface.
+func (d LineDiff) Incompatible() bool {
+	return len(d.Removed)+len(d.Changed)+len(d.Required) > 0
 }
 
 // Empty reports whether the two lists are equal.
-func (d APIDiff) Empty() bool { return !d.Incompatible() && len(d.Added) == 0 }
+func (d LineDiff) Empty() bool { return !d.Incompatible() && len(d.Added) == 0 }
 
 // String lists the lines of the difference, one per line.
-func (d APIDiff) String() string {
+func (d LineDiff) String() string {
 	var b strings.Builder
 	for _, part := range []struct {
 		mark  string
@@ -61,7 +65,7 @@ func (d APIDiff) String() string {
 	}{
 		{"- removed or changed:      ", d.Removed},
 		{"+ changed to:              ", d.Changed},
-		{"+ interface method added:  ", d.InterfaceMethods},
+		{"+ added and required:      ", d.Required},
 		{"+ added (compatible):      ", d.Added},
 	} {
 		for _, line := range part.lines {
@@ -71,47 +75,18 @@ func (d APIDiff) String() string {
 	return b.String()
 }
 
-// checkGoAPI returns an error that names every difference between the
-// committed list and the current one, and the command that records it.
-func checkGoAPI(committed, current []string) error {
-	return checkBaseline("exported Go API", GoAPIFile, CompareGoAPI(committed, current))
-}
-
-// checkBaseline returns an error for a difference between the surface what
-// and its baseline in file.
-func checkBaseline(what, file string, d interface {
-	fmt.Stringer
-	Empty() bool
-	Incompatible() bool
-},
-) error {
-	switch {
-	case d.Empty():
-		return nil
-	case d.Incompatible():
-		return fmt.Errorf("the %s has an incompatible change:\n%s"+
-			"undo it or, if it is intended, run `make surface-update` to record it in %s", what, d, file)
-	default:
-		return fmt.Errorf("the %s has a compatible addition that is not recorded:\n%s"+
-			"run `make surface-update` to record it in %s", what, d, file)
-	}
-}
-
-// CompareGoAPI compares two Go API lists, each a set of lines.
-func CompareGoAPI(old, current []string) APIDiff {
+// CompareLines compares two lists, each a set of lines. A flag or an argument
+// that is no longer required is a compatible change.
+func CompareLines(old, current []string) LineDiff {
 	oldLines, currentLines := lineSet(old), lineSet(current)
-	var d APIDiff
+	var d LineDiff
 	removed := map[string]bool{}
+	parents := map[string]bool{}
 	for _, line := range old {
-		if !currentLines[line] {
+		parents[symbolOf(line)] = true
+		if !currentLines[line] && !currentLines[optional(line)] {
 			d.Removed = append(d.Removed, line)
 			removed[symbolOf(line)] = true
-		}
-	}
-	oldInterfaces := map[string]bool{}
-	for _, line := range old {
-		if kindOf(line) == kindInterface {
-			oldInterfaces[symbolOf(line)] = true
 		}
 	}
 	for _, line := range current {
@@ -120,13 +95,13 @@ func CompareGoAPI(old, current []string) APIDiff {
 		case oldLines[line]:
 		case removed[symbol]:
 			d.Changed = append(d.Changed, line)
-		case kindOf(line) == kindInterfaceMethod && oldInterfaces[parentOf(symbol)]:
-			d.InterfaceMethods = append(d.InterfaceMethods, line)
+		case isRequired(kindOf(line)) && parents[parentOf(symbol)]:
+			d.Required = append(d.Required, line)
 		default:
 			d.Added = append(d.Added, line)
 		}
 	}
-	for _, lines := range [][]string{d.Removed, d.Changed, d.InterfaceMethods, d.Added} {
+	for _, lines := range [][]string{d.Removed, d.Changed, d.Required, d.Added} {
 		slices.Sort(lines)
 	}
 	return d
@@ -151,7 +126,18 @@ func kindOf(line string) string {
 	return kind
 }
 
-// parentOf returns the type that has the member symbol.
+func isRequired(kind string) bool {
+	return kind == kindInterfaceMethod || strings.HasPrefix(kind, requiredPrefix)
+}
+
+// optional returns the line of a required flag or argument as it is once it
+// is no longer required, and any other line unchanged.
+func optional(line string) string {
+	symbol, rest, _ := strings.Cut(line, " ")
+	return symbol + " " + strings.TrimPrefix(rest, requiredPrefix)
+}
+
+// parentOf returns the symbol that has the member symbol.
 func parentOf(symbol string) string {
 	return symbol[:max(strings.LastIndexByte(symbol, '.'), 0)]
 }

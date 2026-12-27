@@ -15,15 +15,20 @@
 // project's public surfaces and where the version of each one is recorded.
 // docs/architecture/surfaces.md explains the list.
 //
-// It also guards the exported Go API of the repository's modules: GoAPI lists
-// it, and TestGoAPI compares the list with api/surface/go-api.txt. The list
-// has no internal or main package, no test file, and not the generated code
-// in api/proto, which belongs to the protobuf guard.
+// It also guards the surfaces against an unnoticed change. A Guard compares
+// one surface with its committed baseline:
 //
-// The protobuf guard compares the descriptors in that generated code with
-// api/surface/objstore.protoset: TestProto fails when they differ.
+//   - GoAPIGuard: the exported Go API of the repository's modules, without
+//     internal and main packages, test files and the generated code in
+//     api/proto, which belongs to the next guard;
+//   - ProtoGuard: the descriptors in that generated code;
+//   - MCPGuard: the tools of the MCP server with their input schemas;
+//   - CHeaderGuard: the header of the C library;
+//   - LineGuard with Commands: the command tree of objstore. Its test is in
+//     cmd/objstore, because no other package can import a main package.
 //
-// `make surface-update` records an intended change in both files.
+// `make surface-update` records an intended change in the baselines. FreezeAt
+// says from the VERSION file when it refuses an incompatible one.
 package surface
 
 import (
@@ -111,16 +116,25 @@ func Load(fsys fs.FS, name string) (*List, error) {
 	if err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var l List
-	if err := dec.Decode(&l); err != nil {
+	if err := decodeStrict(data, &l); err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("%s: data after the list", name)
-	}
 	return &l, nil
+}
+
+// decodeStrict decodes one JSON value and refuses a field that v does not
+// have and data after the value.
+func decodeStrict(data []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return errors.New("data after the value")
+	}
+	return nil
 }
 
 // Read returns the version the source records in fsys. It is empty only for

@@ -1,0 +1,352 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/spf13/cobra"
+
+	"github.com/jeremyhahn/go-objstore/pkg/server/mcp"
+)
+
+// guardTree makes a repository with the version and one baseline. A nil
+// baseline makes no file.
+func guardTree(t *testing.T, version, file string, baseline []byte) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(file)), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, versionFile), []byte(version+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if baseline != nil {
+		if err := os.WriteFile(filepath.Join(root, file), baseline, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestFreezeAt(t *testing.T) {
+	for _, tc := range []struct {
+		version string
+		frozen  bool
+		next    string
+	}{
+		{"0.9.0-alpha", false, "1.0.0-alpha"},
+		{"0.9.1-alpha", false, "1.0.0-alpha"},
+		{"1.0.0-alpha", false, "2.0.0-alpha"},
+		{"1.0.0-alpha.2", false, "2.0.0-alpha"},
+		{"2.0.0-alpha", false, "3.0.0-alpha"},
+		{"0.9.0", true, "1.0.0-alpha"},
+		{"1.0.0", true, "2.0.0-alpha"},
+		{"1.0.0-beta", true, "2.0.0-alpha"},
+		{"1.0.0-rc.1", true, "2.0.0-alpha"},
+		{"1.0.0-alphabet", true, "2.0.0-alpha"},
+		{"1.1.0-alpha", true, "2.0.0-alpha"},
+		{"1.0.1-alpha", true, "2.0.0-alpha"},
+	} {
+		got, err := FreezeAt(tc.version)
+		if want := (Freeze{tc.frozen, tc.next}); err != nil || got != want {
+			t.Errorf("FreezeAt(%q) = %+v, %v; want %+v", tc.version, got, err, want)
+		}
+	}
+	for _, version := range []string{
+		"", "alpha", "1.0", "v1.0.0-alpha", "01.0.0-alpha", "1.0.0-", "1.0.0-alpha\n", "99999999999999999999.0.0-alpha",
+	} {
+		if got, err := FreezeAt(version); err == nil {
+			t.Errorf("FreezeAt(%q) = %+v, want an error", version, got)
+		}
+	}
+}
+
+// TestFrozenUpdateIsRefused proves that `make surface-update` records no
+// incompatible change once the version is frozen, and that a refusal leaves
+// the baseline as it was.
+func TestFrozenUpdateIsRefused(t *testing.T) {
+	const run, stop = "m/p.Run func()", "m/p.Stop func()"
+	lines := func(l ...string) []byte { return []byte(strings.Join(l, "\n") + "\n") }
+	lineGuard := LineGuard("exported Go API", GoAPIFile, []string{run})
+
+	const one = `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } }`
+	const two = `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } message_type { name: "B" } }`
+	contract, err := protoGuard(parseProtoSet(t, one))
+	if err != nil {
+		t.Fatal(err)
+	}
+	larger, err := protoGuard(parseProtoSet(t, two))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name, version string
+		guard         Guard
+		committed     []byte
+		// want is the text of the refusal. Empty means the update is recorded.
+		want string
+	}{
+		{"alpha, incompatible", "0.9.0-alpha", lineGuard, lines(run, stop), ""},
+		{"alpha, no baseline yet", "0.9.0-alpha", lineGuard, nil, ""},
+		{"next major alpha, incompatible", "2.0.0-alpha", lineGuard, lines(run, stop), ""},
+		{"frozen, removed", "1.0.0", lineGuard, lines(run, stop), stop},
+		{"frozen, changed", "1.0.0", lineGuard, lines("m/p.Run func(int)"), "from version 2.0.0-alpha on"},
+		{"frozen beta, removed", "1.0.0-beta", lineGuard, lines(run, stop), "version 1.0.0-beta is frozen"},
+		{"alpha after a release, removed", "1.1.0-alpha", lineGuard, lines(run, stop), "version 1.1.0-alpha is frozen"},
+		{"frozen, added", "1.0.0", LineGuard("exported Go API", GoAPIFile, []string{run, stop}), lines(run), ""},
+		{"frozen, same", "1.0.0", lineGuard, lines(run), ""},
+		{"frozen, baseline deleted", "1.0.0", lineGuard, nil, "cannot be compared"},
+		{"frozen, baseline empty", "1.0.0", lineGuard, []byte{}, "cannot be compared"},
+		{"frozen, baseline cut off", "1.0.0", lineGuard, []byte("m/p.Ru"), "cannot be compared"},
+		{"frozen, baseline damaged", "1.0.0", lineGuard, lines(run, "", stop), "line 2"},
+		{"no version", "", lineGuard, lines(run), versionFile},
+		{"malformed version", "1.x-alpha", lineGuard, lines(run, stop), "not a semantic version"},
+		{"frozen, message removed", "1.0.0", contract, larger.Current, "message p.B removed"},
+		{"frozen, message added", "1.0.0", larger, contract.Current, ""},
+		{"frozen, contract damaged", "1.0.0", contract, []byte("damaged"), "cannot be compared"},
+		{"alpha, message removed", "0.9.0-alpha", contract, larger.Current, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := guardTree(t, tc.version, tc.guard.File, tc.committed)
+			err := tc.guard.Run(root, true)
+			wantFile := tc.guard.Current
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				wantErr(t, err, tc.want)
+				wantFile = tc.committed
+			}
+			got, err := os.ReadFile(filepath.Join(root, tc.guard.File))
+			if err != nil && (wantFile != nil || !os.IsNotExist(err)) {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, wantFile) {
+				t.Errorf("the baseline is %q, want %q", got, wantFile)
+			}
+			if tc.want == "" {
+				if err := tc.guard.Run(root, false); err != nil {
+					t.Errorf("after the update: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestGuardCheck(t *testing.T) {
+	const run, stop = "m/p.Run func()", "m/p.Stop func()"
+	for _, tc := range []struct {
+		name, version string
+		old, current  []string
+		want          []string
+	}{
+		{"same", "0.9.0-alpha", []string{run}, []string{run}, nil},
+		{
+			"incompatible", "0.9.0-alpha", []string{run, stop}, []string{run},
+			[]string{"incompatible change", stop, "make surface-update", GoAPIFile},
+		},
+		{
+			"additive", "0.9.0-alpha", []string{run}, []string{run, stop},
+			[]string{"compatible addition", stop, "make surface-update", GoAPIFile},
+		},
+		{
+			"frozen, incompatible", "1.0.0", []string{run, stop}, []string{run},
+			[]string{"version 1.0.0 is frozen", stop, "undo it"},
+		},
+		{
+			"frozen, additive", "1.0.0", []string{run}, []string{run, stop},
+			[]string{"compatible addition", stop, "make surface-update"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := guardTree(t, tc.version, GoAPIFile, []byte(strings.Join(tc.old, "\n")+"\n"))
+			err := LineGuard("exported Go API", GoAPIFile, tc.current).Run(root, false)
+			if tc.want == nil && err != nil {
+				t.Fatalf("got %v, want no error", err)
+			}
+			for _, text := range tc.want {
+				wantErr(t, err, text)
+			}
+		})
+	}
+	guard := LineGuard("exported Go API", GoAPIFile, []string{run})
+	wantErr(t, guard.Run(guardTree(t, "0.9.0-alpha", GoAPIFile, nil), false), GoAPIFile)
+	wantErr(t, guard.Run(t.TempDir(), true), versionFile)
+}
+
+// TestCompareRequired covers an argument that stops or starts being required.
+func TestCompareRequired(t *testing.T) {
+	tool, must, may := "t tool", "t.key required-argument string", "t.key argument string"
+	if d := CompareLines([]string{tool, must}, []string{tool, may}); d.Incompatible() || !slices.Equal(d.Added, []string{may}) {
+		t.Errorf("no longer required:\n%swant one compatible line", d)
+	}
+	if d := CompareLines([]string{tool, may}, []string{tool, must}); !d.Incompatible() {
+		t.Errorf("now required:\n%swant an incompatible change", d)
+	}
+	if d := CompareLines([]string{tool, must}, []string{tool, "t.key argument integer"}); !d.Incompatible() {
+		t.Errorf("another type:\n%swant an incompatible change", d)
+	}
+}
+
+// TestMCPTools compares the tools of the MCP server with the committed list.
+func TestMCPTools(t *testing.T) {
+	g, err := MCPGuard()
+	runGuard(t, g, err)
+}
+
+func TestMCPToolLines(t *testing.T) {
+	str := map[string]any{"type": "string", "description": "any text"}
+	tool := func(input map[string]any) []mcp.Tool { return []mcp.Tool{{Name: "t", InputSchema: input}} }
+	got, err := MCPTools(append(tool(map[string]any{
+		"type": "object", "required": []string{"key"},
+		"properties": map[string]any{
+			"key":  str,
+			"mode": map[string]any{"type": "string", "enum": []string{"fast", "safe"}},
+			"meta": map[string]any{
+				"type": "object", "required": []string{"type"},
+				"properties": map[string]any{"type": str},
+			},
+		},
+	}), mcp.Tool{Name: "a", InputSchema: map[string]any{"type": "object"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"a tool", "t tool", "t.key required-argument string", "t.meta argument object",
+		"t.meta.type required-argument string", "t.mode argument string enum", "t.mode.fast value", "t.mode.safe value",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	property := func(p map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": map[string]any{"key": p}}
+	}
+	for _, tc := range []struct {
+		name  string
+		tools []mcp.Tool
+		want  string
+	}{
+		{"unknown keyword", tool(property(map[string]any{"type": "string", "pattern": "x"})), "pattern"},
+		{"no type", tool(property(map[string]any{})), "no type"},
+		{"not an object", tool(str), "want object"},
+		{"no schema", tool(nil), "want object"},
+		{"required without a schema", tool(map[string]any{"type": "object", "required": []string{"key"}}), `"key" has no schema`},
+		{"not JSON", tool(map[string]any{"type": func() {}}), "unsupported type"},
+		{"same name twice", append(tool(property(str)), tool(property(str))...), "listed twice"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := MCPTools(tc.tools)
+			wantErr(t, err, tc.want)
+		})
+	}
+}
+
+// TestCHeader compares the header of the C library with the committed list.
+func TestCHeader(t *testing.T) {
+	g, err := CHeaderGuard(t.Context(), "../..")
+	runGuard(t, g, err)
+}
+
+func TestCHeaderLines(t *testing.T) {
+	const start = "/* Code generated */\n\n" + headerPreamble + "\n\n#line 3 \"main.go\"\n #include <stdlib.h>\n"
+	const middle = "\n#line 1 \"cgo-generated-wrapper\"\n\n/* End of preamble from import \"C\" comments.  */\n\n" +
+		headerPrologue + "\ntypedef long long GoInt64;\n" + headerExports + "\n\n#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
+	const functions = "// Get reads.\nextern int Get(int handle, char* key, char** keys);\n" +
+		"extern char* Version(void);\nextern void Free(char*);\n"
+	const end = "\n#ifdef __cplusplus\n}\n#endif\n"
+	got, err := CHeader(start + middle + functions + end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"<stdlib.h> include", "Free function void (char*)", "Get function int (int, char*, char**)",
+		"Version function char* (void)",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, tc := range []struct{ name, header, want string }{
+		{"empty", "", "sections"},
+		{"no exports section", start + headerPrologue, "sections"},
+		{"no function", start + middle + end, "no function"},
+		{"type in the preamble", start + "typedef int handle_t;\n" + middle + functions + end, "handle_t"},
+		{"struct among the functions", start + middle + "struct Get_return {\n" + functions + end, "Get_return"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CHeader(tc.header)
+			wantErr(t, err, tc.want)
+		})
+	}
+	if _, err := CHeaderGuard(t.Context(), t.TempDir()); err == nil {
+		t.Error("a tree without the library: no error")
+	}
+}
+
+func TestCommandLines(t *testing.T) {
+	run := func(*cobra.Command, []string) {}
+	root := &cobra.Command{Use: "tool", Version: "1"}
+	root.PersistentFlags().StringP("output", "o", "text", "")
+	get := &cobra.Command{Use: "get <key> [file]", Aliases: []string{"read"}, Run: run, Hidden: true}
+	get.Flags().Bool("raw", false, "")
+	get.Flags().String("range", "", "")
+	if err := get.MarkFlagRequired("range"); err != nil {
+		t.Fatal(err)
+	}
+	if err := get.Flags().MarkDeprecated("raw", "use --range"); err != nil {
+		t.Fatal(err)
+	}
+	root.AddCommand(get, &cobra.Command{Use: "policy"})
+	root.InitDefaultHelpFlag()
+
+	first := Commands(root)
+	var got []string
+	for _, line := range first {
+		// These two commands belong to cobra.
+		if !strings.HasPrefix(line, "tool/help") && !strings.HasPrefix(line, "tool/completion") {
+			got = append(got, line)
+		}
+	}
+	want := []string{
+		"tool command",
+		`tool.--output persistent-flag string = "text"`,
+		`tool.--version flag bool = "false"`,
+		`tool.--version without-value "true"`,
+		"tool.-o shorthand --output",
+		"tool.-v shorthand --version",
+		"tool/get alias read",
+		"tool/get command",
+		"tool/get runs",
+		`tool/get.--range required-flag string = ""`,
+		`tool/get.--raw flag bool = "false"`,
+		`tool/get.--raw without-value "true"`,
+		"tool/get.1 required-argument <key>",
+		"tool/get.2 argument [file]",
+		"tool/policy command",
+	}
+	if d := CompareLines(want, got); !d.Empty() {
+		t.Error("the list differs from the wanted one:\n" + d.String())
+	}
+	if second := Commands(root); !slices.Equal(first, second) {
+		t.Errorf("a second list differs:\n%s", CompareLines(first, second))
+	}
+}
