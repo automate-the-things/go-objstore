@@ -5,6 +5,8 @@
 package restore
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -254,6 +256,10 @@ func (w *writer) makeTemps() error {
 	return nil
 }
 
+// maxOpenFiles is how many files a restore keeps open while it writes the
+// chunks of a pack.
+const maxOpenFiles = 16
+
 // fill fetches one pack and writes each of its chunks where the files need
 // them.
 func (w *writer) fill(id seal.ID, places []placement) error {
@@ -264,50 +270,112 @@ func (w *writer) fill(id seal.ID, places []placement) error {
 	if err != nil {
 		return fromRepo("read pack", err)
 	}
-	opened := map[seal.ID][]byte{}
-	var f *os.File
-	cur := -1
-	defer func() {
-		if f != nil {
-			_ = f.Close()
+	return w.writeChunks(p.Chunk, places)
+}
+
+// writeChunks writes the chunks of one pack at places, which it reorders. A
+// decoded chunk can be much larger than its blob, so each is decoded once,
+// written everywhere it goes, and released before the next is decoded.
+func (w *writer) writeChunks(decode func(repo.Entry) ([]byte, error), places []placement) error {
+	slices.SortStableFunc(places, func(a, b placement) int {
+		return cmp.Or(cmp.Compare(a.entry.Offset, b.entry.Offset),
+			bytes.Compare(a.entry.Chunk[:], b.entry.Chunk[:]))
+	})
+	files := openFiles{w: w, files: map[int]*os.File{}}
+	for len(places) > 0 {
+		n := 1
+		for n < len(places) && places[n].entry == places[0].entry {
+			n++
 		}
-	}()
+		if err := files.writeChunk(decode, places[:n]); err != nil {
+			files.abandon()
+			return err
+		}
+		places = places[n:]
+	}
+	return files.close()
+}
+
+// openFiles holds the temporary files being written, at most maxOpenFiles at
+// once.
+type openFiles struct {
+	w     *writer
+	files map[int]*os.File
+	// order lists the open files, the least recently used first.
+	order []int
+}
+
+// writeChunk decodes one chunk and writes it at places, which all name it.
+func (o *openFiles) writeChunk(decode func(repo.Entry) ([]byte, error), places []placement) error {
+	data, err := decode(places[0].entry)
+	if err != nil {
+		e := fromRepo("read chunk", err)
+		e.Chunk = places[0].entry.Chunk.String()
+		return e
+	}
 	for _, pc := range places {
-		data, ok := opened[pc.entry.Chunk]
-		if !ok {
-			if data, err = p.Chunk(pc.entry); err != nil {
-				e := fromRepo("read chunk", err)
-				e.Chunk = pc.entry.Chunk.String()
-				return e
-			}
-			opened[pc.entry.Chunk] = data
-		}
-		n := w.plan.files[pc.file]
-		if pc.file != cur {
-			if f != nil {
-				if err := f.Close(); err != nil {
-					f = nil
-					return newError("write file", "", n.Path, ErrFilesystem, err)
-				}
-			}
-			if f, err = w.root.OpenFile(w.temps[pc.file], os.O_WRONLY, 0); err != nil {
-				return newError("write file", "", n.Path, ErrFilesystem, err)
-			}
-			cur = pc.file
+		f, err := o.get(pc.file)
+		if err != nil {
+			return err
 		}
 		if _, err := f.WriteAt(data, pc.off); err != nil {
-			return newError("write file", "", n.Path, ErrFilesystem, err)
+			return newError("write file", "", o.w.plan.files[pc.file].Path, ErrFilesystem, err)
 		}
 	}
-	if f == nil {
-		return nil
+	return nil
+}
+
+// get returns the temporary file of plan file i, open for writing. It closes
+// the least recently used file when too many are open.
+func (o *openFiles) get(i int) (*os.File, error) {
+	if f, ok := o.files[i]; ok {
+		at := slices.Index(o.order, i)
+		o.order = append(slices.Delete(o.order, at, at+1), i)
+		return f, nil
 	}
-	err = f.Close()
-	f = nil
+	if len(o.order) == maxOpenFiles {
+		if err := o.closeOldest(); err != nil {
+			return nil, err
+		}
+	}
+	f, err := o.w.root.OpenFile(o.w.temps[i], os.O_WRONLY, 0)
 	if err != nil {
-		return newError("write file", "", w.plan.files[cur].Path, ErrFilesystem, err)
+		return nil, newError("write file", "", o.w.plan.files[i].Path, ErrFilesystem, err)
+	}
+	o.files[i] = f
+	o.order = append(o.order, i)
+	return f, nil
+}
+
+func (o *openFiles) closeOldest() error {
+	i := o.order[0]
+	f := o.files[i]
+	o.order = o.order[1:]
+	delete(o.files, i)
+	if err := f.Close(); err != nil {
+		return newError("write file", "", o.w.plan.files[i].Path, ErrFilesystem, err)
 	}
 	return nil
+}
+
+// close closes every open file and returns the first error.
+func (o *openFiles) close() error {
+	for len(o.order) > 0 {
+		if err := o.closeOldest(); err != nil {
+			o.abandon()
+			return err
+		}
+	}
+	return nil
+}
+
+// abandon closes every open file after a failure, whose error is the one to
+// report.
+func (o *openFiles) abandon() {
+	for _, f := range o.files {
+		_ = f.Close()
+	}
+	o.files, o.order = nil, nil
 }
 
 // check reads a restored file back and compares it with its manifest entry.
