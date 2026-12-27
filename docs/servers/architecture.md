@@ -101,7 +101,7 @@ Servers read configuration once at startup. Changing a setting needs a restart. 
 
 ### Trust boundaries
 
-- Cloud credentials come from the provider's credential chain or a `common.Credentials` handle, not committed files. Credentials are never logged or stored in object metadata.
+- Cloud credentials come from the provider's default credential chain or a `common.Credentials` handle, not committed files. The chain covers `s3`, `gcs` and the `glacier` archive destination. Azure storage has no such chain: it needs an account key in a handle, so replication from or to `azure` needs a Go program that sets a `replication.CredentialProvider`. Credentials are never logged or stored in object metadata.
 - A configured TLS key pair that cannot be loaded stops the server. A transport never falls back to plaintext.
 
 ### Does not do
