@@ -79,7 +79,7 @@ config:
 - `bucket` - GCS bucket name
 
 ### Optional Parameters
-- `project_id` - GCP project ID (uses default if not specified)
+- `project` - GCP project ID (needed only to manage buckets)
 - `timeout` - Request timeout in seconds (default: 30)
 - `retry_max_attempts` - Maximum retry attempts (default: 3)
 
@@ -111,7 +111,7 @@ not used in its place.
 backend: gcs
 config:
   bucket: my-gcs-bucket
-  project_id: my-project-123
+  project: my-project-123
   timeout: 60
 ```
 
