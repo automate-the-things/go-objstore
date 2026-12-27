@@ -211,7 +211,7 @@ func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []func(*s3.O
 // seekExtent reports the current offset of rs and the offset of its end, and
 // leaves rs where it was. ok is false, with a nil error, for a reader that
 // implements io.Seeker but cannot seek (os.Stdin, a pipe): the caller streams
-// it. The error is a *SeekRestoreError when rs moved and could not be put back:
+// it. The error is a *seekRestoreError when rs moved and could not be put back:
 // the caller must send nothing.
 func seekExtent(rs io.ReadSeeker) (start, end int64, ok bool, err error) {
 	start, err = rs.Seek(0, io.SeekCurrent)
@@ -223,29 +223,29 @@ func seekExtent(rs io.ReadSeeker) (start, end int64, ok bool, err error) {
 		// A failed SeekEnd may still have moved the reader: put it back,
 		// and only stream it if it is back where it was.
 		if _, backErr := rs.Seek(start, io.SeekStart); backErr != nil {
-			return 0, 0, false, &SeekRestoreError{Offset: start, Err: backErr}
+			return 0, 0, false, &seekRestoreError{Offset: start, Err: backErr}
 		}
 		return 0, 0, false, nil
 	}
 	if _, backErr := rs.Seek(start, io.SeekStart); backErr != nil {
-		return 0, 0, false, &SeekRestoreError{Offset: start, Err: backErr}
+		return 0, 0, false, &seekRestoreError{Offset: start, Err: backErr}
 	}
 	return start, end, true, nil
 }
 
-// SeekRestoreError reports that a reader was moved to measure its length and
+// seekRestoreError reports that a reader was moved to measure its length and
 // could not be put back where it was. Nothing is sent: the body would start at
 // the wrong offset and could overwrite an object with truncated data.
-type SeekRestoreError struct {
+type seekRestoreError struct {
 	Offset int64
 	Err    error
 }
 
-func (e *SeekRestoreError) Error() string {
+func (e *seekRestoreError) Error() string {
 	return fmt.Sprintf("s3: restore reader to offset %d: %v", e.Offset, e.Err)
 }
 
-func (e *SeekRestoreError) Unwrap() error { return e.Err }
+func (e *seekRestoreError) Unwrap() error { return e.Err }
 
 // uploadError maps the service errors of a call on an upload.
 func uploadError(err error, uploadID string) error {
@@ -267,40 +267,40 @@ func uploadError(err error, uploadID string) error {
 }
 
 const (
-	// DefaultMultipartThreshold is the size above which Put switches to a
+	// defaultMultipartThreshold is the size above which Put switches to a
 	// multipart upload: 5 GiB, the largest single PutObject S3 accepts.
-	DefaultMultipartThreshold = int64(common.MaxPartSize)
-	// DefaultPartSize is the smallest part an automatic multipart Put uses;
+	defaultMultipartThreshold = int64(common.MaxPartSize)
+	// defaultPartSize is the smallest part an automatic multipart Put uses;
 	// larger objects get larger parts so they fit in common.MaxParts.
-	DefaultPartSize = int64(64 << 20)
-	// MaxObjectSize is the largest object a multipart upload can hold:
+	defaultPartSize = int64(64 << 20)
+	// maxObjectSize is the largest object a multipart upload can hold:
 	// common.MaxParts parts of common.MaxPartSize bytes, about 48.8 TiB.
-	MaxObjectSize = int64(common.MaxParts) * int64(common.MaxPartSize)
-	// DefaultAbortTimeout bounds the abort that cleans up a failed automatic
+	maxObjectSize = int64(common.MaxParts) * int64(common.MaxPartSize)
+	// defaultAbortTimeout bounds the abort that cleans up a failed automatic
 	// multipart Put. The abort runs detached from the caller's context, so it
 	// still runs after a cancel, and the client sets no request timeout of
 	// its own: without this bound a stalled endpoint would hold it forever.
-	DefaultAbortTimeout = 30 * time.Second
+	defaultAbortTimeout = 30 * time.Second
 )
 
 func (s *S3) threshold() int64 {
 	if s.multipartThreshold > 0 {
 		return s.multipartThreshold
 	}
-	return DefaultMultipartThreshold
+	return defaultMultipartThreshold
 }
 
 // autoPartSize picks the part size for an automatic multipart upload of size
-// bytes: at least floor (DefaultPartSize when floor is zero, never under
+// bytes: at least floor (defaultPartSize when floor is zero, never under
 // common.MinPartSize), raised to a whole MiB that keeps the part count within
-// common.MaxParts. An object over MaxObjectSize, which would need more than
-// common.MaxParts parts of common.MaxPartSize, is ErrObjectTooLarge.
+// common.MaxParts. An object over maxObjectSize, which would need more than
+// common.MaxParts parts of common.MaxPartSize, is errObjectTooLarge.
 func autoPartSize(size, floor int64) (int64, error) {
-	if size > MaxObjectSize {
-		return 0, fmt.Errorf("%w: %d bytes, maximum is %d", ErrObjectTooLarge, size, MaxObjectSize)
+	if size > maxObjectSize {
+		return 0, fmt.Errorf("%w: %d bytes, maximum is %d", errObjectTooLarge, size, maxObjectSize)
 	}
 	if floor <= 0 {
-		floor = DefaultPartSize
+		floor = defaultPartSize
 	}
 	floor = max(floor, int64(common.MinPartSize))
 	const mib = int64(1 << 20)
@@ -376,7 +376,7 @@ func (s *S3) abortTimeoutOrDefault() time.Duration {
 	if s.abortTimeout > 0 {
 		return s.abortTimeout
 	}
-	return DefaultAbortTimeout
+	return defaultAbortTimeout
 }
 
 // putMultipart uploads the size bytes of rs from start as a multipart upload

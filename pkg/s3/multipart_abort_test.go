@@ -59,9 +59,9 @@ func TestS3_Put_SeekRestoreFails(t *testing.T) {
 		s := &S3{svc: r, bucket: "bucket-one", multipartThreshold: threshold, partSize: common.MinPartSize}
 		body := &restoreFailingSeeker{Reader: bytes.NewReader([]byte("payload")), err: boom}
 		err := s.PutWithMetadata(context.Background(), "k", body, nil)
-		var restoreErr *SeekRestoreError
+		var restoreErr *seekRestoreError
 		if !errors.As(err, &restoreErr) || !errors.Is(err, boom) {
-			t.Errorf("threshold %d: err = %v, want a *SeekRestoreError wrapping the seek error", threshold, err)
+			t.Errorf("threshold %d: err = %v, want a *seekRestoreError wrapping the seek error", threshold, err)
 		}
 		if r.puts != 0 || len(r.createClasses) != 0 {
 			t.Errorf("threshold %d: puts = %d, creates = %d, want nothing sent", threshold, r.puts, len(r.createClasses))
