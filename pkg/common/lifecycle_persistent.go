@@ -94,6 +94,25 @@ type persistedPolicy struct {
 	Revision string `json:"revision"`
 }
 
+// UnmarshalJSON reads a policy of the policy file and refuses one whose Prefix
+// is null or missing. Either would read as the empty prefix, a rule for the
+// whole store, which is written as "". Every save writes the field.
+func (p *persistedPolicy) UnmarshalJSON(data []byte) error {
+	type plain persistedPolicy // without this method
+	stored := struct {
+		*plain
+		Prefix *string
+	}{plain: (*plain)(p)}
+	if err := json.Unmarshal(data, &stored); err != nil {
+		return err
+	}
+	if stored.Prefix == nil {
+		return fmt.Errorf("policy %q has no prefix, or a null one; the empty string covers the whole store", p.ID)
+	}
+	p.Prefix = *stored.Prefix
+	return nil
+}
+
 // persistedPolicies is the structure used for JSON serialization
 type persistedPolicies struct {
 	Policies []persistedPolicy `json:"policies"`
