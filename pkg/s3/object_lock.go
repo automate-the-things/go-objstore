@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,4 +111,103 @@ func noObjectLock(err error) bool {
 		return strings.Contains(message, "missingobjectlockconfiguration")
 	}
 	return false
+}
+
+// aclAPI reads the ACL of an object; *s3.Client implements it.
+type aclAPI interface {
+	GetObjectAcl(ctx context.Context, in *s3.GetObjectAclInput, optFns ...func(*s3.Options)) (*s3.GetObjectAclOutput, error)
+}
+
+var _ aclAPI = (*s3.Client)(nil)
+
+// objectGrants is the ACL of an object as the grant headers of a write name it:
+// a list of grantees for each permission. The zero value is the ACL that S3 gives
+// an object by default, full control for the owner only.
+type objectGrants struct {
+	fullControl, read, readACP, writeACP string
+}
+
+// objectGrants returns the grants of the object. A copy gets the default ACL
+// unless its request names others. Grants that cannot be read, or that a header
+// cannot name, are an error: the copy would revoke them.
+//
+// The default ACL gives the zero value, so that nothing is sent for it: a bucket
+// with ACLs disabled reports that ACL and refuses a request that names grants.
+// The owner is not kept: the copy belongs to the account that makes it, or to the
+// owner of the bucket, as the bucket is set.
+func (s *S3) objectGrants(ctx context.Context, bucket, key *string) (objectGrants, error) {
+	api, ok := s.svc.(aclAPI)
+	if !ok {
+		return objectGrants{}, fmt.Errorf("%w: the client cannot read the ACL of %s", common.ErrNotSupported, aws.ToString(key))
+	}
+	out, err := api.GetObjectAcl(ctx, &s3.GetObjectAclInput{Bucket: bucket, Key: key}, knownXML("AccessControlPolicy"))
+	if err != nil {
+		return objectGrants{}, fmt.Errorf("s3: read the ACL of the object, which a copy must keep: %w", objectError(err, aws.ToString(key)))
+	}
+	if out == nil || len(out.Grants) == 0 {
+		return objectGrants{}, fmt.Errorf("%w: the endpoint names no grant in the ACL of %s", common.ErrNotSupported, aws.ToString(key))
+	}
+	var owner string
+	if out.Owner != nil {
+		owner = aws.ToString(out.Owner.ID)
+	}
+	if len(out.Grants) == 1 && isOwnerGrant(out.Grants[0], owner) {
+		return objectGrants{}, nil
+	}
+	lists := make(map[types.Permission][]string)
+	for _, g := range out.Grants {
+		who, ok := granteeHeader(g.Grantee)
+		if !ok {
+			return objectGrants{}, fmt.Errorf("%w: the ACL of %s has a grantee that a copy cannot name", common.ErrNotSupported, aws.ToString(key))
+		}
+		switch g.Permission {
+		case types.PermissionFullControl, types.PermissionRead, types.PermissionReadAcp, types.PermissionWriteAcp:
+			lists[g.Permission] = append(lists[g.Permission], who)
+		default:
+			return objectGrants{}, fmt.Errorf("%w: the ACL of %s grants %q, which a copy cannot name", common.ErrNotSupported, aws.ToString(key), g.Permission)
+		}
+	}
+	// Sorted, so that the same grants in another order are equal.
+	header := func(p types.Permission) string {
+		slices.Sort(lists[p])
+		return strings.Join(lists[p], ", ")
+	}
+	return objectGrants{
+		fullControl: header(types.PermissionFullControl),
+		read:        header(types.PermissionRead),
+		readACP:     header(types.PermissionReadAcp),
+		writeACP:    header(types.PermissionWriteAcp),
+	}, nil
+}
+
+// isOwnerGrant reports whether g is full control for the account owner. MinIO
+// has no ACLs and answers with one grant that names neither.
+func isOwnerGrant(g types.Grant, owner string) bool {
+	to := g.Grantee
+	return g.Permission == types.PermissionFullControl && to != nil &&
+		aws.ToString(to.ID) == owner && aws.ToString(to.URI) == "" && aws.ToString(to.EmailAddress) == ""
+}
+
+// granteeHeader returns g as a grant header names it, and false when a header
+// cannot name it.
+func granteeHeader(g *types.Grantee) (string, bool) {
+	if g == nil {
+		return "", false
+	}
+	kind, name := "id", aws.ToString(g.ID)
+	if name == "" {
+		kind, name = "uri", aws.ToString(g.URI)
+	}
+	if name == "" || strings.ContainsAny(name, "\",\r\n") {
+		return "", false
+	}
+	return kind + `="` + name + `"`, true
+}
+
+// grantHeader returns the value of a grant header, nil for an empty list.
+func grantHeader(list string) *string {
+	if list == "" {
+		return nil
+	}
+	return &list
 }

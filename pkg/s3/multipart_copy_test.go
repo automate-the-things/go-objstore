@@ -298,6 +298,10 @@ func newCopyServer(t *testing.T, tagging, annotations http.HandlerFunc) *copySer
 		case r.Method == http.MethodHead:
 			w.Header().Set("ETag", `"read"`)
 			w.Header().Set("Content-Length", strconv.FormatInt(maxCopyObjectSize+1, 10))
+		case r.Method == http.MethodGet && q.Has("acl"):
+			_, _ = io.WriteString(w, `<AccessControlPolicy><Owner><ID>o</ID></Owner><AccessControlList><Grant>`+
+				`<Grantee xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="CanonicalUser"><ID>o</ID></Grantee>`+
+				`<Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>`)
 		case r.Method == http.MethodGet && q.Has("tagging"):
 			tagging(w, r)
 		case r.Method == http.MethodGet:
