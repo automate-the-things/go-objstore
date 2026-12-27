@@ -1201,13 +1201,17 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 // cannot end after a later archive of the key. When another archive keeps it
 // past storeLockWait the error wraps common.ErrUnavailable and nothing is
 // copied. A platform without the lock, and a process that may only read the
-// store, copy without it.
+// store, copy without it. A destination that is this store, or another Local on
+// its directory, is refused with an error that wraps common.ErrNotSupported.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
 	}
 	if destination == nil {
 		return common.ErrArchiveDestinationNil
+	}
+	if err := l.checkArchiveToSelf(destination); err != nil {
+		return err
 	}
 	ctx := context.Background()
 	release, err := lockArchiveFile(l, ctx)
