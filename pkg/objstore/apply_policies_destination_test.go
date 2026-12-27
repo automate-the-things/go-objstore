@@ -25,7 +25,8 @@ import (
 )
 
 // TestApplyPolicies_ArchivesToCurrentDestination: a policy that gets another
-// destination while the pass lists archives to that one (#224).
+// destination while the pass lists archives nothing more in that pass, and to
+// that destination in the next one (#224).
 func TestApplyPolicies_ArchivesToCurrentDestination(t *testing.T) {
 	store, ok := local.New().(*local.Local)
 	if !ok {
@@ -59,14 +60,17 @@ func TestApplyPolicies_ArchivesToCurrentDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := ApplyPolicies(context.Background(), "", func(key, action string, err error) {
-		t.Errorf("%s %s: %v", action, key, err)
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.ObjectsProcessed != 1 {
-		t.Errorf("ObjectsProcessed = %d, want 1", result.ObjectsProcessed)
+	for pass, want := range []int{0, 1} {
+		result, err := ApplyPolicies(context.Background(), "", func(key, action string, err error) {
+			t.Errorf("%s %s: %v", action, key, err)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.ObjectsProcessed != want {
+			t.Errorf("pass %d: ObjectsProcessed = %d, want %d", pass, result.ObjectsProcessed, want)
+		}
+		hook.listed = func() {}
 	}
 	if len(before.keys) != 0 || !slices.Equal(archivedKeys(after.keys), []string{"logs/a"}) {
 		t.Errorf("archived %v to the old destination and %v to the current one", before.keys, after.keys)

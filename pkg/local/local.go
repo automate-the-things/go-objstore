@@ -447,13 +447,38 @@ func (lfs *localFileSystem) ReservesStagingNames() bool { return true }
 // share while they change the policy file. The deletion of a bucket removes the
 // lock file, so a call that waited for one without a name takes the next one.
 func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
+	return lfs.lockPolicyFile(name, lockFile)
+}
+
+// LockPolicyFileContext is LockPolicyFile with a wait that ends with ctx, or
+// after storeLockWait. A lifecycle pass takes the lock with it, since the pass
+// may hold the store lock at that time.
+func (lfs *localFileSystem) LockPolicyFileContext(ctx context.Context, name string) (func(), error) {
+	deadline := time.Now().Add(storeLockWait)
+	return lfs.lockPolicyFile(name, func(file *os.File) error {
+		err := waitFileLock(ctx, file, true, deadline, errPolicyFileBusy)
+		switch {
+		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+			return context.Cause(ctx)
+		case errors.Is(err, common.ErrNotSupported):
+			return nil // no such lock on this platform, as for lockFile
+		}
+		return err
+	})
+}
+
+// errPolicyFileBusy is the answer when another process keeps the lock.
+var errPolicyFileBusy = fmt.Errorf("%w: another process keeps the lifecycle policy file locked", common.ErrUnavailable)
+
+// lockPolicyFile opens the lock file and calls lock to lock it.
+func (lfs *localFileSystem) lockPolicyFile(name string, lock func(*os.File) error) (func(), error) {
 	for {
 		file, err := lfs.openFile(name, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
 			return nil, err
 		}
 		named := false
-		if err = lockFile(file); err == nil {
+		if err = lock(file); err == nil {
 			named, err = isNamedFile(lfs.root, rootName(name), file)
 		}
 		if err == nil && named {
@@ -890,7 +915,7 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if policy == nil {
 		return l.deleteLocked(key)
 	}
-	return whileHeld(l.lifecycleManager, []common.HeldPolicy{*policy}, func() error { return l.deleteLocked(key) })
+	return whileHeld(ctx, l.lifecycleManager, []lifecycle.Held{*policy}, func() error { return l.deleteLocked(key) })
 }
 
 // checkRevision returns nil when key still is the revision last modified at
@@ -1367,12 +1392,6 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 // removed or changed. objstore.ApplyPolicies calls it before each action.
 func (l *Local) CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error) {
 	return common.CurrentPolicy(l.lifecycleManager, policy)
-}
-
-// HeldPolicy is CurrentPolicy with the revision of the policy. A lifecycle pass
-// hands the answer back to DeleteIfUnmodified and ArchiveIfUnmodified.
-func (l *Local) HeldPolicy(policy *common.LifecyclePolicy) (common.HeldPolicy, bool, error) {
-	return currentHeld(l.lifecycleManager, policy)
 }
 
 // stageMetadata writes metadata to a temporary file beside key's sidecar and

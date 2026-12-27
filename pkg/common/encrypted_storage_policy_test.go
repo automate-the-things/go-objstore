@@ -18,6 +18,8 @@ import (
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 )
 
 // policyRecorder answers CurrentPolicy and keeps the policy it was asked for.
@@ -81,37 +83,35 @@ func TestNewEncryptedStorage_NoExportedField(t *testing.T) {
 	}
 }
 
-// revisionRecorder is a policyRecorder that tells a revision.
-type revisionRecorder struct{ policyRecorder }
-
-func (r *revisionRecorder) HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error) {
-	current, held, err := r.CurrentPolicy(policy)
-	return HeldPolicy{Policy: current, Revision: "r1"}, held, err
+// revisionRecorder is a policyRecorder with revisions.
+type revisionRecorder struct {
+	policyRecorder
+	holder policyrev.Holder[LifecyclePolicy]
 }
 
-// TestNewEncryptedStorage_HeldPolicy: the wrapper tells the revision that the
-// wrapped storage tells, and none for a storage that has only CurrentPolicy.
-func TestNewEncryptedStorage_HeldPolicy(t *testing.T) {
+func (r *revisionRecorder) revisionHolder() policyrev.Holder[LifecyclePolicy] { return r.holder }
+
+// TestNewEncryptedStorage_RevisionHolder: a pass over the wrapper gets the
+// revisions of the wrapped storage, and none for a storage that has only
+// CurrentPolicy.
+func TestNewEncryptedStorage_RevisionHolder(t *testing.T) {
 	plain := newMockUnderlyingStorage()
-	for want, inner := range map[string]Storage{
-		"": &struct {
+	want := persistentHolder{&PersistentLifecycleManager{}}
+	for name, tc := range map[string]struct {
+		inner Storage
+		want  policyrev.Holder[LifecyclePolicy]
+	}{
+		"no revisions": {inner: &struct {
 			Storage
 			*policyRecorder
-		}{plain, &policyRecorder{err: errPolicyAnswer}},
-		"r1": &struct {
+		}{plain, &policyRecorder{}}},
+		"revisions": {inner: &struct {
 			Storage
 			*revisionRecorder
-		}{plain, &revisionRecorder{policyRecorder{err: errPolicyAnswer}}},
+		}{plain, &revisionRecorder{holder: want}}, want: want},
 	} {
-		reader, ok := NewEncryptedStorage(inner, newKeyedFactory("keyA")).(interface {
-			HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error)
-		})
-		if !ok {
-			t.Fatal("the wrapper has no HeldPolicy")
-		}
-		got, held, err := reader.HeldPolicy(&LifecyclePolicy{ID: "asked"})
-		if got.Policy.ID != "current" || got.Revision != want || !held || !errors.Is(err, errPolicyAnswer) {
-			t.Errorf("HeldPolicy() = %+v, %v, %v, want revision %q", got, held, err, want)
+		if got := policyrev.Of[LifecyclePolicy](NewEncryptedStorage(tc.inner, newKeyedFactory("keyA"))); got != tc.want {
+			t.Errorf("%s: Of() = %v, want %v", name, got, tc.want)
 		}
 	}
 }

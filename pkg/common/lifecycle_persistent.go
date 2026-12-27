@@ -15,6 +15,7 @@ package common
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,9 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 )
 
 var (
@@ -80,7 +84,10 @@ type PersistentLifecycleManager struct {
 	// here, which the file cannot hold. Each belongs to the one revision this
 	// manager wrote, and to no later add of the policy by another process.
 	registered map[string]registeredDestination
-	mutex      sync.RWMutex
+	// registry guards registered. It is taken after mutex, and never held
+	// during a file operation.
+	registry sync.Mutex
+	mutex    sync.RWMutex
 }
 
 // registeredDestination is the destination of a policy added here, and the
@@ -360,6 +367,8 @@ func (lm *PersistentLifecycleManager) AddPolicy(policy LifecyclePolicy) error {
 	}); err != nil {
 		return err
 	}
+	lm.registry.Lock()
+	defer lm.registry.Unlock()
 	delete(lm.registered, policy.ID)
 	if policy.Destination != nil {
 		lm.registered[policy.ID] = registeredDestination{revision: revision, destination: policy.Destination}
@@ -378,6 +387,8 @@ func (lm *PersistentLifecycleManager) RemovePolicy(id string) error {
 	}); err != nil {
 		return err
 	}
+	lm.registry.Lock()
+	defer lm.registry.Unlock()
 	delete(lm.registered, id)
 	return nil
 }
@@ -421,13 +432,18 @@ func (lm *PersistentLifecycleManager) policies(enforce bool) ([]LifecyclePolicy,
 	return policies, nil
 }
 
+// heldPolicy is a policy with the revision that the policy file gives it.
+type heldPolicy = policyrev.Held[LifecyclePolicy]
+
 // withDestinations returns the stored policies with their revisions, and with
 // the destinations registered here for those revisions.
 // Must be called with mutex locked.
-func (lm *PersistentLifecycleManager) withDestinations(stored []persistedPolicy) []HeldPolicy {
-	policies := make([]HeldPolicy, len(stored))
+func (lm *PersistentLifecycleManager) withDestinations(stored []persistedPolicy) []heldPolicy {
+	lm.registry.Lock()
+	defer lm.registry.Unlock()
+	policies := make([]heldPolicy, len(stored))
 	for i := range stored {
-		policies[i] = HeldPolicy{Policy: stored[i].LifecyclePolicy, Revision: stored[i].Revision}
+		policies[i] = heldPolicy{Policy: stored[i].LifecyclePolicy, Revision: stored[i].Revision}
 		own, ok := lm.registered[stored[i].ID]
 		if ok && stored[i].Revision != "" && stored[i].Revision == own.revision {
 			policies[i].Policy.Destination = own.destination
@@ -436,69 +452,132 @@ func (lm *PersistentLifecycleManager) withDestinations(stored []persistedPolicy)
 	return policies
 }
 
-// HeldPolicy is a policy as a lifecycle manager holds it.
-type HeldPolicy struct {
-	Policy LifecyclePolicy
-	// Revision names the AddPolicy call that wrote the policy. Another add
-	// has another revision, also that of an equal policy. It is empty for a
-	// policy that a file of an earlier release holds.
-	Revision string
-}
-
-// SameRule reports whether h acts on the same objects at the same age in the
-// same way as policy. The destinations are not compared.
-func (h *HeldPolicy) SameRule(policy *LifecyclePolicy) bool {
-	return h.Policy.sameRule(policy)
-}
-
-// AllHeld reports whether every one of want is among held, as the same rule at
-// the same revision.
-func AllHeld(held, want []HeldPolicy) bool {
-	for i := range want {
-		if !slices.ContainsFunc(held, func(h HeldPolicy) bool {
-			return h.Revision == want[i].Revision && h.SameRule(&want[i].Policy)
-		}) {
-			return false
+// dropDestinations forgets each registered destination whose policy, at the
+// revision added here, is not in stored. No other add writes that revision
+// again, so the destination is of no use. stored must come from a read under
+// the policy file's lock: without it, a save that fails in another process
+// could still bring the revision back.
+// Must be called with mutex locked.
+func (lm *PersistentLifecycleManager) dropDestinations(stored []persistedPolicy) {
+	if _, ok := lm.fs.(PolicyLockFileSystem); !ok {
+		return
+	}
+	lm.registry.Lock()
+	defer lm.registry.Unlock()
+	for id, own := range lm.registered {
+		if !slices.ContainsFunc(stored, func(p persistedPolicy) bool { return p.ID == id && p.Revision == own.revision }) {
+			delete(lm.registered, id)
 		}
 	}
-	return true
 }
 
-// HeldPolicies returns what EnforcedPolicies does, with the revisions.
-func (lm *PersistentLifecycleManager) HeldPolicies() ([]HeldPolicy, error) {
-	lm.mutex.RLock()
-	defer lm.mutex.RUnlock()
+func init() {
+	policyrev.Register(func(v any) policyrev.Holder[LifecyclePolicy] {
+		// An unexported method is found on a type that embeds the manager too.
+		if source, ok := v.(interface {
+			revisionHolder() policyrev.Holder[LifecyclePolicy]
+		}); ok {
+			return source.revisionHolder()
+		}
+		return nil
+	})
+}
 
-	stored, err := lm.settled(true)
-	if err != nil {
-		return nil, err
+func (lm *PersistentLifecycleManager) revisionHolder() policyrev.Holder[LifecyclePolicy] {
+	return persistentHolder{lm}
+}
+
+// persistentHolder gives a lifecycle pass the revisions of the policy file.
+type persistentHolder struct{ lm *PersistentLifecycleManager }
+
+// policyLockWait bounds the wait of a pass for the mutex and the lock of the
+// policy file together. A removal waits with the store locked, so the limit is
+// well below the time a writer waits for the store.
+var policyLockWait = 3 * time.Second
+
+// errPolicyLockBusy is the answer when that wait was too long.
+var errPolicyLockBusy = fmt.Errorf("%w: the lifecycle policies are locked by another call or process", ErrUnavailable)
+
+// locked calls read with the committed policies, while neither this manager nor,
+// on a PolicyLockFileSystem, another process can change them.
+func (h persistentHolder) locked(ctx context.Context, read func(held []heldPolicy)) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, policyLockWait, errPolicyLockBusy)
+	defer cancel()
+	if err := policyrev.Poll(ctx, h.lm.mutex.TryRLock); err != nil {
+		return err
 	}
-	return lm.withDestinations(stored), nil
-}
-
-// WhilePoliciesHeld calls act if the policy file still holds every one of want,
-// and reports whether it did. No policy changes until act has returned: a call
-// of AddPolicy or RemovePolicy waits, here and, on a PolicyLockFileSystem, in
-// every other process. So act must not call this manager. An error means that
-// the policies could not be read under the lock, and act was not called.
-func (lm *PersistentLifecycleManager) WhilePoliciesHeld(want []HeldPolicy, act func()) (held bool, err error) {
-	lm.mutex.RLock()
-	defer lm.mutex.RUnlock()
-
-	unlock, err := lm.lockPolicyFile()
+	defer h.lm.mutex.RUnlock()
+	unlock, err := h.lm.lockPolicyFileContext(ctx)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer unlock()
-	stored, err := lm.committed()
+	stored, err := h.lm.committed()
 	if err != nil {
-		return false, err
+		return err
 	}
-	if !AllHeld(lm.withDestinations(stored), want) {
-		return false, nil
+	h.lm.dropDestinations(stored)
+	read(h.lm.withDestinations(stored))
+	return nil
+}
+
+// Held returns what EnforcedPolicies does, with the revisions.
+func (h persistentHolder) Held(ctx context.Context) (policies []policyrev.Held[LifecyclePolicy], err error) {
+	err = h.locked(ctx, func(held []heldPolicy) { policies = held })
+	return policies, err
+}
+
+// WhileHeld implements policyrev.Holder. A call of AddPolicy or RemovePolicy
+// waits for act, here and, on a PolicyLockFileSystem, in every other process.
+func (h persistentHolder) WhileHeld(ctx context.Context, want []policyrev.Held[LifecyclePolicy], act func()) (all bool, err error) {
+	err = h.locked(ctx, func(held []heldPolicy) {
+		for i := range want {
+			if _, ok := policyrev.Match(held, &want[i], (*LifecyclePolicy).sameRule); !ok {
+				return
+			}
+		}
+		all = true
+		act()
+	})
+	return all, err
+}
+
+// lockPolicyFileContext is lockPolicyFile with a wait that ends with ctx.
+func (lm *PersistentLifecycleManager) lockPolicyFileContext(ctx context.Context) (unlock func(), err error) {
+	if locker, ok := lm.fs.(interface {
+		LockPolicyFileContext(ctx context.Context, name string) (unlock func(), err error)
+	}); ok {
+		unlock, err = locker.LockPolicyFileContext(ctx, PolicyLockName(lm.policyFile))
+		if err != nil {
+			return nil, fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, err)
+		}
+		return unlock, nil
 	}
-	act()
-	return true, nil
+	if _, ok := lm.fs.(PolicyLockFileSystem); !ok {
+		return func() {}, nil
+	}
+	// The wait of this file system cannot be ended. A lock it gets after ctx
+	// has ended is released at once.
+	type answer struct {
+		unlock func()
+		err    error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		unlock, err := lm.lockPolicyFile()
+		answers <- answer{unlock, err}
+	}()
+	select {
+	case got := <-answers:
+		return got.unlock, got.err
+	case <-ctx.Done():
+		go func() {
+			if late := <-answers; late.err == nil {
+				late.unlock()
+			}
+		}()
+		return nil, fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, context.Cause(ctx))
+	}
 }
 
 // change saves what edit makes of the committed policies. On a
@@ -515,6 +594,7 @@ func (lm *PersistentLifecycleManager) change(edit func([]persistedPolicy) []pers
 	if err != nil {
 		return err
 	}
+	lm.dropDestinations(policies)
 	return lm.save(edit(policies))
 }
 
@@ -545,6 +625,11 @@ func (lm *PersistentLifecycleManager) settled(enforce bool) ([]persistedPolicy, 
 	switch {
 	case err == nil:
 		defer unlock()
+		stored, err := lm.committed()
+		if err == nil {
+			lm.dropDestinations(stored)
+		}
+		return stored, err
 	case !enforce && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)):
 	default:
 		return nil, err
