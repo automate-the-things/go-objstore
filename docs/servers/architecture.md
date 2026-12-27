@@ -66,7 +66,7 @@ The binaries configure mutual TLS and roles through the `auth.*` keys: [auth.md]
 
 ## Shutdown
 
-On `SIGINT` or `SIGTERM` the combined server stops its transports and allows 30 seconds for requests in flight.
+On `SIGINT` or `SIGTERM` a server stops accepting requests and waits for those in flight: `objstore-server` and `objstore-rest-server` up to 30 seconds, `objstore-quic-server` up to 10 seconds, and `objstore-grpc-server` until the last call ends.
 
 ## Configuration
 
