@@ -78,8 +78,8 @@ func TestArchiveDirect_DestinationWithoutMetadataCalls(t *testing.T) {
 	putOldWith(t, l, l, plain, &common.Metadata{Custom: map[string]string{"owner": "ops"}})
 	destination := &archiveStore{}
 
-	if err := l.Archive(encrypted, destination); !errors.Is(err, errArchiveNotVerified) {
-		t.Errorf("Archive(encrypted) = %v, want errArchiveNotVerified", err)
+	if err := l.Archive(encrypted, destination); !errors.Is(err, errArchiveMetadata) || errors.Is(err, errArchiveNotVerified) {
+		t.Errorf("Archive(encrypted) = %v, want errArchiveMetadata only", err)
 	}
 	if len(destination.puts) != 0 {
 		t.Errorf("Put for %v, want no copy", destination.puts)

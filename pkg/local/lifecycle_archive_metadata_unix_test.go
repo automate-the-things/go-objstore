@@ -221,8 +221,8 @@ func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
 			putOldWith(t, l, l, plain, &common.Metadata{Custom: map[string]string{"owner": "ops"}})
 
 			err := l.ArchiveIfUnmodified(t.Context(), encrypted, ageOf(t, l, encrypted), tc.destination)
-			if !errors.Is(err, errArchiveNotVerified) {
-				t.Errorf("ArchiveIfUnmodified(encrypted) = %v, want errArchiveNotVerified", err)
+			if !errors.Is(err, errArchiveMetadata) || errors.Is(err, errArchiveNotVerified) || errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("ArchiveIfUnmodified(encrypted) = %v, want errArchiveMetadata only", err)
 			}
 			requireSource(t, l, encrypted, true)
 			if len(tc.stored.puts) != 0 {
@@ -237,6 +237,50 @@ func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
 				t.Errorf("archived %q, want %q", got, "old")
 			}
 		})
+	}
+}
+
+// TestLifecycle_ArchiveKeepsEncryptedSourceUnlessKeyIDIsKept: a pass leaves the
+// encrypted objects of a policy whose destination would lose their key ID, says
+// so once, and archives the policy's other object.
+func TestLifecycle_ArchiveKeepsEncryptedSourceUnlessKeyIDIsKept(t *testing.T) {
+	// The plain object comes last: the encrypted ones do not end the walk.
+	encrypted, plain := []string{"logs/a", "logs/b"}, "logs/c"
+	l := openStores(t, t.TempDir(), 1)[0]
+	recorder := newPassRecorder()
+	l.SetLogger(recorder)
+	wrapped := common.NewEncryptedStorage(l, rotatedFactory("first"))
+	for _, key := range encrypted {
+		putOldWith(t, wrapped, l, key, nil)
+	}
+	putOldObject(t, l, plain)
+	destination := &archiveStore{}
+	mustAddPolicy(t, l, archivePolicy(destination))
+
+	l.processLifecycle(t.Context())
+
+	for _, key := range encrypted {
+		requireSource(t, l, key, true)
+	}
+	requireSource(t, l, plain, false)
+	copyName := passCopyName(t, l, plain)
+	if len(destination.puts) != 1 || destination.puts[0] != copyName || destination.bodies[copyName] != "old" {
+		t.Errorf("Put for %v with %v, want only %s with %q", destination.puts, destination.bodies, copyName, "old")
+	}
+	if len(recorder.errors) != 0 {
+		t.Errorf("errors logged: %v, want none", recorder.errors)
+	}
+	if len(recorder.warnings) != 1 {
+		t.Fatalf("warnings logged: %v, want one for the policy", recorder.warnings)
+	}
+	if got := recorder.warnings[0]; got["policy_id"] != "archive-logs" || got[fieldKey] != encrypted[0] {
+		t.Errorf("warning %v, want the policy and its first encrypted object", got)
+	}
+
+	// The next pass says it again.
+	l.processLifecycle(t.Context())
+	if len(recorder.warnings) != 2 || len(destination.puts) != 1 {
+		t.Errorf("after the second pass: %d warnings and Put for %v, want 2 and no new copy", len(recorder.warnings), destination.puts)
 	}
 }
 

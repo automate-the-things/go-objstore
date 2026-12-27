@@ -159,7 +159,7 @@ func New() common.Storage {
 //   - lifecycleManagerType: "memory" (default) or "persistent" (optional)
 //   - lifecyclePolicyFile: Name of the policy file when using persistent manager
 //     (optional, default: ".lifecycle-policies.json"); any other name is a file
-//     below common.LifecyclePolicyDir. A name common.PolicyFileName refuses is
+//     below ".tmp-lifecycle". A name common.PolicyFileName refuses is
 //     an error, and so is a policy file that an older release left under the
 //     name itself while there is none below that directory. An object that a
 //     client stored under that name is only logged
@@ -285,7 +285,7 @@ var errFormerPolicyFileIsObject = errors.New("the file with the former policy fi
 
 // requirePolicyFileMoved returns an error when the lifecycle policy file
 // policyFile does not exist but there is a file under the name that releases
-// before common.LifecyclePolicyDir used for it. Such a file is not read: an
+// without the directory ".tmp-lifecycle" used for it. Such a file is not read: an
 // instance with other settings may have let a client write it. It is not
 // passed over in silence either, because the store would then run without the
 // policies the operator expects.
@@ -299,8 +299,9 @@ var errFormerPolicyFileIsObject = errors.New("the file with the former policy fi
 // with one has a second former name.
 func (l *Local) requirePolicyFileMoved(root *os.Root, policyFile, setting string) error {
 	var formerNames []string
-	// The default name did not change.
-	if former, ok := strings.CutPrefix(policyFile, common.LifecyclePolicyDir+"/"); ok {
+	// common.PolicyFileName puts a custom name below one directory. The
+	// default name has none and did not change.
+	if _, former, ok := strings.Cut(policyFile, "/"); ok {
 		formerNames = append(formerNames, former)
 	}
 	if filepath.Separator != '\\' && strings.Contains(setting, `\`) {
@@ -1198,8 +1199,8 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 
 	writer, writes := destination.(metadataWriter)
 	if metadata.Custom[encryptionKeyID] != "" && !writes {
-		return fmt.Errorf("%w: %s: destination %T cannot store the ID of the key that decrypts it",
-			errArchiveNotVerified, key, destination)
+		return fmt.Errorf("%w: %s: destination %T has no call that stores metadata",
+			errArchiveMetadata, key, destination)
 	}
 	reader, err := l.objectReader(ctx, key, keptOpen{file})
 	if err != nil {
