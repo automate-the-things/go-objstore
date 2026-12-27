@@ -336,6 +336,8 @@ func TestS3_CopyMultipart_ObjectBytesForSubresource(t *testing.T) {
 		{"annotations: other XML", send(noTags), send("<html><body/></html>"), false},
 		{"annotations: nothing", send(noTags), send(""), false},
 		{"annotations: large object", send(noTags), large("<ListObjectAnnotationsOutput>"), false},
+		{"annotations: error document", send(noTags), send("<ListObjectAnnotationsError><Code>InternalError</Code></ListObjectAnnotationsError>"), false},
+		{"tags: error document", send("<TaggingError><Code>InternalError</Code></TaggingError>"), send(noAnnotations), false},
 		{"tags: text", send("the bytes of the object"), send(noAnnotations), false},
 		{"tags: large object", large("<Tagging>"), send(noAnnotations), false},
 	} {
