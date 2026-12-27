@@ -14,8 +14,10 @@
 package surface
 
 import (
+	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -32,6 +34,8 @@ import (
 // ProtoFile is the protobuf baseline's path from the repository root. It
 // holds a FileDescriptorSet.
 const ProtoFile = "api/surface/objstore.protoset"
+
+var errNoSignature = errors.New("the generated server has no signature with the messages of the RPC")
 
 // ProtoSet returns the contract that the generated code in api/proto was
 // built from, each file after the files it imports.
@@ -65,12 +69,19 @@ func marshalProto(set *descriptorpb.FileDescriptorSet) ([]byte, error) {
 	return proto.MarshalOptions{Deterministic: true}.Marshal(set)
 }
 
+// registrar keeps the services that generated code registers. A grpc.Server
+// tells their names and streams, but not their message types.
+type registrar []*grpc.ServiceDesc
+
+// RegisterService implements grpc.ServiceRegistrar.
+func (r *registrar) RegisterService(service *grpc.ServiceDesc, _ any) { *r = append(*r, service) }
+
 // ProtoGuard compares the contract in the generated code with ProtoFile. The
-// generated server must have every RPC of it.
+// generated server must have every RPC of it, with the same messages.
 func ProtoGuard() (Guard, error) {
-	server := grpc.NewServer()
-	objstorepb.RegisterObjectStoreServer(server, objstorepb.UnimplementedObjectStoreServer{})
-	if err := checkRegistered(server.GetServiceInfo(), objstorepb.File_objstore_proto.Services()); err != nil {
+	var server registrar
+	objstorepb.RegisterObjectStoreServer(&server, objstorepb.UnimplementedObjectStoreServer{})
+	if err := checkRegistered(server, objstorepb.File_objstore_proto.Services()); err != nil {
 		return Guard{}, err
 	}
 	set, err := ProtoSet()
@@ -100,20 +111,24 @@ func protoGuard(current *descriptorpb.FileDescriptorSet) (Guard, error) {
 // checkRegistered compares the services of a .proto file with the ones that a
 // server registered. The two come from two generated files, objstore.pb.go and
 // objstore_grpc.pb.go, and an RPC in the first alone is one that clients can
-// see and the server answers with Unimplemented.
-func checkRegistered(registered map[string]grpc.ServiceInfo, services protoreflect.ServiceDescriptors) error {
+// see and the server answers with Unimplemented. One with other messages is
+// one that the server cannot answer as the contract says.
+func checkRegistered(registered []*grpc.ServiceDesc, services protoreflect.ServiceDescriptors) error {
 	var want, got []string
 	for i := range services.Len() {
 		service := services.Get(i)
 		for j := range service.Methods().Len() {
 			m := service.Methods().Get(j)
-			want = append(want, rpcText(string(service.FullName()), string(m.Name()), m.IsStreamingClient(), m.IsStreamingServer()))
+			want = append(want, rpcText(service.FullName(), m.Name(),
+				rpcMessage(m.IsStreamingClient(), m.Input()), rpcMessage(m.IsStreamingServer(), m.Output())))
 		}
 	}
-	for name, info := range registered {
-		for _, m := range info.Methods {
-			got = append(got, rpcText(name, m.Name, m.IsClientStream, m.IsServerStream))
+	for _, service := range registered {
+		rpcs, err := registeredRPCs(service)
+		if err != nil {
+			return err
 		}
+		got = append(got, rpcs...)
 	}
 	missing := slices.DeleteFunc(slices.Clone(want), func(rpc string) bool { return slices.Contains(got, rpc) })
 	extra := slices.DeleteFunc(slices.Clone(got), func(rpc string) bool { return slices.Contains(want, rpc) })
@@ -126,9 +141,85 @@ func checkRegistered(registered map[string]grpc.ServiceInfo, services protorefle
 		errNotRegistered, missing, extra, generateProto)
 }
 
-func rpcText(service, method string, clientStream, serverStream bool) string {
-	stream := map[bool]string{true: "stream ", false: ""}
-	return fmt.Sprintf("%s.%s(%srequest) returns (%sresponse)", service, method, stream[clientStream], stream[serverStream])
+// registeredRPCs lists the RPCs of a service in objstore_grpc.pb.go. The
+// messages come from the signatures of the interface that a server implements:
+//
+//	Put(context.Context, *PutRequest) (*PutResponse, error)
+//	Get(*GetRequest, grpc.ServerStreamingServer[GetResponse]) error
+//	PutStream(grpc.ClientStreamingServer[PutStreamRequest, PutResponse]) error
+func registeredRPCs(service *grpc.ServiceDesc) ([]string, error) {
+	handler := reflect.TypeOf(service.HandlerType).Elem()
+	var rpcs []string
+	add := func(name string, clientStream, serverStream bool) error {
+		method, ok := handler.MethodByName(name)
+		if !ok {
+			return fmt.Errorf("%s.%s: %w", service.ServiceName, name, errNoSignature)
+		}
+		request, response := method.Type.In(method.Type.NumIn()-1), method.Type.Out(0)
+		if clientStream || serverStream {
+			stream := request
+			request = method.Type.In(0)
+			if clientStream {
+				request = streamMessage(stream, "Recv")
+			}
+			response = streamMessage(stream, "Send", "SendAndClose")
+		}
+		in, out := messageOf(request), messageOf(response)
+		if in == nil || out == nil {
+			return fmt.Errorf("%s.%s: %w", service.ServiceName, name, errNoSignature)
+		}
+		rpcs = append(rpcs, rpcText(protoreflect.FullName(service.ServiceName), protoreflect.Name(name),
+			rpcMessage(clientStream, in), rpcMessage(serverStream, out)))
+		return nil
+	}
+	for _, m := range service.Methods {
+		if err := add(m.MethodName, false, false); err != nil {
+			return nil, err
+		}
+	}
+	for _, m := range service.Streams {
+		if err := add(m.StreamName, m.ClientStreams, m.ServerStreams); err != nil {
+			return nil, err
+		}
+	}
+	return rpcs, nil
+}
+
+// streamMessage returns the message type of the first of the methods that the
+// stream has: the result of a method that receives, or the argument of one
+// that sends.
+func streamMessage(stream reflect.Type, methods ...string) reflect.Type {
+	if stream.Kind() != reflect.Interface {
+		return nil
+	}
+	for _, name := range methods {
+		method, ok := stream.MethodByName(name)
+		switch {
+		case !ok:
+		case method.Type.NumIn() > 0:
+			return method.Type.In(0)
+		default:
+			return method.Type.Out(0)
+		}
+	}
+	return nil
+}
+
+// messageOf returns the descriptor of a generated message type, or nil for any
+// other type.
+func messageOf(t reflect.Type) protoreflect.MessageDescriptor {
+	if t == nil || t.Kind() != reflect.Pointer {
+		return nil
+	}
+	message, ok := reflect.Zero(t).Interface().(proto.Message)
+	if !ok {
+		return nil
+	}
+	return message.ProtoReflect().Descriptor()
+}
+
+func rpcText(service protoreflect.FullName, method protoreflect.Name, request, response string) string {
+	return fmt.Sprintf("%s.%s(%s) returns (%s)", service, method, request, response)
 }
 
 // ProtoDiff is the difference between two sets of .proto files. Each line
