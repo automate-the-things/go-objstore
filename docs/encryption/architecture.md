@@ -1,6 +1,6 @@
 # Encryption Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 go-objstore encrypts through two interfaces and implements no cipher and no key management. The application supplies both. Usage is in [Encryption Configuration](engineering.md).
@@ -11,11 +11,13 @@ go-objstore encrypts through two interfaces and implements no cipher and no key 
 |---|---|---|
 | Client side, any backend | `common.NewEncryptedStorage(storage, factory)` | `encryption_key_id`, `encryption_algorithm` |
 | At rest, `local` backend | `(*local.Local).SetAtRestEncrypterFactory(factory)` | `at_rest_encryption_key_id`, `at_rest_encryption_algorithm` |
-| Replication | `SetBackendEncrypterFactory`, `SetSourceEncrypterFactory`, `SetDestinationEncrypterFactory` on the replication manager | the fields of the layer it configures |
+| Replication | `SetBackendEncrypterFactory`, `SetSourceEncrypterFactory`, `SetDestinationEncrypterFactory` on the replication manager, per policy | the fields of the layer it configures |
 
 The `gcs` and `azure` backends do not store metadata given with a put, so the wrapper's key identifier is lost there. The `local` at-rest layer records its key identifier but always reads with the factory's default key. See [Rotate a key](engineering.md#rotate-a-key) before you change a key on either.
 
-The layers are independent and can be combined. Replication uses a no-op encrypter until a factory is set.
+The layers are independent and can be combined.
+
+Replication uses a factory only where the policy enables that layer (`Encryption.Backend`, `Encryption.Source` or `Encryption.Destination` with `Enabled: true`). The source and destination layers apply in `transparent` mode only, and the backend layer applies to `local` backends only. An enabled layer without a factory uses a no-op encrypter, which stores the data unencrypted. The setters return `common.ErrPolicyNotFound` for an unknown policy.
 
 ## Encrypting wrapper
 
@@ -26,6 +28,8 @@ The layers are independent and can be combined. Replication uses a no-op encrypt
 - **UpdateMetadata** keeps the stored `encryption_*` fields, so a metadata change cannot orphan an object.
 - **Archive** copies the ciphertext. The copy does not carry the key ID, so record which key it needs.
 - Every other call goes to the wrapped storage unchanged.
+
+The `local` at-rest layer decrypts on every read, so `Archive` from such a store sends plaintext to the destination.
 
 The default key ID is read once, when the wrapper is built. A new default key needs a new wrapper. Old objects stay readable while the factory still returns their key.
 
@@ -42,6 +46,6 @@ Encryption by the storage provider is separate. Configure it at the provider.
 
 ## Not protected
 
-- Object keys, sizes and metadata are neither encrypted nor authenticated by the wrapper.
+- Object keys, sizes and metadata are neither encrypted nor authenticated by the wrapper. The size in the metadata is the size of the ciphertext.
 - Integrity of the content is whatever the supplied `Encrypter` provides. Use an authenticated mode.
 - Whether an object is streamed or held in memory is decided by the supplied `Encrypter`.
