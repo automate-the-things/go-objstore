@@ -42,23 +42,29 @@ type objectLock struct {
 	mode  types.ObjectLockMode
 	until *time.Time // end of the retention, nil without one
 	hold  types.ObjectLockLegalHoldStatus
+	event types.ObjectLockEventHold
+	// How long the object stays protected after the event hold is released.
+	days, years *int32
 }
 
 // equal reports whether both give the same protection.
 func (l objectLock) equal(o objectLock) bool {
-	return l.mode == o.mode && l.hold == o.hold && aws.ToTime(l.until).Equal(aws.ToTime(o.until))
+	return l.mode == o.mode && l.hold == o.hold && aws.ToTime(l.until).Equal(aws.ToTime(o.until)) &&
+		l.event == o.event && aws.ToInt32(l.days) == aws.ToInt32(o.days) && aws.ToInt32(l.years) == aws.ToInt32(o.years)
 }
 
 // objectLock returns the Object Lock settings of the version that head
 // describes. A retention that ended before at is left out: it protects nothing,
-// and S3 does not take a date in the past.
+// and S3 does not take a date in the past. Under an event hold it stays, because
+// its mode counts again after the release; S3 then refuses the copy.
 //
 // HEAD leaves the settings out for a caller that may not read them, so a setting
 // it does not name is queried, and a query that fails is an error: the setting
 // may be there. Only a bucket with versions can have Object Lock, so an object
 // without a version ID is not queried.
 func (s *S3) objectLock(ctx context.Context, bucket, key *string, head *s3.HeadObjectOutput, at time.Time) (objectLock, error) {
-	lock := objectLock{mode: head.ObjectLockMode, until: head.ObjectLockRetainUntilDate, hold: head.ObjectLockLegalHoldStatus}
+	lock := objectLock{mode: head.ObjectLockMode, until: head.ObjectLockRetainUntilDate, hold: head.ObjectLockLegalHoldStatus,
+		event: head.ObjectLockEventHold, days: head.ObjectLockEventHoldDurationDays, years: head.ObjectLockEventHoldDurationYears}
 	if aws.ToString(head.VersionId) != "" {
 		if lock.mode == "" {
 			out, err := s.svc.GetObjectRetention(ctx, &s3.GetObjectRetentionInput{Bucket: bucket, Key: key, VersionId: head.VersionId}, knownXML("Retention"))
@@ -68,6 +74,12 @@ func (s *S3) objectLock(ctx context.Context, bucket, key *string, head *s3.HeadO
 				return objectLock{}, fmt.Errorf("s3: read the retention of the object, which a copy must keep: %w", objectError(err, aws.ToString(key)))
 			case out != nil && out.Retention != nil:
 				lock.mode, lock.until = types.ObjectLockMode(out.Retention.Mode), out.Retention.RetainUntilDate
+				if lock.event == "" {
+					lock.event = out.Retention.EventHold
+					if d := out.Retention.EventHoldDuration; d != nil {
+						lock.days, lock.years = d.Days, d.Years
+					}
+				}
 			}
 		}
 		if lock.hold == "" {
@@ -84,7 +96,10 @@ func (s *S3) objectLock(ctx context.Context, bucket, key *string, head *s3.HeadO
 	if (lock.mode == "") != (lock.until == nil) {
 		return objectLock{}, fmt.Errorf("%w: %s has a retention of which the endpoint names only the mode or the date", common.ErrNotSupported, aws.ToString(key))
 	}
-	if lock.until != nil && !lock.until.After(at) {
+	if lock.event != types.ObjectLockEventHoldOn {
+		lock.event, lock.days, lock.years = "", nil, nil
+	}
+	if lock.until != nil && !lock.until.After(at) && lock.event == "" {
 		lock.mode, lock.until = "", nil
 	}
 	if lock.hold != types.ObjectLockLegalHoldStatusOn {

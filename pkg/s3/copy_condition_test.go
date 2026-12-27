@@ -20,7 +20,10 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net/http"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -118,6 +121,46 @@ func TestS3_UpdateMetadata_NoETagCopiesNothing(t *testing.T) {
 	if f.copies != 0 {
 		t.Errorf("copies = %d, want none", f.copies)
 	}
+}
+
+// A copy that replaces the metadata drops every header its request does not name,
+// so it names the ones that common.Metadata has no field for.
+func TestS3_UpdateMetadata_KeepsHeaders(t *testing.T) {
+	expires := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	want := []string{"no-cache", "attachment", "de", expires.String(), "/other"}
+	bothCopies(t, func(t *testing.T, f *lockedFake) {
+		h := f.headObjectOutput
+		h.CacheControl, h.ContentDisposition, h.ContentLanguage = &want[0], &want[1], &want[2]
+		h.Expires, h.ExpiresString, h.WebsiteRedirectLocation = &expires, aws.String(expires.Format(http.TimeFormat)), &want[4]
+		if err := f.update(); err != nil {
+			t.Fatalf("UpdateMetadata: %v", err)
+		}
+		var got []string
+		if c := f.copied; c != nil {
+			got = []string{aws.ToString(c.CacheControl), aws.ToString(c.ContentDisposition), aws.ToString(c.ContentLanguage),
+				aws.ToTime(c.Expires).String(), aws.ToString(c.WebsiteRedirectLocation)}
+		} else if c := f.create; c != nil && f.complete != nil {
+			got = []string{aws.ToString(c.CacheControl), aws.ToString(c.ContentDisposition), aws.ToString(c.ContentLanguage),
+				aws.ToTime(c.Expires).String(), aws.ToString(c.WebsiteRedirectLocation)}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("headers = %q, want %q", got, want)
+		}
+	})
+}
+
+// The request takes Expires only as a date. Another value would be lost, so
+// nothing is written.
+func TestS3_UpdateMetadata_ExpiresIsNoDate(t *testing.T) {
+	bothCopies(t, func(t *testing.T, f *lockedFake) {
+		f.headObjectOutput.ExpiresString = aws.String("0")
+		if err := f.update(); !errors.Is(err, common.ErrNotSupported) {
+			t.Errorf("err = %v, want ErrNotSupported", err)
+		}
+		if f.copied != nil || f.create != nil {
+			t.Errorf("copied = %v, created = %v, want nothing sent", f.copied != nil, f.create != nil)
+		}
+	})
 }
 
 // keyFactory encrypts with a key ID and leaves the bytes as they are.
