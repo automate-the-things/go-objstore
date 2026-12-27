@@ -1,0 +1,16 @@
+{
+  "policies": {
+    "upgrade-replication": {
+      "id": "upgrade-replication",
+      "source_backend": "memory",
+      "source_settings": null,
+      "source_prefix": "upgrade/",
+      "destination_backend": "memory",
+      "destination_settings": null,
+      "check_interval": 86400000000000,
+      "last_sync_time": "0001-01-01T00:00:00Z",
+      "enabled": true,
+      "replication_mode": "transparent"
+    }
+  }
+}
