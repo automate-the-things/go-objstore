@@ -196,7 +196,7 @@ grpc_client = ObjectStoreClient(
 
 #### Timeouts and retries
 
-`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts, one second and then two seconds apart, on any error. A call that cannot succeed, such as `get` of a missing key, therefore raises only after about three seconds. REST `get_stream` is not retried, and gRPC and Unix socket calls are not retried. A retried REST `put_stream` does not rewind the file, so it can store an object without its first part. A retried REST or MCP `put` of a file can store an empty object for the same reason. MCP `put_stream` reads the file once and is not affected. For a file that must be complete, compare the stored size, or pass bytes. `max_retries` is accepted but has no effect, and `verify_ssl` applies only to the QUIC class: REST and MCP always verify certificates.
+`timeout` is in seconds and defaults to 30. Over gRPC it covers the whole call, including every chunk of `get_stream`, so raise it for large objects. Over REST and MCP it limits the connection and each wait for data, not the whole transfer. REST and MCP calls make up to three attempts, one second and then two seconds apart, on any error. A call that cannot succeed, such as `get` of a missing key, therefore raises only after about three seconds. REST `get_stream` is not retried, and gRPC and Unix socket calls are not retried. A retried REST `put_stream` does not rewind the file, so it can store an object without its first part. A retried REST or MCP `put` of a file can store an empty object for the same reason. MCP `put_stream` reads the file once and is not affected. For a file that must be complete, compare the stored size, or pass bytes. `max_retries` is accepted but has no effect, and `verify_ssl` applies only to the QUIC class: REST and MCP always verify certificates.
 
 #### Working with Large Files
 
@@ -210,6 +210,8 @@ with open("downloaded-file.bin", "wb") as f:
     for chunk in client.get_stream("large-file"):
         f.write(chunk)
 ```
+
+REST does not encode the key in the URL. Percent-encode a key that contains `?`, `#` or `%` yourself.
 
 REST streams in both directions. gRPC streams downloads and buffers uploads. MCP and the Unix socket hold the whole object in memory.
 
@@ -330,6 +332,7 @@ with client:
         destination_type="azurearchive",
         settings={
             "accountName": "mystorageaccount",
+            "accountKey": "...",  # required
             "containerName": "archive-container"
         }
     )
@@ -337,7 +340,7 @@ with client:
 
 ### Lifecycle Policies
 
-A policy deletes or archives objects under a prefix once they are older than `retention_seconds`.
+A policy deletes or archives objects under a prefix once they are older than `retention_seconds`. The Unix client does not send `destination_type` or `destination_settings`, so add a policy with the action `archive` over another protocol.
 
 #### Add a Lifecycle Policy
 
@@ -405,6 +408,12 @@ print(f"Processed {response.objects_processed} objects")
 ### Replication Policies
 
 A replication policy copies objects from one backend to another. The server refuses credentials in `source_settings` and `destination_settings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
+
+Not every client sends every field, and a dropped field raises no error:
+
+- `encryption` and `replication_mode` take effect only over REST. The other clients do not send them.
+- `parallel` and `worker_count` take effect only over REST.
+- The Unix client does not send `source_backend`, `source_settings` or `check_interval_seconds`. Add replication policies over another protocol.
 
 #### Add a Replication Policy
 
