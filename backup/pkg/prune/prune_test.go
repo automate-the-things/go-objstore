@@ -15,6 +15,7 @@ import (
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
+	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/chunker"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
@@ -50,12 +51,13 @@ func passphrase(t *testing.T) keyseam.Provider {
 }
 
 // pruning is the privileged store prune runs with. It fails the failAt-th
-// Remove, and any call fail rejects.
+// Remove, and any call fail rejects. policies are its server's.
 type pruning struct {
 	*store.Memory
-	removes int
-	failAt  int
-	fail    func(op, name string) error
+	policies []*objstore.LifecyclePolicy
+	removes  int
+	failAt   int
+	fail     func(op, name string) error
 }
 
 func (s *pruning) check(op, name string) error {
@@ -63,6 +65,13 @@ func (s *pruning) check(op, name string) error {
 		return s.fail(op, name)
 	}
 	return nil
+}
+
+func (s *pruning) GetPolicies(_ context.Context, p string) ([]*objstore.LifecyclePolicy, error) {
+	if err := s.check("policies", p); err != nil {
+		return nil, err
+	}
+	return s.policies, nil
 }
 
 func (s *pruning) Get(ctx context.Context, name string) ([]byte, error) {
@@ -735,6 +744,89 @@ func TestNoSoundPack(t *testing.T) {
 	})
 }
 
+// TestGoodCopyNotRead prunes when the preferred copy of a chunk is damaged and
+// the store does not return the other one. The run stops and changes nothing,
+// and the next one, which can read the good copy, keeps it.
+func TestGoodCopyNotRead(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	for name, tc := range map[string]struct {
+		answer error
+		want   []error
+	}{
+		"read error": {errDown, []error{ErrRepository, errDown}},
+		"not found":  {store.ErrNotFound, []error{ErrNoGoodCopy}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fx := newFixture(t)
+			_, _, good, bad := fx.twoCopies(t, small)
+			id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+			fx.damage(t, bad)
+			// Prune tries a copy that a mark names last.
+			fx.markPacks(t, t0, good)
+			before := contents(fx.mem)
+			goodName := fx.r.Layout().Name(repo.KindPack, good[0])
+			fx.st.fail = func(op, name string) error {
+				if op == "get" && name == goodName {
+					return tc.answer
+				}
+				return nil
+			}
+			_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+			if e := assertPruneError(t, err, tc.want...); !strings.Contains(e.Object, goodName) {
+				t.Fatalf("error %v does not name the pack %s", e, goodName)
+			}
+			sameContents(t, before, contents(fx.mem))
+
+			fx.st.fail = nil
+			fx.pruneAll(t, func() { fx.restored(t, id, a) })
+			if got := fx.packsOf(t, fx.chunksOf(t, id)); len(got) != 1 || !got[good[0]] {
+				t.Fatalf("the index names packs %v, want only the good one %s", got, good[0])
+			}
+		})
+	}
+}
+
+// TestGoodCopyNotFoundDuringBackup is the same while a backup refers to the
+// chunks and has not stored its snapshot, so no snapshot needs them yet.
+func TestGoodCopyNotFoundDuringBackup(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	fx := newFixture(t)
+	fx.backup(t, t0, map[string][]byte{"c": fileC})
+	_, _, packs1, packs2 := fx.twoCopies(t, small)
+	fx.hook.on = "/snapshots/"
+	fx.hook.before = func() {
+		// The copy that the index prefers is damaged after the backup read it.
+		p, err := fx.r.LoadPack(context.Background(), packs1[0])
+		if err != nil {
+			t.Fatalf("LoadPack: %v", err)
+		}
+		bad, good := packs1, packs2
+		if !fx.packsOf(t, map[seal.ID]bool{p.Entries[0].Chunk: true})[bad[0]] {
+			bad, good = good, bad
+		}
+		fx.damage(t, bad)
+		goodName := fx.r.Layout().Name(repo.KindPack, good[0])
+		fx.st.fail = func(op, name string) error {
+			if op == "get" && name == goodName {
+				return store.ErrNotFound
+			}
+			return nil
+		}
+		before := contents(fx.mem)
+		_, err = fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+		assertPruneError(t, err, ErrNoGoodCopy)
+		sameContents(t, before, contents(fx.mem))
+		fx.st.fail = nil
+	}
+	id := fx.backupOf(t, "h1", "h1", mark, a)
+	fx.pruneAll(t, func() { fx.restored(t, id, a) })
+}
+
 // TestReadsOnlyDuplicates counts the packs a run reads: one for a chunk with two
 // copies, and none for the chunks with one.
 func TestReadsOnlyDuplicates(t *testing.T) {
@@ -851,6 +943,44 @@ func TestMissingPackStoredAgain(t *testing.T) {
 	fx.verify(t, false)
 }
 
+// TestMissingPackOtherLayout has a marked pack that is good as a whole and whose
+// trailer does not list one chunk as the index does, as when it came back in its
+// other form. The mark stays, so the next backup stores the chunks again.
+func TestMissingPackOtherLayout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	a := map[string][]byte{"a": content(5, 2<<10)}
+	for name, change := range map[string]func(*repo.Entry){
+		"offset": func(e *repo.Entry) { e.Offset++ },
+		"length": func(e *repo.Entry) { e.Length++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fx := newFixture(t)
+			index, packs := fx.stopped(t, "h1", a)
+			fx.backupOf(t, "h1", "h1", t0, a)
+			entries, err := fx.r.ReadIndex(ctx, index)
+			if err != nil {
+				t.Fatalf("ReadIndex: %v", err)
+			}
+			change(&entries[len(entries)-1])
+			if _, err = fx.r.WriteIndex(ctx, entries); err != nil {
+				t.Fatalf("WriteIndex: %v", err)
+			}
+			fx.mem.Delete(fx.r.Layout().Name(repo.KindIndex, index))
+			fx.markPacks(t, t0, packs)
+
+			fx.run(t, Policy{Last: 1}, mark)
+			if got, err := fx.r.Condemned(ctx); err != nil || !got[packs[0]] {
+				t.Fatalf("marked packs %v, %v; want %s still marked", got, err, packs[0])
+			}
+			id := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), a)
+			fx.pruneAll(t, func() { fx.restored(t, id, a) })
+			fx.verify(t, false)
+		})
+	}
+}
+
 // TestMissingPackDropped loses a pack that no kept snapshot uses, with one index
 // and no pack to remove. The entries stay for the grace period and then go, also
 // when the run that drops them is interrupted. A dry run says so and changes
@@ -915,16 +1045,37 @@ func TestMissingPackPartlyUsed(t *testing.T) {
 	if len(packs) != 1 || len(unused) == 0 {
 		t.Fatalf("%d packs, %d unused chunks", len(packs), len(unused))
 	}
+	// size is what the chunks of the pack that no kept snapshot uses take.
+	var size int64
+	for id := range packs {
+		p, err := fx.r.LoadPack(context.Background(), id)
+		if err != nil {
+			t.Fatalf("LoadPack: %v", err)
+		}
+		for _, e := range p.Entries {
+			if unused[e.Chunk] {
+				size += int64(e.Length)
+			}
+		}
+	}
+	dry, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{DryRun: true, Now: func() time.Time { return mark }})
+	if err != nil || size == 0 || dry.Partial != 1 || dry.UnusedBytes != size || dry.RemovedBytes != 0 {
+		t.Fatalf("dry run with the pack stored %+v, %v; want %d unused bytes", dry, err, size)
+	}
 	fx.lose(t, packs)
-	fx.run(t, Policy{Last: 1}, mark)
-	fx.run(t, Policy{Last: 1}, sweep)
+	for _, at := range []time.Time{mark, sweep} {
+		rep := fx.run(t, Policy{Last: 1}, at)
+		if len(rep.Missing) != 1 || rep.Partial != 0 || rep.UnusedBytes != 0 || rep.RemovedBytes != 0 {
+			t.Fatalf("run with the pack missing %+v, want no bytes counted", rep)
+		}
+	}
 	if left := fx.packsOf(t, unused); len(left) != 0 {
 		t.Fatalf("the index names %d missing packs for unused chunks", len(left))
 	}
 	if left := fx.packsOf(t, used); len(left) != 1 {
 		t.Fatalf("the index names %d packs for the lost chunks, want the missing one", len(left))
 	}
-	_, err := restore.Verify(context.Background(), fx.r, restore.VerifyOptions{})
+	_, err = restore.Verify(context.Background(), fx.r, restore.VerifyOptions{})
 	for id := range packs {
 		if err == nil || !strings.Contains(err.Error(), id.String()) {
 			t.Fatalf("Verify: %v, want the missing pack %s", err, id)

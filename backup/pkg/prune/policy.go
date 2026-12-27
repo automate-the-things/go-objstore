@@ -3,13 +3,60 @@ package prune
 import (
 	"bytes"
 	"cmp"
+	"context"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
+
+// PolicyLister is a store that can list the lifecycle policies of its server.
+// When the store that a Pruner is opened on is one, each run first checks that
+// no such policy deletes or archives objects of the repository. The check is
+// not made on any other store.
+type PolicyLister interface {
+	// GetPolicies returns the policies whose prefix is prefix, or every policy
+	// when prefix is empty, as objstore.Client does.
+	GetPolicies(ctx context.Context, prefix string) ([]*objstore.LifecyclePolicy, error)
+}
+
+// checkServerPolicies fails with ErrServerPolicy, and names the policies, when a
+// server policy that deletes or archives applies to a name under root, the
+// repository's prefix with its slash. A policy applies to every name that begins
+// with its prefix, so one with a shorter prefix counts, and so does one for a
+// part of the repository.
+func checkServerPolicies(ctx context.Context, st store.PruneStore, root string) error {
+	const op = "check server policies"
+	l, ok := st.(PolicyLister)
+	if !ok {
+		return nil
+	}
+	policies, err := l.GetPolicies(ctx, "")
+	if err != nil {
+		return fromRepo(op, err)
+	}
+	var found []string
+	for _, p := range policies {
+		if p == nil || (!strings.HasPrefix(root, p.Prefix) && !strings.HasPrefix(p.Prefix, root)) {
+			continue
+		}
+		switch action := strings.ToLower(p.Action); action {
+		case "delete", "archive":
+			found = append(found, fmt.Sprintf("%q (%s, prefix %q)", p.ID, action, p.Prefix))
+		}
+	}
+	if len(found) == 0 {
+		return nil
+	}
+	slices.Sort(found)
+	return newError(op, strings.Join(found, ", "), ErrServerPolicy, nil)
+}
 
 // Policy says which snapshots to keep. It applies to each group of snapshots
 // with the same host and root on its own: within a group, a snapshot is kept

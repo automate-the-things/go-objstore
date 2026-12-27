@@ -1,10 +1,14 @@
 package prune
 
 import (
+	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 )
@@ -106,4 +110,73 @@ func TestPolicyValidate(t *testing.T) {
 	if err := (Policy{Last: 1}).validate(); err != nil {
 		t.Fatalf("validate: %v", err)
 	}
+}
+
+// TestServerPolicy runs prune on a server with lifecycle policies. One that
+// deletes or archives under the repository's prefix stops the run, a dry run
+// too, before it reads or changes anything, and the error names it.
+func TestServerPolicy(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	fx.three(t)
+	before := contents(fx.mem)
+	safe := &objstore.LifecyclePolicy{ID: "logs", Prefix: "logs/", Action: "delete"}
+	for name, tc := range map[string]struct {
+		prefix, action string
+		covers         bool
+	}{
+		"whole store":          {"", "delete", true},
+		"parent":               {"backups/", "archive", true},
+		"start of the name":    {"backups/si", "delete", true},
+		"same without a slash": {prefix, "archive", true},
+		"same":                 {prefix + "/", "delete", true},
+		"part":                 {prefix + "/packs/", "archive", true},
+		"upper case":           {prefix, "Delete", true},
+		"sibling":              {prefix + "-old", "delete", false},
+		"other":                {"photos/", "archive", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx.st.policies = []*objstore.LifecyclePolicy{nil, safe, {ID: "expire-1", Prefix: tc.prefix, Action: tc.action}}
+			reads := 0
+			fx.st.fail = func(op, _ string) error {
+				if op != "policies" {
+					reads++
+				}
+				return nil
+			}
+			dry := Options{DryRun: true, Now: func() time.Time { return mark }}
+			_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, dry)
+			if !tc.covers {
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				return
+			}
+			for _, opts := range []Options{dry, {Now: dry.Now}} {
+				_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, opts)
+				e := assertPruneError(t, err, ErrServerPolicy)
+				if !strings.Contains(e.Object, `"expire-1"`) || strings.Contains(e.Object, "logs") {
+					t.Fatalf("error %v, want only the policy expire-1", e)
+				}
+			}
+			if reads != 0 {
+				t.Fatalf("%d store calls before the check", reads)
+			}
+		})
+	}
+	sameContents(t, before, contents(fx.mem))
+}
+
+// TestServerPolicyNotRead stops the run when the policies cannot be read.
+func TestServerPolicyNotRead(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	fx.three(t)
+	before := contents(fx.mem)
+	fx.st.fail = failOn("policies", "")
+	_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+	if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "check server policies" {
+		t.Fatalf("op %q", e.Op)
+	}
+	sameContents(t, before, contents(fx.mem))
 }
