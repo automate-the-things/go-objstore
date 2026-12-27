@@ -37,8 +37,8 @@ type Report struct {
 }
 
 // Verify checks a repository without writing files. It opens every mark, every
-// index, every pack the indexes name and every chunk in them, checking each chunk's
-// ID; then it opens the selected manifests and checks every file's chunks
+// index, every pack the indexes name and every chunk in them, checking each
+// chunk's ID; then it opens the selected manifests and checks every file's chunks
 // and digest. When packs hold copies of a chunk, a file is checked with the copy
 // a restore reads: the first that opens. A copy that does not open is reported
 // also when another one does. Faults in the data are collected in the report, and Verify
