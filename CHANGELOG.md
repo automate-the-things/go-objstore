@@ -61,6 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - azure: adding or removing a lifecycle policy stops with an error when the rules of the account cannot be read. `AddPolicy` took any failed read for an empty configuration and replaced every rule of the account. Removing a policy keeps the rules without a name (#248)
 - lifecycle: `objstore policy apply` runs the same pass as the servers. It judges every age against the time the pass began, and a policy that is changed while it runs acts no more. A pass that stops with an error still returns its counts (#248)
 - lifecycle: a manual pass on a bucket with rules that only the provider can apply answers not supported and names their IDs. It answered success with zero objects (#248)
+- lifecycle: a manual pass no longer applies a rule that only the storage provider can apply when a wrapper hides the S3, GCS or Azure store from the pass. It took the rule for a plain policy, which covers more objects than the rule does (#248)
 - s3: removing a lifecycle policy keeps the rules of the bucket that have no ID. They were removed with it (#248)
 - azure: a listing gives the size and the time of the last change of each object. REST listed every object with a size of 0 (#248)
 - gcs: `RemovePolicy` removes only the rule the ID names. It also removed every other rule with the same prefix and age, such as the cleanup of unfinished uploads (#248)
