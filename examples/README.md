@@ -9,7 +9,7 @@
 | `facade-usage/` | The `pkg/objstore` facade with two `local` backends and `backend:key` addressing | Go |
 | `lifecycle-policies/` | Delete and archive policies on `local`, and S3 and Glacier parts | Go |
 | `storagefs/` | The `pkg/storagefs` filesystem interface | Go |
-| `encryption/` | Client-side encryption and key rotation. A separate Go module | Go |
+| `encryption/` | Client-side encryption on an in-memory store, and a configuration with two keys for rotation (no object is re-encrypted). A separate Go module | Go |
 | `grpc-client/` | The generated gRPC client | Go, and a gRPC server on `localhost:50051` without TLS |
 | `c_client/` | The C library. See [c_client/README.md](c_client/README.md) | Go, a C compiler and `make lib` |
 
