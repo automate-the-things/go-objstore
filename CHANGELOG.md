@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - memory: a put whose context ends while the body is read stops reading, stores nothing and returns the error of the context (#238)
 - encryption: the storage of `common.NewEncryptedStorage` is a `common.ConditionalPutter` only when the storage it wraps is one, also with several wrappers; a create that cannot be served is refused before the body is read or encrypted (#238)
 - **Upgrade:** QUIC: the object and metadata routes check a key as the client sent it, before it is cleaned, so `old:name/../item`, `dir/../item` and `a//b` are refused with 400; before, they were served as `item` and `a/b` (#238)
+- REST: a handler from `rest.NewHandler`, mounted without `NewServer`, logs the warning about a put that is refused because the backend has no atomic create; it had no logger (#238)
 
 ### Security
 
