@@ -265,6 +265,14 @@ This holds for the scheduled pass of the local backend, for `ApplyPolicies` and 
 3. compares the SHA-256 of what it read with that of what it sent;
 4. removes the object only if both are equal.
 
+The copy goes below the store's own prefix at the destination. Its name is `<archive ID>/<key>`, for example `I2MOO5BDZY5M2NRZYHQ7QXY34D/logs/app.log`. So several stores may archive to one destination, and none replaces the copy of another.
+
+- The archive ID is made at the store's first archive. It is kept in the file `.tmp-objstore-archive-id` in the store directory. All stores and processes on that directory use it. In a multi-bucket store each bucket has its own.
+- If you copy a store directory and put the copy into service beside the original, first remove this file from the copy. If you do not, both stores archive below the same prefix, and one can replace the copies of the other.
+- A store whose file is removed archives below a new prefix. The copies below the old prefix stay where they are.
+- If the file has other content or cannot be read, nothing is archived and the objects stay, until an operator repairs or removes the file. The scheduled pass logs one error and still applies the delete policies.
+- An earlier release wrote each copy under the object's own key. Those copies stay there. A pass does not move, replace or remove them.
+
 What follows from this:
 
 - An archive costs one more read of the whole object from the destination.
@@ -275,9 +283,9 @@ What follows from this:
 - The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
 - The destination must not be the store itself.
 - One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
-- The destination holds one copy for a key of a store: the last revision archived.
+- The destination holds one copy for a key of a store below its prefix: the last revision archived.
 
-A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock it copies without it.
+A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock it copies without it.
 
 ### Several processes on one directory
 
@@ -287,7 +295,7 @@ Several processes, such as servers and the CLI, may use one `local` directory. A
 - the same user for every process, because only the owner can open the lock files;
 - one host, or a file system that carries `flock` locks between hosts.
 
-The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The names are reserved, so no object can have them. Do not remove the files while the store is in use.
+The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The archive ID file, `.tmp-objstore-archive-id`, is beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
 
 A put or a pass waits up to ten seconds for the store lock. After that a put fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
 
