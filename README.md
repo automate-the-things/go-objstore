@@ -111,7 +111,7 @@ go run .
 | Google Cloud Storage | `gcs` | `gcpstorage` |
 | Azure Blob Storage | `azure` | `azureblob` |
 | Amazon S3 Glacier, archive destination only | `glacier` | `glacier` |
-| Azure archive tier, archive destination only | `azurearchive` | `azurearchive` |
+| Azure Blob container, archive destination only | `azurearchive` | `azurearchive` |
 
 The `make` targets compile every backend in. A plain `go build` compiles only those without a tag; add the others with `go build -tags "awss3 gcpstorage"`. Settings and credentials: [storage backends](docs/backends/user.md).
 
