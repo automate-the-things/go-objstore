@@ -263,6 +263,9 @@ func (h *Handler) checkBucketConfig(body io.Reader) error {
 }
 
 func (h *Handler) createBucket(req *request) error {
+	if err := refuseWeakChecksum(req.r.Header); err != nil {
+		return err
+	}
 	if strings.EqualFold(req.r.Header.Get("X-Amz-Bucket-Object-Lock-Enabled"), "true") {
 		return errNotImplemented
 	}
