@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -64,16 +65,23 @@ func OpenAPIGuard(root string) (Guard, error) {
 //
 //	/objects.get operation
 //	/objects.get operation-id listObjects
-//	/objects.get.query:prefix parameter string
+//	/objects.get.query:limit parameter integer maximum=1000 minimum=1
+//	/objects.get.query:limit default 100
 //	/objects.get.responses.200.application/json.schema ref ListObjectsResponse
 //	/objects.get.responses.200.application/json.schema.objects property array
 //	components.schemas.ListObjectsResponse component
 //
 // A generated client names its types after the components, so each component has
 // a line and so has each reference to one. What is in a component is listed at
-// the places that refer to it. A kind that starts with "required-" is what a client must send. In a response
-// a property that is always there has a second line, "present", so a property
-// that can be absent from then on is a removed line.
+// the places that refer to it. A kind that starts with "required-" is what a
+// client must send. In a response a property that is always there has a second
+// line, "present", so a property that can be absent from then on is a removed
+// line.
+//
+// A default has its own line, in JSON. It says what the server does for a client
+// that leaves the value out, so a changed or a removed default is incompatible.
+// A default where there was none is an addition: the document did not say before
+// what happens without the value, so it takes back no promise.
 func openAPILines(data []byte) ([]string, error) {
 	var doc struct {
 		Paths      map[string]openAPIObject `yaml:"paths"`
@@ -188,6 +196,7 @@ func (r *openAPIReader) parameters(operation string, list yaml.Node) {
 		at := operation + "." + r.text(operation, o["in"]) + ":" + r.text(operation, o["name"])
 		schema := r.value(at, o["schema"])
 		r.add(at, requiredIf(r.flag(at, o["required"]), "parameter"), r.describe(at, schema))
+		r.addDefault(at, schema)
 	}
 }
 
@@ -203,7 +212,9 @@ func (r *openAPIReader) responses(operation string, node yaml.Node) {
 		for name := range headers {
 			h := r.object(at, headers[name], "schema", "description", "required", "example")
 			symbol := at + ".header:" + name
-			r.add(symbol, "header", r.describe(symbol, r.value(symbol, h["schema"])))
+			schema := r.value(symbol, h["schema"])
+			r.add(symbol, "header", r.describe(symbol, schema))
+			r.addDefault(symbol, schema)
 		}
 		r.content(at, o["content"], false)
 	}
@@ -285,6 +296,23 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 	return kind
 }
 
+// addDefault adds the line of the default of a schema. JSON tells the text
+// "false" from the value false and keeps a text with a line break on one line.
+func (r *openAPIReader) addDefault(at string, schema openAPIObject) {
+	node, ok := schema["default"]
+	if !ok {
+		return
+	}
+	var value any
+	r.decode(at, node, &value)
+	text, err := json.Marshal(value)
+	if err != nil {
+		r.fail("%s has a default that is not JSON: %v", at, err)
+		return
+	}
+	r.add(at, "default", string(text))
+}
+
 // walk adds the line of the schema at symbol and those of what is in it. A
 // referenced schema is written out at every place that uses it, after a line
 // with its name.
@@ -305,6 +333,7 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 		detail += " additionalProperties=" + extra.Value
 	}
 	r.add(symbol, kind, detail)
+	r.addDefault(symbol, schema)
 	if items, ok := schema["items"]; ok {
 		r.walk(symbol+".[]", "items", items, request, seen)
 	}
