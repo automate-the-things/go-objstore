@@ -15,6 +15,7 @@ package errors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -93,5 +94,37 @@ func TestNilError(t *testing.T) {
 	}
 	if err := GRPCStatus(nil); err != nil {
 		t.Errorf("GRPCStatus(nil) = %v, want nil", err)
+	}
+}
+
+// TestHTTPStatus_BodyTooLarge: a body over the limit is 413, also inside the
+// error of the reader that met it.
+func TestHTTPStatus_BodyTooLarge(t *testing.T) {
+	err := fmt.Errorf("%w: %w", ErrPolicyRequestMalformed, &http.MaxBytesError{Limit: 1})
+	if code, message := HTTPStatus(err); code != http.StatusRequestEntityTooLarge || message != "request body too large" {
+		t.Errorf("HTTPStatus = %d %q, want 413 request body too large", code, message)
+	}
+}
+
+// TestRefusePolicyBucket: an empty body names no bucket, and a body that cannot
+// be decoded in full is refused instead of read as one without a bucket.
+func TestRefusePolicyBucket(t *testing.T) {
+	for body, want := range map[string]error{
+		"":                      nil,
+		" \n":                   nil,
+		"null":                  nil,
+		"{}":                    nil,
+		`{"bucket":""}`:         nil,
+		`{"bucket":null}`:       nil,
+		`{"bucket":"photos"}`:   ErrPolicyNamesBucket,
+		`{"bucket":7}`:          ErrPolicyNamesBucket,
+		`{"bucket":`:            ErrPolicyRequestMalformed,
+		`[{"bucket":"photos"}]`: ErrPolicyRequestMalformed,
+		`{}{"bucket":"photos"}`: ErrPolicyRequestMalformed,
+		"bucket=photos":         ErrPolicyRequestMalformed,
+	} {
+		if err := RefusePolicyBucket([]byte(body)); !errors.Is(err, want) {
+			t.Errorf("RefusePolicyBucket(%q) = %v, want %v", body, err, want)
+		}
 	}
 }
