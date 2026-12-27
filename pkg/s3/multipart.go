@@ -721,26 +721,46 @@ func (s *S3) keepEncryption(ctx context.Context, create *s3.CreateMultipartUploa
 	if head == nil {
 		return nil
 	}
+	sse, err := encryptionOf(head, key, "multipart copy")
+	if err != nil {
+		return err
+	}
+	create.ServerSideEncryption, create.SSEKMSKeyId, create.BucketKeyEnabled = sse.algorithm, sse.kmsKeyID, sse.bucketKey
+	return nil
+}
+
+// sseSettings is the server-side encryption that a copy of an object names.
+type sseSettings struct {
+	algorithm types.ServerSideEncryption
+	kmsKeyID  *string
+	bucketKey *bool
+}
+
+// encryptionOf returns the settings that repeat the encryption head reports for
+// the object named key. Encryption that a copy cannot repeat is an error that
+// wraps common.ErrNotSupported and names the kind of copy.
+func encryptionOf(head *s3.HeadObjectOutput, key, kind string) (sseSettings, error) {
+	var sse sseSettings
 	if aws.ToString(head.SSECustomerAlgorithm) != "" {
-		return fmt.Errorf("%w: %s is encrypted with a key of the customer, which a multipart copy needs", common.ErrNotSupported, key)
+		return sse, fmt.Errorf("%w: %s is encrypted with a key of the customer, which a %s needs", common.ErrNotSupported, key, kind)
 	}
 	switch alg := head.ServerSideEncryption; alg {
 	case "", types.ServerSideEncryptionAes256:
 	case types.ServerSideEncryptionAwsKms, types.ServerSideEncryptionAwsKmsDsse:
 		if aws.ToString(head.SSEKMSKeyId) == "" {
-			return fmt.Errorf("%w: %s has %s encryption and the endpoint does not name its key", common.ErrNotSupported, key, alg)
+			return sse, fmt.Errorf("%w: %s has %s encryption and the endpoint does not name its key", common.ErrNotSupported, key, alg)
 		}
-		create.SSEKMSKeyId = head.SSEKMSKeyId
+		sse.kmsKeyID = head.SSEKMSKeyId
 		// S3 reports a bucket key only when there is one. Dual-layer
 		// encryption has none.
 		if alg == types.ServerSideEncryptionAwsKms {
-			create.BucketKeyEnabled = aws.Bool(aws.ToBool(head.BucketKeyEnabled))
+			sse.bucketKey = aws.Bool(aws.ToBool(head.BucketKeyEnabled))
 		}
 	default:
-		return fmt.Errorf("%w: %s has %s encryption, which a multipart copy cannot keep", common.ErrNotSupported, key, alg)
+		return sse, fmt.Errorf("%w: %s has %s encryption, which a %s cannot keep", common.ErrNotSupported, key, alg, kind)
 	}
-	create.ServerSideEncryption = head.ServerSideEncryption
-	return nil
+	sse.algorithm = head.ServerSideEncryption
+	return sse, nil
 }
 
 // maxSubresourceSize is the largest answer to a tagging or an annotation query
