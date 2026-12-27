@@ -1,6 +1,6 @@
 # Public releasability
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 What the public release of this repository ships, and the gate that keeps it
@@ -52,16 +52,19 @@ honour `export-ignore`. The public tree must be produced as an export
 
 `internal/labstrings` is test-only. It scans every published file (`git
 ls-files` minus the export-ignored paths) and reports each offending line with
-its file, line, class and what to use instead (never the matched text). It runs as
+its file, line, class and what to use instead (never the matched text). It skips
+a binary file (a NUL byte in the first 8000 bytes), and the test is skipped when
+`git` cannot run. It runs as
 `TestTheTrackedTreeIsPubliclyReleasable` inside `make test` and, in CI, inside
 `make coverage` in the `image` job. A pull request that changes no code runs it
 alone in the `lint` job. There is no separate target.
 
 The `lint` job also has a second check, `Releasability (private patterns)`. It
-runs `git grep -E -i` over every tracked file with the same secret and prints
-only `path:line`. It accepts the classes `coord-host`, `internal-email`,
+runs `git grep -I -i -E` over every tracked text file, the export-ignored ones
+included, with the same secret and prints only `path:line`. It ignores case; the
+Go test matches case as the rule states it. It accepts the classes `coord-host`, `internal-email`,
 `lab-address`, `lab-host` and `owner-path`, each with an optional `/i` suffix,
-and fails on any other. The Go test refuses the `/i` suffix. A line in the
+and fails on any other, and on a secret that holds no rule. The Go test refuses the `/i` suffix. A line in the
 secret must therefore use one of those five classes without a suffix, and a
 regexp that both Go and `grep -E` accept. A line with `owner-account` works only
 in a local patterns file.
@@ -85,8 +88,9 @@ lab-string-ok: <reason>
 ```
 
 The reason is what makes it a waiver; `lab-string-ok:` with nothing after it is
-not one. The second mechanism is `defaultAllowList`, for a file that cannot carry
-a comment. Every entry needs a reason and may only name the gate's own files
+not one. The `lint` job's own check accepts a waiver only on the matched line
+itself, with a reason that starts with a letter or a digit, so put it there. The second mechanism is `defaultAllowList`, for a file that cannot carry
+a comment. Every entry needs a reason and at least one class, and may only name the gate's own files
 (`internal/labstrings/`). It is empty.
 
 ### Adding a fleet value
