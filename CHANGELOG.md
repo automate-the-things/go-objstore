@@ -9,9 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - server: an `auth` section turns on mutual TLS (client certificates verified against `auth.client_ca`) and role-based access control on gRPC, REST, QUIC, MCP HTTP, MCP stdio and the Unix socket; identities are the certificate common name or `uid:N` of the local user; invalid or incomplete settings refuse to start; without `auth` behaviour is unchanged and each listener logs a warning; `rest.tls_cert`/`rest.tls_key` and `mcp.tls_cert`/`mcp.tls_key` serve TLS. See `docs/configuration/auth.md` (#216)
+- azure: without an account key in the credential handle, the backend takes an access token from the default credential chain of the Azure SDK and renews it before it ends; the endpoint must use https, and multipart upload still needs the account key (#428)
+- gcs: `Configure` and `NewManager` accept the JSON of a service account key as the secret of the credential handle; without it they use the application default credentials as before (#428)
 
 ### Changed
 
+- **Upgrade:** gcs: `gcs.NewManager` takes the credentials as a second argument; pass `common.Credentials{}` to keep the application default credentials (#428)
+- **Upgrade:** azure: a configuration without an account key no longer fails with `ErrAccountNotSet`; it uses the default credential chain, and fails when the chain gives no token (#428)
 - deps: the TypeScript, C#, Rust, Ruby and Python SDK dependencies move to newer releases (Ruby `google-protobuf >= 3.25, < 5.0`, Python `pytest-timeout >=2.4.0`, C# `Microsoft.Extensions.*` and `System.Text.Json` 10.0.15), and every `uses:` in `release.yml` is pinned by full commit SHA at its latest release; new majors taken include TypeScript `@types/node` 26, `@grpc/proto-loader` 0.8 and `google-protobuf` 4, and Rust `reqwest` 0.13, `thiserror` 2, `base64` 0.23, `wiremock` 0.6 and `testcontainers` 0.28; the .NET 11 packages and Rust `tonic`, `prost`, `tonic-build` and `rcgen` are held back (#214)
 - **Upgrade:** replication: a replication policy file that holds a `local` source or destination now fails to load at start, so replication stays off until `replication.allow_client_local_backends: true` is set or the policy is removed (#230)
 - build: every go.mod states go 1.27.4, toolchain go1.27.5; the devcontainer and integration images build on 1.27.5. Go 1.27.4 is the minimum version, for GO-2026-6859 in `net/http` (#233)
