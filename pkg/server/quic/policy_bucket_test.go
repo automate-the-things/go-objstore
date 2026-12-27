@@ -72,3 +72,34 @@ func TestPolicyRequests_RefuseBucket(t *testing.T) {
 		t.Errorf("empty bucket: status %d, body %s, want 201", w.Code, w.Body)
 	}
 }
+
+// TestPolicyRequests_RefuseMalformedQuery: a query that cannot be decoded could
+// name a bucket, so the request is refused and changes nothing.
+func TestPolicyRequests_RefuseMalformedQuery(t *testing.T) {
+	handler, storage := setupTestHandler(t)
+	if err := storage.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "a/", Retention: time.Nanosecond, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.PutWithContext(context.Background(), "a/1", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPost, "/policies", `{"id":"new","prefix":"","retention_seconds":60,"action":"delete"}`},
+		{http.MethodGet, "/policies", ""},
+		{http.MethodDelete, "/policies/p", ""},
+		{http.MethodPost, "/policies/apply", ""},
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path+"?bucket=%zz", strings.NewReader(tc.body)))
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "query") {
+			t.Errorf("%s %s: status %d, body %s, want 400 naming the query", tc.method, tc.path, w.Code, w.Body)
+		}
+	}
+	if got, err := storage.GetPolicies(); err != nil || len(got) != 1 || got[0].ID != "p" {
+		t.Errorf("policies = %+v, %v, want p alone", got, err)
+	}
+	if found, err := storage.Exists(context.Background(), "a/1"); err != nil || !found {
+		t.Errorf("a/1 exists = %v, %v, want it kept", found, err)
+	}
+}

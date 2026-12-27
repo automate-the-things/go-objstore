@@ -153,3 +153,58 @@ func TestRefusePolicyBucketRequest_RepeatedParameter(t *testing.T) {
 		}
 	}
 }
+
+// TestRefusePolicyBucketRequest_MalformedQuery: a query pair that cannot be
+// decoded is refused, since it could name a bucket.
+func TestRefusePolicyBucketRequest_MalformedQuery(t *testing.T) {
+	for _, query := range []string{"bucket=%zz", "bucket=photos%", "%zz=photos", "bucket=&bucket=%zz", "prefix=a;bucket=photos"} {
+		r, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "/policies/apply?"+query, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := RefusePolicyBucketRequest(r); !errors.Is(err, ErrPolicyQueryMalformed) {
+			t.Errorf("RefusePolicyBucketRequest(%q) = %v, want %v", query, err, ErrPolicyQueryMalformed)
+		}
+	}
+}
+
+// endlessSpaces is a body without an end. It counts the bytes that were read.
+type endlessSpaces struct{ read int }
+
+func (e *endlessSpaces) Read(p []byte) (int, error) {
+	if e.read > 4*maxPolicyRequestBody {
+		return 0, errors.New("read past every limit")
+	}
+	for i := range p {
+		p[i] = ' '
+	}
+	e.read += len(p)
+	return len(p), nil
+}
+
+// TestRefusePolicyBucketRequest_BodyLimit: the body is read up to a limit of
+// this package, and up to a lower one that the caller has set.
+func TestRefusePolicyBucketRequest_BodyLimit(t *testing.T) {
+	for _, tc := range []struct{ callerLimit, want int64 }{
+		{0, maxPolicyRequestBody},
+		{64, 64},
+		{2 * maxPolicyRequestBody, maxPolicyRequestBody},
+	} {
+		body := &endlessSpaces{}
+		r, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "/policies/apply", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.callerLimit > 0 {
+			r.Body = http.MaxBytesReader(nil, r.Body, tc.callerLimit)
+		}
+		err = RefusePolicyBucketRequest(r)
+		var tooLarge *http.MaxBytesError
+		if !errors.As(err, &tooLarge) || tooLarge.Limit != tc.want {
+			t.Errorf("caller limit %d: error %v, want a limit of %d", tc.callerLimit, err, tc.want)
+		}
+		if body.read > 2*maxPolicyRequestBody {
+			t.Errorf("caller limit %d: %d bytes were read", tc.callerLimit, body.read)
+		}
+	}
+}
