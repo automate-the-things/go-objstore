@@ -222,7 +222,7 @@ func TestArchive_DirectCallIsOrdered(t *testing.T) {
 
 // orderedPolicies is a manager that returns its policies in a fixed order.
 type orderedPolicies struct {
-	*LifecycleManager
+	common.LifecycleManager
 	order []common.LifecyclePolicy
 }
 
