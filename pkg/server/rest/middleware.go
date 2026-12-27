@@ -160,19 +160,18 @@ func ErrorHandlingMiddleware() gin.HandlerFunc {
 	}
 }
 
-// RequestSizeLimitMiddleware limits the maximum size of request bodies
+// RequestSizeLimitMiddleware limits the maximum size of request bodies, whatever
+// the method: a DELETE can have a body too.
 func RequestSizeLimitMiddleware(maxSize int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Only enforce for PUT/POST requests with bodies
-		if c.Request.Method == "PUT" || c.Request.Method == "POST" {
-			// Get Content-Length header if present
-			if c.Request.ContentLength > maxSize {
-				RespondWithError(c, 413, "Request entity too large")
-				c.Abort()
-				return
-			}
+		if c.Request.ContentLength > maxSize {
+			RespondWithError(c, 413, "Request entity too large")
+			c.Abort()
+			return
+		}
 
-			// Limit the reader to prevent excessive memory usage
+		// Limit the reader too: a chunked body has no Content-Length.
+		if c.Request.Body != nil {
 			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxSize)
 		}
 
