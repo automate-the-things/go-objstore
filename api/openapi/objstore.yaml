@@ -624,6 +624,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A policy with this ID exists already
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '500':
           description: Internal server error
           content:
@@ -705,10 +711,10 @@ paths:
       tags:
         - replication
       summary: Trigger replication
-      description: Manually trigger replication for a specific policy
+      description: Run one replication policy now, or every policy when the request names none
       operationId: triggerReplication
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -719,9 +725,15 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                $ref: '#/components/schemas/TriggerReplicationResponse'
         '400':
           description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Policy not found
           content:
             application/json:
               schema:
@@ -1023,7 +1035,9 @@ components:
       type: object
       required:
         - id
+        - source_backend
         - destination_backend
+        - check_interval_seconds
       properties:
         id:
           type: string
@@ -1031,24 +1045,83 @@ components:
           example: "replicate-to-backup"
         source_backend:
           type: string
-          description: Source backend name (empty = default backend)
-          example: "default"
+          description: Source backend type
+          example: "s3"
+        source_settings:
+          type: object
+          description: Source backend settings
+          additionalProperties:
+            type: string
+        source_prefix:
+          type: string
+          description: Replicate only the objects whose key starts with this prefix
+          example: "data/"
         destination_backend:
           type: string
-          description: Destination backend name
-          example: "backup"
+          description: Destination backend type
+          example: "gcs"
         destination_settings:
           type: object
           description: Destination backend settings
           additionalProperties:
             type: string
+        check_interval_seconds:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Time between two replication runs in seconds
+          example: 300
         enabled:
           type: boolean
           description: Whether the policy is active
-          default: true
+          default: false
+          example: true
+        replication_mode:
+          type: string
+          description: transparent decrypts at the source and encrypts again at the destination, opaque copies encrypted objects as they are
+          enum:
+            - transparent
+            - opaque
+          default: transparent
+        encryption:
+          $ref: '#/components/schemas/ReplicationEncryption'
+
+    ReplicationEncryption:
+      type: object
+      description: Encryption of each layer of a replication policy
+      properties:
+        backend:
+          $ref: '#/components/schemas/ReplicationEncryptionConfig'
+        source:
+          $ref: '#/components/schemas/ReplicationEncryptionConfig'
+        destination:
+          $ref: '#/components/schemas/ReplicationEncryptionConfig'
+
+    ReplicationEncryptionConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          description: Whether this layer encrypts
+          example: true
+        provider:
+          type: string
+          description: Encryption provider, "noop" or "custom"
+          example: "custom"
+        default_key:
+          type: string
+          description: Key ID of the provider
+          example: "backup-key"
 
     ReplicationPolicyResponse:
       type: object
+      required:
+        - id
+        - source_backend
+        - destination_backend
+        - check_interval_seconds
+        - enabled
+        - replication_mode
       properties:
         id:
           type: string
@@ -1056,16 +1129,52 @@ components:
           example: "replicate-to-backup"
         source_backend:
           type: string
-          example: "default"
+          description: Source backend type
+          example: "s3"
+        source_settings:
+          type: object
+          description: Source backend settings
+          additionalProperties:
+            type: string
+        source_prefix:
+          type: string
+          description: Prefix of the keys that are replicated
+          example: "data/"
         destination_backend:
           type: string
-          example: "backup"
+          description: Destination backend type
+          example: "gcs"
+        destination_settings:
+          type: object
+          description: Destination backend settings
+          additionalProperties:
+            type: string
+        check_interval_seconds:
+          type: integer
+          format: int64
+          description: Time between two replication runs in seconds
+          example: 300
+        last_sync_time:
+          type: string
+          format: date-time
+          description: Time of the last replication run; absent before the first one
+          example: "2025-11-05T10:00:00Z"
         enabled:
           type: boolean
+          description: Whether the policy is active
           example: true
+        replication_mode:
+          type: string
+          description: How encrypted objects are copied, "transparent" or "opaque"
+          example: "transparent"
+        encryption:
+          $ref: '#/components/schemas/ReplicationEncryption'
 
     ReplicationPolicyListResponse:
       type: object
+      required:
+        - policies
+        - count
       properties:
         policies:
           type: array
@@ -1073,38 +1182,142 @@ components:
             $ref: '#/components/schemas/ReplicationPolicyResponse'
         count:
           type: integer
+          description: Number of policies
           example: 1
 
     TriggerReplicationRequest:
       type: object
-      required:
-        - policy_id
       properties:
         policy_id:
           type: string
-          description: Replication policy ID to trigger
+          description: Replication policy to run; without it every policy runs
           example: "replicate-to-backup"
+        parallel:
+          type: boolean
+          description: Whether several workers copy the objects
+          default: false
+        worker_count:
+          type: integer
+          description: Number of workers of a parallel run; 0 is the default of the server
+          example: 4
+
+    TriggerReplicationResponse:
+      type: object
+      required:
+        - success
+        - result
+        - message
+      properties:
+        success:
+          type: boolean
+          example: true
+        result:
+          $ref: '#/components/schemas/ReplicationSyncResult'
+        message:
+          type: string
+          example: "Replication triggered successfully"
+
+    ReplicationSyncResult:
+      type: object
+      required:
+        - policy_id
+        - synced
+        - deleted
+        - failed
+        - bytes_total
+        - duration
+      properties:
+        policy_id:
+          type: string
+          description: Policy that ran, or "all"
+          example: "replicate-to-backup"
+        synced:
+          type: integer
+          description: Number of objects copied
+          example: 150
+        deleted:
+          type: integer
+          description: Number of objects deleted from the destination
+          example: 5
+        failed:
+          type: integer
+          description: Number of objects that failed
+          example: 2
+        bytes_total:
+          type: integer
+          format: int64
+          description: Number of bytes copied
+          example: 1048576
+        duration:
+          type: string
+          description: Duration of the run
+          example: "5.2s"
+        errors:
+          type: array
+          description: Errors of the run; absent when there are none
+          items:
+            type: string
 
     ReplicationStatusResponse:
       type: object
+      required:
+        - policy_id
+        - source_backend
+        - destination_backend
+        - enabled
+        - total_objects_synced
+        - total_objects_deleted
+        - total_bytes_synced
+        - total_errors
+        - average_sync_duration
+        - sync_count
       properties:
         policy_id:
           type: string
           example: "replicate-to-backup"
-        status:
+        source_backend:
           type: string
-          description: Current replication status
-          example: "completed"
-        objects_replicated:
+          description: Source backend type
+          example: "s3"
+        destination_backend:
+          type: string
+          description: Destination backend type
+          example: "gcs"
+        enabled:
+          type: boolean
+          description: Whether the policy is active
+          example: true
+        total_objects_synced:
           type: integer
-          description: Number of objects replicated in the last run
-          example: 42
-        last_run:
+          format: int64
+          description: Number of objects copied in all runs
+          example: 1500
+        total_objects_deleted:
+          type: integer
+          format: int64
+          description: Number of objects deleted from the destination in all runs
+          example: 50
+        total_bytes_synced:
+          type: integer
+          format: int64
+          description: Number of bytes copied in all runs
+          example: 10485760
+        total_errors:
+          type: integer
+          format: int64
+          description: Number of errors in all runs
+          example: 3
+        last_sync_time:
           type: string
           format: date-time
-          description: Timestamp of the last replication run
+          description: Time of the last replication run; absent before the first one
           example: "2025-11-05T10:00:00Z"
-        error:
+        average_sync_duration:
           type: string
-          description: Error message from the last run, if any
-          example: ""
+          description: Average duration of a run
+          example: "2.5s"
+        sync_count:
+          type: integer
+          format: int64
+          description: Number of runs
+          example: 100

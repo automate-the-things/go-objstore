@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/tools/go/packages"
 )
@@ -47,22 +48,47 @@ const (
 // goModules are the directories of the modules whose API is listed.
 var goModules = []string{".", "api/sdks/go", "backup"}
 
+// releaseTargets are the platforms that release.yml builds for, as GOOS/GOARCH.
+var releaseTargets = []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64"}
+
 // GoAPI returns the exported Go API of the modules under root, one sorted
-// line per package, symbol, field and method. A value equal to version is written as
-// VERSION, so a release changes no line.
+// line per package, symbol, field and method. A line that not every release
+// target has ends with the targets that have it; see markTargets. A value equal
+// to version is written as VERSION, so a release changes no line.
 //
-// The packages are type-checked from source for linux/amd64 without cgo, so
-// the list is the same on every machine. A dependency that is not in the
-// module cache is downloaded as in any build, and go.sum fixes its content.
+// The packages are type-checked from source for each release target without
+// cgo, so the list is the same on every machine. A dependency that is not in
+// the module cache is downloaded as in any build, and go.sum fixes its content.
 func GoAPI(root, version string) ([]string, error) {
-	pkgs, err := loadPackages(root)
-	if err != nil {
-		return nil, err
+	files := &parsedFiles{fset: token.NewFileSet()}
+	lists := make([][]string, len(releaseTargets))
+	errs := make([]error, len(releaseTargets))
+	var wg sync.WaitGroup
+	for i, target := range releaseTargets {
+		wg.Go(func() { lists[i], errs[i] = targetAPI(root, version, target, files) })
 	}
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			// An error of a file that every target has is the same in all.
+			return nil, fmt.Errorf("%s: %w", releaseTargets[i], err)
+		}
+	}
+	return markTargets(releaseTargets, lists), nil
+}
+
+// targetAPI returns the exported Go API for one release target.
+func targetAPI(root, version, target string, files *parsedFiles) ([]string, error) {
 	s := newSnapshot(version)
-	for _, p := range pkgs {
-		if p.Name != "main" && isPublic(p.PkgPath) {
-			s.addPackage(p.Types)
+	for _, module := range goModules {
+		pkgs, err := loadPackages(filepath.Join(root, module), target, files)
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range pkgs {
+			if p.Name != "main" && isPublic(p.PkgPath) {
+				s.addPackage(p.Types)
+			}
 		}
 	}
 	return s.sorted(), nil
@@ -79,39 +105,59 @@ func GoAPIGuard(root string) (Guard, error) {
 	if err != nil {
 		return Guard{}, err
 	}
-	return LineGuard("exported Go API", GoAPIFile, lines), nil
-}
-
-// loadPackages loads the packages of every module, each with its own go.mod
-// alone. A workspace of the modules has a larger module graph than any of them,
-// so it needs modules that "go mod download" in each of them does not fetch.
-func loadPackages(root string) ([]*packages.Package, error) {
-	var all []*packages.Package
-	for _, module := range goModules {
-		dir := filepath.Join(root, module)
-		// Without its go.mod, the directory would count as a part of the
-		// module above it.
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+	g := LineGuard("exported Go API", GoAPIFile, lines)
+	g.Compare = func(committed []byte) (Difference, error) {
+		old, err := parseLines(string(committed))
+		if err != nil {
 			return nil, err
 		}
-		pkgs, err := packages.Load(&packages.Config{
-			Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-				packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes,
-			Dir: dir,
-			Env: append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off",
-				"GOPACKAGESDRIVER=off"),
-			BuildFlags: []string{"-mod=readonly", "-tags=" + goAPITags},
-			ParseFile:  parseDeclarations,
-		}, "./...")
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", dir, err)
-		}
-		if err := loadErrors(pkgs); err != nil {
-			return nil, fmt.Errorf("%s: %w", dir, err)
-		}
-		all = append(all, pkgs...)
+		return compareTargets(old, lines), nil
 	}
-	return all, nil
+	return g, nil
+}
+
+// loadPackages loads the packages of the module in dir for one release target,
+// with the go.mod of the module alone. A workspace of the modules has a larger
+// module graph than any of them, so it needs modules that "go mod download" in
+// each of them does not fetch.
+func loadPackages(dir, target string, files *parsedFiles) ([]*packages.Package, error) {
+	// Without its go.mod, the directory would count as a part of the module
+	// above it.
+	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+		return nil, err
+	}
+	goos, goarch, _ := strings.Cut(target, "/")
+	pkgs, err := packages.Load(&packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
+			packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes,
+		Dir: dir,
+		Env: append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0", "GOWORK=off",
+			"GOPACKAGESDRIVER=off"),
+		BuildFlags: []string{"-mod=readonly", "-tags=" + goAPITags},
+		Fset:       files.fset,
+		ParseFile:  files.parse,
+	}, "./...")
+	if err == nil {
+		err = loadErrors(pkgs)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", dir, err)
+	}
+	return pkgs, nil
+}
+
+// parsedFiles holds each source file once for all targets and modules, which
+// share most of them. The type checker only reads a parsed file.
+type parsedFiles struct {
+	fset   *token.FileSet
+	byName sync.Map // file name to func() (*ast.File, error)
+}
+
+func (p *parsedFiles) parse(_ *token.FileSet, name string, src []byte) (*ast.File, error) {
+	parse, _ := p.byName.LoadOrStore(name, sync.OnceValues(func() (*ast.File, error) {
+		return parseDeclarations(p.fset, name, src)
+	}))
+	return parse.(func() (*ast.File, error))()
 }
 
 // parseDeclarations parses a file without its function bodies, which are no
@@ -247,9 +293,6 @@ func (s *snapshot) addType(named *types.Named) {
 	s.addMethods(symbol, named)
 }
 
-// isComparable reports whether == and map keys accept a value of the type. One
-// unexported field can end that. A generic type counts as comparable when it is
-// with comparable type arguments.
 // positional returns the field names of a struct in their order when another
 // package can write a literal of it without them, such as Pair{1, 2}, and nil
 // when an unexported field prevents that. Two fields that change places
@@ -265,6 +308,9 @@ func positional(u *types.Struct) []string {
 	return names
 }
 
+// isComparable reports whether == and map keys accept a value of the type. One
+// unexported field can end that. A generic type counts as comparable when it is
+// with comparable type arguments.
 func isComparable(named *types.Named) bool {
 	n := named.TypeParams().Len()
 	if n == 0 {
