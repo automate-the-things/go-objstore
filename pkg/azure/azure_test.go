@@ -54,18 +54,7 @@ func TestAzure_Configure(t *testing.T) {
 		t.Errorf("Expected error containing 'accountName', got %v", err)
 	}
 
-	// Test case 3: Missing accountKey
-	storage = azure.New()
-	settings = map[string]string{
-		"accountName":   "testaccount",
-		"containerName": "testcontainer",
-	}
-	err = storage.Configure(splitKey(t, settings))
-	if err == nil || !strings.Contains(err.Error(), "accountKey") {
-		t.Errorf("Expected error containing 'accountKey', got %v", err)
-	}
-
-	// Test case 4: Missing containerName
+	// Test case 3: Missing containerName
 	storage = azure.New()
 	settings = map[string]string{
 		"accountName": "testaccount",

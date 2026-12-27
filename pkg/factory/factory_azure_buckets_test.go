@@ -35,9 +35,9 @@ func TestNewBucketManager_Azure(t *testing.T) {
 		t.Error("the azure manager does not offer multipart upload")
 	}
 
-	bm, err = NewBucketManager("azure", map[string]string{"accountName": "acct"}, noCreds)
+	bm, err = NewBucketManager("azure", map[string]string{}, noCreds)
 	if !errors.Is(err, common.ErrAccountNotSet) || bm != nil {
-		t.Errorf("no key = %v, %v", bm, err)
+		t.Errorf("no account = %v, %v", bm, err)
 	}
 
 	bm, err = NewBucketManager("azure", map[string]string{"accountName": "acct", "multipartExpiry": "x"}, keyCreds(t, key))

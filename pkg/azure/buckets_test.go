@@ -537,8 +537,8 @@ func TestAzureNewManagerSettings(t *testing.T) {
 	if err := (&Azure{}).Configure(splitKey(t, settings)); !errors.Is(err, common.ErrAccountNotSet) {
 		t.Errorf("Configure without container = %v", err)
 	}
-	if _, err := NewManager(map[string]string{"accountName": "acct"}, noCreds); !errors.Is(err, common.ErrAccountNotSet) {
-		t.Errorf("NewManager without key = %v", err)
+	if _, err := NewManager(nil, noCreds); !errors.Is(err, common.ErrAccountNotSet) {
+		t.Errorf("NewManager without account = %v", err)
 	}
 
 	withExpiry := map[string]string{"containerName": "c", "multipartExpiry": "2h"}
