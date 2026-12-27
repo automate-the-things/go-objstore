@@ -703,7 +703,20 @@ func (p *pythonReader) exports() {
 				name.end("an import")
 				p.add("%s export", exported)
 			}
-		case l.peek() == "__all__" || l.peek() == "__version__":
+		case l.accept("__all__"):
+			// `from package import *` takes exactly these names.
+			l.expect("=", "the export list")
+			names := l.group("the export list")
+			l.end("the export list")
+			for _, name := range l.split(names, ",") {
+				value := name.next()
+				if !strings.HasPrefix(value, `"`) && !strings.HasPrefix(value, "'") {
+					name.fail("a name in the export list")
+				}
+				name.end("the export list")
+				p.add("%s listed", strings.Trim(value, `"'`))
+			}
+		case l.peek() == "__version__":
 		default:
 			l.fail("an export")
 		}
@@ -1923,7 +1936,14 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			if !slices.Contains([]string{"get", "set", "init"}, accessor) {
 				sdkFail(r.file, 0, "unknown accessor %q of %s.%s", accessor, owner, name)
 			}
-			c.add(public && !limits[keywordPrivate] && !limits["internal"], owner+"."+name, accessor, "")
+			// `protected` narrows the accessor to derived classes, also next to
+			// `internal`; `private protected` leaves it to this assembly.
+			protected := limits[keywordProtected] && !limits[keywordPrivate]
+			visible := protected || !limits[keywordPrivate] && !limits["internal"]
+			if protected {
+				accessor = keywordProtected + "-" + accessor
+			}
+			c.add(public && visible, owner+"."+name, accessor, "")
 			in.skip()
 		}
 		if r.accept("=") {

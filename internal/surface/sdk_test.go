@@ -99,6 +99,7 @@ func TestSDKChanges(t *testing.T) {
 		{"python", "renamed method", "objstore/mcp_client.py", "def exists(", "def has(", "mcp_client.McpClient.exists method"},
 		{"python", "removed export", "objstore/__init__.py", "from objstore.unix_client import UnixClient\n", "", "UnixClient export"},
 		{"python", "added method", "objstore/rest_client.py", "    def close(self)", "    def ping(self) -> None:\n        pass\n\n    def close(self)", ""},
+		{"python", "removed from the export list", "objstore/__init__.py", "    \"UnixClient\",\n", "", "UnixClient listed"},
 		{"ruby", "renamed keyword", "lib/objstore/client.rb", "def list(prefix: nil", "def list(start: nil", "ObjectStore.Client.list.prefix: keyword-parameter"},
 		{"ruby", "removed attribute", "lib/objstore/models.rb", ":content_encoding, ", "", "ObjectStore.Models.Metadata.content_encoding reader"},
 		{"ruby", "added method", "lib/objstore/client.rb", "    def close\n", "    def ping\n    end\n\n    def close\n", ""},
@@ -118,6 +119,7 @@ func TestSDKChanges(t *testing.T) {
 			"public McpClient(string url", "required-parameter baseUrl",
 		},
 		{"csharp", "hidden class", "Models/ObjectInfo.cs", "public class", "internal class", "ObjStore.SDK.Models.ObjectInfo class"},
+		{"csharp", "narrowed setter", "Models/ObjectInfo.cs", "Key { get; set; }", "Key { get; protected set; }", "ObjectInfo.Key set"},
 		{"csharp", "added property", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public int Added { get; set; }", ""},
 	} {
 		t.Run(tc.sdk+", "+tc.name, func(t *testing.T) {
