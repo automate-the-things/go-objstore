@@ -1,6 +1,6 @@
 # Facade: Engineering
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Contract of the `pkg/objstore` facade, the entry point for applications and the only way the servers reach storage. It validates every key, routes a call to a named backend and classifies errors. Design is in [architecture.md](architecture.md).
@@ -29,6 +29,8 @@ err := objstore.Initialize(&objstore.FacadeConfig{
 | `Backends` | Ready `common.Storage` values, such as an encrypted wrapper. One replaces a `BackendConfigs` entry of the same name. |
 | `DefaultBackend` | Backend used when a call names none. Always set it: when it is empty, the choice is arbitrary. |
 
+`Initialize` does not check the backend names. A name that breaks the [backend name rule](#validation) can be reached only as the default backend.
+
 `Initialize` takes effect once per process (`sync.Once`). Later calls return the first result. A failure wraps `ErrInitializationFailed`, and the facade stays uninitialized until `Reset`, which is for tests. Initialization fails for a nil config, no backends, a backend that cannot be created, or a default backend that is not registered.
 
 ## Name a backend
@@ -54,7 +56,7 @@ Calls that act on a backend rather than one object take the backend name as an a
 | Replication | `EnableReplication`, `GetReplicationManager` ([replication](../replication/README.md)) |
 | Facade | `Initialize`, `IsInitialized`, `Reset`, `Backend`, `DefaultBackend`, `Backends` |
 
-`Put`, `Get`, `Delete` and `List` take a plain key or prefix on the default backend. `ListWithOptions(ctx, backendName, *common.ListOptions)` and the policy functions take a backend name. `GetReplicationManager` and `EnableReplication` need a backend that supports replication.
+`Put`, `Get`, `Delete` and `List` take a plain key or prefix on the default backend; a `backend:key` reference fails there as an invalid key. `ListWithOptions(ctx, backendName, *common.ListOptions)` and the policy functions take a backend name. `GetReplicationManager` and `EnableReplication` need a backend that supports replication: `local`, `s3`, `gcs` or `azure`.
 
 ```go
 if err := objstore.PutWithContext(ctx, "cloud:reports/q1.pdf", file); err != nil {
@@ -98,17 +100,30 @@ Keys, prefixes, backend names and metadata are validated before the backend is c
 | `ErrNoDefaultBackend` | No default backend is set. A successful `Initialize` always sets one. |
 | `ErrBackendNotFound` | A named backend is not registered (wrapped, so test with `errors.Is`). |
 | `common.ErrReplicationNotSupported` | `GetReplicationManager` on a backend without replication support, or before `EnableReplication`. |
-| Wrapped validation errors (`invalid key`, `invalid key reference`, `invalid prefix`, `invalid backend name`, `invalid metadata`) | Input rejected before the backend is called. |
+| Wrapped validation errors (`invalid key`, `invalid key reference`, `invalid prefix`, `invalid policy prefix`, `invalid backend name`, `invalid metadata`) | Input rejected before the backend is called. They match `common.ErrInvalidArgument`. |
+| `backend does not support setting replication manager` | `EnableReplication` on a backend without replication support. The error has no sentinel. |
+
+Input is validated first, so an invalid key fails with its validation error also before `Initialize`.
 
 Backend errors match the sentinels in `pkg/common` with `errors.Is`.
 
 ## Configuration
 
-Backend `Settings` keys per type: [Storage backends](../backends/user.md#settings). Replication defaults: policy file `.replication-policies.json`, interval 5 minutes, no-op logger and audit logger when unset; background sync runs only when `RunInBackground` is set.
+Backend `Settings` keys per type: [Storage backends](../backends/user.md#settings). 
+`EnableReplication` takes a `ReplicationConfig`; nil means all defaults:
+
+| Field | Default |
+|---|---|
+| `PolicyFilePath` | `.replication-policies.json` in the working directory |
+| `Interval` | 5 minutes |
+| `Logger`, `AuditLog` | No-op |
+| `CredentialProvider` | None: the default credential chain of each provider |
+| `AllowClientLocalBackends` | `false`: a policy whose source or destination takes a filesystem path, such as `local`, fails with `replication.ErrClientLocalBackend` |
+| `RunInBackground` | `false`: start each sync yourself. When `true`, the sync loop runs until the process ends; `Reset` does not stop it. |
 
 ## Test strategy
 
-Unit tests sit beside the code in `pkg/objstore`; `facade_integration_test.go` drives real backends. In the `Makefile`, `test-servers` covers the servers and `integration-test-cli` the CLI. Call `Reset` between tests.
+Unit tests sit beside the code in `pkg/objstore`; `facade_integration_test.go` drives the facade over `local` backends. In the `Makefile`, `test-servers` covers the servers and `integration-test-cli` the CLI; both need Docker. Call `Reset` between tests.
 
 ## Observability
 
