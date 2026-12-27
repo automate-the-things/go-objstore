@@ -29,6 +29,36 @@ import (
 // TestLinkStopsWithContext: a put whose link finds the name taken, and then
 // free again, makes no second attempt once its context is done. Neither an
 // object nor a temporary file stays.
+// TestPutIfAbsentCancelledBeforeLink: a create whose context ends after its body
+// is written, and before the first link, publishes nothing. No temporary file
+// stays, and a later create takes the key.
+func TestPutIfAbsentCancelledBeforeLink(t *testing.T) {
+	dir := t.TempDir()
+	l := newConfigured(t, dir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reached := false
+	l.beforePublish = func() {
+		reached = true
+		cancel()
+	}
+	err := l.PutIfAbsent(ctx, condKey, strings.NewReader("new"), textMeta("text/new"))
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("PutIfAbsent = %v, want %v", err, context.Canceled)
+	}
+	if !reached {
+		t.Error("the hook before the link did not run")
+	}
+	conditionaltest.RequireAbsent(t, l, condKey)
+	requireFiles(t, dir)
+
+	l.beforePublish = nil
+	if err := l.PutIfAbsent(context.Background(), condKey, strings.NewReader("later"), textMeta("text/later")); err != nil {
+		t.Fatalf("PutIfAbsent with a new context: %v", err)
+	}
+	conditionaltest.RequireObject(t, l, condKey, "later", "text/later")
+}
+
 func TestLinkStopsWithContext(t *testing.T) {
 	for name, put := range map[string]func(ctx context.Context, l *Local) error{
 		"PutIfAbsent": func(ctx context.Context, l *Local) error {
