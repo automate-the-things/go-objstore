@@ -16,7 +16,7 @@ Run every command from the repository root.
 | SDK unit | Docker, for each `make test-sdk-<language>` too | `make test-sdks` |
 | SDK integration | Docker | `make integration-test-sdks` |
 | Cross-protocol conformance | Go | `make conformance-test` |
-| SDK smoke over MCP and Unix | Go. Python, Ruby, TypeScript and C# are skipped when their tools are missing: `pytest`, `rspec`, `api/sdks/typescript/node_modules` and the .NET 9 SDK. The Rust one is not included; run `cargo run --example e2e_smoke` in `api/sdks/rust` | `make sdk-smoke` |
+| SDK smoke over MCP and Unix | Go. Python, Ruby, TypeScript and C# are skipped when their tools are missing: `pytest`, `rspec` through `bundle`, `npx` with `api/sdks/typescript/node_modules`, and the .NET 9 SDK. The Rust one is not included; run `cargo run --example e2e_smoke` in `api/sdks/rust` | `make sdk-smoke` |
 | Benchmarks | Go | `make bench` |
 
 ## Unit tests
@@ -42,7 +42,7 @@ go test -v -tags=awss3 ./pkg/s3
 | Target | What it does |
 |---|---|
 | `make coverage` | Runs `test-unit` and fails when total coverage is below `COVERAGE_THRESHOLD` (default 89 percent) |
-| `make coverage-check` | Prints coverage for each package under `pkg` and names those below 90 percent. It does not fail on them |
+| `make coverage-check` | Prints coverage for each package under `pkg` and names those below 90 percent. It does not fail on them, and it does not report a failed test: a package that does not build shows 0.0 |
 | `make coverage-report` | Runs `make test` and prints coverage for each function. Adds `coverage/integration.out` when that file exists |
 
 ## Integration tests with emulators
@@ -70,6 +70,8 @@ The compose files set the environment of the tests:
 | `s3` | `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ENDPOINT` |
 | `azure` | `AZURE_ENDPOINT` |
 | `gcs` | `STORAGE_EMULATOR_HOST` |
+
+The tests create their bucket or container at the address in `S3_ENDPOINT` or `AZURE_ENDPOINT`, but the storage under test always uses the address in the table of suites. So another value does not point a suite at another server.
 
 The [integration suite page](../test/integration/README.md) lists the files, tests and server settings.
 
@@ -108,11 +110,15 @@ this prefix. With another one, for example `https://github.com/`, git would look
 for the modules at a wrong path, so `make stage-gomodauth-secret`, which these
 targets run first, stops and leaves no staged secret.
 
+`make test-servers` does not stage the credential and does not read `MODULE_ENV_FILE`.
+Its images get a key only when `GOMODAUTH_ENV` names a file that holds the value of
+`GIT_CONFIG_KEY_0` and nothing else.
+
 ## Real cloud tests
 
 These tests create real resources and can cost money.
 
-> **Warning:** the tests delete the objects under `test/` and then delete the bucket or container, even when it existed before. On Azure this deletes every blob in the container. Never name a bucket or container that is in use.
+> **Warning:** the tests delete the objects under `test/` and then delete the bucket or container, even when it existed before. On Azure this deletes every blob in the container. S3 and GCS keep a bucket that still holds other objects. The tests report no error of this cleanup, so check afterwards that nothing is left. Never name a bucket or container that is in use.
 
 ```bash
 # AWS, with the default AWS credential chain
@@ -156,7 +162,7 @@ The targets set `OBJSTORE_TEST_REAL_S3`, `OBJSTORE_TEST_REAL_GCS` and `OBJSTORE_
 
 Real cloud tests need the backend tag too, for example `-tags=cloud_integration,awss3`.
 
-`GO_BUILD_TAGS` holds the tags that make passes to Go. It defaults to `local` and every backend tag. Override it on the command line:
+`GO_BUILD_TAGS` holds the tags that make passes to Go. It defaults to `local` and every backend tag. A value in the environment replaces the default too. Override it on the command line:
 
 ```bash
 make build GO_BUILD_TAGS="local awss3"
