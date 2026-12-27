@@ -31,6 +31,12 @@ type StoreFactory func(t *testing.T) common.Storage
 // maxPages stops a listing whose token never reaches the end.
 const maxPages = 100
 
+// The keys below the common prefix "d/" of the key-token cases.
+const (
+	prefixKey1 = "d/1"
+	prefixKey2 = "d/2"
+)
+
 func fill(t *testing.T, newStore StoreFactory, keys ...string) common.Storage {
 	t.Helper()
 	s := newStore(t)
@@ -203,7 +209,7 @@ func runKeyTokens(t *testing.T, newStore StoreFactory) {
 	}
 
 	// U+FF5E sorts before U+1F600 in UTF-8 and after it in UTF-16.
-	names := []string{"b", "d/", "d/1", "d/2", "e", "z", "\u00e9", "\uff5e/x", "\U0001f600"}
+	names := []string{"b", "d/", prefixKey1, prefixKey2, "e", "z", "\u00e9", "\uff5e/x", "\U0001f600"}
 	stored := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == "d/" })
 	entries := []string{"b", "d/", "e", "z", "\u00e9", "\uff5e/", "\U0001f600"}
 
@@ -219,7 +225,7 @@ func runKeyTokens(t *testing.T, newStore StoreFactory) {
 		{"an entry with a suffix", "b\x00"},
 		{"the start of an entry", "d"},
 		{"a common prefix", "d/"},
-		{"a key below a common prefix", "d/1"},
+		{"a key below a common prefix", prefixKey1},
 		{"no key, below a common prefix", "d/1x"},
 		{"after every key below a common prefix", "d/~"},
 		{"the first name after a common prefix", "d0"},
@@ -251,10 +257,10 @@ func runKeyTokens(t *testing.T, newStore StoreFactory) {
 			token string
 			want  []string
 		}{
-			{"a", []string{"d/1", "d/2"}},
-			{"d", []string{"d/1", "d/2"}},
-			{"d/1", []string{"d/2"}},
-			{"d/2", nil},
+			{"a", []string{prefixKey1, prefixKey2}},
+			{"d", []string{prefixKey1, prefixKey2}},
+			{prefixKey1, []string{prefixKey2}},
+			{prefixKey2, nil},
 			{"e", nil},
 		} {
 			opts := common.ListOptions{Prefix: "d/", Delimiter: "/", ContinueFrom: tt.token, MaxResults: 1}
