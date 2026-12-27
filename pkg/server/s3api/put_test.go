@@ -142,7 +142,6 @@ func TestPutIfNoneMatchIsRefused(t *testing.T) {
 	}
 }
 
-// putStore does with a put what the test sets.
 func TestPutMetadata(t *testing.T) {
 	eachManager(t, func(t *testing.T, m common.BucketManager) {
 		store := openBucket(t, m)
@@ -170,6 +169,7 @@ func TestPutMetadata(t *testing.T) {
 	})
 }
 
+// putStore does with a put what the test sets.
 type putStore struct {
 	common.Storage
 	put func(body io.Reader) error
