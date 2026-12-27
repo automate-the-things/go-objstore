@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -696,15 +697,26 @@ func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 	return nil
 }
 
+// errStoreMoved reports a store whose path no longer leads to the directory the
+// store has open, so nobody can say what that directory is in.
+var errStoreMoved = fmt.Errorf("%w: the path of the store leads to another directory than the one it has open", common.ErrUnavailable)
+
 // IsStoreInside reports whether the directory that holds the objects of this
 // store is somewhere below the directory that dir describes. It is false for
 // that directory itself, which IsStoreDirectory reports, and for a store whose
 // directory cannot be opened. Links in the path of the store are followed first,
 // so the answer is about the place of the objects and not about the name the
-// store was opened by.
+// store was opened by. When the path leads to another directory by now, as after
+// a change of a link in it, the error is errStoreMoved: the objects still go to
+// the directory that was opened.
 func (l *Local) IsStoreInside(dir fs.FileInfo) (bool, error) {
-	if _, err := l.fsRoot(); err != nil {
+	root, err := l.fsRoot()
+	if err != nil {
 		return false, nil //nolint:nilerr // without a directory it is in none
+	}
+	opened, err := root.Stat(".")
+	if err != nil {
+		return false, err
 	}
 	path, err := filepath.Abs(l.GetPath())
 	if err != nil {
@@ -712,6 +724,13 @@ func (l *Local) IsStoreInside(dir fs.FileInfo) (bool, error) {
 	}
 	if path, err = filepath.EvalSymlinks(path); err != nil {
 		return false, err
+	}
+	named, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	if !os.SameFile(named, opened) {
+		return false, errStoreMoved
 	}
 	for parent := filepath.Dir(path); parent != path; parent = filepath.Dir(path) {
 		path = parent
@@ -838,7 +857,8 @@ func (c *contextReader) Read(p []byte) (int, error) {
 
 // ArchiveIfUnmodified moves key to destination if its LastModified still
 // equals lastModified: it copies the object with its metadata to the store's
-// own prefix at the destination, <archive ID>/<key>, reads the copy back, and
+// own prefix at the destination, <archive ID>/<key> or for a long key the name
+// archiveName tells, reads the copy back, and
 // removes the object only when both have the same SHA-256 and the destination
 // still has the content type, the content encoding and the custom metadata. A
 // destination that cannot store metadata and give it back takes only objects
@@ -897,8 +917,43 @@ var (
 	errNoArchiveID = errors.New("the file does not hold an archive ID")
 )
 
+const (
+	// longKeyMarker starts the last part of the name of a copy whose key is not
+	// in its name. The SHA-256 of the key follows, in hexadecimal.
+	longKeyMarker = "long-key-sha256-"
+	// longKeyEntry is the custom entry of such a copy that holds the key. It is
+	// base64, since a key may have characters that no metadata value may have
+	// and that some destinations change.
+	longKeyEntry = "archived_key_base64"
+)
+
+// archivedByDigest reports whether the copy of key gets the digest of key in its
+// name in place of key. That is so when the archive ID and key are longer
+// together than a key may be, and for each key that starts like such a name, so
+// that no key can have the name of the copy of another.
+func archivedByDigest(key string) bool {
+	return archiveIDLength+len("/")+len(key) > common.MaxKeyLength ||
+		strings.HasPrefix(strings.Map(foldToASCII, key), longKeyMarker)
+}
+
+// nameKey adds the entry with key to the metadata of a copy that does not have
+// key in its name. An object that has another value under that name already is
+// not archived, since one of the two would be lost: the error wraps
+// errArchiveMetadata.
+func nameKey(metadata *common.Metadata, key string) error {
+	value := base64.StdEncoding.EncodeToString([]byte(key))
+	for entry, own := range metadata.Custom {
+		// Some destinations take names that differ in case for one.
+		if strings.EqualFold(entry, longKeyEntry) && own != value {
+			return fmt.Errorf("%w: %s: the entry %q of the object is needed for its key", errArchiveMetadata, key, entry)
+		}
+	}
+	metadata.Custom[longKeyEntry] = value
+	return nil
+}
+
 // archiveName returns the name at a destination of the copy of key: the store's
-// archive ID, "/" and key. Stores that archive equal keys to one destination
+// archive ID, "/" and key, or the digest of key for archivedByDigest. Stores that archive equal keys to one destination
 // so never replace one another's copies. The ID is made when the store has
 // none. The file is read on every call, so the stores on one directory always
 // agree. The caller holds the archive lock, which orders the making.
@@ -910,6 +965,9 @@ func (l *Local) archiveName(key string) (string, error) {
 	if err != nil {
 		// The cause is in the message only: it says nothing about the object.
 		return "", fmt.Errorf("%w: %s: %v", errArchivePrefix, archiveIDName, err)
+	}
+	if archivedByDigest(key) {
+		return fmt.Sprintf("%s/%s%x", id, longKeyMarker, sha256.Sum256([]byte(key))), nil
 	}
 	return id + "/" + key, nil
 }
@@ -1065,13 +1123,19 @@ func (keptOpen) Close() error { return nil }
 // copyRevision sends the open file and its metadata to destination under name,
 // reads the copy back and compares the SHA-256 of both and the metadata.
 // metadata is that of the source: the file is read with the key it records, and
-// the entries about that key do not go to the destination.
+// the entries about that key do not go to the destination. A copy named by the
+// digest of the key gets the key as an entry, see nameKey.
 // Its errors name the object by its key. It leaves the file open.
 func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
 	recorded := metadata
 	metadata = archivedMetadata(recorded)
+	if archivedByDigest(key) {
+		if err := nameKey(metadata, key); err != nil {
+			return err
+		}
+	}
 	if hasMetadata(metadata) && (!writes || !reads) {
 		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
 			errArchiveMetadata, key, destination)

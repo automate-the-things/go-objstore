@@ -267,6 +267,12 @@ This holds for the scheduled pass of the local backend, for `ApplyPolicies` and 
 
 The copy goes below the store's own prefix at the destination. Its name is `<archive ID>/<key>`, for example `I2MOO5BDZY5M2NRZYHQ7QXY34D/logs/app.log`. So several stores may archive to one destination, and none replaces the copy of another.
 
+A key has at most 1024 bytes, so a key of more than 997 bytes does not fit behind the prefix. Its copy has the name `<archive ID>/long-key-sha256-<digest>`. The digest is the SHA-256 of the key, in hexadecimal. A key that itself starts with `long-key-sha256-`, in upper or lower case, gets such a name too.
+
+- To find the copy of a known key, compute the digest: `printf %s "$key" | sha256sum`.
+- To find the key of a copy, read its custom metadata. The entry `archived_key_base64` holds the full key in base64. Only copies with a digest in their name have it.
+- The destination must store metadata and give it back. If it cannot, such an object is not archived and stays. An object that already has another value in an entry of that name stays too.
+
 - The archive ID is made at the store's first archive. It is kept in the file `.tmp-objstore-archive-id` in the store directory. All stores and processes on that directory use it. In a multi-bucket store each bucket has its own.
 - If you copy a store directory and put the copy into service beside the original, first remove this file from the copy. If you do not, both stores archive below the same prefix, and one can replace the copies of the other.
 - A store whose file is removed archives below a new prefix. The copies below the old prefix stay where they are.
@@ -282,7 +288,7 @@ What follows from this:
 - The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - A pass does not copy an object with custom metadata to a destination that cannot store metadata and give it back, and the object stays. The metadata would be lost with the source. The ID of the key of an object of the client-side encryption is custom metadata too. The objects of the policy without custom metadata are archived. The scheduled pass logs one warning for each such policy. A direct `Archive` keeps the source, so it refuses only an object with a key ID.
 - The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
-- The destination must not be the store itself. A pass and a direct `Archive` refuse a destination that is the same store or another `local` store on the same directory, and the objects stay. The scheduled pass leaves the policy out and logs one warning. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
+- The destination must not be the store itself. A pass and a direct `Archive` refuse a destination that is the same store or another `local` store on the same directory or below it, and the objects stay. They also refuse a `local` store whose path now leads to another directory than the one it opened, for example after a change of a symbolic link. Open that store again to archive to it. The scheduled pass leaves the policy out and logs one warning. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
 - The destination holds one copy for a key of a store below its prefix: the last revision archived.
 
