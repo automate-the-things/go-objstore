@@ -386,10 +386,7 @@ func (c *QUICClient) Archive(ctx context.Context, key, destinationType string, d
 
 // AddPolicy adds a lifecycle policy
 func (c *QUICClient) AddPolicy(ctx context.Context, policy common.LifecyclePolicy) error {
-	// No wire message carries the ProviderOnly mark. The server refuses to
-	// replace a rule that has it, but it cannot see that a new policy lost
-	// the conditions of another rule, so a marked policy is not sent.
-	if err := policy.ValidateWritable(); err != nil {
+	if err := policy.ValidateRetention(); err != nil {
 		return err
 	}
 	if err := requireWholeSeconds(policy.Retention); err != nil {

@@ -289,7 +289,7 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != lifecycleActionArchive {
 		return common.ErrInvalidPolicy
 	}
-	if err := policy.ValidateWritable(); err != nil {
+	if err := policy.ValidateRetention(); err != nil {
 		return err
 	}
 
@@ -316,14 +316,14 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if attrs.Lifecycle.Rules != nil {
 		for i := range attrs.Lifecycle.Rules {
 			rule := &attrs.Lifecycle.Rules[i]
-			current, known := rulePolicy(i, rule)
+			current, whole, known := rulePolicy(i, rule)
 			// Skip rules with the same name/condition prefix (our policy ID goes in condition)
 			same := rulePrefix(rule) == policy.Prefix &&
 				rule.Condition.AgeInDays == days
 			// A policy that comes back with the ID or the condition of a rule
 			// it does not state in full would replace that rule or stand
 			// beside it, without the rule's other conditions.
-			if current.ProviderOnly && (same || current.ID == policy.ID) {
+			if known && !whole && (same || current.ID == policy.ID) {
 				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
 			}
 			if same && known && len(rule.Condition.MatchesPrefix) > 0 {
@@ -388,7 +388,7 @@ func (g *GCS) RemovePolicy(id string) error {
 	// Resolve the id to a rule using the same "rule-<index>" scheme as GetPolicies.
 	index := -1
 	for i := range attrs.Lifecycle.Rules {
-		if fmt.Sprintf("rule-%d", i) == id {
+		if ruleID(i) == id {
 			index = i
 			break
 		}
@@ -430,13 +430,17 @@ func rulePrefix(rule *storage.LifecycleRule) string {
 	return ""
 }
 
-// rulePolicy returns the lifecycle policy of the bucket's rule number i, and
-// false for a rule whose action a policy cannot name. The policy is
-// ProviderOnly when AddPolicy would not write the same rule for it.
-func rulePolicy(i int, rule *storage.LifecycleRule) (common.LifecyclePolicy, bool) {
-	policy := common.LifecyclePolicy{
-		// GCS doesn't have rule IDs, so we use index as ID
-		ID:     fmt.Sprintf("rule-%d", i),
+// ruleID returns the ID of the bucket's rule number i. GCS rules have no ID of
+// their own.
+func ruleID(i int) string { return fmt.Sprintf("rule-%d", i) }
+
+// rulePolicy returns the lifecycle policy of the bucket's rule number i. known
+// is false for a rule whose action a policy cannot name. whole tells whether
+// the policy states the rule in full, so that AddPolicy would write the same
+// rule for it.
+func rulePolicy(i int, rule *storage.LifecycleRule) (policy common.LifecyclePolicy, whole, known bool) {
+	policy = common.LifecyclePolicy{
+		ID:     ruleID(i),
 		Prefix: rulePrefix(rule),
 	}
 
@@ -445,11 +449,9 @@ func rulePolicy(i int, rule *storage.LifecycleRule) (common.LifecyclePolicy, boo
 	rest := rule.Condition
 	var err error
 	policy.Retention, err = lifecycle.RetentionFromDays(rest.AgeInDays)
-	policy.ProviderOnly = err != nil || len(rest.MatchesPrefix) > 1
+	whole = err == nil && len(rest.MatchesPrefix) <= 1
 	rest.MatchesPrefix, rest.AgeInDays = nil, 0
-	if !reflect.ValueOf(rest).IsZero() {
-		policy.ProviderOnly = true
-	}
+	whole = whole && reflect.ValueOf(rest).IsZero()
 
 	switch rule.Action.Type {
 	case storage.DeleteAction:
@@ -457,17 +459,23 @@ func rulePolicy(i int, rule *storage.LifecycleRule) (common.LifecyclePolicy, boo
 	case storage.SetStorageClassAction:
 		policy.Action = lifecycleActionArchive
 		// AddPolicy writes the archive class and no other.
-		if rule.Action.StorageClass != archiveStorageClass {
-			policy.ProviderOnly = true
-		}
+		whole = whole && rule.Action.StorageClass == archiveStorageClass
 	default:
-		return common.LifecyclePolicy{}, false
+		return common.LifecyclePolicy{}, false, false
 	}
-	return policy, true
+	return policy, whole, true
 }
 
 // GetPolicies returns all lifecycle policies by fetching GCS bucket lifecycle rules.
 func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
+	policies, _, err := g.LifecycleRules()
+	return policies, err
+}
+
+// LifecycleRules returns what GetPolicies does, and the IDs of the rules only
+// GCS can apply: those a policy does not state in full, and those with an
+// action no policy can name, which are not among the policies.
+func (g *GCS) LifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
 	g.policiesMutex.RLock()
 	defer g.policiesMutex.RUnlock()
 
@@ -477,24 +485,27 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Get bucket attributes including lifecycle rules
 	attrs, err := bucket.Attrs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// If no lifecycle rules exist, return empty list
 	if attrs.Lifecycle.Rules == nil {
-		return []common.LifecyclePolicy{}, nil
+		return []common.LifecyclePolicy{}, nil, nil
 	}
 
 	// Convert GCS lifecycle rules to common.LifecyclePolicy
-	policies := make([]common.LifecyclePolicy, 0, len(attrs.Lifecycle.Rules))
+	policies = make([]common.LifecyclePolicy, 0, len(attrs.Lifecycle.Rules))
 	for i := range attrs.Lifecycle.Rules {
-		rule := &attrs.Lifecycle.Rules[i]
-		if policy, known := rulePolicy(i, rule); known {
+		policy, whole, known := rulePolicy(i, &attrs.Lifecycle.Rules[i])
+		if known {
 			policies = append(policies, policy)
+		}
+		if !whole {
+			providerOnly = append(providerOnly, ruleID(i))
 		}
 	}
 
-	return policies, nil
+	return policies, providerOnly, nil
 }
 
 // GetReplicationManager returns the replication manager for this backend.

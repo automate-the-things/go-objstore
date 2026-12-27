@@ -17,7 +17,6 @@ package s3
 
 import (
 	"context"
-	"errors"
 	"math"
 	"testing"
 	"time"
@@ -92,19 +91,13 @@ func TestS3_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 			if tt.listed && policies[0].Prefix != tt.prefix {
 				t.Errorf("prefix = %q, want %q", policies[0].Prefix, tt.prefix)
 			}
-			if got := len(common.EnforceablePolicies(context.Background(), policies)) == 1; got != tt.enforceable {
+			held, providerOnly, err := store.LifecycleRules()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(common.EnforceablePolicies(context.Background(), held)) == 1 && len(providerOnly) == 0; got != tt.enforceable {
 				t.Errorf("enforceable = %v, want %v: %+v", got, tt.enforceable, policies)
 			}
 		})
-	}
-}
-
-// TestS3_AddPolicy_RefusesProviderOnly: a policy that does not state its
-// rule in full is not written back, where it would match more objects.
-func TestS3_AddPolicy_RefusesProviderOnly(t *testing.T) {
-	store := &S3{bucket: "b", svc: &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{}}}
-	err := store.AddPolicy(common.LifecyclePolicy{ID: "r", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete", ProviderOnly: true})
-	if !errors.Is(err, common.ErrProviderOnlyPolicy) {
-		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
 	}
 }

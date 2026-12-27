@@ -391,7 +391,7 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
-	if err := policy.ValidateWritable(); err != nil {
+	if err := policy.ValidateRetention(); err != nil {
 		return err
 	}
 
@@ -424,7 +424,7 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 			}
 			// The new rule would lose what a policy does not hold, and the
 			// name may belong to a rule of another container.
-			if current, ok := a.rulePolicy(rule); !ok || current.ProviderOnly {
+			if _, whole, _ := a.rulePolicy(rule); !whole {
 				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
 			}
 		}
@@ -549,9 +549,68 @@ func (a *Azure) RemovePolicy(id string) error {
 
 // GetPolicies returns all lifecycle policies by fetching Azure Blob lifecycle management rules.
 func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
+	rules, err := a.managementRules()
+	if err != nil {
+		return nil, err
+	}
+
+	// Convert Azure management policy rules to common.LifecyclePolicy
+	// Only include rules that match our container
+	policies := make([]common.LifecyclePolicy, 0)
+	for _, rule := range rules {
+		if policy, _, ok := a.rulePolicy(rule); ok {
+			policies = append(policies, policy)
+		}
+	}
+	return policies, nil
+}
+
+// LifecycleRules returns the policies of the enabled rules that reach the
+// container, and the IDs of those only Azure can apply: the rules a policy does
+// not state in full, and those with no action a policy can name, which are not
+// among the policies.
+func (a *Azure) LifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	rules, err := a.managementRules()
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, rule := range rules {
+		if rule == nil || (rule.Enabled != nil && !*rule.Enabled) {
+			continue
+		}
+		policy, whole, ok := a.rulePolicy(rule)
+		if ok {
+			policies = append(policies, policy)
+		}
+		if !whole && a.ruleReaches(rule) {
+			id := ruleWithoutName
+			if rule.Name != nil && *rule.Name != "" {
+				id = *rule.Name
+			}
+			providerOnly = append(providerOnly, id)
+		}
+	}
+	return policies, providerOnly, nil
+}
+
+// ruleWithoutName stands for the ID of a rule that has none.
+const ruleWithoutName = "(rule without a name)"
+
+// ruleReaches reports whether rule can act on blobs of the container.
+func (a *Azure) ruleReaches(rule *armstorage.ManagementPolicyRule) bool {
+	if rule.Definition == nil {
+		return false
+	}
+	_, reaches, _ := ruleScope(rule.Definition.Filters, a.containerName+"/")
+	return reaches
+}
+
+// managementRules reads the lifecycle rules of the storage account. There are
+// none without a management client and without a management policy.
+func (a *Azure) managementRules() ([]*armstorage.ManagementPolicyRule, error) {
 	// Check if management client is available
 	if a.mgmtClient == nil {
-		return []common.LifecyclePolicy{}, nil
+		return nil, nil
 	}
 
 	a.policiesMutex.RLock()
@@ -562,43 +621,32 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Get management policy
 	result, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
 	if err != nil {
-		// If no policy exists, return empty list
 		if isNoManagementPolicy(err) {
-			return []common.LifecyclePolicy{}, nil
+			return nil, nil
 		}
 		return nil, fmt.Errorf("read the management policy: %w", err)
 	}
 
-	if result.ManagementPolicy.Properties == nil || result.ManagementPolicy.Properties.Policy == nil || result.ManagementPolicy.Properties.Policy.Rules == nil {
-		return []common.LifecyclePolicy{}, nil
+	if result.ManagementPolicy.Properties == nil || result.ManagementPolicy.Properties.Policy == nil {
+		return nil, nil
 	}
-
-	// Convert Azure management policy rules to common.LifecyclePolicy
-	// Only include rules that match our container
-	policies := make([]common.LifecyclePolicy, 0)
-
-	for _, rule := range result.ManagementPolicy.Properties.Policy.Rules {
-		if policy, ok := a.rulePolicy(rule); ok {
-			policies = append(policies, policy)
-		}
-	}
-
-	return policies, nil
+	return result.ManagementPolicy.Properties.Policy.Rules, nil
 }
 
-// rulePolicy returns the lifecycle policy of a rule, and false for a rule that
-// does not reach the container or has no action a policy can name. The policy
-// is ProviderOnly when AddPolicy would not write the same rule for it.
-func (a *Azure) rulePolicy(rule *armstorage.ManagementPolicyRule) (common.LifecyclePolicy, bool) {
+// rulePolicy returns the lifecycle policy of a rule. ok is false for a rule
+// that does not reach the container or has no action a policy can name. whole
+// tells whether the policy states the rule in full, so that AddPolicy would
+// write the same rule for it.
+func (a *Azure) rulePolicy(rule *armstorage.ManagementPolicyRule) (policy common.LifecyclePolicy, whole, ok bool) {
 	if rule.Name == nil || rule.Definition == nil ||
 		rule.Definition.Actions == nil || rule.Definition.Actions.BaseBlob == nil {
-		return common.LifecyclePolicy{}, false
+		return common.LifecyclePolicy{}, false, false
 	}
-	prefix, reaches, whole := ruleScope(rule.Definition.Filters, a.containerName+"/")
+	prefix, reaches, onlyPrefix := ruleScope(rule.Definition.Filters, a.containerName+"/")
 	if !reaches {
-		return common.LifecyclePolicy{}, false
+		return common.LifecyclePolicy{}, false, false
 	}
-	policy := common.LifecyclePolicy{ID: *rule.Name, Prefix: prefix}
+	policy = common.LifecyclePolicy{ID: *rule.Name, Prefix: prefix}
 
 	// actions and base lose the action the policy holds. What is left, also on
 	// snapshots and versions, is what the policy does not state.
@@ -613,13 +661,13 @@ func (a *Azure) rulePolicy(rule *armstorage.ManagementPolicyRule) (common.Lifecy
 		policy.Action = actionArchive
 		after, base.TierToArchive = *base.TierToArchive, nil
 	default:
-		return common.LifecyclePolicy{}, false
+		return common.LifecyclePolicy{}, false, false
 	}
 	var known bool
 	policy.Retention, known = retentionFromAge(after)
-	policy.ProviderOnly = !whole || !known || (rule.Enabled != nil && !*rule.Enabled) ||
-		!reflect.ValueOf(actions).IsZero() || !reflect.ValueOf(base).IsZero()
-	return policy, true
+	whole = onlyPrefix && known && (rule.Enabled == nil || *rule.Enabled) &&
+		reflect.ValueOf(actions).IsZero() && reflect.ValueOf(base).IsZero()
+	return policy, whole, true
 }
 
 // ruleScope returns the prefix of a rule inside the container, whether the rule

@@ -17,7 +17,6 @@ package gcs
 
 import (
 	"context"
-	"errors"
 	"math"
 	"testing"
 	"time"
@@ -70,19 +69,13 @@ func TestGCS_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 			if len(policies) != 1 {
 				t.Fatalf("policies = %+v, want the rule listed", policies)
 			}
-			if got := len(common.EnforceablePolicies(context.Background(), policies)) == 1; got != tt.enforceable {
+			held, providerOnly, err := g.LifecycleRules()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(common.EnforceablePolicies(context.Background(), held)) == 1 && len(providerOnly) == 0; got != tt.enforceable {
 				t.Errorf("enforceable = %v, want %v: %+v", got, tt.enforceable, policies)
 			}
 		})
-	}
-}
-
-// TestGCS_AddPolicy_RefusesProviderOnly: a policy that does not state its
-// rule in full is not written back, where it would match more objects.
-func TestGCS_AddPolicy_RefusesProviderOnly(t *testing.T) {
-	store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: &storage.BucketAttrs{}}}}
-	err := store.AddPolicy(common.LifecyclePolicy{ID: "r", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete", ProviderOnly: true})
-	if !errors.Is(err, common.ErrProviderOnlyPolicy) {
-		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
 	}
 }

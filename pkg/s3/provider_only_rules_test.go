@@ -18,6 +18,7 @@ package s3
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -26,13 +27,6 @@ import (
 	"github.com/aws/aws-sdk-go/aws"
 	"github.com/aws/aws-sdk-go/service/s3"
 )
-
-// sendBack is a policy as a client returns it: the ProviderOnly mark is on no
-// wire message.
-func sendBack(p common.LifecyclePolicy) common.LifecyclePolicy {
-	p.ProviderOnly = false
-	return p
-}
 
 func asJSON(t *testing.T, v any) string {
 	t.Helper()
@@ -73,14 +67,14 @@ func TestS3_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 			svc := &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{Rules: []*s3.LifecycleRule{&rule}}}
 			store := &S3{bucket: "b", svc: svc}
 			before := asJSON(t, svc.lifecycleConfig.Rules)
-			policies, err := store.GetPolicies()
+			policies, providerOnly, err := store.LifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(policies) != 1 || policies[0].ProviderOnly != tt.providerOnly {
-				t.Fatalf("policies = %+v, want one with ProviderOnly = %v", policies, tt.providerOnly)
+			if len(policies) != 1 || slices.Contains(providerOnly, "r") != tt.providerOnly {
+				t.Fatalf("policies = %+v, provider only %q, want one policy, provider only: %v", policies, providerOnly, tt.providerOnly)
 			}
-			err = store.AddPolicy(sendBack(policies[0]))
+			err = store.AddPolicy(policies[0])
 			if !tt.providerOnly {
 				if err != nil {
 					t.Fatalf("AddPolicy error = %v, want the rule replaced", err)
@@ -114,5 +108,20 @@ func TestS3_AddPolicy_KeepsUnlistedRule(t *testing.T) {
 	}
 	if after := asJSON(t, svc.lifecycleConfig.Rules); after != before {
 		t.Errorf("rules = %s, want them unchanged: %s", after, before)
+	}
+}
+
+// TestS3_LifecycleRules_NamesUnlistedRules: an enabled rule that no policy can
+// stand for is named as one only S3 can apply, and a disabled one is not.
+func TestS3_LifecycleRules_NamesUnlistedRules(t *testing.T) {
+	old := &s3.NoncurrentVersionExpiration{NoncurrentDays: aws.Int64(7)}
+	store := &S3{bucket: "b", svc: &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{Rules: []*s3.LifecycleRule{
+		{ID: aws.String("old"), Status: aws.String("Enabled"), Prefix: aws.String(""), NoncurrentVersionExpiration: old},
+		{Status: aws.String("Enabled"), Prefix: aws.String(""), NoncurrentVersionExpiration: old},
+		{ID: aws.String("off"), Status: aws.String("Disabled"), Prefix: aws.String(""), NoncurrentVersionExpiration: old},
+	}}}}
+	policies, providerOnly, err := store.LifecycleRules()
+	if want := []string{"old", ruleWithoutID}; err != nil || len(policies) != 0 || !slices.Equal(providerOnly, want) {
+		t.Errorf("LifecycleRules = %+v, %q, %v, want no policy and %q", policies, providerOnly, err, want)
 	}
 }
