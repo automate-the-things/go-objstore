@@ -190,9 +190,9 @@ func requestedRange(req *request, md *common.Metadata, encrypted bool) (*byteRan
 
 // checkKey refuses a key a store may not take, and one with an empty, "." or
 // ".." segment: local cleans such a key to that of another object, which the
-// authorizer did not decide on. A key may end in one slash.
+// authorizer did not decide on. That holds for a key that ends in a slash too.
 func checkKey(key string) error {
-	for segment := range strings.SplitSeq(strings.TrimSuffix(key, "/"), "/") {
+	for segment := range strings.SplitSeq(key, "/") {
 		if segment == "" || segment == "." || segment == ".." {
 			return errInvalidArgument
 		}
