@@ -37,13 +37,15 @@ import (
 //     exclusive to judge an object and act on it;
 //  4. a publication lock (lockToPublish): the writers of a key in every process
 //     and every Local on the directory;
-//  5. Local.pruneMu: creating and pruning directories in this Local.
+//  5. the policy lock: the mutex of the policy manager and then, for policies in
+//     a file, the lock of that file. A pass holds it from the last look at the
+//     policy to the end of the removal (whileHeld), so every policy change comes
+//     before that look or after the removal. A change holds it for its save;
+//  6. Local.pruneMu: creating and pruning directories in this Local.
 //
 // 1, 3 and 4 are files in the store's root. Who has the store lock exclusively
 // needs no publication lock, since every holder of one has the store lock
-// shared. The lock of the policy file is taken by the policy manager for one
-// read or save, with none of 3 to 5 held. Only removeStoreLock takes it after
-// the store lock, and it waits for no lock.
+// shared.
 
 // storeLockRetry is the time between two attempts to take the store lock.
 const storeLockRetry = 2 * time.Millisecond
