@@ -125,7 +125,10 @@ func TestCheckPoliciesRefusesUncleanRepository(t *testing.T) {
 			t.Errorf("%q: %v, want ErrInvalidName", tt.repo, err)
 			continue
 		}
-		if want := fmt.Sprintf("use %q", tt.clean); !strings.Contains(err.Error(), want) {
+		if !errors.Is(err, errPrefixNotClean) {
+			t.Errorf("%q: %v, want errPrefixNotClean", tt.repo, err)
+		}
+		if want := fmt.Sprintf("the repository prefix is not in its clean form, use %q", tt.clean); !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: %v, want it to name the clean form: %s", tt.repo, err, want)
 		}
 	}

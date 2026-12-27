@@ -21,6 +21,10 @@ const (
 // archives a repository's objects.
 var ErrPolicyConflict = errors.New("store: lifecycle policy conflict")
 
+// errPrefixNotClean is the cause of an ErrInvalidName for a repository prefix
+// that a server could store under another name.
+var errPrefixNotClean = errors.New("the repository prefix is not in its clean form")
+
 // Policy is a lifecycle policy of the server a store writes to.
 type Policy struct {
 	// ID names the policy on the server.
@@ -57,7 +61,7 @@ func CheckPolicies(ctx context.Context, l PolicyLister, repoPrefix string) error
 	const op = "check policies"
 	if clean := cleanPrefix(repoPrefix); clean != repoPrefix {
 		return newError(op, repoPrefix, ErrInvalidName,
-			fmt.Errorf("the repository prefix is not in its clean form, use %q", clean))
+			fmt.Errorf("%w, use %q", errPrefixNotClean, clean))
 	}
 	policies, err := l.Policies(ctx)
 	if err != nil {
