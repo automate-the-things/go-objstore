@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using ObjStore.SDK.Exceptions;
 using ObjStore.SDK.Internal;
 using ObjStore.SDK.Models;
@@ -363,20 +365,16 @@ public class UnixClient : IObjectStoreClient
 
         _logger?.LogDebug("Unix AddReplicationPolicy: id={PolicyId}", policy.Id);
 
-        var destinationNode = new JsonObject();
-        if (policy.DestinationSettings != null)
-        {
-            foreach (var kvp in policy.DestinationSettings)
-                destinationNode[kvp.Key] = kvp.Value;
-        }
-
         var paramsNode = new JsonObject
         {
             ["id"] = policy.Id,
+            ["source_backend"] = policy.SourceBackend,
+            ["source_settings"] = SettingsToNode(policy.SourceSettings),
             ["source_prefix"] = policy.SourcePrefix ?? string.Empty,
             ["destination_type"] = policy.DestinationBackend,
-            ["destination"] = destinationNode,
-            ["enabled"] = policy.Enabled
+            ["destination"] = SettingsToNode(policy.DestinationSettings),
+            ["enabled"] = policy.Enabled,
+            ["replication_mode"] = policy.ReplicationMode == ReplicationMode.Opaque ? "opaque" : "transparent"
         };
 
         // The server parses schedule as a Go duration string (maps to CheckInterval).
@@ -413,13 +411,7 @@ public class UnixClient : IObjectStoreClient
         var list = new List<ReplicationPolicy>();
         foreach (var p in policies.Where(p => p != null))
         {
-            list.Add(new ReplicationPolicy
-            {
-                Id = p!["id"]?.GetValue<string>() ?? string.Empty,
-                SourcePrefix = p["source_prefix"]?.GetValue<string>(),
-                DestinationBackend = p["destination_type"]?.GetValue<string>() ?? string.Empty,
-                Enabled = p["enabled"]?.GetValue<bool>() ?? false
-            });
+            list.Add(ParseReplicationPolicy(p!));
         }
 
         return list;
@@ -435,13 +427,7 @@ public class UnixClient : IObjectStoreClient
         if (result == null)
             return null;
 
-        return new ReplicationPolicy
-        {
-            Id = result["id"]?.GetValue<string>() ?? string.Empty,
-            SourcePrefix = result["source_prefix"]?.GetValue<string>(),
-            DestinationBackend = result["destination_type"]?.GetValue<string>() ?? string.Empty,
-            Enabled = result["enabled"]?.GetValue<bool>() ?? false
-        };
+        return ParseReplicationPolicy(result);
     }
 
     public async Task<TriggerReplicationResult> TriggerReplicationAsync(string? policyId = null, bool parallel = false, int workerCount = 4, CancellationToken cancellationToken = default)
@@ -494,6 +480,81 @@ public class UnixClient : IObjectStoreClient
             Enabled = (result["status"]?.GetValue<string>() ?? string.Empty)
                       .Equals("active", StringComparison.OrdinalIgnoreCase)
         };
+    }
+
+    // ---------------------------------------------------------------- replication policy wire form
+
+    private static JsonObject SettingsToNode(Dictionary<string, string>? settings)
+    {
+        var node = new JsonObject();
+        if (settings != null)
+        {
+            foreach (var kvp in settings)
+                node[kvp.Key] = kvp.Value;
+        }
+
+        return node;
+    }
+
+    private static Dictionary<string, string> SettingsFromNode(JsonNode? node)
+    {
+        var settings = new Dictionary<string, string>();
+        if (node is JsonObject obj)
+        {
+            foreach (var kvp in obj)
+                settings[kvp.Key] = kvp.Value?.GetValue<string>() ?? string.Empty;
+        }
+
+        return settings;
+    }
+
+    private static ReplicationPolicy ParseReplicationPolicy(JsonNode node) => new()
+    {
+        Id = node["id"]?.GetValue<string>() ?? string.Empty,
+        SourceBackend = node["source_backend"]?.GetValue<string>() ?? string.Empty,
+        SourceSettings = SettingsFromNode(node["source_settings"]),
+        SourcePrefix = node["source_prefix"]?.GetValue<string>(),
+        DestinationBackend = node["destination_type"]?.GetValue<string>() ?? string.Empty,
+        DestinationSettings = SettingsFromNode(node["destination"]),
+        CheckIntervalSeconds = GoDurationSeconds(node["schedule"]?.GetValue<string>()),
+        Enabled = node["enabled"]?.GetValue<bool>() ?? false,
+        ReplicationMode = node["replication_mode"]?.GetValue<string>() == "opaque"
+            ? ReplicationMode.Opaque
+            : ReplicationMode.Transparent
+    };
+
+    private static readonly Regex GoDuration = new(
+        @"\A[+-]?(?:(?<number>[0-9]+(?:\.[0-9]+)?)(?<unit>ns|us|µs|μs|ms|h|m|s))+\z",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Whole seconds in a Go duration string such as "300s", "5m0s" or "1h0m0s".
+    /// A fraction of a second is dropped. A string that is not a Go duration gives 0.
+    /// </summary>
+    private static long GoDurationSeconds(string? value)
+    {
+        var match = GoDuration.Match(value ?? string.Empty);
+        if (!match.Success)
+            return 0;
+
+        var numbers = match.Groups["number"].Captures;
+        var units = match.Groups["unit"].Captures;
+        var total = 0.0;
+        for (var i = 0; i < numbers.Count; i++)
+        {
+            var scale = units[i].Value switch
+            {
+                "h" => 3600.0,
+                "m" => 60.0,
+                "s" => 1.0,
+                "ms" => 1e-3,
+                "ns" => 1e-9,
+                _ => 1e-6
+            };
+            total += double.Parse(numbers[i].Value, CultureInfo.InvariantCulture) * scale;
+        }
+
+        return (long)(value![0] == '-' ? -total : total);
     }
 
     // ---------------------------------------------------------------- transport

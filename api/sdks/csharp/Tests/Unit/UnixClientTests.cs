@@ -672,6 +672,132 @@ public class UnixClientTests : IAsyncDisposable
         p["enabled"]!.GetValue<bool>().Should().BeTrue();
     }
 
+    private static async Task<JsonNode> SentReplicationParams(ReplicationPolicy policy)
+    {
+        var capture = new TaskCompletionSource<JsonNode>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var socketPath = await StartCaptureServer(JsonSerializer.Serialize(new { status = "ok" }), capture);
+        using var client = new UnixClient(socketPath);
+
+        await client.AddReplicationPolicyAsync(policy);
+
+        return (await capture.Task)["params"]!;
+    }
+
+    // Reads one wire policy through both get calls.
+    private static async Task<ReplicationPolicy[]> ReadReplicationPolicy(string policyJson)
+    {
+        using var one = new UnixClient(await StartMockServer(policyJson));
+        using var all = new UnixClient(await StartMockServer($"[{policyJson}]"));
+
+        var single = await one.GetReplicationPolicyAsync("r1");
+        var list = await all.GetReplicationPoliciesAsync();
+
+        return new[] { single!, list.Should().ContainSingle().Subject };
+    }
+
+    [Fact]
+    public async Task Unix_AddReplicationPolicy_SendsEveryField()
+    {
+        var p = await SentReplicationParams(new ReplicationPolicy
+        {
+            Id = "r1",
+            SourceBackend = "s3",
+            SourceSettings = new Dictionary<string, string> { ["bucket"] = "src" },
+            SourcePrefix = "data/",
+            DestinationBackend = "gcs",
+            DestinationSettings = new Dictionary<string, string> { ["bucket"] = "dst" },
+            CheckIntervalSeconds = 300,
+            Enabled = true,
+            ReplicationMode = ReplicationMode.Opaque
+        });
+
+        var expected = JsonNode.Parse("""
+            {
+              "id": "r1",
+              "source_backend": "s3",
+              "source_settings": { "bucket": "src" },
+              "source_prefix": "data/",
+              "destination_type": "gcs",
+              "destination": { "bucket": "dst" },
+              "schedule": "300s",
+              "enabled": true,
+              "replication_mode": "opaque"
+            }
+            """);
+        JsonNode.DeepEquals(p, expected).Should().BeTrue("the client sent {0}", p.ToJsonString());
+    }
+
+    [Fact]
+    public async Task Unix_AddReplicationPolicy_DefaultIsTransparent()
+    {
+        var p = await SentReplicationParams(new ReplicationPolicy { Id = "r1", SourceBackend = "local" });
+
+        p["replication_mode"]!.GetValue<string>().Should().Be("transparent");
+        p["source_backend"]!.GetValue<string>().Should().Be("local");
+        p["schedule"].Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Unix_GetReplicationPolicy_ReadsEveryField()
+    {
+        var policies = await ReadReplicationPolicy("""
+            {
+              "id": "r1",
+              "source_backend": "s3",
+              "source_settings": { "bucket": "src" },
+              "source_prefix": "data/",
+              "destination_type": "gcs",
+              "destination": { "bucket": "dst" },
+              "schedule": "5m0s",
+              "enabled": true,
+              "replication_mode": "opaque"
+            }
+            """);
+
+        foreach (var p in policies)
+        {
+            p.Id.Should().Be("r1");
+            p.SourceBackend.Should().Be("s3");
+            p.SourceSettings.Should().ContainKey("bucket").WhoseValue.Should().Be("src");
+            p.SourcePrefix.Should().Be("data/");
+            p.DestinationBackend.Should().Be("gcs");
+            p.DestinationSettings.Should().ContainKey("bucket").WhoseValue.Should().Be("dst");
+            p.CheckIntervalSeconds.Should().Be(300);
+            p.Enabled.Should().BeTrue();
+            p.ReplicationMode.Should().Be(ReplicationMode.Opaque);
+        }
+    }
+
+    [Theory]
+    [InlineData("""{ "id": "r1", "destination_type": "gcs", "schedule": "1h0m0s" }""")]
+    [InlineData("""{ "id": "r1", "destination_type": "gcs", "schedule": "1h0m0s", "replication_mode": "other" }""")]
+    public async Task Unix_GetReplicationPolicy_NoSourceOrKnownMode(string policyJson)
+    {
+        foreach (var p in await ReadReplicationPolicy(policyJson))
+        {
+            p.SourceBackend.Should().BeEmpty();
+            p.SourceSettings.Should().BeEmpty();
+            p.DestinationBackend.Should().Be("gcs");
+            p.CheckIntervalSeconds.Should().Be(3600);
+            p.ReplicationMode.Should().Be(ReplicationMode.Transparent);
+        }
+    }
+
+    [Theory]
+    [InlineData("300s", 300)]
+    [InlineData("5m0s", 300)]
+    [InlineData("1h0m0s", 3600)]
+    [InlineData("1h1m1.5s", 3661)]
+    [InlineData("500ms", 0)]
+    [InlineData("0s", 0)]
+    [InlineData("", 0)]
+    [InlineData("daily", 0)]
+    public async Task Unix_GetReplicationPolicy_ReadsGoDurations(string schedule, long seconds)
+    {
+        foreach (var p in await ReadReplicationPolicy(JsonSerializer.Serialize(new { id = "r1", schedule })))
+            p.CheckIntervalSeconds.Should().Be(seconds);
+    }
+
     // ---------------------------------------------------------------- remove_replication_policy
 
     [Fact]
