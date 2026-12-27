@@ -98,7 +98,6 @@ func (r *Repository) WrongTrailer(ctx context.Context, entries []Entry) (name st
 
 // version1Header returns the version and count that start a version 1 trailer
 // or index of entries.
-
 func version1Header(entries []Entry) []byte {
 	return binary.BigEndian.AppendUint32([]byte{1}, uint32(len(entries)))
 }

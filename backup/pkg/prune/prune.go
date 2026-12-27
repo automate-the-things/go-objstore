@@ -17,7 +17,8 @@
 //
 // A backup stores the chunks of a marked pack again, so a chunk can have several
 // copies. When a run merges the indexes it prefers the copy that no mark names,
-// as a restore does, and it opens the copy it keeps.
+// as a restore does, and it keeps one in a pack in which it has opened every
+// chunk, when there is one.
 package prune
 
 import (
@@ -124,6 +125,8 @@ type run struct {
 	since map[seal.ID]time.Time
 	// stored are the packs listed.
 	stored map[seal.ID]bool
+	// checked holds the packs read, by check.
+	checked map[seal.ID]checked
 	// indexes are the index objects read and their entries, without those
 	// the run drops.
 	indexes []seal.ID
@@ -150,8 +153,9 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 	}
 	ru := &run{
 		p: p, ctx: ctx, opts: opts, now: opts.Now,
-		since:  map[seal.ID]time.Time{},
-		stored: map[seal.ID]bool{},
+		since:   map[seal.ID]time.Time{},
+		stored:  map[seal.ID]bool{},
+		checked: map[seal.ID]checked{},
 	}
 	if ru.now == nil {
 		ru.now = time.Now
@@ -411,8 +415,8 @@ func (ru *run) reindex(marked, removed map[seal.ID]bool) (map[seal.ID]bool, erro
 // choose returns one entry for each chunk in the packs that stay. A stored pack
 // wins over a missing one, then one that no earlier mark names over one that a
 // mark names, as in LoadIndex, and then one in use over one this run marks. The
-// packs of the other copies can go in a later run, so a chunk with more than one
-// copy gets the first that opens. A dry run opens nothing.
+// packs of the other copies can go in a later run, so confirm checks the pack of
+// the copy that stays. A dry run opens nothing.
 func (ru *run) choose(marked, removed map[seal.ID]bool) (map[seal.ID]repo.Entry, error) {
 	rank := func(pack seal.ID) int {
 		n := 0
@@ -457,38 +461,83 @@ func (ru *run) choose(marked, removed map[seal.ID]bool) (map[seal.ID]repo.Entry,
 	return best, ru.confirm(best, copies)
 }
 
-// confirm sets best to the first of the copies of each chunk that opens, and
-// leaves it when none does. It takes the first copy of every chunk, then the
-// second of those whose first did not open, and so on, and reads a pack once for
-// all the chunks it needs from it. It empties copies.
+// confirm sets best to the first copy of each chunk that opens in a sound pack
+// and is in its trailer. A backup reuses a chunk only when its whole pack is good
+// and lists it, so a copy next to a damaged chunk is no replacement for one in a
+// sound pack. When no copy is in a
+// sound pack, best is the first that opens, and it stays when none does. A pack
+// is read only when the copies before it are not good, and once.
 func (ru *run) confirm(best map[seal.ID]repo.Entry, copies map[seal.ID][]repo.Entry) error {
-	for len(copies) > 0 {
-		byPack := make(map[seal.ID][]repo.Entry)
-		for _, of := range copies {
-			byPack[of[0].Pack] = append(byPack[of[0].Pack], of[0])
+	byPack := make(map[seal.ID][]repo.Entry)
+	for _, of := range copies {
+		for _, e := range of {
+			byPack[e.Pack] = append(byPack[e.Pack], e)
 		}
-		for id, entries := range byPack {
-			p, err := ru.load(id)
+	}
+	for c, of := range copies {
+		found := false
+		for _, e := range of {
+			k, err := ru.check(e.Pack, byPack[e.Pack])
 			if err != nil {
 				return err
 			}
-			for _, e := range entries {
-				good, err := ru.opens(p, e)
-				if err != nil {
-					return err
-				}
-				if good {
-					best[e.Chunk] = e
-				}
-				if rest := copies[e.Chunk][1:]; good || len(rest) == 0 {
-					delete(copies, e.Chunk)
-				} else {
-					copies[e.Chunk] = rest
-				}
+			whole := k.sound && k.listed[e]
+			if !k.opened[e] || (found && !whole) {
+				continue
+			}
+			best[c], found = e, true
+			if whole {
+				break
 			}
 		}
 	}
 	return nil
+}
+
+// checked is what check found in a pack.
+type checked struct {
+	// sound is set when the pack is stored and every chunk in it opens.
+	sound bool
+	// listed holds the entries of the trailer, true for those that open.
+	listed map[repo.Entry]bool
+	// opened holds the entries asked for, true for those that open.
+	opened map[repo.Entry]bool
+}
+
+// check reads the pack id and opens every chunk in it, and the chunks at want,
+// index entries of the pack that can differ from its trailer. It keeps what it
+// found, so a pack is read once in a run: the first call has to give every entry
+// that a later one asks about.
+func (ru *run) check(id seal.ID, want []repo.Entry) (checked, error) {
+	if k, ok := ru.checked[id]; ok {
+		return k, nil
+	}
+	p, err := ru.load(id)
+	if err != nil {
+		return checked{}, err
+	}
+	k := checked{opened: make(map[repo.Entry]bool, len(want))}
+	if p != nil {
+		k.sound = true
+		k.listed = make(map[repo.Entry]bool, len(p.Entries))
+		for _, e := range p.Entries {
+			if k.listed[e], err = ru.opens(p, e); err != nil {
+				return checked{}, err
+			}
+			k.sound = k.sound && k.listed[e]
+		}
+		for _, e := range want {
+			ok, listed := k.listed[e]
+			if !listed {
+				if ok, err = ru.opens(p, e); err != nil {
+					return checked{}, err
+				}
+			}
+			k.opened[e] = ok
+		}
+	}
+	ru.checked[id] = k
+	return k, nil
 }
 
 // load reads a pack. It returns nil when the pack is missing or damaged.
@@ -510,9 +559,6 @@ func (ru *run) opens(p *repo.Pack, e repo.Entry) (bool, error) {
 	if err := ru.ctx.Err(); err != nil {
 		return false, newError(op, "", ErrCanceled, err)
 	}
-	if p == nil {
-		return false, nil
-	}
 	_, err := p.Chunk(e)
 	switch {
 	case err == nil:
@@ -524,20 +570,6 @@ func (ru *run) opens(p *repo.Pack, e repo.Entry) (bool, error) {
 	}
 }
 
-// sound reports whether the pack is stored and every chunk in it opens.
-func (ru *run) sound(id seal.ID) (bool, error) {
-	p, err := ru.load(id)
-	if p == nil || err != nil {
-		return false, err
-	}
-	for _, e := range p.Entries {
-		if good, err := ru.opens(p, e); !good || err != nil {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
 // keepMarks adds to marked the packs in use that a mark names and the index
 // still does, unless they are sound. Without its mark a damaged pack would stop
 // the next backup that needs a chunk in it.
@@ -546,11 +578,11 @@ func (ru *run) keepMarks(named, marked map[seal.ID]bool) error {
 		if _, ok := ru.since[id]; !ok || marked[id] {
 			continue
 		}
-		sound, err := ru.sound(id)
+		k, err := ru.check(id, nil)
 		if err != nil {
 			return err
 		}
-		if !sound {
+		if !k.sound {
 			marked[id] = true
 		}
 	}

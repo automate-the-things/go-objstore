@@ -663,6 +663,78 @@ func TestUnmarkedCopyDamaged(t *testing.T) {
 	})
 }
 
+// TestNeighborDamaged prunes when two packs hold the same chunks and another
+// chunk in one of them is damaged. The copies in that pack open, but a backup
+// reuses only a pack that is good as a whole, so the merged index has to name the
+// other pack and the next backup succeeds.
+func TestNeighborDamaged(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	bothOrders(t, 1, func() []bool {
+		fx := newFixture(t)
+		ix1, ix2, good, bad := fx.twoCopies(t, small)
+		id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+		chunks := fx.chunksOf(t, id)
+		// The last chunk of the bad pack is one of the file b.
+		p, err := fx.r.LoadPack(context.Background(), bad[0])
+		if err != nil {
+			t.Fatalf("LoadPack: %v", err)
+		}
+		last := p.Entries[len(p.Entries)-1]
+		if chunks[last.Chunk] {
+			t.Fatal("the last chunk of the pack is one of the file a")
+		}
+		name := fx.r.Layout().Name(repo.KindPack, bad[0])
+		data, err := fx.mem.Get(context.Background(), name)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		data = bytes.Clone(data)
+		data[last.Offset] ^= 1
+		fx.mem.Replace(name, data)
+
+		fx.run(t, Policy{Last: 1}, mark)
+		if got := fx.packsOf(t, chunks); len(got) != 1 || !got[good[0]] {
+			t.Fatalf("the index names packs %v, want only the sound one %s", got, good[0])
+		}
+		again := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), a)
+		fx.pruneAll(t, func() { fx.restored(t, again, a) })
+		fx.verify(t, false)
+		return []bool{less(ix1, ix2)}
+	})
+}
+
+// TestNoSoundPack prunes when each of two packs holds the same chunks and has a
+// damaged one. The merged index names a copy that opens for every chunk.
+func TestNoSoundPack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	bothOrders(t, 1, func() []bool {
+		fx := newFixture(t)
+		ix1, ix2, first, second := fx.twoCopies(t, small)
+		id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+		for i, pack := range []seal.ID{first[0], second[0]} {
+			p, err := fx.r.LoadPack(ctx, pack)
+			if err != nil || len(p.Entries) < 2 {
+				t.Fatalf("LoadPack = %v, %v; want two chunks or more", p, err)
+			}
+			name := fx.r.Layout().Name(repo.KindPack, pack)
+			data, err := fx.mem.Get(ctx, name)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			data = bytes.Clone(data)
+			data[p.Entries[i].Offset] ^= 1
+			fx.mem.Replace(name, data)
+		}
+		fx.pruneAll(t, func() { fx.restored(t, id, a) })
+		return []bool{less(ix1, ix2)}
+	})
+}
+
 // TestReadsOnlyDuplicates counts the packs a run reads: one for a chunk with two
 // copies, and none for the chunks with one.
 func TestReadsOnlyDuplicates(t *testing.T) {
