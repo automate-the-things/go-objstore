@@ -196,6 +196,11 @@ func (s *S3) configureClient(bucket string, settings map[string]string, creds co
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		if endpoint != "" {
 			o.BaseEndpoint = aws.String(endpoint)
+		}
+		// BaseEndpoint also holds an endpoint of the SDK configuration, such
+		// as AWS_ENDPOINT_URL_S3. The default endpoints of AWS keep the bucket
+		// in the host name.
+		if aws.ToString(o.BaseEndpoint) != "" {
 			o.UsePathStyle = pathStyle
 		}
 		// Amazon S3 keeps the SDK default, a CRC on every write: a bucket with an
@@ -204,8 +209,6 @@ func (s *S3) configureClient(bucket string, settings map[string]string, creds co
 		// trailers, so they get checksums only where the API requires them,
 		// unless the SDK configuration asks for the checksums by name.
 		// The parts of an automatic multipart upload follow the same setting.
-		// BaseEndpoint also holds an endpoint of the SDK configuration, such
-		// as AWS_ENDPOINT_URL_S3.
 		if !isAWSEndpoint(aws.ToString(o.BaseEndpoint)) && !asksForChecksums(cfg) {
 			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		}
