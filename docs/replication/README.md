@@ -47,7 +47,7 @@ bin/objstore --backend-path /tmp/objstore-demo/replica get docs/hello.txt
 | `objstore` CLI | only through a server | no |
 | Go application | yes | yes, with `RunInBackground` |
 
-A server enables replication when its storage path (`-path`) is set. It stores the policies in `.replication-policies.json` in that directory, and reads them again at start. If the file cannot be loaded, the server logs a warning and runs without replication. The `memory` storage backend does not support replication, so a server with `-backend memory` has none.
+A server enables replication when its storage path (`-path`) is set. It stores the policies in `.replication-policies.json` in that directory, and reads them again at start. If the file cannot be loaded, the server logs a warning and runs without replication. One policy that names a `local` backend is enough for that when the server starts without `-replication-allow-client-local-backends`: none of the policies in the file is loaded. The `memory` storage backend does not support replication, so a server with `-backend memory` has none.
 
 To run policies on a schedule with the server binaries, trigger them from a scheduler such as cron.
 
@@ -59,7 +59,7 @@ To run policies on a schedule with the server binaries, trigger them from a sche
 | `source_backend`, `destination_backend` | `local`, `s3`, `gcs` or `azure`. The program must be built with the backend's tag (`awss3`, `gcpstorage`, `azureblob`); a sync of a policy whose backend is not in the build fails. `memory` is accepted but not useful: each sync opens a new, empty store. `local` needs `replication.allow_client_local_backends` ([Server configuration](../servers/README.md)). |
 | `source_settings`, `destination_settings` | Settings of each backend, such as `path`, `bucket` and `region` ([Storage backends](../backends/user.md)). Do not put credentials here; adding a policy that has them is refused. |
 | `source_prefix` | Replicate only keys under this prefix. Empty means every key. |
-| `check_interval` | Required and positive over REST, QUIC and MCP. Stored and returned, but no scheduler reads it. The value is in seconds over every server interface; REST and gRPC name it `check_interval_seconds`. In Go and in the policy file it is a `time.Duration` (nanoseconds). |
+| `check_interval` | Required and positive over REST, QUIC and MCP. Stored and returned, but no scheduler reads it. The value is in seconds over REST, gRPC, QUIC and MCP; REST and gRPC name it `check_interval_seconds`. The Unix socket takes a Go duration string such as `10m` in `schedule`, and ignores a value it cannot parse. In Go and in the policy file it is a `time.Duration` (nanoseconds). |
 | `enabled` | A sync of all policies skips a disabled policy. Triggering a disabled policy by its ID runs it. |
 | `replication_mode` | `transparent` (default) or `opaque` ([Encryption](#encryption)). |
 | `encryption` | Optional ([Encryption](#encryption)). |
@@ -75,10 +75,11 @@ A sync lists the source under the prefix and reads the metadata of each key at t
 3. The sizes differ: copy.
 4. The source was modified after the destination: copy.
 
-**A repeat sync from `gcs` or `azure` fails.** These two backends list objects without metadata, and rules 2 to 4 need the metadata of the source. When the destination already has metadata for a listed key, the sync panics while it compares the two sides. It copies nothing, also no new objects, and returns no result and no failure counts. A server recovers from the panic and the request fails; a Go program stops unless it recovers. The first sync to an empty destination works. Use `local` or `s3` as the source of a policy that runs more than once.
+**A repeat sync from `gcs` or `azure` fails.** These two backends list objects without metadata, and rules 2 to 4 need the metadata of the source. When the destination already has metadata for a listed key, the sync panics while it compares the two sides. It copies nothing, also no new objects, and returns no result and no failure counts. A server recovers from the panic and the request fails. A Go program stops unless it recovers; with `RunInBackground` it cannot, because the sync runs in a goroutine of the library. The first sync to an empty destination works. Use `local` or `s3` as the source of a policy that runs more than once.
 
-Two more consequences:
+Three more consequences:
 
+- **A `local` source copies only objects that have a metadata file.** A file that another program placed in the directory is listed, but its copy fails with `ErrMetadataNotFound` and counts as failed on every sync. Store objects through go-objstore.
 - **Unchanged objects can be copied again.** Backends compute ETags in different ways, so ETags can differ for equal content. The ETag of the `local` backend contains the time the copy was written, so a policy with a `local` destination normally copies every object on every sync.
 - **Deletes are not replicated.** An object deleted at the source stays at the destination.
 
@@ -107,7 +108,7 @@ Every server interface needs the `admin` role for replication when authenticatio
 | REST | All operations, under `/api/v1/replication` ([Servers: API](../servers/api.md#capabilities-by-transport)). |
 | QUIC | All operations, under `/replication`. `check_interval` is in seconds. A trigger takes `policy_id`, `parallel` and `worker_count` as query parameters, not as a JSON body. |
 | MCP | The replication tools in [Servers: API](../servers/api.md#capabilities-by-transport). A trigger takes only `policy_id`; it cannot request a parallel sync. |
-| Unix socket | Lists, reads, removes and triggers policies and reads their status. A policy added here cannot be synced, because the request has no source backend, source settings or mode. Add the policy over another interface. |
+| Unix socket | Lists, reads, removes and triggers policies and reads their status. A policy added here cannot be synced, because the request has no source backend, source settings or mode. It replaces a working policy with the same ID. Add the policy over another interface. The policies it returns leave out the source backend, source settings, mode and encryption. |
 | CLI | Use `--server-protocol grpc`. `--mode`, `--backend-key`, `--source-dek` and `--dest-dek` are not sent over gRPC, and `list` and `get` show an empty mode. `trigger` prints how many objects failed, but not the error of each object. Over REST and QUIC the CLI does not read or write the replication messages of the server correctly. The verbs are in [CLI usage](../cli/cli.md#replication). |
 
 ### REST
@@ -133,7 +134,7 @@ curl http://127.0.0.1:8080/api/v1/replication/status/to-dr
 curl -X DELETE http://127.0.0.1:8080/api/v1/replication/policies/to-dr
 ```
 
-`enabled` is `false` when omitted. A trigger without `policy_id` runs every enabled policy. For a parallel sync, send a JSON body instead: `{"policy_id": "to-dr", "parallel": true, "worker_count": 8}`.
+`enabled` is `false` when omitted. A trigger without `policy_id` runs every enabled policy. So does a trigger whose JSON body cannot be parsed: the server ignores the body and reports no error. For a parallel sync, send a JSON body instead: `{"policy_id": "to-dr", "parallel": true, "worker_count": 8}`.
 
 ### Go
 
@@ -179,7 +180,7 @@ if err != nil {
 result, err := manager.SyncPolicy(ctx, "to-replica")
 ```
 
-With `RunInBackground`, one timer syncs every enabled policy each `Interval` (5 minutes when zero). The first sync runs after one `Interval`, not at start. `CheckInterval` does not change that. Set `ReplicationMode`: a sync of a policy without a mode fails.
+With `RunInBackground`, one timer syncs every enabled policy each `Interval` (5 minutes when zero or negative). The first sync runs after one `Interval`, not at start. `CheckInterval` does not change that. Set `ReplicationMode`: a sync of a policy without a mode fails.
 
 An empty `PolicyFilePath` means `.replication-policies.json` in the working directory. The other fields of `ReplicationConfig` are `Logger` and `CredentialProvider`; without them nothing is logged and the default credential chain is used.
 
@@ -220,9 +221,9 @@ The factory interface is in [Encryption configuration](../encryption/engineering
 
 ## Status and metrics
 
-The status of a policy holds its ID, backends and enabled state, and these counters: objects synced, objects deleted, bytes synced, errors, sync count, last sync time and average sync duration. The counters are kept in memory and start at zero when the process starts.
+The status of a policy holds its ID, backends and enabled state, and these counters: objects synced, objects deleted, bytes synced, errors, sync count, last sync time and average sync duration. The counters are kept in memory and start at zero when the process starts. The Unix socket returns only the ID, the last sync time and the objects synced and failed; its `status` is always `active` and its count of pending objects always zero.
 
-The last sync time stored in the policy moves forward when a sync finishes, even if single objects failed. Check the failed count of the result, or the error count of the status, to find failures.
+The last sync time stored in the policy moves forward when a sync finishes, even if single objects failed. Check the failed count of the result, or the error count of the status, to find failures. A sync that fails as a whole, for example because the source cannot be listed, is in neither counter of the status: check the error of the trigger.
 
 Do not remove a policy while it is syncing. When that sync finishes, it stores an entry that holds only a last sync time under the removed ID. Remove the ID again to clear it.
 
@@ -244,7 +245,7 @@ A Go application that sets `ReplicationConfig.AuditLog` gets one event per objec
 
 | Symptom | Cause and action |
 |---|---|
-| Replication is reported as not supported | The server has no `-path`, its policy file did not load, or it uses the `memory` backend. Read the start log. |
+| Replication is reported as not supported | The server has no `-path`, its policy file did not load, or it uses the `memory` backend. Read the start log. A policy file with a `local` policy loads only with `-replication-allow-client-local-backends`. |
 | Adding a policy fails: "client-supplied filesystem backends are disabled" | The policy names a `local` backend. Start the server with `-replication-allow-client-local-backends`. |
 | Policies exist but nothing is copied | The servers do not sync on a schedule. Trigger the policy. |
 | Adding a policy over REST fails: "check_interval_seconds must be positive", or a missing field error | Send `check_interval_seconds`. The CLI does not send it over REST; use `--server-protocol grpc`. |
