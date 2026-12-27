@@ -20,7 +20,7 @@
 #                the go line of go.mod (scripts/build-min-go.sh). CI builds it
 #                with `make docker-build`, to the build cache alone (`make
 #                docker-build-min-go`): it is never an image, and no stage
-#                copies from it, so no image carries that older release.
+#                copies from it.
 #   integration  base + the Go source, BAKED IN: the image CI names with
 #                `make it-image` and scans with `trivy image`. The integration
 #                suites under test/integration build their own images through
@@ -29,12 +29,13 @@
 # Build with `make docker-build`, which passes GO_IMAGE, GO_GLIBC_IMAGE and the
 # goproxy and gomodauth secrets.
 #
-# THE GO TOOLCHAIN is the one on every go.mod's toolchain line, from the
-# official Alpine image. Raise the tag in the same change that moves go.mod; to
-# pin by digest, `docker buildx imagetools inspect golang:<ver>-alpine<branch>`
-# and append `@sha256:<index digest>` to the tag. The minimum
-# version, the one on the go line, is GO_MIN_IMAGE; only the min-go stage uses
-# it.
+# THE GO TOOLCHAIN is GO_IMAGE, the official Alpine image: never older than the
+# go line of a go.mod, or than its toolchain line where it has one. Raise the
+# tag in the same change that moves go.mod; to pin by digest, `docker buildx
+# imagetools inspect golang:<ver>-alpine<branch>` and append
+# `@sha256:<index digest>` to the tag. The minimum version, the one on the go
+# line, is GO_MIN_IMAGE; only the min-go stage uses it. The two are the same
+# release now.
 #
 # MODULE AUTHENTICATION: github.com/jeremyhahn/go-enclave is fetched with the
 # forge credentials, which reach the build ONLY as the BuildKit secret
@@ -71,7 +72,7 @@ ARG GO_IMAGE=golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144
 ARG GO_GLIBC_IMAGE=golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50
 # The minimum Go version, for the min-go stage alone. Raise the tag and its
 # digest in the same change that moves the go line of go.mod.
-ARG GO_MIN_IMAGE=golang:1.27.4-alpine3.24@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+ARG GO_MIN_IMAGE=golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868
 
 # ---------------------------------------------------------------------------
 FROM ${GO_IMAGE} AS tools
@@ -208,7 +209,7 @@ CMD ["go", "version"]
 # published. `make docker-build-min-go` builds it to the build cache.
 FROM ${GO_MIN_IMAGE} AS min-go
 
-# The base stage's Go settings, on the older release. CGO_ENABLED=1: the C API
+# The base stage's Go settings, on the minimum version. CGO_ENABLED=1: the C API
 # package is part of the build.
 ENV GOTOOLCHAIN=local \
     CGO_ENABLED=1 \
