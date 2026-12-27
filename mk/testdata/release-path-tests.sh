@@ -239,6 +239,8 @@ SDK_FILES="api/sdks/go/version.go api/sdks/python/setup.py api/sdks/python/pypro
 api/sdks/python/objstore/__init__.py api/sdks/ruby/lib/objstore/version.rb
 api/sdks/ruby/objstore.gemspec api/sdks/rust/Cargo.toml api/sdks/typescript/package.json
 api/sdks/typescript/package-lock.json api/sdks/csharp/ObjStore.SDK.csproj"
+# The document that carries the version next to the SDK manifests.
+OPENAPI_FILE="api/openapi/objstore.yaml"
 # The go.mod files of the root and the nested modules released in lockstep.
 MOD_FILES="go.mod backup/go.mod api/sdks/go/go.mod"
 sdk_lockstep() (
@@ -262,7 +264,7 @@ sdk_lockstep() (
 	cp "$repo"/mk/*.mk "$repo"/mk/*.sh mk/
 	cp "$repo"/mk/template/*.mk mk/template/
 	cp "$repo/scripts/sync-version.sh" "$repo/scripts/check-version.sh" scripts/
-	for f in $SDK_FILES $MOD_FILES; do mkdir -p "$(dirname "$f")"; cp "$repo/$f" "$f"; done
+	for f in $SDK_FILES $OPENAPI_FILE $MOD_FILES; do mkdir -p "$(dirname "$f")"; cp "$repo/$f" "$f"; done
 	make -s version-check >/dev/null 2>&1 || { bad "$name" "the fixture does not start with matching SDK versions"; return 1; }
 	fragment 1-a.md "$(printf '### Added\n\n- a')"; publish
 	: > "$DIR/wrapper.log"
@@ -272,11 +274,11 @@ sdk_lockstep() (
 	done
 
 	# One release commit, signed through the wrapper, holding VERSION, every
-	# manifest and the re-pinned nested go.mod files; then the restore commit.
+	# manifest, the OpenAPI document and the re-pinned nested go.mod files; then the restore commit.
 	grep -qx "go-objstore add -u" "$DIR/wrapper.log" || { bad "$name" "the synced manifests were never staged: $(cat "$DIR/wrapper.log")"; return 1; }
 	[ "$(git log -1 --format=%s HEAD^)" = "chore(release): $VER" ] || { bad "$name" "HEAD^ is not the release commit: $(git log -1 --format=%s HEAD^)"; return 1; }
 	local changed; changed="$(git diff-tree --no-commit-id --name-only -r HEAD^ | sort)"
-	local want; want="$(printf '%s\n' VERSION $SDK_FILES backup/go.mod api/sdks/go/go.mod | sort)"
+	local want; want="$(printf '%s\n' VERSION $SDK_FILES "$OPENAPI_FILE" backup/go.mod api/sdks/go/go.mod | sort)"
 	[ "$changed" = "$want" ] || { bad "$name" "the release commit changed:
 $changed
 want:
@@ -284,7 +286,7 @@ $want"; return 1; }
 	[ "$(git diff-tree --no-commit-id --name-only -r HEAD | sort | tr '\n' ' ')" = "api/sdks/go/go.mod backup/go.mod " ] \
 		|| { bad "$name" "the restore commit changed: $(git diff-tree --no-commit-id --name-only -r HEAD | tr '\n' ' ')"; return 1; }
 	[ -z "$(git status --porcelain)" ] || { bad "$name" "the working tree is dirty after the release: $(git status --porcelain | tr '\n' ' ')"; return 1; }
-	ok "the release commit holds VERSION, all ten SDK manifests and both nested go.mod files; the tree ends clean"
+	ok "the release commit holds VERSION, all ten SDK manifests, the OpenAPI document and both nested go.mod files; the tree ends clean"
 
 	# The tagged go.mod files: own-module requirements at the release version, no
 	# replace directive left; on main the in-repo replaces are back.
