@@ -22,10 +22,50 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/logcapture"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
+// TestLifecycle_ScheduledPassWithoutLockKeepsObjects: without the lock a
+// scheduled pass deletes and archives nothing, and logs ErrNotSupported.
+func TestLifecycle_ScheduledPassWithoutLockKeepsObjects(t *testing.T) {
+	for _, action := range []string{"delete", "archive"} {
+		t.Run(action, func(t *testing.T) {
+			withoutFileLock(t)
+			logs := logcapture.Default(t)
+			dir := t.TempDir()
+			l := newConfigured(t, dir)
+			defer l.Close()
+			destination := newConfigured(t, t.TempDir())
+			defer destination.Close()
+			if err := l.Put("logs/a", bytes.NewBufferString("data")); err != nil {
+				t.Fatal(err)
+			}
+			ageObject(t, l, dir, "logs/a", time.Now().Add(-48*time.Hour))
+			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: action}
+			if action == "archive" {
+				policy.Destination = destination
+			}
+			if err := l.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+
+			l.processLifecycle(t.Context())
+
+			wantContent(t, l, "logs/a", "data")
+			copies, err := destination.List("")
+			if err != nil || len(copies) != 0 {
+				t.Errorf("destination holds %v (%v), want no copy", copies, err)
+			}
+			if !logs.HasError(common.ErrNotSupported.Error()) {
+				t.Error("the pass did not log ErrNotSupported")
+			}
+		})
+	}
+}
+
 func TestLifecycle_Run_DeletesOldFiles(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 	s := New()
 	// Use in-memory lifecycle manager (default)
@@ -114,6 +154,7 @@ func TestLifecycle_SecondInstanceDataBeforeMetadataSurvives(t *testing.T) {
 // policy, closes the store, reopens it on the same root with runLifecycle,
 // and checks that one scheduled pass deletes an expired object (#224).
 func TestLocal_RunLifecycle_PersistentPolicySurvivesRestart(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 
 	first := new(Local)

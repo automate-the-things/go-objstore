@@ -50,6 +50,7 @@ func (m *mockArchiver) GetWithContext(_ context.Context, key string) (io.ReadClo
 }
 
 func TestLifecycle_Process_Delete(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 	s := New()
 	if err := s.Configure(map[string]string{"path": dir}, noCreds); err != nil {
@@ -134,6 +135,7 @@ func TestLifecycle_Process_ReplacedAfterDecisionSurvives(t *testing.T) {
 }
 
 func TestLifecycle_Process_Archive(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 	s := New()
 	if err := s.Configure(map[string]string{"path": dir}, noCreds); err != nil {
@@ -265,6 +267,7 @@ func TestLifecycle_StaleSidecarKeepsNewData(t *testing.T) {
 			t.Errorf("listed custom metadata = %v, want the sidecar's", md.Custom)
 		}
 		// The revision an earlier listing showed is no longer the object.
+		requireFileLock(t)
 		if err := l.DeleteIfUnmodified(context.Background(), key, old); !errors.Is(err, common.ErrObjectChanged) {
 			t.Errorf("DeleteIfUnmodified(old revision) = %v, want ErrObjectChanged", err)
 		}
@@ -272,6 +275,7 @@ func TestLifecycle_StaleSidecarKeepsNewData(t *testing.T) {
 	})
 
 	t.Run("expires by the data file's age", func(t *testing.T) {
+		requireFileLock(t)
 		l, dir := setup(t)
 		if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
 			t.Fatal(err)
@@ -291,6 +295,7 @@ func TestLifecycle_StaleSidecarKeepsNewData(t *testing.T) {
 // A sidecar with the same modification time as the data file is current:
 // its LastModified is the object's age.
 func TestLifecycle_SidecarWithEqualTimeIsCurrent(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 	l := new(Local)
 	if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
@@ -319,6 +324,7 @@ func TestLifecycle_SidecarWithEqualTimeIsCurrent(t *testing.T) {
 
 // An object with no sidecar expires by its data file's age.
 func TestLifecycle_NoSidecarExpiresByDataAge(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 	l := new(Local)
 	if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
