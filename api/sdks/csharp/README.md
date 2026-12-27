@@ -291,7 +291,7 @@ var status = await client.GetReplicationStatusAsync("replicate-to-backup");
 Console.WriteLine($"Synced: {status?.TotalObjectsSynced}, Errors: {status?.TotalErrors}");
 ```
 
-Add a policy over REST, gRPC or QUIC. `McpClient` does not send the settings, the prefix or the mode, and `UnixClient` does not send the source backend, the source settings or the mode. `TriggerReplicationAsync` uses `parallel` and `workerCount` only over REST and gRPC.
+Add a policy over REST, gRPC or QUIC. `McpClient` does not send the settings, the prefix or the mode, and `UnixClient` does not send the source backend, the source settings or the mode. `TriggerReplicationAsync` uses `parallel` and `workerCount` only over REST.
 
 The server refuses credentials in `SourceSettings` and `DestinationSettings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
 
