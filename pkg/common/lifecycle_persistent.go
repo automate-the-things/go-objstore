@@ -869,7 +869,7 @@ type replacesInPlace interface {
 
 // PolicyLockFileSystem is a FileSystem whose policy file several processes may
 // change. The manager holds the lock while it reads the file, while it reads,
-// changes and saves it, and for the whole of WhilePoliciesHeld; on any other
+// changes and saves it, and while a lifecycle pass removes an object; on any other
 // FileSystem only changes made through one manager are safe from each other.
 type PolicyLockFileSystem interface {
 	FileSystem
