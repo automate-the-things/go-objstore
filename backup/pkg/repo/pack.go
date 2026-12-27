@@ -134,8 +134,9 @@ func (p *Packer) Add(ctx context.Context, id seal.ID, data []byte) error {
 // Flush writes the current pack, if it holds any chunks. If a pack with the
 // same ID already exists, as after an interrupted run, Flush reads it and
 // uses it when its trailer lists the same chunks with the same plain sizes in
-// the same order. The places of the chunks are then the existing pack's, whose
-// blobs can have other lengths.
+// the same order and every chunk in it opens. It fails with ErrCorrupt when one
+// does not. The places of the chunks are then the existing pack's, whose blobs
+// can have other lengths.
 func (p *Packer) Flush(ctx context.Context) error {
 	const op = "write pack"
 	if len(p.pending) == 0 {
@@ -184,6 +185,13 @@ func (p *Packer) Flush(ctx context.Context) error {
 		sameChunk := func(a, b Entry) bool { return a.Chunk == b.Chunk && a.Plain == b.Plain }
 		if !slices.EqualFunc(existing.Entries, p.pending, sameChunk) {
 			return newError(op, name, ErrCorrupt, nil)
+		}
+		// The trailer says nothing about the blobs, so each is opened before
+		// the run relies on it.
+		for _, e := range existing.Entries {
+			if _, err := existing.Chunk(e); err != nil {
+				return err
+			}
 		}
 		p.pending = existing.Entries
 		p.reused++

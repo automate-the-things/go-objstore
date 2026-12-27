@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/restore"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
@@ -108,5 +110,65 @@ func TestMixedRepository(t *testing.T) {
 	rep, err := restore.Verify(ctx, r, restore.VerifyOptions{})
 	if err != nil || len(rep.Problems) != 0 || rep.Packs != 2 || rep.Chunks != 8 || rep.Files != 3 {
 		t.Fatalf("Verify = %+v, %v", rep, err)
+	}
+}
+
+// writeTree writes one file per content, named so that a backup reads them in
+// order, and returns the directory.
+func writeTree(t *testing.T, contents [][]byte) string {
+	t.Helper()
+	root := t.TempDir()
+	for i, c := range contents {
+		if err := os.WriteFile(filepath.Join(root, fmt.Sprintf("file-%02d", i)), c, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	return root
+}
+
+// TestDamagedPackIsNotReused repeats a backup that an older agent did not
+// finish, after a chunk in the pack it left was damaged. The pack's trailer
+// still opens and lists the right chunks.
+func TestDamagedPackIsNotReused(t *testing.T) {
+	ctx := context.Background()
+	for _, damaged := range []int{0, 1, 2} {
+		t.Run(fmt.Sprintf("chunk %d", damaged), func(t *testing.T) {
+			r, st := repo.NewTestRepo(t)
+			// A file below the smallest chunk size is one chunk.
+			contents := [][]byte{[]byte("first file"), []byte("second file"), []byte("third file")}
+			entries, err := r.WriteVersion1Pack(ctx, contents...)
+			if err != nil {
+				t.Fatalf("WriteVersion1Pack: %v", err)
+			}
+			name := r.Layout().Name(repo.KindPack, entries[0].Pack)
+			pack, err := st.Get(ctx, name)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			e := entries[damaged]
+			bad := bytes.Clone(pack)
+			bad[e.Offset+uint64(e.Length)-1] ^= 1
+			st.Replace(name, bad)
+			if _, err := r.LoadPack(ctx, e.Pack); err != nil {
+				t.Fatalf("LoadPack: %v; want an intact trailer", err)
+			}
+
+			root := writeTree(t, contents)
+			_, err = backup.Run(ctx, r, root, backup.Options{Host: "h"})
+			if !errors.Is(err, repo.ErrCorrupt) {
+				t.Fatalf("Run = %v, want %v", err, repo.ErrCorrupt)
+			}
+			snaps, err := r.ListSnapshots(ctx)
+			if err != nil || len(snaps) != 0 {
+				t.Fatalf("%d snapshots, %v; want none", len(snaps), err)
+			}
+
+			// With the pack intact the same backup takes it over.
+			st.Replace(name, pack)
+			res, err := backup.Run(ctx, r, root, backup.Options{Host: "h"})
+			if err != nil || res.Stats.PacksReused != 1 || res.Stats.PacksWritten != 0 {
+				t.Fatalf("Run on the intact pack = %+v, %v", res, err)
+			}
+		})
 	}
 }
