@@ -26,10 +26,9 @@ make build-server
 # Start the server. gRPC listens on 127.0.0.1:50051.
 bin/objstore-server -path "$HOME/objstore-data" &
 
-# Write the passphrase to a file only you can read.
-(umask 077 && openssl rand -base64 32 > "$HOME/backup-passphrase")
-
-# Create the repository, once.
+# Once: write a new passphrase to a file only you can read, then create the
+# repository. "set -C" refuses a file that already exists, and init does not run.
+(umask 077 && set -C && openssl rand -base64 32 > "$HOME/backup-passphrase") &&
 bin/objstore-backup init --address 127.0.0.1:50051 --repo hosts/web1 \
   --passphrase-file "$HOME/backup-passphrase"
 
@@ -49,6 +48,11 @@ bin/objstore-backup restore --address 127.0.0.1:50051 --repo hosts/web1 \
 bin/objstore-backup prune --prune-address 127.0.0.1:50051 --repo hosts/web1 \
   --passphrase-file "$HOME/backup-passphrase" --keep-daily 7 --dry-run
 ```
+
+If the passphrase file already exists, the setup step stops with an error and
+leaves the file as it is. Keep that file: an existing repository can be read
+only with its own passphrase. If the file is there but `init` has not succeeded
+yet, run the `init` command alone.
 
 To back up on a schedule, write a configuration file (see [Service](#service)),
 check it, and start the service. The service does not create the repository;
