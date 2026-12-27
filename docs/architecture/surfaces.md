@@ -47,7 +47,7 @@ The `VERSION` file marks the freeze. No other value is committed.
 | With `-alpha`, before the first release of its major version: `0.9.1-alpha`, `1.0.0-alpha`, `2.0.0-alpha` | Allowed |
 | Without `-alpha`: `1.0.0-beta`, `1.0.0-rc.1`, `1.0.0` | Refused |
 | With `-alpha`, after a release of its major version: `1.0.1-alpha`, `1.1.0-alpha` | Refused, because nothing is removed inside a major version |
-| With `-alpha`, while the main branch has a frozen version of the same or a later major version: `1.0.0-alpha` after `1.0.0-rc.1` | The version itself is refused: every guard fails |
+| Lower than a frozen version on the main branch, frozen itself or not: `1.0.0-alpha` after `1.0.0-rc.1`, `1.0.1-alpha` after `1.0.1`, `1.0.0` after `1.1.0` | The version itself is refused: every guard fails |
 | Of an earlier major version than the main branch has, an alpha or not: `1.0.0` after `2.0.0-alpha` | The version itself is refused: every guard fails |
 | Not a semantic version | Every guard fails |
 
@@ -95,6 +95,8 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | QUIC: fixed requests, what the server reads from them and its responses | `quic.txt` | `TestWireSurface` in `pkg/server/quic` |
 | Unix socket: the same for its messages | `unix-socket.txt` | `TestWireSurface` in `pkg/server/unix` |
 
+`TestMCPTools` takes the tools from the answer of the server to `tools/list`, which is what a client sees. A tool that can be called but is not in that list counts as removed.
+
 After an intended change of the routes, run `make surface-update`. `TestOpenAPIMatchesRoutes` compares the served operations with the OpenAPI document, in both directions.
 
 The two `TestWireSurface` tests send requests that are written out in `wire_test.go`, not built by an SDK, to a server on a recording storage. A name that changes in the server and in its clients at once therefore still changes the baseline. Each line starts with the name of the request and one of three parts:
@@ -105,7 +107,7 @@ The two `TestWireSurface` tests send requests that are written out in `wire_test
 
 `TestWireRequestsAreComplete` fails when a route or method has no request. For a new one, or a new field, extend `wire_test.go` and run `make surface-update`, which writes these two baselines too.
 
-`TestOpenAPI` in `internal/surface` records what the document promises inside those operations in `openapi.txt`: every operation ID and the name of every component, because generated clients name their methods and types after them, and every parameter, request body, response, response header and schema property with its type, `enum` values and limits. Under the freeze it refuses a removed or changed line, a new parameter, body or request property that is required, and a response property that is no longer always there. Any change of an `enum` counts as incompatible. A schema keyword that the reader does not know fails the test.
+`TestOpenAPI` in `internal/surface` records what the document promises inside those operations in `openapi.txt`: every operation ID and the name of every component, because generated clients name their methods and types after them, and every parameter, request body, response, response header and schema property with its type, `enum` values, limits and default. A default has a line of its own. It says what the server does when a client leaves the value out, so a changed or removed default is incompatible; a default where there was none is an addition. Under the freeze the test refuses a removed or changed line, a new parameter, body or request property that is required, and a response property that is no longer always there. Any change of an `enum` counts as incompatible. A schema keyword that the reader does not know fails the test.
 
 `TestCommandOutput` in `cmd/objstore` compares the output in the default format, as JSON and as a table of the commands `put`, `get` to a file, `get --metadata`, `delete`, `list`, `exists`, `archive`, `config`, `health`, `policy add`, `list`, `remove` and `apply`, and `replication add`, `list`, `get`, `remove`, `status` and `trigger` with the files in `cmd/objstore/testdata/output`. In JSON a new field is an addition, and a field that is gone or has another value is an incompatible change. In the default format and in a table a new line is an addition, and every other change is incompatible. After an intended change, write the files again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. The freeze applies to them as to every baseline.
 
@@ -115,7 +117,7 @@ Run `make surface-update` to record a change, and commit the baselines in the sa
 
 Under the freeze a guard also compares the code with the baseline at the merge base of the branch and `origin/main`. A pull request that changes the code and its baseline together is therefore refused too. A guard that cannot read that commit fails and says what to fetch; a workflow needs `fetch-depth: 0`.
 
-Before the freeze a guard reads only `VERSION` at that merge base, to refuse a change that moves a frozen version back to an alpha, or any version back to an earlier major version. A tree that is not a git repository, such as a source archive, skips this check, and so does a repository without `origin/main` outside CI. In CI (`CI` is set) a missing `origin/main` fails the guard, as does any other git error.
+Before and under the freeze a guard also reads `VERSION` at that merge base. It refuses any version lower than a frozen one there, in the order of Semantic Versioning, and any version of an earlier major version. Between two alphas of one major version before the freeze every step is allowed. Before the freeze a guard reads nothing else there. A tree that is not a git repository, such as a source archive, then skips this check, and so does a repository without `origin/main` outside CI. In CI (`CI` is set) a missing `origin/main` fails the guard, as does any other git error.
 
 After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test. The test also reads the `.proto` file itself and compares it with the generated code, so stale generated code fails in every run, with or without `protoc` and whatever the checksum says. The reader (`internal/surface/proto_reader.go`) knows the forms the file uses and fails at any other. The test also fails when the generated server (`objstore_grpc.pb.go`) does not register exactly the RPCs, with their stream modes and their request and response types, that the generated contract (`objstore.pb.go`) has.
 
@@ -137,8 +139,9 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 
 - A parameter has its position and its name, so a new name or another order is an incompatible change. A new parameter is an addition only if a caller can leave it out. A C# overload has the types of its parameters in its name, so any new parameter there replaces the overload and is incompatible.
 - Rust, TypeScript and C# lines also hold the types.
-- The line of a Python model field holds its type. The line of a Python RPC names the stub class and the method that call it.
+- In Python the type of each parameter and of each result has a line of its own, when the source names it. A changed or removed type is incompatible, and a type where there was none is an addition. A constructor and a setter have no line for the result. The line of a model field holds its type. The line of a Python RPC names the stub class and the method that call it.
 - A public attribute that a Python constructor sets on `self` has a line. So has each conversion that `#[from]` generates in Rust, as `implements From<...>`.
+- A C# class that declares no instance constructor has a line for the one without parameters that the compiler supplies, and so has every public struct. A constructor with a parameter that replaces it is therefore incompatible.
 - The Python and Ruby files also list the messages, enums and RPCs of the generated gRPC code that those SDKs ship. That code can lag behind `api/proto/objstore.proto`, so the lines say what a user of the SDK has.
 - A new method without a body in a Rust trait or in a TypeScript or C# interface is incompatible, because a caller can implement it.
 - A new field of a TypeScript interface is incompatible unless it is optional.
@@ -147,7 +150,7 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 
 The guards do not see:
 
-- in the SDKs: gRPC code that is not checked in but generated when an SDK is built, default values of parameters, the types of parameters and results in Python, types in Ruby, the limits that `Field` sets on a Python model field, the names of the generated Python classes `ObjectStore` and `ObjectStoreServicer`, attributes that a Python method other than the constructor sets on `self`, and the C# constructor that a class without one gets;
+- in the SDKs: gRPC code that is not checked in but generated when an SDK is built, default values of parameters, types in Ruby, the limits that `Field` sets on a Python model field, the names of the generated Python classes `ObjectStore` and `ObjectStoreServicer`, and attributes that a Python method other than the constructor sets on `self`;
 - the output of the `objstore` commands that `TestCommandOutput` does not run, and values that a flag accepts;
 - a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that.
 
@@ -159,7 +162,7 @@ After a release, run `make upgrade-data FROM=<tag>` and commit the new directory
 
 Under the freeze, `TestUpgradeData` in `internal/surface` fails when the latest release of the same major version has no directory. It finds that release from the release tags of the root module (`v<version>`) that `HEAD` contains, not from `CHANGELOG.md`. That release can be an alpha: `1.0.0-rc.1` after `1.0.0-alpha` needs the data of `1.0.0-alpha`. While `VERSION` names the latest release, the release commit itself needs the data of the release before it; a commit after its tag needs its own data. The commit with which the release procedure restores the `go.mod` files, directly after the tag, counts as part of the release if it changes nothing else. It is an error when `HEAD` contains no release tag, when the clone is shallow, and when a version such as `1.0.1` or `1.1.0` has no earlier release of its major version, because then tags are missing.
 
-`TestUpgradeData` also fails, under the freeze, when a recorded file of a release differs from the one at the merge base with `origin/main`, is gone or was added. The data of a new release can be added. The same holds for the stored forms that an earlier release wrote, in `pkg/common/testdata/golden`, `pkg/replication/testdata/golden` and `backup/pkg/repo/testdata/golden`.
+`TestUpgradeData` also fails, under the freeze, when a recorded file of a release differs from the one at the merge base with `origin/main`, is gone or was added, and when a link stands in place of the file or of a directory on its path. The data of a new release can be added. The same holds for the stored forms that an earlier release wrote, in `pkg/common/testdata/golden`, `pkg/replication/testdata/golden` and `backup/pkg/repo/testdata/golden`.
 
 `TestConformanceUpgrade` serves the releases that have the major version of the `VERSION` file. A new major version can change the stored forms, so it does not read the data of the last one. The test also serves a copy in which every file is damaged, and fails if it does not find the damage.
 
