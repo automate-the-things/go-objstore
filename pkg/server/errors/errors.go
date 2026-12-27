@@ -18,6 +18,11 @@
 package errors
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -25,6 +30,67 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// ErrPolicyNamesBucket refuses a lifecycle policy request that names a bucket.
+// The policy calls reach only the store the server is bound to: a bucket that
+// is dropped would put the rule on the objects of another store.
+var ErrPolicyNamesBucket = fmt.Errorf("%w: a lifecycle policy request cannot name a bucket", common.ErrInvalidArgument)
+
+// RefusePolicyBucket returns ErrPolicyNamesBucket when the JSON object of a
+// lifecycle policy request names a bucket. A null or empty name names none, and
+// a body that is no JSON object is left to the caller.
+func RefusePolicyBucket(body []byte) error {
+	var request struct {
+		Bucket any `json:"bucket"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return nil
+	}
+	return RefusePolicyBucketName(request.Bucket)
+}
+
+// RefusePolicyBucketName is RefusePolicyBucket for a decoded bucket value.
+func RefusePolicyBucketName(bucket any) error {
+	if bucket != nil && bucket != "" {
+		return ErrPolicyNamesBucket
+	}
+	return nil
+}
+
+// RefusePolicyBucketRequest is RefusePolicyBucket for an HTTP request, which can
+// name the bucket in its query or, unless it is a GET, in its body. The body
+// can be read again afterwards.
+func RefusePolicyBucketRequest(r *http.Request) error {
+	if err := RefusePolicyBucketName(r.URL.Query().Get("bucket")); err != nil {
+		return err
+	}
+	if r.Method == http.MethodGet || r.Body == nil {
+		return nil
+	}
+	var read bytes.Buffer
+	var body json.RawMessage
+	err := json.NewDecoder(io.TeeReader(r.Body, &read)).Decode(&body)
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(&read, r.Body), r.Body}
+	if err != nil {
+		return nil // the caller reports a body it cannot read
+	}
+	return RefusePolicyBucket(body)
+}
+
+// invalidArgumentMessage returns the client-safe message of an invalid
+// argument. The fixed text of the policy refusals is given in full, so the
+// caller learns what to change; it holds no detail of the server.
+func invalidArgumentMessage(err error) string {
+	for _, known := range []error{ErrPolicyNamesBucket, common.ErrProviderOnlyPolicy} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return common.SanitizeErrorMessage(err)
+}
 
 // HTTPStatus returns the HTTP status code and a sanitized client-safe message
 // for an error. Used by the REST and QUIC transports.
@@ -38,7 +104,7 @@ func HTTPStatus(err error) (int, string) {
 	case common.CodeAlreadyExists:
 		return http.StatusConflict, "already exists"
 	case common.CodeInvalidArgument:
-		return http.StatusBadRequest, common.SanitizeErrorMessage(err)
+		return http.StatusBadRequest, invalidArgumentMessage(err)
 	case common.CodePermissionDenied:
 		return http.StatusForbidden, "forbidden"
 	case common.CodeUnauthenticated:
@@ -73,7 +139,7 @@ func GRPCStatus(err error) error {
 	case common.CodeAlreadyExists:
 		return status.Error(codes.AlreadyExists, "already exists")
 	case common.CodeInvalidArgument:
-		return status.Error(codes.InvalidArgument, common.SanitizeErrorMessage(err))
+		return status.Error(codes.InvalidArgument, invalidArgumentMessage(err))
 	case common.CodePermissionDenied:
 		return status.Error(codes.PermissionDenied, "permission denied")
 	case common.CodeUnauthenticated:
@@ -107,7 +173,7 @@ func JSONRPCError(err error) (int, string) {
 	case common.CodeAlreadyExists:
 		return jsonrpc.CodeAlreadyExists, "already exists"
 	case common.CodeInvalidArgument:
-		return jsonrpc.CodeInvalidParams, common.SanitizeErrorMessage(err)
+		return jsonrpc.CodeInvalidParams, invalidArgumentMessage(err)
 	case common.CodePermissionDenied:
 		return jsonrpc.CodeForbidden, "forbidden"
 	case common.CodeUnauthenticated:
