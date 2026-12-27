@@ -74,8 +74,10 @@ func (p *patternReader) Seek(offset int64, whence int) (int64, error) {
 
 // TestS3_LargeObject_6GiB puts a 6 GiB object, over the 5 GiB single-PUT
 // limit, so the backend must switch to a multipart upload by itself, then
-// reads it back and compares it byte for byte. Both directions stream. It
-// runs only with OBJSTORE_IT_LARGE=1 (see largeEnv).
+// reads it back and compares it byte for byte. Both directions stream, but the
+// emulator holds the whole object in memory, so the test is opt-in:
+//
+//	OBJSTORE_IT_LARGE=1 make integration-test-s3
 func TestS3_LargeObject_6GiB(t *testing.T) {
 	if testing.Short() {
 		t.Skip("6 GiB transfer skipped in -short mode")
