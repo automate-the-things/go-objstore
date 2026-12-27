@@ -103,6 +103,8 @@ with client:
 
 `health()` returns `HealthStatus.SERVING` over gRPC, MCP and the Unix socket. Over REST it returns `HealthStatus.UNKNOWN` for a healthy server, because the server's `healthy` is not mapped; a call that does not raise means the server answered.
 
+The `list` call in the example needs a server with a `local`, `memory` or `s3` backend. The `gcs` and `azure` backends list keys without metadata: over REST, `list` then fails when the page has objects, and over gRPC and the Unix socket only the key is filled.
+
 ### gRPC Client
 
 ```python
