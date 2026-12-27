@@ -1,6 +1,6 @@
 # Examples
 
-> **Status: NORMATIVE** · Scope: the programs under `examples/` and how to run them · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the programs under `examples/` and how to run them · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 | Directory | Shows | Needs |
@@ -56,7 +56,7 @@ go run -tags awss3 ./examples/basic-usage
 go run -tags "awss3 glacier" ./examples/lifecycle-policies
 ```
 
-`basic-usage/` connects to an S3 emulator on `http://localhost:4566` and uses the bucket `demo-bucket`:
+`basic-usage/` connects to an S3 emulator on `http://localhost:4566` and uses the bucket `demo-bucket`. Start the emulator and create the bucket before you run it:
 
 ```bash
 docker run -d -p 4566:4566 floci/floci
@@ -64,7 +64,7 @@ AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test \
   aws --endpoint-url http://localhost:4566 --region us-east-1 s3 mb s3://demo-bucket
 ```
 
-`lifecycle-policies/` connects to AWS, with credentials from the AWS SDK default chain. It writes lifecycle rules to the buckets named in `main.go`, `my-active-bucket` and `active-data`, and creates the directory `/mnt/warm-storage`. Change these names to your own before you run it with the tags.
+`lifecycle-policies/` connects to AWS, with credentials from the AWS SDK default chain. It writes lifecycle rules to the buckets named in `main.go`, `my-active-bucket` and `active-data`, names the Glacier vaults `long-term-archive` and `cold-archive`, and creates the directory `/mnt/warm-storage`. Change these names to your own before you run it with the tags.
 
 ## C library
 
