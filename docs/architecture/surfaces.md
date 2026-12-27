@@ -73,6 +73,8 @@ The tests in `internal/surface` run with the unit tests. They fail when:
 - a directory in `api/sdks` has no `sdk-<directory>` entry, or an SDK entry reads its version from outside its directory;
 - the OpenAPI document or an SDK has a version other than the release version.
 
+A pull request that changes no code skips the unit tests. The `Lint` job then runs `TestSurfacesListed`, `TestSDKsListed` and `TestBaselineFiles`, named in `RELEASABILITY_TEST` in `.github/workflows/ci.yml`, because a document such as the SPEC can still disagree with the list. `TestUpgradeData` is not among them: under the freeze it needs the tags and `origin/main`, and that job checks out one commit.
+
 To change the release version, edit `VERSION` and run `make version-sync`. `make version-check` verifies the result.
 
 ## Baselines
@@ -141,8 +143,8 @@ After a release, run `make upgrade-data FROM=<tag>` and commit the new directory
 
 Under the freeze, `TestUpgradeData` in `internal/surface` fails when the latest release in `CHANGELOG.md` has no directory, if it has the same major version. That release can be an alpha: `1.0.0-rc.1` after `1.0.0-alpha` needs the data of `1.0.0-alpha`. While `VERSION` names the latest release, the release commit itself needs the data of the release before it; a commit after its tag needs its own data. The test reads the tags to tell the two apart, and fails in a repository without any.
 
-The test also fails when a recorded file of a release differs from the one at the merge base with `origin/main`, is gone or was added. The data of a new release can be added.
+`TestUpgradeData` also fails, under the freeze, when a recorded file of a release differs from the one at the merge base with `origin/main`, is gone or was added. The data of a new release can be added.
 
-The test serves the releases that have the major version of the `VERSION` file. A new major version can change the stored forms, so it does not read the data of the last one. The test also serves a copy in which every file is damaged, and fails if it does not find the damage.
+`TestConformanceUpgrade` serves the releases that have the major version of the `VERSION` file. A new major version can change the stored forms, so it does not read the data of the last one. The test also serves a copy in which every file is damaged, and fails if it does not find the damage.
 
 The first directory is `0.9.2-alpha`. It holds every form that the test writes. 0.9.0-alpha has none: its source needs `go-enclave` v0.10.0-alpha, and the copy that the module proxy serves does not match the checksum in the release's `go.sum`.
