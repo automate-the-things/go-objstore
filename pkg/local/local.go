@@ -49,6 +49,7 @@ type Local struct {
 	logger                 adapters.Logger
 	auditLog               auditlog.AuditLogger
 	lifecycleCancel        context.CancelFunc // stops the background lifecycle goroutine
+	lifecycleDone          chan struct{}      // closed when that goroutine has ended
 	lifecycleInterval      time.Duration      // time between scheduled lifecycle passes
 
 	// lifecyclePassHook, when set, is called after each scheduled
@@ -79,13 +80,15 @@ type Local struct {
 	keyMu keyLocks
 
 	// Hooks for tests; nil otherwise. afterStage runs when a write has
-	// staged its files and holds no store lock yet. afterJudge runs when
+	// staged its files and holds no store lock yet. afterDataRename runs
+	// between the two renames of a write, with its locks held. afterJudge runs when
 	// lifecycle expiry has judged an object expired and holds no lock yet.
 	// underStoreLock runs in lifecycle expiry with the exclusive store lock
 	// held, before the object's age is read again. afterArchiveOpen runs when
 	// an archive has opened the revision it copies and holds the archive lock
 	// alone.
 	afterStage       func(key string)
+	afterDataRename  func(key string)
 	afterJudge       func(key string)
 	underStoreLock   func(key string)
 	afterArchiveOpen func(key string)
@@ -174,54 +177,96 @@ func (l *Local) Configure(settings map[string]string, _ common.Credentials) erro
 // configure is Configure with an optional root already opened on the path,
 // which a bucket store gets from its bucket root so that a symlinked bucket
 // directory cannot lead it outside. With a nil root the path is created and
-// opened here.
-func (l *Local) configure(settings map[string]string, root *os.Root) error {
+// opened here. After an error a root the caller gave is still the caller's to
+// close.
+func (l *Local) configure(settings map[string]string, root *os.Root) (err error) {
+	// Everything that can be refused is checked and built first, in local
+	// variables: a call that returns an error leaves the store as it was, with
+	// its lifecycle worker still on the directory and the policies it had.
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
-	l.path = settings["path"]
-	if l.path == "" {
+	path := settings["path"]
+	if path == "" {
 		return common.ErrPathNotSet
 	}
-
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
 	}
-	l.multipartExpiry = expiry
+	interval, err := parseLifecycleInterval(settings)
+	if err != nil {
+		return err
+	}
 
 	// Every instance refuses the policy file's name as a key. A setting that
 	// has no such name is refused before anything is opened.
 	var policyFile string
-	if settings["lifecycleManagerType"] == "persistent" {
+	persistent := false
+	switch settings["lifecycleManagerType"] {
+	case "", "memory": // the default is in memory, for backwards compatibility
+	case "persistent":
+		persistent = true
 		policyFile, err = common.PolicyFileName(settings["lifecyclePolicyFile"])
 		if err != nil {
 			return err
 		}
+	default:
+		return common.ErrInvalidLifecycleManagerType
 	}
 
 	if root == nil {
 		// Ensure directory exists
-		if err := os.MkdirAll(l.path, 0750); err != nil {
+		if err := os.MkdirAll(path, 0750); err != nil {
 			return err
 		}
-		root, err = os.OpenRoot(l.path)
+		root, err = os.OpenRoot(path)
 		if err != nil {
 			return err
 		}
+		opened := root
+		defer func() {
+			if err != nil {
+				_ = opened.Close()
+			}
+		}()
 	}
-	l.setRoot(root)
 
-	l.buckets = nil
+	var manager common.LifecycleManager
+	if persistent {
+		if err := l.requirePolicyFileMoved(root, policyFile, settings["lifecyclePolicyFile"]); err != nil {
+			return err
+		}
+		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
+		manager, err = common.NewPersistentLifecycleManager(fs, policyFile)
+		if err != nil {
+			return err
+		}
+	} else {
+		memManager := NewLifecycleManager()
+		memManager.interval = interval
+		manager = memManager
+	}
+
+	var buckets *Buckets
 	if settings[settingBucketRoot] != "" {
-		buckets, err := NewBuckets(settings)
+		buckets, err = NewBuckets(settings)
 		if err != nil {
 			return err
 		}
 		buckets.SetAtRestEncrypterFactory(l.atRestEncrypterFactory)
-		l.buckets = buckets
 	}
 
+	// Nothing fails from here on. The old worker ends before the new state is
+	// in place, so no pass sees the new directory with the old policies.
+	l.stopLifecycle()
+
+	l.path = path
+	l.setRoot(root)
+	l.multipartExpiry = expiry
+	l.buckets = buckets
+	l.lifecycleManager = manager
+	l.lifecycleInterval = interval
 	// Initialize logger and audit log with no-op defaults if not set
 	if l.logger == nil {
 		l.logger = adapters.NewNoOpLogger()
@@ -230,53 +275,30 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		l.auditLog = auditlog.NewNoOpAuditLogger()
 	}
 
-	// Configure lifecycle manager type
-	managerType := settings["lifecycleManagerType"]
-	if managerType == "" {
-		managerType = "memory" // Default to in-memory for backwards compatibility
-	}
-
-	switch managerType {
-	case "memory":
-		// Use in-memory lifecycle manager (default)
-		l.lifecycleManager = NewLifecycleManager()
-	case "persistent":
-		// Use persistent lifecycle manager with storagefs
-		if err := l.requirePolicyFileMoved(root, policyFile, settings["lifecyclePolicyFile"]); err != nil {
-			return err
-		}
-		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
-		persistentManager, err := common.NewPersistentLifecycleManager(fs, policyFile)
-		if err != nil {
-			return err
-		}
-		l.lifecycleManager = persistentManager
-	default:
-		return common.ErrInvalidLifecycleManagerType
-	}
-
-	interval, err := parseLifecycleInterval(settings)
-	if err != nil {
-		return err
-	}
-	l.lifecycleInterval = interval
-	if memManager, ok := l.lifecycleManager.(*LifecycleManager); ok {
-		memManager.interval = interval
-	}
-
 	// Start background lifecycle processing if requested. The scheduled
 	// pass reads the policies of whichever manager was built above.
-	if l.lifecycleCancel != nil {
-		l.lifecycleCancel()
-		l.lifecycleCancel = nil
-	}
 	if settings["runLifecycle"] == "true" {
 		ctx, cancel := context.WithCancel(context.Background())
-		l.lifecycleCancel = cancel
-		go l.runLifecycle(ctx, interval)
+		done := make(chan struct{})
+		l.lifecycleCancel, l.lifecycleDone = cancel, done
+		go func() {
+			defer close(done)
+			l.runLifecycle(ctx, interval)
+		}()
 	}
 
 	return nil
+}
+
+// stopLifecycle cancels the scheduled lifecycle passes and waits until the one
+// under way, if any, has ended.
+func (l *Local) stopLifecycle() {
+	if l.lifecycleCancel == nil {
+		return
+	}
+	l.lifecycleCancel()
+	<-l.lifecycleDone
+	l.lifecycleCancel, l.lifecycleDone = nil, nil
 }
 
 // errFormerPolicyFileIsObject is logged when an object has the name that
@@ -836,8 +858,9 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 
 // checkRevision returns nil when key still is the revision last modified at
 // lastModified, an error that wraps common.ErrKeyNotFound when it is gone, and
-// one that wraps common.ErrObjectChanged when it is another. The caller holds
-// the key's lock and the exclusive store lock.
+// one that wraps common.ErrObjectChanged when it is another. While the marker of
+// an unfinished write is there the revision is unknown, which is a sidecarError.
+// The caller holds the key's lock and the exclusive store lock.
 func (l *Local) checkRevision(key string, lastModified time.Time) error {
 	root, err := l.fsRoot()
 	if err != nil {
@@ -852,6 +875,12 @@ func (l *Local) checkRevision(key string, lastModified time.Time) error {
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	switch _, err := root.Lstat(unfinishedName(rootName(key))); {
+	case err == nil:
+		return &sidecarError{err: errUnfinishedPublish}
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
 	}
 	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
 		return root.Stat(rootName(key))
@@ -903,7 +932,8 @@ func (l *Local) ObservedMetadata(ctx context.Context, key string) (*common.Metad
 	return current, nil
 }
 
-// deleteLocked removes key and its metadata sidecar. The caller holds the
+// deleteLocked removes key, its metadata sidecar and the marker of an unfinished
+// write. The caller holds the
 // key's lock, and either the exclusive store lock or what lockToPublish takes.
 func (l *Local) deleteLocked(key string) error {
 	root, err := l.fsRoot()
@@ -929,6 +959,10 @@ func (l *Local) deleteLocked(key string) error {
 	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
 
 	err = root.Remove(name)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		// Without a data file there is no unfinished object either.
+		_ = root.Remove(unfinishedName(name))
+	}
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -1352,9 +1386,10 @@ func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName st
 // it returns.
 //
 // The key's lock, the shared store lock and the key's publication lock are held
-// for the two renames only, so lifecycle expiry and every other writer of key,
-// in this process or another, see the object either as it was or as it is now. No fsync runs under them: the files were flushed
-// when they were staged, and the directory is flushed after the release.
+// for publishBoth only, so lifecycle expiry and every other writer of key, in
+// this process or another, see the object either as it was or as it is now. No
+// fsync runs under them: the files were flushed when they were staged, and the
+// directory is flushed after the release.
 func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) error {
 	if l.afterStage != nil {
 		l.afterStage(key)
@@ -1390,10 +1425,7 @@ func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, 
 
 	name := rootName(key)
 	if dataTmp != "" {
-		if err := root.Rename(dataTmp, name); err != nil {
-			return err
-		}
-		return root.Rename(metaTmp, name+metadataSuffix)
+		return l.publishBoth(root, key, dataTmp, metaTmp)
 	}
 	info, err := root.Stat(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1410,6 +1442,66 @@ func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, 
 
 // removeStaged removes the temporary files of a write that failed. One that
 // was renamed already is not there any more.
+// unfinishedPrefix starts the base name of the marker of an unfinished
+// publication; the base name of the object's data file follows. TempFilePrefix
+// reserves the name, so it is in no listing and no key reaches it. It is no
+// longer than metadataSuffix, so every object that can have a sidecar can have
+// a marker, and the file system folds the case of both alike.
+const unfinishedPrefix = common.TempFilePrefix + "partial-"
+
+// unfinishedName returns the name of the marker for the data file name.
+func unfinishedName(name string) string {
+	return filepath.Join(filepath.Dir(name), unfinishedPrefix+filepath.Base(name))
+}
+
+// errUnfinishedPublish is why the age of an object is unknown while its marker
+// is there: a write stopped between its data and its sidecar, so the sidecar
+// can be that of another write.
+var errUnfinishedPublish = errors.New("a write of the object stopped before it was complete")
+
+// publishBoth renames the staged data file of key and then its staged sidecar
+// into place. The marker unfinishedName is there from before the first rename
+// until after the second. When the process stops in between, or the second
+// rename fails, it stays, and checkRevision refuses the object until a later
+// write of the key is complete. Reads and listings take no notice of it.
+//
+// The caller holds what publishLocked takes, so whoever has the exclusive store
+// lock sees the marker of a write that stopped, and never one under way. The
+// marker is not flushed on its own: after a power failure it is as recent as
+// the renames on a file system that keeps the order of changes to a directory.
+func (l *Local) publishBoth(root *os.Root, key, dataTmp, metaTmp string) error {
+	name := rootName(key)
+	marker := unfinishedName(name)
+	file, err := root.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	// An earlier write may have left the marker. It says the same for this one.
+	left := errors.Is(err, fs.ErrExist)
+	if err == nil {
+		err = file.Close()
+	}
+	if err != nil && !left {
+		return fmt.Errorf("marking the write as unfinished: %w", err)
+	}
+	if err := root.Rename(dataTmp, name); err != nil {
+		if !left {
+			// The object is as it was before this write.
+			_ = root.Remove(marker)
+		}
+		return err
+	}
+	if l.afterDataRename != nil {
+		l.afterDataRename(key)
+	}
+	if err := root.Rename(metaTmp, name+metadataSuffix); err != nil {
+		return err
+	}
+	if err := root.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// The object is complete. With the marker it only stays longer.
+		l.logLifecycle(slog.LevelWarn, "the object is stored, and no lifecycle policy acts on it until its next write", err,
+			adapters.Field{Key: fieldKey, Value: key})
+	}
+	return nil
+}
+
 func removeStaged(root *os.Root, names ...string) {
 	for _, name := range names {
 		if name != "" {
@@ -1515,11 +1607,11 @@ func (l *Local) objectMetadata(name string, stat func() (fs.FileInfo, error)) (*
 // errNoLastModified marks a sidecar that parses but holds no LastModified.
 var errNoLastModified = errors.New("no last modified time")
 
-// sidecarError reports a sidecar that exists and does not give the object's
-// age.
+// sidecarError reports a sidecar that does not give the object's age: it cannot
+// be read, or a write stopped before it had put its own in place.
 type sidecarError struct{ err error }
 
-func (e *sidecarError) Error() string { return "unreadable metadata sidecar: " + e.err.Error() }
+func (e *sidecarError) Error() string { return "unusable metadata sidecar: " + e.err.Error() }
 func (e *sidecarError) Unwrap() error { return e.err }
 
 // fileMetadata describes an object by its data file alone.
