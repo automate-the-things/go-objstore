@@ -1,6 +1,6 @@
 # Server Authentication (`auth`)
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The `auth` section of the server configuration turns on authentication and
