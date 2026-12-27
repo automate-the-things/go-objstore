@@ -26,7 +26,7 @@ var (
 	ErrUnsupportedCompression = errors.New("seal: unsupported compression")
 
 	// ErrTooLarge reports a plaintext, or a payload that would decompress to
-	// one, longer than MaxDecompressed.
+	// one, longer than chunker.MaxMax.
 	ErrTooLarge = errors.New("seal: the plaintext is larger than the limit")
 
 	// ErrKeysDestroyed reports use of a key after it was destroyed.

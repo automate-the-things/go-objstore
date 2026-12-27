@@ -4,11 +4,17 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"math"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/huff0"
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -29,7 +35,6 @@ func testDecoder(t testing.TB) *decoder {
 	return dec
 }
 
-// frame returns plain as one zstd frame that records its content size.
 func testCodec(t testing.TB) *codec {
 	t.Helper()
 	c, err := newCodec()
@@ -40,6 +45,7 @@ func testCodec(t testing.TB) *codec {
 	return c
 }
 
+// frame returns plain as one zstd frame that records its content size.
 func frame(t testing.TB, plain []byte) []byte {
 	t.Helper()
 	enc, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithZeroFrames(true))
@@ -188,6 +194,17 @@ func TestDecompressBound(t *testing.T) {
 	})
 }
 
+// widestDescriptor returns the window descriptor (RFC 8878, section 3.1.1.1.2)
+// of the largest window that an int can hold on the target.
+func widestDescriptor() byte {
+	for d := 0xff; ; d-- {
+		base := uint64(1) << (10 + d>>3)
+		if base+base/8*uint64(d&7) <= math.MaxInt {
+			return byte(d)
+		}
+	}
+}
+
 // TestDecompressAnyFrames opens valid payloads that this package does not write
 // but RFC 8878 allows.
 func TestDecompressAnyFrames(t *testing.T) {
@@ -196,8 +213,10 @@ func TestDecompressAnyFrames(t *testing.T) {
 	small := streamedFrame(t, text[:smallSize])
 	skippable := []byte{0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0}
 	join := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
-	// One frame that states the largest window there is and holds one raw byte.
-	widest := []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff, 9, 0, 0, text[0]}
+	// One frame that states the largest window an int can hold here, and holds
+	// one raw byte.
+	widest := []byte{0x28, 0xb5, 0x2f, 0xfd, 0x00, widestDescriptor(), 9, 0, 0, text[0]}
+	unnumbered := []byte{0x5f, 0x2a, 0x4d, 0x18, 0, 0, 0, 0}
 	for name, tc := range map[string]struct{ payload, want []byte }{
 		"no content size":            {streamedFrame(t, text[:1<<10]), text[:1<<10]},
 		"no content size, at limit":  {streamedFrame(t, text), text},
@@ -208,6 +227,10 @@ func TestDecompressAnyFrames(t *testing.T) {
 		"many small frames":          {bytes.Repeat(small, 1000), bytes.Repeat(text[:smallSize], 1000)},
 		"before a skippable frame":   {join(frame(t, text[:700]), skippable), text[:700]},
 		"around a skippable frame":   {join(frame(t, text[:700]), skippable, frame(t, text[700:2000])), text[:2000]},
+		"after a skippable frame":    {join(skippable, frame(t, text[:700])), text[:700]},
+		"after an empty skippable":   {join(unnumbered, frame(t, text[:700])), text[:700]},
+		"after skippable frames":     {join(skippable, unnumbered, skippable, small), text[:smallSize]},
+		"skippable, at limit":        {join(skippable, streamedFrame(t, text)), text},
 		"the largest window allowed": {widest, text[:1]},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -249,11 +272,7 @@ func TestDecompressMixedFrames(t *testing.T) {
 // the limit, and than the size its header states.
 func TestDecompressMemory(t *testing.T) {
 	const most = 8 << 20
-	dec, err := newDecoder(MaxDecompressed)
-	if err != nil {
-		t.Fatalf("newDecoder: %v", err)
-	}
-	defer dec.Close()
+	dec := testCodec(t).dec
 	text := repeatedText(64 << 10)
 	// A header that states 200 MiB before one raw block of one byte.
 	liar := append(binary.LittleEndian.AppendUint32([]byte{0x28, 0xb5, 0x2f, 0xfd, 0xa0}, 200<<20), 9, 0, 0, 'x')
@@ -283,6 +302,75 @@ func TestDecompressMemory(t *testing.T) {
 	}
 }
 
+// fourStreamFrame returns plain, of 256 to 1023 bytes, as one zstd frame of only
+// Huffman-coded literals in four streams. This package's writer uses one stream
+// for so few literals, but other writers use four.
+func fourStreamFrame(t testing.TB, plain []byte) []byte {
+	t.Helper()
+	literals, _, err := huff0.Compress4X(plain, &huff0.Scratch{TableLog: 8})
+	if err != nil {
+		t.Fatalf("Compress4X: %v", err)
+	}
+	// Single segment, with a content size of two bytes that counts from 256.
+	out := binary.LittleEndian.AppendUint16([]byte{0x28, 0xb5, 0x2f, 0xfd, 0x60}, uint16(len(plain)-256))
+	le24 := func(b []byte, v int) []byte { return append(b, byte(v), byte(v>>8), byte(v>>16)) }
+	const blockCompressed = 2
+	// The last block, compressed: a literals section and no sequences.
+	out = le24(out, 1|blockCompressed<<1|(3+len(literals)+1)<<3)
+	out = le24(out, 2|1<<2|len(plain)<<4|len(literals)<<14)
+	return append(append(out, literals...), 0)
+}
+
+// TestPlaintextGoneAfterTwoCollections checks how long decoded bytes can outlive
+// a closed codec. The library decodes few literals in four streams through a
+// buffer from a sync.Pool, which can still hold them after one collection and
+// drops them in the second. The heap dump shows every object not yet freed.
+func TestPlaintextGoneAfterTwoCollections(t *testing.T) {
+	const runs, size = 16, 600
+	secret := func(seed uint64) []byte {
+		rng := rand.New(rand.NewPCG(seed, 220))
+		b := make([]byte, size)
+		for i := range b {
+			b[i] = 'a' + byte(min(rng.IntN(16), rng.IntN(16)))
+		}
+		return b
+	}
+	payloads := make([][]byte, 0, 2*runs)
+	for i := range uint64(runs) {
+		first, second := fourStreamFrame(t, secret(2*i)), fourStreamFrame(t, secret(2*i+1))
+		payloads = append(payloads, first, second, slices.Concat(second, first))
+	}
+	c, err := newCodec()
+	if err != nil {
+		t.Fatalf("newCodec: %v", err)
+	}
+	for i, payload := range payloads {
+		if got, err := c.decompress("open", CompressionZstd, payload); err != nil || len(got) < size {
+			t.Fatalf("payload %d: %d bytes, %v", i, len(got), err)
+		}
+	}
+	c.close()
+
+	dump, err := os.Create(filepath.Join(t.TempDir(), "heap"))
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	defer func() { _ = dump.Close() }()
+	runtime.GC()
+	runtime.GC()
+	debug.WriteHeapDump(dump.Fd())
+	heap, err := os.ReadFile(dump.Name())
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	for i := range uint64(2 * runs) {
+		// A part of the first of the four streams the literals are split into.
+		if part := secret(i)[16:48]; bytes.Contains(heap, part) {
+			t.Fatalf("the heap holds bytes of plaintext %d two collections after the codec was closed", i)
+		}
+	}
+}
+
 // TestZstdWriterSizes opens what the writer makes at the sizes where its frame
 // header changes form.
 func TestZstdWriterSizes(t *testing.T) {
@@ -308,10 +396,17 @@ func TestZstdDamagedPayload(t *testing.T) {
 		random[i] = byte(rng.Uint32())
 	}
 	skippable := []byte{0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0}
-	damaged := [][]byte{random, skippable}
-	for n := 0; n < len(whole); n++ {
-		damaged = append(damaged, whole[:n])
+	twice := append(bytes.Clone(skippable), skippable...)
+	damaged := [][]byte{random, skippable, twice}
+	for n := range whole {
+		damaged = append(damaged, whole[:n], append(bytes.Clone(skippable), whole[:n]...))
 	}
+	for n := range skippable {
+		damaged = append(damaged, skippable[:n], append(bytes.Clone(skippable), skippable[:n]...))
+	}
+	// A skippable frame that states more bytes than follow it, a data frame
+	// among them.
+	damaged = append(damaged, append([]byte{0x50, 0x2a, 0x4d, 0x18, 0xff, 0xff, 0xff, 0xff}, whole...))
 	c := testCodec(t)
 	for _, payload := range damaged {
 		got, err := c.decompress("open", CompressionZstd, payload)

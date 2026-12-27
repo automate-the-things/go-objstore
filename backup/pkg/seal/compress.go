@@ -5,12 +5,9 @@ import (
 	"math"
 
 	"github.com/klauspost/compress/zstd"
-)
 
-// MaxDecompressed is the largest plaintext, in bytes, that is compressed or
-// that a compressed payload may decompress to. It is the largest chunk a
-// repository can have (chunker.MaxMax).
-const MaxDecompressed = 256 << 20
+	"github.com/jeremyhahn/go-objstore/backup/pkg/chunker"
+)
 
 // maxWindow is the largest window a frame may state (RFC 8878, section
 // 3.1.1.1.2), or the largest an int holds. The window needs no memory of its
@@ -24,32 +21,41 @@ const (
 	maxBlock = 128 << 10
 )
 
-var errNotFrame = errors.New("payload does not start with a zstd data frame")
+// skippableHeader is the length of a skippable frame's magic number and size.
+const skippableHeader = 8
+
+var errCutFrame = errors.New("payload ends inside a skippable zstd frame")
 
 // codec is the encoder and the decoder of one Keys. Their buffers keep
 // plaintext between calls, so they live no longer than the keys do. Both are
 // safe for concurrent use until close.
+//
+// That does not cover all plaintext: the library decodes some Huffman-coded
+// literals through a buffer of 1 KiB from a sync.Pool, and offers no way to
+// avoid it. The Go runtime keeps such a buffer until its second garbage
+// collection after the last use, whatever becomes of the decoder.
 type codec struct {
 	enc *zstd.Encoder
 	dec *decoder
 }
 
-// newCodec returns a codec for plaintexts of up to MaxDecompressed bytes.
+// newCodec returns a codec for plaintexts of up to chunker.MaxMax bytes, the
+// largest chunk a repository can have.
 func newCodec() (*codec, error) {
 	// Without zero frames an empty plaintext would become no frame at all.
 	enc, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithZeroFrames(true))
 	if err != nil {
 		return nil, err
 	}
-	dec, err := newDecoder(MaxDecompressed)
+	dec, err := newDecoder(chunker.MaxMax)
 	if err != nil {
 		return nil, err
 	}
 	return &codec{enc: enc, dec: dec}, nil
 }
 
-// close drops the encoder and the decoder with their buffers. The codec cannot
-// be used after it.
+// close drops the encoder and the decoder with their own buffers, which are
+// freed and not overwritten. The codec cannot be used after it.
 func (c *codec) close() {
 	c.dec.Close()
 	c.enc, c.dec = nil, nil
@@ -81,7 +87,7 @@ func (c *codec) compress(op string, alg Compression, plaintext []byte) ([]byte, 
 	case CompressionNone:
 		return plaintext, nil
 	case CompressionZstd:
-		return encodeZstd(op, c.enc, MaxDecompressed, plaintext)
+		return encodeZstd(op, c.enc, chunker.MaxMax, plaintext)
 	default:
 		return nil, unsupported(op, alg)
 	}
@@ -110,21 +116,28 @@ func encodeZstd(op string, enc *zstd.Encoder, limit int, plaintext []byte) ([]by
 
 // decodeZstd decompresses payload with dec, whose limit bounds the output of
 // all the payload's frames together. The writer makes one frame of each
-// plaintext, but any other run of frames that starts with a data frame is
-// decoded too, with or without content sizes.
+// plaintext, but any other run of frames that holds a data frame is decoded too,
+// with or without content sizes. Skippable frames are passed over.
 //
-// The room for the output starts at the first frame's content size, or at the
-// payload's length when the frame has none, and doubles until the output fits.
+// The room for the output starts at the first data frame's content size, or at
+// the payload's length when the frame has none, and doubles until the output fits.
 // It never passes what the payload's blocks can hold, so a small payload does
 // not claim the whole limit. decodeZstd returns no bytes with an error: the
 // decoder's partial output is dropped.
 func decodeZstd(op string, dec *decoder, payload []byte) ([]byte, error) {
 	var h zstd.Header
-	if err := h.Decode(payload); err != nil {
-		return nil, newError(op, ErrMalformed, err)
-	}
-	if h.Skippable {
-		return nil, newError(op, ErrMalformed, errNotFrame)
+	for {
+		if err := h.Decode(payload); err != nil {
+			return nil, newError(op, ErrMalformed, err)
+		}
+		if !h.Skippable {
+			break
+		}
+		size := skippableHeader + uint64(h.SkippableSize)
+		if size > uint64(len(payload)) {
+			return nil, newError(op, ErrMalformed, errCutFrame)
+		}
+		payload = payload[size:]
 	}
 	if h.HasFCS && h.FrameContentSize > dec.limit {
 		return nil, newError(op, ErrTooLarge, nil)
