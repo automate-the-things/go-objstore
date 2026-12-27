@@ -181,6 +181,47 @@ func TestS3_NoSuchBucket_IsBucketNotFound(t *testing.T) {
 	}
 }
 
+// The HEAD on the object answers the same 404 for a missing bucket, so
+// UpdateMetadata looks the bucket up.
+func TestS3_UpdateMetadata_MissingBucket(t *testing.T) {
+	for _, code := range []string{codeNotFound, codeNoSuchBucket} {
+		t.Run(code, func(t *testing.T) {
+			noBucket := sdkFailure(code, http.StatusNotFound)
+			mock := &mockS3Client{
+				headObjectError: sdkFailure(codeNotFound, http.StatusNotFound),
+				headBucketError: noBucket,
+			}
+			s := &S3{svc: mock, bucket: "b"}
+			err := s.UpdateMetadata(context.Background(), "k", nil)
+			if !errors.Is(err, common.ErrBucketNotFound) {
+				t.Errorf("err = %v, want ErrBucketNotFound", err)
+			}
+			if errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("a missing bucket must not read as ErrKeyNotFound: %v", err)
+			}
+			if !errors.Is(err, noBucket) {
+				t.Errorf("err = %v, want the SDK error in the chain", err)
+			}
+			if mock.copyObjectInput != nil {
+				t.Error("copy sent to a missing bucket")
+			}
+		})
+	}
+}
+
+// A caller that may not look the bucket up still gets the key error.
+func TestS3_UpdateMetadata_HeadBucketDenied(t *testing.T) {
+	s := &S3{svc: &mockS3Client{
+		headObjectError: sdkFailure(codeNotFound, http.StatusNotFound),
+		headBucketError: sdkFailure("Forbidden", http.StatusForbidden),
+	}, bucket: "b"}
+	err := s.UpdateMetadata(context.Background(), "k", nil)
+	assertKeyNotFound(t, err)
+	if errors.Is(err, common.ErrBucketNotFound) {
+		t.Errorf("err = %v, want only ErrKeyNotFound", err)
+	}
+}
+
 func TestS3_OtherCoded404_IsNotKeyNotFound(t *testing.T) {
 	ctx := context.Background()
 	other := sdkFailure("SomeOtherCode", http.StatusNotFound)

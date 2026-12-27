@@ -50,12 +50,20 @@ type mockS3Client struct {
 	listObjectsV2Error                    error
 	headObjectError                       error
 	copyObjectError                       error
+	headBucketError                       error
 	getBucketLifecycleConfigurationError  error
 	putBucketLifecycleConfigurationError  error
 	deleteBucketLifecycleError            error
 	listObjectsV2Calls                    int
 	listObjectsV2Outputs                  []*s3.ListObjectsV2Output
 	lifecycleConfig                       *types.BucketLifecycleConfiguration
+}
+
+func (m *mockS3Client) HeadBucket(_ context.Context, _ *s3.HeadBucketInput, _ ...func(*s3.Options)) (*s3.HeadBucketOutput, error) {
+	if m.headBucketError != nil {
+		return nil, m.headBucketError
+	}
+	return &s3.HeadBucketOutput{}, nil
 }
 
 func (m *mockS3Client) GetBucketLifecycleConfiguration(_ context.Context, input *s3.GetBucketLifecycleConfigurationInput, _ ...func(*s3.Options)) (*s3.GetBucketLifecycleConfigurationOutput, error) {
