@@ -1226,6 +1226,7 @@ func TestHandleAddReplicationPolicyWithManager(t *testing.T) {
 
 	params := ReplicationPolicyParams{
 		ID:              "test-repl-policy",
+		SourceBackend:   "local",
 		SourcePrefix:    "src/",
 		DestinationType: "local",
 		Destination:     map[string]string{"path": "/tmp/dest"},
