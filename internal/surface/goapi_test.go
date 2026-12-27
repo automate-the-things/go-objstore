@@ -25,6 +25,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -429,6 +430,34 @@ func TestReleaseTargets(t *testing.T) {
 	slices.Sort(built)
 	if built = slices.Compact(built); !slices.Equal(built, releaseTargets) {
 		t.Errorf("release.yml builds %q, and the guard loads %q", built, releaseTargets)
+	}
+}
+
+// TestSurfaceUpdate proves that `make surface-update` runs every test that the
+// table in surfaces.md names, so no baseline stays old while the target
+// reports success.
+func TestSurfaceUpdate(t *testing.T) {
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, recipe, _ := strings.Cut(string(makefile), "\nsurface-update:")
+	recipe, _, _ = strings.Cut(recipe, "\n\n")
+	doc, err := os.ReadFile("../../docs/architecture/surfaces.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := regexp.MustCompile("(?m)\\| `(Test\\w+)` in `([\\w/]+)` \\|$").FindAllStringSubmatch(string(doc), -1)
+	if len(rows) == 0 {
+		t.Fatal("surfaces.md names no test")
+	}
+	for _, row := range rows {
+		name, dir := regexp.MustCompile(`\b`+row[1]+`\b`), regexp.MustCompile(` \./`+row[2]+` `)
+		if !slices.ContainsFunc(strings.Split(recipe, "\n"), func(line string) bool {
+			return name.MatchString(line) && dir.MatchString(line) && strings.HasSuffix(line, " -update")
+		}) {
+			t.Errorf("surface-update does not run %s in %s with -update", row[1], row[2])
+		}
 	}
 }
 

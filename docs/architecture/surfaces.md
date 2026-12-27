@@ -102,7 +102,7 @@ The two `TestWireSurface` tests send requests that are written out in `wire_test
 - `response`: a field, header or status that comes back. `of any value` marks a value that is not part of the contract, such as the text of a message.
 - `storage`: what the storage was asked to do, which shows that the server read the field.
 
-`TestWireRequestsAreComplete` fails when a route or method has no request. For a new one, or a new field, extend `wire_test.go` and write the baseline with `go test -run '^TestWireSurface$' ./pkg/server/quic -update`, or the same for `./pkg/server/unix`. `make surface-update` does not write these two files.
+`TestWireRequestsAreComplete` fails when a route or method has no request. For a new one, or a new field, extend `wire_test.go` and run `make surface-update`, which writes these two baselines too.
 
 `TestOpenAPI` in `internal/surface` records what the document promises inside those operations in `openapi.txt`: every operation ID, because generated clients name their methods after it, and every parameter, request body, response, response header and schema property with its type, `enum` values and limits. Under the freeze it refuses a removed or changed line, a new parameter, body or request property that is required, and a response property that is no longer always there. Any change of an `enum` counts as incompatible. A schema keyword that the reader does not know fails the test.
 
@@ -119,6 +119,8 @@ Before the freeze a guard reads only `VERSION` at that merge base, to refuse a c
 After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test. The test also reads the `.proto` file itself and compares it with the generated code, so stale generated code fails in every run, with or without `protoc` and whatever the checksum says. The reader (`internal/surface/proto_reader.go`) knows the forms the file uses and fails at any other. The test also fails when the generated server (`objstore_grpc.pb.go`) does not register exactly the RPCs, with their stream modes, that the generated contract (`objstore.pb.go`) has.
 
 `go-api.txt` has a `package` line for each import path, because a new package name breaks the callers even when the path stays.
+
+The guard loads the packages for every platform that `release.yml` builds (`releaseTargets` in `internal/surface/goapi_snapshot.go`), so it also sees a change in a file for Windows alone. A line that all of them have is written once. Any other line ends with the platforms that have it, such as `// linux/amd64, linux/arm64`. The comparison runs for each platform: a symbol that one of them loses is an incompatible change.
 
 A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. A struct whose fields are all exported has the line `field-order`, because another package can write it without field names. Under the freeze it keeps exactly those fields in that order: an added field, exported or not, stops such a literal from compiling, and two fields of one type that change places exchange their values with no error. In `api/proto` a method added to a generated interface is an addition, because every new RPC adds one.
 
