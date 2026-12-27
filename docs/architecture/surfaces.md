@@ -87,6 +87,8 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
 | `objstore` command: commands, arguments, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
 
+`TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. After an intended change, write them again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. This also works under the freeze, so review must refuse an incompatible change of these files.
+
 `baseline` in the list names the baseline of the other surfaces that have one.
 
 Run `make surface-update` to record a change, and commit the baselines in the same pull request, so the change shows in review. Under the freeze the target records additions only. It refuses an incompatible change, and also a baseline that is missing or damaged, because it cannot compare it.
@@ -99,16 +101,16 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 
 The guards do not see:
 
-- the output of the `objstore` command, and values that a flag accepts;
+- the output of the other `objstore` commands, such as the replication commands, and values that a flag accepts;
 - the results of the MCP tools;
 - a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that;
 - a change that also moves `VERSION` back to a version that is not frozen: only review stops that.
 
 ## Upgrade from an earlier release
 
-`api/surface/upgrade/<version>` holds the data directory that the server of that release wrote. `TestConformanceUpgrade`, part of `make conformance-test`, starts the current server on a copy of each one. Every transport must read, list, replace and delete the objects in it and read the replication policy.
+`api/surface/upgrade/<version>` holds the data directory that the server of that release wrote. `<version>` is the release tag without the leading `v`, not the content of the release's `VERSION` file, which can differ. The file `<version>.commit` beside it holds the tag and the commit that wrote the data; without it the test fails. `TestConformanceUpgrade`, part of `make conformance-test`, starts the current server on a copy of each one. Every transport must read, list, replace and delete the objects in it and read the replication policy.
 
-After a release, run `make upgrade-data FROM=<tag or commit>` and commit the new directory. The target builds the server from the release's own source and `go.sum`. Never change a recorded directory to make the test pass.
+After a release, run `make upgrade-data FROM=<tag>` and commit the new directory and its `.commit` file. `FROM` can also be a commit that has exactly one release tag; any other revision is refused. The target builds the server from the release's own source and `go.sum`. Never change a recorded directory to make the test pass.
 
 Under the freeze, `TestUpgradeData` in `internal/surface` fails when the previous release has no directory, if it has the same major version. That release can be an alpha: `1.0.0-rc.1` after `1.0.0-alpha` needs the data of `1.0.0-alpha`.
 
