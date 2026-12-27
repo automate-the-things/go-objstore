@@ -69,9 +69,10 @@ func objectError(err error, key string) error {
 // names the setting and the class.
 var ErrUnknownStorageClass = fmt.Errorf("%w: unknown S3 storage class", common.ErrInvalidArgument)
 
-// ErrObjectTooLarge is the error for a Put or a copy larger than a multipart
-// upload can hold: common.MaxParts parts of common.MaxPartSize bytes.
-var ErrObjectTooLarge = fmt.Errorf("%w: object larger than the S3 maximum", common.ErrInvalidArgument)
+// errObjectTooLarge is the error for a Put or a copy larger than a multipart
+// upload can hold: common.MaxParts parts of common.MaxPartSize bytes. It wraps
+// common.ErrInvalidArgument, which is the error callers match.
+var errObjectTooLarge = fmt.Errorf("%w: object larger than the S3 maximum", common.ErrInvalidArgument)
 
 // StorageClassError names the setting that carried an unknown storage class.
 type StorageClassError struct {

@@ -212,13 +212,13 @@ func TestAutoPartSize(t *testing.T) {
 		floor int64
 		want  int64
 	}{
-		{"6 GiB, default floor", 6 * gib, 0, DefaultPartSize},
+		{"6 GiB, default floor", 6 * gib, 0, defaultPartSize},
 		{"6 GiB, minimum floor", 6 * gib, common.MinPartSize, common.MinPartSize},
 		{"floor under the minimum", 6 * gib, 1, common.MinPartSize},
 		{"1 TiB grows the part", 1024 * gib, 0, 105 << 20},
 		{"5 TiB", 5 * 1024 * gib, 0, 525 << 20},
 		{"over 5 TiB", 5*1024*gib + 1, 0, 525 << 20},
-		{"the most parts of the largest size", MaxObjectSize, 0, common.MaxPartSize},
+		{"the most parts of the largest size", maxObjectSize, 0, common.MaxPartSize},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := autoPartSize(tt.size, tt.floor)
@@ -236,7 +236,7 @@ func TestAutoPartSize(t *testing.T) {
 			}
 		})
 	}
-	if _, err := autoPartSize(MaxObjectSize+1, 0); !errors.Is(err, ErrObjectTooLarge) || !errors.Is(err, common.ErrInvalidArgument) {
+	if _, err := autoPartSize(maxObjectSize+1, 0); !errors.Is(err, errObjectTooLarge) || !errors.Is(err, common.ErrInvalidArgument) {
 		t.Errorf("over the maximum = %v", err)
 	}
 }
@@ -360,7 +360,7 @@ func TestS3_Put_AutoMultipart_Failures(t *testing.T) {
 	// An object over the S3 maximum is refused before anything is sent.
 	r = newClassRecorder()
 	s = &S3{svc: r, bucket: "bucket-one"}
-	if err := s.Put("huge", &endlessSeeker{size: MaxObjectSize + 1}); !errors.Is(err, ErrObjectTooLarge) {
+	if err := s.Put("huge", &endlessSeeker{size: maxObjectSize + 1}); !errors.Is(err, errObjectTooLarge) {
 		t.Errorf("over the maximum = %v", err)
 	}
 	if r.puts != 0 || len(r.createClasses) != 0 {
@@ -395,7 +395,7 @@ func TestS3_Put_AutoMultipart_AbortIsBounded(t *testing.T) {
 	if r.aborts != 1 {
 		t.Errorf("aborts = %d, want 1", r.aborts)
 	}
-	if got := (&S3{}).abortTimeoutOrDefault(); got != DefaultAbortTimeout {
+	if got := (&S3{}).abortTimeoutOrDefault(); got != defaultAbortTimeout {
 		t.Errorf("default abort timeout = %v", got)
 	}
 }
