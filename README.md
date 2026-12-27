@@ -1,6 +1,6 @@
 # go-objstore
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A Go object storage library: one interface over local disk, memory, Amazon S3, Google Cloud Storage and Azure Blob Storage. It comes with a command-line tool, a C library, client SDKs, and servers for gRPC, REST, QUIC, MCP and a Unix socket.
@@ -123,7 +123,7 @@ The `make` targets compile every backend in. A plain `go build` compiles only th
 | [Buckets and multipart upload](docs/buckets/README.md) | Creates, lists and deletes buckets, and uploads an object in parts. |
 | [Lifecycle policies](docs/lifecycle/README.md) | Delete or archive objects by age and prefix. |
 | [Replication](docs/replication/README.md) | Copies objects from one backend to another by policy. |
-| [StorageFS](docs/storagefs/README.md) | File and directory operations over any backend. |
+| [StorageFS](docs/storagefs/README.md) | File and directory operations over a backend. A directory read returns at most one listing page, and on `azure` it leaves out subdirectories. |
 | [Encryption](docs/encryption/engineering.md) | Wraps a backend so that objects are encrypted at rest. The Go application supplies the cipher and the keys; the CLI and the server binaries have no setting that turns it on. |
 | [Server authentication](docs/configuration/auth.md) | Mutual TLS and role-based access control. |
 | [Audit logging](docs/audit/architecture.md) | Records storage operations. |
@@ -145,7 +145,7 @@ The `make` targets compile every backend in. A plain `go build` compiles only th
 |---|---|
 | `make build` | Compile every package, the CLI, the servers and the C library |
 | `make test` | Unit tests with the race detector |
-| `make integration-test` | Backend, CLI and replication integration tests |
+| `make integration-test` | Backend, CLI and replication integration tests; needs Docker |
 | `make lint` | Linters |
 | `make help` | List the targets |
 
