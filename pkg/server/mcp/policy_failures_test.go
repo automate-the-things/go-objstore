@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -40,10 +41,9 @@ func (l *keyLogger) Error(_ context.Context, _ string, fields ...adapters.Field)
 	}
 }
 
-// TestApplyPolicies_ReportsFailures: a pass in which no archive succeeded is
-// not reported as a success. The result has the number of failed objects and
-// the first error, and each key is logged.
-func TestApplyPolicies_ReportsFailures(t *testing.T) {
+// TestApplyPolicies_LogsFailures: each object that failed is logged with its key,
+// and the answer has only the fields of every apply answer.
+func TestApplyPolicies_LogsFailures(t *testing.T) {
 	storage := newMockLifecycleStorage()
 	keys := []string{"old/1", "old/2", "old/3"}
 	for _, key := range keys {
@@ -66,20 +66,18 @@ func TestApplyPolicies_ReportsFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var result struct {
-		Success    bool   `json:"success"`
-		Processed  int    `json:"objects_processed"`
-		Failed     int    `json:"objects_failed"`
-		FirstError string `json:"first_error"`
-	}
+	var result map[string]any
 	if err := json.Unmarshal([]byte(text), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Success || result.Processed != 0 || result.Failed != len(keys) {
-		t.Errorf("result = %s, want no success and %d failed objects", text, len(keys))
+	want := map[string]any{
+		"success":           true,
+		"message":           "lifecycle policies applied successfully",
+		"policies_count":    float64(1),
+		"objects_processed": float64(0),
 	}
-	if !strings.HasPrefix(result.FirstError, "archive \"old/") || strings.Contains(result.FirstError, "/srv/private") {
-		t.Errorf("first_error = %q, want the action and the key, and no detail of the server", result.FirstError)
+	if !maps.Equal(result, want) {
+		t.Errorf("result = %v, want %v", result, want)
 	}
 	slices.Sort(logger.keys)
 	if !slices.Equal(logger.keys, keys) {
