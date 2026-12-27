@@ -94,7 +94,7 @@ After an intended change of the routes, run `make surface-update`. `TestOpenAPIM
 
 `TestOpenAPI` in `internal/surface` records what the document promises inside those operations in `openapi.txt`: every parameter, request body, response, response header and schema property with its type, `enum` values and limits. Under the freeze it refuses a removed or changed line, a new parameter, body or request property that is required, and a response property that is no longer always there. Any change of an `enum` counts as incompatible. A schema keyword that the reader does not know fails the test.
 
-`TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get` to a file, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. In JSON a new field is an addition, and a field that is gone or has another value is an incompatible change. In a table a new line is an addition, and every other change is incompatible. After an intended change, write the files again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. The freeze applies to them as to every baseline.
+`TestCommandOutput` in `cmd/objstore` compares the output in the default format, as JSON and as a table of the commands `list`, `exists`, `get` to a file, `get --metadata`, `policy list`, `config`, `health` and `replication list`, `get`, `status` and `trigger` with the files in `cmd/objstore/testdata/output`. In JSON a new field is an addition, and a field that is gone or has another value is an incompatible change. In the default format and in a table a new line is an addition, and every other change is incompatible. After an intended change, write the files again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. The freeze applies to them as to every baseline.
 
 `baseline` in the list names the baseline of the other surfaces that have one.
 
@@ -102,7 +102,7 @@ Run `make surface-update` to record a change, and commit the baselines in the sa
 
 Under the freeze a guard also compares the code with the baseline at the merge base of the branch and `origin/main`. A pull request that changes the code and its baseline together is therefore refused too. A guard that cannot read that commit fails and says what to fetch; a workflow needs `fetch-depth: 0`.
 
-Before the freeze a guard reads only `VERSION` at that merge base, to refuse a change that moves a frozen version back to an alpha. A tree without `origin/main`, such as a source archive or a clone of one commit, skips this check.
+Before the freeze a guard reads only `VERSION` at that merge base, to refuse a change that moves a frozen version back to an alpha. A tree that is not a git repository, such as a source archive, skips this check, and so does a repository without `origin/main` outside CI. In CI (`CI` is set) a missing `origin/main` fails the guard, as does any other git error.
 
 After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test. The test also fails when the generated server (`objstore_grpc.pb.go`) does not register exactly the RPCs, with their stream modes, that the generated contract (`objstore.pb.go`) has.
 
@@ -112,22 +112,24 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 
 | SDK | What is public |
 |---|---|
-| Python | The modules of `objstore` without a leading underscore, and the names that the package itself exports |
+| Python | The modules of `objstore` without a leading underscore, the names that the package itself exports and the names in its `__all__` |
 | Ruby | The library in `lib`, without the methods below `private` |
 | Rust | The public modules of the crate, from `src/lib.rs` on |
 | TypeScript | What `src/index.ts` exports |
-| C# | The `public` and `protected` members of the public types |
+| C# | The `public` and `protected` members of the public types, with each `get`, `set` and `init` accessor marked when it is `protected` |
 
 - A parameter has its position and its name, so a new name or another order is an incompatible change. A new parameter is an addition only if a caller can leave it out. A C# overload has the types of its parameters in its name, so any new parameter there replaces the overload and is incompatible.
 - Rust, TypeScript and C# lines also hold the types.
 - The Python and Ruby files also list the messages, enums and RPCs of the generated gRPC code that those SDKs ship. That code can lag behind `api/proto/objstore.proto`, so the lines say what a user of the SDK has.
 - A new method without a body in a Rust trait or in a TypeScript or C# interface is incompatible, because a caller can implement it.
+- A new field of a TypeScript interface is incompatible unless it is optional.
+- A new variant of a Rust enum, or a new field of a Rust struct whose fields are all public, is incompatible, because it stops an exhaustive `match` or a struct literal from compiling. Neither applies to a `non_exhaustive` type.
 - The test knows the forms that the SDKs use. It fails with the file and the line at any other form that can declare a public name, for example a new Python decorator or a Rust macro. Then add the form to `internal/surface/sdk.go`, or write the declaration in a known form.
 
 The guards do not see:
 
-- in the SDKs: gRPC code that is not checked in but generated when an SDK is built, default values of parameters, types in Python and Ruby, attributes that a Python method sets on `self`, the C# constructor that a class without one gets, and a new mandatory field of a Rust struct or a TypeScript interface, which counts as an addition;
-- the output of the other `objstore` commands, such as the replication commands, and values that a flag accepts;
+- in the SDKs: gRPC code that is not checked in but generated when an SDK is built, default values of parameters, types in Python and Ruby, attributes that a Python method sets on `self`, and the C# constructor that a class without one gets;
+- the output of the `objstore` commands that `TestCommandOutput` does not run, and values that a flag accepts;
 - the results of the MCP tools;
 - a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that.
 
@@ -137,7 +139,9 @@ The guards do not see:
 
 After a release, run `make upgrade-data FROM=<tag>` and commit the new directory and its `.commit` file. `FROM` can also be a commit that has exactly one release tag; any other revision is refused. The target builds the server from the release's own source and `go.sum`. Never change a recorded directory to make the test pass.
 
-Under the freeze, `TestUpgradeData` in `internal/surface` fails when the previous release has no directory, if it has the same major version. That release can be an alpha: `1.0.0-rc.1` after `1.0.0-alpha` needs the data of `1.0.0-alpha`.
+Under the freeze, `TestUpgradeData` in `internal/surface` fails when the latest release in `CHANGELOG.md` has no directory, if it has the same major version. That release can be an alpha: `1.0.0-rc.1` after `1.0.0-alpha` needs the data of `1.0.0-alpha`. While `VERSION` names the latest release, the release commit itself needs the data of the release before it; a commit after its tag needs its own data. The test reads the tags to tell the two apart, and fails in a repository without any.
+
+The test also fails when a recorded file of a release differs from the one at the merge base with `origin/main`, is gone or was added. The data of a new release can be added.
 
 The test serves the releases that have the major version of the `VERSION` file. A new major version can change the stored forms, so it does not read the data of the last one. The test also serves a copy in which every file is damaged, and fails if it does not find the damage.
 
