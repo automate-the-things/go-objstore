@@ -40,6 +40,7 @@ func (s *S3) PutWithContext(ctx context.Context, key string, data io.Reader) err
 
 // PutWithMetadata stores an object with associated metadata.
 func (s *S3) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -70,6 +71,7 @@ func (s *S3) PutWithMetadata(ctx context.Context, key string, data io.Reader, me
 // GetWithContext retrieves an object from the backend with context support.
 // A missing key returns an error that wraps common.ErrKeyNotFound.
 func (s *S3) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
@@ -87,6 +89,7 @@ func (s *S3) GetWithContext(ctx context.Context, key string) (io.ReadCloser, err
 // returns an error that wraps common.ErrKeyNotFound. A HEAD request cannot
 // tell a missing bucket from a missing key, so a missing bucket reads as one.
 func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
@@ -133,6 +136,7 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 // when these cannot be read the update fails. An object that another writer replaces in the
 // meantime is kept, and the update returns ErrObjectChanged.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
+	s = s.snapshot()
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
 		// S3 URL-decodes the copy source, so it is sent escaped.
@@ -228,6 +232,7 @@ func (s *S3) missingObjectError(ctx context.Context, err error) error {
 
 // DeleteWithContext removes an object from the backend with context support.
 func (s *S3) DeleteWithContext(ctx context.Context, key string) error {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -242,6 +247,7 @@ func (s *S3) DeleteWithContext(ctx context.Context, key string) error {
 // false and a nil error; any other failure is returned. A HEAD request cannot
 // tell a missing bucket from a missing key, so a missing bucket also gives false.
 func (s *S3) Exists(ctx context.Context, key string) (bool, error) {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return false, err
 	}
@@ -260,6 +266,7 @@ func (s *S3) Exists(ctx context.Context, key string) (bool, error) {
 
 // ListWithContext returns a list of keys with context support.
 func (s *S3) ListWithContext(ctx context.Context, prefix string) ([]string, error) {
+	s = s.snapshot()
 	var keys []string
 	var continuationToken *string
 
@@ -296,6 +303,7 @@ func (s *S3) ListWithContext(ctx context.Context, prefix string) ([]string, erro
 
 // ListWithOptions returns a paginated list of objects with full metadata.
 func (s *S3) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	s = s.snapshot()
 	if opts == nil {
 		opts = &common.ListOptions{}
 	}

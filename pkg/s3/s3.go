@@ -81,8 +81,11 @@ type s3API interface {
 
 var _ s3API = (*s3.Client)(nil)
 
-// S3 is a storage backend that stores files in Amazon S3.
+// S3 is a storage backend that stores files in Amazon S3. Configure can run next
+// to other calls: each operation takes the configuration once, with snapshot, and
+// keeps it to its end, cleanup included.
 type S3 struct {
+	mu                 sync.RWMutex // guards the fields that Configure and SetReplicationManager set
 	svc                s3API
 	bucket             string
 	region             string
@@ -101,10 +104,31 @@ func New() common.Storage {
 	return &S3{}
 }
 
+// snapshot returns an S3 with the configuration of this moment, which a later
+// Configure does not change. It has locks of its own and no replication manager.
+func (s *S3) snapshot() *S3 {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return &S3{
+		svc:                s.svc,
+		bucket:             s.bucket,
+		region:             s.region,
+		multipartExpiry:    s.multipartExpiry,
+		storageClass:       s.storageClass,
+		transitionClass:    s.transitionClass,
+		multipartThreshold: s.multipartThreshold,
+		partSize:           s.partSize,
+		abortTimeout:       s.abortTimeout,
+	}
+}
+
 // Configure sets up the backend with the necessary settings. The access key
 // and secret key come from creds, never from settings; with a zero creds the
 // SDK's default credential chain applies. After an error the backend is as it
-// was before the call.
+// was before the call. An operation that is running keeps the configuration it
+// started with. The parts, the completion and the abort of an upload started with
+// InitiateMultipartUpload are operations of their own, and use the configuration
+// of their time.
 func (s *S3) Configure(settings map[string]string, creds common.Credentials) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
@@ -113,11 +137,7 @@ func (s *S3) Configure(settings map[string]string, creds common.Credentials) err
 	if bucket == "" {
 		return common.ErrBucketNotSet
 	}
-	if err := s.configureClient(settings, creds); err != nil {
-		return err
-	}
-	s.bucket = bucket
-	return nil
+	return s.configureClient(bucket, settings, creds)
 }
 
 // NewManager returns an S3 that manages buckets and has no bucket of its own,
@@ -128,7 +148,7 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 		return nil, err
 	}
 	s := &S3{}
-	if err := s.configureClient(settings, creds); err != nil {
+	if err := s.configureClient("", settings, creds); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -136,9 +156,9 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 
 // configureClient builds the client from the region and endpoint settings and
 // the credential handles, and reads the multipartExpiry setting. The handles
-// are opened only to build the SDK credential and are not retained. The fields
-// are set after the last step that can fail.
-func (s *S3) configureClient(settings map[string]string, creds common.Credentials) error {
+// are opened only to build the SDK credential and are not retained. The client,
+// bucket and settings are set together, after the last step that can fail.
+func (s *S3) configureClient(bucket string, settings map[string]string, creds common.Credentials) error {
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
@@ -173,7 +193,7 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 	}
 
 	endpoint, pathStyle := settings["endpoint"], settings["forcePathStyle"] == "true"
-	s.svc = s3.NewFromConfig(cfg, func(o *s3.Options) {
+	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		if endpoint != "" {
 			o.BaseEndpoint = aws.String(endpoint)
 			o.UsePathStyle = pathStyle
@@ -192,6 +212,10 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 		// object without a checksum is no reason for a log line on each read.
 		o.DisableLogOutputChecksumValidationSkipped = true
 	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.svc = client
+	s.bucket = bucket
 	s.region = settings["region"]
 	s.multipartExpiry = expiry
 	s.storageClass = storageClass
@@ -242,6 +266,7 @@ func isAWSEndpoint(endpoint string) bool {
 
 // Put stores an object in the backend.
 func (s *S3) Put(key string, data io.Reader) error {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -332,6 +357,7 @@ func (s *S3) transitionStorageClass() string {
 // Get retrieves an object from the backend. A missing key returns an error
 // that wraps common.ErrKeyNotFound.
 func (s *S3) Get(key string) (io.ReadCloser, error) {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
@@ -347,6 +373,7 @@ func (s *S3) Get(key string) (io.ReadCloser, error) {
 
 // Delete removes an object from the backend.
 func (s *S3) Delete(key string) error {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -359,6 +386,7 @@ func (s *S3) Delete(key string) error {
 
 // List returns a list of keys that start with the given prefix.
 func (s *S3) List(prefix string) ([]string, error) {
+	s = s.snapshot()
 	// Pre-allocate with reasonable capacity to reduce allocations
 	keys := make([]string, 0, 100)
 	var continuationToken *string
@@ -416,6 +444,7 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 
 	s.policiesMutex.Lock()
 	defer s.policiesMutex.Unlock()
+	s = s.snapshot()
 
 	// Get existing lifecycle configuration
 	existingConfig, err := s.svc.GetBucketLifecycleConfiguration(context.Background(), &s3.GetBucketLifecycleConfigurationInput{
@@ -480,6 +509,7 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 func (s *S3) RemovePolicy(id string) error {
 	s.policiesMutex.Lock()
 	defer s.policiesMutex.Unlock()
+	s = s.snapshot()
 
 	// Get existing lifecycle configuration
 	existingConfig, err := s.svc.GetBucketLifecycleConfiguration(context.Background(), &s3.GetBucketLifecycleConfigurationInput{
@@ -525,6 +555,7 @@ func (s *S3) RemovePolicy(id string) error {
 func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
 	s.policiesMutex.RLock()
 	defer s.policiesMutex.RUnlock()
+	s = s.snapshot()
 
 	// Get lifecycle configuration from S3
 	lifecycleConfig, err := s.svc.GetBucketLifecycleConfiguration(context.Background(), &s3.GetBucketLifecycleConfigurationInput{
@@ -589,6 +620,8 @@ func isNoSuchLifecycleConfiguration(err error) bool {
 // GetReplicationManager returns the replication manager for this backend.
 // This method implements the common.ReplicationCapable interface.
 func (s *S3) GetReplicationManager() (common.ReplicationManager, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.replicationManager == nil {
 		return nil, common.ErrReplicationNotSupported
 	}
@@ -599,5 +632,7 @@ func (s *S3) GetReplicationManager() (common.ReplicationManager, error) {
 // This is useful for testing or when you want to share a replication manager
 // across multiple backends.
 func (s *S3) SetReplicationManager(rm common.ReplicationManager) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.replicationManager = rm
 }

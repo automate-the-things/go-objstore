@@ -951,6 +951,7 @@ func (s *S3) expiry() time.Duration {
 // applied as PutWithMetadata applies it. The upload names no checksum algorithm,
 // so that it can be completed with any of its parts.
 func (s *S3) InitiateMultipartUpload(ctx context.Context, key string, metadata *common.Metadata) (string, error) {
+	s = s.snapshot()
 	if err := multipart.ValidateInitiate(key, metadata); err != nil {
 		return "", err
 	}
@@ -988,6 +989,7 @@ func (s *S3) InitiateMultipartUpload(ctx context.Context, key string, metadata *
 // UploadPart stores one part. The body is wrapped with aws.ReadSeekCloser, as
 // Put wraps its body, and sent with its declared length.
 func (s *S3) UploadPart(ctx context.Context, key, uploadID string, partNumber int, data io.Reader, size int64) (common.PartInfo, error) {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return common.PartInfo{}, err
 	}
@@ -1045,6 +1047,7 @@ func (s *S3) UploadPart(ctx context.Context, key, uploadID string, partNumber in
 //
 // An upload older than the multipartExpiry setting is treated as aborted.
 func (s *S3) CompleteMultipartUpload(ctx context.Context, key, uploadID string, parts []common.CompletedPart) error {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -1114,6 +1117,7 @@ func (s *S3) rejectExpired(ctx context.Context, key, uploadID string) error {
 
 // AbortMultipartUpload discards an upload and its parts.
 func (s *S3) AbortMultipartUpload(ctx context.Context, key, uploadID string) error {
+	s = s.snapshot()
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -1137,6 +1141,7 @@ func (s *S3) AbortMultipartUpload(ctx context.Context, key, uploadID string) err
 // ListMultipartUploads returns the uploads in progress whose key starts with
 // prefix, sorted by key and then by initiation time.
 func (s *S3) ListMultipartUploads(ctx context.Context, prefix string) ([]common.MultipartUploadInfo, error) {
+	s = s.snapshot()
 	if prefix != "" {
 		if err := common.ValidateKey(prefix); err != nil {
 			return nil, err
