@@ -15,6 +15,7 @@ package replication
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -46,6 +47,7 @@ func storedKeys(t *testing.T, path string) []string {
 	var keys []string
 	for _, file := range append(files, path) {
 		cl := openLog(t, file, 1<<30)
+		require.NoError(t, cl.ensureFile())
 		events, fragment, err := cl.readLog()
 		require.NoError(t, err)
 		require.Empty(t, fragment)
@@ -103,6 +105,77 @@ func TestTwoHandlesRotate(t *testing.T) {
 	require.NoError(t, second.Rotate())
 	require.NoError(t, first.Rotate())
 	assert.ElementsMatch(t, []string{"a", "b"}, storedKeys(t, path))
+}
+
+// windowsRename renames like Windows, which refuses it while either file is
+// open. It also refuses it when the log is not locked.
+func windowsRename(logPath string) func(oldPath, newPath string) error {
+	return func(oldPath, newPath string) error {
+		descriptors, err := os.ReadDir("/proc/self/fd")
+		if err != nil {
+			return err
+		}
+		for _, descriptor := range descriptors {
+			target, err := os.Readlink("/proc/self/fd/" + descriptor.Name())
+			if err == nil && (target == oldPath || target == newPath) {
+				return fmt.Errorf("%s is open", target)
+			}
+		}
+		value, ok := changeLogLocks.Load(lockKey(logPath))
+		if !ok || value.(*sync.Mutex).TryLock() {
+			return fmt.Errorf("%s is not locked", logPath)
+		}
+		return os.Rename(oldPath, newPath)
+	}
+}
+
+// Where an open file cannot be renamed or replaced, no change log keeps the
+// file open while another one, or itself, renames it.
+func TestRenameWithoutOpenFile(t *testing.T) {
+	if _, err := os.Stat("/proc/self/fd"); err != nil {
+		t.Skip("needs /proc/self/fd")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	path := filepath.Join(dir, "changes.jsonl")
+	open := func(maxSize int64) *JSONLChangeLog {
+		cl, err := newJSONLChangeLog(path, maxSize, true)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = cl.Close() })
+		cl.rename = windowsRename(path)
+		return cl
+	}
+	first, second, small := open(1<<20), open(1<<20), open(1)
+
+	require.NoError(t, first.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+	require.NoError(t, second.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
+	require.NoError(t, first.MarkProcessed("a", "p"))
+	assert.Equal(t, []string{"b"}, unprocessedKeys(t, second))
+	require.NoError(t, second.Rotate())
+	require.NoError(t, small.RecordChange(ChangeEvent{Key: "c", Operation: "put"}))
+	require.NoError(t, first.RecordChange(ChangeEvent{Key: "d", Operation: "put"}))
+	assert.ElementsMatch(t, []string{"a", "b", "c", "d"}, storedKeys(t, path))
+
+	require.NoError(t, first.Close())
+	require.ErrorIs(t, first.MarkProcessed("d", "p"), ErrChangeLogClosed)
+}
+
+// A single change log closes its own file before a rename on every platform,
+// and a rename that fails leaves a log that still works.
+func TestRenameClosesOwnFile(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	failed := errors.New("rename failed")
+	cl.rename = func(_, _ string) error {
+		assert.Nil(t, cl.file)
+		return failed
+	}
+	require.ErrorIs(t, cl.MarkProcessed("a", "p"), failed)
+	require.ErrorIs(t, cl.Rotate(), failed)
+	assertContent(t, path, lineA+"\n")
+
+	cl.rename = os.Rename
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	assert.Empty(t, unprocessedKeys(t, cl))
 }
 
 // writeAll records changes and marks them, with a rotation now and then, and
