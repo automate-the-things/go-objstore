@@ -658,9 +658,9 @@ type PolicyActionError func(key, action string, err error)
 // since a backend may look that key up to resume. Every age is judged against
 // the time the pass began. A failed action is passed to onError (when non-nil)
 // and skipped; listing and policy errors are returned, with the counts so far
-// once the pass has begun. A stored policy without
-// a positive retention is skipped and logged, and so is an object the listing
-// gives no modification time for.
+// once the pass has begun. A stored policy without a positive retention is
+// skipped and logged, and so is an object the listing gives no modification
+// time for.
 //
 // A listing that does not advance returns ErrListingStalled with the result so
 // far, since the pass has already acted on the earlier pages. The page that
@@ -675,7 +675,9 @@ type PolicyActionError func(key, action string, err error)
 // these cases the pass applies the other policies and returns its counts
 // together with an error that wraps common.ErrNotSupported and names the
 // backend and those policies. The error also names the rules of a provider that
-// a policy does not state in full: only the provider can apply them.
+// a policy does not state in full: only the provider can apply them. A listing
+// or policy lookup that answers common.ErrNotSupported returns no result, so a
+// result beside that error always means that policies were left out.
 //
 // An action that answers common.ErrUnavailable stops the whole pass, which
 // returns its counts so far and that error: the next object would only wait for
@@ -696,6 +698,9 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 		PageSize: applyPoliciesPageSize,
 		OnError:  onError,
 	})
+	if errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) && !errors.Is(err, done.NotApplied) {
+		return nil, err
+	}
 	return &ApplyPoliciesResult{PoliciesCount: len(rules.Policies), ObjectsProcessed: done.ObjectsProcessed}, err
 }
 

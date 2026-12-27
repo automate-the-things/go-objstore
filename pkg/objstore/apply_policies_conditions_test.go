@@ -103,6 +103,32 @@ func TestApplyPolicies_LeavesProviderOnlyRules(t *testing.T) {
 	wantRefused(0)
 }
 
+// unlistable is a policyRecorder that cannot list.
+type unlistable struct{ *policyRecorder }
+
+func (*unlistable) ListWithOptions(context.Context, *common.ListOptions) (*common.ListResult, error) {
+	return nil, fmt.Errorf("%w: detail of the backend", common.ErrNotSupported)
+}
+
+// TestApplyPolicies_ListingNotSupportedHasNoResult: the servers show a client
+// the text of a not supported error only when a result comes with it, so the
+// error of a backend must come without one.
+func TestApplyPolicies_ListingNotSupportedHasNoResult(t *testing.T) {
+	store := initPolicyRecorder(t)
+	store.policies = []common.LifecyclePolicy{
+		{ID: "p", Retention: 1, Action: "delete"},
+		{ID: "left-out", Retention: 1, Action: "archive"},
+	}
+	Reset()
+	if err := Initialize(&FacadeConfig{Backends: map[string]common.Storage{"mem": &unlistable{store}}, DefaultBackend: "mem"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ApplyPolicies(context.Background(), "", nil)
+	if !errors.Is(err, common.ErrNotSupported) || result != nil {
+		t.Errorf("ApplyPolicies = %+v, %v, want no result and ErrNotSupported", result, err)
+	}
+}
+
 // listedHook calls listed once the listing has finished: between the start of
 // ApplyPolicies and its actions.
 type listedHook struct {
