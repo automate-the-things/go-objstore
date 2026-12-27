@@ -318,6 +318,13 @@ generate-proto:
 	@bash ./scripts/generate-proto.sh
 	@echo "$(GREEN)✓ Protobuf code generated$(RESET)"
 
+.PHONY: proto-check
+## proto-check: Fail when the generated protobuf files do not match the .proto file (CI: docker-proto-check)
+proto-check:
+	@echo "$(CYAN)$(BOLD)→ Checking the generated protobuf code...$(RESET)"
+	@bash ./scripts/generate-proto.sh --check
+	@echo "$(GREEN)✓ The generated protobuf code matches the .proto file$(RESET)"
+
 .PHONY: test
 ## test: Run unit tests under the race detector, with coverage
 #
@@ -821,8 +828,8 @@ clean-gomodauth:
 	@rm -rf "$(GOMODAUTH_DIR)"
 
 .PHONY: docker-build
-## docker-build: Build the devcontainer's images, and every module on the minimum Go version
-docker-build: docker-build-toolchain docker-build-capi docker-build-it docker-build-min-go
+## docker-build: Build the devcontainer's images and every module on the minimum Go version, and check the generated protobuf files
+docker-build: docker-build-toolchain docker-build-capi docker-build-it docker-build-min-go docker-proto-check
 
 # A present image is reused: its tag is its content. Two jobs that build the
 # same tag at once race to it, and the loser succeeds if the winner's image is
@@ -864,6 +871,14 @@ docker-build-it: stage-gomodauth
 docker-build-min-go: stage-gomodauth
 	@$(DEVCONTAINER_BUILDX) --target min-go --output type=cacheonly \
 		--build-arg GO_BUILD_TAGS="$(GO_BUILD_TAGS)" .
+
+# proto-check downloads protoc and its plugins, and CI runs make lint-gates
+# without a network, so it hangs on docker-build, which the image job runs on
+# every pull request with code.
+.PHONY: docker-proto-check
+## docker-proto-check: Run make proto-check in the toolchain image
+docker-proto-check: docker-build-toolchain
+	@IN_IMAGE_NETWORK=bridge ./scripts/in-toolchain-image.sh "$(TOOLCHAIN_IMAGE)" "make proto-check"
 
 .PHONY: toolchain-image
 ## toolchain-image: Print the toolchain image's content-addressed tag
@@ -1139,6 +1154,7 @@ help:
 	@echo "  $(YELLOW)lib$(RESET)                          Build shared object library (.so)"
 	@echo "  $(YELLOW)build-all$(RESET)                    Alias for build (builds all)"
 	@echo "  $(YELLOW)generate-proto$(RESET)               Generate protobuf code for gRPC"
+	@echo "  $(YELLOW)proto-check$(RESET)                  Check that the generated protobuf code matches the .proto file"
 	@echo "  $(YELLOW)test$(RESET)                         Run unit tests"
 	@echo "  $(YELLOW)lint$(RESET)                         Run golangci-lint for code quality"
 	@echo "  $(YELLOW)security$(RESET)                     Full §8 suite: gosec, govulncheck, go mod verify, trivy fs"
