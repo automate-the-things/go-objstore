@@ -107,6 +107,14 @@ func TestTwoHandlesRotate(t *testing.T) {
 	assert.ElementsMatch(t, []string{"a", "b"}, storedKeys(t, path))
 }
 
+// setRename replaces the rename of the change log during the test.
+func setRename(t *testing.T, rename func(oldPath, newPath string) error) {
+	t.Helper()
+	previous := renameLog
+	t.Cleanup(func() { renameLog = previous })
+	renameLog = rename
+}
+
 // windowsRename renames like Windows, which refuses it while either file is
 // open. It also refuses it when the log is not locked.
 func windowsRename(logPath string) func(oldPath, newPath string) error {
@@ -138,11 +146,11 @@ func TestRenameWithoutOpenFile(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
 	path := filepath.Join(dir, "changes.jsonl")
+	setRename(t, windowsRename(path))
 	open := func(maxSize int64) *JSONLChangeLog {
 		cl, err := newJSONLChangeLog(path, maxSize, true)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = cl.Close() })
-		cl.rename = windowsRename(path)
 		return cl
 	}
 	first, second, small := open(1<<20), open(1<<20), open(1)
@@ -165,15 +173,15 @@ func TestRenameWithoutOpenFile(t *testing.T) {
 func TestRenameClosesOwnFile(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", 1<<20)
 	failed := errors.New("rename failed")
-	cl.rename = func(_, _ string) error {
+	setRename(t, func(_, _ string) error {
 		assert.Nil(t, cl.file)
 		return failed
-	}
+	})
 	require.ErrorIs(t, cl.MarkProcessed("a", "p"), failed)
 	require.ErrorIs(t, cl.Rotate(), failed)
 	assertContent(t, path, lineA+"\n")
 
-	cl.rename = os.Rename
+	setRename(t, os.Rename)
 	require.NoError(t, cl.MarkProcessed("a", "p"))
 	assert.Empty(t, unprocessedKeys(t, cl))
 }
