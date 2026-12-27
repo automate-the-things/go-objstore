@@ -238,7 +238,8 @@
       "spec": "backup-agent snapshots",
       "version_source": {"file": "backup/pkg/keyseam/passphrase.go", "constant": "passphraseVersion"},
       "before_freeze": "The form may change, with no compatibility or migration code.",
-      "after_freeze": "Data keys wrapped by an earlier release of the same major version stay readable."
+      "after_freeze": "Data keys wrapped by an earlier release of the same major version stay readable.",
+      "baseline": "backup/pkg/repo/testdata/golden"
     }
   ]
 }
