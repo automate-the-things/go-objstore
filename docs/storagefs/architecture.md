@@ -7,7 +7,7 @@ StorageFS (`pkg/storagefs`) puts a filesystem API, shaped like Go's `os` package
 
 ## Shape
 
-`storagefs.New(storage)` returns a `StorageFS`. It has the filesystem calls (`Create`, `Open`, `OpenFile`, `Mkdir`, `MkdirAll`, `Remove`, `RemoveAll`, `Rename`, `Stat`, `Chmod`, `Chtimes`, `Chown`, `Name`); opening returns a `File` with the calls of an `os.File`. The contract is in [engineering.md](engineering.md).
+`storagefs.New(storage)` returns a `StorageFS`. It has the filesystem calls (`Create`, `Open`, `OpenFile`, `Mkdir`, `MkdirAll`, `Remove`, `RemoveAll`, `Rename`, `Stat`, `Chmod`, `Chtimes`, `Chown`, `Name`); opening returns a `File` with the main calls of an `os.File`, but not all: for example `ReadDir`, `ReadFrom` and `Chmod` are missing. The contract is in [engineering.md](engineering.md).
 
 `Open` returns `storagefs.File`, so `StorageFS` does not satisfy the standard `fs.FS` interface.
 
@@ -31,7 +31,7 @@ There is no root prefix: two StorageFS instances over one backend see the same f
 - **Write.** Writes go to a buffer in memory. `Close` or `Sync` stores the whole object, then its metadata. These are two writes and are not atomic together.
 - **Append.** The object is read, extended and stored again.
 - **List.** Reading a directory lists the objects under its prefix with a `/` delimiter and hides markers and metadata. The root is an exception: see [Known gaps](engineering.md#known-gaps).
-- **Rename.** A copy and a delete. For a directory, only the marker and its metadata move; the files keep their old keys.
+- **Rename.** A copy and a delete, also when both paths are the same, which deletes the object. For a directory, only the marker and its metadata move; the files keep their old keys.
 
 Nothing is cached between file handles: each open fetches the object again.
 
