@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- ci: a pull request without code changes also checks that the list of public surfaces agrees with the SPEC, the SDK directories and the baseline files (#325)
 - build: `make surface-update` records every baseline in `api/surface`, the client SDK and REST route baselines included (#325)
 - deps: the TypeScript, C#, Rust, Ruby and Python SDK dependencies move to newer releases (Ruby `google-protobuf >= 3.25, < 5.0`, Python `pytest-timeout >=2.4.0`, C# `Microsoft.Extensions.*` and `System.Text.Json` 10.0.15), and every `uses:` in `release.yml` is pinned by full commit SHA at its latest release; new majors taken include TypeScript `@types/node` 26, `@grpc/proto-loader` 0.8 and `google-protobuf` 4, and Rust `reqwest` 0.13, `thiserror` 2, `base64` 0.23, `wiremock` 0.6 and `testcontainers` 0.28; the .NET 11 packages and Rust `tonic`, `prost`, `tonic-build` and `rcgen` are held back (#214)
 - **Upgrade:** replication: a replication policy file that holds a `local` source or destination now fails to load at start, so replication stays off until `replication.allow_client_local_backends: true` is set or the policy is removed (#230)
