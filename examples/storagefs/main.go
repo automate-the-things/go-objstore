@@ -43,7 +43,7 @@ func main() {
 func localExample() {
 	// Create local storage backend
 	storage, err := factory.NewStorage("local", map[string]string{
-		"basePath": "/tmp/objstore-local",
+		"path": "/tmp/objstore-local",
 	}, common.Credentials{})
 	if err != nil {
 		log.Fatal(err)
@@ -136,7 +136,7 @@ func s3Example() {
 func utilsExample() {
 	// Create a mock storage for demonstration
 	storage, _ := factory.NewStorage("local", map[string]string{
-		"basePath": "/tmp/objstore-utils",
+		"path": "/tmp/objstore-utils",
 	}, common.Credentials{})
 	fs := storagefs.New(storage)
 
@@ -169,7 +169,7 @@ func utilsExample() {
 	// Example 4: Copy files between filesystems
 	srcFs := storagefs.New(storage)
 	dstStorage, _ := factory.NewStorage("local", map[string]string{
-		"basePath": "/tmp/objstore-dest",
+		"path": "/tmp/objstore-dest",
 	}, common.Credentials{})
 	dstFs := storagefs.New(dstStorage)
 
