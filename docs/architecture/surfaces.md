@@ -1,6 +1,6 @@
 # Public surfaces
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-26
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 A public surface is anything a user of go-objstore builds on: Go symbols, wire protocols, the command, the C library, the client SDKs and the data the library stores. [`api/surface/surfaces.json`](../../api/surface/surfaces.json) lists every one of them for tools. This page explains the list.
@@ -94,3 +94,13 @@ The guards do not see:
 - the output of the `objstore` command, and values that a flag accepts;
 - the results of the MCP tools;
 - a baseline edited by hand: only review stops that.
+
+## Upgrade from an earlier release
+
+`api/surface/upgrade/<version>` holds the data directory that the server of that release wrote. `TestConformanceUpgrade`, part of `make conformance-test`, starts the current server on a copy of each one. Every transport must read, list, replace and delete the objects in it and read the replication policy.
+
+After a release, run `make upgrade-data FROM=<tag or commit>` and commit the new directory. The target builds the server from the release's own source and `go.sum`. Never change a recorded directory to make the test pass.
+
+Under the freeze, `TestUpgradeData` in `internal/surface` fails when the previous release has no directory, if that release is frozen and has the same major version.
+
+**No release has a directory yet, so the test is skipped.** The source of 0.9.0-alpha needs `go-enclave` v0.10.0-alpha, and the copy that the module proxy serves does not match the checksum in the release's `go.sum`.
