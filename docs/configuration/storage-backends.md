@@ -68,11 +68,14 @@ body for a larger object. An error from the reader stores nothing. A canceled
 context stops the upload before the next read and aborts it; a read that is
 blocked is not interrupted, so close the source as well.
 
-`UpdateMetadata` on an object over 5 GiB copies it onto itself with a multipart
-upload. The object keeps its server-side encryption (algorithm, KMS key, bucket
-key); S3 does not report a KMS encryption context, so one of your own is not
-kept. An object whose encryption cannot be repeated is refused with an error that
-wraps `common.ErrNotSupported`, before anything is written.
+`UpdateMetadata` copies the object onto itself: with one `CopyObject` up to
+5 GiB and with a multipart upload above that. At every size the object keeps its
+server-side encryption (algorithm, KMS key, bucket key); S3 does not report a KMS
+encryption context, so one of your own is not kept. An object whose encryption
+cannot be repeated, such as one encrypted with a key of the customer, is refused
+with an error that wraps `common.ErrNotSupported`, before anything is written.
+
+The rest of this section is about objects over 5 GiB.
 
 The object keeps its tags. An upload cannot carry annotations, so an
 object that has any is refused with an error that wraps `common.ErrNotSupported`.
