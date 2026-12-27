@@ -21,7 +21,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -170,14 +173,56 @@ func TestS3_Multipart_Small(t *testing.T) {
 	checkPattern(t, st, key, size)
 }
 
-// newPatternStore creates bucket on Floci and returns an s3 storage on it.
+// s3Endpoint returns the endpoint in S3_ENDPOINT, or Floci when it is not set, and
+// sets the variable to it for the rest of the test, so that CreateS3Bucket uses
+// the same one.
+func s3Endpoint(t *testing.T) string {
+	t.Helper()
+	endpoint := os.Getenv("S3_ENDPOINT")
+	if endpoint == "" {
+		endpoint = "http://floci:4566"
+	}
+	t.Setenv("S3_ENDPOINT", endpoint)
+	return endpoint
+}
+
+// TestPatternStoreEndpoint checks that the bucket and the objects of a pattern
+// store go to the endpoint in S3_ENDPOINT.
+func TestPatternStoreEndpoint(t *testing.T) {
+	paths := make(chan string, 16)
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		paths <- r.Method + " " + r.URL.Path
+	}))
+	defer srv.Close()
+	t.Setenv("S3_ENDPOINT", srv.URL)
+
+	st := newPatternStore(t, "pattern")
+	if err := st.Put("key", bytes.NewReader([]byte("data"))); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	for _, want := range []string{"PUT /pattern", "PUT /pattern/key"} {
+		select {
+		case got := <-paths:
+			if strings.TrimSuffix(got, "/") != want {
+				t.Errorf("request = %q, want %q", got, want)
+			}
+		default:
+			t.Errorf("no request %q", want)
+		}
+	}
+}
+
+// newPatternStore creates bucket on the endpoint of s3Endpoint and returns an s3
+// storage on it.
 func newPatternStore(t *testing.T, bucket string) common.Storage {
 	t.Helper()
+	endpoint := s3Endpoint(t)
 	testcommon.CreateS3Bucket(t, bucket)
 	st, err := factory.NewStorage("s3", map[string]string{
 		"bucket":         bucket,
 		"region":         "us-east-1",
-		"endpoint":       "http://floci:4566",
+		"endpoint":       endpoint,
 		"forcePathStyle": "true",
 		"storage_class":  "STANDARD",
 	}, testcommon.Creds(t, "test", "test"))
