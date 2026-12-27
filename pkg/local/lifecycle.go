@@ -232,8 +232,9 @@ func (l *Local) logUnknownAge(key string, err error) {
 // them. Without the read back they could never be removed, so every pass would
 // copy them again.
 //
-// An object with custom metadata, such as the key ID of an encrypted one, is not
-// copied to a destination that cannot keep it. The pass logs that once for a
+// An object with a content type, a content encoding or custom metadata, such as
+// the key ID of an encrypted one, is not copied to a destination that cannot
+// keep it. The pass logs that once for a
 // policy, at the first such object, and archives the policy's other objects.
 func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleManager) {
 	// Uploads past their expiry are dropped on the same schedule as the
@@ -294,7 +295,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 			if !metadataWarned {
 				metadataWarned = true
-				l.logLifecycle(slog.LevelWarn, "lifecycle: objects with custom metadata not archived for the policy, they stay in the store", err,
+				l.logLifecycle(slog.LevelWarn, "lifecycle: objects with metadata not archived for the policy, they stay in the store", err,
 					adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
 			}
 			return nil
@@ -451,9 +452,22 @@ func (e *noReadBackError) Unwrap() error { return common.ErrNotSupported }
 // copy would stay in the store and come due again there.
 var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itself", common.ErrNotSupported)
 
+// storageWrapper is a storage that hands every object on to another one, such as
+// that of common.NewEncryptedStorage.
+type storageWrapper interface {
+	UnwrapStorage() common.Storage
+}
+
 // checkArchiveToSelf returns errArchiveToSelf when destination is this store,
-// or another Local on the same directory.
+// or another Local on the same directory, also below wrappers.
 func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
+	for {
+		wrapper, ok := destination.(storageWrapper)
+		if !ok {
+			break
+		}
+		destination = wrapper.UnwrapStorage()
+	}
 	other, ok := destination.(*Local)
 	if !ok {
 		return nil
@@ -560,10 +574,10 @@ func (l *Local) logNoReadBack(policyID string, err error) {
 var errArchiveNotVerified = errors.New("archived copy not verified")
 
 // errArchiveMetadata reports an object that was not copied, because the
-// destination cannot store its custom metadata and give it back. It is the
-// answer for this object only: the destination takes objects without custom
-// metadata. The source stays.
-var errArchiveMetadata = errors.New("archive destination cannot keep the custom metadata")
+// destination cannot store its metadata and give it back. It is the answer for
+// this object only: the destination takes objects without metadata. The source
+// stays.
+var errArchiveMetadata = errors.New("archive destination cannot keep the metadata")
 
 // errArchiveCopyFailed reports a destination that took no copy, for a reason
 // copyError does not wrap. The source stays.
@@ -595,9 +609,9 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // equals lastModified: it copies the object with its metadata to the store's
 // own prefix at the destination, <archive ID>/<key>, reads the copy back, and
 // removes the object only when both have the same SHA-256 and the destination
-// still has the custom metadata. A destination that cannot store metadata and
-// give it back takes only objects without custom metadata, since the source is
-// the last place that has it. It returns an error that wraps
+// still has the content type, the content encoding and the custom metadata. A
+// destination that cannot store metadata and give it back takes only objects
+// without any, since the source is the last place that has it. It returns an error that wraps
 // common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
 // destination cannot be read back or is this store, or the platform has no
@@ -797,12 +811,12 @@ type keptOpen struct{ *os.File }
 func (keptOpen) Close() error { return nil }
 
 // copyRevision sends the open file and its metadata to destination under name,
-// reads the copy back and compares the SHA-256 of both and the custom metadata.
+// reads the copy back and compares the SHA-256 of both and the metadata.
 // Its errors name the object by its key. It leaves the file open.
 func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
-	if len(metadata.Custom) > 0 && (!writes || !reads) {
+	if hasMetadata(metadata) && (!writes || !reads) {
 		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
 			errArchiveMetadata, key, destination)
 	}
@@ -852,14 +866,21 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 	if !writes || !reads {
 		return nil
 	}
-	return verifyCustom(ctx, key, name, metadata.Custom, metadataBack)
+	return verifyMetadata(ctx, key, name, metadata, metadataBack)
 }
 
-// verifyCustom returns nil when the destination gives back every entry of sent
-// for name, the copy of key. Some destinations change the case of names, which is no loss, except
+// hasMetadata reports whether metadata has anything a destination must keep.
+func hasMetadata(metadata *common.Metadata) bool {
+	return metadata.ContentType != "" || metadata.ContentEncoding != "" || len(metadata.Custom) > 0
+}
+
+// verifyMetadata returns nil when the destination gives back the content type,
+// the content encoding and every custom entry of sent for name, the copy of
+// key. What sent leaves empty is not asked for: a destination may fill it in.
+// Some destinations change the case of custom names, which is no loss, except
 // for the encryption entries: their reader looks for the exact name.
-func verifyCustom(ctx context.Context, key, name string, sent map[string]string, destination metadataReader) error {
-	if len(sent) == 0 {
+func verifyMetadata(ctx context.Context, key, name string, sent *common.Metadata, destination metadataReader) error {
+	if !hasMetadata(sent) {
 		return nil
 	}
 	stored, err := destination.GetMetadata(ctx, name)
@@ -873,11 +894,17 @@ func verifyCustom(ctx context.Context, key, name string, sent map[string]string,
 	if stored == nil {
 		stored = &common.Metadata{}
 	}
+	if sent.ContentType != "" && stored.ContentType != sent.ContentType {
+		return fmt.Errorf("%w: %s: the destination has content type %q, not %q", errArchiveNotVerified, key, stored.ContentType, sent.ContentType)
+	}
+	if sent.ContentEncoding != "" && stored.ContentEncoding != sent.ContentEncoding {
+		return fmt.Errorf("%w: %s: the destination has content encoding %q, not %q", errArchiveNotVerified, key, stored.ContentEncoding, sent.ContentEncoding)
+	}
 	folded := make(map[string]string, len(stored.Custom))
 	for name, value := range stored.Custom {
 		folded[strings.ToLower(name)] = value
 	}
-	for entry, value := range sent {
+	for entry, value := range sent.Custom {
 		got, ok := stored.Custom[entry]
 		if !ok && !strings.HasPrefix(entry, encryptionPrefix) {
 			got, ok = folded[strings.ToLower(entry)]
