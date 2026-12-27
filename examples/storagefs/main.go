@@ -178,14 +178,12 @@ func utilsExample() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer func() { _ = srcFile.Close() }()
 
 	dstFile, err := dstFs.Create("test-copy.txt")
 	if err != nil {
 		_ = srcFile.Close()
 		log.Fatal(err)
 	}
-	defer func() { _ = dstFile.Close() }()
 
 	if _, err := io.Copy(dstFile, srcFile); err != nil {
 		_ = srcFile.Close()
@@ -193,9 +191,24 @@ func utilsExample() {
 		log.Fatal(err)
 	}
 
+	// Close writes the copy to the store, so it comes before the clean-up.
+	if err := srcFile.Close(); err != nil {
+		log.Fatal(err)
+	}
+	if err := dstFile.Close(); err != nil {
+		log.Fatal(err)
+	}
+
 	fmt.Println("Successfully copied file between storage backends")
 
-	// Clean up
-	_ = fs.RemoveAll("")
-	_ = dstFs.RemoveAll("")
+	// Clean up only what this example created, a directory after its content.
+	// RemoveAll("") would clear the whole store.
+	for _, name := range []string{"test.txt", "mydir/subdir", "mydir"} {
+		if err := fs.Remove(name); err != nil {
+			log.Fatalf("remove %s: %v", name, err)
+		}
+	}
+	if err := dstFs.Remove("test-copy.txt"); err != nil {
+		log.Fatalf("remove test-copy.txt: %v", err)
+	}
 }
