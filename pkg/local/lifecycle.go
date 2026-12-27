@@ -510,51 +510,46 @@ func (e *noReadBackError) Unwrap() error { return common.ErrNotSupported }
 // be archived again, or deleted when it is the only one.
 var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itself or a directory in it", common.ErrNotSupported)
 
-// storageWrapper is a storage that hands every object on to another one, such as
-// that of common.NewEncryptedStorage.
-type storageWrapper interface {
-	UnwrapStorage() common.Storage
+// storeDirectory is a destination that can tell where its objects are, also
+// through the wrapper of common.NewEncryptedStorage.
+type storeDirectory interface {
+	IsStoreDirectory(dir fs.FileInfo) (bool, error)
 }
 
-// checkArchiveToSelf returns errArchiveToSelf when destination is this store,
-// or another Local on the same directory or on one below it, also below
-// wrappers.
+// nestedDirectory is a storeDirectory that can also tell whether its objects are
+// below a directory.
+type nestedDirectory interface {
+	IsStoreInside(dir fs.FileInfo) (bool, error)
+}
+
+// checkArchiveToSelf returns errArchiveToSelf when the objects of destination
+// are in the directory of this store or in one below it. A destination that
+// cannot tell has no directory.
 func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
-	for {
-		wrapper, ok := destination.(storageWrapper)
-		if !ok {
-			break
-		}
-		destination = wrapper.UnwrapStorage()
-	}
-	other, ok := destination.(*Local)
+	other, ok := destination.(storeDirectory)
 	if !ok {
 		return nil
 	}
-	if other == l {
-		return errArchiveToSelf
-	}
-	own, err := l.fsRoot()
+	root, err := l.fsRoot()
 	if err != nil {
 		return err
 	}
-	theirs, err := other.fsRoot()
+	own, err := root.Stat(".")
 	if err != nil {
-		// Without a directory it is not this store; the copy to it fails.
+		return err
+	}
+	same, err := other.IsStoreDirectory(own)
+	if err != nil {
+		return err
+	}
+	if same {
+		return errArchiveToSelf
+	}
+	nested, ok := destination.(nestedDirectory)
+	if !ok {
 		return nil
 	}
-	ownDir, err := own.Stat(".")
-	if err != nil {
-		return err
-	}
-	theirDir, err := theirs.Stat(".")
-	if err != nil {
-		return err
-	}
-	if os.SameFile(ownDir, theirDir) {
-		return errArchiveToSelf
-	}
-	inside, err := other.IsStoreInside(ownDir)
+	inside, err := nested.IsStoreInside(own)
 	if err != nil {
 		return err
 	}
@@ -566,12 +561,13 @@ func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 
 // IsStoreInside reports whether the directory that holds the objects of this
 // store is somewhere below the directory that dir describes. It is false for
-// that directory itself, which IsStoreDirectory reports. Links in the path of
-// the store are followed first, so the answer is about the place of the objects
-// and not about the name the store was opened by.
+// that directory itself, which IsStoreDirectory reports, and for a store whose
+// directory cannot be opened. Links in the path of the store are followed first,
+// so the answer is about the place of the objects and not about the name the
+// store was opened by.
 func (l *Local) IsStoreInside(dir fs.FileInfo) (bool, error) {
-	if l.GetPath() == "" {
-		return false, nil
+	if _, err := l.fsRoot(); err != nil {
+		return false, nil //nolint:nilerr // without a directory it is in none
 	}
 	path, err := filepath.Abs(l.GetPath())
 	if err != nil {
