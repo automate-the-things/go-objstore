@@ -287,7 +287,7 @@ func TestRotate(t *testing.T) {
 
 	foundBackup := false
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			foundBackup = true
 			break
 		}
@@ -335,7 +335,7 @@ func TestRotate_AutomaticOnMaxSize(t *testing.T) {
 
 	backupCount := 0
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupCount++
 		}
 	}

@@ -25,9 +25,12 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"go.yaml.in/yaml/v3"
 )
 
 var update = flag.Bool("update", false, "write the baselines under api/surface instead of comparing with them")
@@ -354,6 +357,141 @@ func TestGoAPILoadOwnModule(t *testing.T) {
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// TestGoAPIOneTarget changes a declaration in a Windows file alone. The guard
+// must see it and name the target, whatever the machine it runs on.
+func TestGoAPIOneTarget(t *testing.T) {
+	root := t.TempDir()
+	writeModules(t, root, "go 1.27.0\n", "package p\n")
+	writeFile(t, filepath.Join(root, versionFile), "0.1.0-alpha\n")
+	writeFile(t, filepath.Join(root, "dir_unix.go"), "//go:build !windows\n\npackage p\n\nfunc Dir() string { return \"\" }\n")
+	windows := filepath.Join(root, "dir_windows.go")
+	guard := func(src string) Guard {
+		t.Helper()
+		writeFile(t, windows, src)
+		g, err := GoAPIGuard(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+
+	before := guard("package p\n\nfunc Dir() string { return \"\" }\n")
+	if want := modulePath + ".Dir func() string\n"; !strings.Contains(string(before.Current), want) {
+		t.Errorf("a line that all targets share is not written once:\n%s", before.Current)
+	}
+	after := guard("package p\n\nfunc Dir() (string, error) { return \"\", nil }\n\nfunc Drive() string { return \"\" }\n")
+	d, err := after.Compare(before.Current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := LineDiff{
+		Removed: []string{modulePath + ".Dir func() string // windows/amd64"},
+		Changed: []string{modulePath + ".Dir func() (string, error) // windows/amd64"},
+		Added:   []string{modulePath + ".Drive func() string // windows/amd64"},
+	}
+	if !reflect.DeepEqual(d, want) {
+		t.Errorf("got:\n%swant:\n%s", d, want)
+	}
+	if d, err := after.Compare(after.Current); err != nil || !d.Empty() {
+		t.Errorf("the guard differs from its own baseline: %v\n%s", err, d)
+	}
+}
+
+// TestReleaseTargets keeps the targets of the guard equal to those that the
+// release workflow builds the commands for.
+func TestReleaseTargets(t *testing.T) {
+	text, err := os.ReadFile("../../.github/workflows/release.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Strategy struct {
+				Matrix struct {
+					Include []struct{ Goos, Goarch string }
+				}
+			}
+		}
+	}
+	if err := yaml.Unmarshal(text, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	var built []string
+	for _, job := range workflow.Jobs {
+		for _, build := range job.Strategy.Matrix.Include {
+			if build.Goos != "" {
+				built = append(built, build.Goos+"/"+build.Goarch)
+			}
+		}
+	}
+	slices.Sort(built)
+	if built = slices.Compact(built); !slices.Equal(built, releaseTargets) {
+		t.Errorf("release.yml builds %q, and the guard loads %q", built, releaseTargets)
+	}
+}
+
+// TestSurfaceUpdate proves that `make surface-update` runs every test that the
+// table in surfaces.md names, so no baseline stays old while the target
+// reports success.
+func TestSurfaceUpdate(t *testing.T) {
+	makefile, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, recipe, _ := strings.Cut(string(makefile), "\nsurface-update:")
+	recipe, _, _ = strings.Cut(recipe, "\n\n")
+	doc, err := os.ReadFile("../../docs/architecture/surfaces.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := regexp.MustCompile("(?m)\\| `(Test\\w+)` in `([\\w/]+)` \\|$").FindAllStringSubmatch(string(doc), -1)
+	if len(rows) == 0 {
+		t.Fatal("surfaces.md names no test")
+	}
+	for _, row := range rows {
+		name, dir := regexp.MustCompile(`\b`+row[1]+`\b`), regexp.MustCompile(` \./`+row[2]+` `)
+		if !slices.ContainsFunc(strings.Split(recipe, "\n"), func(line string) bool {
+			return name.MatchString(line) && dir.MatchString(line) && strings.HasSuffix(line, " -update")
+		}) {
+			t.Errorf("surface-update does not run %s in %s with -update", row[1], row[2])
+		}
+	}
+}
+
+func TestCompareTargets(t *testing.T) {
+	const (
+		open    = "m/p.Open func()"
+		windows = open + " // windows/amd64"
+		linux   = open + " // linux/amd64, linux/arm64"
+		text    = `m/p.Text const untyped string = " // windows/amd64"`
+	)
+	for _, tc := range []struct {
+		name         string
+		old, current string
+		want         LineDiff
+	}{
+		{"same mark", windows, windows, LineDiff{}},
+		{"a text that looks like a mark", text, text, LineDiff{}},
+		{"gained by the other targets", windows, open, LineDiff{
+			Added: []string{open + " // darwin/amd64, darwin/arm64, linux/amd64, linux/arm64"},
+		}},
+		{"lost by all targets but one", open, windows, LineDiff{
+			Removed: []string{open + " // darwin/amd64, darwin/arm64, linux/amd64, linux/arm64"},
+		}},
+		{"moved to another target", linux, windows, LineDiff{Removed: []string{linux}, Added: []string{windows}}},
+		{"only on a target that is no longer released", open + " // plan9/386", text, LineDiff{
+			Removed: []string{open + " // plan9/386"}, Added: []string{text},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := compareTargets([]string{tc.old}, []string{tc.current})
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("got:\n%swant:\n%s", got, tc.want)
+			}
+		})
 	}
 }
 

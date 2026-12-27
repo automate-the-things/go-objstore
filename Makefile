@@ -1283,6 +1283,7 @@ surface-update:
 	$(GO) test -count=1 -run '^(TestGoAPI|TestProto|TestMCPTools|TestCHeader|TestSDKs|TestOpenAPI)$$' ./internal/surface -update
 	$(GO) test -count=1 -run '^TestRESTSurface$$' ./pkg/server/rest -update
 	$(GO) test -count=1 -run '^TestCommandSurface$$' ./cmd/objstore -update
+	$(GO) test -count=1 -run '^TestWireSurface$$' ./pkg/server/quic ./pkg/server/unix -update
 	@echo "$(GREEN)✓ Baselines written$(RESET)"
 
 # version-set takes the new version via VERSION=X.Y.Z. The argument is only

@@ -933,12 +933,16 @@ func (p *pythonReader) constructor(prefix, self string, indent int, first *sdkRe
 }
 
 // assignment reads a constant, an enum value or a field. A field of a model
-// is also a keyword of its constructor.
+// is also a keyword of its constructor, which refuses a value of another type
+// than the annotated one.
 func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader) {
 	name := l.name("a statement")
 	annotated := l.accept(":")
+	fieldType := ""
 	if annotated {
-		l.until(false, "=")
+		// A backslash only joins two lines, so it is no part of the type.
+		joins := func(t sdkToken) bool { return !t.quoted && t.text == `\` }
+		fieldType = typeText(slices.DeleteFunc(slices.Clone(l.until(false, "=")), joins))
 	}
 	assigned := l.accept("=")
 	if !annotated && !assigned {
@@ -967,7 +971,7 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	case scope == pythonEnum:
 		p.add("%s%s value %s", prefix, name, value)
 	case scope == pythonClass && annotated:
-		p.add("%s%s %s", prefix, name, requiredIf(required, "field"))
+		p.add("%s%s %s %s", prefix, name, requiredIf(required, "field"), fieldType)
 	default:
 		p.add("%s%s constant", prefix, name)
 	}
