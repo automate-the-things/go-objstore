@@ -76,9 +76,9 @@ For a server on another host, turn on TLS and client certificates; see
 | `init` | Creates a repository. `--iterations` sets the PBKDF2 iteration count (default and minimum 600000, maximum 100000000). |
 | `backup [--host <name>] <path>...` | Backs up one or more directories and writes one snapshot for each. `--snapshot` and its related flags read from volume snapshots; see [Source snapshots](#source-snapshots). |
 | `snapshots [--json]` | Lists the snapshots. |
-| `restore [--overwrite] <snapshot> <target>` | Restores a snapshot into a directory. Without `--overwrite`, an entry that already exists is refused. |
-| `verify [--json] [<snapshot>...]` | Checks every index, pack and chunk, and the files of the named snapshots (default: all). Writes no files. |
-| `prune` | Forgets snapshots by a retention policy and removes unused data; see [Prune](#prune). |
+| `restore [--overwrite] <snapshot> <target>` | Restores a snapshot into a directory, creating it if it is missing. Without `--overwrite`, a file or symbolic link that already exists is refused; a directory that exists is used and gets the snapshot's mode and time. |
+| `verify [--json] [<snapshot>...]` | Checks every index, every pack an index names and its chunks, and the files of the named snapshots (default: all). Writes no files. |
+| `prune` | Forgets snapshots by a retention policy and marks unused data, which a run after the grace period removes; see [Prune](#prune). |
 | `service --config <file> [--check]` | Backs up on a schedule; see [Service](#service). |
 | `help [<command>]` | Shows help. `<command> -h` lists a command's flags. |
 
@@ -99,8 +99,9 @@ Every command except `service` and `help` takes these flags:
   regular file with no group or other permission bits. The passphrase is never
   taken from an argument or the environment.
 
-A passphrase or token is at most 4096 bytes and not empty. One line ending at
-its end is dropped.
+A passphrase or token file, or the passphrase on standard input, is at most 4096
+bytes, its line ending included, and not empty. One line ending at its end is
+dropped.
 
 ## Connection and identities
 
@@ -165,13 +166,16 @@ entries the snapshot does not hold as they are.
 
 A snapshot that holds a symbolic link with an absolute target, or one that
 leads outside the restored tree, is refused as a whole before anything is
-written. Do not rely on a backup of a tree that has such links, `/etc` on many
+written, except that a missing target directory is created. Do not rely on a backup of a tree that has such links, `/etc` on many
 systems included, until a test restore has succeeded. `backup` reports no error
 for such a link; `verify` does.
 
-`verify` also reports a pack that no index names. An interrupted backup leaves
+`verify` also reports a pack that no index names, unless an index could not be
+read. An interrupted backup leaves
 such packs, and one that is still running has them until it writes its index.
-`prune` removes them like any other unused pack.
+`prune` removes them like any other unused pack. Run `verify` while no backup
+runs: it lists the snapshots last, so it reports the new chunks of a backup that
+finishes during the check as missing from the index.
 
 ## Repository format
 
@@ -183,7 +187,8 @@ of their content. Host names, paths and times are only inside encrypted objects.
   to 8 MiB, 1 MiB on average (a smaller file is one chunk), so an
   edit inside a large file uploads only the changed chunks.
 - **Chunk identity.** A chunk ID is the HMAC-SHA-256 of the chunk under a
-  repository secret. Chunks the index already holds are not uploaded again.
+  repository secret. Chunks the index already holds are not uploaded again,
+  unless `prune` has marked their pack.
 - **Packing.** Chunks are encrypted and grouped into packs. Data is not
   compressed: the format records a compression identifier, and `none` is the
   only one implemented.
@@ -265,7 +270,7 @@ they are not repacked.
 
 ## Service
 
-`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits; it does not read the passphrase or connect to a server. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, prunes if every source succeeded, and closes the repository, so the data key is destroyed until the next run; nothing secret is held between runs. A source that fails does not stop the ones after it, but the run then counts as failed. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses what reached the server), closes the repository and exits 0.
+`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits; it does not read the passphrase or connect to a server. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, and closes the repository. If all of that succeeded, it prunes, reading the passphrase again and opening the repository as the prune identity. The data key is destroyed at each close; nothing secret is held between runs. A source that fails does not stop the ones after it, but the run then counts as failed. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses a pack that reached the server only if it builds the same pack again), closes the repository and exits 0.
 
 ### Configuration file
 
@@ -280,7 +285,7 @@ One JSON object of at most 1 MiB (see [config.example.json](../../backup/packagi
 | `host` | no | The host name recorded in the snapshots (default: the system's). |
 | `schedule` | yes | Exactly one of `every` and `daily`, and optional `jitter` (below). |
 | `prune` | no | `connection`, the prune identity's own connection (required; the backup identity's is never used for it), `keep_last`, `keep_within`, `keep_daily`, `keep_weekly`, `keep_monthly`, `keep_yearly` (at least one) and `grace` (default 24h): the `prune` command's policy. Prune runs only after a backup run that succeeded. |
-| `log_file` | no | Append the log to this file, created with no group or other permission, instead of standard error. Needed on Windows, where a service has no standard error. |
+| `log_file` | no | Append the log to this file, instead of standard error. A new file gets no group or other permission (on Windows: the ACL of its directory); an existing one keeps its permissions. Needed on Windows, where a service has no standard error. |
 | `log_format` | no | `text` (default) or `json`. |
 | `source_snapshot` | no | `method` (`none`, the default, `auto`, `lvm`, `btrfs`, `zfs`, `apfs` or `vss`), `on_failure` (`fail`, the default, or `fallback`), `dir` (the snapshot directory), `lvm.size` and `btrfs.dir`: see Source snapshots. An unknown method or an option for another method is refused. |
 
