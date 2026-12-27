@@ -1,6 +1,6 @@
 # Rust SDK tests
 
-> **Status: NORMATIVE** · Scope: test files of the Rust crate and how to run them · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: test files of the Rust crate and how to run them · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 | File | Server needed | Content |
@@ -28,7 +28,15 @@ make integration-test   # starts a server and runs integration_comprehensive.rs
 cargo test --lib --test unit_tests --test mcp_unix_tests
 ```
 
-For the integration tests, start a server with QUIC enabled, then:
+For the integration tests, start a server that has QUIC on and accepts local paths from clients. The archive and replication tests send such paths. From the repository root:
+
+```bash
+make build-server
+./bin/objstore-server -path /tmp/objstore -quic -quic-self-signed \
+  -allow-client-local-archive -replication-allow-client-local-backends
+```
+
+Then, in `api/sdks/rust`:
 
 ```bash
 cargo test --test integration_comprehensive -- --test-threads=1
@@ -38,8 +46,16 @@ cargo test --test integration_comprehensive -- --test-threads=1
 |---|---|
 | `REST_HOST` | `localhost:8080` |
 | `GRPC_HOST` | `localhost:50051` |
-| `QUIC_HOST` | `localhost:4433` |
+| `QUIC_HOST` | `localhost:4433`, which connects to `127.0.0.1:4433` |
 
-An unreachable REST or gRPC server fails the test. An unreachable QUIC server logs `[SKIP]` and the test passes, so read the output before counting QUIC as tested.
+`QUIC_HOST` needs an IP address and port. With a host name the tests connect to `127.0.0.1:4433` and use the name only to check the certificate.
+
+An unreachable REST or gRPC server fails the test. A QUIC test that cannot connect logs `[SKIP]` and passes, so read the output before counting QUIC as tested. This happens when:
+
+- the QUIC server cannot be reached;
+- the server certificate is not signed by a system root, as with `-quic-self-signed`;
+- the tests run with `make integration-test`: it sets `QUIC_HOST` to a host name, and no QUIC server listens on `127.0.0.1` in the test container.
+
+The archive tests also log `[SKIP]` and pass when the server has no archiver for the target.
 
 Tests in `integration_comprehensive.rs` must not carry `#[ignore]`: the integration run does not pass `--ignored`.
