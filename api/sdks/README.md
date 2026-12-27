@@ -1,6 +1,6 @@
 # go-objstore SDKs
 
-> **Status: NORMATIVE** · Scope: the six client SDKs, their transports, operations and tests · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the six client SDKs, their transports, operations and tests · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 | Language | Page | Install from |
@@ -24,6 +24,8 @@ make build-server
 ```
 
 REST listens on port 8080 and gRPC on port 50051, both on loopback. Add `-mcp` for MCP on port 8081, `-unix -unix-socket /tmp/objstore.sock` for the Unix socket, or `-quic -quic-self-signed` for QUIC on UDP port 4433 with a self-signed certificate.
+
+The page of each language has its installation, examples and errors.
 
 ## Transports
 
@@ -60,12 +62,14 @@ Custom metadata is a map of string to string.
 | REST | `X-Object-Metadata` header, a JSON object |
 | QUIC | One `X-Meta-<key>` header for each key |
 | gRPC | Message fields |
+| MCP | `metadata.custom` object in the tool arguments |
+| Unix socket | `metadata.custom` object in the request `params` |
 
-On REST, content type and content encoding use the standard HTTP headers.
+On REST and QUIC, content type and content encoding use the standard HTTP headers. On the other transports they are the metadata fields `content_type` and `content_encoding`.
 
 ## Tests
 
-The tests run in Docker, so no language toolchain is needed on the host. From `api/sdks`:
+The tests run in containers through `docker compose`, so the host needs Docker and no language toolchain. From `api/sdks`:
 
 ```bash
 make test               # unit tests, all languages

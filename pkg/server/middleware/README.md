@@ -22,7 +22,7 @@ The defaults are `DefaultRateLimitConfig()`. A configuration you build yourself 
 | `GinMiddleware()` | REST. The client address is gin's `ClientIP()`, which reads forwarding headers only from the proxies in `restserver.ServerConfig.TrustedProxies` (default: none). |
 | `HTTPMiddleware(next)` | QUIC and MCP over HTTP. The client address is the peer address. |
 | `UnaryInterceptor()`, `StreamInterceptor()` | gRPC. The client address is the peer address. A stream counts as one request. |
-| `AllowKey(key)` | Any other transport; the caller chooses the key. |
+| `AllowKey(key)` | Any other transport; the caller chooses the key. The Unix socket server uses the peer's user, MCP over stdio one key for all requests. |
 | `Stop()` | Ends the goroutine that removes the limits of clients idle for 5 minutes. The servers call it at shutdown. |
 
 `RateLimitMiddleware`, `RateLimitUnaryInterceptor` and `RateLimitStreamInterceptor` are deprecated. They give no way to call `Stop`.
@@ -34,12 +34,13 @@ A refused request gets:
 | REST | `429`, JSON body `{"error", "message"}` |
 | QUIC, MCP over HTTP | `429`, plain text body |
 | gRPC | `ResourceExhausted` |
+| Unix socket, MCP over stdio | JSON-RPC error `-32029`, `rate limit exceeded` |
 
 The HTTP answers carry `Retry-After: 1`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
 
 ## Request IDs (`requestid.go`, `http.go`)
 
-Every request gets an ID, 32 hexadecimal characters from `crypto/rand`. A client may send its own in the `X-Request-ID` header (`x-request-id` metadata on gRPC). It is kept when it has 1 to 128 characters from `A-Z a-z 0-9 . _ -`; any other value is replaced with a new ID. The answer carries the ID in the same header.
+Every request gets an ID, 32 hexadecimal characters from `crypto/rand`. REST, gRPC and QUIC servers have an option that turns this off. A client may send its own in the `X-Request-ID` header (`x-request-id` metadata on gRPC). It is kept when it has 1 to 128 characters from `A-Z a-z 0-9 . _ -`; any other value is replaced with a new ID. The answer carries the ID in the same header.
 
 | Function | Use |
 |---|---|
@@ -49,7 +50,7 @@ Every request gets an ID, 32 hexadecimal characters from `crypto/rand`. A client
 | `EnsureRequestID(ctx)` | Transports without headers: returns the context with an ID, and the ID |
 | `GetRequestIDFromGinContext(c)`, `GetRequestIDFromContext(ctx)` | Read the ID; an empty string when there is none |
 
-`restserver.DefaultServerConfig()` and `grpcserver.DefaultServerOptions()` turn request IDs on.
+`restserver.DefaultServerConfig()`, `grpcserver.DefaultServerOptions()` and `quicserver.DefaultOptions()` turn request IDs on.
 
 ## Security headers (`security.go`)
 
