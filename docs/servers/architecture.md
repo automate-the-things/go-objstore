@@ -19,7 +19,7 @@ Five servers expose the `pkg/objstore` facade. Keys, flags and defaults are in [
 
 Initialize the facade before a server starts. Only the first `Initialize` call in a process takes effect; every later call returns the result of the first. A server serves one facade backend, the default one unless its options name another.
 
-If you register several backends, set the backend name in each server's options. With an empty name, which is the default, the gRPC, REST and Unix socket servers pass the client's key through unchanged, so a client that sends `backend:key` reaches any registered backend. The shipped binaries register only `default`.
+If you register several backends, set the backend name in each server's options. With an empty name, every server passes the client's key through unchanged, so a client that sends `backend:key` reaches any registered backend. The shipped binaries register only `default`.
 
 ```go
 if err := objstore.Initialize(&objstore.FacadeConfig{
@@ -77,7 +77,7 @@ On `SIGINT` or `SIGTERM` a server stops accepting requests and waits for those i
 | `objstore-mcp-server` over HTTP | None: until the last request ends |
 | `objstore-mcp-server` over stdio | None: until the client closes standard input |
 
-The Unix socket server waits until every open connection is closed. In `objstore-server`, a listener that fails stops the whole process the same way.
+The Unix socket server waits until every open connection is closed. `objstore-server` stops its transports in order: gRPC, REST, QUIC, then MCP and the Unix socket, so a later one still accepts requests while an earlier one drains. A listener that cannot start stops the whole process the same way; a QUIC listener that fails after it has started is only logged.
 
 ## Configuration
 
