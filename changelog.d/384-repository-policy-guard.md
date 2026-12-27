@@ -14,3 +14,6 @@
 - `objstore-backup` fails if the server says a listing has more names but gives
   an empty or a repeated continuation token. It took the partial list as
   complete, so a `verify` could finish without checking every object. (#384)
+- `objstore-backup` applies `--timeout` (for prune, `--prune-timeout`) to every
+  request on every protocol. Over gRPC it was ignored, so a read that never
+  ended held the service's verify and every backup after it. (#384)
