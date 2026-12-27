@@ -633,6 +633,7 @@ objstore replication remove --id=backup-policy
    - Reduces metadata scanning overhead
    - A damaged line in the change log stops the incremental sync with an error that names the file and the line number, and the log is neither rewritten nor rotated. Repair or remove the line to go on; new changes are still recorded
    - A last line that a crash cut off does not stop the sync. It is logged as a warning, and the next recorded change moves it to `<log>.partial`
+   - Writers take turns through a lock on `<log>.lock`, so several processes on one host can share a change log. The file stays beside the log and must not be removed while a process uses the log; on a platform without file locks a warning is logged, and only one process may use the log
 
 ### Security Best Practices
 
