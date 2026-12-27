@@ -418,18 +418,27 @@ func (lfs *localFileSystem) Remove(name string) error {
 func (lfs *localFileSystem) ReservesStagingNames() bool { return true }
 
 // LockPolicyFile takes the advisory lock two processes on the same directory
-// share while they change the policy file.
+// share while they change the policy file. The deletion of a bucket removes the
+// lock file, so a call that waited for one without a name takes the next one.
 func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
-	file, err := lfs.openFile(name, os.O_RDWR|os.O_CREATE, 0600)
-	if err != nil {
-		return nil, err
-	}
-	if err := lockFile(file); err != nil {
+	for {
+		file, err := lfs.openFile(name, os.O_RDWR|os.O_CREATE, 0600)
+		if err != nil {
+			return nil, err
+		}
+		named := false
+		if err = lockFile(file); err == nil {
+			named, err = isNamedFile(lfs.root, rootName(name), file)
+		}
+		if err == nil && named {
+			// Closing the file releases the lock.
+			return func() { _ = file.Close() }, nil
+		}
 		_ = file.Close()
-		return nil, err
+		if err != nil {
+			return nil, err
+		}
 	}
-	// Closing the file releases the lock.
-	return func() { _ = file.Close() }, nil
 }
 
 // Rename replaces dst with src and syncs the directory of dst, so the change

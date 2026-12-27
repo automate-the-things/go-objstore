@@ -163,6 +163,125 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 	}
 }
 
+// TestBuckets_DeleteBucketRemovesPolicyLockFile: reading the policies of a
+// bucket leaves a lock file in it, which does not make it a bucket with
+// something in it. A saved policy does.
+func TestBuckets_DeleteBucketRemovesPolicyLockFile(t *testing.T) {
+	for name, setting := range map[string]string{"default": "", "custom": "conf/policies.json"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			b, err := NewBuckets(map[string]string{
+				"bucketRoot":           root,
+				"lifecycleManagerType": "persistent",
+				"lifecyclePolicyFile":  setting,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			policyFile, err := common.PolicyFileName(setting)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lockFileOf := func(bucket string) string {
+				return filepath.Join(root, bucket, filepath.FromSlash(common.PolicyLockName(policyFile)))
+			}
+			// inspected returns the store of a new bucket whose policies were read.
+			inspected := func(t *testing.T, bucket string) *Local {
+				t.Helper()
+				if err := b.CreateBucket(t.Context(), bucket); err != nil {
+					t.Fatal(err)
+				}
+				st, err := b.Bucket(t.Context(), bucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				l := st.(*Local)
+				t.Cleanup(l.Close)
+				if policies, err := l.GetPolicies(); err != nil || len(policies) != 0 {
+					t.Fatalf("GetPolicies() = %v, %v", policies, err)
+				}
+				if _, err := os.Stat(lockFileOf(bucket)); err != nil {
+					t.Fatalf("the lock file of the policies: %v", err)
+				}
+				return l
+			}
+
+			inspected(t, "inspected")
+			if err := b.DeleteBucket(t.Context(), "inspected"); err != nil {
+				t.Errorf("DeleteBucket() after GetPolicies = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "inspected")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("directory of the deleted bucket: %v, want none", err)
+			}
+
+			l := inspected(t, "in-use")
+			storeRoot, err := l.fsRoot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			release, err := (&localFileSystem{root: storeRoot, pruneMu: &l.pruneMu}).LockPolicyFile(common.PolicyLockName(policyFile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := b.DeleteBucket(t.Context(), "in-use"); !errors.Is(err, common.ErrUnavailable) {
+				t.Errorf("DeleteBucket() while the policies are read = %v, want ErrUnavailable", err)
+			}
+			release()
+
+			if err := l.AddPolicy(expirePolicy); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.DeleteBucket(t.Context(), "in-use"); !errors.Is(err, common.ErrBucketNotEmpty) {
+				t.Errorf("DeleteBucket() with a saved policy = %v, want ErrBucketNotEmpty", err)
+			}
+			if policies, err := l.GetPolicies(); err != nil || len(policies) != 1 {
+				t.Errorf("GetPolicies() of the kept bucket = %v, %v, want the saved policy", policies, err)
+			}
+		})
+	}
+}
+
+// TestPolicyLock_WaiterLocksTheNewFile: a manager that waited for a policy lock
+// file that was removed meanwhile locks the one that has the name afterwards.
+func TestPolicyLock_WaiterLocksTheNewFile(t *testing.T) {
+	dir := t.TempDir()
+	l := openStores(t, dir, 1)[0]
+	root, err := l.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies := &localFileSystem{root: root, pruneMu: &l.pruneMu}
+	name := common.PolicyLockName(common.LifecyclePolicyFile)
+	holder, err := policies.LockPolicyFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	granted := make(chan error, 1)
+	var release func()
+	go func() {
+		var err error
+		release, err = policies.LockPolicyFile(name)
+		granted <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		t.Fatal(err)
+	}
+	holder()
+	if err := <-granted; err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	named, err := lockToRemove(policies.root, name)
+	if err == nil {
+		named()
+	}
+	if !errors.Is(err, common.ErrUnavailable) {
+		t.Errorf("locking the file that has the name = %v, want it held by the waiter", err)
+	}
+}
+
 // TestStoreLock_WaiterLocksTheNewFile: a store that waited for a lock file
 // that was removed meanwhile locks the one that has the name afterwards.
 func TestStoreLock_WaiterLocksTheNewFile(t *testing.T) {
