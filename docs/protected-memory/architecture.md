@@ -1,6 +1,6 @@
 # Protected Memory
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Through the entry points on this page, go-objstore holds keys, passphrases and
@@ -80,7 +80,10 @@ discipline is a lock over the whole access, not a flag:
   `cli.Config.Destroy` and `adapters.TLSConfig.Destroy` return it, and
   `cli.Config.SetBackendKeyEnclave` / `SetBackendSecretEnclave` return the
   report of the enclave they replaced. The fluent `TLSConfig.With*` setters have
-  no error to return, so they discard it; the next `WipeAll` still reports it.
+  no error to return, so the config keeps it and `TLSConfig.Destroy` returns it.
+- `enclave.WipeAll` destroys every enclave of the process and retries refused
+  releases. No binary or package in this repository calls it: an application
+  that wants it calls `WipeAll` from its main package at shutdown.
 
 ## Selecting the protected path removes the plain copy
 
@@ -113,8 +116,7 @@ source for it. A destroyed enclave reports `ErrEnclaveDestroyed`; it never
 falls back to the deprecated plain field beside it.
 
 This matters because an enclave can be destroyed independently of the code
-reading it — an explicit `Destroy` during credential rotation, or a `Config`
-teardown — after which the plain field beside it may still hold a stale value.
+reading it — an explicit `Destroy` during credential rotation — after which the plain field beside it may still hold a stale value.
 If a fallback read that field, it would silently authenticate with unprotected
 material the caller believed it had replaced.
 
@@ -156,8 +158,8 @@ the Go cryptographic module.
 
 `mlock` is bounded by `RLIMIT_MEMLOCK`. When the kernel refuses to map or lock
 the pages — most often at that ceiling — `NewMemory` releases whatever it
-had already taken and returns a `*LockedMemoryError` carrying the underlying
-`mmap`/`mlock`/`mprotect` cause and the kernel errno, which is what separates a
+had already taken and returns a `*LockedMemoryError`. Its `Cause` is the error
+of the system call that failed, which is what separates a
 memlock ceiling from any other allocation failure. Callers match the
 `ErrLockedMemoryUnavailable` sentinel, which `errors.Is` reports for every
 `LockedMemoryError`; the struct is diagnostic, not contract. The failure touches
@@ -165,6 +167,8 @@ only the allocation that hit the ceiling: because go-enclave owns its mapping an
 nothing can purge it, enclaves elsewhere in the process are unaffected.
 Deployments that hold many enclaves should raise `RLIMIT_MEMLOCK`
 accordingly.
+
+`NewMemory` returns `ErrEmptyEnclave` for empty data.
 
 The ownership contract holds on that path too: `NewMemory` wipes the
 caller's slice before **every** return, failures included — so even on the
@@ -179,7 +183,7 @@ The plain-memory entry points are deprecated. Use the protected ones.
 | Site | Deprecated (plain) | Protected replacement |
 |---|---|---|
 | `adapters.TLSConfig` server key | `ServerKeyPEM`, `WithServerCertPEM` | `WithServerKeyEnclave`, `ServerKeyEnclave`, `Destroy` |
-| `cli.Config` backend credentials | `BackendKey`, `BackendSecret`, credentials from `GetConfig` | `GetConfigProtected`, `SetBackendKeyEnclave`, `SetBackendSecretEnclave`, `Destroy` |
+| `cli.Config` backend credentials | `BackendKey`, `BackendSecret`, credentials from `GetConfig` | `GetConfigProtected`, `SetBackendKeyEnclave`, `SetBackendSecretEnclave`, `SetBackendKeyFromString`, `SetBackendSecretFromString`, `Destroy` |
 
 Where both are set, the enclave wins. The `objstore` CLI loads its configuration
 with `GetConfigProtected`, and `TLSConfig.Build` reads a key file into an enclave
@@ -255,6 +259,9 @@ repository does not own:
 - **gRPC and QUIC listener key files** — the gRPC server, when it runs without
   the `auth` section, and the QUIC server load their key file with
   `tls.LoadX509KeyPair`, which reads the PEM into ordinary memory.
+- **Go client SDK** — the REST, gRPC, QUIC and MCP clients in `api/sdks/go`
+  load a client key file the same way, and a bearer token is a plain `string` in
+  `ClientConfig`.
 - **Backup agent** — PBKDF2 takes the passphrase as a `string`, so a transient
   copy exists while a key is derived. The expanded AES key schedule lives in
   ordinary memory while a cipher is in use. A bearer token is a plain `string`

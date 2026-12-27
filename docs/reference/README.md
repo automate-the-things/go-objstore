@@ -1,12 +1,12 @@
 # Standards Index
 
-> **Status: REFERENCE** · Scope: the standards and protocols the code implements, and the package that implements each · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the standards and protocols the code implements, and the package that implements each · Last verified: 2026-12-27
 
 This folder holds no copies of the standards. Each entry names the standard, its revision where it has one, and the code. No draft is in use.
 
 ## Cryptography
 
-The backup module (`backup/`) does its own cryptography. The packages of the main module encrypt through the interfaces in `pkg/common/encryption.go` and contain no cipher.
+The backup module (`backup/`) does its own cryptography. The packages of the main module encrypt through the interfaces in `pkg/common/encryption.go` and contain no cipher. The example adapter in `examples/encryption` uses AES-GCM.
 
 | Standard | Use | Package |
 |---|---|---|
@@ -15,7 +15,7 @@ The backup module (`backup/`) does its own cryptography. The packages of the mai
 | NIST SP 800-132, Password-Based Key Derivation, and RFC 8018, PKCS #5 version 2.1 | Key from a passphrase: PBKDF2 with HMAC-SHA-256 | `backup/pkg/keyseam` |
 | RFC 5869, HKDF, and NIST SP 800-56C, Key-Derivation Methods | Subkeys of a data key, with SHA-256 | `backup/pkg/seal` |
 | RFC 2104 and FIPS 198-1, HMAC | Keyed object identifiers, with SHA-256 | `backup/pkg/seal` |
-| FIPS 180-4, Secure Hash Standard (SHA-256) | Content checksums, the tree hash of a Glacier upload, and the names of key objects in a backup repository | `pkg/azure`, `internal/multipart`, `pkg/glacier`, `backup/pkg/backup`, `backup/pkg/restore`, `backup/pkg/repo` |
+| FIPS 180-4, Secure Hash Standard (SHA-256) | Content checksums, the tree hash of a Glacier upload, the names of key objects in a backup repository, and the gear table of the chunker | `pkg/azure`, `internal/multipart`, `pkg/glacier`, `backup/pkg/backup`, `backup/pkg/chunker`, `backup/pkg/restore`, `backup/pkg/repo` |
 
 `make test-fips` runs the tests in the FIPS 140-3 only mode of the Go toolchain. The project holds no FIPS validation of its own.
 
@@ -23,7 +23,7 @@ The backup module (`backup/`) does its own cryptography. The packages of the mai
 
 | Standard | Use | Package |
 |---|---|---|
-| RFC 5246, TLS 1.2 | Lowest version that the REST, gRPC and MCP servers accept by default | `pkg/adapters`, `pkg/server/rest`, `pkg/server/grpc`, `pkg/server/mcp` |
+| RFC 5246, TLS 1.2 | Lowest version that the REST, gRPC and MCP servers accept by default, and lowest version of the Go client SDK | `pkg/adapters`, `pkg/server/rest`, `pkg/server/grpc`, `pkg/server/mcp`, `api/sdks/go` |
 | RFC 8446, TLS 1.3 | Used by the servers above when the client offers it, and the only version for QUIC | `pkg/adapters`, `pkg/server/quic`, `pkg/cli/client` |
 | RFC 5280, X.509 certificates | Server certificates, and client certificates for mutual TLS | `pkg/adapters`, `pkg/server/quic`, `internal/serverconfig` |
 
