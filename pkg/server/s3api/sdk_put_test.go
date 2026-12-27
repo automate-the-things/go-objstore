@@ -25,6 +25,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -103,6 +104,45 @@ func TestSDKClient_PutGet(t *testing.T) {
 					!maps.Equal(got.Metadata, map[string]string{"color": "blue"}) {
 					t.Errorf("type %q, encoding %q, metadata %v", aws.ToString(got.ContentType),
 						aws.ToString(got.ContentEncoding), got.Metadata)
+				}
+			})
+		})
+	}
+}
+
+func TestSDKClient_DeleteObjects(t *testing.T) {
+	for name, start := range map[string]func(http.Handler) *httptest.Server{
+		"http": httptest.NewServer, "tls": httptest.NewTLSServer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachManager(t, func(t *testing.T, m common.BucketManager) {
+				store := openBucket(t, m)
+				put(t, store, "dir/a b+c&d<e>.txt", "x", nil)
+				put(t, store, "keep", "x", nil)
+				srv := start(newServer(t, m, nil).handler)
+				defer srv.Close()
+
+				got, err := sdkClient(t, srv).DeleteObjects(t.Context(), &s3.DeleteObjectsInput{
+					Bucket: aws.String("bucket"),
+					Delete: &types.Delete{Objects: []types.ObjectIdentifier{
+						{Key: aws.String("dir/a b+c&d<e>.txt")},
+						{Key: aws.String("missing")},
+						{Key: aws.String("keep"), VersionId: aws.String("7")},
+					}},
+				})
+				if err != nil {
+					t.Fatalf("DeleteObjects: %v", err)
+				}
+				if len(got.Deleted) != 2 || aws.ToString(got.Deleted[0].Key) != "dir/a b+c&d<e>.txt" ||
+					aws.ToString(got.Deleted[1].Key) != "missing" {
+					t.Errorf("deleted = %+v", got.Deleted)
+				}
+				if len(got.Errors) != 1 || aws.ToString(got.Errors[0].Key) != "keep" ||
+					aws.ToString(got.Errors[0].VersionId) != "7" || aws.ToString(got.Errors[0].Code) != "NotImplemented" {
+					t.Errorf("errors = %+v", got.Errors)
+				}
+				if keys := bucketKeys(t, store); keys != "keep" {
+					t.Errorf("the bucket holds %q", keys)
 				}
 			})
 		})

@@ -170,16 +170,24 @@ func errorField(err error) adapters.Field {
 	return adapters.Field{Key: "error", Value: err.Error()}
 }
 
-// writeError answers a request that failed before anything was written.
-func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+// reportError returns what S3 reports for err, and logs the cause of an
+// internal error, which the client does not see.
+func (h *Handler) reportError(r *http.Request, err error, fields ...adapters.Field) *apiError {
 	api := toAPIError(r, err)
 	if api == errInternal {
-		h.logger.Error(r.Context(), "s3api: request failed",
-			adapters.Field{Key: "method", Value: r.Method},
-			adapters.Field{Key: "path", Value: r.URL.Path},
-			adapters.Field{Key: "request_id", Value: middleware.GetRequestIDFromContext(r.Context())},
-			errorField(err))
+		h.logger.Error(r.Context(), "s3api: request failed", append([]adapters.Field{
+			{Key: "method", Value: r.Method},
+			{Key: "path", Value: r.URL.Path},
+			{Key: "request_id", Value: middleware.GetRequestIDFromContext(r.Context())},
+			errorField(err),
+		}, fields...)...)
 	}
+	return api
+}
+
+// writeError answers a request that failed before anything was written.
+func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
+	api := h.reportError(r, err)
 	if r.Method == http.MethodHead {
 		w.WriteHeader(api.status)
 		return

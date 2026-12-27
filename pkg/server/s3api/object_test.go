@@ -15,9 +15,15 @@ package s3api
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/xml"
 	"errors"
+	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -183,6 +189,10 @@ func TestKeyWithTrailingSlashIsRefused(t *testing.T) {
 			}
 		}
 
+		if got := srv.deleteAll(t, deleteXML("a/")); got != "a/=InvalidArgument" {
+			t.Errorf("delete of several keys = %q", got)
+		}
+
 		if got := srv.do(t, "GET", "/bucket/a", ""); got.body != "kept" {
 			t.Errorf("the object is now %d %q", got.status, got.body)
 		}
@@ -193,6 +203,176 @@ func TestKeyWithTrailingSlashIsRefused(t *testing.T) {
 			t.Errorf("uploads = %q", got)
 		}
 	})
+}
+
+// denyResource refuses every call on one resource.
+type denyResource struct {
+	adapters.Authorizer
+	resource string
+}
+
+func (a denyResource) Authorize(ctx context.Context, p *adapters.Principal, action, resource string) error {
+	if resource == a.resource {
+		return adapters.ErrInsufficientPermissions
+	}
+	return a.Authorizer.Authorize(ctx, p, action, resource)
+}
+
+// deleteXML returns the document that deletes keys.
+func deleteXML(keys ...string) string {
+	var b strings.Builder
+	b.WriteString(`<Delete xmlns="` + s3Namespace + `">`)
+	for _, key := range keys {
+		b.WriteString("<Object><Key>" + key + "</Key></Object>")
+	}
+	return b.String() + "</Delete>"
+}
+
+// deleteAll sends a delete of several keys and returns the deleted ones, and
+// the others with the code of their error.
+func (s *testServer) deleteAll(t testing.TB, body string, header ...string) string {
+	t.Helper()
+	resp := s.do(t, "POST", "/bucket?delete", body, header...)
+	resp.wantStatus(t, 200)
+	var got deleteBody
+	if err := xml.Unmarshal([]byte(resp.body), &got); err != nil {
+		t.Fatalf("answer %q: %v", resp.body, err)
+	}
+	var out []string
+	for _, d := range got.Deleted {
+		out = append(out, d.Key)
+	}
+	for _, e := range got.Errors {
+		if e.VersionID != nil {
+			e.Key += "@" + *e.VersionID
+		}
+		if e.Message == "" {
+			t.Errorf("the error of %q has no message", e.Key)
+		}
+		out = append(out, e.Key+"="+e.Code)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestDeleteObjects(t *testing.T) {
+	const uri = "/bucket?delete"
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		audit := &recordingAudit{}
+		srv := newServer(t, m, func(c *Config) {
+			c.Audit = audit
+			c.TLSTerminated = true
+			c.Authorizer = denyResource{adapters.NewNoOpAuthorizer(), "bucket/denied"}
+		})
+		fill := func(keys ...string) {
+			t.Helper()
+			for _, key := range keys {
+				put(t, store, key, "x", nil)
+			}
+		}
+		check := func(got, want, left string) {
+			t.Helper()
+			if got != want {
+				t.Errorf("answer = %q, want %q", got, want)
+			}
+			if keys := bucketKeys(t, store); keys != left {
+				t.Errorf("the bucket holds %q, want %q", keys, left)
+			}
+		}
+
+		fill("a", "b", "dir/c&d", "keep")
+		check(srv.deleteAll(t, deleteXML("a", "missing", "dir/c&amp;d", "a")), "a missing dir/c&d a", "b keep")
+
+		fill("a", "denied")
+		audit.lines = nil
+		doc := strings.Replace(deleteXML("a", "x//y", "denied", "keep", "b"), "<Key>keep</Key>",
+			"<Key>keep</Key><VersionId>7</VersionId>", 1)
+		check(srv.deleteAll(t, doc), "a b x//y=InvalidArgument denied=AccessDenied keep@7=NotImplemented", "denied keep")
+		const from = " 127.0.0.1  "
+		want := "OBJECT_DELETED alice-id alice bucket/a" + from + "0 SUCCESS false\n" +
+			"OBJECT_DELETED alice-id alice bucket/x//y" + from + "0 FAILURE true\n" +
+			`AUTH "alice-id" "alice"` + from + "authorization denied: " + adapters.ErrInsufficientPermissions.Error() + "\n" +
+			"OBJECT_DELETED alice-id alice bucket/keep" + from + "0 FAILURE true\n" +
+			"OBJECT_DELETED alice-id alice bucket/b" + from + "0 SUCCESS false"
+		if got := strings.Join(audit.lines, "\n"); got != want {
+			t.Errorf("audited\n%s, want\n%s", got, want)
+		}
+
+		// A condition is refused, and an empty version ID is one too.
+		for _, field := range []string{"<ETag>x</ETag>", "<Size>1</Size>", "<VersionId></VersionId>"} {
+			got := srv.deleteAll(t, strings.Replace(deleteXML("keep"), "</Key>", "</Key>"+field, 1))
+			if key, code, _ := strings.Cut(got, "="); strings.TrimSuffix(key, "@") != "keep" || code != "NotImplemented" {
+				t.Errorf("%s: answer = %q", field, got)
+			}
+		}
+
+		fill("a")
+		quiet := strings.Replace(deleteXML("a", "x//y"), "</Delete>", "<Quiet>true</Quiet></Delete>", 1)
+		check(srv.deleteAll(t, quiet), "x//y=InvalidArgument", "denied keep")
+
+		most := make([]string, maxDeleteKeys)
+		for i := range most {
+			most[i] = "k"
+		}
+		if got := srv.deleteAll(t, deleteXML(most...)); strings.Count(got, "k") != maxDeleteKeys {
+			t.Errorf("%d keys: answer = %.100q", maxDeleteKeys, got)
+		}
+		padded := deleteXML("missing")
+		padded += strings.Repeat(" ", maxDeleteBody-len(padded))
+		check(srv.deleteAll(t, padded), "missing", "denied keep")
+
+		one := deleteXML("keep")
+		for name, body := range map[string]string{
+			"too many keys":  deleteXML(append(most, "keep")...),
+			"too long":       padded + " ",
+			"empty":          "",
+			"cut off":        strings.TrimSuffix(one, "</Delete>"),
+			"other document": strings.ReplaceAll(one, "Delete", "Remove"),
+			"no keys":        deleteXML(),
+			"no key":         "<Delete><Object><VersionId>1</VersionId></Object></Delete>",
+			"bad quiet":      strings.Replace(one, "</Delete>", "<Quiet>x</Quiet></Delete>", 1),
+		} {
+			t.Run(name, func(t *testing.T) {
+				srv.do(t, "POST", uri, body).wantError(t, 400, "MalformedXML")
+			})
+		}
+		srv.do(t, "POST", uri, strings.Replace(one, "</Delete>", "<New/></Delete>", 1)).wantError(t, 501, "NotImplemented")
+		for _, name := range []string{"If-Match", "x-amz-mfa", "x-amz-bypass-governance-retention"} {
+			srv.do(t, "POST", uri, one, name, "x").wantError(t, 501, "NotImplemented")
+		}
+		srv.do(t, "POST", "/no-bucket?delete", one).wantError(t, 404, "NoSuchBucket")
+
+		// The body must be verified before anything is deleted.
+		send := func(payload, body string, length int64, header ...string) response {
+			t.Helper()
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, uri, strings.NewReader(body))
+			r.ContentLength = length
+			return srv.direct(t, r, payload, header...)
+		}
+		const crc = "x-amz-checksum-crc32"
+		size := int64(len(one))
+		send(putDigest(one), one, -1).wantError(t, 411, "MissingContentLength")
+		send(putDigest("other"), one, size).wantError(t, 400, "XAmzContentSHA256Mismatch")
+		send(putUnsigned, one, size).wantError(t, 400, "InvalidRequest")
+		send(putUnsigned, one, size, crc, "AAAAAA==").wantError(t, 400, "BadDigest")
+		check("", "", "denied keep")
+		sum := binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE([]byte(one)))
+		send(putUnsigned, one, size, crc, base64.StdEncoding.EncodeToString(sum)).wantStatus(t, 200)
+		check("", "", "denied")
+	})
+}
+
+// A failure of the store is an entry of the answer, without its cause.
+func TestDeleteObjectsStoreFails(t *testing.T) {
+	store := &fakeStore{err: errors.New("disk on fire")}
+	srv := newServer(t, &fakeManager{store: store}, nil)
+	got := srv.do(t, "POST", "/bucket?delete", deleteXML("a", "b"))
+	got.wantStatus(t, 200)
+	if strings.Count(got.body, "<Code>InternalError</Code>") != 2 || strings.Contains(got.body, "fire") {
+		t.Errorf("answer = %s", got.body)
+	}
+	store.err = fmt.Errorf("store: %w", common.ErrBucketNotFound)
+	srv.do(t, "POST", "/bucket?delete", deleteXML("a", "b")).wantError(t, 404, "NoSuchBucket")
 }
 
 func bucketKeys(t testing.TB, store common.Storage) string {

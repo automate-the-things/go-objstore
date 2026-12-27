@@ -178,15 +178,25 @@ type putBody struct {
 // newPutBody returns the body of a request that stores it, after the checks
 // that need none of its bytes.
 func (h *Handler) newPutBody(req *request) (*putBody, error) {
+	body, err := newVerifiedBody(req)
+	if err != nil {
+		return nil, err
+	}
+	if req.length > h.maxUpload {
+		return nil, errEntityTooLarge
+	}
+	return body, nil
+}
+
+// newVerifiedBody returns the body of a request that states its length. The
+// caller limits that length.
+func newVerifiedBody(req *request) (*putBody, error) {
 	sum, err := parseChecksum(req)
 	if err != nil {
 		return nil, err
 	}
-	switch {
-	case req.length < 0:
+	if req.length < 0 {
 		return nil, errMissingContentLength
-	case req.length > h.maxUpload:
-		return nil, errEntityTooLarge
 	}
 	return &putBody{src: &contextReader{req.r.Context(), req.body}, left: req.length, sum: sum}, nil
 }

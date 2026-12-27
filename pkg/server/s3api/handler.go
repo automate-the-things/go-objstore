@@ -153,7 +153,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = verified.Body.Close() }()
 	req := &request{w: w, r: r, body: verified.Body, length: verified.ContentLength, trailer: verified.Trailer,
-		principal: verified.Principal, target: parseTarget(r)}
+		signed: verified.PayloadSigned, principal: verified.Principal, target: parseTarget(r)}
 	if err := h.authorize(req); err != nil {
 		h.writeError(w, r, err)
 		return
@@ -170,6 +170,7 @@ type request struct {
 	body      io.Reader   // the verified payload; r.Body is never read
 	length    int64       // of body; negative when the request does not state it
 	trailer   http.Header // filled in once body has returned io.EOF
+	signed    bool        // whether the signature covers body
 	principal *adapters.Principal
 	target
 }
@@ -199,6 +200,8 @@ func (h *Handler) serve(req *request) error {
 		return h.listObjects(req)
 	case callListMultipartUploads:
 		return h.listUploads(req)
+	case callDeleteObjects:
+		return h.deleteObjects(req)
 	case callBadMethod:
 		return errMethodNotAllowed
 	default:
