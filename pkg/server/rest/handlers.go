@@ -50,7 +50,7 @@ type Handler struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // how archiver settings a client sent are treated
 
-	logger adapters.Logger // records puts refused because the backend has no atomic create
+	logger adapters.Logger // read it with log: it is nil in a handler made without NewHandler
 }
 
 // NewHandler creates a new Handler instance.
@@ -65,6 +65,16 @@ func NewHandler(backend string) (*Handler, error) {
 		backend: backend,
 		logger:  adapters.NewDefaultLogger(),
 	}, nil
+}
+
+// log returns the logger of the handler, which records puts refused because the
+// backend has no atomic create. A handler made without NewHandler has none and
+// gets the default logger.
+func (h *Handler) log() adapters.Logger {
+	if h.logger == nil {
+		return adapters.NewDefaultLogger()
+	}
+	return h.logger
 }
 
 // keyRef returns the facade key reference for a key or a list prefix a client
@@ -196,7 +206,7 @@ func (h *Handler) storeObject(c *gin.Context, key, ref string, data io.Reader, m
 	}
 	err := objstore.PutIfAbsent(ctx, ref, data, metadata)
 	if errors.Is(err, common.ErrNotSupported) {
-		h.logger.Warn(ctx, "Put without the overwrite permission refused",
+		h.log().Warn(ctx, "Put without the overwrite permission refused",
 			adapters.Field{Key: "error", Value: err.Error()},
 			adapters.Field{Key: logKeyPath, Value: c.Request.URL.Path},
 			adapters.Field{Key: "resource", Value: key},
