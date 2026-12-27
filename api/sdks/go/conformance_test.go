@@ -19,12 +19,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -40,7 +42,34 @@ var upgradeFrom = flag.String("upgrade-from", "",
 	"write the data directory of this release tag, or of the one release tag on this commit, "+
 		"with its own server, and do not test it")
 
-var errNoReleaseTag = errors.New("the revision is not a release tag and does not have exactly one")
+var (
+	errNoReleaseTag  = errors.New("the revision is not a release tag and does not have exactly one")
+	errNotAVersion   = errors.New("not a semantic version")
+	errUpgradeRecord = errors.New("the file does not hold the tag and the commit of the release")
+	errUpgradeData   = errors.New("differs from what the release wrote")
+)
+
+var majorVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.\d+\.\d+(?:[-+].+)?$`)
+
+// gitRepoVariables is the output of `git rev-parse --local-env-vars`. A git
+// hook sets some of them, and they win over the directory git runs in.
+var gitRepoVariables = []string{
+	"GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_CONFIG", "GIT_CONFIG_COUNT",
+	"GIT_CONFIG_PARAMETERS", "GIT_DIR", "GIT_GRAFT_FILE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE",
+	"GIT_NO_REPLACE_OBJECTS", "GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_REPLACE_REF_BASE",
+	"GIT_SHALLOW_FILE", "GIT_WORK_TREE",
+}
+
+// gitCommand returns a git command that uses the repository at root only,
+// whatever repository the environment of the test names.
+func gitCommand(root string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+		name, _, _ := strings.Cut(v, "=")
+		return slices.Contains(gitRepoVariables, name)
+	})
+	return cmd
+}
 
 // conformanceEnv holds the shared server process and per-protocol clients.
 type conformanceEnv struct {
@@ -366,44 +395,218 @@ func upgradeReplicationPolicy() *ReplicationPolicy {
 	}
 }
 
+// upgradeReleases returns the data directories in the repository at root whose
+// release has the major version of the VERSION file. A new major version may
+// change the stored forms, so it does not have to read the data of the last.
+func upgradeReleases(root string) ([]string, error) {
+	major := func(version string) (string, error) {
+		m := majorVersion.FindStringSubmatch(version)
+		if m == nil {
+			return "", fmt.Errorf("%q: %w", version, errNotAVersion)
+		}
+		return m[1], nil
+	}
+	version, err := os.ReadFile(filepath.Join(root, "VERSION"))
+	if err != nil {
+		return nil, err
+	}
+	current, err := major(strings.TrimSpace(string(version)))
+	if err != nil {
+		return nil, fmt.Errorf("VERSION: %w", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, upgradeDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	var releases []string
+	for _, e := range entries {
+		if !e.IsDir() { // the .commit files
+			continue
+		}
+		release, err := major(e.Name())
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", upgradeDir, err)
+		}
+		if release == current {
+			releases = append(releases, filepath.Join(root, upgradeDir, e.Name()))
+		}
+	}
+	return releases, nil
+}
+
+// checkUpgradeRecord checks the .commit file of a data directory.
+func checkUpgradeRecord(release string) error {
+	record, err := os.ReadFile(release + ".commit")
+	if err != nil {
+		return err
+	}
+	commit, ok := strings.CutPrefix(string(record), "v"+filepath.Base(release)+" ")
+	if !ok || !regexp.MustCompile(`^[0-9a-f]{40}\n$`).MatchString(commit) {
+		return fmt.Errorf("%s.commit: %w: %q", release, errUpgradeRecord, record)
+	}
+	return nil
+}
+
+// TestConformanceUpgradeMajor checks which data directories are tested.
+func TestConformanceUpgradeMajor(t *testing.T) {
+	root := t.TempDir()
+	if got, err := upgradeReleases(root); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without VERSION: %q, %v", got, err)
+	}
+	setVersion := func(version string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte(version+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setVersion("1.0.0")
+	if got, err := upgradeReleases(root); err != nil || len(got) != 0 {
+		t.Errorf("without data: %q, %v", got, err)
+	}
+	mkdir := func(name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, upgradeDir, name), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"0.9.2-alpha", "1.0.0-rc.1", "1.0.0", "1.4.0", "2.0.0-alpha", "10.0.0"} {
+		mkdir(name)
+	}
+	if err := os.WriteFile(filepath.Join(root, upgradeDir, "1.0.0.commit"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for version, want := range map[string][]string{
+		"0.9.0-alpha": {"0.9.2-alpha"},
+		"1.5.0":       {"1.0.0", "1.0.0-rc.1", "1.4.0"},
+		"2.0.0":       {"2.0.0-alpha"},
+		"3.0.0-alpha": nil,
+		"10.1.0":      {"10.0.0"},
+	} {
+		setVersion(version)
+		releases, err := upgradeReleases(root)
+		var got []string
+		for _, release := range releases {
+			got = append(got, filepath.Base(release))
+		}
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("version %s: %q, %v; want %q", version, got, err, want)
+		}
+	}
+	setVersion("1.x")
+	if got, err := upgradeReleases(root); !errors.Is(err, errNotAVersion) {
+		t.Errorf("malformed VERSION: %q, %v", got, err)
+	}
+	setVersion("1.0.0")
+	mkdir("v1.0.0")
+	if got, err := upgradeReleases(root); !errors.Is(err, errNotAVersion) {
+		t.Errorf("malformed directory name: %q, %v", got, err)
+	}
+}
+
 // TestConformanceUpgrade starts the current server on a copy of the data
-// directory each earlier release wrote. Every transport must read, list,
-// change and delete what is in it.
+// directory each earlier release of the major version wrote. Every transport
+// must read, list, change and delete what is in it. A copy with damaged files
+// must not pass.
 func TestConformanceUpgrade(t *testing.T) {
 	root := conformanceRoot(t)
 	if *upgradeFrom != "" {
 		writeUpgradeData(t, root, *upgradeFrom)
 		return
 	}
-	releases, err := filepath.Glob(filepath.Join(root, upgradeDir, "*"))
+	releases, err := upgradeReleases(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	releases = slices.DeleteFunc(releases, func(path string) bool {
-		return strings.HasSuffix(path, ".commit")
-	})
 	if len(releases) == 0 {
-		// Before the freeze only. From then on TestUpgradeData in
-		// internal/surface fails when the previous release has none.
-		t.Skipf("NOT TESTED: no release has a data directory in %s", upgradeDir)
+		// Under the freeze, TestUpgradeData in internal/surface fails when the
+		// previous release of the major version has none.
+		t.Skipf("NOT TESTED: no release of this major version has a data directory in %s", upgradeDir)
 	}
 	binPath := buildServer(t, root)
 	for _, release := range releases {
-		t.Run(filepath.Base(release), func(t *testing.T) {
-			if _, err := os.Stat(release + ".commit"); err != nil {
-				t.Errorf("the commit that wrote the data is not recorded: %v", err)
-			}
+		serve := func(t *testing.T, change func(t *testing.T, dir string)) *conformanceEnv {
+			t.Helper()
 			storageDir := t.TempDir()
 			if err := os.CopyFS(storageDir, os.DirFS(release)); err != nil {
 				t.Fatal(err)
 			}
-			testUpgrade(t, startConformanceServer(t, binPath, storageDir))
+			change(t, storageDir)
+			return startConformanceServer(t, binPath, storageDir)
+		}
+		t.Run(filepath.Base(release), func(t *testing.T) {
+			if err := checkUpgradeRecord(release); err != nil {
+				t.Error(err)
+			}
+			testUpgrade(t, serve(t, func(*testing.T, string) {}))
+		})
+		t.Run(filepath.Base(release)+" damaged", func(t *testing.T) {
+			var want []string
+			env := serve(t, func(t *testing.T, dir string) {
+				t.Helper()
+				want = damageUpgradeData(t, dir)
+			})
+			got := fmt.Sprint(checkUpgradeData(env))
+			for _, p := range env.protocolNames() {
+				for _, w := range want {
+					if p == "quic" && w == "get upgrade/empty" {
+						continue // It sends as many bytes as the metadata says: none.
+					}
+					if !strings.Contains(got, w+" via "+p+":") {
+						t.Errorf("damage not reported: %s via %s", w, p)
+					}
+				}
+			}
 		})
 	}
 }
 
-func testUpgrade(t *testing.T, env *conformanceEnv) {
+// damageUpgradeData changes every file of a data directory and returns the
+// start of the error that each change must cause.
+func damageUpgradeData(t *testing.T, dir string) []string {
 	t.Helper()
+	var want []string
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		key := filepath.ToSlash(rel)
+		damaged := append(slices.Clone(data), 'x')
+		object, isMetadata := strings.CutSuffix(key, ".metadata.json")
+		switch {
+		case isMetadata:
+			want = append(want, "metadata of "+object)
+			damaged = bytes.Replace(data, []byte("upgrade-test"), []byte("damaged"), 1)
+		case key == ".replication-policies.json":
+			want = append(want, "replication policy")
+			damaged = bytes.Replace(data, []byte(`"upgrade/"`), []byte(`"damaged/"`), 1)
+		default:
+			want = append(want, "get "+key)
+		}
+		if bytes.Equal(damaged, data) {
+			t.Errorf("%s: nothing to damage in %q", key, data)
+		}
+		return os.WriteFile(path, damaged, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := 2*len(upgradeObjects()) + 1; len(want) != n {
+		t.Errorf("the data directory has %d files, want %d", len(want), n)
+	}
+	return want
+}
+
+// checkUpgradeData compares what every transport reads with what the release
+// wrote.
+func checkUpgradeData(env *conformanceEnv) error {
 	ctx := context.Background()
 	objects := upgradeObjects()
 	var keys []string
@@ -412,14 +615,15 @@ func testUpgrade(t *testing.T, env *conformanceEnv) {
 	}
 	slices.Sort(keys)
 
+	var errs []error
 	for _, p := range env.protocolNames() {
 		client := env.clients[p]
 		for _, o := range objects {
-			checkUpgradeObject(t, p, client, o)
+			errs = append(errs, checkUpgradeObject(p, client, o))
 		}
 		res, err := client.List(ctx, &ListOptions{Prefix: "upgrade/"})
 		if err != nil {
-			t.Errorf("list via %s: %v", p, err)
+			errs = append(errs, fmt.Errorf("list via %s: %w", p, err))
 			continue
 		}
 		var listed []string
@@ -428,12 +632,12 @@ func testUpgrade(t *testing.T, env *conformanceEnv) {
 		}
 		slices.Sort(listed)
 		if !slices.Equal(listed, keys) {
-			t.Errorf("list via %s: %q, want %q", p, listed, keys)
+			errs = append(errs, fmt.Errorf("list via %s: %w: %q, want %q", p, errUpgradeData, listed, keys))
 		}
 		want := upgradeReplicationPolicy()
 		policy, err := client.GetReplicationPolicy(ctx, want.ID)
 		if err != nil {
-			t.Errorf("replication policy via %s: %v", p, err)
+			errs = append(errs, fmt.Errorf("replication policy via %s: %w", p, err))
 			continue
 		}
 		if p == "unix" { // Its client returns neither field, on new data too.
@@ -442,8 +646,17 @@ func testUpgrade(t *testing.T, env *conformanceEnv) {
 		if policy.SourceBackend != want.SourceBackend || policy.SourcePrefix != want.SourcePrefix ||
 			policy.DestinationBackend != want.DestinationBackend ||
 			policy.CheckIntervalSeconds != want.CheckIntervalSeconds || policy.Enabled != want.Enabled {
-			t.Errorf("replication policy via %s: %+v, want %+v", p, policy, want)
+			errs = append(errs, fmt.Errorf("replication policy via %s: %w: %+v, want %+v", p, errUpgradeData, policy, want))
 		}
+	}
+	return errors.Join(errs...)
+}
+
+func testUpgrade(t *testing.T, env *conformanceEnv) {
+	t.Helper()
+	ctx := context.Background()
+	if err := checkUpgradeData(env); err != nil {
+		t.Error(err)
 	}
 
 	// Each transport replaces an object of the earlier release, and the next
@@ -459,7 +672,9 @@ func testUpgrade(t *testing.T, env *conformanceEnv) {
 			t.Errorf("replace %s via %s: %v", o.key, p, err)
 			continue
 		}
-		checkUpgradeObject(t, next, env.clients[next], o)
+		if err := checkUpgradeObject(next, env.clients[next], o); err != nil {
+			t.Error(err)
+		}
 		if err := env.clients[next].Delete(ctx, o.key); err != nil {
 			t.Errorf("delete %s via %s: %v", o.key, next, err)
 		}
@@ -470,21 +685,18 @@ func testUpgrade(t *testing.T, env *conformanceEnv) {
 }
 
 // checkUpgradeObject compares what the client of transport p reads with o.
-func checkUpgradeObject(t *testing.T, p string, client Client, o upgradeObject) {
-	t.Helper()
+func checkUpgradeObject(p string, client Client, o upgradeObject) error {
 	ctx := context.Background()
+	var errs []error
 	got, err := client.Get(ctx, o.key)
 	if err != nil {
-		t.Errorf("get %s via %s: %v", o.key, p, err)
-		return
-	}
-	if !bytes.Equal(got.Data, o.data) {
-		t.Errorf("get %s via %s: %q, want %q", o.key, p, got.Data, o.data)
+		errs = append(errs, fmt.Errorf("get %s via %s: %w", o.key, p, err))
+	} else if !bytes.Equal(got.Data, o.data) {
+		errs = append(errs, fmt.Errorf("get %s via %s: %w: %q, want %q", o.key, p, errUpgradeData, got.Data, o.data))
 	}
 	meta, err := client.GetMetadata(ctx, o.key)
 	if err != nil {
-		t.Errorf("metadata of %s via %s: %v", o.key, p, err)
-		return
+		return errors.Join(append(errs, fmt.Errorf("metadata of %s via %s: %w", o.key, p, err))...)
 	}
 	// HTTP carries the names in headers and changes their case.
 	custom := map[string]string{}
@@ -492,8 +704,9 @@ func checkUpgradeObject(t *testing.T, p string, client Client, o upgradeObject) 
 		custom[strings.ToLower(k)] = v
 	}
 	if meta.ContentType != o.meta.ContentType || !maps.Equal(custom, o.meta.Custom) {
-		t.Errorf("metadata of %s via %s: %+v, want %+v", o.key, p, meta, o.meta)
+		errs = append(errs, fmt.Errorf("metadata of %s via %s: %w: %+v, want %+v", o.key, p, errUpgradeData, meta, o.meta))
 	}
+	return errors.Join(errs...)
 }
 
 // upgradeRelease is a release that writes an upgrade data directory.
@@ -510,7 +723,7 @@ func (r upgradeRelease) dir() string { return strings.TrimPrefix(r.tag, "v") }
 // the repository at root.
 func findUpgradeRelease(root, rev string) (upgradeRelease, error) {
 	git := func(args ...string) (string, error) {
-		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
+		out, err := gitCommand(root, args...).Output()
 		if err != nil {
 			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 		}
@@ -536,7 +749,8 @@ func findUpgradeRelease(root, rev string) (upgradeRelease, error) {
 }
 
 // TestConformanceUpgradeRelease checks that releases with the same VERSION
-// value get a data directory each, named by the tag.
+// value get a data directory each, named by the tag. The environment names
+// another repository, as in a git hook, and that one must not change.
 func TestConformanceUpgradeRelease(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
@@ -544,14 +758,29 @@ func TestConformanceUpgradeRelease(t *testing.T) {
 		t.Setenv("GIT_"+who+"_NAME", "test")
 		t.Setenv("GIT_"+who+"_EMAIL", "test@example.invalid")
 	}
-	root := t.TempDir()
-	git := func(args ...string) string {
+	gitIn := func(root string, args ...string) string {
 		t.Helper()
-		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		out, err := gitCommand(root, args...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %q: %v\n%s", args, err, out)
 		}
 		return strings.TrimSpace(string(out))
+	}
+	caller := t.TempDir()
+	gitIn(caller, "init", "--quiet")
+	gitIn(caller, "commit", "--quiet", "--allow-empty", "--message", "caller")
+	callerState := func() string {
+		t.Helper()
+		return gitIn(caller, "for-each-ref") + "\n" + gitIn(caller, "status", "--porcelain")
+	}
+	before := callerState()
+	t.Setenv("GIT_DIR", filepath.Join(caller, ".git"))
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(caller, ".git", "index"))
+
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		return gitIn(root, args...)
 	}
 	git("init", "--quiet")
 	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("0.9.0-alpha\n"), 0o600); err != nil {
@@ -596,6 +825,46 @@ func TestConformanceUpgradeRelease(t *testing.T) {
 	if got, err := findUpgradeRelease(root, "v9.9.9"); err == nil {
 		t.Errorf("a tag that does not exist: %+v", got)
 	}
+	if after := callerState(); after != before {
+		t.Errorf("the repository in GIT_DIR changed:\n%s\nwant:\n%s", after, before)
+	}
+}
+
+// TestConformanceGuardHistory checks that the CI jobs that run the guards of
+// internal/surface fetch the whole history. Under the freeze the guards read
+// the merge base with the main branch and fail without it.
+func TestConformanceGuardHistory(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join(conformanceRoot(t), ".github", "workflows", "ci.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, jobs, ok := strings.Cut(string(workflow), "\njobs:\n")
+	if !ok {
+		t.Fatal("ci.yml has no jobs")
+	}
+	// test-fips runs coverage too.
+	runsGuards := regexp.MustCompile(`(?m)^ +run: .*\bmake (?:coverage|test-fips)\b`)
+	checkout := regexp.MustCompile(`(?m)^      - uses: actions/checkout@.*\n(?:        .*\n)*`)
+	fullHistory := regexp.MustCompile(`(?m)^          fetch-depth: 0(?: +#.*)?$`)
+	headers := regexp.MustCompile(`(?m)^  ([a-z][a-z0-9-]*):\n`).FindAllStringSubmatchIndex(jobs, -1)
+	var names []string
+	for i, h := range headers {
+		end := len(jobs)
+		if i+1 < len(headers) {
+			end = headers[i+1][0]
+		}
+		name, job := jobs[h[2]:h[3]], jobs[h[1]:end]
+		if !runsGuards.MatchString(job) {
+			continue
+		}
+		names = append(names, name)
+		if step := checkout.FindString(job); !fullHistory.MatchString(step) {
+			t.Errorf("job %s runs the guards without `fetch-depth: 0`:\n%s", name, step)
+		}
+	}
+	if want := []string{"image", "fips"}; !slices.Equal(names, want) {
+		t.Errorf("the jobs that run the guards are %q, want %q", names, want)
+	}
 }
 
 // writeUpgradeData builds the server of a release from its source in git and
@@ -618,12 +887,12 @@ func writeUpgradeData(t *testing.T, root, rev string) {
 	if err := os.Mkdir(tree, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{
-		{"git", "-C", root, "archive", "--format=tar", "--output=" + archive, "--end-of-options", release.commit},
-		{"tar", "-xf", archive, "-C", tree},
+	for _, cmd := range []*exec.Cmd{
+		gitCommand(root, "archive", "--format=tar", "--output="+archive, "--end-of-options", release.commit),
+		exec.Command("tar", "-xf", archive, "-C", tree),
 	} {
-		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", args[0], err, out)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", cmd.Args[0], err, out)
 		}
 	}
 
