@@ -1,6 +1,6 @@
 # Replication
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Replication copies objects from one storage backend to another. A policy names the source, the destination and an optional key prefix. Each sync of the policy lists the source and copies the objects that differ at the destination. A sync never deletes an object at the destination.
@@ -47,7 +47,7 @@ bin/objstore --backend-path /tmp/objstore-demo/replica get docs/hello.txt
 | `objstore` CLI | only through a server | no |
 | Go application | yes | yes, with `RunInBackground` |
 
-A server enables replication when its storage path (`-path`) is set. It stores the policies in `.replication-policies.json` in that directory, and reads them again at start. If the file cannot be loaded, the server logs a warning and runs without replication.
+A server enables replication when its storage path (`-path`) is set. It stores the policies in `.replication-policies.json` in that directory, and reads them again at start. If the file cannot be loaded, the server logs a warning and runs without replication. The `memory` storage backend does not support replication, so a server with `-backend memory` has none.
 
 To run policies on a schedule with the server binaries, trigger them from a scheduler such as cron.
 
@@ -103,7 +103,7 @@ Every server interface needs the `admin` role for replication when authenticatio
 |---|---|
 | gRPC | All operations. The `parallel` request field has no effect. |
 | REST | All operations, under `/api/v1/replication` ([Servers: API](../servers/api.md#capabilities-by-transport)). |
-| QUIC | All operations, under `/replication`. `check_interval` is in seconds. |
+| QUIC | All operations, under `/replication`. `check_interval` is in seconds. A trigger takes `policy_id`, `parallel` and `worker_count` as query parameters, not as a JSON body. |
 | MCP | The replication tools in [Servers: API](../servers/api.md#capabilities-by-transport). A trigger takes only `policy_id`; it cannot request a parallel sync. |
 | Unix socket | Lists, reads, removes and triggers policies and reads their status. A policy added here cannot be synced, because the request has no source backend, source settings or mode. Add the policy over another interface. |
 | CLI | Use `--server-protocol grpc`. `--mode`, `--backend-key`, `--source-dek` and `--dest-dek` are not sent over gRPC, and `list` and `get` show an empty mode. `trigger` prints how many objects failed, but not the error of each object. Over REST and QUIC the CLI does not read or write the replication messages of the server correctly. The verbs are in [CLI usage](../cli/cli.md#replication). |
@@ -177,9 +177,25 @@ if err != nil {
 result, err := manager.SyncPolicy(ctx, "to-replica")
 ```
 
-With `RunInBackground`, one timer syncs every enabled policy each `Interval` (5 minutes when zero). `CheckInterval` does not change that. Set `ReplicationMode`: a sync of a policy without a mode fails.
+With `RunInBackground`, one timer syncs every enabled policy each `Interval` (5 minutes when zero). The first sync runs after one `Interval`, not at start. `CheckInterval` does not change that. Set `ReplicationMode`: a sync of a policy without a mode fails.
+
+An empty `PolicyFilePath` means `.replication-policies.json` in the working directory. The other fields of `ReplicationConfig` are `Logger` and `CredentialProvider`; without them nothing is logged and the default credential chain is used.
 
 `Syncer.SyncIncremental` replays the puts and deletes of a `replication.ChangeLog` that the application fills. It is the only sync that deletes at the destination. No manager, server or CLI verb calls it. It does not apply `source_prefix`, so record only the keys you want replicated. To react to file changes, see [Filesystem watcher](engineering.md).
+
+### Errors
+
+| Error | Returned when | gRPC | REST, QUIC |
+|---|---|---|---|
+| `common.ErrReplicationNotSupported` | Replication is not enabled on the backend | `Unimplemented` | `500` |
+| `common.ErrPolicyNotFound` | No policy has the ID | `NotFound` | `404` |
+| `common.ErrCredentialInSettings` | A policy to add has a credential in its settings | `InvalidArgument` | `400` |
+| `replication.ErrClientLocalBackend` | A policy to add names a `local` backend that is not allowed | `InvalidArgument` | `400` |
+| `common.ErrInvalidPolicy` | `AddPolicy` got an empty ID | `InvalidArgument` | `400` |
+| `replication.ErrUnsupportedReplicationMode` | The mode of a synced policy is not `transparent` or `opaque` | `Internal` | `500` |
+| `replication.ErrCredentialProvider` | The credential provider of a Go application failed | by the error it wraps | by the error it wraps |
+
+Compare with `errors.Is`. A failed object is not an error of the sync: `SyncPolicy` returns a `SyncResult` with `Failed` and `Errors` set. `SyncAll` treats a policy that cannot be synced the same way: it counts one failure, adds the error with the policy ID, and goes on with the next policy.
 
 ## Encryption
 
@@ -206,11 +222,13 @@ The status of a policy holds its ID, backends and enabled state, and these count
 
 The last sync time stored in the policy moves forward when a sync finishes, even if single objects failed. Check the failed count of the result, or the error count of the status, to find failures.
 
-The error of each failed object is in the `errors` field of the trigger response only. The servers do not write it to their log. A Go application can set `ReplicationConfig.Logger` to log it.
+Do not remove a policy while it is syncing. When that sync finishes, it stores an entry that holds only a last sync time under the removed ID. Remove the ID again to clear it.
+
+A trigger answers with `success: true` (status `200` on REST and QUIC) even if objects failed. The error of each failed object is in the `errors` field of the trigger response only. The servers do not write it to their log. A Go application can set `ReplicationConfig.Logger` to log it.
 
 ## Audit log
 
-With audit logging on, the gRPC and REST servers record an event for each added or removed policy and each trigger ([Server configuration](../servers/README.md)). They do not record each replicated object.
+With audit logging on, the gRPC and REST servers record an event for each added or removed policy and each trigger ([Server configuration](../servers/README.md)). The QUIC, MCP and Unix socket interfaces record only that the request was made. No server records each replicated object.
 
 A Go application that sets `ReplicationConfig.AuditLog` gets one event per object:
 
@@ -224,7 +242,7 @@ A Go application that sets `ReplicationConfig.AuditLog` gets one event per objec
 
 | Symptom | Cause and action |
 |---|---|
-| Replication is reported as not supported | The server has no `-path`, or its policy file did not load. Read the start log. |
+| Replication is reported as not supported | The server has no `-path`, its policy file did not load, or it uses the `memory` backend. Read the start log. |
 | Adding a policy fails: "client-supplied filesystem backends are disabled" | The policy names a `local` backend. Start the server with `-replication-allow-client-local-backends`. |
 | Policies exist but nothing is copied | The servers do not sync on a schedule. Trigger the policy. |
 | Adding a policy over REST fails: "check_interval_seconds must be positive", or a missing field error | Send `check_interval_seconds`. The CLI does not send it over REST; use `--server-protocol grpc`. |
