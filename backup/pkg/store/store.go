@@ -53,7 +53,8 @@ var (
 // Error is a failed store operation. It matches its sentinel and its cause
 // with errors.Is.
 type Error struct {
-	// Op is the operation: "put", "get", "list", "exists" or "remove".
+	// Op is the operation: "put", "get", "list", "exists", "remove" or
+	// "policies".
 	Op string
 	// Name is the object name or list prefix.
 	Name string

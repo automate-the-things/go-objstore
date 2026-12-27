@@ -136,6 +136,16 @@ func (s *SDK) Remove(ctx context.Context, name string) error {
 	return nil
 }
 
+// GetPolicies returns the lifecycle policies of the server whose prefix is
+// prefix, or every policy when prefix is empty.
+func (s *SDK) GetPolicies(ctx context.Context, prefix string) ([]*objstore.LifecyclePolicy, error) {
+	policies, err := s.c.GetPolicies(ctx, prefix)
+	if err != nil {
+		return nil, mapError("policies", prefix, err)
+	}
+	return policies, nil
+}
+
 var _ PruneStore = (*SDK)(nil)
 
 // mapError maps the SDK's sentinels onto the store's.
