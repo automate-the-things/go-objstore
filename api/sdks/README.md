@@ -36,11 +36,13 @@ The caller chooses the transport. No SDK falls back from one to another.
 | Go | yes | yes | yes | yes | yes |
 | Python | yes | yes | `MISSING` | yes | yes |
 | Ruby | yes | yes | `MISSING` | yes | yes |
-| Rust | yes | yes | yes | yes | yes |
+| Rust | yes | yes | in part | yes | in part |
 | TypeScript | yes | yes | `MISSING` | yes | yes |
 | C# | yes | yes | yes | yes | yes |
 
 The Python, Ruby and TypeScript SDKs export a QUIC client that sends HTTP over TCP. It cannot reach the server's QUIC listener, which is UDP only.
+
+The Rust QUIC client cannot list objects, and some calls of the Rust Unix client leave fields out. See [Rust transport support](rust/README.md#transport-support). Read the page of your SDK for the limits of the other clients.
 
 ## Operations
 
@@ -65,7 +67,17 @@ Custom metadata is a map of string to string.
 | MCP | `metadata.custom` object in the tool arguments |
 | Unix socket | `metadata.custom` object in the request `params` |
 
-On REST and QUIC, content type and content encoding use the standard HTTP headers. On the other transports they are the metadata fields `content_type` and `content_encoding`.
+On REST and QUIC, content type and content encoding use the standard HTTP headers. On the other transports they are the metadata fields `content_type` and `content_encoding`. The QUIC server stores the custom keys in HTTP header case: `author` is stored as `Author`.
+
+## Server limits
+
+| Transport | Largest request |
+|---|---|
+| REST, QUIC, MCP | 100 MiB body |
+| gRPC | 32 MiB message by default |
+| Unix socket | 10 MiB line |
+
+MCP and the Unix socket carry object data as base64, so the largest object is about a quarter smaller than the limit. REST returns 100 objects per list page by default and 1000 at most.
 
 ## Tests
 
