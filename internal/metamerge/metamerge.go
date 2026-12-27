@@ -37,17 +37,28 @@ var updates sync.Map
 // Register sets the operation of the backends of type S. bind returns it for one
 // of them.
 func Register[S, M any](bind func(store S) Update[M]) {
-	updates.Store(reflect.TypeFor[S](), func(store any) any { return bind(store.(S)) })
+	updates.Store(reflect.TypeFor[S](), func(store any) any {
+		s, ok := store.(S)
+		if !ok {
+			// Without a type, so that For does not take it for an Update.
+			return nil
+		}
+		return bind(s)
+	})
 }
 
 // For returns the operation of store, and false when its type has none for M. A
 // type that embeds a registered one is another type, which may update in its own
 // way, so it has none.
 func For[M any](store any) (Update[M], bool) {
-	bind, ok := updates.Load(reflect.TypeOf(store))
+	entry, ok := updates.Load(reflect.TypeOf(store))
 	if !ok {
 		return nil, false
 	}
-	update, ok := bind.(func(any) any)(store).(Update[M])
+	bind, ok := entry.(func(any) any)
+	if !ok {
+		return nil, false
+	}
+	update, ok := bind(store).(Update[M])
 	return update, ok
 }
