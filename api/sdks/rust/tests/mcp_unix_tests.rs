@@ -398,6 +398,160 @@ async fn unified_unix_list_delegation() {
     assert_eq!(r.objects.len(), 1);
 }
 
+/// Spawn a one-connection server that answers with `result` and hands back the
+/// request it received.
+fn spawn_recording_unix_server(
+    result: serde_json::Value,
+) -> (
+    std::path::PathBuf,
+    std::sync::mpsc::Receiver<serde_json::Value>,
+) {
+    use std::io::{BufRead, Write};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("srv.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _dir = dir;
+        let (stream, _) = listener.accept().expect("accept");
+        let mut line = String::new();
+        std::io::BufReader::new(&stream)
+            .read_line(&mut line)
+            .expect("read request");
+        tx.send(serde_json::from_str(&line).expect("request is JSON"))
+            .ok();
+        (&stream)
+            .write_all(format!("{}\n", unix_ok(result)).as_bytes())
+            .expect("write response");
+    });
+    (path, rx)
+}
+
+/// Send `policy` through the Unix client and return the parameters on the wire.
+async fn sent_replication_params(policy: ReplicationPolicy) -> serde_json::Value {
+    let (path, rx) = spawn_recording_unix_server(serde_json::json!({ "status": "ok" }));
+    let client = UnixClient::new(&path).unwrap();
+    client.add_replication_policy(policy).await.unwrap();
+    let request = rx.recv().unwrap();
+    assert_eq!(request["method"], "add_replication_policy");
+    request["params"].clone()
+}
+
+/// Read one policy through both get calls.
+async fn read_replication_policy(wire: serde_json::Value) -> [ReplicationPolicy; 2] {
+    let (path, _rx) = spawn_recording_unix_server(wire.clone());
+    let one = UnixClient::new(&path)
+        .unwrap()
+        .get_replication_policy("r1")
+        .await
+        .unwrap();
+    let (path, _rx) = spawn_recording_unix_server(serde_json::json!([wire]));
+    let mut all = UnixClient::new(&path)
+        .unwrap()
+        .get_replication_policies()
+        .await
+        .unwrap();
+    assert_eq!(all.len(), 1);
+    [one, all.remove(0)]
+}
+
+#[tokio::test]
+async fn unix_add_replication_policy_sends_every_field() {
+    let mut policy = sample_replication_policy();
+    policy.source_settings = HashMap::from([("bucket".to_string(), "src".to_string())]);
+    policy.source_prefix = "data/".to_string();
+    policy.destination_settings = HashMap::from([("bucket".to_string(), "dst".to_string())]);
+
+    assert_eq!(
+        sent_replication_params(policy).await,
+        serde_json::json!({
+            "id": "r1",
+            "source_backend": "s3",
+            "source_settings": { "bucket": "src" },
+            "source_prefix": "data/",
+            "destination_type": "gcs",
+            "destination": { "bucket": "dst" },
+            "schedule": "300s",
+            "enabled": true,
+            "replication_mode": "opaque",
+        })
+    );
+}
+
+#[tokio::test]
+async fn unix_add_replication_policy_transparent_without_interval() {
+    let mut policy = sample_replication_policy();
+    policy.replication_mode = ReplicationMode::Transparent;
+    policy.check_interval_seconds = 0;
+
+    let params = sent_replication_params(policy).await;
+    assert_eq!(params["replication_mode"], "transparent");
+    assert_eq!(params["source_backend"], "s3");
+    assert!(params.get("schedule").is_none());
+}
+
+#[tokio::test]
+async fn unix_get_replication_policy_reads_every_field() {
+    let wire = serde_json::json!({
+        "id": "r1",
+        "source_backend": "s3",
+        "source_settings": { "bucket": "src" },
+        "source_prefix": "data/",
+        "destination_type": "gcs",
+        "destination": { "bucket": "dst" },
+        "schedule": "5m0s",
+        "enabled": true,
+        "replication_mode": "opaque",
+    });
+    for p in read_replication_policy(wire).await {
+        assert_eq!(p.id, "r1");
+        assert_eq!(p.source_backend, "s3");
+        assert_eq!(p.source_settings["bucket"], "src");
+        assert_eq!(p.source_prefix, "data/");
+        assert_eq!(p.destination_backend, "gcs");
+        assert_eq!(p.destination_settings["bucket"], "dst");
+        assert_eq!(p.check_interval_seconds, 300);
+        assert!(p.enabled);
+        assert_eq!(p.replication_mode, ReplicationMode::Opaque);
+    }
+}
+
+#[tokio::test]
+async fn unix_get_replication_policy_without_source_or_known_mode() {
+    let wire = serde_json::json!({
+        "id": "r1",
+        "destination_type": "gcs",
+        "schedule": "1h0m0s",
+        "replication_mode": "other",
+    });
+    for p in read_replication_policy(wire).await {
+        assert_eq!(p.source_backend, "");
+        assert!(p.source_settings.is_empty());
+        assert_eq!(p.destination_backend, "gcs");
+        assert_eq!(p.check_interval_seconds, 3600);
+        assert_eq!(p.replication_mode, ReplicationMode::Transparent);
+    }
+}
+
+#[tokio::test]
+async fn unix_get_replication_policy_reads_go_durations() {
+    for (schedule, seconds) in [
+        ("300s", 300),
+        ("5m0s", 300),
+        ("1h0m0s", 3600),
+        ("1h1m1.5s", 3661),
+        ("500ms", 0),
+        ("0s", 0),
+        ("", 0),
+        ("daily", 0),
+    ] {
+        let wire = serde_json::json!({ "id": "r1", "schedule": schedule });
+        for p in read_replication_policy(wire).await {
+            assert_eq!(p.check_interval_seconds, seconds, "schedule {schedule:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn unified_unix_close() {
     let client = ObjectStoreClient::unix("/tmp/no-such.sock").unwrap();

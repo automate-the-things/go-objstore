@@ -480,14 +480,20 @@ impl UnixClient {
             ReplicationMode::Opaque => "opaque",
             ReplicationMode::Transparent => "transparent",
         };
-        let params = serde_json::json!({
+        let mut params = serde_json::json!({
             "id": policy.id,
+            "source_backend": policy.source_backend,
+            "source_settings": policy.source_settings,
             "source_prefix": policy.source_prefix,
             "destination_type": policy.destination_backend,
             "destination": policy.destination_settings,
             "enabled": policy.enabled,
             "replication_mode": mode,
         });
+        // The server parses schedule as a Go duration string.
+        if policy.check_interval_seconds > 0 {
+            params["schedule"] = Value::from(format!("{}s", policy.check_interval_seconds));
+        }
         self.call("add_replication_policy", params).await?;
         Ok(())
     }
@@ -604,17 +610,54 @@ fn replication_policy_from_value(v: Value) -> ReplicationPolicy {
 
     ReplicationPolicy {
         id: v["id"].as_str().unwrap_or("").to_string(),
-        source_backend: String::new(),
-        source_settings: HashMap::new(),
+        source_backend: v["source_backend"].as_str().unwrap_or("").to_string(),
+        source_settings: string_map(&v["source_settings"]),
         source_prefix: v["source_prefix"].as_str().unwrap_or("").to_string(),
         destination_backend: v["destination_type"].as_str().unwrap_or("").to_string(),
         destination_settings: dest_settings,
-        check_interval_seconds: 0,
+        check_interval_seconds: go_duration_seconds(v["schedule"].as_str().unwrap_or("")),
         last_sync_time: None,
         enabled: v["enabled"].as_bool().unwrap_or(false),
         encryption: None,
         replication_mode: mode,
     }
+}
+
+/// Whole seconds in a Go duration string such as `300s`, `5m0s` or `1h0m0s`.
+///
+/// A fraction of a second is dropped. A string that is not a Go duration
+/// gives 0.
+fn go_duration_seconds(s: &str) -> i64 {
+    let (sign, mut rest) = match s.strip_prefix('-') {
+        Some(r) => (-1.0, r),
+        None => (1.0, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let mut total = 0.0;
+    while !rest.is_empty() {
+        let unit_at = rest
+            .find(|c: char| !c.is_ascii_digit() && c != '.')
+            .unwrap_or(rest.len());
+        let (number, tail) = rest.split_at(unit_at);
+        let unit_len = tail
+            .find(|c: char| c.is_ascii_digit() || c == '.')
+            .unwrap_or(tail.len());
+        let (unit, next) = tail.split_at(unit_len);
+        let scale = match unit {
+            "h" => 3600.0,
+            "m" => 60.0,
+            "s" => 1.0,
+            "ms" => 1e-3,
+            "us" | "µs" | "μs" => 1e-6,
+            "ns" => 1e-9,
+            _ => return 0,
+        };
+        let Ok(value) = number.parse::<f64>() else {
+            return 0;
+        };
+        total += value * scale;
+        rest = next;
+    }
+    (sign * total) as i64
 }
 
 #[cfg(test)]
