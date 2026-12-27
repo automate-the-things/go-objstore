@@ -1,0 +1,13 @@
+{
+  "policy_id": "mirror",
+  "source_backend": "local",
+  "destination_backend": "s3",
+  "enabled": true,
+  "total_objects_synced": 3,
+  "total_objects_deleted": 1,
+  "total_bytes_synced": 2048,
+  "total_errors": 0,
+  "last_sync_time": "2026-01-02T03:04:05Z",
+  "average_sync_duration": 1000000000,
+  "sync_count": 2
+}

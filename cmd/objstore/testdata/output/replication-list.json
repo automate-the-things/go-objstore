@@ -1,0 +1,14 @@
+[
+  {
+    "id": "mirror",
+    "source_backend": "local",
+    "source_settings": null,
+    "source_prefix": "reports/",
+    "destination_backend": "s3",
+    "destination_settings": null,
+    "check_interval": 3600000000000,
+    "last_sync_time": "2026-01-02T03:04:05Z",
+    "enabled": true,
+    "replication_mode": ""
+  }
+]
