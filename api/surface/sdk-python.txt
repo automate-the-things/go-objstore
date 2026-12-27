@@ -604,25 +604,25 @@ proto.objstore.v1.MetadataResponse.success field 2 TYPE_BOOL LABEL_OPTIONAL
 proto.objstore.v1.ObjectInfo message
 proto.objstore.v1.ObjectInfo.key field 1 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ObjectInfo.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
-proto.objstore.v1.ObjectStore.AddPolicy rpc unary_unary AddPolicyRequest AddPolicyResponse
-proto.objstore.v1.ObjectStore.AddReplicationPolicy rpc unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse
-proto.objstore.v1.ObjectStore.ApplyPolicies rpc unary_unary ApplyPoliciesRequest ApplyPoliciesResponse
-proto.objstore.v1.ObjectStore.Archive rpc unary_unary ArchiveRequest ArchiveResponse
-proto.objstore.v1.ObjectStore.Delete rpc unary_unary DeleteRequest DeleteResponse
-proto.objstore.v1.ObjectStore.Exists rpc unary_unary ExistsRequest ExistsResponse
-proto.objstore.v1.ObjectStore.Get rpc unary_stream GetRequest GetResponse
-proto.objstore.v1.ObjectStore.GetMetadata rpc unary_unary GetMetadataRequest MetadataResponse
-proto.objstore.v1.ObjectStore.GetPolicies rpc unary_unary GetPoliciesRequest GetPoliciesResponse
-proto.objstore.v1.ObjectStore.GetReplicationPolicies rpc unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse
-proto.objstore.v1.ObjectStore.GetReplicationPolicy rpc unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse
-proto.objstore.v1.ObjectStore.GetReplicationStatus rpc unary_unary GetReplicationStatusRequest GetReplicationStatusResponse
-proto.objstore.v1.ObjectStore.Health rpc unary_unary HealthRequest HealthResponse
-proto.objstore.v1.ObjectStore.List rpc unary_unary ListRequest ListResponse
-proto.objstore.v1.ObjectStore.Put rpc unary_unary PutRequest PutResponse
-proto.objstore.v1.ObjectStore.RemovePolicy rpc unary_unary RemovePolicyRequest RemovePolicyResponse
-proto.objstore.v1.ObjectStore.RemoveReplicationPolicy rpc unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse
-proto.objstore.v1.ObjectStore.TriggerReplication rpc unary_unary TriggerReplicationRequest TriggerReplicationResponse
-proto.objstore.v1.ObjectStore.UpdateMetadata rpc unary_unary UpdateMetadataRequest UpdateMetadataResponse
+proto.objstore.v1.ObjectStore.AddPolicy rpc unary_unary AddPolicyRequest AddPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.AddPolicy
+proto.objstore.v1.ObjectStore.AddReplicationPolicy rpc unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.AddReplicationPolicy
+proto.objstore.v1.ObjectStore.ApplyPolicies rpc unary_unary ApplyPoliciesRequest ApplyPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.ApplyPolicies
+proto.objstore.v1.ObjectStore.Archive rpc unary_unary ArchiveRequest ArchiveResponse as objstore_pb2_grpc.ObjectStoreStub.Archive
+proto.objstore.v1.ObjectStore.Delete rpc unary_unary DeleteRequest DeleteResponse as objstore_pb2_grpc.ObjectStoreStub.Delete
+proto.objstore.v1.ObjectStore.Exists rpc unary_unary ExistsRequest ExistsResponse as objstore_pb2_grpc.ObjectStoreStub.Exists
+proto.objstore.v1.ObjectStore.Get rpc unary_stream GetRequest GetResponse as objstore_pb2_grpc.ObjectStoreStub.Get
+proto.objstore.v1.ObjectStore.GetMetadata rpc unary_unary GetMetadataRequest MetadataResponse as objstore_pb2_grpc.ObjectStoreStub.GetMetadata
+proto.objstore.v1.ObjectStore.GetPolicies rpc unary_unary GetPoliciesRequest GetPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.GetPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicies rpc unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicy rpc unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicy
+proto.objstore.v1.ObjectStore.GetReplicationStatus rpc unary_unary GetReplicationStatusRequest GetReplicationStatusResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationStatus
+proto.objstore.v1.ObjectStore.Health rpc unary_unary HealthRequest HealthResponse as objstore_pb2_grpc.ObjectStoreStub.Health
+proto.objstore.v1.ObjectStore.List rpc unary_unary ListRequest ListResponse as objstore_pb2_grpc.ObjectStoreStub.List
+proto.objstore.v1.ObjectStore.Put rpc unary_unary PutRequest PutResponse as objstore_pb2_grpc.ObjectStoreStub.Put
+proto.objstore.v1.ObjectStore.RemovePolicy rpc unary_unary RemovePolicyRequest RemovePolicyResponse as objstore_pb2_grpc.ObjectStoreStub.RemovePolicy
+proto.objstore.v1.ObjectStore.RemoveReplicationPolicy rpc unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.RemoveReplicationPolicy
+proto.objstore.v1.ObjectStore.TriggerReplication rpc unary_unary TriggerReplicationRequest TriggerReplicationResponse as objstore_pb2_grpc.ObjectStoreStub.TriggerReplication
+proto.objstore.v1.ObjectStore.UpdateMetadata rpc unary_unary UpdateMetadataRequest UpdateMetadataResponse as objstore_pb2_grpc.ObjectStoreStub.UpdateMetadata
 proto.objstore.v1.PutRequest message
 proto.objstore.v1.PutRequest.data field 2 TYPE_BYTES LABEL_OPTIONAL
 proto.objstore.v1.PutRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
