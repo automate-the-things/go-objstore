@@ -913,14 +913,17 @@ RSpec.describe ObjectStore::Clients::UnixClient do
         .to all(have_attributes(replication_mode: "transparent"))
     end
 
-    {
-      "300s" => 300, "5m0s" => 300, "1h0m0s" => 3600, "1h1m1.5s" => 3661,
-      "500ms" => 0, "0s" => 0, "" => 0, "daily" => 0
-    }.each do |schedule, seconds|
-      it "reads the schedule #{schedule.inspect} as #{seconds} seconds" do
-        expect(read_policies(id: "r1", schedule: schedule))
-          .to all(have_attributes(check_interval_seconds: seconds))
+    it "reads the Go duration in schedule as seconds" do
+      expected = {
+        "300s" => 300, "5m0s" => 300, "1h0m0s" => 3600, "1h1m1.5s" => 3661,
+        "500ms" => 0, "0s" => 0, "" => 0, "daily" => 0
+      }
+
+      actual = expected.keys.to_h do |schedule|
+        [schedule, read_policies(id: "r1", schedule: schedule).map(&:check_interval_seconds)]
       end
+
+      expect(actual).to eq(expected.transform_values { |seconds| [seconds, seconds] })
     end
   end
 
