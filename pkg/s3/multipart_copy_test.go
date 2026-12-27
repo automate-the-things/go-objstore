@@ -3,8 +3,14 @@
 package s3
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -250,6 +256,109 @@ func TestS3_CopyMultipart_ChangedMeanwhile(t *testing.T) {
 			}
 			if len(f.aborts) != 1 || aws.ToString(f.aborts[0].UploadId) != "up-1" {
 				t.Errorf("aborts = %+v, want one abort of up-1", f.aborts)
+			}
+		})
+	}
+}
+
+// copyServer is an endpoint that holds one object over 5 GiB. tagging and
+// annotations answer the two subresource queries.
+type copyServer struct {
+	*httptest.Server
+	mu        sync.Mutex
+	creates   int
+	completes int
+}
+
+func newCopyServer(t *testing.T, tagging, annotations http.HandlerFunc) *copyServer {
+	t.Helper()
+	c := &copyServer{}
+	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodHead:
+			w.Header().Set("ETag", `"read"`)
+			w.Header().Set("Content-Length", strconv.FormatInt(maxCopyObjectSize+1, 10))
+		case r.Method == http.MethodGet && q.Has("tagging"):
+			tagging(w, r)
+		case r.Method == http.MethodGet:
+			annotations(w, r)
+		case r.Method == http.MethodPost && q.Has("uploads"):
+			c.creates++
+			_, _ = io.WriteString(w, `<InitiateMultipartUploadResult><UploadId>copy-1</UploadId></InitiateMultipartUploadResult>`)
+		case r.Method == http.MethodPut && q.Has("partNumber"):
+			_, _ = io.WriteString(w, `<CopyPartResult><ETag>"part"</ETag></CopyPartResult>`)
+		case r.Method == http.MethodPost && q.Has("uploadId"):
+			c.completes++
+			_, _ = io.WriteString(w, `<CompleteMultipartUploadResult><ETag>"whole"</ETag></CompleteMultipartUploadResult>`)
+		default:
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+		}
+	}))
+	t.Cleanup(c.Close)
+	return c
+}
+
+// An endpoint that ignores the annotation or the tagging query answers with the
+// object. That answer is not read as "no annotations" or "no tags": the update
+// is refused, and the object is not read to its end.
+func TestS3_CopyMultipart_ObjectBytesForSubresource(t *testing.T) {
+	const (
+		noTags        = `<?xml version="1.0"?><Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet/></Tagging>`
+		noAnnotations = `<?xml version="1.0"?><ListObjectAnnotationsOutput><Annotations/></ListObjectAnnotationsOutput>`
+		objectSize    = 64 << 20
+	)
+	send := func(body string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) }
+	}
+	var sent int // bytes of the large object the client took
+	large := func(start string) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, start)
+			chunk := bytes.Repeat([]byte(" "), 64<<10)
+			for sent = 0; sent < objectSize; sent += len(chunk) {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		}
+	}
+	for _, tt := range []struct {
+		name                 string
+		tagging, annotations http.HandlerFunc
+		ok                   bool
+	}{
+		{"both known", send(noTags), send(noAnnotations), true},
+		{"annotations: text", send(noTags), send("the bytes of the object"), false},
+		{"annotations: text before XML", send(noTags), send("object " + noAnnotations), false},
+		{"annotations: other XML", send(noTags), send("<html><body/></html>"), false},
+		{"annotations: nothing", send(noTags), send(""), false},
+		{"annotations: large object", send(noTags), large("<ListObjectAnnotationsOutput>"), false},
+		{"tags: text", send("the bytes of the object"), send(noAnnotations), false},
+		{"tags: large object", large("<Tagging>"), send(noAnnotations), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sent = 0
+			srv := newCopyServer(t, tt.tagging, tt.annotations)
+			st := signingS3(t, &partServer{Server: srv.Server})
+			err := st.UpdateMetadata(context.Background(), "big", &common.Metadata{ContentType: "text/plain"})
+			srv.Close() // waits for the handlers
+			if tt.ok {
+				if err != nil || srv.completes != 1 {
+					t.Errorf("err = %v, completes = %d, want one completed copy", err, srv.completes)
+				}
+				return
+			}
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if srv.creates != 0 || srv.completes != 0 {
+				t.Errorf("creates = %d, completes = %d, want no upload", srv.creates, srv.completes)
+			}
+			if sent >= objectSize {
+				t.Error("the client read the whole object")
 			}
 		})
 	}

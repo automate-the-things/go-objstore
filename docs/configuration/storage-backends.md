@@ -67,7 +67,9 @@ The object keeps its tags. An upload cannot carry annotations, so an
 object that has any is refused with an error that wraps `common.ErrNotSupported`.
 The caller needs permission to read and write object tags (`s3:GetObjectTagging`,
 `s3:PutObjectTagging`) and to list annotations; without it the update fails and
-the object stays as it is.
+the object stays as it is. An endpoint may refuse the annotation query as not
+implemented; one that answers it, or the tag query, with something else, such as
+the object itself, gets the update refused with `common.ErrNotSupported`.
 
 An object that another writer replaces while the copy runs is kept, and the
 update fails with `s3.ErrObjectChanged`. Tags, annotations and encryption are
