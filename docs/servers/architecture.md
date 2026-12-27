@@ -1,6 +1,6 @@
 # Server Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Five servers expose the `pkg/objstore` facade. Keys, flags and defaults are in [README.md](README.md).
@@ -17,7 +17,7 @@ Five servers expose the `pkg/objstore` facade. Keys, flags and defaults are in [
 
 ## Facade integration
 
-Initialize the facade before a server starts. A server serves one facade backend, the default one unless its options name another.
+Initialize the facade before a server starts. Only the first `Initialize` call in a process takes effect; every later call returns the result of the first. A server serves one facade backend, the default one unless its options name another.
 
 If you register several backends, set the backend name in each server's options. With an empty name, which is the default, the gRPC, REST and Unix socket servers pass the client's key through unchanged, so a client that sends `backend:key` reaches any registered backend. The shipped binaries register only `default`.
 
@@ -59,23 +59,34 @@ Every server offers object, metadata, archive, lifecycle-policy, replication and
 | Authorization | `adapters.Authorizer`: allow all, or role-based (`NewRBACAuthorizer`). |
 | Rate limiting | Off by default; per server or per client. |
 | Audit | On by default in the binaries ([Audit](../audit/architecture.md)). |
-| Metrics | Prometheus metrics, served by REST at `/metrics`. |
-| Errors | `objstore.Classify` maps an error to one code, which each server renders as its own status. |
+| Metrics | Prometheus metrics of every transport in the process, served only by REST at `/metrics`. The path needs authorization unless `rest.metrics_public` is `true`. |
+| Errors | `common.Classify` maps an error to one `common.ErrorCode`, which `pkg/server/errors` renders as the HTTP, gRPC or JSON-RPC status. |
 
 The binaries configure mutual TLS and roles through the `auth.*` keys: [auth.md](../configuration/auth.md). Client-named `local` archive destinations and `local` replication backends are refused unless the operator allows them, because they name paths on the server.
 
 ## Shutdown
 
-On `SIGINT` or `SIGTERM` a server stops accepting requests and waits for those in flight: `objstore-server` and `objstore-rest-server` up to 30 seconds, `objstore-quic-server` up to 10 seconds, and `objstore-grpc-server` until the last call ends.
+On `SIGINT` or `SIGTERM` a server stops accepting requests and waits for those in flight:
+
+| Binary | Longest wait |
+|---|---|
+| `objstore-server` | 30 seconds for all its transports together |
+| `objstore-rest-server` | 30 seconds |
+| `objstore-quic-server` | 10 seconds |
+| `objstore-grpc-server` | None: until the last call ends |
+| `objstore-mcp-server` over HTTP | None: until the last request ends |
+| `objstore-mcp-server` over stdio | None: until the client closes standard input |
+
+The Unix socket server waits until every open connection is closed. In `objstore-server`, a listener that fails stops the whole process the same way.
 
 ## Configuration
 
 The server binaries share one configuration layer, `internal/serverconfig`, so a setting means the same thing on every binary. Each binary binds only the flags for the transports it serves.
 
-1. The binary builds a defaults `Config` (the transport packages' own `Default*` values, so each default lives in one place).
+1. The binary builds a defaults `Config` (the transport packages' own `Default*` values, with the TCP and UDP listeners moved to loopback).
 2. `Load` registers the binary's flags, parses the arguments, reads the optional YAML file and the environment, and merges the layers.
 3. The merged `Config` is validated; all invalid values are reported at once.
-4. The binary starts each enabled transport from its section of the `Config`.
+4. `objstore-server` starts each enabled transport from its section of the `Config`. A single-transport binary always starts its own transport; its `enabled` key does not turn it off.
 
 Servers read configuration once at startup. Changing a setting needs a restart. Lifecycle and replication policies are runtime data managed through the API, not startup configuration.
 
@@ -86,7 +97,7 @@ Servers read configuration once at startup. Changing a setting needs a restart. 
 | One shared loader for all server binaries | A parser per binary | Divergent precedence and key names between binaries. |
 | Flag overrides lower layers only when set on the command line | Flag defaults always win | A flag default would mask the environment and file. |
 | Unknown file keys are an error | Ignore unknown keys | A misspelled key would silently run on defaults. |
-| REST and MCP TLS, client CAs and roles are file and environment keys without a flag; custom auth adapters and most timeouts are Go options only | Expose every option as a flag | The flag surface stays small; embedders get the full set. |
+| REST and MCP TLS and the client CA are file and environment keys without a flag, roles and identities are file keys only; custom auth adapters and most timeouts are Go options only | Expose every option as a flag | The flag surface stays small; embedders get the full set. |
 
 ### Trust boundaries
 
