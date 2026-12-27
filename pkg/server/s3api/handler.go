@@ -150,7 +150,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = verified.Body.Close() }()
-	req := &request{w: w, r: r, body: verified.Body, principal: verified.Principal, target: parseTarget(r)}
+	req := &request{w: w, r: r, body: verified.Body, length: verified.ContentLength, trailer: verified.Trailer,
+		principal: verified.Principal, target: parseTarget(r)}
 	if err := h.authorize(req); err != nil {
 		h.writeError(w, r, err)
 		return
@@ -164,7 +165,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type request struct {
 	w         http.ResponseWriter
 	r         *http.Request
-	body      io.Reader // the verified payload; r.Body is never read
+	body      io.Reader   // the verified payload; r.Body is never read
+	length    int64       // of body; negative when the request does not state it
+	trailer   http.Header // filled in once body has returned io.EOF
 	principal *adapters.Principal
 	target
 }
@@ -189,6 +192,8 @@ func (h *Handler) serve(req *request) error {
 		err := h.getObject(req)
 		h.auditRead(req, err)
 		return err
+	case callPutObject:
+		return h.putObject(req)
 	case callDeleteObject:
 		err := h.deleteObject(req)
 		h.auditDelete(req, err)
