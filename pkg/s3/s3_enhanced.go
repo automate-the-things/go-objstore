@@ -133,12 +133,11 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 // wraps common.ErrBucketNotFound. The object keeps its storage class and its
 // encryption; encryption that cannot be repeated is refused with an error that
 // wraps common.ErrNotSupported. It also keeps its legal hold, its retention and
-// the grants of its ACL; when these cannot be read the update fails. An object that another writer replaces in the
-// meantime is kept, and the update returns ErrObjectChanged. An endpoint that
-// does not name the ETag of the object cannot give that guarantee, and the update
-// fails.
+// the grants of its ACL; when these cannot be read the update fails. An object
+// that another writer replaces in the meantime is kept, and the update returns
+// ErrObjectChanged. An endpoint that does not name the ETag of the object cannot
+// give that guarantee, and the update fails.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	s = s.snapshot()
 	return s.updateMetadata(ctx, key, nil, metadata)
 }
 
@@ -150,8 +149,10 @@ func (s *S3) UpdateMetadataIfMatch(ctx context.Context, key, etag string, metada
 }
 
 // updateMetadata copies the object onto itself with metadata. With an etag it
-// does so only for the object that has it.
+// does so only for the object that has it. One client and one bucket serve the
+// whole update, from the first read to the last write.
 func (s *S3) updateMetadata(ctx context.Context, key string, etag *string, metadata *common.Metadata) error {
+	s = s.snapshot()
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
 		// S3 URL-decodes the copy source, so it is sent escaped.
