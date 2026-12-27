@@ -152,6 +152,8 @@ func TestFrozenMajorIsNotReopened(t *testing.T) {
 		{"2.0.0", "1.0.0-alpha", "version 3.0.0-alpha"},
 		{"1.2.0", "0.9.0-alpha", "version 2.0.0-alpha"},
 		{"1.x", "1.0.0-alpha", "of the main branch"},
+		{"2.0.0-alpha", "1.0.0-alpha", "version 1.0.0-alpha goes back to an earlier major version"},
+		{"1.0.0-alpha", "0.9.3-alpha", "has version 1.0.0-alpha"},
 		{"1.0.0", "2.0.0-alpha", ""},
 		{"1.0.0-alpha", "1.0.0-alpha.2", ""},
 		{"0.9.0-alpha", "0.9.1-alpha", ""},
@@ -177,6 +179,31 @@ func TestFrozenMajorIsNotReopened(t *testing.T) {
 					t.Errorf("the refused run left the baseline %q, want %q", got, committed)
 				}
 			})
+		}
+	}
+}
+
+// TestReleasedMajorStaysClosed follows the main branch from a release to the
+// next major version, which removes a function, and then moves VERSION back.
+func TestReleasedMajorStaysClosed(t *testing.T) {
+	const run, stop = "m/p.Run func()\n", "m/p.Stop func()\n"
+	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	root := guardTree(t, "1.0.0", GoAPIFile, []byte(run+stop))
+	writeFile(t, filepath.Join(root, versionFile), "2.0.0-alpha\n")
+	if err := guard.Run(root, true); err != nil {
+		t.Fatalf("the next major version: %v", err)
+	}
+	commitAll(t, root, true)
+	for _, version := range []string{"1.0.0-alpha", "1.0.0", "1.1.0-alpha", "1.1.0"} {
+		writeFile(t, filepath.Join(root, versionFile), version+"\n")
+		for _, update := range []bool{false, true} {
+			err := guard.Run(root, update)
+			if err == nil {
+				t.Errorf("version %s passes without m/p.Stop, update %v", version, update)
+				continue
+			}
+			wantErr(t, err, "commit ")
+			wantErr(t, err, "has version 2.0.0-alpha")
 		}
 	}
 }

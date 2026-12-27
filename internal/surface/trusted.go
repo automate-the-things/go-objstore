@@ -38,33 +38,90 @@ const (
 	gitTimeout = time.Minute
 )
 
+// errEarlierMajor refuses a version that main has already moved on from.
+var errEarlierMajor = errors.New("goes back to an earlier major version")
+
 // trustedBaseline returns the baseline file at the merge base of HEAD and the
 // protected main branch, and the commit it comes from. The content is nil when
 // that commit does not have the file, which is so for a new surface.
+//
+// The baseline of a later major version is an error: it has lost what that
+// version removed, so it cannot show what the version of the tree must keep.
 func trustedBaseline(root, file string) (content []byte, commit string, err error) {
-	out, err := git(root, "merge-base", "HEAD", trustedRef)
+	commit, err = trustedCommit(root)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+		return nil, "", err
 	}
-	commit = strings.TrimSpace(string(out))
-	// An empty list tells a missing file from an object git cannot read.
-	names, err := git(root, "ls-tree", "--name-only", commit, "--", file)
+	trusted, was, err := trustedVersion(root, commit)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+		return nil, "", err
 	}
-	if len(names) == 0 {
-		return nil, commit, nil
+	if trusted != "" {
+		version, err := Source{File: versionFile}.Read(os.DirFS(root))
+		if err != nil {
+			return nil, "", err
+		}
+		current, err := FreezeAt(version)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s: %w", versionFile, err)
+		}
+		if current.next < was.next {
+			return nil, "", fmt.Errorf("%w: commit %s of the main branch has version %s, and version %s %w",
+				errNoTrustedBase, commit, trusted, version, errEarlierMajor)
+		}
 	}
-	content, err = git(root, "show", commit+":./"+file)
+	content, err = fileAt(root, commit, file)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+		return nil, "", err
 	}
 	return content, commit, nil
 }
 
+// trustedCommit returns the merge base of HEAD and the protected main branch.
+func trustedCommit(root string) (string, error) {
+	out, err := git(root, "merge-base", "HEAD", trustedRef)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// trustedVersion returns the version of the tree at commit and its freeze
+// state. The version is empty when that tree has none.
+func trustedVersion(root, commit string) (string, Freeze, error) {
+	content, err := fileAt(root, commit, versionFile)
+	if err != nil || content == nil {
+		return "", Freeze{}, err
+	}
+	version := strings.TrimSpace(string(content))
+	freeze, err := FreezeAt(version)
+	if err != nil {
+		return "", Freeze{}, fmt.Errorf("%s at commit %s of the main branch: %w", versionFile, commit, err)
+	}
+	return version, freeze, nil
+}
+
+// fileAt returns the content of file at commit, or nil when it is not there.
+func fileAt(root, commit, file string) ([]byte, error) {
+	// An empty list tells a missing file from an object git cannot read.
+	names, err := git(root, "ls-tree", "--name-only", commit, "--", file)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	content, err := git(root, "show", commit+":./"+file)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+	}
+	return content, nil
+}
+
 // checkNotReopened refuses version, which is not frozen, when the main branch
-// has a frozen version of the same or a later major version. Without that, a
-// change could move VERSION back to an alpha and remove what it likes.
+// has a frozen version of the same major version, or any version of a later
+// one. Without that, a change could move VERSION back to an alpha and remove
+// what it likes. trustedBaseline refuses a frozen version of an earlier major.
 //
 // A tree without the main branch, such as a source archive or a clone of one
 // commit, passes: before the freeze the guards need no history. Under the
@@ -77,21 +134,23 @@ func checkNotReopened(root, version string, freeze Freeze) error {
 	if !ref {
 		return nil
 	}
-	content, commit, err := trustedBaseline(root, versionFile)
+	commit, err := trustedCommit(root)
 	if err != nil {
 		return fmt.Errorf("%s has %w", versionFile, err)
 	}
-	if content == nil {
-		return nil // the first version
-	}
-	trusted := strings.TrimSpace(string(content))
-	was, err := FreezeAt(trusted)
+	trusted, was, err := trustedVersion(root, commit)
 	if err != nil {
-		return fmt.Errorf("%s at commit %s of the main branch: %w", versionFile, commit, err)
+		return err
 	}
-	if was.Frozen && freeze.next <= was.next {
+	switch {
+	case trusted == "":
+		return nil // the first version
+	case was.Frozen && freeze.next <= was.next:
 		return fmt.Errorf("version %s %w: commit %s of the main branch has version %s\n"+
 			"an incompatible change needs version %s", version, errReopened, commit, trusted, was.Next)
+	case freeze.next < was.next:
+		return fmt.Errorf("version %s %w: commit %s of the main branch has version %s",
+			version, errEarlierMajor, commit, trusted)
 	}
 	return nil
 }
