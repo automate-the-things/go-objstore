@@ -1,6 +1,6 @@
 # Go Client SDK for go-objstore
 
-> **Status: NORMATIVE** · Scope: go-objstore Go SDK · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore Go SDK · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 [![Go Report Card](https://goreportcard.com/badge/github.com/jeremyhahn/go-objstore)](https://goreportcard.com/report/github.com/jeremyhahn/go-objstore)
@@ -206,7 +206,9 @@ if err != nil {
 }
 
 for _, obj := range result.Objects {
-    fmt.Printf("Key: %s, Size: %d bytes\n", obj.Key, obj.Metadata.Size)
+    if obj.Metadata != nil { // nil over MCP
+        fmt.Printf("Key: %s, Size: %d bytes\n", obj.Key, obj.Metadata.Size)
+    }
 }
 
 // Handle pagination
@@ -215,6 +217,8 @@ if result.Truncated {
     // Continue listing...
 }
 ```
+
+The MCP client ignores `Delimiter` and returns keys only, without `Metadata`. The MCP and Unix clients return no `CommonPrefixes`.
 
 ### Check Object Existence
 
@@ -252,6 +256,14 @@ if err != nil {
     log.Fatalf("Failed to update metadata: %v", err)
 }
 ```
+
+The metadata fields that a client fills in depend on the protocol:
+
+- gRPC never sets `LastModified`.
+- REST does not set `ContentEncoding` in `GetMetadata`.
+- MCP sets only `Size` in `Get`.
+- Unix sets only `ContentType`, `ContentEncoding` and `Custom` in `Get` and `GetMetadata`.
+- MCP and Unix return no `ETag` from `Put`.
 
 ### Lifecycle Policies
 
@@ -331,6 +343,8 @@ fmt.Printf("Total synced: %d objects, %d bytes\n",
     status.TotalObjectsSynced, status.TotalBytesSynced)
 ```
 
+The server refuses policies with a `local` source or destination unless it runs with `-replication-allow-client-local-backends`.
+
 ### Archive Operations
 
 ```go
@@ -377,21 +391,21 @@ if err != nil {
 ```
 
 Available error constants:
-- `ErrInvalidProtocol`
-- `ErrConnectionFailed`
-- `ErrObjectNotFound`
-- `ErrInvalidConfig`
+- `ErrInvalidProtocol` - `Protocol` is empty or unknown
+- `ErrConnectionFailed` - The Unix client cannot reach the socket or is closed, or the gRPC client cannot be created. A failed connection over REST, QUIC, MCP or a gRPC call returns the transport's own error without a sentinel
+- `ErrObjectNotFound` - Object or policy does not exist
+- `ErrInvalidConfig` - Unix socket path is empty, or a nil policy was passed to the REST or QUIC client
 - `ErrStreamingNotSupported` - Declared, not returned by any client
 - `ErrPolicyNotFound` - Declared, not returned by any client
-- `ErrOperationFailed`
+- `ErrOperationFailed` - The server answered a gRPC call without success
 - `ErrNotSupported` - Declared, not returned by any client
-- `ErrInvalidKey` - Key cannot be empty
-- `ErrInvalidData` - Data cannot be nil for Put operations
-- `ErrInvalidPolicyID` - Policy ID cannot be empty
-- `ErrInvalidPolicy` - Policy cannot be nil
-- `ErrInvalidMetadata` - Metadata cannot be nil for operations requiring it
-- `ErrTimeout` - Operation timeout (retryable)
-- `ErrTemporaryFailure` - Temporary failure (retryable)
+- `ErrInvalidKey` - Key is empty or blank. REST and QUIC check it only in `Get`, `Put`, `GetStream` and `PutStream`; no client checks it in `Archive`
+- `ErrInvalidData` - Data is nil in `Put` (gRPC, MCP, Unix)
+- `ErrInvalidPolicyID` - Policy ID is empty or blank (gRPC, MCP, Unix)
+- `ErrInvalidPolicy` - Policy is nil (gRPC, MCP, Unix)
+- `ErrInvalidMetadata` - Metadata is nil in `UpdateMetadata` (gRPC, MCP, Unix)
+- `ErrTimeout` - Declared, not returned by any client; a timeout surfaces as the transport's own error
+- `ErrTemporaryFailure` - Returned only as part of `ErrRateLimited`
 - `ErrInvalidArgument` - Server rejected the request as malformed
 - `ErrUnauthenticated` - Request lacks valid credentials
 - `ErrPermissionDenied` - Caller is not authorized for the operation
@@ -481,25 +495,37 @@ if streamer, ok := client.(objstore.Streamer); ok {
         log.Fatal(err)
     }
     defer rc.Close()
-    // stream rc into an io.Writer, e.g. os.Stdout or a file
+    if meta != nil { // nil over gRPC
+        fmt.Println("Size:", meta.Size)
+    }
+    if _, err := io.Copy(os.Stdout, rc); err != nil {
+        log.Fatal(err)
+    }
 
-    pr, pw := io.Pipe()
-    go func() {
-        defer pw.Close()
-        // write content to pw
-    }()
-    result, err := streamer.PutStream(ctx, "large-file.bin", pr, -1, nil)
+    f, err := os.Open("large-file.bin")
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer f.Close()
+    // Size -1 means unknown
+    result, err := streamer.PutStream(ctx, "copy.bin", f, -1, nil)
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println("ETag:", result.ETag)
 }
 ```
 
 Over gRPC, `GetStream` returns `nil` metadata. Call `GetMetadata` for it.
+
+`RequestTimeout` covers the whole transfer of a REST or QUIC stream. Over REST the default is 30 seconds, so raise it for large objects.
 
 The MCP and Unix clients do not implement `Streamer`.
 
 ## App-layer Auth
 
 Set `Token`, `TenantID`, and/or `Headers` in `ClientConfig`.  The SDK
-transmits the values on every request without performing any auth logic itself.
+transmits the values without performing any auth logic itself.
 The go-objstore server binaries authenticate by client certificate (`CertFile`,
 `KeyFile`); a token needs a proxy or an embedded server that checks it.
 
@@ -606,10 +632,10 @@ The retry logic automatically handles:
 - `KeyFile`: Path to client private key
 - `CAFile`: Path to CA certificate
 - `InsecureSkipVerify`: Skip TLS verification (testing only)
-- `ConnectionTimeout`: Dial timeout (Unix) or idle timeout of the connection (QUIC); ignored by REST, gRPC and MCP
-- `RequestTimeout`: Timeout for individual requests (REST, QUIC, MCP, Unix); ignored by gRPC, where the context sets the limit
-- `MaxRecvMsgSize`: Maximum receive message size (gRPC)
-- `MaxSendMsgSize`: Maximum send message size (gRPC)
+- `ConnectionTimeout`: Dial timeout (Unix, default: 10s) or idle timeout of the connection (QUIC, default: 30s); ignored by REST, gRPC and MCP
+- `RequestTimeout`: Timeout for a whole request, including the transfer of the body (REST and MCP, default: 30s; QUIC and Unix, default: none); ignored by gRPC, where the context sets the limit. Over Unix, a deadline on the context replaces it, and a context without a deadline cannot cancel a running call
+- `MaxRecvMsgSize`: Maximum receive message size in bytes (gRPC, default: 4 MiB)
+- `MaxSendMsgSize`: Maximum send message size in bytes (gRPC, default: no practical limit)
 - `MaxStreams`: Maximum concurrent streams that the server may open (QUIC); it does not limit requests
 - `Retry`: Retry configuration (optional, disabled by default)
 - `Token`: Bearer token sent as `Authorization: Bearer <token>` (REST/QUIC/MCP) or `authorization` metadata (gRPC); ignored by Unix client
@@ -622,7 +648,7 @@ The retry logic automatically handles:
 - `MaxRetries`: Maximum number of retry attempts (default: 3)
 - `InitialBackoff`: Initial backoff duration (default: 100ms)
 - `MaxBackoff`: Maximum backoff duration (default: 5s)
-- `RetryableErrors`: Custom list of errors that should trigger retries (optional)
+- `RetryableErrors`: Sentinel errors that trigger retries (default: `ErrConnectionFailed`, `ErrTimeout`, `ErrTemporaryFailure`). The gRPC status codes and message patterns above are retried whatever the list holds
 
 ## License
 
