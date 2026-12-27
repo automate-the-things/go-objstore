@@ -21,6 +21,10 @@ var (
 	ErrCorrupt = errors.New("prune: repository data is corrupt")
 	// ErrUnindexed reports a chunk a kept snapshot names that no index maps.
 	ErrUnindexed = errors.New("prune: chunk is in no index")
+	// ErrNoGoodCopy reports a chunk that several packs hold and of which no
+	// copy could be read and opened. The error's Object names the packs. The
+	// failure can be a passing one, so prune replaces and removes nothing.
+	ErrNoGoodCopy = errors.New("prune: no copy of a chunk opens")
 	// ErrRepository reports a storage or key failure.
 	ErrRepository = errors.New("prune: repository failure")
 	// ErrCanceled reports a canceled or expired context.

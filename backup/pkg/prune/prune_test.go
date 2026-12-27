@@ -735,6 +735,89 @@ func TestNoSoundPack(t *testing.T) {
 	})
 }
 
+// TestGoodCopyNotRead prunes when the preferred copy of a chunk is damaged and
+// the store does not return the other one. The run stops and changes nothing,
+// and the next one, which can read the good copy, keeps it.
+func TestGoodCopyNotRead(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	for name, tc := range map[string]struct {
+		answer error
+		want   []error
+	}{
+		"read error": {errDown, []error{ErrRepository, errDown}},
+		"not found":  {store.ErrNotFound, []error{ErrNoGoodCopy}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fx := newFixture(t)
+			_, _, good, bad := fx.twoCopies(t, small)
+			id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+			fx.damage(t, bad)
+			// Prune tries a copy that a mark names last.
+			fx.markPacks(t, t0, good)
+			before := contents(fx.mem)
+			goodName := fx.r.Layout().Name(repo.KindPack, good[0])
+			fx.st.fail = func(op, name string) error {
+				if op == "get" && name == goodName {
+					return tc.answer
+				}
+				return nil
+			}
+			_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+			if e := assertPruneError(t, err, tc.want...); !strings.Contains(e.Object, goodName) {
+				t.Fatalf("error %v does not name the pack %s", e, goodName)
+			}
+			sameContents(t, before, contents(fx.mem))
+
+			fx.st.fail = nil
+			fx.pruneAll(t, func() { fx.restored(t, id, a) })
+			if got := fx.packsOf(t, fx.chunksOf(t, id)); len(got) != 1 || !got[good[0]] {
+				t.Fatalf("the index names packs %v, want only the good one %s", got, good[0])
+			}
+		})
+	}
+}
+
+// TestGoodCopyNotFoundDuringBackup is the same while a backup refers to the
+// chunks and has not stored its snapshot, so no snapshot needs them yet.
+func TestGoodCopyNotFoundDuringBackup(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	fx := newFixture(t)
+	fx.backup(t, t0, map[string][]byte{"c": fileC})
+	_, _, packs1, packs2 := fx.twoCopies(t, small)
+	fx.hook.on = "/snapshots/"
+	fx.hook.before = func() {
+		// The copy that the index prefers is damaged after the backup read it.
+		p, err := fx.r.LoadPack(context.Background(), packs1[0])
+		if err != nil {
+			t.Fatalf("LoadPack: %v", err)
+		}
+		bad, good := packs1, packs2
+		if !fx.packsOf(t, map[seal.ID]bool{p.Entries[0].Chunk: true})[bad[0]] {
+			bad, good = good, bad
+		}
+		fx.damage(t, bad)
+		goodName := fx.r.Layout().Name(repo.KindPack, good[0])
+		fx.st.fail = func(op, name string) error {
+			if op == "get" && name == goodName {
+				return store.ErrNotFound
+			}
+			return nil
+		}
+		before := contents(fx.mem)
+		_, err = fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+		assertPruneError(t, err, ErrNoGoodCopy)
+		sameContents(t, before, contents(fx.mem))
+		fx.st.fail = nil
+	}
+	id := fx.backupOf(t, "h1", "h1", mark, a)
+	fx.pruneAll(t, func() { fx.restored(t, id, a) })
+}
+
 // TestReadsOnlyDuplicates counts the packs a run reads: one for a chunk with two
 // copies, and none for the chunks with one.
 func TestReadsOnlyDuplicates(t *testing.T) {
