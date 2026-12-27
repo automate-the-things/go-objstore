@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 	"github.com/jeremyhahn/go-objstore/pkg/server/s3api/sigv4"
 )
 
@@ -55,8 +56,8 @@ var servedPutHeaders = []string{
 
 func checkPutHeaders(header http.Header) error {
 	for name, values := range header {
-		if slices.Contains(refusedPutHeaders, name) ||
-			strings.HasPrefix(name, amzPrefix) && !slices.Contains(servedPutHeaders, name) {
+		if slices.Contains(refusedPutHeaders, name) || strings.HasPrefix(name, amzPrefix) &&
+			!strings.HasPrefix(name, metaPrefix) && !slices.Contains(servedPutHeaders, name) {
 			return errNotImplemented
 		}
 		if name == storageClassHeader && slices.ContainsFunc(values, func(v string) bool { return v != storageClass }) {
@@ -79,6 +80,35 @@ func contentEncoding(header http.Header) string {
 	return strings.Join(codings, ", ")
 }
 
+// putMetadata returns what header says about the object. The names of custom
+// fields are kept in lower case, as S3 does.
+func putMetadata(header http.Header) (*common.Metadata, error) {
+	md := &common.Metadata{
+		ContentType:     header.Get("Content-Type"),
+		ContentEncoding: contentEncoding(header),
+	}
+	size := 0
+	for name, values := range header {
+		field, ok := strings.CutPrefix(name, metaPrefix)
+		if !ok {
+			continue
+		}
+		if isMarker(field) {
+			return nil, errInvalidArgument
+		}
+		if md.Custom == nil {
+			md.Custom = make(map[string]string)
+		}
+		field, value := strings.ToLower(field), strings.Join(values, ",")
+		md.Custom[field] = value
+		size += len(field) + len(value)
+	}
+	if size > server.MaxMetadataSize {
+		return nil, errMetadataTooLarge
+	}
+	return md, common.ValidateMetadata(md.Custom)
+}
+
 func (h *Handler) putObject(req *request) error {
 	if err := common.ValidateKey(req.key); err != nil {
 		return err
@@ -87,15 +117,15 @@ func (h *Handler) putObject(req *request) error {
 	if err := checkPutHeaders(header); err != nil {
 		return err
 	}
+	md, err := putMetadata(header)
+	if err != nil {
+		return err
+	}
 	switch {
 	case req.length < 0:
 		return errMissingContentLength
 	case req.length > h.maxUpload:
 		return errEntityTooLarge
-	}
-	md := &common.Metadata{
-		ContentType:     header.Get("Content-Type"),
-		ContentEncoding: contentEncoding(header),
 	}
 	return h.withStore(req, func(store common.Storage) error {
 		ctx := req.r.Context()
