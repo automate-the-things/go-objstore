@@ -175,6 +175,9 @@ type request struct {
 // serve makes the call of an authorized request. An error means that nothing
 // was written yet.
 func (h *Handler) serve(req *request) error {
+	if req.level == levelObject {
+		return h.serveObject(req)
+	}
 	switch req.call {
 	case callListBuckets:
 		return h.listBuckets(req)
@@ -190,21 +193,42 @@ func (h *Handler) serve(req *request) error {
 		return err
 	case callListObjects:
 		return h.listObjects(req)
-	case callGetObject, callHeadObject:
-		err := h.getObject(req)
-		h.auditRead(req, err)
-		return err
-	case callPutObject:
-		return h.putObject(req)
-	case callDeleteObject:
-		err := h.deleteObject(req)
-		h.auditDelete(req, err)
-		return err
 	case callBadMethod:
 		return errMethodNotAllowed
 	default:
 		return errNotImplemented
 	}
+}
+
+// serveObject makes a call on an object. The key is checked here, for every
+// such call; a refused one is audited like any other failure.
+func (h *Handler) serveObject(req *request) error {
+	err := checkKey(req.key)
+	switch req.call {
+	case callGetObject, callHeadObject:
+		if err == nil {
+			err = h.getObject(req)
+		}
+		h.auditRead(req, err)
+	case callPutObject:
+		if err == nil {
+			err = h.putObject(req)
+		}
+	case callDeleteObject:
+		if err == nil {
+			err = h.deleteObject(req)
+		}
+		h.auditDelete(req, err)
+	case callBadMethod:
+		if err == nil {
+			err = errMethodNotAllowed
+		}
+	default:
+		if err == nil {
+			err = errNotImplemented
+		}
+	}
+	return err
 }
 
 // clientIP is the address of the peer. A forwarding header is not trusted.

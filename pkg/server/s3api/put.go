@@ -112,9 +112,6 @@ func putMetadata(header http.Header) (*common.Metadata, error) {
 }
 
 func (h *Handler) putObject(req *request) error {
-	if err := common.ValidateKey(req.key); err != nil {
-		return err
-	}
 	header := req.r.Header
 	if err := checkPutHeaders(header); err != nil {
 		return err

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -112,6 +113,53 @@ func TestGetHeadDelete(t *testing.T) {
 		srv.do(t, "DELETE", path, "").wantStatus(t, 204)
 		srv.do(t, "GET", path, "").wantError(t, 404, "NoSuchKey")
 		srv.do(t, "DELETE", path, "").wantStatus(t, 204)
+	})
+}
+
+func TestKeyHasOneSpelling(t *testing.T) {
+	t.Run("refused before the store", func(t *testing.T) {
+		managers := 0
+		srv := newServer(t, nil, func(c *Config) {
+			c.Buckets = func(context.Context, *adapters.Principal) (common.BucketManager, error) {
+				managers++
+				return nil, errors.New("not reached")
+			}
+		})
+		for _, key := range []string{
+			"/", "/a", "//a", "a//b", "a//", ".", "./", "./a", "a/.", "a/./", "a/./b",
+			"..", "../", "../a", "a/..", "a/../", "a/../b", "a/b/../../c",
+		} {
+			for _, method := range []string{"GET", "HEAD", "PUT", "DELETE", "POST", "PATCH"} {
+				got := srv.do(t, method, "/bucket/"+key, "")
+				if method == "HEAD" {
+					got.wantStatus(t, 400)
+					continue
+				}
+				if !strings.Contains(got.body, "<Code>InvalidArgument</Code>") || got.status != 400 {
+					t.Errorf("%s %q = %d %s", method, key, got.status, got.body)
+				}
+			}
+		}
+		if managers != 0 {
+			t.Errorf("asked for a manager %d times", managers)
+		}
+	})
+
+	// Dots inside a name are part of it, and one slash may end a key.
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		openBucket(t, m)
+		srv := putServer(t, m)
+		for _, key := range []string{"dir/", "a.b", "a..b", ".a/b.", "..a/b..", "x/...", "x/.../y"} {
+			if key == "x/.../y" {
+				// local stores a key as a file, which cannot hold another one.
+				srv.do(t, "DELETE", "/bucket/x/...", "").wantStatus(t, 204)
+			}
+			srv.do(t, "PUT", "/bucket/"+key, key).wantStatus(t, 200)
+			srv.putWantObject(t, "/bucket/"+key, key)
+			srv.do(t, "HEAD", "/bucket/"+key, "").wantStatus(t, 200)
+		}
+		srv.do(t, "DELETE", "/bucket/dir/", "").wantStatus(t, 204)
+		srv.do(t, "GET", "/bucket/dir/", "").wantError(t, 404, "NoSuchKey")
 	})
 }
 
