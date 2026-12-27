@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"flag"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -24,9 +25,13 @@ import (
 	"testing"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/jeremyhahn/go-objstore/internal/surface"
 )
 
 const openAPIFile = "../../../api/openapi/objstore.yaml"
+
+var updateSurface = flag.Bool("update", false, "write the list of the served operations instead of comparing with it")
 
 // undocumentedRoutes are the served routes the document leaves out on purpose,
 // each with the reason.
@@ -199,10 +204,12 @@ paths:
 	}
 }
 
-// TestOpenAPIMatchesRoutes compares the routes the server registers with the
-// OpenAPI document. SetupRoutes registers every route, replication and metrics
-// too, whatever the configuration is, so the default server has them all.
-func TestOpenAPIMatchesRoutes(t *testing.T) {
+// servedOperations returns the operations of the server without the
+// undocumented ones. SetupRoutes registers every route, replication and
+// metrics too, whatever the configuration is, so the default server has them
+// all.
+func servedOperations(t *testing.T) []operation {
+	t.Helper()
 	routes := make(map[operation]bool)
 	for _, r := range newRESTServer(t, DefaultServerConfig()).Router().Routes() {
 		routes[operation{r.Method, r.Path}] = true
@@ -220,7 +227,27 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 			served = append(served, op)
 		}
 	}
+	return served
+}
 
+// TestRESTSurface compares the operations of the server with their committed
+// list, and under the freeze with the list of the main branch. The comparison
+// with the OpenAPI document cannot see an operation that is removed from both.
+func TestRESTSurface(t *testing.T) {
+	var routes []surface.Route
+	for _, op := range servedOperations(t) {
+		n := op.normalise()
+		routes = append(routes, surface.Route{Method: n.method, Path: n.path})
+	}
+	if err := surface.RESTGuard(routes).Run("../../..", *updateSurface); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestOpenAPIMatchesRoutes compares the routes the server registers with the
+// OpenAPI document.
+func TestOpenAPIMatchesRoutes(t *testing.T) {
+	served := servedOperations(t)
 	data, err := os.ReadFile(openAPIFile)
 	if err != nil {
 		t.Fatal(err)

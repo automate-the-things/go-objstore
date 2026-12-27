@@ -87,6 +87,9 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | MCP tools: names, arguments, types, allowed values | `mcp-tools.txt` | `TestMCPTools` in `internal/surface` |
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
 | `objstore` command: commands, arguments and how many each command accepts, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
+| REST: the method and path of every served operation | `rest-routes.txt` | `TestRESTSurface` in `pkg/server/rest` |
+
+`make surface-update` does not write `rest-routes.txt`. After an intended change of the routes, run `go test -run TestRESTSurface ./pkg/server/rest -update`. `TestOpenAPIMatchesRoutes` compares the served operations with the OpenAPI document, in both directions.
 
 `TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get` to a file, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. In JSON a new field is an addition, and a field that is gone or has another value is an incompatible change. In a table a new line is an addition, and every other change is incompatible. After an intended change, write the files again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. The freeze applies to them as to every baseline.
 
