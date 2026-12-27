@@ -60,6 +60,36 @@ func trustedBaseline(root, file string) (content []byte, commit string, err erro
 	return content, commit, nil
 }
 
+// checkNotReopened refuses version, which is not frozen, when the main branch
+// has a frozen version of the same or a later major version. Without that, a
+// change could move VERSION back to an alpha and remove what it likes.
+//
+// A tree without the main branch, such as a source archive or a clone of one
+// commit, passes: before the freeze the guards need no history. Under the
+// freeze they do, so a workflow that runs them has it by then.
+func checkNotReopened(root, version string, freeze Freeze) error {
+	if _, err := git(root, "rev-parse", "--verify", "--quiet", trustedRef+"^{commit}"); err != nil {
+		return nil //nolint:nilerr // see above
+	}
+	content, commit, err := trustedBaseline(root, versionFile)
+	if err != nil {
+		return fmt.Errorf("%s has %w", versionFile, err)
+	}
+	if content == nil {
+		return nil // the first version
+	}
+	trusted := strings.TrimSpace(string(content))
+	was, err := FreezeAt(trusted)
+	if err != nil {
+		return fmt.Errorf("%s at commit %s of the main branch: %w", versionFile, commit, err)
+	}
+	if was.Frozen && freeze.next <= was.next {
+		return fmt.Errorf("version %s %w: commit %s of the main branch has version %s\n"+
+			"an incompatible change needs version %s", version, errReopened, commit, trusted, was.Next)
+	}
+	return nil
+}
+
 // git runs a git command that only reads, in the repository that has root.
 func git(root string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout)

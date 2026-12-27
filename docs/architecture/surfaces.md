@@ -47,6 +47,7 @@ The `VERSION` file marks the freeze. No other value is committed.
 | With `-alpha`, before the first release of its major version: `0.9.1-alpha`, `1.0.0-alpha`, `2.0.0-alpha` | Allowed |
 | Without `-alpha`: `1.0.0-beta`, `1.0.0-rc.1`, `1.0.0` | Refused |
 | With `-alpha`, after a release of its major version: `1.0.1-alpha`, `1.1.0-alpha` | Refused, because nothing is removed inside a major version |
+| With `-alpha`, while the main branch has a frozen version of the same or a later major version: `1.0.0-alpha` after `1.0.0-rc.1` | The version itself is refused: every guard fails |
 | Not a semantic version | Every guard fails |
 
 ## Entry fields
@@ -93,7 +94,9 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 
 Run `make surface-update` to record a change, and commit the baselines in the same pull request, so the change shows in review. Under the freeze the target records additions only. It refuses an incompatible change, and also a baseline that is missing or damaged, because it cannot compare it.
 
-Under the freeze a guard also compares the code with the baseline at the merge base of the branch and `origin/main`. A pull request that changes the code and its baseline together is therefore refused too. A guard that cannot read that commit fails and says what to fetch; a workflow needs `fetch-depth: 0`. Before the freeze the guards do not read the history.
+Under the freeze a guard also compares the code with the baseline at the merge base of the branch and `origin/main`. A pull request that changes the code and its baseline together is therefore refused too. A guard that cannot read that commit fails and says what to fetch; a workflow needs `fetch-depth: 0`.
+
+Before the freeze a guard reads only `VERSION` at that merge base, to refuse a change that moves a frozen version back to an alpha. A tree without `origin/main`, such as a source archive or a clone of one commit, skips this check.
 
 After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test.
 
@@ -103,8 +106,7 @@ The guards do not see:
 
 - the output of the other `objstore` commands, such as the replication commands, and values that a flag accepts;
 - the results of the MCP tools;
-- a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that;
-- a change that also moves `VERSION` back to a version that is not frozen: only review stops that.
+- a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that.
 
 ## Upgrade from an earlier release
 

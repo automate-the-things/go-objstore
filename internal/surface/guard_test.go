@@ -27,8 +27,8 @@ import (
 )
 
 // guardTree makes a tree with the version and one baseline. A nil baseline
-// makes no file. With a frozen version the tree is also a git repository, whose
-// main branch has the same content.
+// makes no file. The tree is also a git repository, whose main branch has the
+// same content.
 func guardTree(t *testing.T, version, file string, baseline []byte) string {
 	t.Helper()
 	root := t.TempDir()
@@ -43,9 +43,7 @@ func guardTree(t *testing.T, version, file string, baseline []byte) string {
 			t.Fatal(err)
 		}
 	}
-	if freeze, err := FreezeAt(version); err == nil && freeze.Frozen {
-		commitAll(t, root, true)
-	}
+	commitAll(t, root, true)
 	return root
 }
 
@@ -69,8 +67,8 @@ func TestFreezeAt(t *testing.T) {
 		{"1.0.1-alpha", true, "2.0.0-alpha"},
 	} {
 		got, err := FreezeAt(tc.version)
-		if want := (Freeze{tc.frozen, tc.next}); err != nil || got != want {
-			t.Errorf("FreezeAt(%q) = %+v, %v; want %+v", tc.version, got, err, want)
+		if err != nil || got.Frozen != tc.frozen || got.Next != tc.next {
+			t.Errorf("FreezeAt(%q) = %+v, %v; want frozen %v, next %s", tc.version, got, err, tc.frozen, tc.next)
 		}
 	}
 	for _, version := range []string{

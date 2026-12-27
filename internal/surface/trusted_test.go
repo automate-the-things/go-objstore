@@ -111,6 +111,49 @@ func TestTrustedBaseline(t *testing.T) {
 	})
 }
 
+// TestFrozenMajorIsNotReopened moves VERSION in the working tree away from the
+// version on the main branch, together with a removal in the code and the
+// baseline.
+func TestFrozenMajorIsNotReopened(t *testing.T) {
+	const run, stop = "m/p.Run func()\n", "m/p.Stop func()\n"
+	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	for _, tc := range []struct{ main, proposed, want string }{
+		{"1.0.0", "1.0.0-alpha", "version 1.0.0-alpha reopens a frozen major version"},
+		{"1.0.0-rc.1", "1.0.0-alpha", "version 2.0.0-alpha"},
+		{"1.0.0-beta", "1.0.0-alpha.2", "has version 1.0.0-beta"},
+		{"1.1.0-alpha", "1.0.0-alpha", "has version 1.1.0-alpha"},
+		{"2.0.0", "1.0.0-alpha", "version 3.0.0-alpha"},
+		{"1.2.0", "0.9.0-alpha", "version 2.0.0-alpha"},
+		{"1.x", "1.0.0-alpha", "of the main branch"},
+		{"1.0.0", "2.0.0-alpha", ""},
+		{"1.0.0-alpha", "1.0.0-alpha.2", ""},
+		{"0.9.0-alpha", "0.9.1-alpha", ""},
+	} {
+		for mode, update := range map[string]bool{"check": false, "update": true} {
+			t.Run(tc.main+" to "+tc.proposed+", "+mode, func(t *testing.T) {
+				root := guardTree(t, tc.main, GoAPIFile, []byte(run+stop))
+				writeFile(t, filepath.Join(root, versionFile), tc.proposed+"\n")
+				committed := run + stop
+				if !update {
+					committed = run
+				}
+				writeFile(t, filepath.Join(root, GoAPIFile), committed)
+				err := guard.Run(root, update)
+				if tc.want == "" {
+					if err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				wantErr(t, err, tc.want)
+				if got := readFile(t, filepath.Join(root, GoAPIFile)); got != committed {
+					t.Errorf("the refused run left the baseline %q, want %q", got, committed)
+				}
+			})
+		}
+	}
+}
+
 // TestTrustedBaselineWithoutHistory proves that a frozen guard never passes
 // because it cannot see the main branch.
 func TestTrustedBaselineWithoutHistory(t *testing.T) {
@@ -119,19 +162,21 @@ func TestTrustedBaselineWithoutHistory(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		destroy func(t *testing.T, root string)
+		// alpha is the error before the freeze. Empty means there is none.
+		alpha string
 	}{
 		{"no repository", func(t *testing.T, root string) {
 			t.Helper()
 			if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, ""},
 		{"no main branch", func(t *testing.T, root string) {
 			t.Helper()
 			if _, err := git(root, "update-ref", "-d", trustedRef); err != nil {
 				t.Fatal(err)
 			}
-		}},
+		}, ""},
 		{"no common commit", func(t *testing.T, root string) {
 			t.Helper()
 			if _, err := git(root, "checkout", "--quiet", "--orphan", "other"); err != nil {
@@ -140,7 +185,7 @@ func TestTrustedBaselineWithoutHistory(t *testing.T) {
 			// The same tree in the same second would be the same commit.
 			writeFile(t, filepath.Join(root, "other"), "")
 			commitAll(t, root, false)
-		}},
+		}, "git fetch origin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := guardTree(t, "1.0.0", GoAPIFile, []byte(run))
@@ -151,7 +196,10 @@ func TestTrustedBaselineWithoutHistory(t *testing.T) {
 				wantErr(t, err, "fetch-depth: 0")
 			}
 			writeFile(t, filepath.Join(root, versionFile), "1.0.0-alpha\n")
-			if err := guard.Run(root, false); err != nil {
+			err := guard.Run(root, false)
+			if tc.alpha != "" {
+				wantErr(t, err, tc.alpha)
+			} else if err != nil {
 				t.Errorf("before the freeze: %v", err)
 			}
 		})
