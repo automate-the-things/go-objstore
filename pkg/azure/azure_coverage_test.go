@@ -416,6 +416,35 @@ func TestAzure_AddPolicy_FirstPolicy(t *testing.T) {
 // RemovePolicy edge cases
 // ---------------------------------------------------------------------------
 
+// TestAzure_RemovePolicy_ReadError checks that a failed read is reported and
+// not taken for a removed policy.
+func TestAzure_RemovePolicy_ReadError(t *testing.T) {
+	for name, readErr := range policyReadErrors {
+		t.Run(name, func(t *testing.T) {
+			a, client := newPolicyAzure(namedRule("p1"), namedRule("other"))
+			client.getErr = readErr
+			if err := a.RemovePolicy("p1"); !errors.Is(err, readErr) {
+				t.Errorf("RemovePolicy error = %v, want %v", err, readErr)
+			}
+			if client.writes != 0 {
+				t.Errorf("policy writes = %d, want 0", client.writes)
+			}
+		})
+	}
+}
+
+// TestAzure_RemovePolicy_NoPolicy checks that removing from an account without
+// a management policy succeeds and writes nothing.
+func TestAzure_RemovePolicy_NoPolicy(t *testing.T) {
+	a, client := newPolicyAzure()
+	if err := a.RemovePolicy("p1"); err != nil {
+		t.Fatalf("RemovePolicy: %v", err)
+	}
+	if client.writes != 0 {
+		t.Fatalf("policy writes = %d, want 0", client.writes)
+	}
+}
+
 // TestAzure_RemovePolicy_DeleteError covers the Delete call failure when no
 // rules remain after removing a policy.
 func TestAzure_RemovePolicy_DeleteError(t *testing.T) {
