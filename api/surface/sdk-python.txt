@@ -70,75 +70,141 @@ ValidationError export
 ValidationError listed
 client.ObjectStoreClient class
 client.ObjectStoreClient.__enter__ method
+client.ObjectStoreClient.__enter__ returns ObjectStoreClient
 client.ObjectStoreClient.__exit__ method
+client.ObjectStoreClient.__exit__ returns None
 client.ObjectStoreClient.__exit__.* arguments
+client.ObjectStoreClient.__exit__.* type object
 client.ObjectStoreClient.__init__ method
 client.ObjectStoreClient.__init__.1 parameter protocol
+client.ObjectStoreClient.__init__.1 type Protocol
 client.ObjectStoreClient.__init__.10 parameter token
+client.ObjectStoreClient.__init__.10 type Optional[str]
 client.ObjectStoreClient.__init__.11 parameter headers
+client.ObjectStoreClient.__init__.11 type Optional[Dict[str, str]]
 client.ObjectStoreClient.__init__.12 parameter tenant_id
+client.ObjectStoreClient.__init__.12 type Optional[str]
 client.ObjectStoreClient.__init__.2 parameter base_url
+client.ObjectStoreClient.__init__.2 type Optional[str]
 client.ObjectStoreClient.__init__.3 parameter host
+client.ObjectStoreClient.__init__.3 type Optional[str]
 client.ObjectStoreClient.__init__.4 parameter port
+client.ObjectStoreClient.__init__.4 type Optional[int]
 client.ObjectStoreClient.__init__.5 parameter api_version
+client.ObjectStoreClient.__init__.5 type str
 client.ObjectStoreClient.__init__.6 parameter timeout
+client.ObjectStoreClient.__init__.6 type int
 client.ObjectStoreClient.__init__.7 parameter max_retries
+client.ObjectStoreClient.__init__.7 type int
 client.ObjectStoreClient.__init__.8 parameter verify_ssl
+client.ObjectStoreClient.__init__.8 type bool
 client.ObjectStoreClient.__init__.9 parameter socket_path
+client.ObjectStoreClient.__init__.9 type Optional[str]
 client.ObjectStoreClient.add_policy method
+client.ObjectStoreClient.add_policy returns PolicyResponse
 client.ObjectStoreClient.add_policy.1 required-parameter policy
+client.ObjectStoreClient.add_policy.1 type LifecyclePolicy
 client.ObjectStoreClient.add_replication_policy method
+client.ObjectStoreClient.add_replication_policy returns PolicyResponse
 client.ObjectStoreClient.add_replication_policy.1 required-parameter policy
+client.ObjectStoreClient.add_replication_policy.1 type ReplicationPolicy
 client.ObjectStoreClient.apply_policies method
+client.ObjectStoreClient.apply_policies returns ApplyPoliciesResponse
 client.ObjectStoreClient.archive method
+client.ObjectStoreClient.archive returns ArchiveResponse
 client.ObjectStoreClient.archive.1 required-parameter key
+client.ObjectStoreClient.archive.1 type str
 client.ObjectStoreClient.archive.2 required-parameter destination_type
+client.ObjectStoreClient.archive.2 type str
 client.ObjectStoreClient.archive.3 required-parameter settings
+client.ObjectStoreClient.archive.3 type dict[str, str]
 client.ObjectStoreClient.close method
+client.ObjectStoreClient.close returns None
 client.ObjectStoreClient.delete method
+client.ObjectStoreClient.delete returns DeleteResponse
 client.ObjectStoreClient.delete.1 required-parameter key
+client.ObjectStoreClient.delete.1 type str
 client.ObjectStoreClient.exists method
+client.ObjectStoreClient.exists returns ExistsResponse
 client.ObjectStoreClient.exists.1 required-parameter key
+client.ObjectStoreClient.exists.1 type str
 client.ObjectStoreClient.get method
+client.ObjectStoreClient.get returns tuple[bytes, Metadata]
 client.ObjectStoreClient.get.1 required-parameter key
+client.ObjectStoreClient.get.1 type str
 client.ObjectStoreClient.get_metadata method
+client.ObjectStoreClient.get_metadata returns Metadata
 client.ObjectStoreClient.get_metadata.1 required-parameter key
+client.ObjectStoreClient.get_metadata.1 type str
 client.ObjectStoreClient.get_policies method
+client.ObjectStoreClient.get_policies returns GetPoliciesResponse
 client.ObjectStoreClient.get_policies.1 parameter prefix
+client.ObjectStoreClient.get_policies.1 type str
 client.ObjectStoreClient.get_replication_policies method
+client.ObjectStoreClient.get_replication_policies returns GetReplicationPoliciesResponse
 client.ObjectStoreClient.get_replication_policy method
+client.ObjectStoreClient.get_replication_policy returns ReplicationPolicy
 client.ObjectStoreClient.get_replication_policy.1 required-parameter policy_id
+client.ObjectStoreClient.get_replication_policy.1 type str
 client.ObjectStoreClient.get_replication_status method
+client.ObjectStoreClient.get_replication_status returns GetReplicationStatusResponse
 client.ObjectStoreClient.get_replication_status.1 required-parameter policy_id
+client.ObjectStoreClient.get_replication_status.1 type str
 client.ObjectStoreClient.get_stream method
+client.ObjectStoreClient.get_stream returns Iterator[bytes]
 client.ObjectStoreClient.get_stream.1 required-parameter key
+client.ObjectStoreClient.get_stream.1 type str
 client.ObjectStoreClient.health method
+client.ObjectStoreClient.health returns HealthResponse
 client.ObjectStoreClient.is_async property
+client.ObjectStoreClient.is_async returns bool
 client.ObjectStoreClient.list method
+client.ObjectStoreClient.list returns ListResponse
 client.ObjectStoreClient.list.1 parameter prefix
+client.ObjectStoreClient.list.1 type str
 client.ObjectStoreClient.list.2 parameter delimiter
+client.ObjectStoreClient.list.2 type str
 client.ObjectStoreClient.list.3 parameter max_results
+client.ObjectStoreClient.list.3 type int
 client.ObjectStoreClient.list.4 parameter continue_from
+client.ObjectStoreClient.list.4 type Optional[str]
 client.ObjectStoreClient.max_retries attribute
 client.ObjectStoreClient.protocol attribute
 client.ObjectStoreClient.put method
+client.ObjectStoreClient.put returns PutResponse
 client.ObjectStoreClient.put.1 required-parameter key
+client.ObjectStoreClient.put.1 type str
 client.ObjectStoreClient.put.2 required-parameter data
+client.ObjectStoreClient.put.2 type Union[bytes, BinaryIO]
 client.ObjectStoreClient.put.3 parameter metadata
+client.ObjectStoreClient.put.3 type Optional[Metadata]
 client.ObjectStoreClient.put_stream method
+client.ObjectStoreClient.put_stream returns PutResponse
 client.ObjectStoreClient.put_stream.1 required-parameter key
+client.ObjectStoreClient.put_stream.1 type str
 client.ObjectStoreClient.put_stream.2 required-parameter data
+client.ObjectStoreClient.put_stream.2 type Union[bytes, BinaryIO]
 client.ObjectStoreClient.put_stream.3 parameter metadata
+client.ObjectStoreClient.put_stream.3 type Optional[Metadata]
 client.ObjectStoreClient.remove_policy method
+client.ObjectStoreClient.remove_policy returns PolicyResponse
 client.ObjectStoreClient.remove_policy.1 required-parameter policy_id
+client.ObjectStoreClient.remove_policy.1 type str
 client.ObjectStoreClient.remove_replication_policy method
+client.ObjectStoreClient.remove_replication_policy returns PolicyResponse
 client.ObjectStoreClient.remove_replication_policy.1 required-parameter policy_id
+client.ObjectStoreClient.remove_replication_policy.1 type str
 client.ObjectStoreClient.timeout attribute
 client.ObjectStoreClient.trigger_replication method
+client.ObjectStoreClient.trigger_replication returns TriggerReplicationResponse
 client.ObjectStoreClient.trigger_replication.1 required-parameter opts
+client.ObjectStoreClient.trigger_replication.1 type TriggerReplicationOptions
 client.ObjectStoreClient.update_metadata method
+client.ObjectStoreClient.update_metadata returns PolicyResponse
 client.ObjectStoreClient.update_metadata.1 required-parameter key
+client.ObjectStoreClient.update_metadata.1 type str
 client.ObjectStoreClient.update_metadata.2 required-parameter metadata
+client.ObjectStoreClient.update_metadata.2 type Metadata
 client.Protocol class
 client.Protocol extends Enum
 client.Protocol extends str
@@ -152,32 +218,39 @@ exceptions.AlreadyExistsError class
 exceptions.AlreadyExistsError extends ObjectStoreError
 exceptions.AlreadyExistsError.__init__ method
 exceptions.AlreadyExistsError.__init__.1 parameter message
+exceptions.AlreadyExistsError.__init__.1 type str
 exceptions.AuthenticationError class
 exceptions.AuthenticationError extends ObjectStoreError
 exceptions.AuthenticationError.__init__ method
 exceptions.AuthenticationError.__init__.1 parameter message
+exceptions.AuthenticationError.__init__.1 type str
 exceptions.AuthorizationError class
 exceptions.AuthorizationError extends ObjectStoreError
 exceptions.AuthorizationError.__init__ method
 exceptions.AuthorizationError.__init__.1 parameter message
+exceptions.AuthorizationError.__init__.1 type str
 exceptions.ConnectionError class
 exceptions.ConnectionError extends ObjectStoreError
 exceptions.ObjectNotFoundError class
 exceptions.ObjectNotFoundError extends ObjectStoreError
 exceptions.ObjectNotFoundError.__init__ method
 exceptions.ObjectNotFoundError.__init__.1 required-parameter key
+exceptions.ObjectNotFoundError.__init__.1 type str
 exceptions.ObjectNotFoundError.key attribute
 exceptions.ObjectStoreError class
 exceptions.ObjectStoreError extends Exception
 exceptions.ObjectStoreError.__init__ method
 exceptions.ObjectStoreError.__init__.1 required-parameter message
+exceptions.ObjectStoreError.__init__.1 type str
 exceptions.ObjectStoreError.__init__.2 parameter status_code
+exceptions.ObjectStoreError.__init__.2 type Optional[int]
 exceptions.ObjectStoreError.message attribute
 exceptions.ObjectStoreError.status_code attribute
 exceptions.RateLimitError class
 exceptions.RateLimitError extends ObjectStoreError
 exceptions.RateLimitError.__init__ method
 exceptions.RateLimitError.__init__.1 parameter message
+exceptions.RateLimitError.__init__.1 type str
 exceptions.ServerError class
 exceptions.ServerError extends ObjectStoreError
 exceptions.TimeoutError class
@@ -186,146 +259,266 @@ exceptions.ValidationError class
 exceptions.ValidationError extends ObjectStoreError
 exceptions.ValidationError.__init__ method
 exceptions.ValidationError.__init__.1 required-parameter message
+exceptions.ValidationError.__init__.1 type str
 grpc_client.GRPC_AVAILABLE constant
 grpc_client.GrpcClient class
 grpc_client.GrpcClient.__enter__ method
+grpc_client.GrpcClient.__enter__ returns GrpcClient
 grpc_client.GrpcClient.__exit__ method
+grpc_client.GrpcClient.__exit__ returns None
 grpc_client.GrpcClient.__exit__.* arguments
+grpc_client.GrpcClient.__exit__.* type object
 grpc_client.GrpcClient.__init__ method
 grpc_client.GrpcClient.__init__.1 parameter host
+grpc_client.GrpcClient.__init__.1 type str
 grpc_client.GrpcClient.__init__.2 parameter port
+grpc_client.GrpcClient.__init__.2 type int
 grpc_client.GrpcClient.__init__.3 parameter timeout
+grpc_client.GrpcClient.__init__.3 type int
 grpc_client.GrpcClient.__init__.4 parameter max_retries
+grpc_client.GrpcClient.__init__.4 type int
 grpc_client.GrpcClient.__init__.5 parameter token
+grpc_client.GrpcClient.__init__.5 type Optional[str]
 grpc_client.GrpcClient.__init__.6 parameter headers
+grpc_client.GrpcClient.__init__.6 type Optional[Dict[str, str]]
 grpc_client.GrpcClient.__init__.7 parameter tenant_id
+grpc_client.GrpcClient.__init__.7 type Optional[str]
 grpc_client.GrpcClient.add_policy method
+grpc_client.GrpcClient.add_policy returns PolicyResponse
 grpc_client.GrpcClient.add_policy.1 required-parameter policy
+grpc_client.GrpcClient.add_policy.1 type LifecyclePolicy
 grpc_client.GrpcClient.add_replication_policy method
+grpc_client.GrpcClient.add_replication_policy returns PolicyResponse
 grpc_client.GrpcClient.add_replication_policy.1 required-parameter policy
+grpc_client.GrpcClient.add_replication_policy.1 type ReplicationPolicy
 grpc_client.GrpcClient.apply_policies method
+grpc_client.GrpcClient.apply_policies returns ApplyPoliciesResponse
 grpc_client.GrpcClient.archive method
+grpc_client.GrpcClient.archive returns ArchiveResponse
 grpc_client.GrpcClient.archive.1 required-parameter key
+grpc_client.GrpcClient.archive.1 type str
 grpc_client.GrpcClient.archive.2 required-parameter destination_type
+grpc_client.GrpcClient.archive.2 type str
 grpc_client.GrpcClient.archive.3 required-parameter settings
+grpc_client.GrpcClient.archive.3 type dict[str, str]
 grpc_client.GrpcClient.channel attribute
 grpc_client.GrpcClient.close method
+grpc_client.GrpcClient.close returns None
 grpc_client.GrpcClient.delete method
+grpc_client.GrpcClient.delete returns DeleteResponse
 grpc_client.GrpcClient.delete.1 required-parameter key
+grpc_client.GrpcClient.delete.1 type str
 grpc_client.GrpcClient.exists method
+grpc_client.GrpcClient.exists returns ExistsResponse
 grpc_client.GrpcClient.exists.1 required-parameter key
+grpc_client.GrpcClient.exists.1 type str
 grpc_client.GrpcClient.extra_headers attribute
 grpc_client.GrpcClient.get method
+grpc_client.GrpcClient.get returns tuple[bytes, Metadata]
 grpc_client.GrpcClient.get.1 required-parameter key
+grpc_client.GrpcClient.get.1 type str
 grpc_client.GrpcClient.get_metadata method
+grpc_client.GrpcClient.get_metadata returns Metadata
 grpc_client.GrpcClient.get_metadata.1 required-parameter key
+grpc_client.GrpcClient.get_metadata.1 type str
 grpc_client.GrpcClient.get_policies method
+grpc_client.GrpcClient.get_policies returns GetPoliciesResponse
 grpc_client.GrpcClient.get_policies.1 parameter prefix
+grpc_client.GrpcClient.get_policies.1 type str
 grpc_client.GrpcClient.get_replication_policies method
+grpc_client.GrpcClient.get_replication_policies returns GetReplicationPoliciesResponse
 grpc_client.GrpcClient.get_replication_policy method
+grpc_client.GrpcClient.get_replication_policy returns ReplicationPolicy
 grpc_client.GrpcClient.get_replication_policy.1 required-parameter policy_id
+grpc_client.GrpcClient.get_replication_policy.1 type str
 grpc_client.GrpcClient.get_replication_status method
+grpc_client.GrpcClient.get_replication_status returns GetReplicationStatusResponse
 grpc_client.GrpcClient.get_replication_status.1 required-parameter policy_id
+grpc_client.GrpcClient.get_replication_status.1 type str
 grpc_client.GrpcClient.get_stream method
+grpc_client.GrpcClient.get_stream returns Iterator[bytes]
 grpc_client.GrpcClient.get_stream.1 required-parameter key
+grpc_client.GrpcClient.get_stream.1 type str
 grpc_client.GrpcClient.health method
+grpc_client.GrpcClient.health returns HealthResponse
 grpc_client.GrpcClient.host attribute
 grpc_client.GrpcClient.list method
+grpc_client.GrpcClient.list returns ListResponse
 grpc_client.GrpcClient.list.1 parameter prefix
+grpc_client.GrpcClient.list.1 type str
 grpc_client.GrpcClient.list.2 parameter delimiter
+grpc_client.GrpcClient.list.2 type str
 grpc_client.GrpcClient.list.3 parameter max_results
+grpc_client.GrpcClient.list.3 type int
 grpc_client.GrpcClient.list.4 parameter continue_from
+grpc_client.GrpcClient.list.4 type Optional[str]
 grpc_client.GrpcClient.max_retries attribute
 grpc_client.GrpcClient.port attribute
 grpc_client.GrpcClient.put method
+grpc_client.GrpcClient.put returns PutResponse
 grpc_client.GrpcClient.put.1 required-parameter key
+grpc_client.GrpcClient.put.1 type str
 grpc_client.GrpcClient.put.2 required-parameter data
+grpc_client.GrpcClient.put.2 type bytes
 grpc_client.GrpcClient.put.3 parameter metadata
+grpc_client.GrpcClient.put.3 type Optional[Metadata]
 grpc_client.GrpcClient.put_stream method
+grpc_client.GrpcClient.put_stream returns PutResponse
 grpc_client.GrpcClient.put_stream.1 required-parameter key
+grpc_client.GrpcClient.put_stream.1 type str
 grpc_client.GrpcClient.put_stream.2 required-parameter data
+grpc_client.GrpcClient.put_stream.2 type Union[bytes, BinaryIO]
 grpc_client.GrpcClient.put_stream.3 parameter metadata
+grpc_client.GrpcClient.put_stream.3 type Optional[Metadata]
 grpc_client.GrpcClient.remove_policy method
+grpc_client.GrpcClient.remove_policy returns PolicyResponse
 grpc_client.GrpcClient.remove_policy.1 required-parameter policy_id
+grpc_client.GrpcClient.remove_policy.1 type str
 grpc_client.GrpcClient.remove_replication_policy method
+grpc_client.GrpcClient.remove_replication_policy returns PolicyResponse
 grpc_client.GrpcClient.remove_replication_policy.1 required-parameter policy_id
+grpc_client.GrpcClient.remove_replication_policy.1 type str
 grpc_client.GrpcClient.stub attribute
 grpc_client.GrpcClient.tenant_id attribute
 grpc_client.GrpcClient.timeout attribute
 grpc_client.GrpcClient.token attribute
 grpc_client.GrpcClient.trigger_replication method
+grpc_client.GrpcClient.trigger_replication returns TriggerReplicationResponse
 grpc_client.GrpcClient.trigger_replication.1 required-parameter opts
+grpc_client.GrpcClient.trigger_replication.1 type TriggerReplicationOptions
 grpc_client.GrpcClient.update_metadata method
+grpc_client.GrpcClient.update_metadata returns PolicyResponse
 grpc_client.GrpcClient.update_metadata.1 required-parameter key
+grpc_client.GrpcClient.update_metadata.1 type str
 grpc_client.GrpcClient.update_metadata.2 required-parameter metadata
+grpc_client.GrpcClient.update_metadata.2 type Metadata
 mcp_client.McpClient class
 mcp_client.McpClient.__enter__ method
+mcp_client.McpClient.__enter__ returns McpClient
 mcp_client.McpClient.__exit__ method
+mcp_client.McpClient.__exit__ returns None
 mcp_client.McpClient.__exit__.* arguments
+mcp_client.McpClient.__exit__.* type object
 mcp_client.McpClient.__init__ method
 mcp_client.McpClient.__init__.1 parameter base_url
+mcp_client.McpClient.__init__.1 type str
 mcp_client.McpClient.__init__.2 parameter timeout
+mcp_client.McpClient.__init__.2 type int
 mcp_client.McpClient.__init__.3 parameter max_retries
+mcp_client.McpClient.__init__.3 type int
 mcp_client.McpClient.__init__.4 parameter token
+mcp_client.McpClient.__init__.4 type Optional[str]
 mcp_client.McpClient.__init__.5 parameter headers
+mcp_client.McpClient.__init__.5 type Optional[Dict[str, str]]
 mcp_client.McpClient.__init__.6 parameter tenant_id
+mcp_client.McpClient.__init__.6 type Optional[str]
 mcp_client.McpClient.add_policy method
+mcp_client.McpClient.add_policy returns PolicyResponse
 mcp_client.McpClient.add_policy.1 required-parameter policy
+mcp_client.McpClient.add_policy.1 type LifecyclePolicy
 mcp_client.McpClient.add_replication_policy method
+mcp_client.McpClient.add_replication_policy returns PolicyResponse
 mcp_client.McpClient.add_replication_policy.1 required-parameter policy
+mcp_client.McpClient.add_replication_policy.1 type ReplicationPolicy
 mcp_client.McpClient.apply_policies method
+mcp_client.McpClient.apply_policies returns ApplyPoliciesResponse
 mcp_client.McpClient.archive method
+mcp_client.McpClient.archive returns ArchiveResponse
 mcp_client.McpClient.archive.1 required-parameter key
+mcp_client.McpClient.archive.1 type str
 mcp_client.McpClient.archive.2 required-parameter destination_type
+mcp_client.McpClient.archive.2 type str
 mcp_client.McpClient.archive.3 required-parameter settings
+mcp_client.McpClient.archive.3 type Dict[str, str]
 mcp_client.McpClient.base_url attribute
 mcp_client.McpClient.close method
+mcp_client.McpClient.close returns None
 mcp_client.McpClient.delete method
+mcp_client.McpClient.delete returns DeleteResponse
 mcp_client.McpClient.delete.1 required-parameter key
+mcp_client.McpClient.delete.1 type str
 mcp_client.McpClient.exists method
+mcp_client.McpClient.exists returns ExistsResponse
 mcp_client.McpClient.exists.1 required-parameter key
+mcp_client.McpClient.exists.1 type str
 mcp_client.McpClient.extra_headers attribute
 mcp_client.McpClient.get method
+mcp_client.McpClient.get returns tuple[bytes, Metadata]
 mcp_client.McpClient.get.1 required-parameter key
+mcp_client.McpClient.get.1 type str
 mcp_client.McpClient.get_metadata method
+mcp_client.McpClient.get_metadata returns Metadata
 mcp_client.McpClient.get_metadata.1 required-parameter key
+mcp_client.McpClient.get_metadata.1 type str
 mcp_client.McpClient.get_policies method
+mcp_client.McpClient.get_policies returns GetPoliciesResponse
 mcp_client.McpClient.get_policies.1 parameter prefix
+mcp_client.McpClient.get_policies.1 type str
 mcp_client.McpClient.get_replication_policies method
+mcp_client.McpClient.get_replication_policies returns GetReplicationPoliciesResponse
 mcp_client.McpClient.get_replication_policy method
+mcp_client.McpClient.get_replication_policy returns ReplicationPolicy
 mcp_client.McpClient.get_replication_policy.1 required-parameter policy_id
+mcp_client.McpClient.get_replication_policy.1 type str
 mcp_client.McpClient.get_replication_status method
+mcp_client.McpClient.get_replication_status returns GetReplicationStatusResponse
 mcp_client.McpClient.get_replication_status.1 required-parameter policy_id
+mcp_client.McpClient.get_replication_status.1 type str
 mcp_client.McpClient.get_stream method
+mcp_client.McpClient.get_stream returns Iterator[bytes]
 mcp_client.McpClient.get_stream.1 required-parameter key
+mcp_client.McpClient.get_stream.1 type str
 mcp_client.McpClient.health method
+mcp_client.McpClient.health returns HealthResponse
 mcp_client.McpClient.list method
+mcp_client.McpClient.list returns ListResponse
 mcp_client.McpClient.list.1 parameter prefix
+mcp_client.McpClient.list.1 type str
 mcp_client.McpClient.list.2 parameter delimiter
+mcp_client.McpClient.list.2 type str
 mcp_client.McpClient.list.3 parameter max_results
+mcp_client.McpClient.list.3 type int
 mcp_client.McpClient.list.4 parameter continue_from
+mcp_client.McpClient.list.4 type Optional[str]
 mcp_client.McpClient.max_retries attribute
 mcp_client.McpClient.put method
+mcp_client.McpClient.put returns PutResponse
 mcp_client.McpClient.put.1 required-parameter key
+mcp_client.McpClient.put.1 type str
 mcp_client.McpClient.put.2 required-parameter data
+mcp_client.McpClient.put.2 type Union[bytes, BinaryIO]
 mcp_client.McpClient.put.3 parameter metadata
+mcp_client.McpClient.put.3 type Optional[Metadata]
 mcp_client.McpClient.put_stream method
+mcp_client.McpClient.put_stream returns PutResponse
 mcp_client.McpClient.put_stream.1 required-parameter key
+mcp_client.McpClient.put_stream.1 type str
 mcp_client.McpClient.put_stream.2 required-parameter data
+mcp_client.McpClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
 mcp_client.McpClient.put_stream.3 parameter metadata
+mcp_client.McpClient.put_stream.3 type Optional[Metadata]
 mcp_client.McpClient.remove_policy method
+mcp_client.McpClient.remove_policy returns PolicyResponse
 mcp_client.McpClient.remove_policy.1 required-parameter policy_id
+mcp_client.McpClient.remove_policy.1 type str
 mcp_client.McpClient.remove_replication_policy method
+mcp_client.McpClient.remove_replication_policy returns PolicyResponse
 mcp_client.McpClient.remove_replication_policy.1 required-parameter policy_id
+mcp_client.McpClient.remove_replication_policy.1 type str
 mcp_client.McpClient.session attribute
 mcp_client.McpClient.tenant_id attribute
 mcp_client.McpClient.timeout attribute
 mcp_client.McpClient.token attribute
 mcp_client.McpClient.trigger_replication method
+mcp_client.McpClient.trigger_replication returns TriggerReplicationResponse
 mcp_client.McpClient.trigger_replication.1 required-parameter opts
+mcp_client.McpClient.trigger_replication.1 type TriggerReplicationOptions
 mcp_client.McpClient.update_metadata method
+mcp_client.McpClient.update_metadata returns PolicyResponse
 mcp_client.McpClient.update_metadata.1 required-parameter key
+mcp_client.McpClient.update_metadata.1 type str
 mcp_client.McpClient.update_metadata.2 required-parameter metadata
+mcp_client.McpClient.update_metadata.2 type Metadata
 models.ApplyPoliciesResponse class
 models.ApplyPoliciesResponse extends BaseModel
 models.ApplyPoliciesResponse.message field Optional[str]
@@ -396,7 +589,9 @@ models.LifecyclePolicy.enabled field bool
 models.LifecyclePolicy.id required-field str
 models.LifecyclePolicy.model_config constant
 models.LifecyclePolicy.model_post_init method
+models.LifecyclePolicy.model_post_init returns None
 models.LifecyclePolicy.model_post_init.1 required-parameter __context
+models.LifecyclePolicy.model_post_init.1 type Any
 models.LifecyclePolicy.prefix required-field str
 models.LifecyclePolicy.retention_seconds field Optional[int]
 models.ListResponse class
@@ -698,201 +893,377 @@ proto.objstore.v1.UpdateMetadataResponse.message field 2 TYPE_STRING LABEL_OPTIO
 proto.objstore.v1.UpdateMetadataResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
 quic_client.QuicClient class
 quic_client.QuicClient.__aenter__ async-method
+quic_client.QuicClient.__aenter__ returns QuicClient
 quic_client.QuicClient.__aexit__ async-method
+quic_client.QuicClient.__aexit__ returns None
 quic_client.QuicClient.__aexit__.* arguments
+quic_client.QuicClient.__aexit__.* type object
 quic_client.QuicClient.__init__ method
 quic_client.QuicClient.__init__.1 parameter base_url
+quic_client.QuicClient.__init__.1 type str
 quic_client.QuicClient.__init__.2 parameter api_version
+quic_client.QuicClient.__init__.2 type str
 quic_client.QuicClient.__init__.3 parameter timeout
+quic_client.QuicClient.__init__.3 type int
 quic_client.QuicClient.__init__.4 parameter verify_ssl
+quic_client.QuicClient.__init__.4 type bool
 quic_client.QuicClient.__init__.5 parameter token
+quic_client.QuicClient.__init__.5 type Optional[str]
 quic_client.QuicClient.__init__.6 parameter headers
+quic_client.QuicClient.__init__.6 type Optional[Dict[str, str]]
 quic_client.QuicClient.__init__.7 parameter tenant_id
+quic_client.QuicClient.__init__.7 type Optional[str]
 quic_client.QuicClient.add_policy async-method
+quic_client.QuicClient.add_policy returns PolicyResponse
 quic_client.QuicClient.add_policy.1 required-parameter policy
+quic_client.QuicClient.add_policy.1 type LifecyclePolicy
 quic_client.QuicClient.add_replication_policy async-method
+quic_client.QuicClient.add_replication_policy returns PolicyResponse
 quic_client.QuicClient.add_replication_policy.1 required-parameter policy
+quic_client.QuicClient.add_replication_policy.1 type ReplicationPolicy
 quic_client.QuicClient.api_version attribute
 quic_client.QuicClient.apply_policies async-method
+quic_client.QuicClient.apply_policies returns ApplyPoliciesResponse
 quic_client.QuicClient.archive async-method
+quic_client.QuicClient.archive returns ArchiveResponse
 quic_client.QuicClient.archive.1 required-parameter key
+quic_client.QuicClient.archive.1 type str
 quic_client.QuicClient.archive.2 required-parameter destination_type
+quic_client.QuicClient.archive.2 type str
 quic_client.QuicClient.archive.3 required-parameter settings
+quic_client.QuicClient.archive.3 type Dict[str, str]
 quic_client.QuicClient.base_url attribute
 quic_client.QuicClient.client attribute
 quic_client.QuicClient.close async-method
+quic_client.QuicClient.close returns None
 quic_client.QuicClient.delete async-method
+quic_client.QuicClient.delete returns DeleteResponse
 quic_client.QuicClient.delete.1 required-parameter key
+quic_client.QuicClient.delete.1 type str
 quic_client.QuicClient.exists async-method
+quic_client.QuicClient.exists returns ExistsResponse
 quic_client.QuicClient.exists.1 required-parameter key
+quic_client.QuicClient.exists.1 type str
 quic_client.QuicClient.extra_headers attribute
 quic_client.QuicClient.get async-method
+quic_client.QuicClient.get returns tuple[bytes, Metadata]
 quic_client.QuicClient.get.1 required-parameter key
+quic_client.QuicClient.get.1 type str
 quic_client.QuicClient.get_metadata async-method
+quic_client.QuicClient.get_metadata returns Metadata
 quic_client.QuicClient.get_metadata.1 required-parameter key
+quic_client.QuicClient.get_metadata.1 type str
 quic_client.QuicClient.get_policies async-method
+quic_client.QuicClient.get_policies returns GetPoliciesResponse
 quic_client.QuicClient.get_policies.1 parameter prefix
+quic_client.QuicClient.get_policies.1 type str
 quic_client.QuicClient.get_replication_policies async-method
+quic_client.QuicClient.get_replication_policies returns GetReplicationPoliciesResponse
 quic_client.QuicClient.get_replication_policy async-method
+quic_client.QuicClient.get_replication_policy returns ReplicationPolicy
 quic_client.QuicClient.get_replication_policy.1 required-parameter policy_id
+quic_client.QuicClient.get_replication_policy.1 type str
 quic_client.QuicClient.get_replication_status async-method
+quic_client.QuicClient.get_replication_status returns GetReplicationStatusResponse
 quic_client.QuicClient.get_replication_status.1 required-parameter policy_id
+quic_client.QuicClient.get_replication_status.1 type str
 quic_client.QuicClient.get_stream async-method
+quic_client.QuicClient.get_stream returns AsyncIterator[bytes]
 quic_client.QuicClient.get_stream.1 required-parameter key
+quic_client.QuicClient.get_stream.1 type str
 quic_client.QuicClient.health async-method
+quic_client.QuicClient.health returns HealthResponse
 quic_client.QuicClient.list async-method
+quic_client.QuicClient.list returns ListResponse
 quic_client.QuicClient.list.1 parameter prefix
+quic_client.QuicClient.list.1 type str
 quic_client.QuicClient.list.2 parameter delimiter
+quic_client.QuicClient.list.2 type str
 quic_client.QuicClient.list.3 parameter max_results
+quic_client.QuicClient.list.3 type int
 quic_client.QuicClient.list.4 parameter continue_from
+quic_client.QuicClient.list.4 type Optional[str]
 quic_client.QuicClient.put async-method
+quic_client.QuicClient.put returns PutResponse
 quic_client.QuicClient.put.1 required-parameter key
+quic_client.QuicClient.put.1 type str
 quic_client.QuicClient.put.2 required-parameter data
+quic_client.QuicClient.put.2 type Union[bytes, BinaryIO]
 quic_client.QuicClient.put.3 parameter metadata
+quic_client.QuicClient.put.3 type Optional[Metadata]
 quic_client.QuicClient.put_stream async-method
+quic_client.QuicClient.put_stream returns PutResponse
 quic_client.QuicClient.put_stream.1 required-parameter key
+quic_client.QuicClient.put_stream.1 type str
 quic_client.QuicClient.put_stream.2 required-parameter data
+quic_client.QuicClient.put_stream.2 type Union[bytes, BinaryIO]
 quic_client.QuicClient.put_stream.3 parameter metadata
+quic_client.QuicClient.put_stream.3 type Optional[Metadata]
 quic_client.QuicClient.remove_policy async-method
+quic_client.QuicClient.remove_policy returns PolicyResponse
 quic_client.QuicClient.remove_policy.1 required-parameter policy_id
+quic_client.QuicClient.remove_policy.1 type str
 quic_client.QuicClient.remove_replication_policy async-method
+quic_client.QuicClient.remove_replication_policy returns PolicyResponse
 quic_client.QuicClient.remove_replication_policy.1 required-parameter policy_id
+quic_client.QuicClient.remove_replication_policy.1 type str
 quic_client.QuicClient.tenant_id attribute
 quic_client.QuicClient.timeout attribute
 quic_client.QuicClient.token attribute
 quic_client.QuicClient.trigger_replication async-method
+quic_client.QuicClient.trigger_replication returns TriggerReplicationResponse
 quic_client.QuicClient.trigger_replication.1 required-parameter opts
+quic_client.QuicClient.trigger_replication.1 type TriggerReplicationOptions
 quic_client.QuicClient.update_metadata async-method
+quic_client.QuicClient.update_metadata returns PolicyResponse
 quic_client.QuicClient.update_metadata.1 required-parameter key
+quic_client.QuicClient.update_metadata.1 type str
 quic_client.QuicClient.update_metadata.2 required-parameter metadata
+quic_client.QuicClient.update_metadata.2 type Metadata
 quic_client.QuicClient.verify_ssl attribute
 rest_client.RestClient class
 rest_client.RestClient.__enter__ method
+rest_client.RestClient.__enter__ returns RestClient
 rest_client.RestClient.__exit__ method
+rest_client.RestClient.__exit__ returns None
 rest_client.RestClient.__exit__.* arguments
+rest_client.RestClient.__exit__.* type object
 rest_client.RestClient.__init__ method
 rest_client.RestClient.__init__.1 parameter base_url
+rest_client.RestClient.__init__.1 type str
 rest_client.RestClient.__init__.2 parameter api_version
+rest_client.RestClient.__init__.2 type str
 rest_client.RestClient.__init__.3 parameter timeout
+rest_client.RestClient.__init__.3 type int
 rest_client.RestClient.__init__.4 parameter max_retries
+rest_client.RestClient.__init__.4 type int
 rest_client.RestClient.__init__.5 parameter token
+rest_client.RestClient.__init__.5 type Optional[str]
 rest_client.RestClient.__init__.6 parameter headers
+rest_client.RestClient.__init__.6 type Optional[Dict[str, str]]
 rest_client.RestClient.__init__.7 parameter tenant_id
+rest_client.RestClient.__init__.7 type Optional[str]
 rest_client.RestClient.add_policy method
+rest_client.RestClient.add_policy returns PolicyResponse
 rest_client.RestClient.add_policy.1 required-parameter policy
+rest_client.RestClient.add_policy.1 type LifecyclePolicy
 rest_client.RestClient.add_replication_policy method
+rest_client.RestClient.add_replication_policy returns PolicyResponse
 rest_client.RestClient.add_replication_policy.1 required-parameter policy
+rest_client.RestClient.add_replication_policy.1 type ReplicationPolicy
 rest_client.RestClient.api_version attribute
 rest_client.RestClient.apply_policies method
+rest_client.RestClient.apply_policies returns ApplyPoliciesResponse
 rest_client.RestClient.archive method
+rest_client.RestClient.archive returns ArchiveResponse
 rest_client.RestClient.archive.1 required-parameter key
+rest_client.RestClient.archive.1 type str
 rest_client.RestClient.archive.2 required-parameter destination_type
+rest_client.RestClient.archive.2 type str
 rest_client.RestClient.archive.3 required-parameter settings
+rest_client.RestClient.archive.3 type Dict[str, str]
 rest_client.RestClient.base_url attribute
 rest_client.RestClient.close method
+rest_client.RestClient.close returns None
 rest_client.RestClient.delete method
+rest_client.RestClient.delete returns DeleteResponse
 rest_client.RestClient.delete.1 required-parameter key
+rest_client.RestClient.delete.1 type str
 rest_client.RestClient.exists method
+rest_client.RestClient.exists returns ExistsResponse
 rest_client.RestClient.exists.1 required-parameter key
+rest_client.RestClient.exists.1 type str
 rest_client.RestClient.extra_headers attribute
 rest_client.RestClient.get method
+rest_client.RestClient.get returns tuple[bytes, Metadata]
 rest_client.RestClient.get.1 required-parameter key
+rest_client.RestClient.get.1 type str
 rest_client.RestClient.get_metadata method
+rest_client.RestClient.get_metadata returns Metadata
 rest_client.RestClient.get_metadata.1 required-parameter key
+rest_client.RestClient.get_metadata.1 type str
 rest_client.RestClient.get_policies method
+rest_client.RestClient.get_policies returns GetPoliciesResponse
 rest_client.RestClient.get_policies.1 parameter prefix
+rest_client.RestClient.get_policies.1 type str
 rest_client.RestClient.get_replication_policies method
+rest_client.RestClient.get_replication_policies returns GetReplicationPoliciesResponse
 rest_client.RestClient.get_replication_policy method
+rest_client.RestClient.get_replication_policy returns ReplicationPolicy
 rest_client.RestClient.get_replication_policy.1 required-parameter policy_id
+rest_client.RestClient.get_replication_policy.1 type str
 rest_client.RestClient.get_replication_status method
+rest_client.RestClient.get_replication_status returns GetReplicationStatusResponse
 rest_client.RestClient.get_replication_status.1 required-parameter policy_id
+rest_client.RestClient.get_replication_status.1 type str
 rest_client.RestClient.get_stream method
+rest_client.RestClient.get_stream returns Iterator[bytes]
 rest_client.RestClient.get_stream.1 required-parameter key
+rest_client.RestClient.get_stream.1 type str
 rest_client.RestClient.health method
+rest_client.RestClient.health returns HealthResponse
 rest_client.RestClient.list method
+rest_client.RestClient.list returns ListResponse
 rest_client.RestClient.list.1 parameter prefix
+rest_client.RestClient.list.1 type str
 rest_client.RestClient.list.2 parameter delimiter
+rest_client.RestClient.list.2 type str
 rest_client.RestClient.list.3 parameter max_results
+rest_client.RestClient.list.3 type int
 rest_client.RestClient.list.4 parameter continue_from
+rest_client.RestClient.list.4 type Optional[str]
 rest_client.RestClient.max_retries attribute
 rest_client.RestClient.put method
+rest_client.RestClient.put returns PutResponse
 rest_client.RestClient.put.1 required-parameter key
+rest_client.RestClient.put.1 type str
 rest_client.RestClient.put.2 required-parameter data
+rest_client.RestClient.put.2 type Union[bytes, BinaryIO]
 rest_client.RestClient.put.3 parameter metadata
+rest_client.RestClient.put.3 type Optional[Metadata]
 rest_client.RestClient.put_stream method
+rest_client.RestClient.put_stream returns PutResponse
 rest_client.RestClient.put_stream.1 required-parameter key
+rest_client.RestClient.put_stream.1 type str
 rest_client.RestClient.put_stream.2 required-parameter data
+rest_client.RestClient.put_stream.2 type Union[bytes, BinaryIO]
 rest_client.RestClient.put_stream.3 parameter metadata
+rest_client.RestClient.put_stream.3 type Optional[Metadata]
 rest_client.RestClient.put_stream.4 parameter chunk_size
+rest_client.RestClient.put_stream.4 type int
 rest_client.RestClient.remove_policy method
+rest_client.RestClient.remove_policy returns PolicyResponse
 rest_client.RestClient.remove_policy.1 required-parameter policy_id
+rest_client.RestClient.remove_policy.1 type str
 rest_client.RestClient.remove_replication_policy method
+rest_client.RestClient.remove_replication_policy returns PolicyResponse
 rest_client.RestClient.remove_replication_policy.1 required-parameter policy_id
+rest_client.RestClient.remove_replication_policy.1 type str
 rest_client.RestClient.session attribute
 rest_client.RestClient.tenant_id attribute
 rest_client.RestClient.timeout attribute
 rest_client.RestClient.token attribute
 rest_client.RestClient.trigger_replication method
+rest_client.RestClient.trigger_replication returns TriggerReplicationResponse
 rest_client.RestClient.trigger_replication.1 required-parameter opts
+rest_client.RestClient.trigger_replication.1 type TriggerReplicationOptions
 rest_client.RestClient.update_metadata method
+rest_client.RestClient.update_metadata returns PolicyResponse
 rest_client.RestClient.update_metadata.1 required-parameter key
+rest_client.RestClient.update_metadata.1 type str
 rest_client.RestClient.update_metadata.2 required-parameter metadata
+rest_client.RestClient.update_metadata.2 type Metadata
 unix_client.UnixClient class
 unix_client.UnixClient.__enter__ method
+unix_client.UnixClient.__enter__ returns UnixClient
 unix_client.UnixClient.__exit__ method
+unix_client.UnixClient.__exit__ returns None
 unix_client.UnixClient.__exit__.* arguments
+unix_client.UnixClient.__exit__.* type object
 unix_client.UnixClient.__init__ method
 unix_client.UnixClient.__init__.1 parameter socket_path
+unix_client.UnixClient.__init__.1 type str
 unix_client.UnixClient.__init__.2 parameter timeout
+unix_client.UnixClient.__init__.2 type int
 unix_client.UnixClient.add_policy method
+unix_client.UnixClient.add_policy returns PolicyResponse
 unix_client.UnixClient.add_policy.1 required-parameter policy
+unix_client.UnixClient.add_policy.1 type LifecyclePolicy
 unix_client.UnixClient.add_replication_policy method
+unix_client.UnixClient.add_replication_policy returns PolicyResponse
 unix_client.UnixClient.add_replication_policy.1 required-parameter policy
+unix_client.UnixClient.add_replication_policy.1 type ReplicationPolicy
 unix_client.UnixClient.apply_policies method
+unix_client.UnixClient.apply_policies returns ApplyPoliciesResponse
 unix_client.UnixClient.archive method
+unix_client.UnixClient.archive returns ArchiveResponse
 unix_client.UnixClient.archive.1 required-parameter key
+unix_client.UnixClient.archive.1 type str
 unix_client.UnixClient.archive.2 required-parameter destination_type
+unix_client.UnixClient.archive.2 type str
 unix_client.UnixClient.archive.3 required-parameter settings
+unix_client.UnixClient.archive.3 type Dict[str, str]
 unix_client.UnixClient.close method
+unix_client.UnixClient.close returns None
 unix_client.UnixClient.delete method
+unix_client.UnixClient.delete returns DeleteResponse
 unix_client.UnixClient.delete.1 required-parameter key
+unix_client.UnixClient.delete.1 type str
 unix_client.UnixClient.exists method
+unix_client.UnixClient.exists returns ExistsResponse
 unix_client.UnixClient.exists.1 required-parameter key
+unix_client.UnixClient.exists.1 type str
 unix_client.UnixClient.get method
+unix_client.UnixClient.get returns tuple[bytes, Metadata]
 unix_client.UnixClient.get.1 required-parameter key
+unix_client.UnixClient.get.1 type str
 unix_client.UnixClient.get_metadata method
+unix_client.UnixClient.get_metadata returns Metadata
 unix_client.UnixClient.get_metadata.1 required-parameter key
+unix_client.UnixClient.get_metadata.1 type str
 unix_client.UnixClient.get_policies method
+unix_client.UnixClient.get_policies returns GetPoliciesResponse
 unix_client.UnixClient.get_policies.1 parameter prefix
+unix_client.UnixClient.get_policies.1 type str
 unix_client.UnixClient.get_replication_policies method
+unix_client.UnixClient.get_replication_policies returns GetReplicationPoliciesResponse
 unix_client.UnixClient.get_replication_policy method
+unix_client.UnixClient.get_replication_policy returns ReplicationPolicy
 unix_client.UnixClient.get_replication_policy.1 required-parameter policy_id
+unix_client.UnixClient.get_replication_policy.1 type str
 unix_client.UnixClient.get_replication_status method
+unix_client.UnixClient.get_replication_status returns GetReplicationStatusResponse
 unix_client.UnixClient.get_replication_status.1 required-parameter policy_id
+unix_client.UnixClient.get_replication_status.1 type str
 unix_client.UnixClient.get_stream method
+unix_client.UnixClient.get_stream returns Iterator[bytes]
 unix_client.UnixClient.get_stream.1 required-parameter key
+unix_client.UnixClient.get_stream.1 type str
 unix_client.UnixClient.health method
+unix_client.UnixClient.health returns HealthResponse
 unix_client.UnixClient.list method
+unix_client.UnixClient.list returns ListResponse
 unix_client.UnixClient.list.1 parameter prefix
+unix_client.UnixClient.list.1 type str
 unix_client.UnixClient.list.2 parameter delimiter
+unix_client.UnixClient.list.2 type str
 unix_client.UnixClient.list.3 parameter max_results
+unix_client.UnixClient.list.3 type int
 unix_client.UnixClient.list.4 parameter continue_from
+unix_client.UnixClient.list.4 type Optional[str]
 unix_client.UnixClient.put method
+unix_client.UnixClient.put returns PutResponse
 unix_client.UnixClient.put.1 required-parameter key
+unix_client.UnixClient.put.1 type str
 unix_client.UnixClient.put.2 required-parameter data
+unix_client.UnixClient.put.2 type Union[bytes, BinaryIO]
 unix_client.UnixClient.put.3 parameter metadata
+unix_client.UnixClient.put.3 type Optional[Metadata]
 unix_client.UnixClient.put_stream method
+unix_client.UnixClient.put_stream returns PutResponse
 unix_client.UnixClient.put_stream.1 required-parameter key
+unix_client.UnixClient.put_stream.1 type str
 unix_client.UnixClient.put_stream.2 required-parameter data
+unix_client.UnixClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
 unix_client.UnixClient.put_stream.3 parameter metadata
+unix_client.UnixClient.put_stream.3 type Optional[Metadata]
 unix_client.UnixClient.remove_policy method
+unix_client.UnixClient.remove_policy returns PolicyResponse
 unix_client.UnixClient.remove_policy.1 required-parameter policy_id
+unix_client.UnixClient.remove_policy.1 type str
 unix_client.UnixClient.remove_replication_policy method
+unix_client.UnixClient.remove_replication_policy returns PolicyResponse
 unix_client.UnixClient.remove_replication_policy.1 required-parameter policy_id
+unix_client.UnixClient.remove_replication_policy.1 type str
 unix_client.UnixClient.socket_path attribute
 unix_client.UnixClient.timeout attribute
 unix_client.UnixClient.trigger_replication method
+unix_client.UnixClient.trigger_replication returns TriggerReplicationResponse
 unix_client.UnixClient.trigger_replication.1 required-parameter opts
+unix_client.UnixClient.trigger_replication.1 type TriggerReplicationOptions
 unix_client.UnixClient.update_metadata method
+unix_client.UnixClient.update_metadata returns PolicyResponse
 unix_client.UnixClient.update_metadata.1 required-parameter key
+unix_client.UnixClient.update_metadata.1 type str
 unix_client.UnixClient.update_metadata.2 required-parameter metadata
+unix_client.UnixClient.update_metadata.2 type Metadata
