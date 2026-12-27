@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -124,7 +125,8 @@ func TestS3_CopyMultipart_TooLargeStartsNothing(t *testing.T) {
 	f := &selfCopyFake{}
 	st := &S3{svc: f, bucket: "bucket-one"}
 	in := &s3.CopyObjectInput{Bucket: aws.String("bucket-one"), Key: aws.String("big"), CopySource: aws.String("bucket-one/big")}
-	err := st.copyMultipart(context.Background(), in, maxObjectSize+1, aws.String(`"read"`))
+	err := st.copyMultipart(context.Background(), in,
+		&s3.HeadObjectOutput{ContentLength: aws.Int64(maxObjectSize + 1), ETag: aws.String(`"read"`)})
 	if !errors.Is(err, errObjectTooLarge) || !errors.Is(err, common.ErrInvalidArgument) {
 		t.Errorf("err = %v, want errObjectTooLarge", err)
 	}
@@ -204,6 +206,9 @@ type racedFake struct {
 
 func (f *racedFake) UploadPartCopy(ctx context.Context, in *s3.UploadPartCopyInput, opts ...func(*s3.Options)) (*s3.UploadPartCopyOutput, error) {
 	if len(f.parts) == 0 {
+		// The first answer stays as the client got it.
+		head := *f.headObjectOutput
+		f.headObjectOutput = &head
 		f.race(f.taggedFake)
 	}
 	return f.taggedFake.UploadPartCopy(ctx, in, opts...)
@@ -233,6 +238,18 @@ func TestS3_CopyMultipart_ChangedMeanwhile(t *testing.T) {
 		{"encryption changed", func(f *taggedFake) {
 			f.headObjectOutput.ServerSideEncryption = types.ServerSideEncryptionAwsKms
 			f.headObjectOutput.SSEKMSKeyId = aws.String("key-2")
+		}, ErrObjectChanged},
+		// None of these changes the ETag.
+		{"storage class", func(f *taggedFake) { f.headObjectOutput.StorageClass = types.StorageClassStandardIa }, ErrObjectChanged},
+		{"user metadata", func(f *taggedFake) { f.headObjectOutput.Metadata = map[string]string{"owner": "other"} }, ErrObjectChanged},
+		{"content type", func(f *taggedFake) { f.headObjectOutput.ContentType = aws.String("text/html") }, ErrObjectChanged},
+		{"content encoding", func(f *taggedFake) { f.headObjectOutput.ContentEncoding = aws.String("gzip") }, ErrObjectChanged},
+		{"version", func(f *taggedFake) { f.headObjectOutput.VersionId = aws.String("v2") }, ErrObjectChanged},
+		{"written again", func(f *taggedFake) { f.headObjectOutput.LastModified = aws.Time(time.Unix(2, 0)) }, ErrObjectChanged},
+		{"legal hold", func(f *taggedFake) { f.headObjectOutput.ObjectLockLegalHoldStatus = types.ObjectLockLegalHoldStatusOn }, ErrObjectChanged},
+		{"retention", func(f *taggedFake) {
+			f.headObjectOutput.ObjectLockMode = types.ObjectLockModeCompliance
+			f.headObjectOutput.ObjectLockRetainUntilDate = aws.Time(time.Now().Add(time.Hour))
 		}, ErrObjectChanged},
 		{"tags not readable", func(f *taggedFake) { f.tagErr = denied }, denied},
 		{"annotations not readable", func(f *taggedFake) { f.annotationErr = denied }, denied},

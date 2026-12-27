@@ -587,29 +587,30 @@ var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the sourc
 
 // copyMultipart copies the size-byte object named by in.CopySource onto
 // in.Key as a multipart upload of UploadPartCopy ranges, carrying the
-// metadata, content headers and storage class in names. etag is the ETag of
-// the source version that was measured. It pins every part copy, so the parts
-// never mix two versions, and the completion, so an object written over the
-// source in the meantime fails the copy and is kept. Without an etag nothing is
-// sent and errNoSourceETag is returned. Any failure after the upload is
-// created, a refused completion (412 or 409) included, aborts it, bounded by
-// the abort timeout.
+// metadata, content headers and storage class in names. head is the answer that
+// described the source. Its ETag pins every part copy, so the parts never mix
+// two versions, and the completion, so an object written over the source in the
+// meantime fails the copy and is kept. Without an ETag nothing is sent and
+// errNoSourceETag is returned. Any failure after the upload is created, a refused
+// completion (412 or 409) included, aborts it, bounded by the abort timeout.
 //
-// The upload names the encryption of the source, and a source whose encryption
-// it cannot name is refused before the upload is created.
+// The upload names the encryption and the Object Lock settings of the source. A
+// source whose encryption it cannot name, or whose lock cannot be read, is
+// refused before the upload is created.
 //
 // The object's tags are read first and carried by the upload. An upload cannot
 // carry annotations, so an object that has any is refused with an error that
 // wraps common.ErrNotSupported. A failure to read either stops the copy before
 // the upload is created.
 //
-// A change of the tags, the annotations or the encryption does not change the
-// ETag, so all three are read again directly before the completion, and a change
-// aborts the upload with ErrObjectChanged. S3 has no condition on them: a change
-// made between that second read and the end of the completion is not detected
-// and is lost.
-func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int64, etag *string) error {
-	key := aws.ToString(in.Key)
+// A write can keep the ETag, so the object is read again directly before the
+// completion, see unchanged, and a change aborts the upload with
+// ErrObjectChanged. S3 has no condition on anything but the ETag: a change that
+// keeps it, made between that second read and the end of the completion, is not
+// detected and is lost.
+func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3.HeadObjectOutput) error {
+	start := time.Now()
+	key, size, etag := aws.ToString(in.Key), aws.ToInt64(head.ContentLength), head.ETag
 	if aws.ToString(etag) == "" {
 		return fmt.Errorf("%w: %s", errNoSourceETag, key)
 	}
@@ -628,17 +629,28 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 	if annotated {
 		return fmt.Errorf("%w: %s has annotations and is over 5 GiB, and a multipart copy cannot keep them", common.ErrNotSupported, key)
 	}
-	create := &s3.CreateMultipartUploadInput{
-		Bucket:          in.Bucket,
-		Key:             in.Key,
-		ContentType:     in.ContentType,
-		ContentEncoding: in.ContentEncoding,
-		Metadata:        in.Metadata,
-		StorageClass:    in.StorageClass,
-		Tagging:         tagging,
-	}
-	if err := s.keepEncryption(ctx, create, etag); err != nil {
+	sse, err := encryptionOf(head, key, "multipart copy")
+	if err != nil {
 		return err
+	}
+	lock, err := s.objectLock(ctx, in.Bucket, in.Key, head, start)
+	if err != nil {
+		return err
+	}
+	create := &s3.CreateMultipartUploadInput{
+		Bucket:                    in.Bucket,
+		Key:                       in.Key,
+		ContentType:               in.ContentType,
+		ContentEncoding:           in.ContentEncoding,
+		Metadata:                  in.Metadata,
+		StorageClass:              in.StorageClass,
+		Tagging:                   tagging,
+		ServerSideEncryption:      sse.algorithm,
+		SSEKMSKeyId:               sse.kmsKeyID,
+		BucketKeyEnabled:          sse.bucketKey,
+		ObjectLockMode:            lock.mode,
+		ObjectLockRetainUntilDate: lock.until,
+		ObjectLockLegalHoldStatus: lock.hold,
 	}
 	out, err := s.svc.CreateMultipartUpload(ctx, create)
 	if err != nil {
@@ -678,7 +690,7 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 	}
 	// Nothing may come between this check and the completion: S3 does not guard
 	// the time that remains.
-	if err := s.unchanged(ctx, create, etag); err != nil {
+	if err := s.unchanged(ctx, in, sourceState{head: head, tagging: tagging, lock: lock, start: start}); err != nil {
 		return fail(err)
 	}
 	_, err = s.svc.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
@@ -707,58 +719,77 @@ func changedError(err error) error {
 	return err
 }
 
-// unchanged returns ErrObjectChanged when the object no longer has the tags and
-// the encryption that create names, or has annotations now. None of these
-// changes the ETag.
-func (s *S3) unchanged(ctx context.Context, create *s3.CreateMultipartUploadInput, etag *string) error {
-	key := aws.ToString(create.Key)
-	now := &s3.CreateMultipartUploadInput{Bucket: create.Bucket, Key: create.Key}
-	if err := s.keepEncryption(ctx, now, etag); err != nil {
-		return err
-	}
-	if now.ServerSideEncryption != create.ServerSideEncryption ||
-		aws.ToString(now.SSEKMSKeyId) != aws.ToString(create.SSEKMSKeyId) ||
-		aws.ToBool(now.BucketKeyEnabled) != aws.ToBool(create.BucketKeyEnabled) {
-		return fmt.Errorf("%w: %s has other encryption now", ErrObjectChanged, key)
-	}
-	annotated, err := s.hasAnnotations(ctx, create.Bucket, create.Key)
+// sourceState is what a multipart copy read of its source.
+type sourceState struct {
+	head    *s3.HeadObjectOutput
+	tagging *string
+	lock    objectLock
+	start   time.Time // time that lock is relative to
+}
+
+// unchanged returns ErrObjectChanged when the object that in copies is no longer
+// as was describes it: another version, written again, or with other metadata,
+// storage class, encryption, tags or Object Lock settings, or with annotations.
+// All of these can change while the ETag stays.
+func (s *S3) unchanged(ctx context.Context, in *s3.CopyObjectInput, was sourceState) error {
+	key := aws.ToString(in.Key)
+	annotated, err := s.hasAnnotations(ctx, in.Bucket, in.Key)
 	if err != nil {
 		return err
 	}
 	if annotated {
 		return fmt.Errorf("%w: %s has annotations now", ErrObjectChanged, key)
 	}
-	tagging, err := s.objectTagging(ctx, create.Bucket, create.Key)
+	tagging, err := s.objectTagging(ctx, in.Bucket, in.Key)
 	if err != nil {
 		return err
 	}
-	if aws.ToString(tagging) != aws.ToString(create.Tagging) {
+	if aws.ToString(tagging) != aws.ToString(was.tagging) {
 		return fmt.Errorf("%w: %s has other tags now", ErrObjectChanged, key)
+	}
+	// HEAD comes after the tags: it also shows a write that brought its own.
+	now, err := s.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: in.Bucket, Key: in.Key, IfMatch: was.head.ETag})
+	if err != nil {
+		return fmt.Errorf("s3: read the object again: %w", changedError(objectError(err, key)))
+	}
+	if what := headChange(was.head, now); what != "" {
+		return fmt.Errorf("%w: %s has another %s now", ErrObjectChanged, key, what)
+	}
+	lock, err := s.objectLock(ctx, in.Bucket, in.Key, now, was.start)
+	if err != nil {
+		return err
+	}
+	if !lock.equal(was.lock) {
+		return fmt.Errorf("%w: %s has other Object Lock settings now", ErrObjectChanged, key)
 	}
 	return nil
 }
 
-// keepEncryption sets on create the server-side encryption of the version of
-// the object that etag names: algorithm, KMS key and bucket key. A request that
-// leaves them out gets the default of the bucket, which may be another key.
-// Encryption that the upload cannot repeat is an error that wraps
-// common.ErrNotSupported. S3 does not report a KMS encryption context, so a
-// context of the caller's own is not kept.
-func (s *S3) keepEncryption(ctx context.Context, create *s3.CreateMultipartUploadInput, etag *string) error {
-	key := aws.ToString(create.Key)
-	head, err := s.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: create.Bucket, Key: create.Key, IfMatch: etag})
-	if err != nil {
-		return fmt.Errorf("s3: read the object encryption: %w", changedError(objectError(err, key)))
+// headChange names the first difference between two HEAD answers for an object,
+// or is empty when they describe the same one.
+func headChange(was, now *s3.HeadObjectOutput) string {
+	switch {
+	case aws.ToString(now.ETag) != aws.ToString(was.ETag):
+		return "ETag"
+	case aws.ToString(now.VersionId) != aws.ToString(was.VersionId):
+		return "version"
+	case !maps.Equal(now.Metadata, was.Metadata):
+		return "user metadata"
+	case aws.ToString(now.ContentType) != aws.ToString(was.ContentType):
+		return "content type"
+	case aws.ToString(now.ContentEncoding) != aws.ToString(was.ContentEncoding):
+		return "content encoding"
+	case now.StorageClass != was.StorageClass:
+		return "storage class"
+	case now.ServerSideEncryption != was.ServerSideEncryption,
+		aws.ToString(now.SSEKMSKeyId) != aws.ToString(was.SSEKMSKeyId),
+		aws.ToBool(now.BucketKeyEnabled) != aws.ToBool(was.BucketKeyEnabled),
+		aws.ToString(now.SSECustomerAlgorithm) != aws.ToString(was.SSECustomerAlgorithm):
+		return "encryption"
+	case !aws.ToTime(now.LastModified).Equal(aws.ToTime(was.LastModified)):
+		return "modification time"
 	}
-	if head == nil {
-		return nil
-	}
-	sse, err := encryptionOf(head, key, "multipart copy")
-	if err != nil {
-		return err
-	}
-	create.ServerSideEncryption, create.SSEKMSKeyId, create.BucketKeyEnabled = sse.algorithm, sse.kmsKeyID, sse.bucketKey
-	return nil
+	return ""
 }
 
 // sseSettings is the server-side encryption that a copy of an object names.
