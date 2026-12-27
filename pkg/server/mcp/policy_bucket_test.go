@@ -46,12 +46,19 @@ func TestPolicyRequests_RefuseBucket(t *testing.T) {
 		{"objstore_remove_policy", `{"id":"p","bucket":"photos"}`},
 		{"objstore_get_policies", `{"bucket":"photos"}`},
 		{"objstore_apply_policies", `{"bucket":"photos"}`},
+		// A decoded map would keep only the last bucket.
+		{"objstore_add_policy", `{"id":"new","prefix":"","retention_seconds":60,"action":"delete","bucket":"photos","bucket":""}`},
+		{"objstore_remove_policy", `{"id":"p","bucket":"photos","bucket":null}`},
+		{"objstore_get_policies", `{"bucket":"photos","bucket":""}`},
+		{"objstore_apply_policies", `{"bucket":"photos","bucket":""}`},
+		{"objstore_apply_policies", `{"bucket":"photos","bucket":null}`},
+		{"objstore_apply_policies", `{"bucket":"photos","bucket":""},"arguments":{}`},
+		{"objstore_apply_policies", `{},"arguments":{"bucket":"photos","bucket":""}`},
+		{"objstore_apply_policies", `{"bucket":"photos"},"arguments":null`},
 	} {
-		var args map[string]any
-		if err := json.Unmarshal([]byte(tc.params), &args); err != nil {
-			t.Fatal(err)
-		}
-		err := callTool(t, handler, tc.method, args)
+		// The params go in as raw JSON: a map holds no repeated name.
+		params := json.RawMessage(`{"name":"` + tc.method + `","arguments":` + tc.params + `}`)
+		_, err := handler.handleToolsCall(context.Background(), &params)
 		var rpcErr *jsonrpc2.Error
 		if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeInvalidParams || !strings.Contains(rpcErr.Message, "bucket") {
 			t.Errorf("%s %s: %v, want invalid params naming the bucket", tc.method, tc.params, err)
@@ -62,5 +69,24 @@ func TestPolicyRequests_RefuseBucket(t *testing.T) {
 	}
 	if found, err := storage.Exists(context.Background(), "a/1"); err != nil || !found {
 		t.Errorf("a/1 exists = %v, %v, want it kept", found, err)
+	}
+}
+
+// TestToolsCall_AcceptsEmptyBucket: a single empty or null bucket names none,
+// absent arguments are accepted, and the other tools keep their own rules for a
+// bucket.
+func TestToolsCall_AcceptsEmptyBucket(t *testing.T) {
+	handler := NewRPCHandler(createTestServer(t, memory.New(), ModeStdio))
+	for _, raw := range []string{
+		`{"name":"objstore_get_policies"}`,
+		`{"name":"objstore_get_policies","arguments":null}`,
+		`{"name":"objstore_get_policies","arguments":{"bucket":""}}`,
+		`{"name":"objstore_apply_policies","arguments":{"bucket":null}}`,
+		`{"name":"objstore_list","arguments":{"bucket":"","bucket":""}}`,
+	} {
+		params := json.RawMessage(raw)
+		if _, err := handler.handleToolsCall(context.Background(), &params); err != nil {
+			t.Errorf("%s: %v, want no error", raw, err)
+		}
 	}
 }
