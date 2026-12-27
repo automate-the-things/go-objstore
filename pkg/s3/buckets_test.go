@@ -60,6 +60,7 @@ type fakeUpload struct {
 	ctype     *string
 	cenc      *string
 	parts     map[int]fakePart
+	sums      bool // created with a checksum algorithm
 }
 
 type fakeBucket struct {
@@ -307,11 +308,21 @@ func (f *fakeS3) CreateMultipartUpload(ctx context.Context, in *s3.CreateMultipa
 	b.uploads[id] = &fakeUpload{
 		key: aws.ToString(in.Key), initiated: time.Now(), meta: in.Metadata,
 		ctype: in.ContentType, cenc: in.ContentEncoding, parts: map[int]fakePart{},
+		sums: in.ChecksumAlgorithm != "",
 	}
 	return &s3.CreateMultipartUploadOutput{UploadId: aws.String(id)}, nil
 }
 
-func (f *fakeS3) UploadPart(ctx context.Context, in *s3.UploadPartInput, _ ...func(*s3.Options)) (*s3.UploadPartOutput, error) {
+// Options gives the checksum policy of a client for AWS.
+func (f *fakeS3) Options() s3.Options {
+	return s3.Options{RequestChecksumCalculation: aws.RequestChecksumCalculationWhenSupported}
+}
+
+func (f *fakeS3) UploadPart(ctx context.Context, in *s3.UploadPartInput, optFns ...func(*s3.Options)) (*s3.UploadPartOutput, error) {
+	opts := f.Options()
+	for _, fn := range optFns {
+		fn(&opts)
+	}
 	data, err := io.ReadAll(in.Body)
 	defer f.mu.Unlock()
 	opErr := f.begin(ctx, "UploadPart")
@@ -332,6 +343,10 @@ func (f *fakeS3) UploadPart(ctx context.Context, in *s3.UploadPartInput, _ ...fu
 	u, ok := b.uploads[aws.ToString(in.UploadId)]
 	if !ok || u.key != aws.ToString(in.Key) {
 		return nil, awsErr(codeNoSuchUpload)
+	}
+	// S3 wants the checksum algorithm of the upload on each of its parts.
+	if sendsChecksum(opts) != u.sums {
+		return nil, awsErr("InvalidRequest")
 	}
 	etag := etagOf(data)
 	u.parts[int(aws.ToInt32(in.PartNumber))] = fakePart{data: data, etag: etag}
@@ -359,6 +374,11 @@ func (f *fakeS3) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMul
 		n := aws.ToInt32(p.PartNumber)
 		if n <= prev {
 			return nil, awsErr("InvalidPartOrder")
+		}
+		// An upload with a checksum algorithm takes only the parts 1, 2, 3
+		// and so on.
+		if u.sums && int(n) != i+1 {
+			return nil, awsErr("InternalError")
 		}
 		prev = n
 		stored, ok := u.parts[int(n)]
