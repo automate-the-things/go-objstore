@@ -392,7 +392,7 @@ func (w *svcWriter) Close() error {
 	return nil
 }
 
-func (o *svcObject) NewWriter(ctx context.Context) io.WriteCloser {
+func (o *svcObject) NewWriter(ctx context.Context, _ *storage.ObjectAttrs) io.WriteCloser {
 	return &svcWriter{ctx: ctx, o: o}
 }
 

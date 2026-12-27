@@ -46,7 +46,7 @@ func TestDefaultFunctions_Compile(t *testing.T) {
 
 	// Test that we can stub and restore them
 	oldUp := azureUploadFn
-	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL) error {
+	azureUploadFn = func(context.Context, io.Reader, azblob.BlockBlobURL, azblob.BlobHTTPHeaders, map[string]string) error {
 		return nil
 	}
 	azureUploadFn = oldUp

@@ -266,7 +266,7 @@ func (a *Azure) writeBlob(ctx context.Context, name string, v any) error {
 	if err != nil {
 		return err
 	}
-	return a.container.NewBlockBlob(name).UploadFromReader(ctx, bytes.NewReader(raw))
+	return a.container.NewBlockBlob(name).UploadFromReader(ctx, bytes.NewReader(raw), azblob.BlobHTTPHeaders{}, nil)
 }
 
 // readBlob loads a small blob into v; a missing blob is common.ErrKeyNotFound.

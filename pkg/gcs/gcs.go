@@ -44,7 +44,9 @@ const (
 
 // Small internal interfaces to enable unit tests without real GCS.
 type gcsObject interface {
-	NewWriter(ctx context.Context) io.WriteCloser
+	// NewWriter replaces the object. A non-nil attrs sets its content type,
+	// content encoding and custom metadata.
+	NewWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	Attrs(ctx context.Context) (*storage.ObjectAttrs, error)
@@ -90,8 +92,19 @@ func (i iteratorWrapper) Next() (*storage.ObjectAttrs, error) {
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	gcsNewWriterFn    = func(o *storage.ObjectHandle, ctx context.Context) io.WriteCloser { w := o.NewWriter(ctx); return w }
-	gcsNewReaderFn    = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) { return o.NewReader(ctx) }
+	gcsNewWriterFn = func(o *storage.ObjectHandle, ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+		w := o.NewWriter(ctx)
+		if attrs != nil {
+			w.ContentType, w.ContentEncoding, w.Metadata = attrs.ContentType, attrs.ContentEncoding, attrs.Metadata
+		}
+		return w
+	}
+	// The bytes come back as they are stored: an object with the content
+	// encoding gzip is not decompressed, and one that holds ciphertext could
+	// not be.
+	gcsNewReaderFn = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) {
+		return o.ReadCompressed(true).NewReader(ctx)
+	}
 	gcsDeleteFn       = func(o *storage.ObjectHandle, ctx context.Context) error { return o.Delete(ctx) }
 	gcsAttrsFn        = func(o *storage.ObjectHandle, ctx context.Context) (*storage.ObjectAttrs, error) { return o.Attrs(ctx) }
 	gcsUpdateObjectFn = func(o *storage.ObjectHandle, ctx context.Context, uattrs storage.ObjectAttrsToUpdate) (*storage.ObjectAttrs, error) {
@@ -103,8 +116,8 @@ var (
 	}
 )
 
-func (o objectWrapper) NewWriter(ctx context.Context) io.WriteCloser {
-	return gcsNewWriterFn(o.ObjectHandle, ctx)
+func (o objectWrapper) NewWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+	return gcsNewWriterFn(o.ObjectHandle, ctx, attrs)
 }
 func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
@@ -191,7 +204,7 @@ func (g *GCS) Put(key string, data io.Reader) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(context.Background())
+	w := g.client.Bucket(g.bucket).Object(key).NewWriter(context.Background(), nil)
 	if _, err := io.Copy(w, data); err != nil {
 		// Close the writer to release resources; ignore the close error since
 		// the copy error is the primary failure.

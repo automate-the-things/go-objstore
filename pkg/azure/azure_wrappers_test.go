@@ -28,7 +28,9 @@ import (
 func TestAzure_Wrappers_Coverage(t *testing.T) {
 	// Stub wrapper functions to avoid network
 	oldUp, oldDn, oldDel := azureUploadFn, azureDownloadFn, azureDeleteFn
-	azureUploadFn = func(_ context.Context, _ io.Reader, _ azblob.BlockBlobURL) error { return nil }
+	azureUploadFn = func(context.Context, io.Reader, azblob.BlockBlobURL, azblob.BlobHTTPHeaders, map[string]string) error {
+		return nil
+	}
 	azureDownloadFn = func(_ context.Context, _ azblob.BlockBlobURL) (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewBufferString("ok")), nil
 	}
@@ -40,7 +42,7 @@ func TestAzure_Wrappers_Coverage(t *testing.T) {
 	cw := containerWrapper{azblob.NewContainerURL(*u, azblob.NewPipeline(azblob.NewAnonymousCredential(), azblob.PipelineOptions{}))}
 	bw := cw.NewBlockBlob("k").(blobWrapper)
 
-	if err := bw.UploadFromReader(nil, bytes.NewBufferString("d")); err != nil {
+	if err := bw.UploadFromReader(nil, bytes.NewBufferString("d"), azblob.BlobHTTPHeaders{}, nil); err != nil {
 		t.Fatalf("upload stubbed err: %v", err)
 	}
 	rc, err := bw.NewReader(nil)

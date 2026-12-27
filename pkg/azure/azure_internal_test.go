@@ -43,7 +43,7 @@ func TestAzure_FunctionVariables(t *testing.T) {
 
 		// Call the function variable
 		// This will likely fail with network error, but that's okay - we're just covering the code
-		_ = azureUploadFn(context.Background(), strings.NewReader("test"), blobURL)
+		_ = azureUploadFn(context.Background(), strings.NewReader("test"), blobURL, azblob.BlobHTTPHeaders{}, nil)
 	})
 
 	t.Run("azureDownloadFn", func(t *testing.T) {
@@ -118,7 +118,7 @@ func TestAzure_WrapperMethods(t *testing.T) {
 	blobWrap := blobWrapper{blobURL}
 
 	// These will all fail with network errors, but cover the code paths
-	_ = blobWrap.UploadFromReader(context.Background(), strings.NewReader("test"))
+	_ = blobWrap.UploadFromReader(context.Background(), strings.NewReader("test"), azblob.BlobHTTPHeaders{}, nil)
 	_, _ = blobWrap.NewReader(context.Background())
 	_ = blobWrap.Delete(context.Background())
 }
