@@ -31,16 +31,6 @@ import (
 // over the limit of the server is refused and changes nothing.
 func TestPolicyRequests_RefuseBadBody(t *testing.T) {
 	const limit = 256
-	handler, storage := setupTestHandler(t)
-	handler.maxRequestBodySize = limit
-	if err := storage.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "a/", Retention: time.Nanosecond, Action: "delete"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := storage.PutWithContext(context.Background(), "a/1", strings.NewReader("x")); err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(2 * time.Millisecond)
-
 	const add = `{"id":"new","prefix":"","retention_seconds":60,"action":"delete"}`
 	padding := strings.Repeat(" ", limit)
 	broken := func() io.Reader {
@@ -66,17 +56,28 @@ func TestPolicyRequests_RefuseBadBody(t *testing.T) {
 			{"too large", strings.NewReader(route.valid + padding), http.StatusRequestEntityTooLarge},
 			{"too large without a length", chunked(route.valid + padding), http.StatusRequestEntityTooLarge},
 		} {
-			w := httptest.NewRecorder()
-			handler.ServeHTTP(w, httptest.NewRequest(route.method, route.path, tc.body))
-			if w.Code != tc.want {
-				t.Errorf("%s %s, %s: status %d, body %s, want %d", route.method, route.path, tc.name, w.Code, w.Body, tc.want)
-			}
-			if got, err := storage.GetPolicies(); err != nil || len(got) != 1 || got[0].ID != "p" {
-				t.Fatalf("%s %s, %s: policies = %+v, %v, want p alone", route.method, route.path, tc.name, got, err)
-			}
-			if found, err := storage.Exists(context.Background(), "a/1"); err != nil || !found {
-				t.Fatalf("%s %s, %s: a/1 exists = %v, %v, want it kept", route.method, route.path, tc.name, found, err)
-			}
+			t.Run(route.method+" "+route.path+" "+tc.name, func(t *testing.T) {
+				handler, storage := setupTestHandler(t)
+				handler.maxRequestBodySize = limit
+				if err := storage.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "a/", Retention: time.Nanosecond, Action: "delete"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := storage.PutWithContext(context.Background(), "a/1", strings.NewReader("x")); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(2 * time.Millisecond)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(route.method, route.path, tc.body))
+				if w.Code != tc.want {
+					t.Errorf("status %d, body %s, want %d", w.Code, w.Body, tc.want)
+				}
+				if got, err := storage.GetPolicies(); err != nil || len(got) != 1 || got[0].ID != "p" {
+					t.Errorf("policies = %+v, %v, want p alone", got, err)
+				}
+				if found, err := storage.Exists(context.Background(), "a/1"); err != nil || !found {
+					t.Errorf("a/1 exists = %v, %v, want it kept", found, err)
+				}
+			})
 		}
 	}
 }
