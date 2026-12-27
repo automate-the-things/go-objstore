@@ -56,10 +56,10 @@ To run policies on a schedule with the server binaries, trigger them from a sche
 | Field | Meaning |
 |---|---|
 | `id` | Required. Adding a policy with an existing ID replaces it. |
-| `source_backend`, `destination_backend` | `local`, `s3`, `gcs` or `azure`. The program must be built with the backend's tag. `local` needs `replication.allow_client_local_backends` ([Server configuration](../servers/README.md)). |
+| `source_backend`, `destination_backend` | `local`, `s3`, `gcs` or `azure`. The program must be built with the backend's tag (`awss3`, `gcpstorage`, `azureblob`); a sync of a policy whose backend is not in the build fails. `memory` is accepted but not useful: each sync opens a new, empty store. `local` needs `replication.allow_client_local_backends` ([Server configuration](../servers/README.md)). |
 | `source_settings`, `destination_settings` | Settings of each backend, such as `path`, `bucket` and `region` ([Storage backends](../backends/user.md)). Do not put credentials here; adding a policy that has them is refused. |
 | `source_prefix` | Replicate only keys under this prefix. Empty means every key. |
-| `check_interval` | Required and positive over REST and QUIC. Stored and returned, but no scheduler reads it. REST names it `check_interval_seconds`. |
+| `check_interval` | Required and positive over REST, QUIC and MCP. Stored and returned, but no scheduler reads it. The value is in seconds over every server interface; REST and gRPC name it `check_interval_seconds`. In Go and in the policy file it is a `time.Duration` (nanoseconds). |
 | `enabled` | A sync of all policies skips a disabled policy. Triggering a disabled policy by its ID runs it. |
 | `replication_mode` | `transparent` (default) or `opaque` ([Encryption](#encryption)). |
 | `encryption` | Optional ([Encryption](#encryption)). |
@@ -82,9 +82,18 @@ Two consequences:
 
 ## Sync
 
-A sync copies objects one at a time. A parallel sync uses a pool of workers, 4 by default. REST, QUIC and the Go API can request one; gRPC cannot. In Go, `SyncAllParallel(ctx, workerCount)` syncs every enabled policy this way; a `workerCount` of 0 or less selects the default.
+A sync copies objects one at a time. A parallel sync uses a pool of workers, 4 by default. REST, QUIC and the Go API can request one; gRPC, MCP and the Unix socket cannot. In Go, `SyncAllParallel(ctx, workerCount)` syncs every enabled policy this way; a `workerCount` of 0 or less selects the default.
 
 An object that fails is counted, its error is added to the result, and the sync continues with the next object. The next sync tries it again.
+
+The servers run a triggered sync inside the request, so a long sync meets the time limits of the interface:
+
+| Interface | Limit |
+|---|---|
+| REST, MCP over HTTP | 60 seconds to write the response. The client gets no result from a sync that takes longer. |
+| QUIC | `-writetimeout`, 30 seconds by default. A sequential sync is cancelled at the limit; the objects that are left count as failed. |
+
+Use gRPC for a sync that can take longer. Cancelling the request or its context stops a sequential sync. A parallel sync that has started to copy runs to the end.
 
 ## Interfaces
 
@@ -95,8 +104,9 @@ Every server interface needs the `admin` role for replication when authenticatio
 | gRPC | All operations. The `parallel` request field has no effect. |
 | REST | All operations, under `/api/v1/replication` ([Servers: API](../servers/api.md#capabilities-by-transport)). |
 | QUIC | All operations, under `/replication`. `check_interval` is in seconds. |
-| MCP | The replication tools in [Servers: API](../servers/api.md#capabilities-by-transport). |
-| CLI | Use `--server-protocol grpc`. `--mode`, `--backend-key`, `--source-dek` and `--dest-dek` are not sent over gRPC. Over REST and QUIC the CLI does not read or write the replication messages of the server correctly. The verbs are in [CLI usage](../cli/cli.md#replication). |
+| MCP | The replication tools in [Servers: API](../servers/api.md#capabilities-by-transport). A trigger takes only `policy_id`; it cannot request a parallel sync. |
+| Unix socket | Lists, reads, removes and triggers policies and reads their status. A policy added here cannot be synced, because the request has no source backend, source settings or mode. Add the policy over another interface. |
+| CLI | Use `--server-protocol grpc`. `--mode`, `--backend-key`, `--source-dek` and `--dest-dek` are not sent over gRPC, and `list` and `get` show an empty mode. `trigger` prints how many objects failed, but not the error of each object. Over REST and QUIC the CLI does not read or write the replication messages of the server correctly. The verbs are in [CLI usage](../cli/cli.md#replication). |
 
 ### REST
 
@@ -195,6 +205,8 @@ The factory interface is in [Encryption configuration](../encryption/engineering
 The status of a policy holds its ID, backends and enabled state, and these counters: objects synced, objects deleted, bytes synced, errors, sync count, last sync time and average sync duration. The counters are kept in memory and start at zero when the process starts.
 
 The last sync time stored in the policy moves forward when a sync finishes, even if single objects failed. Check the failed count of the result, or the error count of the status, to find failures.
+
+The error of each failed object is in the `errors` field of the trigger response only. The servers do not write it to their log. A Go application can set `ReplicationConfig.Logger` to log it.
 
 ## Audit log
 
