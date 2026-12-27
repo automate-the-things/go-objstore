@@ -138,6 +138,30 @@ func TestFlushReusesUncompressedPack(t *testing.T) {
 	wrong.Plain++
 	_, err = r.ReadChunk(ctx, wrong)
 	assertRepoError(t, err, ErrCorrupt)
+
+	// A stored pack that lists the same chunks with another plain size is not
+	// reused.
+	other := [][]byte{bytes.Repeat([]byte("c"), 500), bytes.Repeat([]byte("d"), 700)}
+	otherIDs := make([]seal.ID, len(other))
+	forger, honest := r.NewPacker(), r.NewPacker()
+	for i, c := range other {
+		if otherIDs[i], err = r.ChunkID(c); err != nil {
+			t.Fatalf("ChunkID: %v", err)
+		}
+		for _, p := range []*Packer{forger, honest} {
+			if err := p.Add(ctx, otherIDs[i], c); err != nil {
+				t.Fatalf("Add: %v", err)
+			}
+		}
+	}
+	forger.pending[1].Plain++
+	if err := forger.Flush(ctx); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	assertRepoError(t, honest.Flush(ctx), ErrCorrupt)
+	if _, reused := honest.Written(); reused != 0 || len(honest.Entries()) != 0 {
+		t.Fatalf("reused %d packs and took over %d entries, want none", reused, len(honest.Entries()))
+	}
 }
 
 func TestPackTampering(t *testing.T) {
