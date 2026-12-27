@@ -24,6 +24,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- local: an object keeps its metadata when its data file cannot be deleted, so a repeated archive no longer replaces a verified copy with one that lost its metadata (#248)
+- lifecycle: on the local backend a pass no longer deletes or archives under a policy that was removed and added again after the pass began (#248)
+- lifecycle: a pass no longer blocks the local store while another process holds the policy file lock, and removes nothing after its context has ended (#248)
+- lifecycle: a long-running server releases archive destinations whose policies another process removed or replaced (#248)
+- local: objects with keys of more than 997 bytes are archived, under a digest name with the full key in the metadata (#248)
+- local: an archive to a `local` store whose path now leads to another directory than the one it opened is refused (#248)
+- local: concurrent writes under the composed and the decomposed spelling of a name no longer mix data and metadata (#248)
+- local: a write to a key with a character outside ASCII takes turns with every other write to the store directory, because some file systems take such a name for a plain ASCII one, such as `straße` for `strasse`. Two such writes could leave the data of one beside the metadata of the other (#248)
 - gcs: `GetMetadata` returns an error when the attributes of an object cannot be read. It returned empty metadata and no error, so an encrypted object looked like one without a key ID (#248)
 - gcs: `Put` and `PutWithMetadata` publish nothing when the data ends with an error. They stored the part they had read as the complete object (#248)
 - lifecycle: on the local backend a pass removes an object only while its policy is held. A policy that another process removed or changed while the pass waited for a lock could still delete or archive one more object (#248)
