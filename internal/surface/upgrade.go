@@ -33,7 +33,22 @@ const (
 	UpgradeDir = "api/surface/upgrade"
 
 	changelogFile = "CHANGELOG.md"
+
+	// restoreSubject starts the subject of the commit that the release target
+	// makes after the tags: it puts the in-repo replaces back into the go.mod
+	// files of the nested modules. See RELEASE_CUT in
+	// mk/template/release-common.mk.
+	restoreSubject = "chore(release): restore in-repo replaces after v"
 )
+
+// storedDirs hold the stored objects that an earlier release wrote, each with
+// the README that names the release. The golden tests of their packages read
+// them.
+var storedDirs = []string{
+	"pkg/common/testdata/golden",
+	"pkg/replication/testdata/golden",
+	"backup/pkg/repo/testdata/golden",
+}
 
 var releaseHeading = regexp.MustCompile(`(?m)^## \[(\d[^\]\n]*)\]`)
 
@@ -86,9 +101,11 @@ func CheckUpgradeData(fsys fs.FS, released func(version string) (bool, error)) e
 	return nil
 }
 
-// ReleasedBefore reports whether the tag of version exists and HEAD of the
-// repository at root is another commit, so the tree holds development after the
-// release. A repository without any tag cannot answer, which is an error.
+// ReleasedBefore reports whether the tag of version exists and the tree of the
+// repository at root holds development after the release. The release target
+// pushes the tagged commit and the restore commit together, so HEAD at either
+// of them is still the release. A repository without any tag cannot answer,
+// which is an error.
 func ReleasedBefore(root, version string) (bool, error) {
 	tags, err := git(root, "tag", "--list")
 	if err != nil {
@@ -106,12 +123,39 @@ func ReleasedBefore(root, version string) (bool, error) {
 		return false, fmt.Errorf("compare HEAD with %s: %w", tag, err)
 	}
 	ids := strings.Fields(string(commits))
-	return len(ids) != 2 || ids[0] != ids[1], nil
+	if len(ids) == 2 && ids[0] == ids[1] {
+		return false, nil
+	}
+	restore, err := isRestoreCommit(root, ids[0], version)
+	return !restore, err
+}
+
+// isRestoreCommit reports whether HEAD is the commit that the release target
+// makes directly after the tagged commit release. It changes go.mod files only.
+func isRestoreCommit(root, release, version string) (bool, error) {
+	out, err := git(root, "show", "--no-patch", "--format=%P%n%s", "HEAD")
+	if err != nil {
+		return false, fmt.Errorf("read HEAD: %w", err)
+	}
+	if strings.TrimSpace(string(out)) != release+"\n"+restoreSubject+version {
+		return false, nil
+	}
+	out, err = git(root, "diff", "--name-only", "--no-renames", "-z", release, "HEAD")
+	if err != nil {
+		return false, fmt.Errorf("compare HEAD with the release: %w", err)
+	}
+	for file := range strings.SplitSeq(strings.TrimSuffix(string(out), "\x00"), "\x00") {
+		if path.Base(file) != "go.mod" {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // CheckUpgradeUnchanged refuses, under the freeze, a change to the recorded
-// data of a release that the main branch has: a changed, removed or added file.
-// The data of a new release can be added.
+// data of a release that the main branch has: a changed, removed or added file
+// in UpgradeDir or in one of storedDirs. The data of a new release can be
+// added, under a name of its own in the directory.
 func CheckUpgradeUnchanged(root string) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -128,13 +172,24 @@ func CheckUpgradeUnchanged(root string) error {
 	if err != nil {
 		return fmt.Errorf("%s has %w", UpgradeDir, err)
 	}
-	out, err := git(root, "ls-tree", "-r", "-z", "--name-only", commit, "--", UpgradeDir)
-	if err != nil {
-		return fmt.Errorf("list %s on the main branch: %w", UpgradeDir, err)
+	var errs []error
+	for _, dir := range append([]string{UpgradeDir}, storedDirs...) {
+		errs = append(errs, checkUnchanged(root, commit, dir))
 	}
-	// release returns the version that a file of UpgradeDir belongs to.
+	return errors.Join(errs...)
+}
+
+// checkUnchanged compares the files of dir with those at commit. An entry of
+// dir that commit does not have is the data of a new release.
+func checkUnchanged(root, commit, dir string) error {
+	out, err := git(root, "ls-tree", "-r", "-z", "--name-only", commit, "--", dir)
+	if err != nil {
+		return fmt.Errorf("list %s on the main branch: %w", dir, err)
+	}
+	// release returns the entry of dir that has file, which for UpgradeDir is
+	// the version.
 	release := func(file string) string {
-		name, _, _ := strings.Cut(strings.TrimPrefix(file, UpgradeDir+"/"), "/")
+		name, _, _ := strings.Cut(strings.TrimPrefix(file, dir+"/"), "/")
 		return strings.TrimSuffix(name, ".commit")
 	}
 	recorded, releases := map[string]bool{}, map[string]bool{}
@@ -155,19 +210,20 @@ func CheckUpgradeUnchanged(root string) error {
 			errs = append(errs, fmt.Errorf("%s %w", file, errUpgradeChanged))
 		}
 	}
-	if len(releases) > 0 {
-		err = fs.WalkDir(os.DirFS(root), UpgradeDir, func(file string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if !d.IsDir() && !recorded[file] && releases[release(file)] {
-				errs = append(errs, fmt.Errorf("%s was added: the data %w", file, errUpgradeChanged))
-			}
-			return nil
-		})
+	if len(releases) == 0 {
+		return nil
+	}
+	err = fs.WalkDir(os.DirFS(root), dir, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
-			errs = append(errs, fmt.Errorf("walk %s: %w", UpgradeDir, err))
+			return err
 		}
+		if !d.IsDir() && !recorded[file] && releases[release(file)] {
+			errs = append(errs, fmt.Errorf("%s was added: the data %w", file, errUpgradeChanged))
+		}
+		return nil
+	})
+	if err != nil {
+		errs = append(errs, fmt.Errorf("walk %s: %w", dir, err))
 	}
 	return errors.Join(errs...)
 }

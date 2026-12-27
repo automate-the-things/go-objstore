@@ -105,6 +105,77 @@ func TestReleasedBefore(t *testing.T) {
 	wantErr(t, err, "list the release tags")
 }
 
+// TestReleaseRestoreCommit follows the release target: the tagged commit has no
+// in-repo replace, and the next commit puts it back. Both are pushed at once,
+// before anyone can record the data of the release.
+func TestReleaseRestoreCommit(t *testing.T) {
+	const subject = "chore(release): restore in-repo replaces after v1.0.0"
+	const released, dropped = "module m/backup\n\nreplace m => ../\n", "module m/backup\n"
+	for _, tc := range []struct {
+		name, subject, file string
+		// again adds one more commit.
+		again, want bool
+	}{
+		{"restore commit", subject, "backup/go.mod", false, false},
+		{"commit after the restore commit", subject, "backup/go.mod", true, true},
+		{"restore commit of another release", subject + "1", "backup/go.mod", false, true},
+		{"another subject", "build: change a replace", "backup/go.mod", false, true},
+		{"another file", subject, "backup/code.go", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := guardTree(t, "1.0.0", GoAPIFile, []byte("m/p.Run func()\n"))
+			commit := func(file, content, subject string) {
+				t.Helper()
+				writeFile(t, filepath.Join(root, file), content)
+				commitAll(t, root, false)
+				if _, err := git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+					"-c", "core.hooksPath=/dev/null", "commit", "--amend", "--quiet", "-m", subject); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, filepath.Join(root, changelogFile), "## [1.0.0] - d\n## [1.0.0-rc.1] - d\n")
+			writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
+			commit("backup/go.mod", dropped, "chore(release): v1.0.0")
+			if _, err := git(root, "tag", "v1.0.0"); err != nil {
+				t.Fatal(err)
+			}
+			commit(tc.file, released, tc.subject)
+			if tc.again {
+				commit("backup/go.mod", dropped, subject)
+			}
+			got, err := ReleasedBefore(root, "1.0.0")
+			if err != nil || got != tc.want {
+				t.Errorf("ReleasedBefore = %v, %v, want %v", got, err, tc.want)
+			}
+			err = CheckUpgradeData(os.DirFS(root), func(version string) (bool, error) { return ReleasedBefore(root, version) })
+			if tc.want {
+				wantErr(t, err, "release 1.0.0,")
+			} else if err != nil {
+				t.Errorf("the push of the release needs data: %v", err)
+			}
+		})
+	}
+}
+
+// TestStoredDirs fails when the list of surfaces names a directory of stored
+// objects that CheckUpgradeUnchanged does not watch.
+func TestStoredDirs(t *testing.T) {
+	list, err := Load(os.DirFS("../.."), ListFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []string
+	for _, e := range list.Surfaces {
+		if e.Kind == "stored-form" && e.Baseline != "" {
+			want = append(want, e.Baseline)
+		}
+	}
+	slices.Sort(want)
+	if got := slices.Sorted(slices.Values(storedDirs)); !slices.Equal(got, slices.Compact(want)) {
+		t.Errorf("the guard watches %v, the list names %v", got, want)
+	}
+}
+
 // TestCheckUpgradeUnchanged changes the recorded data in the working tree, as
 // a pull request does that changes the reader together with it.
 func TestCheckUpgradeUnchanged(t *testing.T) {
@@ -118,6 +189,12 @@ func TestCheckUpgradeUnchanged(t *testing.T) {
 		{"added to a release", "1.0.0", old + ".metadata.json", "{}", "was added"},
 		{"a new release", "1.0.0", UpgradeDir + "/1.1.0/upgrade/object", "new", ""},
 		{"changed before the freeze", "1.0.0-alpha", old, "new", ""},
+		{"changed encrypted object", "1.0.0", storedDirs[0] + "/store/object", "new", "object of a release must stay"},
+		{"changed changelog", "1.0.0", storedDirs[1] + "/store/object", "new", "object of a release must stay"},
+		{"changed backup repository", "1.0.0", storedDirs[2] + "/store/object", "new", "object of a release must stay"},
+		{"removed", "1.0.0", storedDirs[2] + "/store/object", "", "object of a release must stay"},
+		{"added to a stored form", "1.0.0", storedDirs[2] + "/store/other", "new", "was added"},
+		{"stored form of a new release", "1.0.0", storedDirs[2] + "/1.1.0/object", "new", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := guardTree(t, tc.version, GoAPIFile, nil)
@@ -129,6 +206,9 @@ func TestCheckUpgradeUnchanged(t *testing.T) {
 				writeFile(t, filepath.Join(root, file), content)
 			}
 			write(old, "old")
+			for _, dir := range storedDirs {
+				write(dir+"/store/object", "old")
+			}
 			commitAll(t, root, true)
 			switch {
 			case tc.name == "removed":
