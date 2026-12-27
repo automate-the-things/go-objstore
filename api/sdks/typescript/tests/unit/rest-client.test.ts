@@ -1,3 +1,4 @@
+import { gzipSync } from 'zlib';
 import nock from 'nock';
 import { RestClient } from '../../src/clients/rest-client';
 import { HealthStatus, ReplicationMode } from '../../src/types';
@@ -698,7 +699,7 @@ describe('RestClient', () => {
 
       await client.put({
         key: 'doc',
-        data: Buffer.from('hello'),
+        data: gzipSync('hello'),
         metadata: { contentType: 'text/plain', contentEncoding: 'gzip', custom },
       });
       putScope.done();

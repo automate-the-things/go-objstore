@@ -30,8 +30,8 @@ function mockTool(
   textResult: object,
   opts?: { statusCode?: number; rpcError?: { code: number; message: string } }
 ): void {
-  scope.post('/').reply(opts?.statusCode ?? 200, (_uri: string, body: unknown) => {
-    const req = body as { params?: { name?: string } };
+  scope.post('/').reply(opts?.statusCode ?? 200, async (request: Request) => {
+    const req = (await request.json()) as { params?: { name?: string } };
     if (req?.params?.name !== toolName) {
       // Wrong tool name → reply with error so the test fails clearly.
       return {
@@ -635,9 +635,9 @@ describe('McpClient', () => {
       let capturedHeaders: Record<string, string> = {};
       nock(BASE)
         .post('/')
-        .reply(200, function (_uri: string, body: unknown) {
-          capturedHeaders = this.req.headers as Record<string, string>;
-          const req = body as { params?: { name?: string } };
+        .reply(200, async (request: Request) => {
+          capturedHeaders = Object.fromEntries(request.headers);
+          const req = (await request.json()) as { params?: { name?: string } };
           return {
             jsonrpc: '2.0',
             result: {
