@@ -16,6 +16,10 @@ endif
 ifneq ($(value GOPROXY),)
 override export GOPROXY := $(value GOPROXY)
 endif
+# The same holds for the tag or commit that upgrade-data gets.
+ifneq ($(value FROM),)
+override export FROM := $(value FROM)
+endif
 
 # Optional storage backend features (set to 1 to enable)
 # Default: All backends enabled for production builds and releases
@@ -522,8 +526,8 @@ conformance-test:
 .PHONY: upgrade-data
 ## upgrade-data: Record the data directory a release writes, for the upgrade test (usage: make upgrade-data FROM=<tag or commit>)
 upgrade-data:
-	@test -n "$(FROM)" || { echo "$(RED)✗ FROM is missing (usage: make upgrade-data FROM=<tag or commit>)$(RESET)"; exit 1; }
-	cd api/sdks/go && go test -tags conformance -run '^TestConformanceUpgrade$$' -count=1 -timeout 600s -v . -args -upgrade-from='$(FROM)'
+	@test -n "$$FROM" || { echo "$(RED)✗ FROM is missing (usage: make upgrade-data FROM=<tag or commit>)$(RESET)"; exit 1; }
+	cd api/sdks/go && go test -tags conformance -run '^TestConformanceUpgrade$$' -count=1 -timeout 600s -v . -args -upgrade-from="$$FROM"
 
 .PHONY: sdk-smoke
 ## sdk-smoke: Run SDK e2e smoke tests against a locally launched server (MCP + Unix transports)
