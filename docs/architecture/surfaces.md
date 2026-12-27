@@ -113,10 +113,12 @@ The guards do not see:
 
 ## Upgrade from an earlier release
 
-`api/surface/upgrade/<version>` holds the data directory that the server of that release wrote. `<version>` is the release tag without the leading `v`, not the content of the release's `VERSION` file, which can differ. The file `<version>.commit` beside it holds the tag and the commit that wrote the data; without it the test fails. `TestConformanceUpgrade`, part of `make conformance-test`, starts the current server on a copy of each one. Every transport must read, list, replace and delete the objects in it and read the replication policy.
+`api/surface/upgrade/<version>` holds the data directory that the server of that release wrote. `<version>` is the release tag without the leading `v`, not the content of the release's `VERSION` file, which can differ. The file `<version>.commit` beside it holds the tag and the commit that wrote the data; the test fails when it is missing or names another tag. `TestConformanceUpgrade`, part of `make conformance-test`, starts the current server on a copy of each one that has the current major version. Every transport must read, list, replace and delete the objects in it and read the replication policy.
 
 After a release, run `make upgrade-data FROM=<tag>` and commit the new directory and its `.commit` file. `FROM` can also be a commit that has exactly one release tag; any other revision is refused. The target builds the server from the release's own source and `go.sum`. Never change a recorded directory to make the test pass.
 
 Under the freeze, `TestUpgradeData` in `internal/surface` fails when the previous release has no directory, if it has the same major version. That release can be an alpha: `1.0.0-rc.1` after `1.0.0-alpha` needs the data of `1.0.0-alpha`.
 
-**No release has a directory yet, so the test is skipped.** The source of 0.9.0-alpha needs `go-enclave` v0.10.0-alpha, and the copy that the module proxy serves does not match the checksum in the release's `go.sum`.
+The test serves the releases that have the major version of the `VERSION` file. A new major version can change the stored forms, so it does not read the data of the last one. The test also serves a copy in which every file is damaged, and fails if it does not find the damage.
+
+The first directory is `0.9.2-alpha`. It holds every form that the test writes. 0.9.0-alpha has none: its source needs `go-enclave` v0.10.0-alpha, and the copy that the module proxy serves does not match the checksum in the release's `go.sum`.
