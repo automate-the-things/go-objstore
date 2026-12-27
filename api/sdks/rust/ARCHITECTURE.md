@@ -35,7 +35,7 @@
 - **gRPC**: plaintext only. `tonic` is built without a TLS feature.
 - **QUIC**: HTTP/3 over TLS. Each call opens its own connection. The client verifies against the system roots unless `TlsVerification::Disabled` is set.
 - **MCP**: tool calls to the server's JSON-RPC endpoint. The only client that uses `AuthConfig`.
-- **Unix**: one connection guarded by a mutex, so calls on one client run one at a time.
+- **Unix**: one connection guarded by a mutex, so calls on one client run one at a time. The first call opens it. When a call fails on a connection kept from an earlier call, the client connects again and sends the call once more, so the server can run it twice.
 
 ## Streaming
 
