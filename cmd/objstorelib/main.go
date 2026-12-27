@@ -549,6 +549,42 @@ func ObjstorePutWithMetadata(handle C.int, key *C.char, data *C.char, dataLen C.
 	}))
 }
 
+// ObjstoreArchive copies an object to an archive destination. destinationType
+// and the parallel settings arrays name and configure the destination, for
+// example "local" with the setting "path". It returns 0, or -1 on failure.
+//
+// credKey and credSecret are the credential of the destination, with the same
+// rules as in ObjstoreNewStorageWithCredentials: byte buffers with explicit
+// lengths, NULL and 0 for none, never in the settings arrays. The library
+// keeps nothing of them after the call. The caller still owns both buffers and
+// must wipe them.
+//
+//export ObjstoreArchive
+func ObjstoreArchive(handle C.int, key *C.char, destinationType *C.char, settingsKeys **C.char, settingsValues **C.char, settingsCount C.int, credKey *C.char, credKeyLen C.int, credSecret *C.char, credSecretLen C.int) C.int {
+	if !checkArrays("settings", settingsKeys, settingsValues, settingsCount) || !checkLength("credKeyLen", int(credKeyLen)) || !checkLength("credSecretLen", int(credSecretLen)) {
+		return -1
+	}
+	if credKey == nil && credKeyLen > 0 {
+		setLastError(nullArgumentError("credKey"))
+		return -1
+	}
+	if credSecret == nil && credSecretLen > 0 {
+		setLastError(nullArgumentError("credSecret"))
+		return -1
+	}
+	// C.GoBytes copies the caller's buffer; both Go copies are zeroized below.
+	var keyBytes, secretBytes []byte
+	if credKeyLen > 0 {
+		keyBytes = C.GoBytes(unsafe.Pointer(credKey), credKeyLen) // #nosec G103 -- length-checked caller buffer, copied once
+		defer clear(keyBytes)
+	}
+	if credSecretLen > 0 {
+		secretBytes = C.GoBytes(unsafe.Pointer(credSecret), credSecretLen) // #nosec G103 -- length-checked caller buffer, copied once
+		defer clear(secretBytes)
+	}
+	return C.int(archiveObject(int(handle), C.GoString(key), C.GoString(destinationType), readSettings(settingsKeys, settingsValues, settingsCount), keyBytes, secretBytes))
+}
+
 //export ObjstoreClose
 func ObjstoreClose(handle C.int) {
 	unregisterStorage(int(handle))

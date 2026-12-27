@@ -15,13 +15,18 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/internal/wireprobe"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
 )
 
 // unknownHandle is a handle that registerStorage never issues.
@@ -326,4 +331,190 @@ func TestUpdateObjectMetadata(t *testing.T) {
 		setLastError(nil)
 		assertFailed(t, updateObjectMetadata(unknownHandle, "doc.txt", &common.Metadata{}))
 	})
+}
+
+// closeTrackingArchiver counts its Close calls and fails as it is told to.
+type closeTrackingArchiver struct {
+	putErr, closeErr error
+	closed           int
+}
+
+func (a *closeTrackingArchiver) Put(string, io.Reader) error { return a.putErr }
+
+func (a *closeTrackingArchiver) Close() error {
+	a.closed++
+	return a.closeErr
+}
+
+// plainCloseArchiver has the Close method of *local.Local, without a result.
+type plainCloseArchiver struct{ closed int }
+
+func (a *plainCloseArchiver) Put(string, io.Reader) error { return nil }
+func (a *plainCloseArchiver) Close()                      { a.closed++ }
+
+func TestArchiveObject(t *testing.T) {
+	handle, storage := openTestStorage(t, "memory", map[string]string{})
+	storeObject(t, storage, "docs/a.txt", "archived data")
+
+	t.Run("to local", func(t *testing.T) {
+		dir := t.TempDir()
+		setLastError(common.ErrInvalidArgument)
+		if code := archiveObject(handle, "docs/a.txt", "local", map[string]string{"path": dir}, nil, nil); code != 0 || lastError != "" {
+			t.Fatalf("archiveObject = %d, lastError %q", code, lastError)
+		}
+		_, archive := openTestStorage(t, "local", map[string]string{"path": dir})
+		if data := readObject(t, archive, "docs/a.txt"); data != "archived data" {
+			t.Errorf("archived content = %q", data)
+		}
+	})
+
+	t.Run("failures", func(t *testing.T) {
+		tests := []struct {
+			name, key, destination string
+			handle                 int
+		}{
+			{"missing key", "missing.txt", "local", handle},
+			{"unknown destination type", "docs/a.txt", "no-such-type", handle},
+			{"unknown handle", "docs/a.txt", "local", unknownHandle},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				setLastError(nil)
+				assertFailed(t, archiveObject(tt.handle, tt.key, tt.destination, map[string]string{"path": t.TempDir()}, nil, nil))
+			})
+		}
+	})
+
+	t.Run("credential", func(t *testing.T) {
+		probe := wireprobe.Register(t)
+		settings := map[string]string{"region": "eu-1"}
+		if code := archiveObject(handle, "docs/a.txt", wireprobe.Backend, settings, []byte("AK-clib"), []byte("SK-clib")); code != 0 {
+			t.Fatalf("archiveObject failed: %s", lastError)
+		}
+		probe.AssertCredential(t, "AK-clib", "SK-clib", settings)
+	})
+
+	t.Run("closes the archiver", func(t *testing.T) {
+		const archiverType = "close-tracking"
+		var built common.Archiver
+		factory.RegisterArchiver(archiverType, func(map[string]string, common.Credentials) (common.Archiver, error) {
+			return built, nil
+		})
+		errPut, errClose := errors.New("put failed"), errors.New("close failed")
+
+		for _, tt := range []struct {
+			name             string
+			putErr, closeErr error
+		}{
+			{"success", nil, nil},
+			{"archive error", errPut, nil},
+			{"close error", nil, errClose},
+			{"both errors", errPut, errClose},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				archiver := &closeTrackingArchiver{putErr: tt.putErr, closeErr: tt.closeErr}
+				built = archiver
+				want := int32(0)
+				if tt.putErr != nil || tt.closeErr != nil {
+					want = -1
+				}
+				if code := archiveObject(handle, "docs/a.txt", archiverType, nil, nil, nil); code != want {
+					t.Errorf("archiveObject = %d, want %d", code, want)
+				}
+				for _, err := range []error{tt.putErr, tt.closeErr} {
+					if err != nil && !strings.Contains(lastError, err.Error()) {
+						t.Errorf("lastError = %q, want it to contain %q", lastError, err)
+					}
+				}
+				if archiver.closed != 1 {
+					t.Errorf("archiver closed %d times, want once", archiver.closed)
+				}
+			})
+		}
+
+		t.Run("Close without a result", func(t *testing.T) {
+			archiver := &plainCloseArchiver{}
+			built = archiver
+			if code := archiveObject(handle, "docs/a.txt", archiverType, nil, nil, nil); code != 0 {
+				t.Errorf("archiveObject failed: %s", lastError)
+			}
+			if archiver.closed != 1 {
+				t.Errorf("archiver closed %d times, want once", archiver.closed)
+			}
+		})
+	})
+}
+
+// unsupportedStorage refuses the six operations, as a limited backend does.
+type unsupportedStorage struct{ common.Storage }
+
+func (unsupportedStorage) Exists(context.Context, string) (bool, error) {
+	return false, common.ErrNotSupported
+}
+
+func (unsupportedStorage) ListWithOptions(context.Context, *common.ListOptions) (*common.ListResult, error) {
+	return nil, common.ErrNotSupported
+}
+
+func (unsupportedStorage) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, common.ErrNotSupported
+}
+
+func (unsupportedStorage) UpdateMetadata(context.Context, string, *common.Metadata) error {
+	return common.ErrNotSupported
+}
+
+func (unsupportedStorage) PutWithMetadata(context.Context, string, io.Reader, *common.Metadata) error {
+	return common.ErrNotSupported
+}
+
+func (unsupportedStorage) Archive(string, common.Archiver) error {
+	return common.ErrNotSupported
+}
+
+func TestUnsupportedStorage(t *testing.T) {
+	// failed turns the ok of a text call into the code of the other calls.
+	failed := func(ok bool) int32 {
+		if ok {
+			return 0
+		}
+		return -1
+	}
+	calls := map[string]func(handle int) int32{
+		"exists": func(handle int) int32 { return objectExists(handle, "a.txt") },
+		"list": func(handle int) int32 {
+			_, _, ok := listObjects(handle, &common.ListOptions{})
+			return failed(ok)
+		},
+		"get metadata": func(handle int) int32 {
+			_, ok := objectMetadata(handle, "a.txt")
+			return failed(ok)
+		},
+		"update metadata": func(handle int) int32 {
+			return updateObjectMetadata(handle, "a.txt", &common.Metadata{})
+		},
+		"put with metadata": func(handle int) int32 {
+			return putObjectWithMetadata(handle, "a.txt", []byte("x"), &common.Metadata{})
+		},
+		"archive": func(handle int) int32 {
+			return archiveObject(handle, "a.txt", "local", map[string]string{"path": t.TempDir()}, nil, nil)
+		},
+	}
+
+	for name, storage := range map[string]any{"not a storage": struct{}{}, "refuses the calls": unsupportedStorage{}} {
+		handle, err := registerStorage(storage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { unregisterStorage(int(handle)) })
+		for call, run := range calls {
+			t.Run(name+"/"+call, func(t *testing.T) {
+				setLastError(nil)
+				assertFailed(t, run(int(handle)))
+				if !strings.Contains(lastError, common.ErrNotSupported.Error()) {
+					t.Errorf("lastError = %q, want it to contain %q", lastError, common.ErrNotSupported)
+				}
+			})
+		}
+	}
 }
