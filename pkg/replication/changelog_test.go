@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestNewJSONLChangeLog(t *testing.T) {
 
 	assert.Equal(t, logPath, cl.filePath)
 	assert.Equal(t, int64(1024*1024), cl.maxSize)
-	assert.NotNil(t, cl.file)
+	assert.Equal(t, runtime.GOOS == "windows", cl.file == nil, "only Windows closes an idle file")
 }
 
 func TestNewJSONLChangeLog_InvalidPath(t *testing.T) {
