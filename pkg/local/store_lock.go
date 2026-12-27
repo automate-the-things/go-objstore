@@ -35,8 +35,9 @@ import (
 //  2. the key's lock (Local.keyMu): the writers of a key in this Local;
 //  3. the store lock (lockStore): shared to publish or delete an object,
 //     exclusive to judge an object and act on it;
-//  4. a publication lock (lockToPublish): the writers of a key in every process
-//     and every Local on the directory;
+//  4. the publication lock of the key (lockToPublish): the writers of a key in
+//     every process and every Local on the directory. A key that may be a second
+//     name for the files of another key takes all of them, in ascending order;
 //  5. the policy lock: the mutex of the policy manager and then, for policies in
 //     a file, the lock of that file. A pass holds it from the last look at the
 //     policy to the end of the removal (whileHeld), so every policy change comes
@@ -128,7 +129,11 @@ func (l *Local) lockRootFile(ctx context.Context, name string, exclusive bool, b
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(storeLockWait)
+	return lockFileBelow(ctx, root, name, exclusive, time.Now().Add(storeLockWait), busy)
+}
+
+// lockFileBelow is lockRootFile with the root and the end of the wait given.
+func lockFileBelow(ctx context.Context, root *os.Root, name string, exclusive bool, deadline time.Time, busy error) (release func(), err error) {
 	for {
 		file, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
 		if err != nil {
@@ -198,6 +203,9 @@ func isNamedFile(root *os.Root, name string, file *os.File) (bool, error) {
 // key in different Locals could leave the data of one beside the sidecar of the
 // other. The caller holds the key's lock and stages nothing under these.
 //
+// A key below a symbolic link takes every publication lock, see
+// publishLocksFor.
+//
 // Where the platform has no lock, writers go on without both: nothing is
 // expired there, and only the writers in one Local are ordered.
 func (l *Local) lockToPublish(ctx context.Context, key string) (release func(), err error) {
@@ -208,15 +216,53 @@ func (l *Local) lockToPublish(ctx context.Context, key string) (release func(), 
 	if err != nil {
 		return nil, err
 	}
-	releaseKey, err := l.lockRootFile(ctx, publishLockOf(key), true, errPublishBusy)
+	releases := []func(){releaseStore}
+	release = func() {
+		for _, r := range slices.Backward(releases) {
+			r()
+		}
+	}
+	root, err := l.fsRoot()
 	if err != nil {
-		releaseStore()
+		release()
 		return nil, err
 	}
-	return func() {
-		releaseKey()
-		releaseStore()
-	}, nil
+	deadline := time.Now().Add(storeLockWait)
+	for _, name := range publishLocksFor(root, key) {
+		releaseKey, err := lockFileBelow(ctx, root, name, true, deadline, errPublishBusy)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		releases = append(releases, releaseKey)
+	}
+	return release, nil
+}
+
+// publishLocksFor returns the names of the publication lock files a writer of
+// key takes, in the order it takes them. That is the one lock of the key while
+// every directory above the object is a real one, since the key is then the only
+// name of the object's files.
+//
+// Below a symbolic link, or a directory that cannot be read, the files may have
+// another key too, whose lock is not known here. Such a writer takes every
+// publication lock, so it waits for the writers of all names and they for it.
+//
+// A directory that the system mounts at a second place in the store looks like
+// a real one and is not noticed.
+func publishLocksFor(root *os.Root, key string) []string {
+	for dir := filepath.Dir(rootName(key)); dir != "."; dir = filepath.Dir(dir) {
+		info, err := root.Lstat(dir)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && info.IsDir() {
+			continue
+		}
+		all := make([]string, 0, publishLocks)
+		for n := range uint32(publishLocks) {
+			all = append(all, publishLockName(n))
+		}
+		return all
+	}
+	return []string{publishLockOf(key)}
 }
 
 // removeStoreLock removes the files the store in dir, a directory below root,
