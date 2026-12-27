@@ -1,0 +1,387 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package rest
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/replication"
+)
+
+// apiSchema is a schema of the OpenAPI document.
+type apiSchema struct {
+	Ref        string               `yaml:"$ref"`
+	Type       string               `yaml:"type"`
+	Required   []string             `yaml:"required"`
+	Properties map[string]apiSchema `yaml:"properties"`
+	Items      *apiSchema           `yaml:"items"`
+	Values     *apiSchema           `yaml:"additionalProperties"`
+	Example    any                  `yaml:"example"`
+	Default    any                  `yaml:"default"`
+}
+
+// apiBody is a request body or a response.
+type apiBody struct {
+	Required bool `yaml:"required"`
+	Content  map[string]struct {
+		Schema apiSchema `yaml:"schema"`
+	} `yaml:"content"`
+}
+
+type apiOperation struct {
+	RequestBody apiBody            `yaml:"requestBody"`
+	Responses   map[string]apiBody `yaml:"responses"`
+}
+
+type apiDocument struct {
+	schemas map[string]apiSchema
+	paths   map[string]map[string]apiOperation
+}
+
+func readAPIDocument(t *testing.T) apiDocument {
+	t.Helper()
+	data, err := os.ReadFile(openAPIFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths      map[string]map[string]yaml.Node `yaml:"paths"`
+		Components struct {
+			Schemas map[string]yaml.Node `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	d := apiDocument{schemas: map[string]apiSchema{}, paths: map[string]map[string]apiOperation{}}
+	// Only the replication part is read: other schemas have forms that
+	// apiSchema does not hold, such as "additionalProperties: true".
+	for path, item := range doc.Paths {
+		if !strings.HasPrefix(path, "/replication/") {
+			continue
+		}
+		d.paths[path] = map[string]apiOperation{}
+		for method, node := range item {
+			var op apiOperation
+			if err := node.Decode(&op); err != nil {
+				t.Fatalf("%s %s: %v", method, path, err)
+			}
+			d.paths[path][method] = op
+		}
+	}
+	for name, node := range doc.Components.Schemas {
+		if !strings.Contains(name, "Replication") {
+			continue
+		}
+		var schema apiSchema
+		if err := node.Decode(&schema); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		d.schemas[name] = schema
+	}
+	return d
+}
+
+// resolve follows a reference to a component.
+func (d apiDocument) resolve(t *testing.T, schema apiSchema) apiSchema {
+	t.Helper()
+	if schema.Ref == "" {
+		return schema
+	}
+	target, ok := d.schemas[strings.TrimPrefix(schema.Ref, "#/components/schemas/")]
+	if !ok {
+		t.Fatalf("%s is not a replication schema of %s", schema.Ref, openAPIFile)
+	}
+	return target
+}
+
+func (d apiDocument) request(t *testing.T, method, path string) apiSchema {
+	t.Helper()
+	return d.resolve(t, d.paths[path][method].RequestBody.Content["application/json"].Schema)
+}
+
+func (d apiDocument) response(t *testing.T, method, path, code string) apiSchema {
+	t.Helper()
+	return d.resolve(t, d.paths[path][method].Responses[code].Content["application/json"].Schema)
+}
+
+// compare reports each difference between a decoded JSON value and its schema.
+// A full value holds every property. Any other value holds only the properties
+// that are always there, so its keys are the required ones.
+func (d apiDocument) compare(t *testing.T, at string, schema apiSchema, value any, full bool) {
+	t.Helper()
+	schema = d.resolve(t, schema)
+	switch v := value.(type) {
+	case map[string]any:
+		if schema.Type != "object" {
+			t.Errorf("%s is an object, the document says %q", at, schema.Type)
+			return
+		}
+		if schema.Values != nil {
+			for key := range v {
+				d.compare(t, at+"."+key, *schema.Values, v[key], full)
+			}
+			return
+		}
+		want := slices.Sorted(maps.Keys(schema.Properties))
+		if !full {
+			want = slices.Sorted(slices.Values(schema.Required))
+		}
+		if got := slices.Sorted(maps.Keys(v)); !slices.Equal(got, want) {
+			t.Errorf("%s has the keys %q, the document says %q", at, got, want)
+		}
+		for key := range v {
+			if property, ok := schema.Properties[key]; ok {
+				d.compare(t, at+"."+key, property, v[key], full)
+			}
+		}
+	case []any:
+		if schema.Type != "array" || schema.Items == nil {
+			t.Errorf("%s is an array, the document says %q", at, schema.Type)
+			return
+		}
+		for i := range v {
+			d.compare(t, fmt.Sprintf("%s[%d]", at, i), *schema.Items, v[i], full)
+		}
+	default:
+		want := map[string]string{"string": "string", "integer": "float64", "boolean": "bool"}[schema.Type]
+		if got := fmt.Sprintf("%T", value); got != want {
+			t.Errorf("%s is a %s, the document says %q", at, got, schema.Type)
+		}
+	}
+}
+
+// fill gives every field in v a value that is not zero, so no field is left out
+// of the JSON.
+func fill(t *testing.T, v reflect.Value) {
+	t.Helper()
+	if v.Type() == reflect.TypeFor[time.Time]() {
+		v.Set(reflect.ValueOf(time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC)))
+		return
+	}
+	switch v.Kind() {
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int64:
+		v.SetInt(1)
+	case reflect.String:
+		v.SetString("x")
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fill(t, v.Elem())
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 1, 1))
+		fill(t, v.Index(0))
+	case reflect.Map:
+		value := reflect.New(v.Type().Elem()).Elem()
+		fill(t, value)
+		v.Set(reflect.MakeMap(v.Type()))
+		v.SetMapIndex(reflect.ValueOf("k"), value)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			fill(t, v.Field(i))
+		}
+	default:
+		t.Fatalf("fill does not know %s", v.Type())
+	}
+}
+
+func filled[T any](t *testing.T) T {
+	t.Helper()
+	var v T
+	fill(t, reflect.ValueOf(&v).Elem())
+	return v
+}
+
+// serve sends one request to the real routes and handlers over storage.
+func serve(t *testing.T, storage common.Storage, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	router, _ := setupTestRouter(t, storage)
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(method, "/api/v1"+path, strings.NewReader(string(data)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w
+}
+
+func decodeJSON(t *testing.T, data []byte) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal(data, &value); err != nil {
+		t.Fatalf("%s: %v", data, err)
+	}
+	return value
+}
+
+// TestOpenAPIReplicationPolicyRequest sends exactly the required properties of
+// the document, which the server accepts, and then leaves each of them out.
+func TestOpenAPIReplicationPolicyRequest(t *testing.T) {
+	d := readAPIDocument(t)
+	const path = "/replication/policies"
+	schema := d.request(t, "post", path)
+
+	body := map[string]any{}
+	for _, name := range schema.Required {
+		if body[name] = schema.Properties[name].Example; body[name] == nil {
+			t.Fatalf("the required property %q has no example", name)
+		}
+	}
+	storage := NewMockStorageWithReplication()
+	if w := serve(t, storage, http.MethodPost, path, body); w.Code != http.StatusCreated {
+		t.Errorf("only the required properties %q: %d %s", schema.Required, w.Code, w.Body)
+	}
+	for _, policy := range storage.replicationMgr.policies {
+		if want := schema.Properties["enabled"].Default; policy.Enabled != want {
+			t.Errorf("enabled is %v when it is absent, the document says %v", policy.Enabled, want)
+		}
+		if want := schema.Properties["replication_mode"].Default; string(policy.ReplicationMode) != want {
+			t.Errorf("replication_mode is %q when it is absent, the document says %v", policy.ReplicationMode, want)
+		}
+	}
+
+	for _, name := range schema.Required {
+		less := maps.Clone(body)
+		delete(less, name)
+		if w := serve(t, NewMockStorageWithReplication(), http.MethodPost, path, less); w.Code != http.StatusBadRequest {
+			t.Errorf("without the required property %q: %d, want 400", name, w.Code)
+		}
+	}
+
+	request := filled[AddReplicationPolicyRequest](t)
+	request.ReplicationMode = common.ReplicationModeOpaque
+	if w := serve(t, NewMockStorageWithReplication(), http.MethodPost, path, request); w.Code != http.StatusCreated {
+		t.Errorf("every property: %d %s", w.Code, w.Body)
+	}
+	data, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.compare(t, "request", schema, decodeJSON(t, data), true)
+}
+
+// TestOpenAPIReplicationTriggerRequest does the same for a trigger, which needs
+// no property and no body.
+func TestOpenAPIReplicationTriggerRequest(t *testing.T) {
+	d := readAPIDocument(t)
+	const path = "/replication/trigger"
+	schema := d.request(t, "post", path)
+	if len(schema.Required) != 0 || d.paths[path]["post"].RequestBody.Required {
+		t.Errorf("the document requires a body or the properties %q, the server does not", schema.Required)
+	}
+
+	router, _ := setupTestRouter(t, NewMockStorageWithReplication())
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1"+path, http.NoBody))
+	if w.Code != http.StatusOK {
+		t.Errorf("no body: %d %s", w.Code, w.Body)
+	}
+
+	request := filled[TriggerReplicationRequest](t)
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies[request.PolicyID] = common.ReplicationPolicy{ID: request.PolicyID}
+	if w := serve(t, storage, http.MethodPost, path, request); w.Code != http.StatusOK {
+		t.Errorf("every property: %d %s", w.Code, w.Body)
+	}
+	data, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.compare(t, "request", schema, decodeJSON(t, data), true)
+}
+
+// TestOpenAPIReplicationResponses compares the keys of real responses with
+// their schemas: all keys when every field has a value, and the required keys
+// when none has.
+func TestOpenAPIReplicationResponses(t *testing.T) {
+	d := readAPIDocument(t)
+	const id = "p"
+	for _, full := range []bool{true, false} {
+		var policy common.ReplicationPolicy
+		var status replication.ReplicationStatus
+		var result common.SyncResult
+		name := "no field has a value"
+		if full {
+			name = "every field has a value"
+			policy = filled[common.ReplicationPolicy](t)
+			status = filled[replication.ReplicationStatus](t)
+			result = filled[common.SyncResult](t)
+		}
+		storage := NewMockStorageWithReplication()
+		storage.replicationMgr.policies[id] = policy
+		storage.replicationMgr.replicationStatuses[id] = &status
+		storage.replicationMgr.syncAllResult = &result
+
+		t.Run(name, func(t *testing.T) {
+			for _, op := range []struct{ method, path string }{
+				{http.MethodGet, "/replication/policies"},
+				{http.MethodGet, "/replication/policies/{id}"},
+				{http.MethodGet, "/replication/status/{id}"},
+				{http.MethodPost, "/replication/trigger"},
+			} {
+				at := op.method + " " + op.path
+				w := serve(t, storage, op.method, strings.Replace(op.path, "{id}", id, 1), struct{}{})
+				if w.Code != http.StatusOK {
+					t.Errorf("%s: %d %s", at, w.Code, w.Body)
+					continue
+				}
+				schema := d.response(t, strings.ToLower(op.method), op.path, "200")
+				d.compare(t, at, schema, decodeJSON(t, w.Body.Bytes()), full)
+			}
+		})
+	}
+}
+
+// TestOpenAPIReplicationErrors checks that the document has the status codes of
+// a policy that exists already and of one that does not exist.
+func TestOpenAPIReplicationErrors(t *testing.T) {
+	d := readAPIDocument(t)
+	policy := filled[AddReplicationPolicyRequest](t)
+	policy.ReplicationMode = common.ReplicationModeOpaque
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies[policy.ID] = common.ReplicationPolicy{ID: policy.ID}
+
+	for _, tc := range []struct {
+		path string
+		body any
+		want int
+	}{
+		{"/replication/policies", policy, http.StatusConflict},
+		{"/replication/trigger", TriggerReplicationRequest{PolicyID: "absent"}, http.StatusNotFound},
+	} {
+		w := serve(t, storage, http.MethodPost, tc.path, tc.body)
+		if w.Code != tc.want {
+			t.Errorf("POST %s: %d, want %d", tc.path, w.Code, tc.want)
+		}
+		if _, ok := d.paths[tc.path]["post"].Responses[fmt.Sprint(w.Code)]; !ok {
+			t.Errorf("POST %s answers %d, which is not in the document", tc.path, w.Code)
+		}
+	}
+}

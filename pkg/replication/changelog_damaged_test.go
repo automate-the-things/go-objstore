@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -77,10 +78,18 @@ func unprocessedKeys(t *testing.T, cl *JSONLChangeLog) []string {
 func TestChangeLogDamagedLine(t *testing.T) {
 	for name, damaged := range map[string]string{
 		"cut off, then written on": cutLine + lineB,
-		"wrong type":               `{"key":"secret-key","size":"secret-key"}`,
-		"bad time":                 `{"key":"b","timestamp":"secret-key"}`,
-		"damaged byte in the key":  "{\"key\":\"secret-key\xff\",\"operation\":\"put\"}",
+		"wrong type":               `{"key":"secret-key","operation":"put","timestamp":"2026-01-02T03:04:05Z","size":"secret-key","processed":{}}`,
+		"bad time":                 `{"key":"b","operation":"put","timestamp":"secret-key","processed":{}}`,
+		"damaged byte in the key":  "{\"key\":\"secret-key\xff\",\"operation\":\"put\",\"timestamp\":\"2026-01-02T03:04:05Z\",\"processed\":{}}",
 		"empty":                    "",
+		"null":                     "null",
+		"no fields":                "{}",
+		"no key":                   `{"operation":"put","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
+		"empty key":                `{"key":"","operation":"put","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
+		"no operation":             `{"key":"secret-key","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
+		"no time":                  `{"key":"secret-key","operation":"put","processed":{}}`,
+		"null as time":             `{"key":"secret-key","operation":"put","timestamp":null,"processed":{}}`,
+		"no processed":             `{"key":"secret-key","operation":"put","timestamp":"2026-01-02T03:04:05Z"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			content := lineA + "\n" + damaged + "\n" + lineB + "\n"
@@ -97,6 +106,28 @@ func TestChangeLogDamagedLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A field that this version does not know does not make a line damaged.
+func TestChangeLogUnknownField(t *testing.T) {
+	cl, _ := openLogWith(t, strings.Replace(lineA, "{", `{"later":{"x":1},`, 1)+"\n", 1<<20)
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, cl))
+}
+
+// The log refuses an event that it would report as damaged afterwards.
+func TestRecordChangeIncompleteEvent(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	require.Error(t, cl.RecordChange(ChangeEvent{Operation: "put"}))
+	require.Error(t, cl.RecordChange(ChangeEvent{Key: "b"}))
+	assertContent(t, path, lineA+"\n")
+}
+
+// A last line without a newline that holds no event is a fragment.
+func TestRecordChangeAfterLineWithoutEvent(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n{}", 1<<20)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
+	assertContent(t, path+".partial", "{}\n")
 }
 
 // A new change is still stored in a damaged log that is due for rotation, and
@@ -135,7 +166,7 @@ func TestRotateCutLastLine(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n"+cutLine, 1<<20)
 
 	require.NoError(t, cl.Rotate())
-	backups, err := filepath.Glob(path + ".*")
+	backups, err := filepath.Glob(path + ".[0-9]*")
 	require.NoError(t, err)
 	require.Len(t, backups, 1)
 	assertContent(t, backups[0], lineA+"\n"+cutLine)

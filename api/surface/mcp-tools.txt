@@ -6,6 +6,10 @@ objstore_add_policy.destination_settings argument object
 objstore_add_policy.destination_type argument string
 objstore_add_policy.id required-argument string
 objstore_add_policy.prefix argument string
+objstore_add_policy.result object
+objstore_add_policy.result.added field boolean
+objstore_add_policy.result.id field string
+objstore_add_policy.result.success field boolean
 objstore_add_policy.retention_seconds required-argument integer
 objstore_add_replication_policy tool
 objstore_add_replication_policy.check_interval required-argument integer
@@ -29,34 +33,166 @@ objstore_add_replication_policy.id required-argument string
 objstore_add_replication_policy.replication_mode argument string enum
 objstore_add_replication_policy.replication_mode.opaque value
 objstore_add_replication_policy.replication_mode.transparent value
+objstore_add_replication_policy.result object
+objstore_add_replication_policy.result.id field string
+objstore_add_replication_policy.result.message field string
+objstore_add_replication_policy.result.success field boolean
 objstore_add_replication_policy.source_backend required-argument string
 objstore_add_replication_policy.source_prefix argument string
 objstore_add_replication_policy.source_settings argument object
 objstore_apply_policies tool
+objstore_apply_policies.result object
+objstore_apply_policies.result-without-policies object
+objstore_apply_policies.result-without-policies.message field string
+objstore_apply_policies.result-without-policies.objects_processed field number
+objstore_apply_policies.result-without-policies.policies_count field number
+objstore_apply_policies.result-without-policies.success field boolean
+objstore_apply_policies.result.message field string
+objstore_apply_policies.result.objects_processed field number
+objstore_apply_policies.result.policies_count field number
+objstore_apply_policies.result.success field boolean
 objstore_archive tool
 objstore_archive.destination_settings argument object
 objstore_archive.destination_type required-argument string
 objstore_archive.key required-argument string
+objstore_archive.result object
+objstore_archive.result.archived field boolean
+objstore_archive.result.destination field string
+objstore_archive.result.key field string
+objstore_archive.result.success field boolean
 objstore_delete tool
 objstore_delete.key required-argument string
+objstore_delete.result object
+objstore_delete.result.deleted field boolean
+objstore_delete.result.key field string
+objstore_delete.result.success field boolean
 objstore_exists tool
 objstore_exists.key required-argument string
+objstore_exists.result object
+objstore_exists.result.exists field boolean
+objstore_exists.result.key field string
+objstore_exists.result.success field boolean
 objstore_get tool
 objstore_get.key required-argument string
+objstore_get.result object
+objstore_get.result.data field string
+objstore_get.result.key field string
+objstore_get.result.size field number
+objstore_get.result.success field boolean
 objstore_get_metadata tool
 objstore_get_metadata.key required-argument string
+objstore_get_metadata.result object
+objstore_get_metadata.result.content_encoding field string
+objstore_get_metadata.result.content_type field string
+objstore_get_metadata.result.custom field object
+objstore_get_metadata.result.custom.owner field string
+objstore_get_metadata.result.etag field string
+objstore_get_metadata.result.key field string
+objstore_get_metadata.result.last_modified field string
+objstore_get_metadata.result.size field number
+objstore_get_metadata.result.success field boolean
 objstore_get_policies tool
 objstore_get_policies.prefix argument string
+objstore_get_policies.result object
+objstore_get_policies.result.count field number
+objstore_get_policies.result.policies field array
+objstore_get_policies.result.policies[] element object
+objstore_get_policies.result.policies[].action field string
+objstore_get_policies.result.policies[].id field string
+objstore_get_policies.result.policies[].prefix field string
+objstore_get_policies.result.policies[].retention_seconds field number
+objstore_get_policies.result.success field boolean
 objstore_get_replication_policy tool
 objstore_get_replication_policy.id required-argument string
+objstore_get_replication_policy.result object
+objstore_get_replication_policy.result.check_interval field number
+objstore_get_replication_policy.result.destination_backend field string
+objstore_get_replication_policy.result.destination_settings field object
+objstore_get_replication_policy.result.destination_settings.bucket field string
+objstore_get_replication_policy.result.enabled field boolean
+objstore_get_replication_policy.result.encryption field object
+objstore_get_replication_policy.result.encryption.backend field object
+objstore_get_replication_policy.result.encryption.backend.default_key field string
+objstore_get_replication_policy.result.encryption.backend.enabled field boolean
+objstore_get_replication_policy.result.encryption.backend.provider field string
+objstore_get_replication_policy.result.encryption.destination field object
+objstore_get_replication_policy.result.encryption.destination.default_key field string
+objstore_get_replication_policy.result.encryption.destination.enabled field boolean
+objstore_get_replication_policy.result.encryption.destination.provider field string
+objstore_get_replication_policy.result.encryption.source field object
+objstore_get_replication_policy.result.encryption.source.default_key field string
+objstore_get_replication_policy.result.encryption.source.enabled field boolean
+objstore_get_replication_policy.result.encryption.source.provider field string
+objstore_get_replication_policy.result.id field string
+objstore_get_replication_policy.result.last_sync_time field string
+objstore_get_replication_policy.result.replication_mode field string
+objstore_get_replication_policy.result.source_backend field string
+objstore_get_replication_policy.result.source_prefix field string
+objstore_get_replication_policy.result.source_settings field object
+objstore_get_replication_policy.result.source_settings.path field string
+objstore_get_replication_policy.result.success field boolean
 objstore_get_replication_status tool
 objstore_get_replication_status.policy_id required-argument string
+objstore_get_replication_status.result object
+objstore_get_replication_status.result.average_sync_duration field string
+objstore_get_replication_status.result.destination_backend field string
+objstore_get_replication_status.result.enabled field boolean
+objstore_get_replication_status.result.last_sync_time field string
+objstore_get_replication_status.result.policy_id field string
+objstore_get_replication_status.result.source_backend field string
+objstore_get_replication_status.result.success field boolean
+objstore_get_replication_status.result.sync_count field number
+objstore_get_replication_status.result.total_bytes_synced field number
+objstore_get_replication_status.result.total_errors field number
+objstore_get_replication_status.result.total_objects_deleted field number
+objstore_get_replication_status.result.total_objects_synced field number
 objstore_health tool
+objstore_health.result object
+objstore_health.result.status field string
+objstore_health.result.version field string
 objstore_list tool
 objstore_list.continue_from argument string
 objstore_list.max_results argument integer
 objstore_list.prefix argument string
+objstore_list.result object
+objstore_list.result.count field number
+objstore_list.result.keys field array
+objstore_list.result.keys[] element string
+objstore_list.result.next_token field string
+objstore_list.result.prefix field string
+objstore_list.result.success field boolean
+objstore_list.result.truncated field boolean
 objstore_list_replication_policies tool
+objstore_list_replication_policies.result object
+objstore_list_replication_policies.result.count field number
+objstore_list_replication_policies.result.policies field array
+objstore_list_replication_policies.result.policies[] element object
+objstore_list_replication_policies.result.policies[].check_interval field number
+objstore_list_replication_policies.result.policies[].destination_backend field string
+objstore_list_replication_policies.result.policies[].destination_settings field object
+objstore_list_replication_policies.result.policies[].destination_settings.bucket field string
+objstore_list_replication_policies.result.policies[].enabled field boolean
+objstore_list_replication_policies.result.policies[].encryption field object
+objstore_list_replication_policies.result.policies[].encryption.backend field object
+objstore_list_replication_policies.result.policies[].encryption.backend.default_key field string
+objstore_list_replication_policies.result.policies[].encryption.backend.enabled field boolean
+objstore_list_replication_policies.result.policies[].encryption.backend.provider field string
+objstore_list_replication_policies.result.policies[].encryption.destination field object
+objstore_list_replication_policies.result.policies[].encryption.destination.default_key field string
+objstore_list_replication_policies.result.policies[].encryption.destination.enabled field boolean
+objstore_list_replication_policies.result.policies[].encryption.destination.provider field string
+objstore_list_replication_policies.result.policies[].encryption.source field object
+objstore_list_replication_policies.result.policies[].encryption.source.default_key field string
+objstore_list_replication_policies.result.policies[].encryption.source.enabled field boolean
+objstore_list_replication_policies.result.policies[].encryption.source.provider field string
+objstore_list_replication_policies.result.policies[].id field string
+objstore_list_replication_policies.result.policies[].last_sync_time field string
+objstore_list_replication_policies.result.policies[].replication_mode field string
+objstore_list_replication_policies.result.policies[].source_backend field string
+objstore_list_replication_policies.result.policies[].source_prefix field string
+objstore_list_replication_policies.result.policies[].source_settings field object
+objstore_list_replication_policies.result.policies[].source_settings.path field string
+objstore_list_replication_policies.result.success field boolean
 objstore_put tool
 objstore_put.data required-argument string
 objstore_put.key required-argument string
@@ -64,15 +200,43 @@ objstore_put.metadata argument object
 objstore_put.metadata.content_encoding argument string
 objstore_put.metadata.content_type argument string
 objstore_put.metadata.custom argument object
+objstore_put.result object
+objstore_put.result.key field string
+objstore_put.result.size field number
+objstore_put.result.success field boolean
 objstore_remove_policy tool
 objstore_remove_policy.id required-argument string
+objstore_remove_policy.result object
+objstore_remove_policy.result.id field string
+objstore_remove_policy.result.removed field boolean
+objstore_remove_policy.result.success field boolean
 objstore_remove_replication_policy tool
 objstore_remove_replication_policy.id required-argument string
+objstore_remove_replication_policy.result object
+objstore_remove_replication_policy.result.id field string
+objstore_remove_replication_policy.result.message field string
+objstore_remove_replication_policy.result.success field boolean
 objstore_trigger_replication tool
 objstore_trigger_replication.policy_id argument string
+objstore_trigger_replication.result object
+objstore_trigger_replication.result.message field string
+objstore_trigger_replication.result.result field object
+objstore_trigger_replication.result.result.bytes_total field number
+objstore_trigger_replication.result.result.deleted field number
+objstore_trigger_replication.result.result.duration field string
+objstore_trigger_replication.result.result.errors field array
+objstore_trigger_replication.result.result.errors[] element string
+objstore_trigger_replication.result.result.failed field number
+objstore_trigger_replication.result.result.policy_id field string
+objstore_trigger_replication.result.result.synced field number
+objstore_trigger_replication.result.success field boolean
 objstore_update_metadata tool
 objstore_update_metadata.key required-argument string
 objstore_update_metadata.metadata required-argument object
 objstore_update_metadata.metadata.content_encoding argument string
 objstore_update_metadata.metadata.content_type argument string
 objstore_update_metadata.metadata.custom argument object
+objstore_update_metadata.result object
+objstore_update_metadata.result.key field string
+objstore_update_metadata.result.success field boolean
+objstore_update_metadata.result.updated field boolean
