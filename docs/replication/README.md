@@ -182,7 +182,7 @@ result, err := manager.SyncPolicy(ctx, "to-replica")
 
 With `RunInBackground`, one timer syncs every enabled policy each `Interval` (5 minutes when zero or negative). The first sync runs after one `Interval`, not at start. `CheckInterval` does not change that. Set `ReplicationMode`: a sync of a policy without a mode fails.
 
-An empty `PolicyFilePath` means `.replication-policies.json` in the working directory. The other fields of `ReplicationConfig` are `Logger` and `CredentialProvider`; without them nothing is logged and the default credential chain is used.
+An empty `PolicyFilePath` means `.replication-policies.json` in the working directory. The other fields of `ReplicationConfig` are `Logger` and `CredentialProvider`; without a `Logger` nothing is logged. Without a `CredentialProvider`, `s3` and `gcs` use the default credential chain of the provider, and a sync of a policy that names `azure` fails, because `azure` has no such chain.
 
 `Syncer.SyncIncremental` replays the puts and deletes of a `replication.ChangeLog` that the application fills. It is the only sync that deletes at the destination. No manager, server or CLI verb calls it. It does not apply `source_prefix`, so record only the keys you want replicated. To react to file changes, see [Filesystem watcher](engineering.md).
 
