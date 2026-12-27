@@ -987,16 +987,7 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The facade pages through the whole listing.
-	result, err := objstore.ApplyPolicies(ctx, h.backend, func(key, action string, err error) {
-		msg := "Failed to delete object during policy application"
-		if action == "archive" {
-			msg = "Failed to archive object during policy application"
-		}
-		h.logger.Error(ctx, msg,
-			adapters.Field{Key: fieldKey, Value: key},
-			adapters.Field{Key: fieldError, Value: err.Error()},
-		)
-	})
+	result, err := objstore.ApplyPolicies(ctx, h.backend, servererrors.PolicyErrorLogger(ctx, h.logger))
 	// A pass that left policies out returns a result next to its error. The text
 	// of that error is the facade's own: the backend label and the policy IDs.
 	// Any other error, also one that stopped the pass, keeps the generic text.

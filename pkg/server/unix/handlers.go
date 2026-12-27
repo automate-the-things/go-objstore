@@ -528,7 +528,7 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 	}
 
 	// The facade pages through the whole listing.
-	result, err := objstore.ApplyPolicies(ctx, h.backend, nil)
+	result, err := objstore.ApplyPolicies(ctx, h.backend, servererrors.PolicyErrorLogger(ctx, h.logger))
 	// A pass that left policies out returns a result next to its error. The text
 	// of that error is the facade's own: the backend label and the policy IDs.
 	// Any other error, also one that stopped the pass, keeps the generic text.
