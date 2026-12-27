@@ -10,17 +10,22 @@ import (
 
 const markVersion = 1
 
-// Marked is a pack a prune run found unreferenced, with the time a run first
-// found it so.
+// Marked is a pack that a prune run found unreferenced or a backup found
+// missing or damaged, with the time it was first marked.
 type Marked struct {
 	Pack  seal.ID   `json:"pack"`
 	Since time.Time `json:"since"`
 }
 
-// Mark is the record a prune run leaves of the packs it found unreferenced.
+// Mark is a record of packs no backup may reuse. A prune run writes one that
+// names the packs it found unreferenced, and a backup writes one when it finds a
+// pack missing or damaged (see MarkDamaged). A mark does not say which of the
+// two a pack is.
+//
 // A backup reads every mark before it loads the index and neither reuses a
 // marked pack nor writes a pack under a marked name, so a pack that stays
 // unreferenced for a full grace period can be removed while backups run.
+// LoadIndex prefers a copy of a chunk in a pack that no mark names.
 type Mark struct {
 	Version int       `json:"version"`
 	Time    time.Time `json:"time"`
