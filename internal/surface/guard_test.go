@@ -115,7 +115,7 @@ func TestFrozenUpdateIsRefused(t *testing.T) {
 		{"alpha after a release, removed", "1.1.0-alpha", lineGuard, lines(run, stop), "version 1.1.0-alpha is frozen"},
 		{"frozen, added", "1.0.0", LineGuard("exported Go API", GoAPIFile, []string{run, stop}), lines(run), ""},
 		{"frozen, same", "1.0.0", lineGuard, lines(run), ""},
-		{"frozen, baseline deleted", "1.0.0", lineGuard, nil, "cannot be compared"},
+		{"frozen, no baseline yet", "1.0.0", lineGuard, nil, ""},
 		{"frozen, baseline empty", "1.0.0", lineGuard, []byte{}, "cannot be compared"},
 		{"frozen, baseline cut off", "1.0.0", lineGuard, []byte("m/p.Ru"), "cannot be compared"},
 		{"frozen, baseline damaged", "1.0.0", lineGuard, lines(run, "", stop), "line 2"},

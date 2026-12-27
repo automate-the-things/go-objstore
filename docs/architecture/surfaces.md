@@ -92,7 +92,7 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 
 `baseline` in the list names the baseline of the other surfaces that have one.
 
-Run `make surface-update` to record a change, and commit the baselines in the same pull request, so the change shows in review. Under the freeze the target records additions only. It refuses an incompatible change, and also a baseline that is missing or damaged, because it cannot compare it.
+Run `make surface-update` to record a change, and commit the baselines in the same pull request, so the change shows in review. Under the freeze the target records additions only. It refuses an incompatible change, and also a baseline that is damaged or was deleted, because it cannot compare it. A new surface gets its first baseline when the main branch has none either.
 
 Under the freeze a guard also compares the code with the baseline at the merge base of the branch and `origin/main`. A pull request that changes the code and its baseline together is therefore refused too. A guard that cannot read that commit fails and says what to fetch; a workflow needs `fetch-depth: 0`.
 
