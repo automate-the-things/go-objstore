@@ -188,7 +188,7 @@ func TestResourceManager_ListWithMetadata(t *testing.T) {
 		Size:        5,
 	})
 
-	resources, err := manager.ListResources(context.Background(), "")
+	resources, _, err := manager.ListResources(context.Background(), "")
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
