@@ -26,20 +26,26 @@ import (
 // object can have, and a setting without one is refused.
 func TestPolicyFileName(t *testing.T) {
 	accepted := map[string]string{
-		"":                           common.LifecyclePolicyFile,
-		common.LifecyclePolicyFile:   common.LifecyclePolicyFile,
-		"./.Lifecycle-Policies.json": ".Lifecycle-Policies.json",
-		"policies.json":              ".tmp-lifecycle/policies.json",
-		"./conf//policies.json":      ".tmp-lifecycle/conf/policies.json",
-		`conf\policies.json`:         ".tmp-lifecycle/conf/policies.json",
-		"/policies.json":             ".tmp-lifecycle/policies.json",
-		"conf/..policies.json":       ".tmp-lifecycle/conf/..policies.json",
-		".objstore.lock":             ".tmp-lifecycle/.objstore.lock",
+		"":                                        common.LifecyclePolicyFile,
+		common.LifecyclePolicyFile:                common.LifecyclePolicyFile,
+		"./.Lifecycle-Policies.json":              ".Lifecycle-Policies.json",
+		"policies.json":                           ".tmp-lifecycle/policies.json",
+		"./conf//policies.json":                   ".tmp-lifecycle/conf/policies.json",
+		`conf\policies.json`:                      ".tmp-lifecycle/conf/policies.json",
+		"/policies.json":                          ".tmp-lifecycle/policies.json",
+		"conf/..policies.json":                    ".tmp-lifecycle/conf/..policies.json",
+		".objstore.lock":                          ".tmp-lifecycle/.objstore.lock",
+		".tmp-lifecycle/policies.json":            ".tmp-lifecycle/policies.json",
+		`./.tmp-lifecycle\conf//policies.json`:    ".tmp-lifecycle/conf/policies.json",
+		".tmp-lifecycle/.lifecycle-policies.json": common.LifecyclePolicyFile,
 	}
 	for setting, want := range accepted {
 		got, err := common.PolicyFileName(setting)
 		if err != nil || got != want {
 			t.Errorf("PolicyFileName(%q) = %q, %v, want %q", setting, got, err, want)
+		}
+		if again, err := common.PolicyFileName(got); err != nil || again != got {
+			t.Errorf("PolicyFileName(%q) = %q, %v, want its own result unchanged", got, again, err)
 		}
 		// Every instance refuses the name as a key, whatever its settings.
 		if err := common.ValidateKey(got); !errors.Is(err, common.ErrInvalidArgument) {
@@ -58,7 +64,16 @@ func TestPolicyFileName(t *testing.T) {
 		"a.metadata.json",
 		"A.Metadata.JSON",
 		".tmp-x",
-		".tmp-lifecycle/policies.json",
+		".tmp-lifecycle",
+		"./.tmp-lifecycle/",
+		".tmp-lifecycle/..",
+		".tmp-lifecycle/.tmp-x",
+		".tmp-lifecycle/.tmp-lifecycle/policies.json",
+		".tmp-lifecycle/a.metadata.json",
+		".tmp-lifecycle/" + common.StoreLockName,
+		".tmp-lifecycle/" + common.ReplicationPolicyFile,
+		".tmp-lifecycle/" + common.MultipartPrefix + "policies.json",
+		"conf/.tmp-lifecycle/policies.json",
 		"conf/.tmp-x",
 		common.MultipartPrefix + "policies.json",
 		"./" + strings.ToUpper(common.MultipartPrefix) + "policies.json",

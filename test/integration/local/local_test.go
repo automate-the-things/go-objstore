@@ -245,7 +245,11 @@ func TestLocal_PersistentLifecycleManager(t *testing.T) {
 	}
 
 	// Verify policy file exists on disk, below the directory for custom names
-	policyFilePath := filepath.Join(tmpDir, common.LifecyclePolicyDir, "test-policies.json")
+	policyFile, err := common.PolicyFileName("test-policies.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policyFilePath := filepath.Join(tmpDir, policyFile)
 	if _, err := os.Stat(policyFilePath); os.IsNotExist(err) {
 		t.Fatal("Policy file was not created on disk")
 	}
