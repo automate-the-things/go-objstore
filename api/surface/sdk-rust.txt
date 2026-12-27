@@ -13,13 +13,14 @@ auth module
 auth.AuthConfig derives Clone
 auth.AuthConfig derives Debug
 auth.AuthConfig derives Default
+auth.AuthConfig exhaustive
 auth.AuthConfig struct
-auth.AuthConfig.extra_headers field HashMap<String, String>
+auth.AuthConfig.extra_headers required-field HashMap<String, String>
 auth.AuthConfig.is_empty method (&self) -> bool
-auth.AuthConfig.tenant_id field Option<String>
+auth.AuthConfig.tenant_id required-field Option<String>
 auth.AuthConfig.to_grpc_metadata method (&self) -> Vec<(tonic::metadata::MetadataKey<tonic::metadata::Ascii>, tonic::metadata::MetadataValue<tonic::metadata::Ascii>)>
 auth.AuthConfig.to_header_map method (&self) -> HeaderMap
-auth.AuthConfig.token field Option<String>
+auth.AuthConfig.token required-field Option<String>
 auth.apply_auth function () -> reqwest::RequestBuilder
 auth.apply_auth.1 required-parameter builder: reqwest::RequestBuilder
 auth.apply_auth.2 required-parameter auth: &AuthConfig
@@ -44,12 +45,13 @@ client.ObjectStore.update_metadata required-method async (&self) -> Result<()>
 client.ObjectStore.update_metadata.1 required-parameter key: &str
 client.ObjectStore.update_metadata.2 required-parameter metadata: Metadata
 client.ObjectStoreClient enum
+client.ObjectStoreClient exhaustive
 client.ObjectStoreClient implements ObjectStore
-client.ObjectStoreClient.Grpc variant (GrpcClient)
-client.ObjectStoreClient.Mcp variant (McpClient)
-client.ObjectStoreClient.Quic variant (QuicClient)
-client.ObjectStoreClient.Rest variant (RestClient)
-client.ObjectStoreClient.Unix variant (UnixClient)
+client.ObjectStoreClient.Grpc required-variant (GrpcClient)
+client.ObjectStoreClient.Mcp required-variant (McpClient)
+client.ObjectStoreClient.Quic required-variant (QuicClient)
+client.ObjectStoreClient.Rest required-variant (RestClient)
+client.ObjectStoreClient.Unix required-variant (UnixClient)
 client.ObjectStoreClient.add_policy method async (&self) -> Result<()>
 client.ObjectStoreClient.add_policy.1 required-parameter policy: LifecyclePolicy
 client.ObjectStoreClient.add_replication_policy method async (&self) -> Result<()>
@@ -96,32 +98,33 @@ error module
 error.Error derives Debug
 error.Error derives Error
 error.Error enum
+error.Error exhaustive
 error.Error implements From<&str>
 error.Error implements From<String>
 error.Error implements From<h3::error::ConnectionError>
 error.Error implements From<h3::error::StreamError>
 error.Error implements From<tonic::Status>
-error.Error.AlreadyExists variant (String)
-error.Error.Configuration variant (String)
-error.Error.Forbidden variant (String)
-error.Error.Generic variant (String)
-error.Error.GrpcStatus variant (tonic::Status)
-error.Error.GrpcTransport variant (tonic::transport::Error)
-error.Error.H3 variant (String)
-error.Error.Http variant (reqwest::Error)
-error.Error.InvalidArgument variant (String)
-error.Error.InvalidResponse variant (String)
-error.Error.InvalidUrl variant (url::ParseError)
-error.Error.Io variant (std::io::Error)
-error.Error.NotFound variant (String)
-error.Error.OperationFailed variant (String)
-error.Error.QuicConnection variant (quinn::ConnectionError)
-error.Error.QuicRead variant (quinn::ReadError)
-error.Error.QuicWrite variant (quinn::WriteError)
-error.Error.RateLimited variant (String)
-error.Error.Serialization variant (serde_json::Error)
-error.Error.Tls variant (String)
-error.Error.Unauthenticated variant (String)
+error.Error.AlreadyExists required-variant (String)
+error.Error.Configuration required-variant (String)
+error.Error.Forbidden required-variant (String)
+error.Error.Generic required-variant (String)
+error.Error.GrpcStatus required-variant (tonic::Status)
+error.Error.GrpcTransport required-variant (tonic::transport::Error)
+error.Error.H3 required-variant (String)
+error.Error.Http required-variant (reqwest::Error)
+error.Error.InvalidArgument required-variant (String)
+error.Error.InvalidResponse required-variant (String)
+error.Error.InvalidUrl required-variant (url::ParseError)
+error.Error.Io required-variant (std::io::Error)
+error.Error.NotFound required-variant (String)
+error.Error.OperationFailed required-variant (String)
+error.Error.QuicConnection required-variant (quinn::ConnectionError)
+error.Error.QuicRead required-variant (quinn::ReadError)
+error.Error.QuicWrite required-variant (quinn::WriteError)
+error.Error.RateLimited required-variant (String)
+error.Error.Serialization required-variant (serde_json::Error)
+error.Error.Tls required-variant (String)
+error.Error.Unauthenticated required-variant (String)
 error.Result type <T> = std::result::Result<T, Error>
 grpc_client module
 grpc_client.GrpcClient derives Clone
@@ -293,8 +296,9 @@ quic_client.TlsVerification derives Clone
 quic_client.TlsVerification derives Copy
 quic_client.TlsVerification derives Debug
 quic_client.TlsVerification enum
-quic_client.TlsVerification.Disabled variant
-quic_client.TlsVerification.Enabled variant
+quic_client.TlsVerification exhaustive
+quic_client.TlsVerification.Disabled required-variant
+quic_client.TlsVerification.Enabled required-variant
 rest_client module
 rest_client.RestClient derives Clone
 rest_client.RestClient struct
@@ -355,95 +359,106 @@ types.DeleteResponse derives Clone
 types.DeleteResponse derives Debug
 types.DeleteResponse derives Deserialize
 types.DeleteResponse derives Serialize
+types.DeleteResponse exhaustive
 types.DeleteResponse struct
-types.DeleteResponse.message field Option<String>
-types.DeleteResponse.success field bool
+types.DeleteResponse.message required-field Option<String>
+types.DeleteResponse.success required-field bool
 types.EncryptionConfig derives Clone
 types.EncryptionConfig derives Debug
 types.EncryptionConfig derives Deserialize
 types.EncryptionConfig derives Serialize
+types.EncryptionConfig exhaustive
 types.EncryptionConfig struct
-types.EncryptionConfig.default_key field String
-types.EncryptionConfig.enabled field bool
-types.EncryptionConfig.provider field String
+types.EncryptionConfig.default_key required-field String
+types.EncryptionConfig.enabled required-field bool
+types.EncryptionConfig.provider required-field String
 types.EncryptionPolicy derives Clone
 types.EncryptionPolicy derives Debug
 types.EncryptionPolicy derives Deserialize
 types.EncryptionPolicy derives Serialize
+types.EncryptionPolicy exhaustive
 types.EncryptionPolicy struct
-types.EncryptionPolicy.backend field Option<EncryptionConfig>
-types.EncryptionPolicy.destination field Option<EncryptionConfig>
-types.EncryptionPolicy.source field Option<EncryptionConfig>
+types.EncryptionPolicy.backend required-field Option<EncryptionConfig>
+types.EncryptionPolicy.destination required-field Option<EncryptionConfig>
+types.EncryptionPolicy.source required-field Option<EncryptionConfig>
 types.HealthResponse derives Clone
 types.HealthResponse derives Debug
+types.HealthResponse exhaustive
 types.HealthResponse struct
-types.HealthResponse.message field Option<String>
-types.HealthResponse.status field HealthStatus
+types.HealthResponse.message required-field Option<String>
+types.HealthResponse.status required-field HealthStatus
 types.HealthStatus derives Clone
 types.HealthStatus derives Copy
 types.HealthStatus derives Debug
 types.HealthStatus derives Eq
 types.HealthStatus derives PartialEq
 types.HealthStatus enum
-types.HealthStatus.NotServing variant
-types.HealthStatus.Serving variant
-types.HealthStatus.Unknown variant
+types.HealthStatus exhaustive
+types.HealthStatus.NotServing required-variant
+types.HealthStatus.Serving required-variant
+types.HealthStatus.Unknown required-variant
 types.LifecyclePolicy derives Clone
 types.LifecyclePolicy derives Debug
 types.LifecyclePolicy derives Deserialize
 types.LifecyclePolicy derives Serialize
+types.LifecyclePolicy exhaustive
 types.LifecyclePolicy struct
-types.LifecyclePolicy.action field String
-types.LifecyclePolicy.destination_settings field HashMap<String, String>
-types.LifecyclePolicy.destination_type field Option<String>
-types.LifecyclePolicy.id field String
-types.LifecyclePolicy.prefix field String
-types.LifecyclePolicy.retention_seconds field i64
+types.LifecyclePolicy.action required-field String
+types.LifecyclePolicy.destination_settings required-field HashMap<String, String>
+types.LifecyclePolicy.destination_type required-field Option<String>
+types.LifecyclePolicy.id required-field String
+types.LifecyclePolicy.prefix required-field String
+types.LifecyclePolicy.retention_seconds required-field i64
 types.ListRequest derives Clone
 types.ListRequest derives Debug
 types.ListRequest derives Default
+types.ListRequest exhaustive
 types.ListRequest struct
-types.ListRequest.continue_from field Option<String>
-types.ListRequest.delimiter field Option<String>
-types.ListRequest.max_results field Option<i32>
-types.ListRequest.prefix field Option<String>
+types.ListRequest.continue_from required-field Option<String>
+types.ListRequest.delimiter required-field Option<String>
+types.ListRequest.max_results required-field Option<i32>
+types.ListRequest.prefix required-field Option<String>
 types.ListResponse derives Clone
 types.ListResponse derives Debug
 types.ListResponse derives Deserialize
 types.ListResponse derives Serialize
+types.ListResponse exhaustive
 types.ListResponse struct
-types.ListResponse.common_prefixes field Vec<String>
-types.ListResponse.next_token field Option<String>
-types.ListResponse.objects field Vec<ObjectInfo>
-types.ListResponse.truncated field bool
+types.ListResponse.common_prefixes required-field Vec<String>
+types.ListResponse.next_token required-field Option<String>
+types.ListResponse.objects required-field Vec<ObjectInfo>
+types.ListResponse.truncated required-field bool
 types.Metadata derives Clone
 types.Metadata derives Debug
 types.Metadata derives Deserialize
 types.Metadata derives PartialEq
 types.Metadata derives Serialize
+types.Metadata exhaustive
 types.Metadata implements Default
 types.Metadata struct
-types.Metadata.content_encoding field Option<String>
-types.Metadata.content_type field Option<String>
-types.Metadata.custom field HashMap<String, String>
-types.Metadata.etag field Option<String>
-types.Metadata.last_modified field Option<DateTime<Utc>>
-types.Metadata.size field i64
+types.Metadata.content_encoding required-field Option<String>
+types.Metadata.content_type required-field Option<String>
+types.Metadata.custom required-field HashMap<String, String>
+types.Metadata.etag required-field Option<String>
+types.Metadata.last_modified required-field Option<DateTime<Utc>>
+types.Metadata.size required-field i64
 types.ObjectInfo derives Clone
 types.ObjectInfo derives Debug
 types.ObjectInfo derives Deserialize
 types.ObjectInfo derives Serialize
+types.ObjectInfo exhaustive
 types.ObjectInfo struct
-types.ObjectInfo.key field String
-types.ObjectInfo.metadata field Metadata
+types.ObjectInfo.key required-field String
+types.ObjectInfo.metadata required-field Metadata
 types.PutResponse derives Clone
 types.PutResponse derives Debug
 types.PutResponse derives Deserialize
 types.PutResponse derives Serialize
+types.PutResponse exhaustive
 types.PutResponse struct
-types.PutResponse.etag field Option<String>
-types.PutResponse.message field Option<String>
-types.PutResponse.success field bool
+types.PutResponse.etag required-field Option<String>
+types.PutResponse.message required-field Option<String>
+types.PutResponse.success required-field bool
 types.ReplicationMode derives Clone
 types.ReplicationMode derives Copy
 types.ReplicationMode derives Debug
@@ -452,52 +467,56 @@ types.ReplicationMode derives Eq
 types.ReplicationMode derives PartialEq
 types.ReplicationMode derives Serialize
 types.ReplicationMode enum
-types.ReplicationMode.Opaque variant
-types.ReplicationMode.Transparent variant
+types.ReplicationMode exhaustive
+types.ReplicationMode.Opaque required-variant
+types.ReplicationMode.Transparent required-variant
 types.ReplicationPolicy derives Clone
 types.ReplicationPolicy derives Debug
 types.ReplicationPolicy derives Deserialize
 types.ReplicationPolicy derives Serialize
+types.ReplicationPolicy exhaustive
 types.ReplicationPolicy struct
-types.ReplicationPolicy.check_interval_seconds field i64
-types.ReplicationPolicy.destination_backend field String
-types.ReplicationPolicy.destination_settings field HashMap<String, String>
-types.ReplicationPolicy.enabled field bool
-types.ReplicationPolicy.encryption field Option<EncryptionPolicy>
-types.ReplicationPolicy.id field String
-types.ReplicationPolicy.last_sync_time field Option<DateTime<Utc>>
-types.ReplicationPolicy.replication_mode field ReplicationMode
-types.ReplicationPolicy.source_backend field String
-types.ReplicationPolicy.source_prefix field String
-types.ReplicationPolicy.source_settings field HashMap<String, String>
+types.ReplicationPolicy.check_interval_seconds required-field i64
+types.ReplicationPolicy.destination_backend required-field String
+types.ReplicationPolicy.destination_settings required-field HashMap<String, String>
+types.ReplicationPolicy.enabled required-field bool
+types.ReplicationPolicy.encryption required-field Option<EncryptionPolicy>
+types.ReplicationPolicy.id required-field String
+types.ReplicationPolicy.last_sync_time required-field Option<DateTime<Utc>>
+types.ReplicationPolicy.replication_mode required-field ReplicationMode
+types.ReplicationPolicy.source_backend required-field String
+types.ReplicationPolicy.source_prefix required-field String
+types.ReplicationPolicy.source_settings required-field HashMap<String, String>
 types.ReplicationStatus derives Clone
 types.ReplicationStatus derives Debug
 types.ReplicationStatus derives Deserialize
 types.ReplicationStatus derives Serialize
+types.ReplicationStatus exhaustive
 types.ReplicationStatus struct
-types.ReplicationStatus.average_sync_duration_ms field i64
-types.ReplicationStatus.destination_backend field String
-types.ReplicationStatus.enabled field bool
-types.ReplicationStatus.last_sync_time field Option<DateTime<Utc>>
-types.ReplicationStatus.policy_id field String
-types.ReplicationStatus.source_backend field String
-types.ReplicationStatus.sync_count field i64
-types.ReplicationStatus.total_bytes_synced field i64
-types.ReplicationStatus.total_errors field i64
-types.ReplicationStatus.total_objects_deleted field i64
-types.ReplicationStatus.total_objects_synced field i64
+types.ReplicationStatus.average_sync_duration_ms required-field i64
+types.ReplicationStatus.destination_backend required-field String
+types.ReplicationStatus.enabled required-field bool
+types.ReplicationStatus.last_sync_time required-field Option<DateTime<Utc>>
+types.ReplicationStatus.policy_id required-field String
+types.ReplicationStatus.source_backend required-field String
+types.ReplicationStatus.sync_count required-field i64
+types.ReplicationStatus.total_bytes_synced required-field i64
+types.ReplicationStatus.total_errors required-field i64
+types.ReplicationStatus.total_objects_deleted required-field i64
+types.ReplicationStatus.total_objects_synced required-field i64
 types.SyncResult derives Clone
 types.SyncResult derives Debug
 types.SyncResult derives Deserialize
 types.SyncResult derives Serialize
+types.SyncResult exhaustive
 types.SyncResult struct
-types.SyncResult.bytes_total field i64
-types.SyncResult.deleted field i32
-types.SyncResult.duration_ms field i64
-types.SyncResult.errors field Vec<String>
-types.SyncResult.failed field i32
-types.SyncResult.policy_id field String
-types.SyncResult.synced field i32
+types.SyncResult.bytes_total required-field i64
+types.SyncResult.deleted required-field i32
+types.SyncResult.duration_ms required-field i64
+types.SyncResult.errors required-field Vec<String>
+types.SyncResult.failed required-field i32
+types.SyncResult.policy_id required-field String
+types.SyncResult.synced required-field i32
 types::* use
 unix_client module
 unix_client.UnixClient struct

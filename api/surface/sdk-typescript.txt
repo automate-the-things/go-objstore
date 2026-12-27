@@ -1,29 +1,29 @@
 AddPolicyRequest interface
-AddPolicyRequest.policy field LifecyclePolicy
+AddPolicyRequest.policy required-field LifecyclePolicy
 AddPolicyResponse interface
 AddPolicyResponse.message field optional string
-AddPolicyResponse.success field boolean
+AddPolicyResponse.success required-field boolean
 AddReplicationPolicyRequest interface
-AddReplicationPolicyRequest.policy field ReplicationPolicy
+AddReplicationPolicyRequest.policy required-field ReplicationPolicy
 AddReplicationPolicyResponse interface
 AddReplicationPolicyResponse.message field optional string
-AddReplicationPolicyResponse.success field boolean
+AddReplicationPolicyResponse.success required-field boolean
 AlreadyExistsError class extends ObjectStoreError
 AlreadyExistsError.constructor method
 AlreadyExistsError.constructor.1 required-parameter message: string
 ApplyPoliciesRequest interface
 ApplyPoliciesResponse interface
 ApplyPoliciesResponse.message field optional string
-ApplyPoliciesResponse.objectsProcessed field number
-ApplyPoliciesResponse.policiesCount field number
-ApplyPoliciesResponse.success field boolean
+ApplyPoliciesResponse.objectsProcessed required-field number
+ApplyPoliciesResponse.policiesCount required-field number
+ApplyPoliciesResponse.success required-field boolean
 ArchiveRequest interface
 ArchiveRequest.destinationSettings field optional Record<string, string>
-ArchiveRequest.destinationType field string
-ArchiveRequest.key field string
+ArchiveRequest.destinationType required-field string
+ArchiveRequest.key required-field string
 ArchiveResponse interface
 ArchiveResponse.message field optional string
-ArchiveResponse.success field boolean
+ArchiveResponse.success required-field boolean
 AuthConfig interface
 AuthConfig.headers field optional Record<string, string>
 AuthConfig.tenantId field optional string
@@ -35,54 +35,54 @@ AuthorizationError class extends ObjectStoreError
 AuthorizationError.constructor method
 AuthorizationError.constructor.1 required-parameter message: string
 ClientConfig interface extends AuthConfig
-ClientConfig.baseUrl field string
+ClientConfig.baseUrl required-field string
 ClientConfig.timeout field optional number
 ConnectionError class extends ObjectStoreError
 ConnectionError.constructor method
 ConnectionError.constructor.1 required-parameter message: string
 ConnectionError.constructor.2 parameter statusCode: number
 DeleteRequest interface
-DeleteRequest.key field string
+DeleteRequest.key required-field string
 DeleteResponse interface
 DeleteResponse.message field optional string
-DeleteResponse.success field boolean
+DeleteResponse.success required-field boolean
 EncryptionConfig interface
-EncryptionConfig.defaultKey field string
-EncryptionConfig.enabled field boolean
-EncryptionConfig.provider field string
+EncryptionConfig.defaultKey required-field string
+EncryptionConfig.enabled required-field boolean
+EncryptionConfig.provider required-field string
 EncryptionPolicy interface
 EncryptionPolicy.backend field optional EncryptionConfig
 EncryptionPolicy.destination field optional EncryptionConfig
 EncryptionPolicy.source field optional EncryptionConfig
 ExistsRequest interface
-ExistsRequest.key field string
+ExistsRequest.key required-field string
 ExistsResponse interface
-ExistsResponse.exists field boolean
+ExistsResponse.exists required-field boolean
 GetMetadataRequest interface
-GetMetadataRequest.key field string
+GetMetadataRequest.key required-field string
 GetPoliciesRequest interface
 GetPoliciesRequest.prefix field optional string
 GetPoliciesResponse interface
 GetPoliciesResponse.message field optional string
-GetPoliciesResponse.policies field LifecyclePolicy[]
-GetPoliciesResponse.success field boolean
+GetPoliciesResponse.policies required-field LifecyclePolicy[]
+GetPoliciesResponse.success required-field boolean
 GetReplicationPoliciesRequest interface
 GetReplicationPoliciesResponse interface
-GetReplicationPoliciesResponse.policies field ReplicationPolicy[]
+GetReplicationPoliciesResponse.policies required-field ReplicationPolicy[]
 GetReplicationPolicyRequest interface
-GetReplicationPolicyRequest.id field string
+GetReplicationPolicyRequest.id required-field string
 GetReplicationPolicyResponse interface
 GetReplicationPolicyResponse.policy field optional ReplicationPolicy
 GetReplicationStatusRequest interface
-GetReplicationStatusRequest.id field string
+GetReplicationStatusRequest.id required-field string
 GetReplicationStatusResponse interface
 GetReplicationStatusResponse.message field optional string
 GetReplicationStatusResponse.status field optional ReplicationStatus
-GetReplicationStatusResponse.success field boolean
+GetReplicationStatusResponse.success required-field boolean
 GetRequest interface
-GetRequest.key field string
+GetRequest.key required-field string
 GetResponse interface
-GetResponse.data field Buffer
+GetResponse.data required-field Buffer
 GetResponse.metadata field optional Metadata
 GrpcClient class implements IObjectStoreClient
 GrpcClient.addPolicy method Promise<AddPolicyResponse>
@@ -132,7 +132,7 @@ GrpcClient.triggerReplication.1 required-parameter request: TriggerReplicationRe
 GrpcClient.updateMetadata method Promise<UpdateMetadataResponse>
 GrpcClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
 GrpcClientConfig interface extends AuthConfig
-GrpcClientConfig.address field string
+GrpcClientConfig.address required-field string
 GrpcClientConfig.credentials field optional grpc.ChannelCredentials
 GrpcClientConfig.options field optional grpc.ClientOptions
 GrpcClientConfig.secure field optional boolean
@@ -140,7 +140,7 @@ HealthRequest interface
 HealthRequest.service field optional string
 HealthResponse interface
 HealthResponse.message field optional string
-HealthResponse.status field HealthStatus
+HealthResponse.status required-field HealthStatus
 HealthStatus enum
 HealthStatus.NOT_SERVING value = 2
 HealthStatus.SERVING value = 1
@@ -186,22 +186,22 @@ IObjectStoreClient.triggerReplication.1 required-parameter request: TriggerRepli
 IObjectStoreClient.updateMetadata required-method Promise<UpdateMetadataResponse>
 IObjectStoreClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
 LifecyclePolicy interface
-LifecyclePolicy.action field string
+LifecyclePolicy.action required-field string
 LifecyclePolicy.destinationSettings field optional Record<string, string>
 LifecyclePolicy.destinationType field optional string
-LifecyclePolicy.id field string
-LifecyclePolicy.prefix field string
-LifecyclePolicy.retentionSeconds field number
+LifecyclePolicy.id required-field string
+LifecyclePolicy.prefix required-field string
+LifecyclePolicy.retentionSeconds required-field number
 ListRequest interface
 ListRequest.continueFrom field optional string
 ListRequest.delimiter field optional string
 ListRequest.maxResults field optional number
 ListRequest.prefix field optional string
 ListResponse interface
-ListResponse.commonPrefixes field string[]
+ListResponse.commonPrefixes required-field string[]
 ListResponse.nextToken field optional string
-ListResponse.objects field ObjectInfo[]
-ListResponse.truncated field boolean
+ListResponse.objects required-field ObjectInfo[]
+ListResponse.truncated required-field boolean
 McpClient class implements IObjectStoreClient
 McpClient.addPolicy method Promise<AddPolicyResponse>
 McpClient.addPolicy.1 required-parameter request: AddPolicyRequest
@@ -245,7 +245,7 @@ McpClient.triggerReplication.1 required-parameter request: TriggerReplicationReq
 McpClient.updateMetadata method Promise<UpdateMetadataResponse>
 McpClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
 McpClientConfig interface extends AuthConfig
-McpClientConfig.baseUrl field string
+McpClientConfig.baseUrl required-field string
 McpClientConfig.timeout field optional number
 Metadata interface
 Metadata.contentEncoding field optional string
@@ -257,9 +257,9 @@ Metadata.size field optional number
 MetadataResponse interface
 MetadataResponse.message field optional string
 MetadataResponse.metadata field optional Metadata
-MetadataResponse.success field boolean
+MetadataResponse.success required-field boolean
 ObjectInfo interface
-ObjectInfo.key field string
+ObjectInfo.key required-field string
 ObjectInfo.metadata field optional Metadata
 ObjectNotFoundError class extends ObjectStoreError
 ObjectNotFoundError.constructor method
@@ -309,7 +309,7 @@ ObjectStoreClient.updateMetadata.1 required-parameter request: UpdateMetadataReq
 ObjectStoreClientConfig interface
 ObjectStoreClientConfig.grpc field optional GrpcClientConfig
 ObjectStoreClientConfig.mcp field optional McpClientConfig
-ObjectStoreClientConfig.protocol field ProtocolType
+ObjectStoreClientConfig.protocol required-field ProtocolType
 ObjectStoreClientConfig.quic field optional QuicClientConfig
 ObjectStoreClientConfig.rest field optional ClientConfig
 ObjectStoreClientConfig.unix field optional UnixClientConfig
@@ -325,13 +325,13 @@ PolicyNotFoundError.constructor method
 PolicyNotFoundError.constructor.1 required-parameter policyId: string
 ProtocolType type = 'rest' | 'grpc' | 'quic' | 'mcp' | 'unix'
 PutRequest interface
-PutRequest.data field Buffer
-PutRequest.key field string
+PutRequest.data required-field Buffer
+PutRequest.key required-field string
 PutRequest.metadata field optional Metadata
 PutResponse interface
 PutResponse.etag field optional string
 PutResponse.message field optional string
-PutResponse.success field boolean
+PutResponse.success required-field boolean
 QuicClient class implements IObjectStoreClient
 QuicClient.addPolicy method Promise<AddPolicyResponse>
 QuicClient.addPolicy.1 required-parameter request: AddPolicyRequest
@@ -380,49 +380,49 @@ QuicClient.triggerReplication.1 required-parameter request: TriggerReplicationRe
 QuicClient.updateMetadata method Promise<UpdateMetadataResponse>
 QuicClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
 QuicClientConfig interface extends AuthConfig
-QuicClientConfig.address field string
+QuicClientConfig.address required-field string
 QuicClientConfig.certificates field optional {ca?: Buffer; cert?: Buffer; key?: Buffer; }
 QuicClientConfig.secure field optional boolean
 RateLimitError class extends ObjectStoreError
 RateLimitError.constructor method
 RateLimitError.constructor.1 required-parameter message: string
 RemovePolicyRequest interface
-RemovePolicyRequest.id field string
+RemovePolicyRequest.id required-field string
 RemovePolicyResponse interface
 RemovePolicyResponse.message field optional string
-RemovePolicyResponse.success field boolean
+RemovePolicyResponse.success required-field boolean
 RemoveReplicationPolicyRequest interface
-RemoveReplicationPolicyRequest.id field string
+RemoveReplicationPolicyRequest.id required-field string
 RemoveReplicationPolicyResponse interface
 RemoveReplicationPolicyResponse.message field optional string
-RemoveReplicationPolicyResponse.success field boolean
+RemoveReplicationPolicyResponse.success required-field boolean
 ReplicationMode enum
 ReplicationMode.OPAQUE value = 1
 ReplicationMode.TRANSPARENT value = 0
 ReplicationPolicy interface
-ReplicationPolicy.checkIntervalSeconds field number
-ReplicationPolicy.destinationBackend field string
-ReplicationPolicy.destinationSettings field Record<string, string>
-ReplicationPolicy.enabled field boolean
+ReplicationPolicy.checkIntervalSeconds required-field number
+ReplicationPolicy.destinationBackend required-field string
+ReplicationPolicy.destinationSettings required-field Record<string, string>
+ReplicationPolicy.enabled required-field boolean
 ReplicationPolicy.encryption field optional EncryptionPolicy
-ReplicationPolicy.id field string
+ReplicationPolicy.id required-field string
 ReplicationPolicy.lastSyncTime field optional Date
-ReplicationPolicy.replicationMode field ReplicationMode
-ReplicationPolicy.sourceBackend field string
-ReplicationPolicy.sourcePrefix field string
-ReplicationPolicy.sourceSettings field Record<string, string>
+ReplicationPolicy.replicationMode required-field ReplicationMode
+ReplicationPolicy.sourceBackend required-field string
+ReplicationPolicy.sourcePrefix required-field string
+ReplicationPolicy.sourceSettings required-field Record<string, string>
 ReplicationStatus interface
-ReplicationStatus.averageSyncDurationMs field number
-ReplicationStatus.destinationBackend field string
-ReplicationStatus.enabled field boolean
+ReplicationStatus.averageSyncDurationMs required-field number
+ReplicationStatus.destinationBackend required-field string
+ReplicationStatus.enabled required-field boolean
 ReplicationStatus.lastSyncTime field optional Date
-ReplicationStatus.policyId field string
-ReplicationStatus.sourceBackend field string
-ReplicationStatus.syncCount field number
-ReplicationStatus.totalBytesSynced field number
-ReplicationStatus.totalErrors field number
-ReplicationStatus.totalObjectsDeleted field number
-ReplicationStatus.totalObjectsSynced field number
+ReplicationStatus.policyId required-field string
+ReplicationStatus.sourceBackend required-field string
+ReplicationStatus.syncCount required-field number
+ReplicationStatus.totalBytesSynced required-field number
+ReplicationStatus.totalErrors required-field number
+ReplicationStatus.totalObjectsDeleted required-field number
+ReplicationStatus.totalObjectsSynced required-field number
 RestClient class implements IObjectStoreClient
 RestClient.addPolicy method Promise<AddPolicyResponse>
 RestClient.addPolicy.1 required-parameter request: AddPolicyRequest
@@ -475,13 +475,13 @@ ServerError.constructor method
 ServerError.constructor.1 required-parameter message: string
 ServerError.constructor.2 parameter statusCode: number
 SyncResult interface
-SyncResult.bytesTotal field number
-SyncResult.deleted field number
-SyncResult.durationMs field number
-SyncResult.errors field string[]
-SyncResult.failed field number
-SyncResult.policyId field string
-SyncResult.synced field number
+SyncResult.bytesTotal required-field number
+SyncResult.deleted required-field number
+SyncResult.durationMs required-field number
+SyncResult.errors required-field string[]
+SyncResult.failed required-field number
+SyncResult.policyId required-field string
+SyncResult.synced required-field number
 TimeoutError class extends ObjectStoreError
 TimeoutError.constructor method
 TimeoutError.constructor.1 required-parameter message: string
@@ -492,7 +492,7 @@ TriggerReplicationRequest.workerCount field optional number
 TriggerReplicationResponse interface
 TriggerReplicationResponse.message field optional string
 TriggerReplicationResponse.result field optional SyncResult
-TriggerReplicationResponse.success field boolean
+TriggerReplicationResponse.success required-field boolean
 UnixClient class implements IObjectStoreClient
 UnixClient._socketPath getter string
 UnixClient.addPolicy method Promise<AddPolicyResponse>
@@ -537,14 +537,14 @@ UnixClient.triggerReplication.1 required-parameter request: TriggerReplicationRe
 UnixClient.updateMetadata method Promise<UpdateMetadataResponse>
 UnixClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
 UnixClientConfig interface
-UnixClientConfig.socketPath field string
+UnixClientConfig.socketPath required-field string
 UnixClientConfig.timeout field optional number
 UpdateMetadataRequest interface
-UpdateMetadataRequest.key field string
-UpdateMetadataRequest.metadata field Metadata
+UpdateMetadataRequest.key required-field string
+UpdateMetadataRequest.metadata required-field Metadata
 UpdateMetadataResponse interface
 UpdateMetadataResponse.message field optional string
-UpdateMetadataResponse.success field boolean
+UpdateMetadataResponse.success required-field boolean
 ValidationError class extends ObjectStoreError
 ValidationError.constructor method
 ValidationError.constructor.1 required-parameter message: string

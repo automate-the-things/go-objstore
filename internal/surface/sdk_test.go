@@ -106,6 +106,11 @@ func TestSDKChanges(t *testing.T) {
 		{"rust", "hidden module", "src/lib.rs", "pub mod duration;", "mod duration;", "duration module"},
 		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
+		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
+		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
+		{"rust", "added variant", "src/types.rs", "NotServing,", "NotServing,\n    Degraded,", "HealthStatus.Degraded required-variant"},
+		{"rust", "added field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    pub extra: u8,\n    pub metadata: Metadata,", "ObjectInfo.extra required-field"},
+		{"rust", "added private field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    extra: u8,\n    pub metadata: Metadata,", "types.ObjectInfo exhaustive"},
 		{"typescript", "removed export", "src/index.ts", "export { McpClient } from './clients/mcp-client';", "", "McpClient class"},
 		{"typescript", "added class", "src/errors.ts", "export class ObjectStoreError", "export class NewError extends Error {}\nexport class ObjectStoreError", ""},
 		{
@@ -201,7 +206,7 @@ impl Hidden { pub fn not_listed(&self) {} }
 impl<'a, T: Copy> Drop for A<'a, T> { fn drop(&mut self) {} }
 #[cfg(test)]
 mod tests { pub fn t() {} }
-`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E.One variant; E.Three variant {a: u8}; E.Two variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
+`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
 		{"typescript", `
 import x from 'y';
 export abstract class A extends Error {
@@ -218,7 +223,7 @@ export enum E { X = 'x', Y = 'y' }
 export type U = 'a' | 'b';
 function hidden(): void {}
 export { hidden as shown };
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; E enum; E.X value = 'x'; E.Y value = 'y'; I interface; I.a field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown export`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; E enum; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown export`},
 		{"csharp", `
 using System;
 namespace N;

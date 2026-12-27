@@ -1117,9 +1117,10 @@ type rustMember struct {
 }
 
 type rustAttributes struct {
-	test    bool
-	exports bool
-	derives []string
+	test          bool
+	exports       bool
+	nonExhaustive bool
+	derives       []string
 }
 
 func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
@@ -1141,6 +1142,8 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			}
 		case "macro_export":
 			a.exports = true
+		case "non_exhaustive":
+			a.nonExhaustive = true
 		}
 	}
 	return a
@@ -1306,11 +1309,19 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 		}
 		return
 	}
-	for i, member := range r.split(body, ",") {
+	// Other code can match all variants of an enum, and write a struct whose
+	// fields are all public, unless the type is non_exhaustive. A new variant
+	// or field then stops it from compiling.
+	members := r.split(body, ",")
+	exhaustive := !a.nonExhaustive && (item == "enum" || item == "struct" && allPublicFields(members, tuple))
+	if exhaustive {
+		c.add(symbol, "exhaustive", "")
+	}
+	for i, member := range members {
 		c.attributes(member)
 		if item == "enum" {
 			variant := member.name("a variant")
-			c.add(symbol+"."+variant, "variant", rustVariant(member))
+			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), rustVariant(member))
 			continue
 		}
 		if !member.accept("pub") || member.peek() == "(" && !tuple {
@@ -1321,11 +1332,26 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 			field = member.name("a field")
 			member.expect(":", "a field")
 		}
-		c.add(symbol+"."+field, "field", typeText(member.tokens))
+		c.add(symbol+"."+field, requiredIf(exhaustive, "field"), typeText(member.tokens))
 	}
 }
 
 // rustVariant returns the values of a variant without their attributes.
+// allPublicFields reports whether every member of a struct is a public field.
+// It reads copies of the members, so they can be read again.
+func allPublicFields(members []*sdkReader, tuple bool) bool {
+	for _, member := range members {
+		copied := *member
+		for copied.accept("#") {
+			copied.group("an attribute")
+		}
+		if !copied.done() && (!copied.accept("pub") || copied.peek() == "(" && !tuple) {
+			return false
+		}
+	}
+	return true
+}
+
 func rustVariant(member *sdkReader) string {
 	if member.done() {
 		return ""
@@ -1644,7 +1670,7 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 		if !r.accept(";") && !(inInterface && (r.accept(",") || r.done())) {
 			r.fail("a member")
 		}
-		lines = []sdkLine{{"." + name, prefix + "field", typ}}
+		lines = []sdkLine{{"." + name, requiredIf(inInterface && !optional, prefix+"field"), typ}}
 	}
 	if private {
 		return nil
