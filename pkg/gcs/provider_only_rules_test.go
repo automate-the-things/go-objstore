@@ -20,6 +20,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/storage"
 
@@ -107,5 +108,27 @@ func TestGCS_LifecycleRules_NamesUnlistedRules(t *testing.T) {
 	policies, providerOnly, err := store.LifecycleRules()
 	if want := []string{"rule-1"}; err != nil || len(policies) != 1 || !slices.Equal(providerOnly, want) {
 		t.Errorf("LifecycleRules = %+v, %q, %v, want one policy and %q", policies, providerOnly, err, want)
+	}
+}
+
+// TestGCS_AddPolicy_RefusesIDOfUnlistedRule: the ID of a rule whose action no
+// policy can name is refused, and a policy with another ID is still added
+// beside that rule.
+func TestGCS_AddPolicy_RefusesIDOfUnlistedRule(t *testing.T) {
+	attrs := &storage.BucketAttrs{Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{
+		{Action: storage.LifecycleAction{Type: storage.AbortIncompleteMPUAction}, Condition: storage.LifecycleCondition{AgeInDays: 7}},
+	}}}
+	store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: attrs}}}
+	before := asJSON(t, attrs.Lifecycle.Rules)
+	policy := common.LifecyclePolicy{ID: "rule-0", Prefix: "logs/", Retention: 30 * 24 * time.Hour, Action: "delete"}
+	if err := store.AddPolicy(policy); !errors.Is(err, common.ErrProviderOnlyPolicy) {
+		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
+	}
+	if after := asJSON(t, attrs.Lifecycle.Rules); after != before {
+		t.Errorf("rules = %s, want them unchanged: %s", after, before)
+	}
+	policy.ID, policy.Prefix, policy.Retention = "mine", "", 7*24*time.Hour
+	if err := store.AddPolicy(policy); err != nil || len(attrs.Lifecycle.Rules) != 2 {
+		t.Errorf("AddPolicy of another ID = %v with %d rules, want it beside the first", err, len(attrs.Lifecycle.Rules))
 	}
 }
