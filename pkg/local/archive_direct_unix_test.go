@@ -113,6 +113,38 @@ func TestArchiveDirect_UnreadableMetadata(t *testing.T) {
 	requireSource(t, l, key, true)
 }
 
+// TestArchiveDirect_ReadOnlyStore: a process that may not create the lock files
+// still copies from a store it can read.
+func TestArchiveDirect_ReadOnlyStore(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may write to a read-only directory")
+	}
+	const key = "logs/a"
+	dir := t.TempDir()
+	writer := openStores(t, dir, 1)[0]
+	putOldWith(t, writer, writer, key, &common.Metadata{ContentType: "text/plain"})
+	for _, name := range storeFiles() {
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(dir, 0500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0700) })
+
+	destination := &metadataStore{}
+	if err := openStores(t, dir, 1)[0].Archive(key, destination); err != nil {
+		t.Fatalf("Archive() from a read-only store = %v", err)
+	}
+	if got := destination.bodies[key]; got != "old" {
+		t.Errorf("archived %q, want %q", got, "old")
+	}
+	if md := destination.metadata[key]; md == nil || md.ContentType != "text/plain" {
+		t.Errorf("archived metadata %+v, want the content type of the source", md)
+	}
+}
+
 // TestArchiveDirect_StoreLock: the data and the metadata are read under the
 // store lock, so they belong to one revision. A store that cannot have the
 // lock, because of its platform or because it is read-only, is copied without
