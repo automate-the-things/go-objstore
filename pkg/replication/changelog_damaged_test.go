@@ -114,6 +114,30 @@ func TestChangeLogUnknownField(t *testing.T) {
 	assert.Equal(t, []string{"a"}, unprocessedKeys(t, cl))
 }
 
+// MarkProcessed keeps what a later version has written: it changes the
+// processed field of the event and no other byte.
+func TestMarkProcessedKeepsUnknownFields(t *testing.T) {
+	const (
+		before = `{"later": {"x": 1.50, "y": "<&>"}, "key":"a","operation":"put","timestamp":"2026-01-02T03:04:05Z","processed" : `
+		after  = ` ,"last":[null, true]}`
+	)
+	other := strings.Replace(lineB, "{", `{"later":"b",`, 1)
+
+	for old, want := range map[string]string{
+		`{}`:            `{"p":true}`,
+		`null`:          `{"p":true}`,
+		`{"o": true}`:   `{"o":true,"p":true}`,
+		`{"p": false }`: `{"p":true}`,
+	} {
+		t.Run(old, func(t *testing.T) {
+			cl, path := openLogWith(t, before+old+after+"\n"+other, 1<<20)
+			require.NoError(t, cl.MarkProcessed("a", "p"))
+			assertContent(t, path, before+want+after+"\n"+other+"\n")
+			assert.Equal(t, []string{"b"}, unprocessedKeys(t, cl))
+		})
+	}
+}
+
 // The log refuses an event that it would report as damaged afterwards.
 func TestRecordChangeIncompleteEvent(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", 1<<20)

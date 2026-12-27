@@ -26,6 +26,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// rewriteFile replaces the content of the log with the given events.
+func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent) error {
+	var content []byte
+	for _, event := range events {
+		data, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		content = append(append(content, data...), '\n')
+	}
+	return cl.replaceFile(content)
+}
+
 func TestNewJSONLChangeLog(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
