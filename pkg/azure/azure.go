@@ -19,9 +19,11 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
@@ -31,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
@@ -371,6 +374,15 @@ func (a *Azure) Archive(key string, destination common.Archiver) error {
 	return destination.Put(key, rc)
 }
 
+// isNoManagementPolicy reports whether err is Azure's answer that the account
+// has no management policy. Any other error, also a 404 for the account or its
+// resource group, says nothing about the rules the account holds.
+func isNoManagementPolicy(err error) bool {
+	var respErr *azcore.ResponseError
+	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound &&
+		respErr.ErrorCode == "ManagementPolicyNotFound"
+}
+
 // AddPolicy adds a new lifecycle policy by configuring Azure Blob lifecycle management.
 func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
@@ -395,6 +407,12 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 
 	// Get existing management policy
 	existing, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
+
+	// The write below replaces every rule of the account, so a configuration
+	// that could not be read is never taken for an empty one.
+	if err != nil && !isNoManagementPolicy(err) {
+		return fmt.Errorf("read the management policy: %w", err)
+	}
 
 	var rules []*armstorage.ManagementPolicyRule
 	if err == nil && existing.ManagementPolicy.Properties != nil && existing.ManagementPolicy.Properties.Policy != nil && existing.ManagementPolicy.Properties.Policy.Rules != nil {
@@ -486,7 +504,10 @@ func (a *Azure) RemovePolicy(id string) error {
 	existing, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
 	if err != nil {
 		// If policy doesn't exist, nothing to remove
-		return nil
+		if isNoManagementPolicy(err) {
+			return nil
+		}
+		return fmt.Errorf("read the management policy: %w", err)
 	}
 
 	if existing.ManagementPolicy.Properties == nil || existing.ManagementPolicy.Properties.Policy == nil || existing.ManagementPolicy.Properties.Policy.Rules == nil {
@@ -496,9 +517,15 @@ func (a *Azure) RemovePolicy(id string) error {
 	// Filter out the rule with the given ID
 	var rules []*armstorage.ManagementPolicyRule
 	for _, rule := range existing.ManagementPolicy.Properties.Policy.Rules {
-		if rule.Name != nil && *rule.Name != id {
+		// A rule without a name is never the one to remove.
+		if rule.Name == nil || *rule.Name != id {
 			rules = append(rules, rule)
 		}
+	}
+
+	// Without a match there is nothing to write.
+	if len(rules) == len(existing.ManagementPolicy.Properties.Policy.Rules) {
+		return nil
 	}
 
 	// If no rules left, delete the management policy
@@ -536,7 +563,10 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	result, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
 	if err != nil {
 		// If no policy exists, return empty list
-		return []common.LifecyclePolicy{}, nil
+		if isNoManagementPolicy(err) {
+			return []common.LifecyclePolicy{}, nil
+		}
+		return nil, fmt.Errorf("read the management policy: %w", err)
 	}
 
 	if result.ManagementPolicy.Properties == nil || result.ManagementPolicy.Properties.Policy == nil || result.ManagementPolicy.Properties.Policy.Rules == nil {
