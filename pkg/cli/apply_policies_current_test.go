@@ -29,9 +29,9 @@ import (
 )
 
 // TestApplyPoliciesCommand_LocalFollowsPolicyFile: a second manager on the same
-// policy file changes it after the first delete of a pass. The pass acts on the
-// other objects only as the policy is then, and a policy file it cannot read
-// stops it, before the next policy too.
+// policy file changes it after the first delete of a pass. A changed policy
+// acts on no further object, also not by its new rule, and a policy file the
+// pass cannot read stops it, before the next policy too.
 func TestApplyPoliciesCommand_LocalFollowsPolicyFile(t *testing.T) {
 	expire := func(prefix string, retention time.Duration) common.LifecyclePolicy {
 		return common.LifecyclePolicy{ID: "expire", Prefix: prefix, Retention: retention, Action: "delete"}
@@ -54,7 +54,7 @@ func TestApplyPoliciesCommand_LocalFollowsPolicyFile(t *testing.T) {
 		},
 		"narrower prefix": {
 			change: func(_ string, other *local.Local) error { return other.AddPolicy(expire("logs/c", 1)) },
-			left:   []string{"logs/b"},
+			left:   []string{"logs/b", "logs/c"},
 		},
 		"unreadable": {
 			change: func(dir string, _ *local.Local) error {
@@ -92,9 +92,10 @@ func TestApplyPoliciesCommand_LocalFollowsPolicyFile(t *testing.T) {
 				}
 			}
 			time.Sleep(10 * time.Millisecond)
-			// The pass looks at logs/b after it has deleted logs/a.
+			// The change comes with the delete of logs/a, so before the pass looks
+			// at logs/b.
 			store.checked = func(key string) {
-				if key != "logs/b" {
+				if key != "logs/a" {
 					return
 				}
 				if err := tt.change(dir, other); err != nil {

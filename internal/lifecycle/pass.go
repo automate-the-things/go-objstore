@@ -1,0 +1,353 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package lifecycle holds the manual lifecycle pass that the servers and the
+// CLI share.
+package lifecycle
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+// ErrListingStalled is returned by Apply when a storage reports a truncated
+// listing page but gives no new continuation token.
+var ErrListingStalled = errors.New("listing did not advance")
+
+// Rules are the lifecycle policies a storage holds, as a pass needs them.
+type Rules struct {
+	// Policies are all policies, also those ProviderOnly names.
+	Policies []common.LifecyclePolicy
+	// ProviderOnly holds the IDs of the policies that do not state their rule
+	// in full. They match more objects than the rule does, so a pass does not
+	// apply them and names them in its error.
+	ProviderOnly []string
+}
+
+// RuleHolder is a storage whose provider can hold rules that a policy does not
+// state in full. LifecycleRules returns the policies of the rules in force and
+// the IDs of those only the provider can apply, both from one read.
+type RuleHolder interface {
+	LifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error)
+}
+
+// ReadRules returns the rules of storage. The policies of a storage that is no
+// RuleHolder state their rules in full.
+func ReadRules(storage common.Storage) (Rules, error) {
+	var rules Rules
+	var err error
+	if holder, ok := storage.(RuleHolder); ok {
+		rules.Policies, rules.ProviderOnly, err = holder.LifecycleRules()
+	} else {
+		rules.Policies, err = storage.GetPolicies()
+	}
+	if err != nil {
+		return Rules{}, err
+	}
+	return rules, nil
+}
+
+// Options are the settings of a pass.
+type Options struct {
+	// Backend is the name the errors give the storage.
+	Backend string
+	// PageSize is the number of objects listed at a time.
+	PageSize int
+	// OnError, when not nil, gets each object a policy could not act on.
+	OnError func(key, action string, err error)
+}
+
+// Result reports what a pass did. It is valid beside an error too.
+type Result struct {
+	// ObjectsProcessed counts the objects deleted or archived.
+	ObjectsProcessed int
+	// NotApplied is nil, or an error that wraps common.ErrNotSupported and
+	// names the policies the pass left out or ended.
+	NotApplied error
+}
+
+// Apply applies rules to the objects of storage once. It pages through the
+// whole listing, and deletes or archives the objects of a page that are older
+// than a matching policy's retention before it lists the next page. Only the
+// object a continuation token names waits until the next page is read, since a
+// backend may look that key up to resume. Every age is judged against the time
+// the pass began, and an action applies only to the revision listed.
+//
+// A policy that was removed or changed since the pass began acts no more. A
+// policy without a positive retention is skipped and logged, and so is an
+// object the listing gives no modification time for.
+//
+// A policy is left out when only the provider can apply its rule, when storage
+// lacks the capability its action needs (common.ConditionalDeleter or
+// common.ConditionalArchiver), and when it archives without a destination. One
+// whose action answers common.ErrNotSupported ends there. The other policies
+// are applied, and Apply returns Result.NotApplied as its error.
+//
+// Any other error stops the pass: that of a listing or of a policy lookup, a
+// listing that does not advance (ErrListingStalled), and an action that answers
+// common.ErrUnavailable.
+func Apply(ctx context.Context, storage common.Storage, rules Rules, opts Options) (Result, error) {
+	now := time.Now()
+	p := &pass{storage: storage, opts: opts, ended: make(map[string]bool)}
+	policies := p.applicable(ctx, rules)
+	var err error
+	if len(policies) > 0 {
+		err = p.run(ctx, policies, now)
+	}
+	result := Result{ObjectsProcessed: p.processed, NotApplied: p.notApplied()}
+	if err != nil {
+		return result, err
+	}
+	return result, result.NotApplied
+}
+
+// pass is what one Apply call keeps from page to page.
+type pass struct {
+	storage      common.Storage
+	opts         Options
+	processed    int
+	ended        map[string]bool // IDs of the policies that act no more
+	leftOut      []string
+	providerOnly []string
+}
+
+// applicable returns the policies the pass can apply and keeps the IDs of those
+// it cannot. An action needs a condition that names the revision:
+// common.ConditionalDeleter for a delete and common.ConditionalArchiver for an
+// archive. An ETag is no such condition, since on some backends it names the
+// content only.
+func (p *pass) applicable(ctx context.Context, rules Rules) []common.LifecyclePolicy {
+	var stated []common.LifecyclePolicy
+	for i := range rules.Policies {
+		id := rules.Policies[i].ID
+		if slices.Contains(rules.ProviderOnly, id) {
+			slog.WarnContext(ctx, "Lifecycle policy left to the storage provider",
+				slog.String("policy_id", id),
+				slog.String("reason", "the rule has conditions a lifecycle policy does not hold"))
+			continue
+		}
+		stated = append(stated, rules.Policies[i])
+	}
+	p.providerOnly = rules.ProviderOnly
+
+	_, deletes := p.storage.(common.ConditionalDeleter)
+	_, archives := p.storage.(common.ConditionalArchiver)
+	var policies []common.LifecyclePolicy
+	for _, policy := range common.EnforceablePolicies(ctx, stated) {
+		switch {
+		case policy.Action == "delete" && !deletes, policy.Action == "archive" && !archives:
+			p.leftOut = append(p.leftOut, policy.ID)
+		case policy.Action == "archive" && policy.Destination == nil:
+			warnNotApplied(ctx, policy.ID, errNoArchiveDestination)
+			p.leftOut = append(p.leftOut, policy.ID)
+		default:
+			policies = append(policies, policy)
+		}
+	}
+	return policies
+}
+
+// run goes through the listing. now is the time every age is judged against.
+func (p *pass) run(ctx context.Context, policies []common.LifecyclePolicy, now time.Time) error {
+	var held []action // of the object the last continuation token names
+	opts := &common.ListOptions{MaxResults: p.opts.PageSize}
+	tokens := make(map[string]bool)
+	for {
+		page, err := p.storage.ListWithOptions(ctx, opts)
+		if err != nil {
+			return err
+		}
+		// A truncated page that does not advance would loop forever or,
+		// if the pass stopped there, leave the rest of the store unseen.
+		if page.Truncated && (page.NextToken == "" || tokens[page.NextToken]) {
+			return fmt.Errorf("%w: listing backend %q reported a truncated page without a new continuation token",
+				ErrListingStalled, p.opts.Backend)
+		}
+		due := slices.Concat(held, dueActions(ctx, page.Objects, policies, now))
+		held = nil
+		if page.Truncated {
+			// A backend that resumes by looking up the token's key would
+			// start again from the first object if that key were gone.
+			cut := len(due)
+			for cut > 0 && due[cut-1].key == page.NextToken {
+				cut--
+			}
+			due, held = due[:cut], slices.Clone(due[cut:])
+		}
+		if err := p.act(ctx, due); err != nil {
+			return err
+		}
+		if !page.Truncated {
+			return nil
+		}
+		tokens[page.NextToken] = true
+		opts = &common.ListOptions{MaxResults: p.opts.PageSize, ContinueFrom: page.NextToken}
+	}
+}
+
+// action is an object a policy is due to act on. It keeps the revision the
+// listing showed, so the action applies only to that revision: an object
+// replaced since then is left alone.
+type action struct {
+	key    string
+	policy *common.LifecyclePolicy
+	seen   common.Metadata
+}
+
+// dueActions returns what policies are due to do to objects at now, in the
+// order of the listing.
+func dueActions(ctx context.Context, objects []*common.ObjectInfo, policies []common.LifecyclePolicy, now time.Time) []action {
+	var due []action
+	for _, obj := range objects {
+		if obj == nil || obj.Metadata == nil {
+			continue
+		}
+		for i := range policies {
+			policy := &policies[i]
+			if !strings.HasPrefix(obj.Key, policy.Prefix) {
+				continue
+			}
+			if obj.Metadata.LastModified.IsZero() {
+				slog.WarnContext(ctx, "Object skipped by the lifecycle policies",
+					slog.String("key", obj.Key),
+					slog.String("reason", "the listing gave no modification time, so its age is unknown"))
+				break
+			}
+			if now.Sub(obj.Metadata.LastModified) <= policy.Retention {
+				continue
+			}
+			due = append(due, action{key: obj.Key, policy: policy, seen: *obj.Metadata})
+		}
+	}
+	return due
+}
+
+// currentPolicyReader is a storage that can look a policy up again without a
+// provider call. On any other storage a pass uses the policies it was given.
+type currentPolicyReader interface {
+	CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error)
+}
+
+// act carries out actions. The error it returns stops the pass.
+func (p *pass) act(ctx context.Context, actions []action) error {
+	reader, rereads := p.storage.(currentPolicyReader)
+	for i := range actions {
+		a := &actions[i]
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.ended[a.policy.ID] {
+			continue
+		}
+		// A policy removed or changed since the pass began acts no more. One
+		// still held acts with its current destination.
+		policy := *a.policy
+		if rereads {
+			current, held, err := reader.CurrentPolicy(a.policy)
+			if err != nil {
+				return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
+			}
+			if !held {
+				p.ended[a.policy.ID] = true
+				continue
+			}
+			policy = current
+		}
+		err := p.actOn(ctx, a, &policy)
+		switch {
+		case err == nil:
+			p.processed++
+		case errors.Is(err, errNoAction), errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
+			// An object replaced or removed since the listing is not acted
+			// on and is not a failure.
+		case errors.Is(err, common.ErrUnavailable):
+			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, err)
+		case errors.Is(err, common.ErrNotSupported):
+			warnNotApplied(ctx, a.policy.ID, err)
+			p.ended[a.policy.ID] = true
+			p.leftOut = append(p.leftOut, a.policy.ID)
+		case p.opts.OnError != nil:
+			p.opts.OnError(a.key, policy.Action, err)
+		}
+	}
+	return nil
+}
+
+// errNoAction is the answer for a policy whose action is neither a delete nor
+// an archive. Nothing is done for it.
+var errNoAction = errors.New("the lifecycle policy has no known action")
+
+// actOn deletes or archives the object of a only if it is still the revision
+// listed. On a storage without the conditional call it does nothing, since a
+// replacement written between a check and a plain delete would be lost; the
+// error wraps common.ErrNotSupported.
+func (p *pass) actOn(ctx context.Context, a *action, policy *common.LifecyclePolicy) error {
+	if err := common.ValidateKey(a.key); err != nil {
+		return fmt.Errorf("invalid key: %w", err)
+	}
+	switch policy.Action {
+	case "delete":
+		deleter, ok := p.storage.(common.ConditionalDeleter)
+		if !ok {
+			return fmt.Errorf("%w: not deleted, the backend has no conditional delete", common.ErrNotSupported)
+		}
+		return deleter.DeleteIfUnmodified(ctx, a.key, a.seen.LastModified)
+	case "archive":
+		if policy.Destination == nil {
+			return errNoArchiveDestination
+		}
+		archiver, ok := p.storage.(common.ConditionalArchiver)
+		if !ok {
+			return fmt.Errorf("%w: not archived, the backend has no conditional archive", common.ErrNotSupported)
+		}
+		return archiver.ArchiveIfUnmodified(ctx, a.key, a.seen.LastModified, policy.Destination)
+	}
+	return errNoAction
+}
+
+// errNoArchiveDestination is why an archive policy without a destination is not
+// applied. A policy file does not keep the destination, so a policy read from
+// one has none until it is added again.
+var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destination", common.ErrNotSupported)
+
+// warnNotApplied logs that a pass does not apply the policy, or ends it.
+func warnNotApplied(ctx context.Context, policyID string, reason error) {
+	slog.WarnContext(ctx, "Lifecycle policy not applied, its objects stay",
+		slog.String("policy_id", policyID),
+		slog.String("error", reason.Error()))
+}
+
+// notApplied returns the error that names the policies the pass did not apply,
+// and nil when there are none.
+func (p *pass) notApplied() error {
+	var reasons []string
+	if len(p.leftOut) > 0 {
+		reasons = append(reasons, fmt.Sprintf("backend %q cannot delete, or archive with a verified copy, only the revision listed, or an archive has no destination, so these lifecycle policies were not applied: %q",
+			p.opts.Backend, p.leftOut))
+	}
+	if len(p.providerOnly) > 0 {
+		reasons = append(reasons, fmt.Sprintf("only the storage provider of backend %q can apply these lifecycle rules, so the pass did not: %q",
+			p.opts.Backend, p.providerOnly))
+	}
+	if len(reasons) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", common.ErrNotSupported, strings.Join(reasons, "; "))
+}
