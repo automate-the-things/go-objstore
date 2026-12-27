@@ -25,7 +25,7 @@ Replication uses a factory only where the policy enables that layer (`Encryption
 
 - **Put** takes the encrypter of the default key, encrypts the stream and records the algorithm and key ID in the object's custom metadata.
 - **Get** reads the metadata first and takes the encrypter of the recorded key. When no key is recorded, or the metadata cannot be read, it uses the default key.
-- **UpdateMetadata** keeps the stored `encryption_*` fields, so a metadata change cannot orphan an object.
+- **UpdateMetadata** keeps the stored `encryption_*` fields when it is given a non-nil `Metadata`. A nil `Metadata` goes to the wrapped storage as it is, and `local` and `memory` then clear all metadata, the key ID included. `Get` uses the default key for such an object, so after a key rotation an object written with an older key can no longer be read. To clear custom metadata, pass an empty `&common.Metadata{}`, never nil.
 - **Archive** copies the ciphertext. The copy does not carry the key ID, so record which key it needs.
 - Every other call goes to the wrapped storage unchanged.
 
