@@ -9,23 +9,23 @@ Run every command from the repository root.
 
 | Type | Needs | Command |
 |---|---|---|
-| Unit | Go | `make test` |
+| Unit | Go and a C compiler | `make test` |
 | Backend and CLI integration | Docker | `make integration-test` |
 | Server integration | Docker, `openssl` | `make test-servers` |
 | Real cloud | Cloud credentials | `make test-cloud-integration` |
 | SDK unit | Docker | `make test-sdks` |
 | SDK integration | Docker | `make integration-test-sdks` |
 | Cross-protocol conformance | Go | `make conformance-test` |
-| SDK smoke over MCP and Unix | Go. Python, Ruby, TypeScript and C# are skipped when their tools are missing. The Rust one is not included; run `cargo run --example e2e_smoke` in `api/sdks/rust` | `make sdk-smoke` |
+| SDK smoke over MCP and Unix | Go. Python, Ruby, TypeScript and C# are skipped when their tools are missing: `pytest`, `rspec`, `api/sdks/typescript/node_modules` and the .NET 9 SDK. The Rust one is not included; run `cargo run --example e2e_smoke` in `api/sdks/rust` | `make sdk-smoke` |
 | Benchmarks | Go | `make bench` |
 
 ## Unit tests
 
 | Target | What it does |
 |---|---|
-| `make test` | `test-unit`, then the tests of the backup module (`backup-test`) |
+| `make test` | `test-unit`, then the tests of the backup module (`backup-test`), which fail when a package under `backup/pkg` or `backup/internal` is below `COVERAGE_THRESHOLD` |
 | `make test-unit` | Tests `pkg`, `internal`, `cmd/objstorelib` and `cmd/objstore` with the race detector. Writes `coverage/unit.out` |
-| `make test-fips` | Runs `coverage` and `backup-test` with `GOFIPS140=latest` and `GODEBUG=fips140=only` |
+| `make test-fips` | Runs `coverage` and `backup-test` with `GODEBUG=fips140=only`, first with `GOFIPS140` set to `FIPS_MODULE` (default `v1.26.0`) and then with `GOFIPS140=latest` |
 
 Unit tests use mocks or temporary directories and make no network call to a cloud.
 
@@ -43,7 +43,7 @@ go test -v -tags=awss3 ./pkg/s3
 |---|---|
 | `make coverage` | Runs `test-unit` and fails when total coverage is below `COVERAGE_THRESHOLD` (default 89 percent) |
 | `make coverage-check` | Prints coverage for each package under `pkg` and names those below 90 percent. It does not fail on them |
-| `make coverage-report` | Runs `make test` and prints coverage for each function |
+| `make coverage-report` | Runs `make test` and prints coverage for each function. Adds `coverage/integration.out` when that file exists |
 
 ## Integration tests with emulators
 
@@ -109,7 +109,7 @@ targets run first, stops and leaves no staged secret.
 
 These tests create real resources and can cost money.
 
-> **Warning:** the tests delete the objects under `test/` and then delete the bucket or container, even when it existed before. Never name a bucket or container that is in use.
+> **Warning:** the tests delete the objects under `test/` and then delete the bucket or container, even when it existed before. On Azure this deletes every blob in the container. Never name a bucket or container that is in use.
 
 ```bash
 # AWS, with the default AWS credential chain
@@ -129,13 +129,13 @@ make test-cloud-azure
 
 | Variable | Needed | Meaning |
 |---|---|---|
-| `OBJSTORE_TEST_S3_BUCKET` | no | Bucket name |
-| `OBJSTORE_TEST_S3_REGION` | no | Bucket region |
-| `OBJSTORE_TEST_GCS_BUCKET` | no | Bucket name |
+| `OBJSTORE_TEST_S3_BUCKET` | no | Bucket name. Default `go-objstore-integration-test` |
+| `OBJSTORE_TEST_S3_REGION` | no | Bucket region. Default `us-east-1` |
+| `OBJSTORE_TEST_GCS_BUCKET` | no | Bucket name. Default `go-objstore-integration-test` |
 | `GOOGLE_CLOUD_PROJECT` | to create a GCS bucket | Project that owns the bucket |
 | `OBJSTORE_TEST_AZURE_ACCOUNT` | yes, for Azure | Storage account name |
 | `OBJSTORE_TEST_AZURE_KEY` | yes, for Azure | Storage account key |
-| `OBJSTORE_TEST_AZURE_CONTAINER` | no | Container name |
+| `OBJSTORE_TEST_AZURE_CONTAINER` | no | Container name. Default `go-objstore-integration-test` |
 
 The targets set `OBJSTORE_TEST_REAL_S3`, `OBJSTORE_TEST_REAL_GCS` and `OBJSTORE_TEST_REAL_AZURE`. A direct `go test` run must set the matching one to `1`.
 
@@ -171,6 +171,8 @@ A gate fails with an install hint when a tool is missing. `scripts/require-tool.
 | Target | Tools |
 |---|---|
 | `make lint` | golangci-lint 2.14.0, and `actionlint` for `.github/workflows/*.yml` |
+| `make backup-lint` | `go vet`, `gofmt` and golangci-lint 2.14.0 on the backup module |
+| `make lint-gates` | The version check, the tests of the build scripts and `go mod verify` in every module |
 | `make security` | gosec through `scripts/gosec-scan.sh`, govulncheck, `go mod verify` and a `trivy` filesystem scan |
 | `make trivy-image` | Builds the release image and scans it with `trivy`. Needs Docker |
 
@@ -198,6 +200,6 @@ Remove the containers and volumes that a failed backend or CLI suite left behind
 make clean-test-containers
 ```
 
-It does not cover the `server` suite. `make test-servers` removes that suite's old containers before each run.
+It does not cover the `server` suite. `make test-servers` removes that suite's containers before and after each run, also when a test fails.
 
 Each suite runs under its own compose project, so a plain `docker compose down` in the suite's folder does not find the containers that make started.
