@@ -179,7 +179,7 @@ func TestKeyWithTrailingSlashIsRefused(t *testing.T) {
 		id := strings.TrimPrefix(upload, "/bucket/a")
 
 		for _, call := range [][3]string{
-			{"GET", ""}, {"HEAD", ""}, {"PUT", "", "changed"}, {"DELETE", ""},
+			{"GET", ""}, {"HEAD", ""}, {"PUT", "", "changed"}, {"DELETE", ""}, {"GET", id},
 			{"POST", "?uploads"}, {"PUT", id + "&partNumber=1", "changed"},
 			{"POST", id, completeXML(part)}, {"DELETE", id},
 		} {
