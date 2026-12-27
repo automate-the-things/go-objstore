@@ -416,3 +416,86 @@ func TestS3_CopyMultipart_LockedMeanwhile(t *testing.T) {
 		t.Errorf("completed = %v, aborts = %d, want one abort", f.complete != nil, len(f.aborts))
 	}
 }
+
+// aclRaceFake changes the object with race when its ACL is read, and with retry
+// when a write is refused.
+type aclRaceFake struct {
+	*grantedFake
+	race, retry func(*lockedFake)
+}
+
+func (f *aclRaceFake) GetObjectAcl(ctx context.Context, in *s3.GetObjectAclInput, opts ...func(*s3.Options)) (*s3.GetObjectAclOutput, error) {
+	f.change(f.race)
+	return f.grantedFake.GetObjectAcl(ctx, in, opts...)
+}
+
+func (f *aclRaceFake) CopyObject(ctx context.Context, in *s3.CopyObjectInput, opts ...func(*s3.Options)) (*s3.CopyObjectOutput, error) {
+	out, err := f.grantedFake.CopyObject(ctx, in, opts...)
+	if err != nil {
+		f.change(f.retry)
+	}
+	return out, err
+}
+
+// change runs with, if any. The HEAD answers given before stay as they are.
+func (f *aclRaceFake) change(with func(*lockedFake)) {
+	if with == nil {
+		return
+	}
+	head := *f.headObjectOutput
+	f.headObjectOutput = &head
+	with(f.lockedFake)
+}
+
+// A small object is copied by one request, whose conditions name only the ETag.
+// The object is read again before each attempt, and a change stops the update.
+func TestS3_UpdateMetadata_SmallObjectChangedMeanwhile(t *testing.T) {
+	retention := func(d time.Duration) *types.ObjectLockRetention {
+		return &types.ObjectLockRetention{Mode: types.ObjectLockRetentionModeGovernance, RetainUntilDate: aws.Time(time.Now().Add(d))}
+	}
+	for name, change := range map[string]func(*lockedFake){
+		"legal hold":       func(f *lockedFake) { f.hold = types.ObjectLockLegalHoldStatusOn },
+		"longer retention": func(f *lockedFake) { f.retention = retention(48 * time.Hour) },
+		"hold in HEAD":     func(f *lockedFake) { f.headObjectOutput.ObjectLockLegalHoldStatus = types.ObjectLockLegalHoldStatusOn },
+		"version":          func(f *lockedFake) { f.headObjectOutput.VersionId = aws.String("v2") },
+	} {
+		for _, tt := range []struct {
+			when   string
+			fake   aclRaceFake
+			writes int
+		}{
+			{"during the ACL read", aclRaceFake{race: change}, 0},
+			{"before the second attempt", aclRaceFake{retry: change}, 1},
+		} {
+			t.Run(name+" "+tt.when, func(t *testing.T) {
+				f := tt.fake
+				f.grantedFake = &grantedFake{lockedFake: newLockedFake(1), acl: aclOf(), refusals: []error{awsErr(codeACLNotSupported)}}
+				f.retention = retention(24 * time.Hour)
+				st := &S3{svc: &f, bucket: "test-bucket"}
+				err := st.UpdateMetadata(context.Background(), "key", &common.Metadata{ContentType: "text/plain"})
+				if !errors.Is(err, ErrObjectChanged) {
+					t.Errorf("err = %v, want ErrObjectChanged", err)
+				}
+				if f.copied != nil || len(f.grants) != tt.writes {
+					t.Errorf("copied = %v after %d writes, want no copy after %d", f.copied != nil, len(f.grants), tt.writes)
+				}
+			})
+		}
+	}
+}
+
+// Settings that cannot be read again may have changed, so nothing is written.
+func TestS3_UpdateMetadata_SmallObjectUnreadableAgain(t *testing.T) {
+	denied := awsErr("AccessDenied")
+	f := &aclRaceFake{
+		grantedFake: &grantedFake{lockedFake: newLockedFake(1), acl: aclOf()},
+		race:        func(f *lockedFake) { f.holdErr = denied },
+	}
+	st := &S3{svc: f, bucket: "test-bucket"}
+	if err := st.UpdateMetadata(context.Background(), "key", nil); !errors.Is(err, denied) {
+		t.Errorf("err = %v, want %v", err, denied)
+	}
+	if len(f.grants) != 0 {
+		t.Errorf("writes = %q, want none", f.grants)
+	}
+}

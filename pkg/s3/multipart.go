@@ -747,7 +747,8 @@ func changedError(err error) error {
 	return err
 }
 
-// sourceState is what a multipart copy read of its source.
+// sourceState is what a copy read of its source. A single copy leaves tagging and
+// grant out: S3 copies the tags itself, and the ACL is read directly before.
 type sourceState struct {
 	head    *s3.HeadObjectOutput
 	tagging *string
@@ -786,6 +787,13 @@ func (s *S3) unchanged(ctx context.Context, in *s3.CopyObjectInput, was sourceSt
 		return fmt.Errorf("%w: %s has another owner now", ErrObjectChanged, key)
 	}
 	// HEAD comes after the tags: it also shows a write that brought its own.
+	return s.sameVersion(ctx, in, was)
+}
+
+// sameVersion reads the object that in copies again and returns ErrObjectChanged
+// when its HEAD answer or its Object Lock settings are not those in was.
+func (s *S3) sameVersion(ctx context.Context, in *s3.CopyObjectInput, was sourceState) error {
+	key := aws.ToString(in.Key)
 	now, err := s.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: in.Bucket, Key: in.Key, IfMatch: was.head.ETag})
 	if err != nil {
 		return fmt.Errorf("s3: read the object again: %w", changedError(objectError(err, key)))
