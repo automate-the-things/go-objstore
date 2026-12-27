@@ -12,6 +12,7 @@ import (
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 
+	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
@@ -28,13 +29,15 @@ type PolicyLister interface {
 
 var _ PolicyLister = (*store.SDK)(nil)
 
-// checkServerPolicies fails with ErrServerPolicy, and names the policies, when a
-// server policy that deletes or archives applies to a name under root, the
-// repository's prefix with its slash. A policy applies to every name that begins
-// with its prefix, so one with a shorter prefix counts, and so does one for a
-// part of the repository.
-func checkServerPolicies(ctx context.Context, st store.PruneStore, root string) error {
+// CheckServerPolicies fails with ErrServerPolicy, and names the policies, when a
+// server policy that deletes or archives applies to a name of the repository
+// under prefix in st. A policy applies to every name that begins with its
+// prefix, so one with a shorter prefix counts, and so does one for a part of the
+// repository. It fails with ErrRepository when the policies cannot be read, and
+// checks nothing when st is not a PolicyLister.
+func CheckServerPolicies(ctx context.Context, st store.Store, prefix string) error {
 	const op = "check server policies"
+	root := repo.NewLayout(prefix).Prefix()
 	l, ok := st.(PolicyLister)
 	if !ok {
 		return nil

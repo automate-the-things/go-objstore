@@ -32,14 +32,17 @@ With source_snapshot set, each run reads the sources from snapshots of their
 volumes and removes them after; leftovers of an interrupted run are removed
 at start and before each run.
 
---check loads and checks the configuration file and exits.
+--check loads and checks the configuration file and exits. It also connects to
+the server, as the prune identity if there is a prune section and as the backup
+identity if not, and fails if a lifecycle policy of the server deletes or
+archives objects of the repository, or if it cannot read the policies.
 `
 
 func cmdService(ctx context.Context, e *env, args []string) int {
 	const name = "service"
 	fs := newFlags(name)
 	path := fs.String("config", "", "configuration file (required)")
-	check := fs.Bool("check", false, "check the configuration file and exit")
+	check := fs.Bool("check", false, "check the configuration file and the server's lifecycle policies, and exit")
 	if _, code, ok := e.parse(name, serviceHelp, fs, args, 0, 0); !ok {
 		return code
 	}
@@ -51,6 +54,9 @@ func cmdService(ctx context.Context, e *env, args []string) int {
 		return e.fail(name, err)
 	}
 	if *check {
+		if err := e.checkPolicies(ctx, cfg); err != nil {
+			return e.fail(name, err)
+		}
 		fmt.Fprintf(e.stdout, "configuration %s is valid: %d sources, %s\n", *path, len(cfg.sources), cfg.schedule)
 		return exitOK
 	}
@@ -65,6 +71,21 @@ func cmdService(ctx context.Context, e *env, args []string) int {
 		return e.fail(name, err)
 	}
 	return exitOK
+}
+
+// checkPolicies fails when a lifecycle policy of the server covers the
+// repository. It connects as the prune identity, which needs the right to read
+// policies anyway, and as the backup identity only when there is no other.
+func (e *env) checkPolicies(ctx context.Context, cfg *serviceConfig) error {
+	conn := &cfg.conn
+	if cfg.prune != nil {
+		conn = &cfg.prune.conn
+	}
+	st, closer, err := e.openStore(ctx, conn)
+	if err != nil {
+		return err
+	}
+	return errors.Join(prune.CheckServerPolicies(ctx, st, cfg.repo.repo), closer())
 }
 
 // logWriter is where the service logs: the log file if one is set, which

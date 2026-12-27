@@ -58,7 +58,9 @@ Existing files are refused unless --overwrite is given.
 const verifyHelp = `Usage: objstore-backup verify [flags] [<snapshot>...]
 
 Check every index, pack and chunk, and the files of the named snapshots (all
-snapshots by default), without writing files. Exits 3 if problems are found.
+snapshots by default), without writing files. A lifecycle policy of the server
+that deletes or archives objects of the repository is a problem too, so the
+identity needs the right to read those policies. Exits 3 if problems are found.
 ` + connHelp
 
 const pruneHelp = `Usage: objstore-backup prune [flags]
@@ -74,10 +76,14 @@ Prune also reports each pack that an index names and the store does not have.
 It marks the pack, so that a backup stores the chunks again, and drops its
 index entries once the grace period has passed and no kept snapshot uses them.
 
+Prune stops and changes nothing when a lifecycle policy of the server deletes
+or archives objects of the repository, or when it cannot read the policies.
+
 Prune deletes objects, so it needs a delete-capable identity, which the
-backup identity must not be. It connects with its own settings, the
---prune-* flags (--prune-address, --prune-token-file, ...), and does not
-take the backup identity's. --repo and the passphrase are the repository's.
+backup identity must not be. It also needs the right to read the lifecycle
+policies. It connects with its own settings, the --prune-* flags
+(--prune-address, --prune-token-file, ...), and does not take the backup
+identity's. --repo and the passphrase are the repository's.
 `
 
 // repoOpts are the flags of a command that runs as the backup identity.
@@ -114,20 +120,26 @@ func (e *env) connect(ctx context.Context, conn *connFlags, rf *repoFlags, itera
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg, err := conn.config()
-	if err != nil {
-		return nil, nil, errors.Join(err, p.Close())
-	}
-	st, closer, err := e.open(ctx, cfg)
+	st, closer, err := e.openStore(ctx, conn)
 	if err != nil {
 		return nil, nil, errors.Join(err, p.Close())
 	}
 	return &session{provider: p, closer: closer}, st, nil
 }
 
+// openStore connects to the server conn names. The caller calls the returned
+// function to close the connection.
+func (e *env) openStore(ctx context.Context, conn *connFlags) (store.PruneStore, func() error, error) {
+	cfg, err := conn.config()
+	if err != nil {
+		return nil, nil, err
+	}
+	return e.open(ctx, cfg)
+}
+
 // withRepo opens the repository as the backup identity, calls fn and
 // closes everything. fn returns the exit code and an error to print.
-func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r *repo.Repository, w io.Writer) (int, error)) int {
+func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r *repo.Repository, st store.Store, w io.Writer) (int, error)) int {
 	s, st, err := e.connect(ctx, &o.conn, &o.repo, 0)
 	if err != nil {
 		return e.fail(name, err)
@@ -137,7 +149,7 @@ func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r 
 		return e.fail(name, errors.Join(err, s.close()))
 	}
 	out := &reportWriter{w: e.stdout}
-	code, err := fn(r, out)
+	code, err := fn(r, st, out)
 	if cerr := errors.Join(r.Close(), s.close()); cerr != nil && err == nil {
 		err = cerr
 	}
@@ -229,7 +241,7 @@ func cmdBackup(ctx context.Context, e *env, args []string) int {
 	if err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (code int, err error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ store.Store, w io.Writer) (code int, err error) {
 		log := slog.New(slog.NewTextHandler(e.stderr, nil))
 		snap, err := e.snapshotter(scfg, log)
 		if err != nil {
@@ -285,7 +297,7 @@ func cmdSnapshots(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ store.Store, w io.Writer) (int, error) {
 		ids, err := r.ListSnapshots(ctx)
 		if err != nil {
 			return exitFailure, err
@@ -372,7 +384,7 @@ func cmdRestore(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, _ store.Store, w io.Writer) (int, error) {
 		id, err := resolve(ctx, r, pos[0])
 		if err != nil {
 			return exitFailure, err
@@ -420,7 +432,7 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, w io.Writer) (int, error) {
+	return e.withRepo(ctx, name, &o, func(r *repo.Repository, st store.Store, w io.Writer) (int, error) {
 		var ids []seal.ID
 		for _, s := range pos {
 			id, err := resolve(ctx, r, s)
@@ -429,15 +441,27 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 			}
 			ids = append(ids, id)
 		}
+		// A policy that covers the repository is a problem like the others, so
+		// the report also says what is damaged already.
+		var covered *prune.Error
+		perr := prune.CheckServerPolicies(ctx, st, o.repo.repo)
+		if perr != nil && (!errors.Is(perr, prune.ErrServerPolicy) || !errors.As(perr, &covered)) {
+			return exitFailure, perr
+		}
 		rep, err := restore.Verify(ctx, r, restore.VerifyOptions{Snapshots: ids})
 		if err != nil && (rep == nil || len(rep.Problems) == 0 ||
 			errors.Is(err, restore.ErrRepository) || errors.Is(err, restore.ErrCanceled)) {
-			return exitFailure, err
+			return exitFailure, errors.Join(perr, err)
 		}
 		out := verifyReport{
 			Snapshots: rep.Snapshots, Indexes: rep.Indexes, Packs: rep.Packs,
 			Chunks: rep.Chunks, Files: rep.Files, Bytes: rep.Bytes,
-			Problems: make([]problem, 0, len(rep.Problems)),
+			Problems: make([]problem, 0, len(rep.Problems)+1),
+		}
+		if covered != nil {
+			out.Problems = append(out.Problems, problem{
+				Op: covered.Op, Object: covered.Object, Kind: covered.Err.Error(), Error: covered.Error(),
+			})
 		}
 		for _, p := range rep.Problems {
 			out.Problems = append(out.Problems, problem{
