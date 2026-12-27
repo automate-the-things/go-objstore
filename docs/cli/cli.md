@@ -219,7 +219,7 @@ The CLI has no settings for client certificates or tokens, so use `grpc` only wi
 
 Over `rest` and `quic` a request fails after 30 seconds, transfer included, and `put` reads the whole file into memory. Use `grpc` for large objects.
 
-Over `rest` and `quic` the CLI puts the key into the URL without escaping it. A key that contains `?`, `#` or `%` fails or names another object: `delete 'a?b'` deletes `a`. Use `grpc` for such keys.
+A server accepts only letters, digits, `-`, `_`, `.` and `/` in a key; local mode accepts more characters. Over `rest` and `quic` the CLI puts the key into the URL without escaping it, so it is cut at a `?` or `#`: `delete 'a?b'` deletes `a`.
 
 ## Exit codes
 
