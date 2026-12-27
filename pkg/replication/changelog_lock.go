@@ -33,7 +33,11 @@ var noFileLocks sync.Once
 // rewrite and a rotation replace the log file. The lock file is never removed:
 // a writer that waits for it would then hold a lock that nobody else sees.
 func lockChangeLog(path string) (unlock func(), err error) {
-	value, _ := changeLogLocks.LoadOrStore(lockKey(path), new(sync.Mutex))
+	key, err := absolutePath(path)
+	if err != nil {
+		return nil, err
+	}
+	value, _ := changeLogLocks.LoadOrStore(key, new(sync.Mutex))
 	inProcess := value.(*sync.Mutex) //nolint:forcetypeassert // the map holds nothing else
 	inProcess.Lock()
 
@@ -62,14 +66,13 @@ func lockChangeLog(path string) (unlock func(), err error) {
 	return unlock, nil
 }
 
-// lockKey returns one name for all spellings of the path of a log.
-func lockKey(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		path = abs
-	}
+// absolutePath returns one absolute name for all spellings of the path of a log.
+// A symbolic link in the directory is followed before the path is cleaned,
+// because link/../log is not beside the link but beside the directory it names.
+func absolutePath(path string) (string, error) {
 	dir, name := filepath.Split(path)
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	}
-	return filepath.Join(dir, name)
+	return filepath.Abs(filepath.Join(dir, name))
 }

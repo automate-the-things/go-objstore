@@ -95,11 +95,21 @@ type JSONLChangeLog struct {
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
 // maxSize is the maximum file size before rotation is triggered.
+// A relative path is resolved once, here: the change log and the files beside it
+// stay where they are when the process changes its working directory.
 func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) {
 	return newJSONLChangeLog(filePath, maxSize, runtime.GOOS == "windows")
 }
 
 func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLChangeLog, error) {
+	if !filepath.IsAbs(filePath) {
+		abs, err := absolutePath(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve change log file: %w", err)
+		}
+		filePath = abs
+	}
+
 	if closeIdle {
 		// Another writer can be about to rename the file.
 		lockPath := filePath
