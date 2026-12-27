@@ -95,9 +95,11 @@ These clients send or return only a part of the data, without an error:
 | `get_metadata` returns | all but `content_encoding` | all fields | all fields | all fields | `content_type`, `content_encoding`, `custom` |
 | `list` returns for each object | all but `content_type` and `content_encoding` | all fields | fails | key only | key, `size`, `last_modified`, `etag` |
 | `list` with a `delimiter` | yes | yes | fails | ignores it | `common_prefixes` is always empty |
-| `trigger_replication` uses `parallel` and `worker_count` | yes | yes | no | no | no |
+| `trigger_replication` uses `parallel` and `worker_count` | yes | no | no | no | no |
 | `get_policies` returns the destination of an `archive` policy | no | no | no | no | no |
 | `get_policies` returns `retention_seconds` in | seconds | seconds | seconds | nanoseconds | seconds |
+
+The `list` rows apply to a server with a `local`, `memory` or `s3` backend. The `gcs` and `azure` backends list keys without metadata: over REST, `list` then fails when the page has objects, and over gRPC and Unix only the key is filled.
 
 The Unix client also has these limits:
 
