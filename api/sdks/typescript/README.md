@@ -1,6 +1,6 @@
 # go-objstore TypeScript SDK
 
-> **Status: NORMATIVE** · Scope: go-objstore TypeScript SDK · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore TypeScript SDK · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 TypeScript and JavaScript client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, MCP and a Unix socket. It ships ESM, CommonJS and type declarations, and requires Node.js 18 or later.
@@ -189,6 +189,19 @@ The MCP and Unix clients drop some request fields without an error:
 
 Neither client returns common prefixes from `list` or an `etag` from `put`.
 
+## Size limits
+
+The server limits the size of one request:
+
+| Transport | Limit | Largest object |
+|---|---|---|
+| REST | 100 MiB body | 100 MiB |
+| gRPC | 32 MiB message | just under 32 MiB |
+| MCP | 100 MiB body, base64 data | about 75 MiB |
+| Unix socket | 10 MiB line, base64 data | about 7.5 MiB |
+
+The Unix server closes the connection when a line is too long, and the client throws `ConnectionError`.
+
 ## Streaming
 
 `RestClient`, `GrpcClient` and `QuicClient` have `getStream(key)` and `putStream(key, stream)`.
@@ -253,7 +266,6 @@ const response = await client.put({
   data: Buffer.from('content'),
   metadata: {
     contentType: 'text/plain',
-    contentEncoding: 'gzip',
     custom: {
       key1: 'value1',
       key2: 'value2',
@@ -263,6 +275,10 @@ const response = await client.put({
 
 console.log('ETag:', response.etag);
 ```
+
+- `data` is a `Buffer`. Only `contentType`, `contentEncoding` and `custom` are written; the server sets the size, time and ETag.
+- Over REST, an object without `contentType` is stored as `application/json`. `putStream` always stores `application/octet-stream`.
+- Set `contentEncoding: 'gzip'` only when `data` is compressed. The REST client decompresses such an object on `get`, and fails when the data is not gzip.
 
 #### Get
 
@@ -274,6 +290,8 @@ console.log('Data:', response.data);
 console.log('Content Type:', response.metadata?.contentType);
 console.log('Size:', response.metadata?.size);
 ```
+
+The metadata depends on the transport. MCP returns only `size`; call `getMetadata` for the other fields. The Unix socket returns no `etag` and no `lastModified`; `list` has them.
 
 #### Delete
 
@@ -308,6 +326,8 @@ if (response.truncated && response.nextToken) {
 }
 ```
 
+Over MCP, `list` returns keys only, so `obj.metadata` is `undefined`.
+
 #### Exists
 
 Check if an object exists:
@@ -331,6 +351,8 @@ console.log('Content Type:', response.metadata?.contentType);
 console.log('Size:', response.metadata?.size);
 console.log('Custom Metadata:', response.metadata?.custom);
 ```
+
+The Unix socket returns only `contentType`, `contentEncoding` and `custom`.
 
 #### Update Metadata
 
@@ -393,6 +415,8 @@ for (const policy of response.policies) {
 }
 ```
 
+Over gRPC, `retentionSeconds` is a string at run time, although its type is `number`. Convert it with `Number()` before you calculate with it.
+
 #### Apply Policies
 
 ```typescript
@@ -400,6 +424,8 @@ const response = await client.applyPolicies();
 console.log(`Applied ${response.policiesCount} policies`);
 console.log(`Processed ${response.objectsProcessed} objects`);
 ```
+
+The server binaries do not apply policies on a schedule. Call `applyPolicies`.
 
 ### Replication Policies
 
@@ -441,9 +467,11 @@ await client.addReplicationPolicy({
 });
 ```
 
+The server refuses credentials in `sourceSettings` and `destinationSettings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
+
 The server stores `checkIntervalSeconds` but its binaries do not run replication on that interval; call `triggerReplication`.
 
-List, read and remove policies with `getReplicationPolicies({})`, `getReplicationPolicy({ id })` and `removeReplicationPolicy({ id })`.
+List, read and remove policies with `getReplicationPolicies({})`, `getReplicationPolicy({ id })` and `removeReplicationPolicy({ id })`. Over gRPC, `replicationMode` in the answer is the string `TRANSPARENT` or `OPAQUE`, not a `ReplicationMode` value. The Unix socket returns only `id`, `sourcePrefix`, `destinationBackend`, `destinationSettings` and `enabled`; the other fields are empty.
 
 #### Trigger Replication
 
@@ -475,6 +503,8 @@ console.log(`Errors: ${status.totalErrors}`);
 console.log(`Last sync: ${status.lastSyncTime}`);
 ```
 
+`averageSyncDurationMs` is `0` over MCP and the Unix socket, and over REST when the average is one minute or more. The Unix socket fills only `policyId`, `totalObjectsSynced`, `totalErrors` and `lastSyncTime`.
+
 ### Archive Operations
 
 ```typescript
@@ -487,6 +517,8 @@ await client.archive({
   },
 });
 ```
+
+The server must be built with the `glacier` or `azurearchive` build tag to use that type. It refuses a `local` destination unless `archive.allow_client_local_destinations` is true.
 
 ### Health Check
 
@@ -543,12 +575,14 @@ The error class depends on the transport:
 | REST | `ObjectNotFoundError`, `ValidationError`, `AuthenticationError`, `AuthorizationError`, `AlreadyExistsError`, `RateLimitError` or `ServerError`; `ConnectionError` when there is no response, also after a timeout |
 | MCP | The same classes for a JSON-RPC error; a plain `Error` for an HTTP or network failure |
 | Unix socket | The same classes for a JSON-RPC error; `ConnectionError` for a socket failure or a timeout |
-| gRPC | `ConnectionError` for every failed call; read `statusCode` (404 for a missing object) |
+| gRPC | `ConnectionError` for every failed call; read `statusCode`: 404 not found, 401 not authenticated, 403 not permitted, 503 server not available, 408 deadline exceeded, 500 for every other status |
 | QUIC | A plain `Error` |
 
 The gRPC, MCP and Unix clients also check a request before they send it, and throw `ValidationError` for one that is not valid, such as an empty key.
 
-All of these classes extend `ObjectStoreError`. `TimeoutError` and `PolicyNotFoundError` are exported but never thrown.
+The `ObjectStoreClient` constructor throws a plain `Error` when the section for the selected `protocol` is missing.
+
+All of these classes extend `ObjectStoreError`, which has `code` and `statusCode`. A failed call always throws; `success` in a REST, MCP or Unix answer is always `true`. `TimeoutError` and `PolicyNotFoundError` are exported but never thrown.
 
 Over REST, MCP and the Unix socket:
 
