@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -110,20 +111,29 @@ func TestGoldenObjects(t *testing.T) {
 	}
 }
 
-// TestGoldenObjectsDamaged fixes what the changelog does today with a damaged
-// line: GetUnprocessed skips it without an error and returns the other
-// records. It never returns the damaged record.
+// TestGoldenObjectsDamaged damages one line of the golden changelog. The
+// damaged record must never come back as a valid one. GetUnprocessed skips the
+// line without an error today, so the change is lost and nobody sees it. That
+// is a defect and not a contract: an error for the damaged line passes here.
 func TestGoldenObjectsDamaged(t *testing.T) {
 	events := goldenEvents()
 	for name, tc := range map[string]struct {
-		edit func([]byte) []byte
-		want []ChangeEvent
+		edit  func([]byte) []byte
+		whole []ChangeEvent
 	}{
 		"first line": {func(b []byte) []byte { b[0] = '#'; return b }, events[1:]},
 		"cut end":    {func(b []byte) []byte { return b[:len(b)-10] }, events[:1]},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assertUnprocessed(t, openGoldenLog(t, copyGoldenLog(t, tc.edit)), "other-policy", tc.want)
+			got, err := openGoldenLog(t, copyGoldenLog(t, tc.edit)).GetUnprocessed("other-policy")
+			if err != nil {
+				return // the damage is reported
+			}
+			for _, event := range got {
+				if !slices.ContainsFunc(tc.whole, func(e ChangeEvent) bool { return reflect.DeepEqual(e, event) }) {
+					t.Errorf("GetUnprocessed returned %+v from a damaged log without an error", event)
+				}
+			}
 		})
 	}
 }
