@@ -105,7 +105,7 @@ const (
 
 // Seal compresses plaintext with c and seals it as an object of type t named
 // id. It fails with ErrUnknownType, ErrUnsupportedCompression, ErrTooLarge for
-// a plaintext over MaxDecompressed that is to be compressed, or
+// a plaintext over chunker.MaxMax that is to be compressed, or
 // ErrKeysDestroyed after Close.
 func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte, error) {
 	const op = "seal"
@@ -145,7 +145,7 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 // returns its decompressed plaintext. Anything that does not authenticate (a
 // wrong type, ID or key, or any altered byte) fails with ErrOpen; input too
 // short, in an unknown format or that does not decompress fails with
-// ErrMalformed; input that would decompress past MaxDecompressed fails with
+// ErrMalformed; input that would decompress past chunker.MaxMax fails with
 // ErrTooLarge.
 func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 	const op = "open"
