@@ -70,7 +70,7 @@ REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second
 Success on REST and QUIC answers `200`, except `201` for an object put, a policy add and a replication policy add, and `204` for an object delete. A REST error body is `{"error", "code", "message"}`; the answer to a request over the rate limit has no `code`.
 
 - REST `GET /objects/{key}` answers `404` for every failure to read the object, also when the backend is unavailable. `GET /metadata/{key}` answers with the code in the table.
-- REST and QUIC answer `413` to an upload over the [body limit](README.md#limits).
+- REST answers `413` to an upload over the [body limit](README.md#limits). QUIC does so only when the request has a `Content-Length` over the limit. A longer QUIC upload without `Content-Length` is stored cut off at `quic.max_body_size`, and the answer is still `201`. Always send `Content-Length` over QUIC.
 - REST answers `429` with the headers `Retry-After`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
 
 ## Streaming and validation
