@@ -1,0 +1,110 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package s3api
+
+import (
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+// sdkClient returns the S3 client of the SDK for srv. Only the address, the
+// path style, the region and the credentials differ from its defaults.
+func sdkClient(t testing.TB, srv *httptest.Server) *s3.Client {
+	t.Helper()
+	cfg, err := config.LoadDefaultConfig(t.Context(),
+		config.WithSharedConfigFiles(nil),
+		config.WithSharedCredentialsFiles(nil),
+		config.WithRegion(testRegion),
+		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(aliceKey, testSecret, "")),
+		config.WithHTTPClient(srv.Client()))
+	if err != nil {
+		t.Fatalf("LoadDefaultConfig: %v", err)
+	}
+	return s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(srv.URL)
+		o.UsePathStyle = true
+	})
+}
+
+func TestSDKClient_PutGet(t *testing.T) {
+	const body = "the body of the object"
+	for _, tc := range []struct {
+		name    string
+		start   func(http.Handler) *httptest.Server
+		payload string // what the client states as the digest of its put
+	}{
+		{"http", httptest.NewServer, putDigest(body)},
+		{"tls", httptest.NewTLSServer, putStreaming},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachManager(t, func(t *testing.T, m common.BucketManager) {
+				openBucket(t, m)
+				h := newServer(t, m, func(c *Config) { c.MaxUploadSize = 1 << 10 }).handler
+				payload := make(chan string, 1)
+				srv := tc.start(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method == http.MethodPut {
+						payload <- r.Header.Get("X-Amz-Content-Sha256")
+					}
+					h.ServeHTTP(w, r)
+				}))
+				defer srv.Close()
+				client := sdkClient(t, srv)
+
+				bucket, key := aws.String("bucket"), aws.String("dir/a b+c&d.txt")
+				stored, err := client.PutObject(t.Context(), &s3.PutObjectInput{
+					Bucket: bucket, Key: key, Body: strings.NewReader(body),
+					ContentType: aws.String("text/plain"), Metadata: map[string]string{"color": "blue"},
+				})
+				if err != nil {
+					t.Fatalf("PutObject: %v", err)
+				}
+				if got := <-payload; got != tc.payload {
+					t.Errorf("the client stated the payload %q, want %q", got, tc.payload)
+				}
+				if aws.ToString(stored.ChecksumCRC32) == "" {
+					t.Error("the put did not answer the checksum the client sends by default")
+				}
+
+				got, err := client.GetObject(t.Context(), &s3.GetObjectInput{Bucket: bucket, Key: key})
+				if err != nil {
+					t.Fatalf("GetObject: %v", err)
+				}
+				defer func() { _ = got.Body.Close() }()
+				data, err := io.ReadAll(got.Body)
+				if err != nil || string(data) != body {
+					t.Errorf("body = %q, %v", data, err)
+				}
+				if etag := aws.ToString(got.ETag); etag == "" || etag != aws.ToString(stored.ETag) {
+					t.Errorf("get answers ETag %q, put %q", etag, aws.ToString(stored.ETag))
+				}
+				if aws.ToString(got.ContentType) != "text/plain" || got.ContentEncoding != nil ||
+					!maps.Equal(got.Metadata, map[string]string{"color": "blue"}) {
+					t.Errorf("type %q, encoding %q, metadata %v", aws.ToString(got.ContentType),
+						aws.ToString(got.ContentEncoding), got.Metadata)
+				}
+			})
+		})
+	}
+}
