@@ -308,7 +308,7 @@ func TestCommandLines(t *testing.T) {
 	run := func(*cobra.Command, []string) {}
 	root := &cobra.Command{Use: "tool", Version: "1"}
 	root.PersistentFlags().StringP("output", "o", "text", "")
-	get := &cobra.Command{Use: "get <key> [file]", Aliases: []string{"read"}, Run: run, Hidden: true}
+	get := &cobra.Command{Use: "get <key> [file]", Aliases: []string{"read"}, Args: cobra.RangeArgs(1, 2), Run: run, Hidden: true}
 	get.Flags().Bool("raw", false, "")
 	get.Flags().String("range", "", "")
 	if err := get.MarkFlagRequired("range"); err != nil {
@@ -335,6 +335,8 @@ func TestCommandLines(t *testing.T) {
 		`tool.--version without-value "true"`,
 		"tool.-o shorthand --output",
 		"tool.-v shorthand --version",
+		"tool/get accepts 1 arguments",
+		"tool/get accepts 2 arguments",
 		"tool/get alias read",
 		"tool/get command",
 		"tool/get runs",
@@ -350,5 +352,34 @@ func TestCommandLines(t *testing.T) {
 	}
 	if second := Commands(root); !slices.Equal(first, second) {
 		t.Errorf("a second list differs:\n%s", CompareLines(first, second))
+	}
+}
+
+// TestCommandArgumentCounts changes what a command accepts and leaves its
+// usage text as it is.
+func TestCommandArgumentCounts(t *testing.T) {
+	list := func(args cobra.PositionalArgs) []string {
+		root := &cobra.Command{Use: "tool"}
+		root.AddCommand(&cobra.Command{Use: "get <key> [file]", Args: args, Run: func(*cobra.Command, []string) {}})
+		return Commands(root)
+	}
+	for _, tc := range []struct {
+		name         string
+		old, current cobra.PositionalArgs
+		incompatible bool
+	}{
+		{"an optional argument refused", cobra.RangeArgs(1, 2), cobra.ExactArgs(1), true},
+		{"an optional argument required", cobra.RangeArgs(1, 2), cobra.ExactArgs(2), true},
+		{"any number limited", cobra.ArbitraryArgs, cobra.MaximumNArgs(maxArguments), true},
+		{"no validator, then a limit", nil, cobra.RangeArgs(0, 2), true},
+		{"one more accepted", cobra.RangeArgs(1, 2), cobra.RangeArgs(1, 3), false},
+		{"none accepted too", cobra.RangeArgs(1, 2), cobra.MaximumNArgs(2), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := CompareLines(list(tc.old), list(tc.current))
+			if d.Incompatible() != tc.incompatible || d.Empty() {
+				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+		})
 	}
 }

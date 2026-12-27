@@ -11,6 +11,7 @@ objstore.--output-format persistent-flag string = "text"
 objstore.--server persistent-flag string = ""
 objstore.--server-protocol persistent-flag string = "rest"
 objstore.-o shorthand --output-format
+objstore/archive accepts 2 arguments
 objstore/archive command
 objstore/archive runs
 objstore/archive.--destination-bucket flag string = ""
@@ -22,58 +23,85 @@ objstore/archive.--destination-url flag string = ""
 objstore/archive.1 required-argument <key>
 objstore/archive.2 required-argument <destination-backend>
 objstore/completion command
+objstore/completion/bash accepts 0 arguments
 objstore/completion/bash command
 objstore/completion/bash runs
 objstore/completion/bash.--no-descriptions flag bool = "false"
 objstore/completion/bash.--no-descriptions without-value "true"
+objstore/completion/fish accepts 0 arguments
 objstore/completion/fish command
 objstore/completion/fish runs
 objstore/completion/fish.--no-descriptions flag bool = "false"
 objstore/completion/fish.--no-descriptions without-value "true"
+objstore/completion/powershell accepts 0 arguments
 objstore/completion/powershell command
 objstore/completion/powershell runs
 objstore/completion/powershell.--no-descriptions flag bool = "false"
 objstore/completion/powershell.--no-descriptions without-value "true"
+objstore/completion/zsh accepts 0 arguments
 objstore/completion/zsh command
 objstore/completion/zsh runs
 objstore/completion/zsh.--no-descriptions flag bool = "false"
 objstore/completion/zsh.--no-descriptions without-value "true"
+objstore/config accepts 0 arguments
 objstore/config command
 objstore/config runs
+objstore/delete accepts 1 arguments
 objstore/delete command
 objstore/delete runs
 objstore/delete.1 required-argument <key>
+objstore/exists accepts 1 arguments
 objstore/exists command
 objstore/exists runs
 objstore/exists.1 required-argument <key>
+objstore/get accepts 1 arguments
+objstore/get accepts 2 arguments
 objstore/get command
 objstore/get runs
 objstore/get.--metadata flag bool = "false"
 objstore/get.--metadata without-value "true"
 objstore/get.1 required-argument <key>
 objstore/get.2 argument [output-file]
+objstore/health accepts 0 arguments
 objstore/health command
 objstore/health runs
+objstore/help accepts 0 arguments
+objstore/help accepts 1 arguments
+objstore/help accepts 2 arguments
+objstore/help accepts 3 arguments
+objstore/help accepts 4 arguments
+objstore/help accepts 5 arguments
+objstore/help accepts 6 arguments
+objstore/help accepts 7 arguments
+objstore/help accepts 8 arguments
+objstore/help accepts more arguments
 objstore/help command
 objstore/help runs
 objstore/help.1 argument [command]
+objstore/list accepts 0 arguments
+objstore/list accepts 1 arguments
 objstore/list command
 objstore/list runs
 objstore/list.1 argument [prefix]
 objstore/policy command
+objstore/policy/add accepts 4 arguments
 objstore/policy/add command
 objstore/policy/add runs
 objstore/policy/add.1 required-argument <id>
 objstore/policy/add.2 required-argument <prefix>
 objstore/policy/add.3 required-argument <retention-days>
 objstore/policy/add.4 required-argument <action>
+objstore/policy/apply accepts 0 arguments
 objstore/policy/apply command
 objstore/policy/apply runs
+objstore/policy/list accepts 0 arguments
 objstore/policy/list command
 objstore/policy/list runs
+objstore/policy/remove accepts 1 arguments
 objstore/policy/remove command
 objstore/policy/remove runs
 objstore/policy/remove.1 required-argument <id>
+objstore/put accepts 2 arguments
 objstore/put command
 objstore/put runs
 objstore/put.--content-encoding flag string = ""
@@ -82,6 +110,7 @@ objstore/put.--custom flag stringToString = "[]"
 objstore/put.1 required-argument <source-file>
 objstore/put.2 required-argument <destination-key>
 objstore/replication command
+objstore/replication/add accepts 3 arguments
 objstore/replication/add command
 objstore/replication/add runs
 objstore/replication/add.--backend-key flag string = ""
@@ -99,17 +128,23 @@ objstore/replication/add.--source-region flag string = ""
 objstore/replication/add.1 required-argument <id>
 objstore/replication/add.2 required-argument <source-backend>
 objstore/replication/add.3 required-argument <destination-backend>
+objstore/replication/get accepts 1 arguments
 objstore/replication/get command
 objstore/replication/get runs
 objstore/replication/get.1 required-argument <id>
+objstore/replication/list accepts 0 arguments
 objstore/replication/list command
 objstore/replication/list runs
+objstore/replication/remove accepts 1 arguments
 objstore/replication/remove command
 objstore/replication/remove runs
 objstore/replication/remove.1 required-argument <id>
+objstore/replication/status accepts 1 arguments
 objstore/replication/status command
 objstore/replication/status runs
 objstore/replication/status.1 required-argument <policy-id>
+objstore/replication/trigger accepts 0 arguments
+objstore/replication/trigger accepts 1 arguments
 objstore/replication/trigger command
 objstore/replication/trigger runs
 objstore/replication/trigger.1 argument [policy-id]
