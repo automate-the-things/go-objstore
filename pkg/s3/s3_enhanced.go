@@ -17,6 +17,8 @@ package s3
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"math"
@@ -28,6 +30,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
+	"github.com/aws/smithy-go/encoding/httpbinding"
 )
 
 // PutWithContext stores an object in the backend with context support.
@@ -123,11 +126,13 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 }
 
 // UpdateMetadata updates the metadata for an existing object. A missing key
-// returns an error that wraps common.ErrKeyNotFound.
+// returns an error that wraps common.ErrKeyNotFound, a missing bucket one that
+// wraps common.ErrBucketNotFound.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	input := &s3.CopyObjectInput{
-		Bucket:            aws.String(s.bucket),
-		CopySource:        aws.String(s.bucket + "/" + key),
+		Bucket: aws.String(s.bucket),
+		// S3 URL-decodes the copy source, so it is sent escaped.
+		CopySource:        aws.String(httpbinding.EscapePath(s.bucket+"/"+key, false)),
 		Key:               aws.String(key),
 		MetadataDirective: types.MetadataDirectiveReplace,
 	}
@@ -139,7 +144,7 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 		Key:    aws.String(key),
 	})
 	if err != nil {
-		return objectError(err, key)
+		return s.missingObjectError(ctx, objectError(err, key))
 	}
 	if head != nil && head.StorageClass != "" {
 		input.StorageClass = head.StorageClass
@@ -167,6 +172,23 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 
 	_, err = s.svc.CopyObject(ctx, input)
 	return objectError(err, key)
+}
+
+// missingObjectError tells a missing bucket from a missing key, which the 404
+// of a HEAD request on an object does not. When err is common.ErrKeyNotFound
+// and the bucket does not exist it returns an error that wraps
+// common.ErrBucketNotFound; otherwise, and when the bucket cannot be looked
+// up, it returns err.
+func (s *S3) missingObjectError(ctx context.Context, err error) error {
+	if !errors.Is(err, common.ErrKeyNotFound) {
+		return err
+	}
+	_, berr := s.svc.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.bucket)})
+	switch awsCode(berr) {
+	case codeNotFound, codeNoSuchBucket:
+		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, s.bucket, berr)
+	}
+	return err
 }
 
 // DeleteWithContext removes an object from the backend with context support.
