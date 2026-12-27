@@ -48,12 +48,9 @@ func (s *S3) putStream(ctx context.Context, in *s3.PutObjectInput, data io.Reade
 	if s.partSize > 0 {
 		partSize = max(s.partSize, int64(common.MinPartSize))
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
 	// The buffer takes one byte more than a part: that byte tells whether the
 	// part is the last one, and is the first byte of the next part if not.
-	buf, eof, err := fillPart(data, nil, partSize+1)
+	buf, eof, err := fillPart(ctx, data, nil, partSize+1)
 	if err != nil {
 		return err
 	}
@@ -79,11 +76,8 @@ func (s *S3) putStream(ctx context.Context, in *s3.PutObjectInput, data io.Reade
 			if eof {
 				continue
 			}
-			if err := ctx.Err(); err != nil {
-				return err
-			}
 			var err error
-			if buf, eof, err = fillPart(data, buf, partSize+1); err != nil {
+			if buf, eof, err = fillPart(ctx, data, buf, partSize+1); err != nil {
 				return err
 			}
 		}
@@ -93,10 +87,14 @@ func (s *S3) putStream(ctx context.Context, in *s3.PutObjectInput, data io.Reade
 // fillPart appends data from r to buf until buf holds limit bytes or r ends,
 // and reports whether r ended. io.ReadFull does not fit here: it reports a
 // short end as io.ErrUnexpectedEOF, which a reader also returns for a source
-// that was cut off.
-func fillPart(r io.Reader, buf []byte, limit int64) (_ []byte, eof bool, err error) {
+// that was cut off. The context is checked before each read, and its error is
+// returned; a read that is blocked is not interrupted.
+func fillPart(ctx context.Context, r io.Reader, buf []byte, limit int64) (_ []byte, eof bool, err error) {
 	empty := 0
 	for int64(len(buf)) < limit {
+		if err := ctx.Err(); err != nil {
+			return buf, false, err
+		}
 		if len(buf) == cap(buf) {
 			grown := make([]byte, len(buf), min(max(2*int64(cap(buf)), streamBufferSize), limit))
 			copy(grown, buf)

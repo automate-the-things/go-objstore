@@ -223,6 +223,59 @@ func TestS3_PutStream_CanceledContext(t *testing.T) {
 }
 
 // A failed request aborts the upload.
+// cancelingReader gives short reads of r and calls cancel with the read that
+// follows skip bytes. It counts the reads made after that one.
+type cancelingReader struct {
+	r      io.Reader
+	skip   int
+	cancel context.CancelFunc
+	done   bool
+	late   int
+}
+
+func (c *cancelingReader) Read(p []byte) (int, error) {
+	if c.done {
+		c.late++
+	}
+	if c.skip > 0 {
+		n, err := c.r.Read(p[:min(len(p), c.skip)])
+		c.skip -= n
+		return n, err
+	}
+	n, err := c.r.Read(p[:min(len(p), 10)])
+	if !c.done {
+		c.done = true
+		c.cancel()
+	}
+	return n, err
+}
+
+// A cancel inside a part stops the read of that part: the reader is not called
+// again, and an upload that is open is aborted.
+func TestS3_PutStream_CanceledInsideAPart(t *testing.T) {
+	for name, tt := range map[string]struct{ skip, parts, aborts int }{
+		"first part":  {0, 0, 0},
+		"second part": {common.MinPartSize + 1, 1, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, r := newStreamStore()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			src := &cancelingReader{r: bytes.NewReader(patterned(tt.skip + 1000)), skip: tt.skip, cancel: cancel}
+			if err := s.PutWithContext(ctx, "k", src); !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+			if src.late != 0 {
+				t.Errorf("reads after the cancel = %d, want 0", src.late)
+			}
+			if r.puts != 0 || len(r.bodyTypes) != tt.parts || r.aborts != tt.aborts {
+				t.Errorf("puts = %d, parts = %d, aborts = %d, want 0, %d and %d", r.puts, len(r.bodyTypes), r.aborts, tt.parts, tt.aborts)
+			}
+			nothingStored(t, r)
+		})
+	}
+}
+
 func TestS3_PutStream_RequestFailureAborts(t *testing.T) {
 	boom := errors.New("boom")
 	for op, aborts := range map[string]int{"CreateMultipartUpload": 0, "UploadPart": 1, "CompleteMultipartUpload": 1} {
