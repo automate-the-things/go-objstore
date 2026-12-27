@@ -42,6 +42,12 @@ type PolicyLister interface {
 // l lists deletes or archives objects of the repository under repoPrefix. New
 // backups use packs older ones wrote, so removing objects by age destroys
 // backups that are still kept. If the policies cannot be listed it fails too.
+// conflicts is the cause of an ErrPolicyConflict: every policy in conflict.
+type conflicts []string
+
+// Error names the policies.
+func (c conflicts) Error() string { return strings.Join(c, ", ") }
+
 func CheckPolicies(ctx context.Context, l PolicyLister, repoPrefix string) error {
 	policies, err := l.Policies(ctx)
 	if err != nil {
@@ -51,7 +57,7 @@ func CheckPolicies(ctx context.Context, l PolicyLister, repoPrefix string) error
 	if root != "" {
 		root += "/"
 	}
-	var found []string
+	var found conflicts
 	for _, p := range policies {
 		if p.Action != ActionDelete && p.Action != ActionArchive {
 			continue
@@ -63,5 +69,5 @@ func CheckPolicies(ctx context.Context, l PolicyLister, repoPrefix string) error
 	if len(found) == 0 {
 		return nil
 	}
-	return newError("check policies", cmp.Or(root, "/"), ErrPolicyConflict, errors.New(strings.Join(found, ", ")))
+	return newError("check policies", cmp.Or(root, "/"), ErrPolicyConflict, found)
 }
