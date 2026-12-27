@@ -1,0 +1,185 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"io/fs"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
+)
+
+// An SDK that ships generated gRPC code offers what that code declares, which
+// can fall behind the proto file of the server. These readers list the
+// messages of the descriptor inside the generated code, and the RPCs of the
+// generated client.
+
+var (
+	pythonDescriptor = regexp.MustCompile(`AddSerializedFile\(\s*b(['"])`)
+	rubyDescriptor   = regexp.MustCompile(`descriptor_data\s*=\s*(")`)
+	pythonCall       = regexp.MustCompile(`channel\.(\w+)\(`)
+	pythonRPC        = regexp.MustCompile(`channel\.(unary_unary|unary_stream|stream_unary|stream_stream)\(\s*` +
+		`'/([\w.]+)/(\w+)',\s*request_serializer=\w+\.(\w+)\.SerializeToString,\s*` +
+		`response_deserializer=\w+\.(\w+)\.FromString`)
+	rubyService = regexp.MustCompile(`self\.service_name\s*=\s*'([\w.]+)'`)
+	rubyCall    = regexp.MustCompile(`(?m)^\s*rpc[\s(].*$`)
+	rubyRPC     = regexp.MustCompile(`^\s*rpc :(\w+), ([\w:]+|stream\([\w:]+\)), ([\w:]+|stream\([\w:]+\))$`)
+)
+
+// pythonStubs lists the generated code of the Python SDK.
+func pythonStubs(fsys fs.FS) []string {
+	var lines []string
+	for _, file := range stubFiles(fsys, "objstore/proto/*_pb2.py") {
+		lines = append(lines, descriptorLines(file, sdkRead(fsys, file), pythonDescriptor)...)
+	}
+	for _, file := range stubFiles(fsys, "objstore/proto/*_pb2_grpc.py") {
+		source := sdkRead(fsys, file)
+		rpcs := pythonRPC.FindAllStringSubmatch(source, -1)
+		if len(rpcs) != len(pythonCall.FindAllString(source, -1)) {
+			sdkFail(file, 0, "a call of the channel has a form the reader does not know")
+		}
+		for _, m := range rpcs {
+			lines = append(lines, "proto."+m[2]+"."+m[3]+" rpc "+m[1]+" "+m[4]+" "+m[5])
+		}
+	}
+	return lines
+}
+
+// rubyStubs lists the generated code of the Ruby SDK.
+func rubyStubs(fsys fs.FS) []string {
+	var lines []string
+	for _, file := range stubFiles(fsys, "lib/objstore/proto/*_pb.rb") {
+		source := sdkRead(fsys, file)
+		if !strings.HasSuffix(path.Base(file), "_services_pb.rb") {
+			lines = append(lines, descriptorLines(file, source, rubyDescriptor)...)
+			continue
+		}
+		service := ""
+		for _, line := range strings.Split(source, "\n") {
+			if m := rubyService.FindStringSubmatch(line); m != nil {
+				service = m[1]
+			}
+			if !rubyCall.MatchString(line) {
+				continue
+			}
+			m := rubyRPC.FindStringSubmatch(line)
+			if m == nil || service == "" {
+				sdkFail(file, 0, "the reader does not know the RPC %q", strings.TrimSpace(line))
+			}
+			lines = append(lines, "proto."+service+"."+m[1]+" rpc "+m[2]+" "+m[3])
+		}
+	}
+	return lines
+}
+
+func stubFiles(fsys fs.FS, pattern string) []string {
+	files, err := fs.Glob(fsys, pattern)
+	if err != nil {
+		sdkFail(pattern, 0, "%v", err)
+	}
+	return files
+}
+
+// descriptorLines lists the messages and enums of the serialized descriptor
+// that the string literal after start holds.
+func descriptorLines(file, source string, start *regexp.Regexp) []string {
+	at := start.FindStringSubmatchIndex(source)
+	if at == nil {
+		sdkFail(file, 0, "it has no serialized descriptor")
+	}
+	data, ok := unquoteBytes(source[at[1]:], source[at[2]])
+	if !ok {
+		sdkFail(file, 0, "the literal of the descriptor cannot be read")
+	}
+	var d descriptorpb.FileDescriptorProto
+	if err := proto.Unmarshal(data, &d); err != nil {
+		sdkFail(file, 0, "the descriptor cannot be read: %v", err)
+	}
+	prefix := "proto." + d.GetPackage()
+	lines := enumLines(prefix, d.GetEnumType())
+	return append(lines, messageLines(prefix, d.GetMessageType())...)
+}
+
+func messageLines(prefix string, messages []*descriptorpb.DescriptorProto) []string {
+	var lines []string
+	for _, m := range messages {
+		name := prefix + "." + m.GetName()
+		lines = append(lines, name+" message")
+		for _, f := range m.GetField() {
+			detail := strconv.Itoa(int(f.GetNumber())) + " " + f.GetType().String() + " " + f.GetLabel().String()
+			if f.GetTypeName() != "" {
+				detail += " " + f.GetTypeName()
+			}
+			// The presence of a field changes its accessors.
+			if f.OneofIndex != nil {
+				detail += " oneof " + m.GetOneofDecl()[f.GetOneofIndex()].GetName()
+			}
+			lines = append(lines, name+"."+f.GetName()+" field "+detail)
+		}
+		lines = append(lines, enumLines(name, m.GetEnumType())...)
+		lines = append(lines, messageLines(name, m.GetNestedType())...)
+	}
+	return lines
+}
+
+func enumLines(prefix string, enums []*descriptorpb.EnumDescriptorProto) []string {
+	var lines []string
+	for _, e := range enums {
+		name := prefix + "." + e.GetName()
+		lines = append(lines, name+" enum")
+		for _, v := range e.GetValue() {
+			lines = append(lines, name+"."+v.GetName()+" value "+strconv.Itoa(int(v.GetNumber())))
+		}
+	}
+	return lines
+}
+
+// unquoteBytes reads the rest of a Python or Ruby string literal up to its
+// closing quote.
+func unquoteBytes(s string, quote byte) ([]byte, bool) {
+	simple := map[byte]byte{
+		'n': '\n', 't': '\t', 'r': '\r', 'f': '\f', 'v': '\v', 'b': '\b', 'a': '\a', 'e': 0x1b,
+		'\\': '\\', '\'': '\'', '"': '"', '#': '#',
+	}
+	var data []byte
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == quote:
+			return data, true
+		case c != '\\':
+			data = append(data, c)
+		case i+1 >= len(s):
+			return nil, false
+		case s[i+1] == 'x' && i+3 < len(s):
+			n, err := strconv.ParseUint(s[i+2:i+4], 16, 8)
+			if err != nil {
+				return nil, false
+			}
+			data = append(data, byte(n))
+			i += 3
+		default:
+			b, ok := simple[s[i+1]]
+			if !ok {
+				return nil, false
+			}
+			data = append(data, b)
+			i++
+		}
+	}
+	return nil, false
+}
