@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,6 +24,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/mcp"
 )
 
 func repoRoot() fs.FS { return os.DirFS("../..") }
@@ -67,6 +71,118 @@ func wantErr(t *testing.T, err error, want string) {
 	if !strings.Contains(err.Error(), want) {
 		t.Fatalf("error %q does not hold %q", err, want)
 	}
+}
+
+// TestMCPResultFields changes one answer of the real server and compares it
+// with the committed baseline.
+func TestMCPResultFields(t *testing.T) {
+	ask, err := startMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(objstore.Reset)
+	policy := func(answer map[string]any) map[string]any {
+		return answer["policies"].([]any)[0].(map[string]any)
+	}
+	for _, tc := range []struct {
+		name, tool, result string
+		change             func(answer map[string]any)
+		want               error
+		line               string
+	}{
+		{
+			"unchanged", "objstore_health", "result",
+			func(map[string]any) {}, nil, "",
+		},
+		{
+			"another value", "objstore_health", "result",
+			func(a map[string]any) { a["version"] = "9.9.9" }, nil, "",
+		},
+		{
+			"field removed", "objstore_health", "result",
+			func(a map[string]any) { delete(a, "version") }, errIncompatible, "objstore_health.result.version field string",
+		},
+		{
+			"another type", "objstore_put", "result",
+			func(a map[string]any) { a["size"] = "13" }, errIncompatible, "objstore_put.result.size field string",
+		},
+		{
+			"field of a list element removed", "objstore_get_policies", "result",
+			func(a map[string]any) { delete(policy(a), "action") }, errIncompatible, "objstore_get_policies.result.policies[].action field string",
+		},
+		{
+			"field of the second answer removed", "objstore_apply_policies", "result-without-policies",
+			func(a map[string]any) { delete(a, "message") }, errIncompatible, "objstore_apply_policies.result-without-policies.message field string",
+		},
+		{
+			"field added", "objstore_health", "result",
+			func(a map[string]any) { a["uptime"] = 1 }, errUnrecorded, "objstore_health.result.uptime field number",
+		},
+		{
+			"null", "objstore_health", "result",
+			func(a map[string]any) { a["version"] = nil }, errNoType, "objstore_health.result.version",
+		},
+		{
+			"empty list", "objstore_list", "result",
+			func(a map[string]any) { a["keys"] = []string{} }, errNoType, "objstore_list.result.keys",
+		},
+		{
+			"elements of two types", "objstore_list", "result",
+			func(a map[string]any) { a["keys"] = []any{"a", 1} }, errListedTwice, "objstore_list.result.keys[]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, err := mcpGuard(func(call mcpCall) (string, error) {
+				text, err := ask(call)
+				if err != nil || call.tool != tc.tool || call.result != tc.result {
+					return text, err
+				}
+				var answer map[string]any
+				if err := json.Unmarshal([]byte(text), &answer); err != nil {
+					return "", err
+				}
+				tc.change(answer)
+				changed, err := json.Marshal(answer)
+				return string(changed), err
+			})
+			if err == nil {
+				err = g.Run("../..", false)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			if tc.want != nil {
+				wantErr(t, err, tc.line)
+			}
+		})
+	}
+}
+
+// TestMCPAnswers covers a tool without a call and answers of another form.
+func TestMCPAnswers(t *testing.T) {
+	health := []mcp.Tool{{Name: "objstore_health"}}
+	answer := func(text string, err error) askTool {
+		return func(mcpCall) (string, error) { return text, err }
+	}
+	_, err := mcpResults([]mcp.Tool{{Name: "objstore_new"}}, answer("{}", nil))
+	wantErr(t, err, "objstore_new: "+errNoCall.Error())
+	_, err = mcpResults(health, answer("", errName))
+	wantErr(t, err, "tool objstore_health: "+errName.Error())
+	_, err = mcpResults(health, answer("healthy", nil))
+	wantErr(t, err, "tool objstore_health: answer")
+
+	item := map[string]any{"type": "text", "text": "{}"}
+	if text, err := answerText(map[string]any{"content": []any{item}}); err != nil || text != "{}" {
+		t.Errorf("got %q and %v, want the text", text, err)
+	}
+	for _, content := range [][]any{nil, {item, item}, {map[string]any{"type": "image", "text": "{}"}}} {
+		_, err := answerText(map[string]any{"content": content})
+		wantErr(t, err, errToolAnswer.Error())
+	}
+	_, err = answerText(map[string]any{"content": []any{item}, "isError": true})
+	wantErr(t, err, "isError")
+	_, err = answerText(func() {})
+	wantErr(t, err, "unsupported type")
 }
 
 func TestSurfacesListed(t *testing.T) {

@@ -65,9 +65,13 @@ func OpenAPIGuard(root string) (Guard, error) {
 //	/objects.get operation
 //	/objects.get operation-id listObjects
 //	/objects.get.query:prefix parameter string
+//	/objects.get.responses.200.application/json.schema ref ListObjectsResponse
 //	/objects.get.responses.200.application/json.schema.objects property array
+//	components.schemas.ListObjectsResponse component
 //
-// A kind that starts with "required-" is what a client must send. In a response
+// A generated client names its types after the components, so each component has
+// a line and so has each reference to one. What is in a component is listed at
+// the places that refer to it. A kind that starts with "required-" is what a client must send. In a response
 // a property that is always there has a second line, "present", so a property
 // that can be absent from then on is a removed line.
 func openAPILines(data []byte) ([]string, error) {
@@ -89,6 +93,9 @@ func openAPILines(data []byte) ([]string, error) {
 	}
 	if r.err != nil {
 		return nil, r.err
+	}
+	for name := range r.schemas {
+		r.add("components.schemas."+name, "component", "")
 	}
 	slices.Sort(r.lines)
 	return slices.Compact(r.lines), nil
@@ -179,7 +186,7 @@ func (r *openAPIReader) parameters(operation string, list yaml.Node) {
 	for i := range nodes {
 		o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
 		at := operation + "." + r.text(operation, o["in"]) + ":" + r.text(operation, o["name"])
-		schema := r.schema(at, o["schema"])
+		schema := r.value(at, o["schema"])
 		r.add(at, requiredIf(r.flag(at, o["required"]), "parameter"), r.describe(at, schema))
 	}
 }
@@ -196,7 +203,7 @@ func (r *openAPIReader) responses(operation string, node yaml.Node) {
 		for name := range headers {
 			h := r.object(at, headers[name], "schema", "description", "required", "example")
 			symbol := at + ".header:" + name
-			r.add(symbol, "header", r.describe(symbol, r.schema(symbol, h["schema"])))
+			r.add(symbol, "header", r.describe(symbol, r.value(symbol, h["schema"])))
 		}
 		r.content(at, o["content"], false)
 	}
@@ -219,6 +226,37 @@ func (r *openAPIReader) content(at string, node yaml.Node, request bool) {
 func (r *openAPIReader) schema(at string, node yaml.Node) openAPIObject {
 	return r.object(at, node, "$ref", "type", "format", "description", "properties", "required", "items",
 		"additionalProperties", "enum", "default", "example", "maximum", "minimum")
+}
+
+// reference returns the component that a schema refers to.
+func (r *openAPIReader) reference(at string, schema openAPIObject) (name string, target yaml.Node, ok bool) {
+	ref, ok := schema["$ref"]
+	if !ok {
+		return "", target, false
+	}
+	name, found := strings.CutPrefix(ref.Value, schemaRef)
+	target, known := r.schemas[name]
+	if !found || !known || len(schema) != 1 {
+		r.fail("%s refers to %q", at, ref.Value)
+		return "", target, false
+	}
+	return name, target, true
+}
+
+// value returns the schema of a parameter or a header, which can be a reference
+// to a component.
+func (r *openAPIReader) value(at string, node yaml.Node) openAPIObject {
+	schema := r.schema(at, node)
+	name, target, ok := r.reference(at, schema)
+	if !ok {
+		return schema
+	}
+	r.add(at, "ref", name)
+	schema = r.schema(at, target)
+	if _, again := schema["$ref"]; again {
+		r.fail("%s refers to %q, which is another reference", at, name)
+	}
+	return schema
 }
 
 // describe writes what limits the values of a schema.
@@ -248,20 +286,17 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 }
 
 // walk adds the line of the schema at symbol and those of what is in it. A
-// referenced schema is written out at every place that uses it.
+// referenced schema is written out at every place that uses it, after a line
+// with its name.
 func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, seen []string) {
 	schema := r.schema(symbol, node)
-	if ref, ok := schema["$ref"]; ok {
-		name, found := strings.CutPrefix(ref.Value, schemaRef)
-		target, known := r.schemas[name]
-		switch {
-		case !found || !known || len(schema) != 1:
-			r.fail("%s refers to %q", symbol, ref.Value)
-		case slices.Contains(seen, name):
+	if name, target, ok := r.reference(symbol, schema); ok {
+		if slices.Contains(seen, name) {
 			r.add(symbol, kind, "recursive "+name)
-		default:
-			r.walk(symbol, kind, target, request, append(slices.Clone(seen), name))
+			return
 		}
+		r.add(symbol, "ref", name)
+		r.walk(symbol, kind, target, request, append(slices.Clone(seen), name))
 		return
 	}
 	detail := r.describe(symbol, schema)

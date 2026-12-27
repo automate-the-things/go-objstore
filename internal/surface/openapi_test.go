@@ -15,6 +15,7 @@ package surface
 
 import (
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -89,6 +90,77 @@ paths:
 	}
 }
 
+// TestOpenAPIComponentNames renames a component together with its references,
+// and moves a reference to a component with the same content. The data stay the
+// same, but a generated client names its types after the components.
+func TestOpenAPIComponentNames(t *testing.T) {
+	data, err := fs.ReadFile(repoRoot(), openAPIDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const document = `
+paths:
+  /a:
+    get:
+      parameters: [{name: q, in: query, schema: {$ref: '#/components/schemas/Name'}}]
+      responses:
+        200:
+          headers: {X-Name: {schema: {$ref: '#/components/schemas/Label'}}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Node'}}}
+components:
+  schemas:
+    Name: {type: string, enum: [a, b]}
+    Label: {type: string}
+    Other: {type: string}
+    Node: {type: object, properties: {label: {$ref: '#/components/schemas/Label'}, next: {$ref: '#/components/schemas/Node'}}}
+    Unused: {type: string}
+`
+	lines, err := openAPILines([]byte(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const response = "/a.get.responses.200"
+	for _, want := range []string{
+		"components.schemas.Unused component",
+		"/a.get.query:q ref Name",
+		"/a.get.query:q parameter string enum=a|b",
+		response + ".header:X-Name ref Label",
+		response + ".header:X-Name header string",
+		response + ".application/json.schema ref Node",
+		response + ".application/json.schema.label ref Label",
+		response + ".application/json.schema.next property recursive Node",
+	} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("no line %q in:\n%s", want, strings.Join(lines, "\n"))
+		}
+	}
+
+	for _, tc := range []struct{ name, document, old, text string }{
+		{"renamed component", string(data), "HealthResponse", "HealthReply"},
+		{"renamed unused component", document, "Unused", "Spare"},
+		{"parameter refers to another component", document, "schema: {$ref: '#/components/schemas/Name'}", "schema: {$ref: '#/components/schemas/Other'}"},
+		{"header refers to another component", document, "X-Name: {schema: {$ref: '#/components/schemas/Label'}}", "X-Name: {schema: {$ref: '#/components/schemas/Other'}}"},
+		{"property refers to another component", document, "label: {$ref: '#/components/schemas/Label'}", "label: {$ref: '#/components/schemas/Other'}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(tc.document, tc.old) {
+				t.Fatalf("the document does not hold %q", tc.old)
+			}
+			old, err := openAPILines([]byte(tc.document))
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := openAPILines([]byte(strings.ReplaceAll(tc.document, tc.old, tc.text)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if d := CompareLines(old, current); !d.Incompatible() {
+				t.Errorf("the guard does not see the new name:\n%s", d)
+			}
+		})
+	}
+}
+
 // TestOpenAPIUnreadable gives the guard forms it does not know, which must not
 // pass as a document that offers nothing.
 func TestOpenAPIUnreadable(t *testing.T) {
@@ -100,6 +172,9 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      parameters: [{$ref: x}]\n", `"$ref"`},
 		{op + "      responses: {200: {content: {a/b: {schema: {allOf: []}}}}}\n", `"allOf"`},
 		{op + "      responses: {200: {content: {a/b: {schema: {$ref: '#/x'}}}}}\n", "refers to"},
+		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/x'}}]\n", "refers to"},
+		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/components/schemas/A'}}]\n" +
+			"components: {schemas: {A: {$ref: '#/components/schemas/A'}}}\n", "another reference"},
 	} {
 		lines, err := openAPILines([]byte(tc.document))
 		if err == nil {
