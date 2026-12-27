@@ -118,6 +118,18 @@ func newFixture(t *testing.T) *fixture {
 	return fx
 }
 
+// markPacks stores a mark that names packs since at.
+func (fx *fixture) markPacks(t *testing.T, at time.Time, packs []seal.ID) {
+	t.Helper()
+	m := &repo.Mark{Time: at.UTC()}
+	for _, id := range packs {
+		m.Packs = append(m.Packs, repo.Marked{Pack: id, Since: at.UTC()})
+	}
+	if _, err := fx.r.WriteMark(context.Background(), m); err != nil {
+		t.Fatalf("WriteMark: %v", err)
+	}
+}
+
 // tree builds nested directories, an empty file, a file of many chunks,
 // symlinks, distinct modes and fixed modification times.
 func tree(t *testing.T) string {
@@ -380,9 +392,7 @@ func twoCopies(t *testing.T) (fx *fixture, first, second []string) {
 		if err != nil {
 			t.Fatalf("ListPacks: %v", err)
 		}
-		if err := fx.r.MarkDamaged(ctx, time.Now(), packs); err != nil {
-			t.Fatalf("MarkDamaged: %v", err)
-		}
+		fx.markPacks(t, time.Now(), packs)
 	}
 	mark()
 	if _, err := backup.Run(ctx, fx.r, fx.src, backup.Options{Host: "h"}); err != nil {

@@ -474,6 +474,18 @@ func (fx *fixture) damage(t *testing.T, packs []seal.ID) {
 	}
 }
 
+// markPacks stores a mark that names packs since at.
+func (fx *fixture) markPacks(t *testing.T, at time.Time, packs []seal.ID) {
+	t.Helper()
+	m := &repo.Mark{Time: at.UTC()}
+	for _, id := range packs {
+		m.Packs = append(m.Packs, repo.Marked{Pack: id, Since: at.UTC()})
+	}
+	if _, err := fx.r.WriteMark(context.Background(), m); err != nil {
+		t.Fatalf("WriteMark: %v", err)
+	}
+}
+
 // pruneAll runs prune until it has marked and removed all it can, and calls
 // check after each run.
 func (fx *fixture) pruneAll(t *testing.T, check func()) {
@@ -522,9 +534,7 @@ func TestTwoMarksThenPrune(t *testing.T) {
 		oldB, packsB := fx.stopped(t, "h2", b)
 		for _, packs := range [][]seal.ID{packsA[:1], packsB[:1]} {
 			fx.damage(t, packs)
-			if err := fx.r.MarkDamaged(ctx, t0, packs); err != nil {
-				t.Fatalf("MarkDamaged: %v", err)
-			}
+			fx.markPacks(t, t0, packs)
 		}
 		repair := func(host string, files map[string][]byte) *backup.Result {
 			res, err := backup.Run(ctx, fx.r, fx.tree(t, host, files),
@@ -555,9 +565,7 @@ func TestBackupAfterMarksRead(t *testing.T) {
 		fx.backup(t, t0, map[string][]byte{"c": fileC})
 		old, packs := fx.stopped(t, "h1", a)
 		fx.damage(t, packs[:1])
-		if err := fx.r.MarkDamaged(context.Background(), t0, packs[:1]); err != nil {
-			t.Fatalf("MarkDamaged: %v", err)
-		}
+		fx.markPacks(t, t0, packs[:1])
 		var res *backup.Result
 		fx.st.fail = func(op, name string) error {
 			if res == nil && op == "list" && strings.Contains(name, "/snapshots") {
@@ -603,9 +611,7 @@ func TestPruneDuringReuse(t *testing.T) {
 		fx.backup(t, t0, map[string][]byte{"c": fileC})
 		ix1, ix2, bad, _ := fx.twoCopies(t, small)
 		fx.damage(t, bad)
-		if err := fx.r.MarkDamaged(context.Background(), t0, bad); err != nil {
-			t.Fatalf("MarkDamaged: %v", err)
-		}
+		fx.markPacks(t, t0, bad)
 		fx.hook.on = "/snapshots/"
 		fx.hook.before = func() { fx.run(t, Policy{Last: 1}, mark.Add(-time.Hour)) }
 		id := fx.backupOf(t, "h1", "h1", mark.Add(-time.Hour), a)
@@ -629,9 +635,7 @@ func TestEveryCopyMarked(t *testing.T) {
 		ix1, ix2, good, bad := fx.twoCopies(t, small)
 		id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
 		fx.damage(t, bad)
-		if err := fx.r.MarkDamaged(ctx, t0.Add(time.Hour), append(slices.Clone(good), bad...)); err != nil {
-			t.Fatalf("MarkDamaged: %v", err)
-		}
+		fx.markPacks(t, t0.Add(time.Hour), append(slices.Clone(good), bad...))
 		fx.pruneAll(t, func() { fx.restored(t, id, a) })
 		if got, err := fx.r.Condemned(ctx); err != nil || got[good[0]] {
 			t.Fatalf("marked packs %v, %v; want the good copy without a mark", got, err)
@@ -692,9 +696,7 @@ func TestCheckPackStops(t *testing.T) {
 	fx := newFixture(t)
 	_, _, good, bad := fx.twoCopies(t, small)
 	fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), map[string][]byte{"a": small})
-	if err := fx.r.MarkDamaged(context.Background(), t0, append(slices.Clone(good), bad...)); err != nil {
-		t.Fatalf("MarkDamaged: %v", err)
-	}
+	fx.markPacks(t, t0, append(slices.Clone(good), bad...))
 	before := contents(fx.mem)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -722,7 +724,6 @@ func TestCheckPackStops(t *testing.T) {
 // stores the chunk again and both snapshots restore.
 func TestOnlyCopyDamaged(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	a := map[string][]byte{"a": fileA}
 	for name, change := range map[string]func(*testing.T, *fixture, []seal.ID){
 		"damaged": func(t *testing.T, fx *fixture, packs []seal.ID) { fx.damage(t, packs) },
@@ -737,9 +738,7 @@ func TestOnlyCopyDamaged(t *testing.T) {
 			_, packs := fx.stopped(t, "h1", a)
 			first := fx.backupOf(t, "h1", "h1", t0, a)
 			change(t, fx, packs[:1])
-			if err := fx.r.MarkDamaged(ctx, t0, packs[:1]); err != nil {
-				t.Fatalf("MarkDamaged: %v", err)
-			}
+			fx.markPacks(t, t0, packs[:1])
 			fx.run(t, Policy{Last: 2}, mark)
 			second := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), a)
 			for i := range 4 {

@@ -163,7 +163,7 @@ func (v *verifier) stop(e *Error) error {
 	return e
 }
 
-// marks returns every pack named by a mark that opens, as MarkedPacks does, and
+// marks returns every pack named by a mark that opens, as LoadIndex does, and
 // reports each mark that does not: a restore passes over it, but it stops the
 // next backup and prune. A mark that is gone since the listing is no fault,
 // because a prune run removes the marks it has replaced.

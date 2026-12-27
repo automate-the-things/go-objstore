@@ -110,7 +110,7 @@ func (ix *Index) Len() int {
 // that does not open is passed over too: it only ranks copies, every chunk is
 // authenticated when it is read, and a restore must not fail for it.
 func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
-	marked, err := r.MarkedPacks(ctx)
+	marked, err := r.markedPacks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -129,10 +129,10 @@ func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
 	return ix, nil
 }
 
-// MarkedPacks returns every pack named by a mark that opens, to rank the copies
+// markedPacks returns every pack named by a mark that opens, to rank the copies
 // of a chunk with Merge. Read it before the indexes, as LoadIndex does. A run
 // that writes or removes packs needs Condemned, which passes over no mark.
-func (r *Repository) MarkedPacks(ctx context.Context) (map[seal.ID]bool, error) {
+func (r *Repository) markedPacks(ctx context.Context) (map[seal.ID]bool, error) {
 	ids, err := r.ListMarks(ctx)
 	if err != nil {
 		return nil, err
