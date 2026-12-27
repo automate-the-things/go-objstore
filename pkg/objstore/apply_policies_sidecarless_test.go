@@ -20,7 +20,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -43,7 +44,7 @@ func (r *recordingArchiver) Put(key string, data io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if err := r.fail[key]; err != nil {
+	if err := r.fail[archivedKeys([]string{key})[0]]; err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -64,6 +65,19 @@ func (r *recordingArchiver) GetWithContext(_ context.Context, key string) (io.Re
 		return nil, common.ErrKeyNotFound
 	}
 	return io.NopCloser(bytes.NewReader(content)), nil
+}
+
+// archivedKeys gives the objects' keys of copies a local store's pass made,
+// each below the store's archive ID of 26 characters.
+func archivedKeys(names []string) []string {
+	keys := make([]string, len(names))
+	for i, name := range names {
+		keys[i] = name
+		if id, key, found := strings.Cut(name, "/"); found && len(id) == 26 {
+			keys[i] = key
+		}
+	}
+	return keys
 }
 
 // rewritingLister rewrites key, without a sidecar and at the same size,
@@ -139,9 +153,8 @@ func TestApplyPolicies_ArchiveRechecksSidecarlessObjects(t *testing.T) {
 	if len(failures) != 1 || !errors.Is(failures["logs/c.txt"], errArchive) {
 		t.Fatalf("action failures = %v, want only logs/c.txt: %v", failures, errArchive)
 	}
-	sort.Strings(archiver.keys)
-	if len(archiver.keys) != 1 || archiver.keys[0] != "logs/b.txt" {
-		t.Errorf("archived %v, want [logs/b.txt]", archiver.keys)
+	if archived := archivedKeys(archiver.keys); !slices.Equal(archived, []string{"logs/b.txt"}) {
+		t.Errorf("archived %v, want [logs/b.txt]", archived)
 	}
 	if result.ObjectsProcessed != 1 {
 		t.Errorf("ObjectsProcessed = %d, want 1", result.ObjectsProcessed)

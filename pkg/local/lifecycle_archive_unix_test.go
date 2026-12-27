@@ -858,6 +858,6 @@ func TestArchiveIfUnmodified_LargeObject(t *testing.T) {
 	if err := l.ArchiveIfUnmodified(t.Context(), "big", ageOf(t, l, "big"), destination); err != nil {
 		t.Fatal(err)
 	}
-	wantContent(t, destination, "big", string(body))
+	wantContent(t, destination, passCopyName(t, l, "big"), string(body))
 	requireSource(t, l, "big", false)
 }

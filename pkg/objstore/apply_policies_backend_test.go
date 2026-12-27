@@ -74,7 +74,7 @@ func TestApplyPolicies_ActsOnTheListedBackend(t *testing.T) {
 				if got, err := listed.Exists(ctx, key); err != nil || got {
 					t.Errorf("%s in the listed backend exists = %v, %v, want it gone", key, got, err)
 				}
-				if action == "archive" && !slices.Equal(archiver.keys, []string{key}) {
+				if action == "archive" && !slices.Equal(archivedKeys(archiver.keys), []string{key}) {
 					t.Errorf("archived %v, want [%s]", archiver.keys, key)
 				}
 			})

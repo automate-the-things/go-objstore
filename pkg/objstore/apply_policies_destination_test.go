@@ -68,7 +68,7 @@ func TestApplyPolicies_ArchivesToCurrentDestination(t *testing.T) {
 	if result.ObjectsProcessed != 1 {
 		t.Errorf("ObjectsProcessed = %d, want 1", result.ObjectsProcessed)
 	}
-	if len(before.keys) != 0 || !slices.Equal(after.keys, []string{"logs/a"}) {
+	if len(before.keys) != 0 || !slices.Equal(archivedKeys(after.keys), []string{"logs/a"}) {
 		t.Errorf("archived %v to the old destination and %v to the current one", before.keys, after.keys)
 	}
 }
