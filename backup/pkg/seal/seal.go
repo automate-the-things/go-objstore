@@ -109,11 +109,13 @@ const (
 // ErrKeysDestroyed after Close.
 func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte, error) {
 	const op = "seal"
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	key, err := k.keyFor(op, t)
 	if err != nil {
 		return nil, err
 	}
-	payload, err := compress(op, c, plaintext)
+	payload, err := k.codec.compress(op, c, plaintext)
 	if err != nil {
 		return nil, err
 	}
@@ -147,6 +149,8 @@ func (k *Keys) Seal(t Type, id []byte, c Compression, plaintext []byte) ([]byte,
 // ErrTooLarge.
 func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 	const op = "open"
+	k.mu.RLock()
+	defer k.mu.RUnlock()
 	key, err := k.keyFor(op, t)
 	if err != nil {
 		return nil, err
@@ -173,7 +177,7 @@ func (k *Keys) Open(t Type, id, sealed []byte) ([]byte, error) {
 		// The AEAD's own error says only that authentication failed.
 		return nil, newError(op, ErrOpen, nil)
 	}
-	return decompress(op, Compression(header[offCompress]), payload)
+	return k.codec.decompress(op, Compression(header[offCompress]), payload)
 }
 
 // additionalData binds the header and the object's ID.
