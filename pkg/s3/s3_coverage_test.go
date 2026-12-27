@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -335,6 +336,41 @@ func TestS3_GetPolicies_SkipsUnknownRuleType(t *testing.T) {
 	}
 	if len(policies) != 0 {
 		t.Fatalf("expected 0 policies (unknown rule skipped), got %d", len(policies))
+	}
+}
+
+// TestS3_GetPolicies_Prefix reads the prefix from each place a rule can have
+// it. A rule with a tag or size condition is still listed without a prefix.
+func TestS3_GetPolicies_Prefix(t *testing.T) {
+	prefix := aws.String("backup/")
+	tag := &s3.Tag{Key: aws.String("class"), Value: aws.String("tmp")}
+	for name, tc := range map[string]struct {
+		filter *s3.LifecycleRuleFilter
+		old    *string
+		want   string
+	}{
+		"no filter":       {nil, nil, ""},
+		"empty filter":    {&s3.LifecycleRuleFilter{}, nil, ""},
+		"filter prefix":   {&s3.LifecycleRuleFilter{Prefix: prefix}, nil, "backup/"},
+		"and prefix":      {&s3.LifecycleRuleFilter{And: &s3.LifecycleRuleAndOperator{Prefix: prefix}}, nil, "backup/"},
+		"older prefix":    {nil, prefix, "backup/"},
+		"tag":             {&s3.LifecycleRuleFilter{Tag: tag}, nil, ""},
+		"prefix and tag":  {&s3.LifecycleRuleFilter{And: &s3.LifecycleRuleAndOperator{Prefix: prefix, Tags: []*s3.Tag{tag}}}, nil, ""},
+		"prefix and size": {&s3.LifecycleRuleFilter{And: &s3.LifecycleRuleAndOperator{Prefix: prefix, ObjectSizeLessThan: aws.Int64(9)}}, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &S3{bucket: "b", svc: &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{
+				Rules: []*s3.LifecycleRule{{
+					ID: aws.String("rule"), Status: aws.String("Enabled"), Filter: tc.filter, Prefix: tc.old,
+					Expiration: &s3.LifecycleExpiration{Days: aws.Int64(7)},
+				}},
+			}}}
+			got, err := s.GetPolicies()
+			want := []common.LifecyclePolicy{{ID: "rule", Prefix: tc.want, Action: "delete", Retention: 7 * 24 * time.Hour}}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("GetPolicies() = %+v, %v, want %+v", got, err, want)
+			}
+		})
 	}
 }
 
