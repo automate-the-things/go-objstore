@@ -113,8 +113,11 @@ func TestStorageFS_Mkdir(t *testing.T) {
 	}
 
 	// Verify metadata was created
-	if !storage.exists(".meta/testdir") {
+	if !storage.exists(".meta/testdir/.dir") {
 		t.Error("directory metadata not created")
+	}
+	if storage.exists(".meta/testdir") {
+		t.Error("directory metadata created at the old key")
 	}
 }
 
@@ -150,7 +153,7 @@ func TestStorageFS_MkdirAll(t *testing.T) {
 		if !storage.exists(dir + "/.dir") {
 			t.Errorf("directory marker for %q not created", dir)
 		}
-		if !storage.exists(".meta/" + dir) {
+		if !storage.exists(".meta/" + dir + "/.dir") {
 			t.Errorf("metadata for %q not created", dir)
 		}
 	}
@@ -192,8 +195,10 @@ func TestStorageFS_Remove(t *testing.T) {
 	if storage.exists("testdir/.dir") {
 		t.Error("directory marker still exists after Remove")
 	}
-	if storage.exists(".meta/testdir") {
-		t.Error("metadata still exists after Remove")
+	for _, key := range []string{".meta/testdir/.dir", ".meta/testdir"} {
+		if storage.exists(key) {
+			t.Errorf("metadata %q still exists after Remove", key)
+		}
 	}
 }
 
@@ -288,12 +293,17 @@ func TestStorageFS_Rename(t *testing.T) {
 	if storage.exists("oldname/.dir") {
 		t.Error("old directory marker still exists")
 	}
+	for _, key := range []string{".meta/oldname/.dir", ".meta/oldname"} {
+		if storage.exists(key) {
+			t.Errorf("old metadata %q still exists", key)
+		}
+	}
 
 	// Verify new name exists
 	if !storage.exists("newname/.dir") {
 		t.Error("new directory marker not created")
 	}
-	if !storage.exists(".meta/newname") {
+	if !storage.exists(".meta/newname/.dir") {
 		t.Error("new metadata not created")
 	}
 }
@@ -391,7 +401,7 @@ func TestMetadataPrefix(t *testing.T) {
 	keys := storage.listKeys(".meta/")
 	found := false
 	for _, k := range keys {
-		if k == ".meta/test" {
+		if k == ".meta/test/.dir" {
 			found = true
 			break
 		}
