@@ -342,7 +342,7 @@ func (ru *run) readMarks() error {
 }
 
 // account adds the bytes the run removes and the bytes kept packs hold for
-// no kept snapshot.
+// no kept snapshot. A missing pack holds no bytes.
 func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 	type key struct{ pack, chunk seal.ID }
 	seen := make(map[key]bool)
@@ -350,7 +350,7 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 	named := make(map[seal.ID]bool)
 	for _, e := range ru.entries {
 		k := key{e.Pack, e.Chunk}
-		if seen[k] {
+		if !ru.stored[e.Pack] || seen[k] {
 			continue
 		}
 		seen[k] = true
@@ -380,12 +380,12 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 
 // reindex writes one index of the entries in packs that stay, when packs go,
 // entries were dropped or more than one index was read, and names the indexes it
-// supersedes. It returns the packs the index names from then on.
-func (ru *run) reindex(live, marked, removed map[seal.ID]bool) (map[seal.ID]bool, error) {
-	named := make(map[seal.ID]bool)
+// supersedes. It returns the entries of the index from then on, by pack.
+func (ru *run) reindex(live, marked, removed map[seal.ID]bool) (map[seal.ID][]repo.Entry, error) {
+	named := make(map[seal.ID][]repo.Entry)
 	if len(removed) == 0 && ru.rep.Dropped == 0 && len(ru.indexes) < 2 {
 		for _, e := range ru.entries {
-			named[e.Pack] = true
+			named[e.Pack] = append(named[e.Pack], e)
 		}
 		return named, nil
 	}
@@ -396,7 +396,7 @@ func (ru *run) reindex(live, marked, removed map[seal.ID]bool) (map[seal.ID]bool
 	entries := make([]repo.Entry, 0, len(best))
 	for _, e := range best {
 		entries = append(entries, e)
-		named[e.Pack] = true
+		named[e.Pack] = append(named[e.Pack], e)
 	}
 	slices.SortFunc(entries, func(a, b repo.Entry) int { return bytes.Compare(a.Chunk[:], b.Chunk[:]) })
 	if len(entries) > 0 && !ru.opts.DryRun {
@@ -596,10 +596,12 @@ func (ru *run) opens(p *repo.Pack, e repo.Entry) (bool, error) {
 }
 
 // keepMarks adds to marked the packs in use that a mark names and the index
-// still does, unless they are sound. Without its mark a damaged pack would stop
-// the next backup that needs a chunk in it.
-func (ru *run) keepMarks(named, marked map[seal.ID]bool) error {
-	for id := range named {
+// still does, unless they are sound and list every entry as the index does.
+// Without its mark a damaged pack would stop the next backup that needs a chunk
+// in it, and so would one that came back in another layout: the compressed and
+// the uncompressed form of a pack have the same ID.
+func (ru *run) keepMarks(named map[seal.ID][]repo.Entry, marked map[seal.ID]bool) error {
+	for id, entries := range named {
 		if _, ok := ru.since[id]; !ok || marked[id] {
 			continue
 		}
@@ -607,7 +609,7 @@ func (ru *run) keepMarks(named, marked map[seal.ID]bool) error {
 		if err != nil {
 			return err
 		}
-		if !k.sound {
+		if !k.sound || slices.ContainsFunc(entries, func(e repo.Entry) bool { return !k.listed[e] }) {
 			marked[id] = true
 		}
 	}

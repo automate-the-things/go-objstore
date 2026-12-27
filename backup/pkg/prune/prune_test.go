@@ -934,6 +934,44 @@ func TestMissingPackStoredAgain(t *testing.T) {
 	fx.verify(t, false)
 }
 
+// TestMissingPackOtherLayout has a marked pack that is good as a whole and whose
+// trailer does not list one chunk as the index does, as when it came back in its
+// other form. The mark stays, so the next backup stores the chunks again.
+func TestMissingPackOtherLayout(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	a := map[string][]byte{"a": content(5, 2<<10)}
+	for name, change := range map[string]func(*repo.Entry){
+		"offset": func(e *repo.Entry) { e.Offset++ },
+		"length": func(e *repo.Entry) { e.Length++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fx := newFixture(t)
+			index, packs := fx.stopped(t, "h1", a)
+			fx.backupOf(t, "h1", "h1", t0, a)
+			entries, err := fx.r.ReadIndex(ctx, index)
+			if err != nil {
+				t.Fatalf("ReadIndex: %v", err)
+			}
+			change(&entries[len(entries)-1])
+			if _, err = fx.r.WriteIndex(ctx, entries); err != nil {
+				t.Fatalf("WriteIndex: %v", err)
+			}
+			fx.mem.Delete(fx.r.Layout().Name(repo.KindIndex, index))
+			fx.markPacks(t, t0, packs)
+
+			fx.run(t, Policy{Last: 1}, mark)
+			if got, err := fx.r.Condemned(ctx); err != nil || !got[packs[0]] {
+				t.Fatalf("marked packs %v, %v; want %s still marked", got, err, packs[0])
+			}
+			id := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), a)
+			fx.pruneAll(t, func() { fx.restored(t, id, a) })
+			fx.verify(t, false)
+		})
+	}
+}
+
 // TestMissingPackDropped loses a pack that no kept snapshot uses, with one index
 // and no pack to remove. The entries stay for the grace period and then go, also
 // when the run that drops them is interrupted. A dry run says so and changes
@@ -998,16 +1036,37 @@ func TestMissingPackPartlyUsed(t *testing.T) {
 	if len(packs) != 1 || len(unused) == 0 {
 		t.Fatalf("%d packs, %d unused chunks", len(packs), len(unused))
 	}
+	// size is what the chunks of the pack that no kept snapshot uses take.
+	var size int64
+	for id := range packs {
+		p, err := fx.r.LoadPack(context.Background(), id)
+		if err != nil {
+			t.Fatalf("LoadPack: %v", err)
+		}
+		for _, e := range p.Entries {
+			if unused[e.Chunk] {
+				size += int64(e.Length)
+			}
+		}
+	}
+	dry, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{DryRun: true, Now: func() time.Time { return mark }})
+	if err != nil || size == 0 || dry.Partial != 1 || dry.UnusedBytes != size || dry.RemovedBytes != 0 {
+		t.Fatalf("dry run with the pack stored %+v, %v; want %d unused bytes", dry, err, size)
+	}
 	fx.lose(t, packs)
-	fx.run(t, Policy{Last: 1}, mark)
-	fx.run(t, Policy{Last: 1}, sweep)
+	for _, at := range []time.Time{mark, sweep} {
+		rep := fx.run(t, Policy{Last: 1}, at)
+		if len(rep.Missing) != 1 || rep.Partial != 0 || rep.UnusedBytes != 0 || rep.RemovedBytes != 0 {
+			t.Fatalf("run with the pack missing %+v, want no bytes counted", rep)
+		}
+	}
 	if left := fx.packsOf(t, unused); len(left) != 0 {
 		t.Fatalf("the index names %d missing packs for unused chunks", len(left))
 	}
 	if left := fx.packsOf(t, used); len(left) != 1 {
 		t.Fatalf("the index names %d packs for the lost chunks, want the missing one", len(left))
 	}
-	_, err := restore.Verify(context.Background(), fx.r, restore.VerifyOptions{})
+	_, err = restore.Verify(context.Background(), fx.r, restore.VerifyOptions{})
 	for id := range packs {
 		if err == nil || !strings.Contains(err.Error(), id.String()) {
 			t.Fatalf("Verify: %v, want the missing pack %s", err, id)
