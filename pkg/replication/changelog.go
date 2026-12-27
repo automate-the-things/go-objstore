@@ -38,6 +38,10 @@ var errChangeLogDamaged = errors.New("change log is damaged")
 // errChangeEventIncomplete refuses an event that the log could not read back.
 var errChangeEventIncomplete = errors.New("change event has no key or no operation")
 
+// renameLog renames a file of the change log. Tests replace it. It is not a
+// field, because a function would end that change logs can be compared with ==.
+var renameLog = os.Rename
+
 // ChangeEvent represents a single change in the change log.
 type ChangeEvent struct {
 	Key       string          `json:"key"`
@@ -87,7 +91,6 @@ type JSONLChangeLog struct {
 	// a file that is open, or rename another one over it, no matter which
 	// change log or process has it open.
 	closeIdle bool
-	rename    func(oldPath, newPath string) error
 }
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
@@ -131,7 +134,6 @@ func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLCh
 		filePath:  filePath,
 		maxSize:   maxSize,
 		closeIdle: closeIdle,
-		rename:    os.Rename,
 	}
 	if closeIdle {
 		cl.closeFile()
@@ -542,7 +544,7 @@ func (cl *JSONLChangeLog) rotate() error {
 	backupPath := cl.freeBackupPath()
 
 	// Rename current file to backup
-	if err := cl.rename(cl.filePath, backupPath); err != nil {
+	if err := renameLog(cl.filePath, backupPath); err != nil {
 		// Try to reopen the original file to maintain consistency. On failure
 		// cl.file stays nil and the next operation retries via ensureFile.
 		file, openErr := os.OpenFile(cl.filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
@@ -619,7 +621,7 @@ func (cl *JSONLChangeLog) replaceFile(content []byte) error {
 	// rename a file over an open one. On failure it stays closed and the next
 	// operation opens it again via ensureFile.
 	cl.closeFile()
-	if err := cl.rename(tmpName, cl.filePath); err != nil {
+	if err := renameLog(tmpName, cl.filePath); err != nil {
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
 	committed = true
