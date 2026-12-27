@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -537,7 +538,7 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 		return
 	}
 
-	retention, err := common.RetentionFromSeconds(req.RetentionSeconds)
+	retention, err := lifecycle.RetentionFromSeconds(req.RetentionSeconds)
 	if err != nil {
 		RespondWithError(c, http.StatusBadRequest, "invalid retention_seconds: "+err.Error())
 		return

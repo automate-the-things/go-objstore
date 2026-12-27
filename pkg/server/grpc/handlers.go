@@ -21,6 +21,7 @@ import (
 	"math"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -593,7 +594,7 @@ func protoToLifecyclePolicy(p *objstorepb.LifecyclePolicy, opts factory.WireOpti
 		return nil, common.ErrPolicyNil
 	}
 
-	retention, err := common.RetentionFromSeconds(p.RetentionSeconds)
+	retention, err := lifecycle.RetentionFromSeconds(p.RetentionSeconds)
 	if err != nil {
 		return nil, fmt.Errorf("invalid retention_seconds: %w", err)
 	}

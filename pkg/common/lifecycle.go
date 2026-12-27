@@ -17,7 +17,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math"
 	"time"
 )
 
@@ -91,25 +90,6 @@ func CurrentPolicy(manager LifecycleManager, policy *LifecyclePolicy) (Lifecycle
 		}
 	}
 	return LifecyclePolicy{}, false, nil
-}
-
-// RetentionFromSeconds converts a retention in seconds to a duration. It
-// returns ErrInvalidRetention for a value that is zero, negative or too large
-// for a time.Duration.
-func RetentionFromSeconds(seconds int64) (time.Duration, error) {
-	return retentionFrom(seconds, time.Second)
-}
-
-// RetentionFromDays is RetentionFromSeconds for a retention in days.
-func RetentionFromDays(days int64) (time.Duration, error) {
-	return retentionFrom(days, 24*time.Hour)
-}
-
-func retentionFrom(n int64, unit time.Duration) (time.Duration, error) {
-	if n <= 0 || n > math.MaxInt64/int64(unit) {
-		return 0, ErrInvalidRetention
-	}
-	return time.Duration(n) * unit, nil
 }
 
 // EnforceablePolicies returns the policies an expiry pass may apply. AddPolicy
