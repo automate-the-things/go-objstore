@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 )
 
 var (
@@ -50,9 +51,30 @@ type LifecyclePolicy struct {
 	// providerOnly marks the policy of a rule that the policy does not state in
 	// full. A pass does not apply it, since it matches more than the rule does.
 	providerOnly bool
+
+	// found is how CurrentPolicy found the policy, and nil for any other.
+	found *foundPolicy
+}
+
+// foundPolicy is a policy as CurrentPolicy found it, with its revision. The
+// Holder is that of the manager it was found in.
+type foundPolicy struct {
+	policyrev.Holder[LifecyclePolicy]
+	policy heldPolicy
+}
+
+// Held returns the policy that was found.
+func (f *foundPolicy) Held(context.Context) ([]heldPolicy, error) {
+	return []heldPolicy{f.policy}, nil
 }
 
 func init() {
+	policyrev.Register(func(v any) policyrev.Holder[LifecyclePolicy] {
+		if policy, ok := v.(*LifecyclePolicy); ok && policy.found != nil {
+			return policy.found
+		}
+		return nil
+	})
 	providerrule.RegisterMark(
 		func(policy *LifecyclePolicy) { policy.providerOnly = true },
 		func(policy *LifecyclePolicy) bool { return policy.providerOnly },
@@ -98,7 +120,25 @@ func (p *LifecyclePolicy) sameRule(o *LifecyclePolicy) bool {
 // CurrentPolicy looks policy up in what the manager holds now. It returns the
 // manager's own copy, and false when the policy was removed or changed. A pass
 // calls it before each action, so a policy removed while it runs stops acting.
+//
+// The copy keeps the revision the manager gave the policy, when it can tell.
+// policyrev.Of finds it there, so a pass over a wrapper that hides the manager
+// can still name the revision it acts for.
 func CurrentPolicy(manager LifecycleManager, policy *LifecyclePolicy) (LifecyclePolicy, bool, error) {
+	if holder := policyrev.Of[LifecyclePolicy](manager); holder != nil {
+		policies, err := holder.Held(context.Background())
+		if err != nil {
+			return LifecyclePolicy{}, false, err
+		}
+		for i := range policies {
+			if policies[i].Policy.sameRule(policy) {
+				current := policies[i].Policy
+				current.found = &foundPolicy{Holder: holder, policy: policies[i]}
+				return current, true, nil
+			}
+		}
+		return LifecyclePolicy{}, false, nil
+	}
 	policies, err := PoliciesToEnforce(manager)
 	if err != nil {
 		return LifecyclePolicy{}, false, err
