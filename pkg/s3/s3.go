@@ -229,7 +229,8 @@ func (s *S3) Put(key string, data io.Reader) error {
 // put sends input with data as its body through send, setting the configured
 // storage class. A seekable body larger than the multipart threshold goes
 // through an automatic multipart upload instead, since a single PutObject
-// cannot carry more than 5 GiB.
+// cannot carry more than 5 GiB. A body whose length cannot be measured goes
+// through putStream.
 func (s *S3) put(ctx context.Context, input *s3.PutObjectInput, data io.Reader, send func(*s3.PutObjectInput) error) error {
 	if s.storageClass != "" {
 		input.StorageClass = types.StorageClass(s.storageClass)
@@ -242,9 +243,15 @@ func (s *S3) put(ctx context.Context, input *s3.PutObjectInput, data io.Reader, 
 		if ok && end-start > s.threshold() {
 			return s.putMultipart(ctx, input, rs, start, end-start)
 		}
+		if ok {
+			input.Body = data
+			return send(input)
+		}
 	}
-	input.Body = data
-	return send(input)
+	if data == nil {
+		return send(input)
+	}
+	return s.putStream(ctx, input, data, common.MaxParts, send)
 }
 
 // parseStorageClasses reads the storage_class and transition_storage_class

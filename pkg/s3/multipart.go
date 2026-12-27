@@ -390,6 +390,29 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, rs io.Read
 	if err != nil {
 		return err
 	}
+	return s.uploadParts(ctx, in, func(upload uploadPartFunc) error {
+		for off := int64(0); off < size; off += partSize {
+			length := min(partSize, size-off)
+			body := &partWindow{rs: rs, start: start + off, size: length}
+			if _, err := body.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			if err := upload(body, length); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// uploadPartFunc sends the size bytes of body as the next part of an upload.
+type uploadPartFunc func(body io.ReadSeeker, size int64) error
+
+// uploadParts creates a multipart upload carrying in's key, content headers,
+// metadata and storage class, has parts send its parts in order, and completes
+// it. Any failure after the upload is created, an error of parts included,
+// aborts it, bounded by the abort timeout.
+func (s *S3) uploadParts(ctx context.Context, in *s3.PutObjectInput, parts func(upload uploadPartFunc) error) error {
 	out, err := s.svc.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 		Bucket:          in.Bucket,
 		Key:             in.Key,
@@ -412,28 +435,31 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, rs io.Read
 		}
 		return err
 	}
-	completed := make([]types.CompletedPart, 0, (size+partSize-1)/partSize)
-	for n, off := int32(1), int64(0); off < size; n, off = n+1, off+partSize {
-		length := min(partSize, size-off)
-		body := &partWindow{rs: rs, start: start + off, size: length}
-		if _, err := body.Seek(0, io.SeekStart); err != nil {
-			return fail(err)
+	var completed []types.CompletedPart
+	err = parts(func(body io.ReadSeeker, size int64) error {
+		n, err := partNumber32(len(completed) + 1)
+		if err != nil {
+			return err
 		}
 		up, err := s.svc.UploadPart(ctx, &s3.UploadPartInput{
 			Bucket:        in.Bucket,
 			Key:           in.Key,
 			UploadId:      id,
 			PartNumber:    aws.Int32(n),
-			ContentLength: aws.Int64(length),
+			ContentLength: aws.Int64(size),
 			Body:          body,
 		}, noContentMD5, signedPayload)
 		if err != nil {
 			if errors.Is(err, errPartSize) {
-				return fail(errPartSize)
+				return errPartSize
 			}
-			return fail(uploadError(err, aws.ToString(id)))
+			return uploadError(err, aws.ToString(id))
 		}
 		completed = append(completed, types.CompletedPart{ETag: up.ETag, PartNumber: aws.Int32(n)})
+		return nil
+	})
+	if err != nil {
+		return fail(err)
 	}
 	_, err = s.svc.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket:          in.Bucket,
