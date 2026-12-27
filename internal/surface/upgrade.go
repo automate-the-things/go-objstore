@@ -79,11 +79,23 @@ func CheckUpgradeData(root string) error {
 		return nil
 	}
 	dir := path.Join(UpgradeDir, release)
-	if entries, err := os.ReadDir(filepath.Join(root, dir)); err != nil || len(entries) == 0 {
+	if !hasData(filepath.Join(root, dir)) {
 		return fmt.Errorf("version %s must read the data of release %s, and %s %w: "+
 			"run `make upgrade-data FROM=v%s` and commit it", version, release, dir, errNoUpgradeData, release)
 	}
 	return nil
+}
+
+// hasData reports whether dir is a directory with entries. A link to one is
+// not: upgradeReleases in api/sdks/go/conformance_test.go, which lists the data
+// that the conformance suite serves, skips it.
+func hasData(dir string) bool {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(dir)
+	return err == nil && len(entries) > 0
 }
 
 // previousRelease returns the latest release of the major version of version
