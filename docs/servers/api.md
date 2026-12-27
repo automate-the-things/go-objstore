@@ -33,7 +33,7 @@ REST routes in the table are served under `/api/v1` and at the root path; `/heal
 
 ## Request and response differences
 
-The REST schemas are also served at `/swagger/*`.
+`/swagger/*` on REST serves only the files of the Swagger UI. The server has no API document for it, so the page shows no operations. The REST schema is the file [objstore.yaml](../../api/openapi/objstore.yaml) in the repository; no server serves it.
 
 | Item | REST | gRPC | QUIC | MCP | Unix socket |
 |---|---|---|---|---|---|
@@ -81,8 +81,8 @@ Success on REST and QUIC answers `200`, except `201` for an object put, a policy
 ## Streaming and validation
 
 - A gRPC `Get` streams chunks; metadata arrives in the first message and `is_last` marks the final one.
-- A gRPC `PutStream` is the upload counterpart: the first message is a `PutStreamHeader` (key, metadata), every later message a data `chunk`. The server sends its response headers once it accepts the header, stores the object when the client closes the stream, and stores nothing if the stream is cancelled. A missing header or empty key is `InvalidArgument`. Authorization is that of `Put`. Only the unary `Put` is bound by the server's receive limit; the `objstore` CLI and the Go SDK's `PutStream` send chunks of 1 MiB less 1 KiB (so a chunk fits the smallest allowed receive limit), falling back to `Put` against a server without `PutStream`.
-- Keys, prefixes and metadata are validated on every transport; a rejected input is a client error, not a backend call.
+- A gRPC `PutStream` is the upload counterpart: the first message is a `PutStreamHeader` (key, metadata), every later message a data `chunk`. The server sends its response headers once it accepts the header, stores the object when the client closes the stream, and stores nothing if the stream is cancelled. A missing header or empty key is `InvalidArgument`. Authorization is that of `Put`. The server's receive limit holds for each message: the whole object in a unary `Put`, one chunk in a `PutStream`. An object sent with `PutStream` may be larger than the limit. The `objstore` CLI and the Go SDK's `PutStream` send chunks of 1 MiB less 1 KiB (so a chunk fits the smallest allowed receive limit), falling back to `Put` against a server without `PutStream`.
+- Keys, prefixes and metadata are validated on every transport; a rejected input is a client error, not a backend call. QUIC cleans the key in `/objects/{key}` and `/metadata/{key}` before it validates it: `a/../b` becomes `b`, and `a/./b`, `a//b` and `a/b/` become `a/b`. It authorizes and uses the cleaned key and does not report the change, so a put, get or delete of `a/../b` acts on `b`. A key that is `..`, or still starts with `../` or `/`, after that is refused with `400`. A client that wants such keys refused must check them before it sends the request.
 
 ## MCP
 

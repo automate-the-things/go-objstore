@@ -198,7 +198,7 @@ objstore-grpc-server -addr 0.0.0.0:50051 -path /var/lib/objstore \
 ```
 
 - Without a certificate and key the server listens in plaintext.
-- The receive limit bounds a unary `Put`. `PutStream` uploads objects of any size, and `Get` streams 64 KiB chunks.
+- The receive limit bounds each message: a whole unary `Put`, or one chunk of a `PutStream`. `PutStream` uploads objects of any size, and `Get` streams 64 KiB chunks.
 - The standard health service (`grpc.health.v1.Health`) is always registered and reports `SERVING` for the server and for `objstore.ObjectStore`. Server reflection is off in the binaries.
 
   ```bash
