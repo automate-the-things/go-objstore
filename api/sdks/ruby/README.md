@@ -41,7 +41,7 @@ client = ObjectStore::Client.new
 # Upload an object
 response = client.put("my-file.txt", "Hello, World!")
 puts "Upload successful: #{response.success?}"
-puts "ETag: #{response.etag}" # nil over MCP and the Unix socket
+puts "ETag: #{response.etag}" # nil over MCP and the Unix socket; empty over gRPC when the backend is S3, GCS or Azure
 
 # Download an object
 response = client.get("my-file.txt")
@@ -96,7 +96,7 @@ The server's default socket is `/var/run/objstore.sock`, which differs from the 
 
 `switch_protocol` keeps the host, `use_ssl`, timeout, credentials and socket path, and takes the default port of the new protocol unless you pass `port`. After `:unix`, the host is `localhost` and `use_ssl` is false. It does not close the old connection: call `close` first.
 
-The constructor is `ObjectStore::Client.new(protocol: :rest, host: "localhost", port: nil, use_ssl: false, timeout: 30, token: nil, headers: {}, tenant_id: nil, socket_path: "/tmp/objstore.sock")`. `timeout` is in seconds. Certificates are verified against the system trust store; no transport takes a client certificate. Failed calls are not retried, with two exceptions: the MCP client reconnects once when the server has closed an idle connection, and REST `get_stream` requests the object again after an error. Over the Unix socket, the first call after the server closed an idle connection raises `ObjectStore::ConnectionError`, and the call after it reconnects.
+The constructor is `ObjectStore::Client.new(protocol: :rest, host: "localhost", port: nil, use_ssl: false, timeout: 30, token: nil, headers: {}, tenant_id: nil, socket_path: "/tmp/objstore.sock")`. `timeout` is in seconds. Over gRPC it is the deadline of the whole call, a complete `get_stream` included; over MCP and the Unix socket it applies to each wait for data. REST and MCP verify certificates against the system trust store; gRPC uses the default roots of the `grpc` gem, which `GRPC_DEFAULT_SSL_ROOTS_FILE_PATH` replaces. No transport takes a client certificate. Failed calls are not retried, with two exceptions: the MCP client reconnects once when the server has closed an idle connection, and REST `get_stream` requests the object again after an error. Over the Unix socket, the first call after the server closed an idle connection raises `ObjectStore::ConnectionError`, and the call after it reconnects.
 
 ### App-Layer Authentication
 
@@ -132,7 +132,18 @@ client = ObjectStore::Client.new(
 
 `get_stream` over REST and gRPC passes chunks to the block as they arrive. `put_stream` on every transport, and `get_stream` over MCP and the Unix socket, hold the whole object in memory.
 
-When REST `get_stream` fails part way, it requests the object again and passes it to the block from the start, so the block can receive data twice. The body of an error response also reaches the block. Compare the received size with the returned metadata. Over MCP and the Unix socket the block gets the whole object as one chunk, and the returned metadata has no size: use `get_metadata`.
+The server limits the size of an upload:
+
+| Transport | Default limit | A larger upload raises |
+|---|---|---|
+| REST | 100 MiB, no server flag | `ObjectStore::ValidationError` |
+| gRPC | 32 MiB for the whole message, `-grpc-max-recv-msg-size` on the server | `ObjectStore::RateLimitError` |
+| MCP | 100 MiB of JSON, about 75 MiB of data because of the base64 encoding | an `ObjectStore::Error` |
+| Unix | 10 MiB of JSON, about 7.5 MiB of data | `ObjectStore::ConnectionError` |
+
+The server also ends a REST or MCP request that takes more than 60 seconds to read or to answer, whatever `timeout` is.
+
+When REST `get_stream` fails part way, it requests the object again and passes it to the block from the start, so the block can receive data twice. An error that the block itself raises has the same effect. The body of an error response also reaches the block. Compare the received size with the returned metadata. Over MCP and the Unix socket an error that the block raises arrives as `ObjectStore::ConnectionError`. Over MCP and the Unix socket the block gets the whole object as one chunk, and the returned metadata has no size: use `get_metadata`.
 
 #### Streaming Upload
 
@@ -190,7 +201,7 @@ end
 
 ### Object Operations
 
-A key has at most 1024 bytes. Over REST, do not use a space in a key: the client sends it as `+`, and the server stores `a b` as `a+b`.
+A key has at most 1024 bytes and contains only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/`. It has no `..` path component. The server refuses any other key, one with a space included.
 
 #### Put Object
 
@@ -224,7 +235,7 @@ puts "Size: #{response.metadata.size} bytes"
 puts "ETag: #{response.metadata.etag}"
 ```
 
-The metadata that `get` returns depends on the transport. REST fills every field. gRPC leaves out `last_modified`. The Unix socket returns only `content_type`, `content_encoding` and `custom`, and MCP returns no metadata. Use `get_metadata` for the other fields: over REST it leaves out `content_encoding`, over gRPC `last_modified`.
+The metadata that `get` returns depends on the transport. REST fills every field, with one exception: an object stored with `content_encoding` `gzip` or `deflate` arrives decompressed, and `content_encoding` is nil. gRPC leaves out `last_modified`. The Unix socket returns only `content_type`, `content_encoding` and `custom`, and MCP returns no metadata. Use `get_metadata` for the other fields: over REST it leaves out `content_encoding`, over gRPC `last_modified`.
 
 #### Delete Object
 
@@ -259,7 +270,7 @@ if list.truncated
 end
 ```
 
-`max_results` defaults to 100. With a delimiter, REST and gRPC return the directories in `list.common_prefixes`; MCP and the Unix socket return none. MCP ignores `delimiter`.
+`max_results` defaults to 100, and REST returns at most 1000 for each call. Pass the same `prefix` and `delimiter` with `continue_from`. With a delimiter, REST and gRPC return the directories in `list.common_prefixes`; MCP and the Unix socket return none. MCP ignores `delimiter`.
 
 `obj.metadata` is empty over REST and MCP: call `get_metadata` for the size of an object. gRPC fills it except for `last_modified`, and the Unix socket returns the size, the ETag and the modification time.
 
@@ -384,9 +395,11 @@ response[:policies].each do |policy|
   puts "  Action: #{policy.action}"
 end
 
-# Get policies for specific prefix
+# Get the policies whose prefix is exactly "logs/"
 response = client.get_policies(prefix: "logs/")
 ```
+
+The Unix socket client ignores `prefix` and returns every policy. Over MCP, `retention_seconds` comes back in nanoseconds.
 
 Only gRPC returns `destination_type` and `destination_settings`. Over the Unix socket, the server also drops both when it adds a policy: add an `archive` policy over another transport.
 
@@ -405,6 +418,8 @@ response = client.apply_policies
 puts "Applied #{response[:policies_count]} policies"
 puts "Processed #{response[:objects_processed]} objects"
 ```
+
+One call examines only the first 1000 objects that the backend lists. An object that it cannot delete or archive is left out of `objects_processed` and raises no error.
 
 ### Replication Policies
 
