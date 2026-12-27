@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,8 +117,72 @@ func TestMixedRepository(t *testing.T) {
 	}
 }
 
+// TestVerifyWrongTrailer verifies a pack whose trailer has the wrong plain size
+// for a chunk, while its index has the right one. Restore reads the chunk with
+// the index entry, so Verify has to check the file with it too, and find a wrong
+// digest.
+func TestVerifyWrongTrailer(t *testing.T) {
+	ctx := context.Background()
+	r, st := repo.NewTestRepo(t)
+	data := bytes.Repeat([]byte("a chunk. "), 40)
+	chunk, err := r.ChunkID(data)
+	if err != nil {
+		t.Fatalf("ChunkID: %v", err)
+	}
+	p := r.NewPacker()
+	if err := p.Add(ctx, chunk, data); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if err := p.Flush(ctx); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	index, err := r.WriteIndex(ctx, p.Entries())
+	if err != nil {
+		t.Fatalf("WriteIndex: %v", err)
+	}
+	pack, wrong, err := r.WrongTrailer(ctx, p.Entries())
+	if err != nil {
+		t.Fatalf("WrongTrailer: %v", err)
+	}
+	st.Replace(pack, wrong)
+
+	when := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	sum := sha256.Sum256(data)
+	for _, tc := range []struct {
+		name, digest string
+		problems     int
+	}{
+		// The pack and its index are reported in both cases.
+		{"right digest", hex.EncodeToString(sum[:]), 2},
+		{"wrong digest", strings.Repeat("0", 64), 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, err := r.WriteSnapshot(ctx, &repo.Snapshot{Time: when, Host: "h", Root: "/srv", Nodes: []repo.Node{
+				{Path: ".", Type: repo.NodeDir, Mode: fs.ModeDir | 0o755, ModTime: when},
+				{
+					Path: "a", Type: repo.NodeFile, Mode: 0o644, ModTime: when,
+					Size: int64(len(data)), SHA256: tc.digest, Chunks: []seal.ID{chunk},
+				},
+			}})
+			if err != nil {
+				t.Fatalf("WriteSnapshot: %v", err)
+			}
+			rep, err := restore.Verify(ctx, r, restore.VerifyOptions{Snapshots: []seal.ID{snap}})
+			if !errors.Is(err, restore.ErrCorrupt) || len(rep.Problems) != tc.problems || rep.Bytes != int64(len(data)) {
+				t.Fatalf("Verify = %+v, %v; want %d problems and the file read", rep, err, tc.problems)
+			}
+			for i, want := range []string{r.Layout().Name(repo.KindIndex, index), pack, r.Layout().Name(repo.KindSnapshot, snap)}[:tc.problems] {
+				if rep.Problems[i].Object != want {
+					t.Fatalf("problem %d is %v, want one of %s", i, rep.Problems[i], want)
+				}
+			}
+		})
+	}
+}
+
 // writeTree writes one file per content, named so that a backup reads them in
 // order, and returns the directory.
+
 func writeTree(t *testing.T, contents [][]byte) string {
 	t.Helper()
 	root := t.TempDir()

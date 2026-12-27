@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/internal/index"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 )
 
@@ -31,72 +32,27 @@ const (
 	indexEntrySizeV1 = 2*seal.IDSize + 8 + 4
 )
 
-// Index maps chunk IDs to their entries. The zero Index is empty.
-//
-// It keeps every copy of a chunk that the index objects name, because a limit
-// could drop the only good one. The added memory is bounded by what is stored:
-// less than 300 bytes for each entry that names one more copy of a chunk, and
-// none for a chunk with one copy or for the same entry in two index objects.
+// Index maps chunk IDs to their entries, as LoadIndex read them. The zero Index
+// is empty.
 type Index struct {
-	m map[seal.ID]Entry
-	// more holds the entries of a chunk after the one in m, best first.
-	more map[seal.ID][]Entry
-}
-
-// Merge adds the entries of one index object. For a chunk the index already
-// has, a pack that is not in marked ranks before one that is, and otherwise the
-// entry added first does.
-func (ix *Index) Merge(entries []Entry, marked map[seal.ID]bool) {
-	if ix.m == nil {
-		ix.m = make(map[seal.ID]Entry, len(entries))
-	}
-	for _, e := range entries {
-		cur, dup := ix.m[e.Chunk]
-		if !dup {
-			ix.m[e.Chunk] = e
-			continue
-		}
-		others := ix.more[e.Chunk]
-		if e == cur || slices.Contains(others, e) {
-			continue
-		}
-		at := len(others)
-		if !marked[e.Pack] {
-			if marked[cur.Pack] {
-				// Every other copy is marked too, and was added after cur.
-				ix.m[e.Chunk] = e
-				e, at = cur, 0
-			} else if i := slices.IndexFunc(others, func(o Entry) bool { return marked[o.Pack] }); i >= 0 {
-				at = i
-			}
-		}
-		if ix.more == nil {
-			ix.more = make(map[seal.ID][]Entry)
-		}
-		ix.more[e.Chunk] = slices.Insert(others, at, e)
-	}
+	ix index.Index
 }
 
 // Lookup returns the best entry for the chunk, if the index has it.
 func (ix *Index) Lookup(id seal.ID) (Entry, bool) {
-	e, ok := ix.m[id]
-	return e, ok
+	return ix.ix.Lookup(id)
 }
 
 // Copies returns every entry for the chunk, best first: the one Lookup returns,
 // then those to try when it is damaged. It is empty when the index does not have
 // the chunk.
 func (ix *Index) Copies(id seal.ID) []Entry {
-	e, ok := ix.m[id]
-	if !ok {
-		return nil
-	}
-	return append([]Entry{e}, ix.more[id]...)
+	return ix.ix.Copies(id)
 }
 
 // Len returns the number of chunks the index holds.
 func (ix *Index) Len() int {
-	return len(ix.m)
+	return ix.ix.Len()
 }
 
 // LoadIndex reads every index object and merges them. When two objects list
@@ -107,8 +63,9 @@ func (ix *Index) Len() int {
 //
 // The marks are read before the indexes. A prune run removes a mark only after
 // it has replaced the indexes, so a mark that is gone is not needed. A mark
-// that does not open is passed over too: it only ranks copies, every chunk is
-// authenticated when it is read, and a restore must not fail for it.
+// that does not open, or an object under marks/ that has no mark's name, is
+// passed over too: a mark only ranks copies, every chunk is authenticated when it
+// is read, and a restore must not fail for it.
 func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
 	marked, err := r.markedPacks(ctx)
 	if err != nil {
@@ -118,23 +75,23 @@ func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
 	if err != nil {
 		return nil, err
 	}
-	ix := &Index{}
+	ix := &Index{ix: *index.New(marked)}
 	for _, id := range ids {
 		entries, err := r.ReadIndex(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		ix.Merge(entries, marked)
+		ix.ix.Merge(entries)
 	}
 	return ix, nil
 }
 
 // markedPacks returns every pack named by a mark that opens, to rank the copies
-// of a chunk with Merge. Read it before the indexes, as LoadIndex does. A run
+// of a chunk. Read it before the indexes, as LoadIndex does. A run
 // that writes or removes packs needs Condemned, which passes over no mark.
 func (r *Repository) markedPacks(ctx context.Context) (map[seal.ID]bool, error) {
 	ids, err := r.ListMarks(ctx)
-	if err != nil {
+	if err != nil && !errors.Is(err, ErrMalformedName) {
 		return nil, err
 	}
 	marked := map[seal.ID]bool{}

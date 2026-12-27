@@ -72,8 +72,33 @@ func (r *Repository) WriteVersion1(ctx context.Context, chunks ...[]byte) ([]sea
 	return ids, err
 }
 
+// WrongTrailer returns the pack at entries, all that it holds, with a trailer
+// that adds one to the plain size of its first chunk. The blobs do not change.
+func (r *Repository) WrongTrailer(ctx context.Context, entries []Entry) (name string, pack []byte, err error) {
+	id := entries[0].Pack
+	name = r.layout.Name(KindPack, id)
+	data, err := r.st.Get(ctx, name)
+	if err != nil {
+		return "", nil, err
+	}
+	wrong := slices.Clone(entries)
+	wrong[0].Plain++
+	plain, err := encodeTrailer(wrong)
+	if err != nil {
+		return "", nil, err
+	}
+	trailer, err := r.keys.Seal(seal.TypePack, trailerAD(id), seal.CompressionNone, plain)
+	if err != nil {
+		return "", nil, err
+	}
+	last := entries[len(entries)-1]
+	blobs := data[:last.Offset+uint64(last.Length)]
+	return name, slices.Concat(blobs, trailer, binary.BigEndian.AppendUint32(nil, uint32(len(trailer)))), nil
+}
+
 // version1Header returns the version and count that start a version 1 trailer
 // or index of entries.
+
 func version1Header(entries []Entry) []byte {
 	return binary.BigEndian.AppendUint32([]byte{1}, uint32(len(entries)))
 }

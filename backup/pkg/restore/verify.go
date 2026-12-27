@@ -8,6 +8,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/jeremyhahn/go-objstore/backup/pkg/internal/index"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
@@ -32,7 +33,9 @@ type Report struct {
 	Files int
 	Bytes int64
 	// Problems lists every fault found, in the order found: a corrupt
-	// object, such as a mark that does not open, a missing pack, a chunk no index maps, a pack no index names.
+	// object, such as a mark that does not open, an object under marks/ that is
+	// not named as a mark, a missing pack, a chunk no index maps, a pack no index
+	// names.
 	Problems []*Error
 }
 
@@ -52,7 +55,7 @@ func Verify(ctx context.Context, r *repo.Repository, opts VerifyOptions) (*Repor
 		cache: map[seal.ID]*repo.Pack{},
 
 		badPack:  map[seal.ID]bool{},
-		badChunk: map[held]bool{},
+		badChunk: map[repo.Entry]bool{},
 	}
 	if err := v.run(opts); err != nil {
 		return v.rep, err
@@ -73,20 +76,19 @@ type indexed struct {
 	index seal.ID
 }
 
-// held is the copy of a chunk that one pack holds.
-type held struct{ pack, chunk seal.ID }
-
 type verifier struct {
 	ctx context.Context
 	r   *repo.Repository
 	rep *Report
 	// index is what LoadIndex returns, without the indexes that do not open.
-	index repo.Index
+	index *index.Index
 	cache map[seal.ID]*repo.Pack
 	order []seal.ID
-	// badPack and badChunk hold what has already been reported.
+	// badPack and badChunk hold what has already been reported. badChunk has the
+	// whole entry: the trailer and an index can place or size a chunk
+	// differently, and then one of the entries can open and the other not.
 	badPack  map[seal.ID]bool
-	badChunk map[held]bool
+	badChunk map[repo.Entry]bool
 	// unread is set when an index could not be read, so a pack it names
 	// cannot be told from an orphan.
 	unread bool
@@ -164,12 +166,21 @@ func (v *verifier) stop(e *Error) error {
 }
 
 // marks returns every pack named by a mark that opens, as LoadIndex does, and
-// reports each mark that does not: a restore passes over it, but it stops the
-// next backup and prune. A mark that is gone since the listing is no fault,
+// reports each mark that does not, and each object under marks/ that has no
+// mark's name: a restore passes over them, but they stop the next backup and
+// prune. A mark that is gone since the listing is no fault,
 // because a prune run removes the marks it has replaced.
 func (v *verifier) marks() (map[seal.ID]bool, error) {
 	ids, err := v.r.ListMarks(v.ctx)
-	if err != nil {
+	var malformed interface{ Unwrap() []error }
+	switch {
+	case errors.Is(err, repo.ErrMalformedName) && errors.As(err, &malformed):
+		for _, err := range malformed.Unwrap() {
+			if err := v.note(fromRepo("verify mark", err)); err != nil {
+				return nil, err
+			}
+		}
+	case err != nil:
 		return nil, v.stop(fromRepo("list marks", err))
 	}
 	marked := map[seal.ID]bool{}
@@ -196,6 +207,7 @@ func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
 	if err != nil {
 		return nil, err
 	}
+	v.index = index.New(marked)
 	ids, err := v.r.ListIndexes(v.ctx)
 	if err != nil {
 		return nil, v.stop(fromRepo("list indexes", err))
@@ -211,7 +223,7 @@ func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
 			continue
 		}
 		v.rep.Indexes++
-		v.index.Merge(entries, marked)
+		v.index.Merge(entries)
 		for _, e := range entries {
 			byPack[e.Pack] = append(byPack[e.Pack], indexed{entry: e, index: id})
 		}
@@ -247,7 +259,7 @@ func (v *verifier) pack(id seal.ID, refs []indexed) error {
 	for _, e := range p.Entries {
 		v.rep.Chunks++
 		if _, err := p.Chunk(e); err != nil {
-			v.badChunk[held{e.Pack, e.Chunk}] = true
+			v.badChunk[e] = true
 			fe := fromRepo("verify chunk", err)
 			fe.Chunk = e.Chunk.String()
 			if err := v.note(fe); err != nil {
@@ -334,13 +346,14 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 // has reported it already; pack also checks the copies read does not reach.
 func (v *verifier) read(op string, copies []repo.Entry) ([]byte, bool, error) {
 	for _, e := range copies {
-		if v.badPack[e.Pack] || v.badChunk[held{e.Pack, e.Chunk}] {
+		if v.badPack[e.Pack] || v.badChunk[e] {
 			continue
 		}
 		data, err := v.chunk(e)
 		if err == nil {
 			return data, true, nil
 		}
+		v.badChunk[e] = true
 		fe := fromRepo(op, err)
 		fe.Chunk = e.Chunk.String()
 		if err := v.note(fe); err != nil {

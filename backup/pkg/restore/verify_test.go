@@ -190,6 +190,41 @@ func TestVerifyUnreadableMark(t *testing.T) {
 	sameTree(t, fx.src, dst)
 }
 
+// TestStrayMarkNames puts objects under marks/ whose names are not those of
+// marks. Restore passes over them, and Verify reports each and checks the rest.
+func TestStrayMarkNames(t *testing.T) {
+	ctx := context.Background()
+	fx := newFixture(t)
+	fx.markPacks(t, time.Now(), []seal.ID{{1}})
+	clean, err := Verify(ctx, fx.r, VerifyOptions{})
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	strays := []string{prefix + "/marks/README", prefix + "/marks/old/x"}
+	for _, name := range strays {
+		fx.mem.Replace(name, []byte("x"))
+	}
+	dst := t.TempDir()
+	if _, err := Restore(ctx, fx.r, fx.id, dst, Options{}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	sameTree(t, fx.src, dst)
+
+	rep, err := Verify(ctx, fx.r, VerifyOptions{})
+	assertError(t, err, ErrCorrupt, repo.ErrMalformedName)
+	if len(rep.Problems) != 2 || !hasProblem(rep, ErrCorrupt, strays[0]) || !hasProblem(rep, ErrCorrupt, strays[1]) {
+		t.Fatalf("problems %v, want %v", rep.Problems, strays)
+	}
+	if rep.Packs != clean.Packs || rep.Chunks != clean.Chunks || rep.Files != clean.Files || rep.Bytes != clean.Bytes {
+		t.Fatalf("report %+v, want the counts of %+v", rep, clean)
+	}
+
+	// A backup writes, so it stops.
+	if _, err := backup.Run(ctx, fx.r, fx.src, backup.Options{Host: "h"}); !errors.Is(err, repo.ErrMalformedName) {
+		t.Fatalf("backup.Run = %v, want ErrMalformedName", err)
+	}
+}
+
 // TestVerifyMarkErrors checks a mark that cannot be fetched. One that a prune
 // removed after the listing is not a fault, and a store failure stops Verify.
 func TestVerifyMarkErrors(t *testing.T) {
