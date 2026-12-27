@@ -613,6 +613,7 @@ ObjStore.SDK.Extensions.ObjectStoreClientOptions.Token set
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.UseExponentialBackoff get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.UseExponentialBackoff property bool
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.UseExponentialBackoff set
+ObjStore.SDK.Extensions.ObjectStoreClientOptions.new() constructor
 ObjStore.SDK.Extensions.ServiceCollectionExtensions static-class
 ObjStore.SDK.Extensions.ServiceCollectionExtensions.AddObjectStoreGrpcClient(this_IServiceCollection,Action<ObjectStoreClientOptions>) static-method IServiceCollection
 ObjStore.SDK.Extensions.ServiceCollectionExtensions.AddObjectStoreGrpcClient(this_IServiceCollection,Action<ObjectStoreClientOptions>).1 required-parameter services
@@ -734,6 +735,7 @@ ObjStore.SDK.Models.EncryptionConfig.Enabled set
 ObjStore.SDK.Models.EncryptionConfig.Provider get
 ObjStore.SDK.Models.EncryptionConfig.Provider property string
 ObjStore.SDK.Models.EncryptionConfig.Provider set
+ObjStore.SDK.Models.EncryptionConfig.new() constructor
 ObjStore.SDK.Models.EncryptionPolicy class
 ObjStore.SDK.Models.EncryptionPolicy.Backend get
 ObjStore.SDK.Models.EncryptionPolicy.Backend property EncryptionConfig?
@@ -744,6 +746,7 @@ ObjStore.SDK.Models.EncryptionPolicy.Destination set
 ObjStore.SDK.Models.EncryptionPolicy.Source get
 ObjStore.SDK.Models.EncryptionPolicy.Source property EncryptionConfig?
 ObjStore.SDK.Models.EncryptionPolicy.Source set
+ObjStore.SDK.Models.EncryptionPolicy.new() constructor
 ObjStore.SDK.Models.HealthResponse class
 ObjStore.SDK.Models.HealthResponse.Message get
 ObjStore.SDK.Models.HealthResponse.Message property string?
@@ -751,6 +754,7 @@ ObjStore.SDK.Models.HealthResponse.Message set
 ObjStore.SDK.Models.HealthResponse.Status get
 ObjStore.SDK.Models.HealthResponse.Status property HealthStatus
 ObjStore.SDK.Models.HealthResponse.Status set
+ObjStore.SDK.Models.HealthResponse.new() constructor
 ObjStore.SDK.Models.HealthStatus enum
 ObjStore.SDK.Models.HealthStatus.NotServing value 2
 ObjStore.SDK.Models.HealthStatus.Serving value 1
@@ -774,6 +778,7 @@ ObjStore.SDK.Models.LifecyclePolicy.Prefix set
 ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds get
 ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds property long
 ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds set
+ObjStore.SDK.Models.LifecyclePolicy.new() constructor
 ObjStore.SDK.Models.ListObjectsResponse class
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes get
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes property List<string>
@@ -787,6 +792,7 @@ ObjStore.SDK.Models.ListObjectsResponse.Objects set
 ObjStore.SDK.Models.ListObjectsResponse.Truncated get
 ObjStore.SDK.Models.ListObjectsResponse.Truncated property bool
 ObjStore.SDK.Models.ListObjectsResponse.Truncated set
+ObjStore.SDK.Models.ListObjectsResponse.new() constructor
 ObjStore.SDK.Models.ObjectInfo class
 ObjStore.SDK.Models.ObjectInfo.Key get
 ObjStore.SDK.Models.ObjectInfo.Key property string
@@ -794,6 +800,7 @@ ObjStore.SDK.Models.ObjectInfo.Key set
 ObjStore.SDK.Models.ObjectInfo.Metadata get
 ObjStore.SDK.Models.ObjectInfo.Metadata property ObjectMetadata?
 ObjStore.SDK.Models.ObjectInfo.Metadata set
+ObjStore.SDK.Models.ObjectInfo.new() constructor
 ObjStore.SDK.Models.ObjectMetadata class
 ObjStore.SDK.Models.ObjectMetadata.ContentEncoding get
 ObjStore.SDK.Models.ObjectMetadata.ContentEncoding property string?
@@ -813,6 +820,7 @@ ObjStore.SDK.Models.ObjectMetadata.LastModified set
 ObjStore.SDK.Models.ObjectMetadata.Size get
 ObjStore.SDK.Models.ObjectMetadata.Size property long
 ObjStore.SDK.Models.ObjectMetadata.Size set
+ObjStore.SDK.Models.ObjectMetadata.new() constructor
 ObjStore.SDK.Models.ReplicationMode enum
 ObjStore.SDK.Models.ReplicationMode.Opaque value 1
 ObjStore.SDK.Models.ReplicationMode.Transparent value 0
@@ -826,6 +834,7 @@ ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMod
 ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions).1 required-parameter writer
 ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions).2 required-parameter value
 ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions).3 required-parameter options
+ObjStore.SDK.Models.ReplicationModeConverter.new() constructor
 ObjStore.SDK.Models.ReplicationPolicy class
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds get
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds property long
@@ -860,6 +869,7 @@ ObjStore.SDK.Models.ReplicationPolicy.SourcePrefix set
 ObjStore.SDK.Models.ReplicationPolicy.SourceSettings get
 ObjStore.SDK.Models.ReplicationPolicy.SourceSettings property Dictionary<string, string>?
 ObjStore.SDK.Models.ReplicationPolicy.SourceSettings set
+ObjStore.SDK.Models.ReplicationPolicy.new() constructor
 ObjStore.SDK.Models.ReplicationStatus class
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs get
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs property long
@@ -894,6 +904,7 @@ ObjStore.SDK.Models.ReplicationStatus.TotalObjectsDeleted set
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsSynced get
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsSynced property long
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsSynced set
+ObjStore.SDK.Models.ReplicationStatus.new() constructor
 ObjStore.SDK.Models.SyncResult class
 ObjStore.SDK.Models.SyncResult.BytesTotal get
 ObjStore.SDK.Models.SyncResult.BytesTotal property long
@@ -913,6 +924,7 @@ ObjStore.SDK.Models.SyncResult.PolicyId set
 ObjStore.SDK.Models.SyncResult.Synced get
 ObjStore.SDK.Models.SyncResult.Synced property int
 ObjStore.SDK.Models.SyncResult.Synced set
+ObjStore.SDK.Models.SyncResult.new() constructor
 ObjStore.SDK.Models.TriggerReplicationResult class
 ObjStore.SDK.Models.TriggerReplicationResult.Message get
 ObjStore.SDK.Models.TriggerReplicationResult.Message property string?
@@ -923,6 +935,7 @@ ObjStore.SDK.Models.TriggerReplicationResult.Success set
 ObjStore.SDK.Models.TriggerReplicationResult.SyncResult get
 ObjStore.SDK.Models.TriggerReplicationResult.SyncResult property SyncResult?
 ObjStore.SDK.Models.TriggerReplicationResult.SyncResult set
+ObjStore.SDK.Models.TriggerReplicationResult.new() constructor
 ObjStore.SDK.ObjectStoreClientFactory static-class
 ObjStore.SDK.ObjectStoreClientFactory.Create(string,Protocol,ILogger?) static-method IObjectStoreClient
 ObjStore.SDK.ObjectStoreClientFactory.Create(string,Protocol,ILogger?).1 required-parameter baseUrl

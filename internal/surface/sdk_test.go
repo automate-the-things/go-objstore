@@ -106,6 +106,15 @@ func TestSDKChanges(t *testing.T) {
 			"python", "changed type of an optional field", "objstore/models.py",
 			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field Dict[str, str]",
 		},
+		{
+			"python", "changed type of a parameter", "objstore/client.py",
+			"def get(self, key: str)", "def get(self, key: bytes)", "client.ObjectStoreClient.get.1 type str",
+		},
+		{
+			"python", "changed return type", "objstore/client.py",
+			"def get(self, key: str) -> tuple[bytes, Metadata]", "def get(self, key: str) -> bytes",
+			"client.ObjectStoreClient.get returns tuple[bytes, Metadata]",
+		},
 		{"python", "added method", "objstore/rest_client.py", "    def close(self)", "    def ping(self) -> None:\n        pass\n\n    def close(self)", ""},
 		{"python", "removed attribute", "objstore/exceptions.py", "        self.status_code = status_code\n", "", "exceptions.ObjectStoreError.status_code attribute"},
 		{"python", "hidden attribute", "objstore/exceptions.py", "self.key = key", "self._key = key", "exceptions.ObjectNotFoundError.key attribute"},
@@ -148,6 +157,11 @@ func TestSDKChanges(t *testing.T) {
 		},
 		{"csharp", "hidden class", "Models/ObjectInfo.cs", "public class", "internal class", "ObjStore.SDK.Models.ObjectInfo class"},
 		{"csharp", "narrowed setter", "Models/ObjectInfo.cs", "Key { get; set; }", "Key { get; protected set; }", "ObjectInfo.Key set"},
+		{
+			"csharp", "added constructor with an argument", "Models/ObjectInfo.cs", "public class ObjectInfo\n{",
+			"public class ObjectInfo\n{\n    public ObjectInfo(string key) { }", "ObjStore.SDK.Models.ObjectInfo.new() constructor",
+		},
+		{"csharp", "added constructor without arguments", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public ObjectInfo() { }\n    public int Added { get; set; }", ""},
 		{"csharp", "added property", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public int Added { get; set; }", ""},
 	} {
 		t.Run(tc.sdk+", "+tc.name, func(t *testing.T) {
@@ -304,6 +318,105 @@ class Hidden { public int Z; }
 	}
 }
 
+// TestPythonTypes changes the annotations of a function and compares the lines
+// of both.
+func TestPythonTypes(t *testing.T) {
+	read := func(t *testing.T, source string) []string {
+		t.Helper()
+		lines, err := SDKAPI(fstest.MapFS{sdkEntry["python"]: {Data: []byte(source)}}, "python")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lines
+	}
+	const (
+		same     = "same"
+		addition = "addition"
+		refused  = "refused"
+	)
+	for _, tc := range []struct{ name, old, current, want string }{
+		{"spaces", "def f(a: Dict[str, int]) -> int | None: pass", "def f(a:Dict[ str,int ])->int|None: pass", same},
+		{"line breaks", "def f(a: Dict[str, int]) -> List[int]: pass", "def f(\n    a: Dict[\n        str,\n        int,\n    ],\n) -> List[\n    int\n]: pass", same},
+		{"joined lines", "def f(a: int) -> int: pass", "def f(a: \\\n  int) \\\n  -> int: pass", same},
+		{"quotes of a forward reference", "def f(a: A) -> List[A]: pass", "def f(a: 'A') -> \"List['A']\": pass", same},
+		{"quotes of a value", "def f(a: Literal['x']): pass", "def f(a: Literal[\"x\"]): pass", same},
+		{"quotes in an annotated type", "def f(a: Annotated[A, 'x']): pass", "def f(a: Annotated['A', \"x\"]): pass", same},
+		{"a string value is no name", "def f(a: Literal['x']): pass", "def f(a: Literal[x]): pass", refused},
+		{"changed value", "def f(a: Literal['x']): pass", "def f(a: Literal['y']): pass", refused},
+		{"changed keyword", "def f(*, a: int = 1): pass", "def f(*, a: str = 1): pass", refused},
+		{"changed arguments", "def f(*a: int): pass", "def f(*a: str): pass", refused},
+		{"changed keywords", "def f(**a: int): pass", "def f(**a: str): pass", refused},
+		{"changed parameter", "def f(a: int): pass", "def f(a: str): pass", refused},
+		{"changed result", "async def f() -> int: pass", "async def f() -> str: pass", refused},
+		{"changed property", "class A:\n    @property\n    def a(self) -> int: pass", "class A:\n    @property\n    def a(self) -> str: pass", refused},
+		{
+			"result of a property with a setter",
+			"class A:\n    @property\n    def a(self) -> int: pass\n    @a.setter\n    def a(self, v): pass",
+			"class A:\n    @property\n    def a(self) -> int: pass\n    @a.setter\n    def a(self, v) -> None: pass", same,
+		},
+		{"result of a constructor", "class A:\n    def __init__(self): pass", "class A:\n    def __init__(self) -> None: pass", same},
+		{"added annotations", "def f(a, *b, c=1, **d): pass", "def f(a: int, *b: int, c: int=1, **d: int) -> int: pass", addition},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			diff := CompareLines(read(t, tc.old+"\n"), read(t, tc.current+"\n"))
+			got := addition
+			if diff.Empty() {
+				got = same
+			} else if diff.Incompatible() {
+				got = refused
+			}
+			if got != tc.want {
+				t.Errorf("the change is %s, want %s:\n%s", got, tc.want, diff)
+			}
+		})
+	}
+}
+
+// TestCSharpConstructors reads the constructor that C# supplies when a type
+// declares none.
+func TestCSharpConstructors(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		// want holds the lines of the constructors.
+		want string
+	}{
+		{"class", "public class A { }", "A.new() constructor"},
+		{"sealed class", "public sealed class A { public int X; }", "A.new() constructor"},
+		{"generic class", "public class A<T> { }", "A<T>.new() constructor"},
+		{"nested class", "public class A { private A() { } public class B { } }", "A.B.new() constructor"},
+		{"abstract class", "public abstract class A { }", "A.new() protected-constructor"},
+		{"static class", "public static class A { }", ""},
+		{"interface", "public interface A { }", ""},
+		{"enum", "public enum A { X }", ""},
+		{"declared without parameters", "public class A { public A() { } }", "A.new() constructor"},
+		{"declared with a parameter", "public class A { public A(int x) { } }", "A.new(int) constructor; A.new(int).1 required-parameter x"},
+		{"declared private", "public class A { private A() { } }", ""},
+		{"declared internal", "public class A { internal A(int x) { } }", ""},
+		{"static constructor", "public class A { static A() { } }", "A.new() constructor"},
+		{"struct", "public struct A { }", "A.new() constructor"},
+		{"struct with a constructor", "public struct A { public A(int x) { } }", "A.new() constructor; A.new(int) constructor; A.new(int).1 required-parameter x"},
+		{"struct with its own constructor", "public struct A { public A() { } }", "A.new() constructor"},
+		{"parts", "public partial class A { }\npublic partial class A { public A(int x) { } }", "A.new(int) constructor; A.new(int).1 required-parameter x"},
+		{"parts of an abstract class", "public abstract partial class A { }\npublic partial class A { }", "A.new() protected-constructor"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{sdkEntry["csharp"]: {Data: []byte(tc.source)}}, "csharp")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, line := range lines {
+				if strings.Contains(line, ".new(") {
+					got = append(got, line)
+				}
+			}
+			if text := strings.Join(got, "; "); text != tc.want {
+				t.Errorf("the constructors are %q, want %q", text, tc.want)
+			}
+		})
+	}
+}
+
 // TestSDKUnreadable gives each reader forms that it must refuse, because a
 // public name could be in them.
 func TestSDKUnreadable(t *testing.T) {
@@ -339,6 +452,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"csharp", "public record A(int X);\n", "unknown form"},
 		{"csharp", "public class A(int x) { }\n", "unknown form"},
 		{"csharp", "public class A { public event X Y; }\n", "unknown form"},
+		{"csharp", "public partial class A { }\npartial class A { public A(int x) { } }\n", "a part of a type"},
 		{"csharp", "public class A { public int this[int i] { get; } }\n", "unknown form"},
 	} {
 		lines, err := SDKAPI(fstest.MapFS{sdkEntry[tc.sdk]: {Data: []byte(tc.source)}}, tc.sdk)
