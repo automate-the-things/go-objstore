@@ -18,19 +18,26 @@ import (
 // the multipart self-copy UpdateMetadata sends for it.
 type selfCopyFake struct {
 	s3API
-	etag        *string // ETag HeadObject reports
-	completeErr error   // error of CompleteMultipartUpload
+	etag        *string                    // ETag HeadObject reports
+	head        func(*s3.HeadObjectOutput) // changes what HeadObject reports
+	completeErr error                      // error of CompleteMultipartUpload
 	creates     int
+	create      *s3.CreateMultipartUploadInput
 	complete    *s3.CompleteMultipartUploadInput
 	aborted     []string // upload IDs aborted
 }
 
 func (f *selfCopyFake) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
-	return &s3.HeadObjectOutput{ContentLength: aws.Int64(maxCopyObjectSize + 1), ETag: f.etag}, nil
+	out := &s3.HeadObjectOutput{ContentLength: aws.Int64(maxCopyObjectSize + 1), ETag: f.etag}
+	if f.head != nil {
+		f.head(out)
+	}
+	return out, nil
 }
 
-func (f *selfCopyFake) CreateMultipartUpload(context.Context, *s3.CreateMultipartUploadInput, ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error) {
+func (f *selfCopyFake) CreateMultipartUpload(_ context.Context, in *s3.CreateMultipartUploadInput, _ ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error) {
 	f.creates++
+	f.create = in
 	return &s3.CreateMultipartUploadOutput{UploadId: aws.String("copy-1")}, nil
 }
 
@@ -117,5 +124,68 @@ func TestS3_CopyMultipart_TooLargeStartsNothing(t *testing.T) {
 	}
 	if f.creates != 0 || f.complete != nil || len(f.aborted) != 0 {
 		t.Errorf("creates = %d, completed = %v, aborted = %v, want no upload", f.creates, f.complete != nil, f.aborted)
+	}
+}
+
+// The replacement keeps the encryption of the source: without it S3 applies
+// the default of the bucket, which may be another key.
+func TestS3_CopyMultipart_KeepsEncryption(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:111122223333:key/customer"
+	for _, tt := range []struct {
+		name      string
+		alg       types.ServerSideEncryption
+		key       *string
+		bucketKey *bool
+		wantKey   *bool
+	}{
+		{"none", "", nil, nil, nil},
+		{"S3 key", types.ServerSideEncryptionAes256, nil, nil, nil},
+		{"KMS key with bucket key", types.ServerSideEncryptionAwsKms, aws.String(key), aws.Bool(true), aws.Bool(true)},
+		// Said in the request, or the default of the bucket applies.
+		{"KMS key without bucket key", types.ServerSideEncryptionAwsKms, aws.String(key), nil, aws.Bool(false)},
+		{"two layers", types.ServerSideEncryptionAwsKmsDsse, aws.String(key), nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &selfCopyFake{etag: aws.String(`"read"`), head: func(h *s3.HeadObjectOutput) {
+				h.ServerSideEncryption, h.SSEKMSKeyId, h.BucketKeyEnabled = tt.alg, tt.key, tt.bucketKey
+			}}
+			if err := f.update(); err != nil {
+				t.Fatalf("UpdateMetadata: %v", err)
+			}
+			if f.create == nil || f.complete == nil {
+				t.Fatal("the object was not copied")
+			}
+			if f.create.ServerSideEncryption != tt.alg {
+				t.Errorf("ServerSideEncryption = %q, want %q", f.create.ServerSideEncryption, tt.alg)
+			}
+			if got := aws.ToString(f.create.SSEKMSKeyId); got != aws.ToString(tt.key) {
+				t.Errorf("SSEKMSKeyId = %q, want %q", got, aws.ToString(tt.key))
+			}
+			got := f.create.BucketKeyEnabled
+			if (got == nil) != (tt.wantKey == nil) || aws.ToBool(got) != aws.ToBool(tt.wantKey) {
+				t.Errorf("BucketKeyEnabled = %v, want %v", got, tt.wantKey)
+			}
+		})
+	}
+}
+
+// Encryption settings that a copy cannot carry refuse the update before
+// anything is written.
+func TestS3_CopyMultipart_UnknownEncryptionStartsNothing(t *testing.T) {
+	for name, head := range map[string]func(*s3.HeadObjectOutput){
+		"customer key":     func(h *s3.HeadObjectOutput) { h.SSECustomerAlgorithm = aws.String("AES256") },
+		"KMS without key":  func(h *s3.HeadObjectOutput) { h.ServerSideEncryption = types.ServerSideEncryptionAwsKms },
+		"DSSE without key": func(h *s3.HeadObjectOutput) { h.ServerSideEncryption = types.ServerSideEncryptionAwsKmsDsse },
+		"other algorithm":  func(h *s3.HeadObjectOutput) { h.ServerSideEncryption = "aws:other" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &selfCopyFake{etag: aws.String(`"read"`), head: head}
+			if err := f.update(); !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if f.creates != 0 || f.complete != nil {
+				t.Errorf("creates = %d, completed = %v, want no upload", f.creates, f.complete != nil)
+			}
+		})
 	}
 }

@@ -58,7 +58,12 @@ in parts of 16 MiB with one part in memory at a time, up to 10 000 parts, about
 refused with the same error, and an error from the reader stores nothing.
 
 `UpdateMetadata` on an object over 5 GiB copies it onto itself with a multipart
-upload. The object keeps its tags. An upload cannot carry annotations, so an
+upload. The object keeps its server-side encryption (algorithm, KMS key, bucket
+key); S3 does not report a KMS encryption context, so one of your own is not
+kept. An object whose encryption cannot be repeated is refused with an error that
+wraps `common.ErrNotSupported`, before anything is written.
+
+The object keeps its tags. An upload cannot carry annotations, so an
 object that has any is refused with an error that wraps `common.ErrNotSupported`.
 The caller needs permission to read and write object tags (`s3:GetObjectTagging`,
 `s3:PutObjectTagging`) and to list annotations; without it the update fails and
