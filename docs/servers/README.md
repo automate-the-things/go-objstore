@@ -129,8 +129,8 @@ rules.
 
 Rate limiting and audit logging apply to every transport a binary serves,
 standalone or combined, with one audit logger per process. With
-`rate_limit.per_client` every client address has its own limit; on the Unix
-socket the client is the peer's user. `rate_limit.rps` and `rate_limit.burst`
+`rate_limit.per_client` every client address has its own limit on gRPC, REST and
+QUIC; on the Unix socket the client is the peer's user. `rate_limit.rps` and `rate_limit.burst`
 are not checked at startup: a `burst` of 0 refuses every request. Audit records go to
 standard output, or to standard error when `mcp.mode` is `stdio`, where standard
 output carries the JSON-RPC stream.
@@ -171,12 +171,15 @@ These limits have no setting unless the table names one.
 | Transport | Largest upload | Time limit |
 |-----------|----------------|------------|
 | gRPC | `Put`: `grpc.max_recv_msg_size`; with `PutStream` that is the limit of one chunk | - |
-| REST | request body 100 MiB, then `413` | 60 s to read a request, 60 s to write the answer |
-| QUIC | `quic.max_body_size`, then `413` | `quic.write_timeout` for a put, a delete, a policy apply or a replication trigger, `quic.read_timeout` for a get or a list |
+| REST | request body 100 MiB, then `413`; without `Content-Length` a longer body is refused with `500`, or `400` as a multipart form | 60 s to read a request, 60 s to write the answer |
+| QUIC | `quic.max_body_size`, then `413` | `quic.write_timeout` for a put, a delete, a policy apply or a replication trigger, `quic.read_timeout` for a get or a list; an archive and `HEAD /exists/{key}` have no limit |
 | MCP HTTP | request body 100 MiB | 60 s to read a request, 60 s to write the answer |
 | Unix socket | request line 10 MiB, base64 data included; a longer line closes the connection | 30 s to receive a request line; an idle connection is closed after 30 s |
 
-An object that takes longer than the time limit to transfer is cut off. Use gRPC
+An object that takes longer than the time limit to transfer is cut off. Over QUIC
+the backend applies the limit, and the `local` backend does not stop a transfer
+that has started. A QUIC policy apply that reaches the limit skips the remaining objects and
+still answers `200`. Use gRPC
 `PutStream` and `Get` for large objects or slow links. Over QUIC, always send
 `Content-Length`: a longer body without it is stored cut off at the limit, and
 the answer is still `201`.
