@@ -126,10 +126,10 @@ objstore policy apply
 objstore policy remove cleanup-logs
 ```
 
-With `--server`, `policy apply` asks the server to run the pass. Without it, the CLI runs the pass itself. This local pass has limits:
+With `--server`, `policy apply` asks the server to run the pass. Without it, the CLI runs the pass itself. This local pass works as follows:
 
 - It works on the `local` backend only.
-- It acts on the first page of the listing only, which holds up to 1000 objects.
+- It goes through the whole listing in pages of 1000 objects, and acts on one page before it lists the next.
 - It deletes an object only if it is still the one it listed.
 - It archives nothing, because the policy file does not keep the destination of an `archive` policy. It names each such policy in its error and exits with a failure, also when none of the policy's objects is due.
 - If one object cannot be deleted, the pass prints the error, goes on with the next object, and still exits 0.
