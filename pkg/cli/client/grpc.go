@@ -327,8 +327,9 @@ func (c *GRPCClient) Archive(ctx context.Context, key, destinationType string, d
 
 // AddPolicy adds a lifecycle policy
 func (c *GRPCClient) AddPolicy(ctx context.Context, policy common.LifecyclePolicy) error {
-	// No wire message carries the ProviderOnly mark, so the server could not
-	// refuse such a policy itself.
+	// No wire message carries the ProviderOnly mark. The server refuses to
+	// replace a rule that has it, but it cannot see that a new policy lost
+	// the conditions of another rule, so a marked policy is not sent.
 	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}

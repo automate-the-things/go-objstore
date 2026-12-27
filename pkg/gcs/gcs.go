@@ -277,6 +277,9 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 	return destination.Put(key, bytes.NewReader(data))
 }
 
+// archiveStorageClass is the class an archive policy moves objects to.
+const archiveStorageClass = "ARCHIVE"
+
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
@@ -301,25 +304,32 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
+	// Convert retention duration to days (minimum 1 day)
+	days := int64(policy.Retention.Hours() / 24)
+	if days < 1 {
+		days = 1
+	}
+
 	// Copy existing lifecycle rules, removing any with the same ID
 	var rules []storage.LifecycleRule
 	if attrs.Lifecycle.Rules != nil {
 		for i := range attrs.Lifecycle.Rules {
 			rule := &attrs.Lifecycle.Rules[i]
+			current, known := rulePolicy(i, rule)
 			// Skip rules with the same name/condition prefix (our policy ID goes in condition)
-			if len(rule.Condition.MatchesPrefix) > 0 &&
-				rule.Condition.MatchesPrefix[0] == policy.Prefix &&
-				rule.Condition.AgeInDays == int64(policy.Retention.Hours()/24) {
+			same := rulePrefix(rule) == policy.Prefix &&
+				rule.Condition.AgeInDays == days
+			// A policy that comes back with the ID or the condition of a rule
+			// it does not state in full would replace that rule or stand
+			// beside it, without the rule's other conditions.
+			if current.ProviderOnly && (same || current.ID == policy.ID) {
+				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
+			}
+			if same && known && len(rule.Condition.MatchesPrefix) > 0 {
 				continue
 			}
 			rules = append(rules, *rule)
 		}
-	}
-
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
 	}
 
 	// Create new lifecycle rule based on action
@@ -339,7 +349,7 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		// Transition to Archive storage class
 		newRule.Action = storage.LifecycleAction{
 			Type:         storage.SetStorageClassAction,
-			StorageClass: "ARCHIVE",
+			StorageClass: archiveStorageClass,
 		}
 	}
 
@@ -419,6 +429,42 @@ func rulePrefix(rule *storage.LifecycleRule) string {
 	return ""
 }
 
+// rulePolicy returns the lifecycle policy of the bucket's rule number i, and
+// false for a rule whose action a policy cannot name. The policy is
+// ProviderOnly when AddPolicy would not write the same rule for it.
+func rulePolicy(i int, rule *storage.LifecycleRule) (common.LifecyclePolicy, bool) {
+	policy := common.LifecyclePolicy{
+		// GCS doesn't have rule IDs, so we use index as ID
+		ID:     fmt.Sprintf("rule-%d", i),
+		Prefix: rulePrefix(rule),
+	}
+
+	// A policy holds one prefix and an age. A rule with any other condition is
+	// left to GCS.
+	rest := rule.Condition
+	var err error
+	policy.Retention, err = common.RetentionFromDays(rest.AgeInDays)
+	policy.ProviderOnly = err != nil || len(rest.MatchesPrefix) > 1
+	rest.MatchesPrefix, rest.AgeInDays = nil, 0
+	if !reflect.ValueOf(rest).IsZero() {
+		policy.ProviderOnly = true
+	}
+
+	switch rule.Action.Type {
+	case storage.DeleteAction:
+		policy.Action = actionDelete
+	case storage.SetStorageClassAction:
+		policy.Action = lifecycleActionArchive
+		// AddPolicy writes the archive class and no other.
+		if rule.Action.StorageClass != archiveStorageClass {
+			policy.ProviderOnly = true
+		}
+	default:
+		return common.LifecyclePolicy{}, false
+	}
+	return policy, true
+}
+
 // GetPolicies returns all lifecycle policies by fetching GCS bucket lifecycle rules.
 func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 	g.policiesMutex.RLock()
@@ -442,36 +488,9 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 	policies := make([]common.LifecyclePolicy, 0, len(attrs.Lifecycle.Rules))
 	for i := range attrs.Lifecycle.Rules {
 		rule := &attrs.Lifecycle.Rules[i]
-		policy := common.LifecyclePolicy{
-			// GCS doesn't have rule IDs, so we use index as ID
-			ID: fmt.Sprintf("rule-%d", i),
+		if policy, known := rulePolicy(i, rule); known {
+			policies = append(policies, policy)
 		}
-
-		// A policy holds one prefix and an age. A rule with any other
-		// condition is left to GCS.
-		rest := rule.Condition
-		if len(rest.MatchesPrefix) > 0 {
-			policy.Prefix = rest.MatchesPrefix[0]
-		}
-		policy.Retention, err = common.RetentionFromDays(rest.AgeInDays)
-		policy.ProviderOnly = err != nil || len(rest.MatchesPrefix) > 1
-		rest.MatchesPrefix, rest.AgeInDays = nil, 0
-		if !reflect.ValueOf(rest).IsZero() {
-			policy.ProviderOnly = true
-		}
-
-		// Determine action
-		switch rule.Action.Type {
-		case storage.DeleteAction:
-			policy.Action = "delete"
-		case storage.SetStorageClassAction:
-			policy.Action = lifecycleActionArchive
-		default:
-			// Skip rules we don't understand
-			continue
-		}
-
-		policies = append(policies, policy)
 	}
 
 	return policies, nil
