@@ -328,9 +328,15 @@ func (s *S3) RemovePolicy(id string) error {
 	// Filter out the rule with the given ID
 	var rules []*s3.LifecycleRule
 	for _, rule := range existingConfig.Rules {
-		if rule.ID != nil && *rule.ID != id {
+		// S3 allows a rule without an ID. It is never the one to remove.
+		if rule.ID == nil || *rule.ID != id {
 			rules = append(rules, rule)
 		}
+	}
+
+	// Without a match there is nothing to write.
+	if len(rules) == len(existingConfig.Rules) {
+		return nil
 	}
 
 	// If no rules left, delete the lifecycle configuration entirely
