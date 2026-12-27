@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -27,23 +28,53 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
+// hasStoreLock reports whether the local backend has a store lock on this
+// platform, without which it expires nothing. It names the platforms rather
+// than asks the backend, so a lock that is lost on one of them fails the test.
+func hasStoreLock() bool {
+	switch runtime.GOOS {
+	case "darwin", "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
+		return true
+	}
+	return false
+}
+
+// unlockedStore is a local store as it is on a platform without the store lock.
+type unlockedStore struct{ *local.Local }
+
+func (unlockedStore) DeleteIfUnmodified(context.Context, string, time.Time) error {
+	return fmt.Errorf("%w: no store lock", common.ErrNotSupported)
+}
+
 // TestApplyPolicies_PagesThroughListing puts more expired objects than one
 // list page holds and checks that ApplyPolicies processes every one of them,
-// not only the first page (#224).
+// not only the first page (#224). Without the store lock it reports the policy
+// as not applied and keeps every object.
 func TestApplyPolicies_PagesThroughListing(t *testing.T) {
+	t.Run("this platform", func(t *testing.T) {
+		pagesThroughListing(t, func(l *local.Local) common.Storage { return l }, hasStoreLock())
+	})
+	t.Run("without the store lock", func(t *testing.T) {
+		pagesThroughListing(t, func(l *local.Local) common.Storage { return unlockedStore{l} }, false)
+	})
+}
+
+// pagesThroughListing applies a delete policy to the backend that wrap makes of
+// a local store, which deletes objects if deletes is set and refuses to if not.
+func pagesThroughListing(t *testing.T, wrap func(*local.Local) common.Storage, deletes bool) {
 	old := applyPoliciesPageSize
 	applyPoliciesPageSize = 4
 	t.Cleanup(func() { applyPoliciesPageSize = old })
 
 	dir := t.TempDir()
-	store := local.New()
+	store := new(local.Local)
 	if err := store.Configure(map[string]string{"path": dir}, common.Credentials{}); err != nil {
 		t.Fatal(err)
 	}
 	Reset()
 	t.Cleanup(Reset)
 	if err := Initialize(&FacadeConfig{
-		Backends:       map[string]common.Storage{"loc": store},
+		Backends:       map[string]common.Storage{"loc": wrap(store)},
 		DefaultBackend: "loc",
 	}); err != nil {
 		t.Fatalf("Initialize: %v", err)
@@ -83,19 +114,30 @@ func TestApplyPolicies_PagesThroughListing(t *testing.T) {
 	result, err := ApplyPolicies(context.Background(), "loc", func(key, action string, err error) {
 		failures = append(failures, key+": "+err.Error())
 	})
-	if err != nil {
+	processed := expired
+	if deletes && err != nil {
 		t.Fatalf("ApplyPolicies: %v", err)
+	}
+	if !deletes {
+		processed = 0
+		if !errors.Is(err, common.ErrNotSupported) || result == nil {
+			t.Fatalf("ApplyPolicies() = %+v, %v; want a result and ErrNotSupported", result, err)
+		}
 	}
 	if len(failures) != 0 {
 		t.Fatalf("unexpected action failures: %v", failures)
 	}
-	if result.PoliciesCount != 1 || result.ObjectsProcessed != expired {
-		t.Fatalf("result = %+v, want 1 policy and %d objects processed", *result, expired)
+	if result.PoliciesCount != 1 || result.ObjectsProcessed != processed {
+		t.Fatalf("result = %+v, want 1 policy and %d objects processed", *result, processed)
 	}
 	for i := range expired {
 		key := fmt.Sprintf("logs/%02d.txt", i)
-		if _, err := os.Stat(filepath.Join(dir, key)); !os.IsNotExist(err) {
+		_, err := os.Stat(filepath.Join(dir, key))
+		if deletes && !os.IsNotExist(err) {
 			t.Errorf("%s: expected deleted, got err=%v", key, err)
+		}
+		if !deletes && err != nil {
+			t.Errorf("%s: expected kept, got err=%v", key, err)
 		}
 	}
 	for _, key := range keep {
