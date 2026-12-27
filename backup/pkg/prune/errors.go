@@ -16,11 +16,19 @@ var (
 	// group, or a repository with no snapshot. The error's Object names the
 	// group. Prune removes nothing then.
 	ErrKeepsNothing = errors.New("prune: policy keeps no snapshot")
+	// ErrServerPolicy reports a lifecycle policy of the server that deletes or
+	// archives objects of the repository. The error's Object names each such
+	// policy. Prune changes nothing then.
+	ErrServerPolicy = errors.New("prune: a server lifecycle policy covers the repository")
 	// ErrCorrupt reports a repository object that does not open or decode.
 	// Prune removes nothing it has not already removed.
 	ErrCorrupt = errors.New("prune: repository data is corrupt")
 	// ErrUnindexed reports a chunk a kept snapshot names that no index maps.
 	ErrUnindexed = errors.New("prune: chunk is in no index")
+	// ErrNoGoodCopy reports a chunk that several packs hold and of which no
+	// copy could be read and opened. The error's Object names the packs. The
+	// failure can be a passing one, so prune replaces and removes nothing.
+	ErrNoGoodCopy = errors.New("prune: no copy of a chunk opens")
 	// ErrRepository reports a storage or key failure.
 	ErrRepository = errors.New("prune: repository failure")
 	// ErrCanceled reports a canceled or expired context.
