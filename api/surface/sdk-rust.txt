@@ -1,0 +1,548 @@
+AuthConfig use auth::AuthConfig
+Error use error::Error
+GrpcClient use grpc_client::GrpcClient
+McpClient use mcp_client::McpClient
+ObjectStore use client::ObjectStore
+ObjectStoreClient use client::ObjectStoreClient
+QuicClient use quic_client::QuicClient
+RestClient use rest_client::RestClient
+Result use error::Result
+TlsVerification use quic_client::TlsVerification
+UnixClient use unix_client::UnixClient
+auth module
+auth.AuthConfig derives Clone
+auth.AuthConfig derives Debug
+auth.AuthConfig derives Default
+auth.AuthConfig struct
+auth.AuthConfig.extra_headers field HashMap<String, String>
+auth.AuthConfig.is_empty method (&self) -> bool
+auth.AuthConfig.tenant_id field Option<String>
+auth.AuthConfig.to_grpc_metadata method (&self) -> Vec<(tonic::metadata::MetadataKey<tonic::metadata::Ascii>, tonic::metadata::MetadataValue<tonic::metadata::Ascii>)>
+auth.AuthConfig.to_header_map method (&self) -> HeaderMap
+auth.AuthConfig.token field Option<String>
+auth.apply_auth function () -> reqwest::RequestBuilder
+auth.apply_auth.1 required-parameter builder: reqwest::RequestBuilder
+auth.apply_auth.2 required-parameter auth: &AuthConfig
+client module
+client.ObjectStore trait : Send + Sync
+client.ObjectStore.delete required-method async (&self) -> Result<DeleteResponse>
+client.ObjectStore.delete.1 required-parameter key: &str
+client.ObjectStore.exists required-method async (&self) -> Result<bool>
+client.ObjectStore.exists.1 required-parameter key: &str
+client.ObjectStore.get required-method async (&self) -> Result<(Bytes, Metadata)>
+client.ObjectStore.get.1 required-parameter key: &str
+client.ObjectStore.get_metadata required-method async (&self) -> Result<Metadata>
+client.ObjectStore.get_metadata.1 required-parameter key: &str
+client.ObjectStore.health required-method async (&self) -> Result<HealthResponse>
+client.ObjectStore.list required-method async (&self) -> Result<ListResponse>
+client.ObjectStore.list.1 required-parameter list_req: ListRequest
+client.ObjectStore.put required-method async (&self) -> Result<PutResponse>
+client.ObjectStore.put.1 required-parameter key: &str
+client.ObjectStore.put.2 required-parameter data: Bytes
+client.ObjectStore.put.3 required-parameter metadata: Option<Metadata>
+client.ObjectStore.update_metadata required-method async (&self) -> Result<()>
+client.ObjectStore.update_metadata.1 required-parameter key: &str
+client.ObjectStore.update_metadata.2 required-parameter metadata: Metadata
+client.ObjectStoreClient enum
+client.ObjectStoreClient implements ObjectStore
+client.ObjectStoreClient.Grpc variant (GrpcClient)
+client.ObjectStoreClient.Mcp variant (McpClient)
+client.ObjectStoreClient.Quic variant (QuicClient)
+client.ObjectStoreClient.Rest variant (RestClient)
+client.ObjectStoreClient.Unix variant (UnixClient)
+client.ObjectStoreClient.add_policy method async (&self) -> Result<()>
+client.ObjectStoreClient.add_policy.1 required-parameter policy: LifecyclePolicy
+client.ObjectStoreClient.add_replication_policy method async (&self) -> Result<()>
+client.ObjectStoreClient.add_replication_policy.1 required-parameter policy: ReplicationPolicy
+client.ObjectStoreClient.apply_policies method async (&self) -> Result<(i32, i32)>
+client.ObjectStoreClient.archive method async (&self) -> Result<()>
+client.ObjectStoreClient.archive.1 required-parameter key: &str
+client.ObjectStoreClient.archive.2 required-parameter destination_type: String
+client.ObjectStoreClient.archive.3 required-parameter destination_settings: HashMap<String, String>
+client.ObjectStoreClient.close method async (&self) -> Result<()>
+client.ObjectStoreClient.get_policies method async (&self) -> Result<Vec<LifecyclePolicy>>
+client.ObjectStoreClient.get_policies.1 required-parameter prefix: Option<String>
+client.ObjectStoreClient.get_replication_policies method async (&self) -> Result<Vec<ReplicationPolicy>>
+client.ObjectStoreClient.get_replication_policy method async (&self) -> Result<ReplicationPolicy>
+client.ObjectStoreClient.get_replication_policy.1 required-parameter id: &str
+client.ObjectStoreClient.get_replication_status method async (&self) -> Result<ReplicationStatus>
+client.ObjectStoreClient.get_replication_status.1 required-parameter id: &str
+client.ObjectStoreClient.grpc method async () -> Result<Self>
+client.ObjectStoreClient.grpc.1 required-parameter endpoint: impl Into<String>
+client.ObjectStoreClient.mcp method () -> Result<Self>
+client.ObjectStoreClient.mcp.1 required-parameter base_url: impl Into<String>
+client.ObjectStoreClient.mcp_with_auth method () -> Result<Self>
+client.ObjectStoreClient.mcp_with_auth.1 required-parameter base_url: impl Into<String>
+client.ObjectStoreClient.mcp_with_auth.2 required-parameter auth: AuthConfig
+client.ObjectStoreClient.quic method async () -> Result<Self>
+client.ObjectStoreClient.quic.1 required-parameter server_addr: std::net::SocketAddr
+client.ObjectStoreClient.quic.2 required-parameter server_name: impl Into<String>
+client.ObjectStoreClient.remove_policy method async (&self) -> Result<()>
+client.ObjectStoreClient.remove_policy.1 required-parameter id: &str
+client.ObjectStoreClient.remove_replication_policy method async (&self) -> Result<()>
+client.ObjectStoreClient.remove_replication_policy.1 required-parameter id: &str
+client.ObjectStoreClient.rest method () -> Result<Self>
+client.ObjectStoreClient.rest.1 required-parameter base_url: impl Into<String>
+client.ObjectStoreClient.trigger_replication method async (&self) -> Result<SyncResult>
+client.ObjectStoreClient.trigger_replication.1 required-parameter policy_id: Option<String>
+client.ObjectStoreClient.trigger_replication.2 required-parameter parallel: bool
+client.ObjectStoreClient.trigger_replication.3 required-parameter worker_count: i32
+client.ObjectStoreClient.unix method () -> Result<Self>
+client.ObjectStoreClient.unix.1 required-parameter socket_path: impl AsRef<std::path::Path>
+duration module
+duration.parse_go_duration_ms function () -> i64
+duration.parse_go_duration_ms.1 required-parameter s: &str
+error module
+error.Error derives Debug
+error.Error derives Error
+error.Error enum
+error.Error implements From<&str>
+error.Error implements From<String>
+error.Error implements From<h3::error::ConnectionError>
+error.Error implements From<h3::error::StreamError>
+error.Error implements From<tonic::Status>
+error.Error.AlreadyExists variant (String)
+error.Error.Configuration variant (String)
+error.Error.Forbidden variant (String)
+error.Error.Generic variant (String)
+error.Error.GrpcStatus variant (tonic::Status)
+error.Error.GrpcTransport variant (tonic::transport::Error)
+error.Error.H3 variant (String)
+error.Error.Http variant (reqwest::Error)
+error.Error.InvalidArgument variant (String)
+error.Error.InvalidResponse variant (String)
+error.Error.InvalidUrl variant (url::ParseError)
+error.Error.Io variant (std::io::Error)
+error.Error.NotFound variant (String)
+error.Error.OperationFailed variant (String)
+error.Error.QuicConnection variant (quinn::ConnectionError)
+error.Error.QuicRead variant (quinn::ReadError)
+error.Error.QuicWrite variant (quinn::WriteError)
+error.Error.RateLimited variant (String)
+error.Error.Serialization variant (serde_json::Error)
+error.Error.Tls variant (String)
+error.Error.Unauthenticated variant (String)
+error.Result type <T> = std::result::Result<T, Error>
+grpc_client module
+grpc_client.GrpcClient derives Clone
+grpc_client.GrpcClient struct
+grpc_client.GrpcClient.add_policy method async (&self) -> Result<()>
+grpc_client.GrpcClient.add_policy.1 required-parameter policy: LifecyclePolicy
+grpc_client.GrpcClient.add_replication_policy method async (&self) -> Result<()>
+grpc_client.GrpcClient.add_replication_policy.1 required-parameter policy: ReplicationPolicy
+grpc_client.GrpcClient.apply_policies method async (&self) -> Result<(i32, i32)>
+grpc_client.GrpcClient.archive method async (&self) -> Result<()>
+grpc_client.GrpcClient.archive.1 required-parameter key: String
+grpc_client.GrpcClient.archive.2 required-parameter destination_type: String
+grpc_client.GrpcClient.archive.3 required-parameter destination_settings: HashMap<String, String>
+grpc_client.GrpcClient.close method async (&self) -> Result<()>
+grpc_client.GrpcClient.delete method async (&self) -> Result<DeleteResponse>
+grpc_client.GrpcClient.delete.1 required-parameter key: String
+grpc_client.GrpcClient.exists method async (&self) -> Result<bool>
+grpc_client.GrpcClient.exists.1 required-parameter key: String
+grpc_client.GrpcClient.get method async (&self) -> Result<(Bytes, Metadata)>
+grpc_client.GrpcClient.get.1 required-parameter key: String
+grpc_client.GrpcClient.get_metadata method async (&self) -> Result<Metadata>
+grpc_client.GrpcClient.get_metadata.1 required-parameter key: String
+grpc_client.GrpcClient.get_policies method async (&self) -> Result<Vec<LifecyclePolicy>>
+grpc_client.GrpcClient.get_policies.1 required-parameter prefix: Option<String>
+grpc_client.GrpcClient.get_replication_policies method async (&self) -> Result<Vec<ReplicationPolicy>>
+grpc_client.GrpcClient.get_replication_policy method async (&self) -> Result<ReplicationPolicy>
+grpc_client.GrpcClient.get_replication_policy.1 required-parameter id: String
+grpc_client.GrpcClient.get_replication_status method async (&self) -> Result<ReplicationStatus>
+grpc_client.GrpcClient.get_replication_status.1 required-parameter id: String
+grpc_client.GrpcClient.get_stream method async (&self) -> Result<impl Stream<Item = Result<Bytes>>>
+grpc_client.GrpcClient.get_stream.1 required-parameter key: String
+grpc_client.GrpcClient.health method async (&self) -> Result<HealthResponse>
+grpc_client.GrpcClient.health.1 required-parameter service: Option<String>
+grpc_client.GrpcClient.list method async (&self) -> Result<ListResponse>
+grpc_client.GrpcClient.list.1 required-parameter list_req: ListRequest
+grpc_client.GrpcClient.new method async () -> Result<Self>
+grpc_client.GrpcClient.new.1 required-parameter endpoint: impl Into<String>
+grpc_client.GrpcClient.put method async (&self) -> Result<PutResponse>
+grpc_client.GrpcClient.put.1 required-parameter key: String
+grpc_client.GrpcClient.put.2 required-parameter data: Bytes
+grpc_client.GrpcClient.put.3 required-parameter metadata: Option<Metadata>
+grpc_client.GrpcClient.put_stream method async (&self) -> Result<crate::types::PutResponse>
+grpc_client.GrpcClient.put_stream.1 required-parameter key: String
+grpc_client.GrpcClient.put_stream.2 required-parameter stream: impl Stream<Item = Result<Bytes>> + Send + 'static
+grpc_client.GrpcClient.put_stream.3 required-parameter metadata: Option<Metadata>
+grpc_client.GrpcClient.remove_policy method async (&self) -> Result<()>
+grpc_client.GrpcClient.remove_policy.1 required-parameter id: String
+grpc_client.GrpcClient.remove_replication_policy method async (&self) -> Result<()>
+grpc_client.GrpcClient.remove_replication_policy.1 required-parameter id: String
+grpc_client.GrpcClient.trigger_replication method async (&self) -> Result<SyncResult>
+grpc_client.GrpcClient.trigger_replication.1 required-parameter policy_id: Option<String>
+grpc_client.GrpcClient.trigger_replication.2 required-parameter parallel: bool
+grpc_client.GrpcClient.trigger_replication.3 required-parameter worker_count: i32
+grpc_client.GrpcClient.update_metadata method async (&self) -> Result<()>
+grpc_client.GrpcClient.update_metadata.1 required-parameter key: String
+grpc_client.GrpcClient.update_metadata.2 required-parameter metadata: Metadata
+grpc_client.pb generated-module
+mcp_client module
+mcp_client.McpClient derives Clone
+mcp_client.McpClient struct
+mcp_client.McpClient.add_policy method async (&self) -> Result<()>
+mcp_client.McpClient.add_policy.1 required-parameter policy: LifecyclePolicy
+mcp_client.McpClient.add_replication_policy method async (&self) -> Result<()>
+mcp_client.McpClient.add_replication_policy.1 required-parameter policy: ReplicationPolicy
+mcp_client.McpClient.apply_policies method async (&self) -> Result<(i32, i32)>
+mcp_client.McpClient.archive method async (&self) -> Result<()>
+mcp_client.McpClient.archive.1 required-parameter key: &str
+mcp_client.McpClient.archive.2 required-parameter destination_type: String
+mcp_client.McpClient.archive.3 required-parameter destination_settings: HashMap<String, String>
+mcp_client.McpClient.close method async (&self) -> Result<()>
+mcp_client.McpClient.delete method async (&self) -> Result<DeleteResponse>
+mcp_client.McpClient.delete.1 required-parameter key: &str
+mcp_client.McpClient.exists method async (&self) -> Result<bool>
+mcp_client.McpClient.exists.1 required-parameter key: &str
+mcp_client.McpClient.get method async (&self) -> Result<(Bytes, Metadata)>
+mcp_client.McpClient.get.1 required-parameter key: &str
+mcp_client.McpClient.get_metadata method async (&self) -> Result<Metadata>
+mcp_client.McpClient.get_metadata.1 required-parameter key: &str
+mcp_client.McpClient.get_policies method async (&self) -> Result<Vec<LifecyclePolicy>>
+mcp_client.McpClient.get_policies.1 required-parameter prefix: Option<String>
+mcp_client.McpClient.get_replication_policies method async (&self) -> Result<Vec<ReplicationPolicy>>
+mcp_client.McpClient.get_replication_policy method async (&self) -> Result<ReplicationPolicy>
+mcp_client.McpClient.get_replication_policy.1 required-parameter id: &str
+mcp_client.McpClient.get_replication_status method async (&self) -> Result<ReplicationStatus>
+mcp_client.McpClient.get_replication_status.1 required-parameter id: &str
+mcp_client.McpClient.health method async (&self) -> Result<HealthResponse>
+mcp_client.McpClient.list method async (&self) -> Result<ListResponse>
+mcp_client.McpClient.list.1 required-parameter list_req: ListRequest
+mcp_client.McpClient.new method () -> Result<Self>
+mcp_client.McpClient.new.1 required-parameter base_url: impl Into<String>
+mcp_client.McpClient.new_with_auth method () -> Result<Self>
+mcp_client.McpClient.new_with_auth.1 required-parameter base_url: impl Into<String>
+mcp_client.McpClient.new_with_auth.2 required-parameter auth: AuthConfig
+mcp_client.McpClient.put method async (&self) -> Result<PutResponse>
+mcp_client.McpClient.put.1 required-parameter key: &str
+mcp_client.McpClient.put.2 required-parameter data: Bytes
+mcp_client.McpClient.put.3 required-parameter metadata: Option<Metadata>
+mcp_client.McpClient.remove_policy method async (&self) -> Result<()>
+mcp_client.McpClient.remove_policy.1 required-parameter id: &str
+mcp_client.McpClient.remove_replication_policy method async (&self) -> Result<()>
+mcp_client.McpClient.remove_replication_policy.1 required-parameter id: &str
+mcp_client.McpClient.trigger_replication method async (&self) -> Result<SyncResult>
+mcp_client.McpClient.trigger_replication.1 required-parameter policy_id: Option<String>
+mcp_client.McpClient.trigger_replication.2 required-parameter _parallel: bool
+mcp_client.McpClient.trigger_replication.3 required-parameter _worker_count: i32
+mcp_client.McpClient.update_metadata method async (&self) -> Result<()>
+mcp_client.McpClient.update_metadata.1 required-parameter key: &str
+mcp_client.McpClient.update_metadata.2 required-parameter metadata: Metadata
+quic_client module
+quic_client.QuicClient implements Drop
+quic_client.QuicClient struct
+quic_client.QuicClient.add_policy method async (&self) -> Result<()>
+quic_client.QuicClient.add_policy.1 required-parameter policy: LifecyclePolicy
+quic_client.QuicClient.add_replication_policy method async (&self) -> Result<()>
+quic_client.QuicClient.add_replication_policy.1 required-parameter policy: ReplicationPolicy
+quic_client.QuicClient.apply_policies method async (&self) -> Result<(i32, i32)>
+quic_client.QuicClient.archive method async (&self) -> Result<()>
+quic_client.QuicClient.archive.1 required-parameter key: &str
+quic_client.QuicClient.archive.2 required-parameter destination_type: String
+quic_client.QuicClient.archive.3 required-parameter destination_settings: HashMap<String, String>
+quic_client.QuicClient.close method async (&self) -> Result<()>
+quic_client.QuicClient.delete method async (&self) -> Result<DeleteResponse>
+quic_client.QuicClient.delete.1 required-parameter key: &str
+quic_client.QuicClient.exists method async (&self) -> Result<bool>
+quic_client.QuicClient.exists.1 required-parameter key: &str
+quic_client.QuicClient.get method async (&self) -> Result<(Bytes, Metadata)>
+quic_client.QuicClient.get.1 required-parameter key: &str
+quic_client.QuicClient.get_metadata method async (&self) -> Result<Metadata>
+quic_client.QuicClient.get_metadata.1 required-parameter key: &str
+quic_client.QuicClient.get_policies method async (&self) -> Result<Vec<LifecyclePolicy>>
+quic_client.QuicClient.get_policies.1 required-parameter prefix: Option<String>
+quic_client.QuicClient.get_replication_policies method async (&self) -> Result<Vec<ReplicationPolicy>>
+quic_client.QuicClient.get_replication_policy method async (&self) -> Result<ReplicationPolicy>
+quic_client.QuicClient.get_replication_policy.1 required-parameter id: &str
+quic_client.QuicClient.get_replication_status method async (&self) -> Result<ReplicationStatus>
+quic_client.QuicClient.get_replication_status.1 required-parameter id: &str
+quic_client.QuicClient.get_stream method async (&self) -> Result<impl Stream<Item = Result<Bytes>>>
+quic_client.QuicClient.get_stream.1 required-parameter key: &str
+quic_client.QuicClient.health method async (&self) -> Result<HealthResponse>
+quic_client.QuicClient.list method async (&self) -> Result<ListResponse>
+quic_client.QuicClient.list.1 required-parameter list_req: ListRequest
+quic_client.QuicClient.new method async () -> Result<Self>
+quic_client.QuicClient.new.1 required-parameter server_addr: SocketAddr
+quic_client.QuicClient.new.2 required-parameter server_name: impl Into<String>
+quic_client.QuicClient.new_with_tls method async () -> Result<Self>
+quic_client.QuicClient.new_with_tls.1 required-parameter server_addr: SocketAddr
+quic_client.QuicClient.new_with_tls.2 required-parameter server_name: impl Into<String>
+quic_client.QuicClient.new_with_tls.3 required-parameter tls_verification: TlsVerification
+quic_client.QuicClient.put method async (&self) -> Result<PutResponse>
+quic_client.QuicClient.put.1 required-parameter key: &str
+quic_client.QuicClient.put.2 required-parameter data: Bytes
+quic_client.QuicClient.put.3 required-parameter metadata: Option<Metadata>
+quic_client.QuicClient.put_stream method async (&self) -> Result<crate::types::PutResponse>
+quic_client.QuicClient.put_stream.1 required-parameter key: &str
+quic_client.QuicClient.put_stream.2 required-parameter stream: impl Stream<Item = Result<Bytes>> + Send + 'static
+quic_client.QuicClient.put_stream.3 required-parameter metadata: Option<Metadata>
+quic_client.QuicClient.remove_policy method async (&self) -> Result<()>
+quic_client.QuicClient.remove_policy.1 required-parameter id: &str
+quic_client.QuicClient.remove_replication_policy method async (&self) -> Result<()>
+quic_client.QuicClient.remove_replication_policy.1 required-parameter id: &str
+quic_client.QuicClient.trigger_replication method async (&self) -> Result<SyncResult>
+quic_client.QuicClient.trigger_replication.1 required-parameter policy_id: Option<String>
+quic_client.QuicClient.trigger_replication.2 required-parameter _parallel: bool
+quic_client.QuicClient.trigger_replication.3 required-parameter _worker_count: i32
+quic_client.QuicClient.update_metadata method async (&self) -> Result<()>
+quic_client.QuicClient.update_metadata.1 required-parameter key: &str
+quic_client.QuicClient.update_metadata.2 required-parameter metadata: Metadata
+quic_client.TlsVerification derives Clone
+quic_client.TlsVerification derives Copy
+quic_client.TlsVerification derives Debug
+quic_client.TlsVerification enum
+quic_client.TlsVerification.Disabled variant
+quic_client.TlsVerification.Enabled variant
+rest_client module
+rest_client.RestClient derives Clone
+rest_client.RestClient struct
+rest_client.RestClient.add_policy method async (&self) -> Result<()>
+rest_client.RestClient.add_policy.1 required-parameter policy: LifecyclePolicy
+rest_client.RestClient.add_replication_policy method async (&self) -> Result<()>
+rest_client.RestClient.add_replication_policy.1 required-parameter policy: ReplicationPolicy
+rest_client.RestClient.apply_policies method async (&self) -> Result<(i32, i32)>
+rest_client.RestClient.archive method async (&self) -> Result<()>
+rest_client.RestClient.archive.1 required-parameter key: &str
+rest_client.RestClient.archive.2 required-parameter destination_type: String
+rest_client.RestClient.archive.3 required-parameter destination_settings: HashMap<String, String>
+rest_client.RestClient.close method async (&self) -> Result<()>
+rest_client.RestClient.delete method async (&self) -> Result<DeleteResponse>
+rest_client.RestClient.delete.1 required-parameter key: &str
+rest_client.RestClient.exists method async (&self) -> Result<bool>
+rest_client.RestClient.exists.1 required-parameter key: &str
+rest_client.RestClient.get method async (&self) -> Result<(Bytes, Metadata)>
+rest_client.RestClient.get.1 required-parameter key: &str
+rest_client.RestClient.get_metadata method async (&self) -> Result<Metadata>
+rest_client.RestClient.get_metadata.1 required-parameter key: &str
+rest_client.RestClient.get_policies method async (&self) -> Result<Vec<LifecyclePolicy>>
+rest_client.RestClient.get_policies.1 required-parameter prefix: Option<String>
+rest_client.RestClient.get_replication_policies method async (&self) -> Result<Vec<ReplicationPolicy>>
+rest_client.RestClient.get_replication_policy method async (&self) -> Result<ReplicationPolicy>
+rest_client.RestClient.get_replication_policy.1 required-parameter id: &str
+rest_client.RestClient.get_replication_status method async (&self) -> Result<ReplicationStatus>
+rest_client.RestClient.get_replication_status.1 required-parameter id: &str
+rest_client.RestClient.get_stream method async (&self) -> Result<(impl Stream<Item = Result<Bytes>>, Metadata)>
+rest_client.RestClient.get_stream.1 required-parameter key: &str
+rest_client.RestClient.health method async (&self) -> Result<HealthResponse>
+rest_client.RestClient.list method async (&self) -> Result<ListResponse>
+rest_client.RestClient.list.1 required-parameter list_req: ListRequest
+rest_client.RestClient.new method () -> Result<Self>
+rest_client.RestClient.new.1 required-parameter base_url: impl Into<String>
+rest_client.RestClient.put method async (&self) -> Result<PutResponse>
+rest_client.RestClient.put.1 required-parameter key: &str
+rest_client.RestClient.put.2 required-parameter data: Bytes
+rest_client.RestClient.put.3 required-parameter metadata: Option<Metadata>
+rest_client.RestClient.put_stream method async (&self) -> Result<crate::types::PutResponse>
+rest_client.RestClient.put_stream.1 required-parameter key: &str
+rest_client.RestClient.put_stream.2 required-parameter stream: impl Stream<Item = Result<Bytes>> + Send + 'static
+rest_client.RestClient.put_stream.3 required-parameter metadata: Option<Metadata>
+rest_client.RestClient.remove_policy method async (&self) -> Result<()>
+rest_client.RestClient.remove_policy.1 required-parameter id: &str
+rest_client.RestClient.remove_replication_policy method async (&self) -> Result<()>
+rest_client.RestClient.remove_replication_policy.1 required-parameter id: &str
+rest_client.RestClient.trigger_replication method async (&self) -> Result<SyncResult>
+rest_client.RestClient.trigger_replication.1 required-parameter policy_id: Option<String>
+rest_client.RestClient.trigger_replication.2 required-parameter parallel: bool
+rest_client.RestClient.trigger_replication.3 required-parameter worker_count: i32
+rest_client.RestClient.update_metadata method async (&self) -> Result<()>
+rest_client.RestClient.update_metadata.1 required-parameter key: &str
+rest_client.RestClient.update_metadata.2 required-parameter metadata: Metadata
+streaming module
+types module
+types.DeleteResponse derives Clone
+types.DeleteResponse derives Debug
+types.DeleteResponse derives Deserialize
+types.DeleteResponse derives Serialize
+types.DeleteResponse struct
+types.DeleteResponse.message field Option<String>
+types.DeleteResponse.success field bool
+types.EncryptionConfig derives Clone
+types.EncryptionConfig derives Debug
+types.EncryptionConfig derives Deserialize
+types.EncryptionConfig derives Serialize
+types.EncryptionConfig struct
+types.EncryptionConfig.default_key field String
+types.EncryptionConfig.enabled field bool
+types.EncryptionConfig.provider field String
+types.EncryptionPolicy derives Clone
+types.EncryptionPolicy derives Debug
+types.EncryptionPolicy derives Deserialize
+types.EncryptionPolicy derives Serialize
+types.EncryptionPolicy struct
+types.EncryptionPolicy.backend field Option<EncryptionConfig>
+types.EncryptionPolicy.destination field Option<EncryptionConfig>
+types.EncryptionPolicy.source field Option<EncryptionConfig>
+types.HealthResponse derives Clone
+types.HealthResponse derives Debug
+types.HealthResponse struct
+types.HealthResponse.message field Option<String>
+types.HealthResponse.status field HealthStatus
+types.HealthStatus derives Clone
+types.HealthStatus derives Copy
+types.HealthStatus derives Debug
+types.HealthStatus derives Eq
+types.HealthStatus derives PartialEq
+types.HealthStatus enum
+types.HealthStatus.NotServing variant
+types.HealthStatus.Serving variant
+types.HealthStatus.Unknown variant
+types.LifecyclePolicy derives Clone
+types.LifecyclePolicy derives Debug
+types.LifecyclePolicy derives Deserialize
+types.LifecyclePolicy derives Serialize
+types.LifecyclePolicy struct
+types.LifecyclePolicy.action field String
+types.LifecyclePolicy.destination_settings field HashMap<String, String>
+types.LifecyclePolicy.destination_type field Option<String>
+types.LifecyclePolicy.id field String
+types.LifecyclePolicy.prefix field String
+types.LifecyclePolicy.retention_seconds field i64
+types.ListRequest derives Clone
+types.ListRequest derives Debug
+types.ListRequest derives Default
+types.ListRequest struct
+types.ListRequest.continue_from field Option<String>
+types.ListRequest.delimiter field Option<String>
+types.ListRequest.max_results field Option<i32>
+types.ListRequest.prefix field Option<String>
+types.ListResponse derives Clone
+types.ListResponse derives Debug
+types.ListResponse derives Deserialize
+types.ListResponse derives Serialize
+types.ListResponse struct
+types.ListResponse.common_prefixes field Vec<String>
+types.ListResponse.next_token field Option<String>
+types.ListResponse.objects field Vec<ObjectInfo>
+types.ListResponse.truncated field bool
+types.Metadata derives Clone
+types.Metadata derives Debug
+types.Metadata derives Deserialize
+types.Metadata derives PartialEq
+types.Metadata derives Serialize
+types.Metadata implements Default
+types.Metadata struct
+types.Metadata.content_encoding field Option<String>
+types.Metadata.content_type field Option<String>
+types.Metadata.custom field HashMap<String, String>
+types.Metadata.etag field Option<String>
+types.Metadata.last_modified field Option<DateTime<Utc>>
+types.Metadata.size field i64
+types.ObjectInfo derives Clone
+types.ObjectInfo derives Debug
+types.ObjectInfo derives Deserialize
+types.ObjectInfo derives Serialize
+types.ObjectInfo struct
+types.ObjectInfo.key field String
+types.ObjectInfo.metadata field Metadata
+types.PutResponse derives Clone
+types.PutResponse derives Debug
+types.PutResponse derives Deserialize
+types.PutResponse derives Serialize
+types.PutResponse struct
+types.PutResponse.etag field Option<String>
+types.PutResponse.message field Option<String>
+types.PutResponse.success field bool
+types.ReplicationMode derives Clone
+types.ReplicationMode derives Copy
+types.ReplicationMode derives Debug
+types.ReplicationMode derives Deserialize
+types.ReplicationMode derives Eq
+types.ReplicationMode derives PartialEq
+types.ReplicationMode derives Serialize
+types.ReplicationMode enum
+types.ReplicationMode.Opaque variant
+types.ReplicationMode.Transparent variant
+types.ReplicationPolicy derives Clone
+types.ReplicationPolicy derives Debug
+types.ReplicationPolicy derives Deserialize
+types.ReplicationPolicy derives Serialize
+types.ReplicationPolicy struct
+types.ReplicationPolicy.check_interval_seconds field i64
+types.ReplicationPolicy.destination_backend field String
+types.ReplicationPolicy.destination_settings field HashMap<String, String>
+types.ReplicationPolicy.enabled field bool
+types.ReplicationPolicy.encryption field Option<EncryptionPolicy>
+types.ReplicationPolicy.id field String
+types.ReplicationPolicy.last_sync_time field Option<DateTime<Utc>>
+types.ReplicationPolicy.replication_mode field ReplicationMode
+types.ReplicationPolicy.source_backend field String
+types.ReplicationPolicy.source_prefix field String
+types.ReplicationPolicy.source_settings field HashMap<String, String>
+types.ReplicationStatus derives Clone
+types.ReplicationStatus derives Debug
+types.ReplicationStatus derives Deserialize
+types.ReplicationStatus derives Serialize
+types.ReplicationStatus struct
+types.ReplicationStatus.average_sync_duration_ms field i64
+types.ReplicationStatus.destination_backend field String
+types.ReplicationStatus.enabled field bool
+types.ReplicationStatus.last_sync_time field Option<DateTime<Utc>>
+types.ReplicationStatus.policy_id field String
+types.ReplicationStatus.source_backend field String
+types.ReplicationStatus.sync_count field i64
+types.ReplicationStatus.total_bytes_synced field i64
+types.ReplicationStatus.total_errors field i64
+types.ReplicationStatus.total_objects_deleted field i64
+types.ReplicationStatus.total_objects_synced field i64
+types.SyncResult derives Clone
+types.SyncResult derives Debug
+types.SyncResult derives Deserialize
+types.SyncResult derives Serialize
+types.SyncResult struct
+types.SyncResult.bytes_total field i64
+types.SyncResult.deleted field i32
+types.SyncResult.duration_ms field i64
+types.SyncResult.errors field Vec<String>
+types.SyncResult.failed field i32
+types.SyncResult.policy_id field String
+types.SyncResult.synced field i32
+types::* use
+unix_client module
+unix_client.UnixClient struct
+unix_client.UnixClient.add_policy method async (&self) -> Result<()>
+unix_client.UnixClient.add_policy.1 required-parameter policy: LifecyclePolicy
+unix_client.UnixClient.add_replication_policy method async (&self) -> Result<()>
+unix_client.UnixClient.add_replication_policy.1 required-parameter policy: ReplicationPolicy
+unix_client.UnixClient.apply_policies method async (&self) -> Result<(i32, i32)>
+unix_client.UnixClient.archive method async (&self) -> Result<()>
+unix_client.UnixClient.archive.1 required-parameter key: &str
+unix_client.UnixClient.archive.2 required-parameter destination_type: String
+unix_client.UnixClient.archive.3 required-parameter destination_settings: HashMap<String, String>
+unix_client.UnixClient.close method async (&self) -> Result<()>
+unix_client.UnixClient.delete method async (&self) -> Result<DeleteResponse>
+unix_client.UnixClient.delete.1 required-parameter key: &str
+unix_client.UnixClient.exists method async (&self) -> Result<bool>
+unix_client.UnixClient.exists.1 required-parameter key: &str
+unix_client.UnixClient.get method async (&self) -> Result<(Bytes, Metadata)>
+unix_client.UnixClient.get.1 required-parameter key: &str
+unix_client.UnixClient.get_metadata method async (&self) -> Result<Metadata>
+unix_client.UnixClient.get_metadata.1 required-parameter key: &str
+unix_client.UnixClient.get_policies method async (&self) -> Result<Vec<LifecyclePolicy>>
+unix_client.UnixClient.get_policies.1 required-parameter prefix: Option<String>
+unix_client.UnixClient.get_replication_policies method async (&self) -> Result<Vec<ReplicationPolicy>>
+unix_client.UnixClient.get_replication_policy method async (&self) -> Result<ReplicationPolicy>
+unix_client.UnixClient.get_replication_policy.1 required-parameter id: &str
+unix_client.UnixClient.get_replication_status method async (&self) -> Result<ReplicationStatus>
+unix_client.UnixClient.get_replication_status.1 required-parameter id: &str
+unix_client.UnixClient.health method async (&self) -> Result<HealthResponse>
+unix_client.UnixClient.list method async (&self) -> Result<ListResponse>
+unix_client.UnixClient.list.1 required-parameter list_req: ListRequest
+unix_client.UnixClient.new method () -> Result<Self>
+unix_client.UnixClient.new.1 required-parameter socket_path: impl AsRef<Path>
+unix_client.UnixClient.put method async (&self) -> Result<PutResponse>
+unix_client.UnixClient.put.1 required-parameter key: &str
+unix_client.UnixClient.put.2 required-parameter data: Bytes
+unix_client.UnixClient.put.3 required-parameter metadata: Option<Metadata>
+unix_client.UnixClient.remove_policy method async (&self) -> Result<()>
+unix_client.UnixClient.remove_policy.1 required-parameter id: &str
+unix_client.UnixClient.remove_replication_policy method async (&self) -> Result<()>
+unix_client.UnixClient.remove_replication_policy.1 required-parameter id: &str
+unix_client.UnixClient.trigger_replication method async (&self) -> Result<SyncResult>
+unix_client.UnixClient.trigger_replication.1 required-parameter policy_id: Option<String>
+unix_client.UnixClient.trigger_replication.2 required-parameter _parallel: bool
+unix_client.UnixClient.trigger_replication.3 required-parameter _worker_count: i32
+unix_client.UnixClient.update_metadata method async (&self) -> Result<()>
+unix_client.UnixClient.update_metadata.1 required-parameter key: &str
+unix_client.UnixClient.update_metadata.2 required-parameter metadata: Metadata

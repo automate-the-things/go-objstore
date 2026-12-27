@@ -1,0 +1,646 @@
+ObjectStore module
+ObjectStore.AlreadyExistsError class
+ObjectStore.AlreadyExistsError extends Error
+ObjectStore.AuthenticationError class
+ObjectStore.AuthenticationError extends Error
+ObjectStore.AuthorizationError class
+ObjectStore.AuthorizationError extends Error
+ObjectStore.Client class
+ObjectStore.Client.VALID_PROTOCOLS constant
+ObjectStore.Client.add_policy method
+ObjectStore.Client.add_policy.1 required-parameter policy
+ObjectStore.Client.add_replication_policy method
+ObjectStore.Client.add_replication_policy.1 required-parameter policy
+ObjectStore.Client.apply_policies method
+ObjectStore.Client.archive method
+ObjectStore.Client.archive.1 required-parameter key
+ObjectStore.Client.archive.destination_settings: keyword-parameter
+ObjectStore.Client.archive.destination_type: required-keyword-parameter
+ObjectStore.Client.client reader
+ObjectStore.Client.close method
+ObjectStore.Client.delete method
+ObjectStore.Client.delete.1 required-parameter key
+ObjectStore.Client.exists? method
+ObjectStore.Client.exists?.1 required-parameter key
+ObjectStore.Client.get method
+ObjectStore.Client.get.1 required-parameter key
+ObjectStore.Client.get_metadata method
+ObjectStore.Client.get_metadata.1 required-parameter key
+ObjectStore.Client.get_policies method
+ObjectStore.Client.get_policies.prefix: keyword-parameter
+ObjectStore.Client.get_replication_policies method
+ObjectStore.Client.get_replication_policy method
+ObjectStore.Client.get_replication_policy.1 required-parameter id
+ObjectStore.Client.get_replication_status method
+ObjectStore.Client.get_replication_status.1 required-parameter id
+ObjectStore.Client.get_stream method
+ObjectStore.Client.get_stream.& block
+ObjectStore.Client.get_stream.1 required-parameter key
+ObjectStore.Client.health method
+ObjectStore.Client.health.service: keyword-parameter
+ObjectStore.Client.initialize method
+ObjectStore.Client.initialize.headers: keyword-parameter
+ObjectStore.Client.initialize.host: keyword-parameter
+ObjectStore.Client.initialize.port: keyword-parameter
+ObjectStore.Client.initialize.protocol: keyword-parameter
+ObjectStore.Client.initialize.socket_path: keyword-parameter
+ObjectStore.Client.initialize.tenant_id: keyword-parameter
+ObjectStore.Client.initialize.timeout: keyword-parameter
+ObjectStore.Client.initialize.token: keyword-parameter
+ObjectStore.Client.initialize.use_ssl: keyword-parameter
+ObjectStore.Client.list method
+ObjectStore.Client.list.continue_from: keyword-parameter
+ObjectStore.Client.list.delimiter: keyword-parameter
+ObjectStore.Client.list.max_results: keyword-parameter
+ObjectStore.Client.list.prefix: keyword-parameter
+ObjectStore.Client.protocol reader
+ObjectStore.Client.put method
+ObjectStore.Client.put.1 required-parameter key
+ObjectStore.Client.put.2 required-parameter data
+ObjectStore.Client.put.3 parameter metadata
+ObjectStore.Client.put_stream method
+ObjectStore.Client.put_stream.1 required-parameter key
+ObjectStore.Client.put_stream.2 required-parameter io
+ObjectStore.Client.put_stream.chunk_size: keyword-parameter
+ObjectStore.Client.put_stream.metadata: keyword-parameter
+ObjectStore.Client.remove_policy method
+ObjectStore.Client.remove_policy.1 required-parameter id
+ObjectStore.Client.remove_replication_policy method
+ObjectStore.Client.remove_replication_policy.1 required-parameter id
+ObjectStore.Client.switch_protocol method
+ObjectStore.Client.switch_protocol.1 required-parameter protocol
+ObjectStore.Client.switch_protocol.port: keyword-parameter
+ObjectStore.Client.trigger_replication method
+ObjectStore.Client.trigger_replication.parallel: keyword-parameter
+ObjectStore.Client.trigger_replication.policy_id: keyword-parameter
+ObjectStore.Client.trigger_replication.worker_count: keyword-parameter
+ObjectStore.Client.update_metadata method
+ObjectStore.Client.update_metadata.1 required-parameter key
+ObjectStore.Client.update_metadata.2 required-parameter metadata
+ObjectStore.Clients module
+ObjectStore.Clients.GrpcClient class
+ObjectStore.Clients.GrpcClient.add_policy method
+ObjectStore.Clients.GrpcClient.add_policy.1 required-parameter policy
+ObjectStore.Clients.GrpcClient.add_replication_policy method
+ObjectStore.Clients.GrpcClient.add_replication_policy.1 required-parameter policy
+ObjectStore.Clients.GrpcClient.apply_policies method
+ObjectStore.Clients.GrpcClient.archive method
+ObjectStore.Clients.GrpcClient.archive.1 required-parameter key
+ObjectStore.Clients.GrpcClient.archive.destination_settings: keyword-parameter
+ObjectStore.Clients.GrpcClient.archive.destination_type: required-keyword-parameter
+ObjectStore.Clients.GrpcClient.close method
+ObjectStore.Clients.GrpcClient.delete method
+ObjectStore.Clients.GrpcClient.delete.1 required-parameter key
+ObjectStore.Clients.GrpcClient.exists? method
+ObjectStore.Clients.GrpcClient.exists?.1 required-parameter key
+ObjectStore.Clients.GrpcClient.get method
+ObjectStore.Clients.GrpcClient.get.1 required-parameter key
+ObjectStore.Clients.GrpcClient.get_metadata method
+ObjectStore.Clients.GrpcClient.get_metadata.1 required-parameter key
+ObjectStore.Clients.GrpcClient.get_policies method
+ObjectStore.Clients.GrpcClient.get_policies.prefix: keyword-parameter
+ObjectStore.Clients.GrpcClient.get_replication_policies method
+ObjectStore.Clients.GrpcClient.get_replication_policy method
+ObjectStore.Clients.GrpcClient.get_replication_policy.1 required-parameter id
+ObjectStore.Clients.GrpcClient.get_replication_status method
+ObjectStore.Clients.GrpcClient.get_replication_status.1 required-parameter id
+ObjectStore.Clients.GrpcClient.get_stream method
+ObjectStore.Clients.GrpcClient.get_stream.1 required-parameter key
+ObjectStore.Clients.GrpcClient.health method
+ObjectStore.Clients.GrpcClient.health.service: keyword-parameter
+ObjectStore.Clients.GrpcClient.host reader
+ObjectStore.Clients.GrpcClient.initialize method
+ObjectStore.Clients.GrpcClient.initialize.headers: keyword-parameter
+ObjectStore.Clients.GrpcClient.initialize.host: keyword-parameter
+ObjectStore.Clients.GrpcClient.initialize.port: keyword-parameter
+ObjectStore.Clients.GrpcClient.initialize.tenant_id: keyword-parameter
+ObjectStore.Clients.GrpcClient.initialize.timeout: keyword-parameter
+ObjectStore.Clients.GrpcClient.initialize.token: keyword-parameter
+ObjectStore.Clients.GrpcClient.initialize.use_ssl: keyword-parameter
+ObjectStore.Clients.GrpcClient.list method
+ObjectStore.Clients.GrpcClient.list.continue_from: keyword-parameter
+ObjectStore.Clients.GrpcClient.list.delimiter: keyword-parameter
+ObjectStore.Clients.GrpcClient.list.max_results: keyword-parameter
+ObjectStore.Clients.GrpcClient.list.prefix: keyword-parameter
+ObjectStore.Clients.GrpcClient.port reader
+ObjectStore.Clients.GrpcClient.put method
+ObjectStore.Clients.GrpcClient.put.1 required-parameter key
+ObjectStore.Clients.GrpcClient.put.2 required-parameter data
+ObjectStore.Clients.GrpcClient.put.3 parameter metadata
+ObjectStore.Clients.GrpcClient.put_stream method
+ObjectStore.Clients.GrpcClient.put_stream.1 required-parameter key
+ObjectStore.Clients.GrpcClient.put_stream.2 required-parameter io
+ObjectStore.Clients.GrpcClient.put_stream.chunk_size: keyword-parameter
+ObjectStore.Clients.GrpcClient.put_stream.metadata: keyword-parameter
+ObjectStore.Clients.GrpcClient.remove_policy method
+ObjectStore.Clients.GrpcClient.remove_policy.1 required-parameter id
+ObjectStore.Clients.GrpcClient.remove_replication_policy method
+ObjectStore.Clients.GrpcClient.remove_replication_policy.1 required-parameter id
+ObjectStore.Clients.GrpcClient.timeout reader
+ObjectStore.Clients.GrpcClient.trigger_replication method
+ObjectStore.Clients.GrpcClient.trigger_replication.parallel: keyword-parameter
+ObjectStore.Clients.GrpcClient.trigger_replication.policy_id: keyword-parameter
+ObjectStore.Clients.GrpcClient.trigger_replication.worker_count: keyword-parameter
+ObjectStore.Clients.GrpcClient.update_metadata method
+ObjectStore.Clients.GrpcClient.update_metadata.1 required-parameter key
+ObjectStore.Clients.GrpcClient.update_metadata.2 required-parameter metadata
+ObjectStore.Clients.GrpcClient.use_ssl reader
+ObjectStore.Clients.JsonRpcHelpers module
+ObjectStore.Clients.McpClient class
+ObjectStore.Clients.McpClient include JsonRpcHelpers
+ObjectStore.Clients.McpClient.add_policy method
+ObjectStore.Clients.McpClient.add_policy.1 required-parameter policy
+ObjectStore.Clients.McpClient.add_replication_policy method
+ObjectStore.Clients.McpClient.add_replication_policy.1 required-parameter policy
+ObjectStore.Clients.McpClient.apply_policies method
+ObjectStore.Clients.McpClient.archive method
+ObjectStore.Clients.McpClient.archive.1 required-parameter key
+ObjectStore.Clients.McpClient.archive.destination_settings: keyword-parameter
+ObjectStore.Clients.McpClient.archive.destination_type: required-keyword-parameter
+ObjectStore.Clients.McpClient.close method
+ObjectStore.Clients.McpClient.delete method
+ObjectStore.Clients.McpClient.delete.1 required-parameter key
+ObjectStore.Clients.McpClient.exists? method
+ObjectStore.Clients.McpClient.exists?.1 required-parameter key
+ObjectStore.Clients.McpClient.get method
+ObjectStore.Clients.McpClient.get.1 required-parameter key
+ObjectStore.Clients.McpClient.get_metadata method
+ObjectStore.Clients.McpClient.get_metadata.1 required-parameter key
+ObjectStore.Clients.McpClient.get_policies method
+ObjectStore.Clients.McpClient.get_policies.prefix: keyword-parameter
+ObjectStore.Clients.McpClient.get_replication_policies method
+ObjectStore.Clients.McpClient.get_replication_policy method
+ObjectStore.Clients.McpClient.get_replication_policy.1 required-parameter id
+ObjectStore.Clients.McpClient.get_replication_status method
+ObjectStore.Clients.McpClient.get_replication_status.1 required-parameter id
+ObjectStore.Clients.McpClient.get_stream method
+ObjectStore.Clients.McpClient.get_stream.1 required-parameter key
+ObjectStore.Clients.McpClient.health method
+ObjectStore.Clients.McpClient.health.service: keyword-parameter
+ObjectStore.Clients.McpClient.host reader
+ObjectStore.Clients.McpClient.initialize method
+ObjectStore.Clients.McpClient.initialize.headers: keyword-parameter
+ObjectStore.Clients.McpClient.initialize.host: keyword-parameter
+ObjectStore.Clients.McpClient.initialize.port: keyword-parameter
+ObjectStore.Clients.McpClient.initialize.tenant_id: keyword-parameter
+ObjectStore.Clients.McpClient.initialize.timeout: keyword-parameter
+ObjectStore.Clients.McpClient.initialize.token: keyword-parameter
+ObjectStore.Clients.McpClient.initialize.use_ssl: keyword-parameter
+ObjectStore.Clients.McpClient.list method
+ObjectStore.Clients.McpClient.list.continue_from: keyword-parameter
+ObjectStore.Clients.McpClient.list.delimiter: keyword-parameter
+ObjectStore.Clients.McpClient.list.max_results: keyword-parameter
+ObjectStore.Clients.McpClient.list.prefix: keyword-parameter
+ObjectStore.Clients.McpClient.port reader
+ObjectStore.Clients.McpClient.put method
+ObjectStore.Clients.McpClient.put.1 required-parameter key
+ObjectStore.Clients.McpClient.put.2 required-parameter data
+ObjectStore.Clients.McpClient.put.3 parameter metadata
+ObjectStore.Clients.McpClient.put_stream method
+ObjectStore.Clients.McpClient.put_stream.1 required-parameter key
+ObjectStore.Clients.McpClient.put_stream.2 required-parameter io
+ObjectStore.Clients.McpClient.put_stream.chunk_size: keyword-parameter
+ObjectStore.Clients.McpClient.put_stream.metadata: keyword-parameter
+ObjectStore.Clients.McpClient.remove_policy method
+ObjectStore.Clients.McpClient.remove_policy.1 required-parameter id
+ObjectStore.Clients.McpClient.remove_replication_policy method
+ObjectStore.Clients.McpClient.remove_replication_policy.1 required-parameter id
+ObjectStore.Clients.McpClient.timeout reader
+ObjectStore.Clients.McpClient.trigger_replication method
+ObjectStore.Clients.McpClient.trigger_replication.parallel: keyword-parameter
+ObjectStore.Clients.McpClient.trigger_replication.policy_id: keyword-parameter
+ObjectStore.Clients.McpClient.trigger_replication.worker_count: keyword-parameter
+ObjectStore.Clients.McpClient.update_metadata method
+ObjectStore.Clients.McpClient.update_metadata.1 required-parameter key
+ObjectStore.Clients.McpClient.update_metadata.2 required-parameter metadata
+ObjectStore.Clients.McpClient.use_ssl reader
+ObjectStore.Clients.QuicClient class
+ObjectStore.Clients.QuicClient.add_policy method
+ObjectStore.Clients.QuicClient.add_policy.1 required-parameter policy
+ObjectStore.Clients.QuicClient.add_replication_policy method
+ObjectStore.Clients.QuicClient.add_replication_policy.1 required-parameter policy
+ObjectStore.Clients.QuicClient.apply_policies method
+ObjectStore.Clients.QuicClient.archive method
+ObjectStore.Clients.QuicClient.archive.1 required-parameter key
+ObjectStore.Clients.QuicClient.archive.destination_settings: keyword-parameter
+ObjectStore.Clients.QuicClient.archive.destination_type: required-keyword-parameter
+ObjectStore.Clients.QuicClient.close method
+ObjectStore.Clients.QuicClient.delete method
+ObjectStore.Clients.QuicClient.delete.1 required-parameter key
+ObjectStore.Clients.QuicClient.exists? method
+ObjectStore.Clients.QuicClient.exists?.1 required-parameter key
+ObjectStore.Clients.QuicClient.get method
+ObjectStore.Clients.QuicClient.get.1 required-parameter key
+ObjectStore.Clients.QuicClient.get_metadata method
+ObjectStore.Clients.QuicClient.get_metadata.1 required-parameter key
+ObjectStore.Clients.QuicClient.get_policies method
+ObjectStore.Clients.QuicClient.get_policies.prefix: keyword-parameter
+ObjectStore.Clients.QuicClient.get_replication_policies method
+ObjectStore.Clients.QuicClient.get_replication_policy method
+ObjectStore.Clients.QuicClient.get_replication_policy.1 required-parameter id
+ObjectStore.Clients.QuicClient.get_replication_status method
+ObjectStore.Clients.QuicClient.get_replication_status.1 required-parameter id
+ObjectStore.Clients.QuicClient.get_stream method
+ObjectStore.Clients.QuicClient.get_stream.1 required-parameter key
+ObjectStore.Clients.QuicClient.get_stream.chunk_size: keyword-parameter
+ObjectStore.Clients.QuicClient.health method
+ObjectStore.Clients.QuicClient.health.service: keyword-parameter
+ObjectStore.Clients.QuicClient.host reader
+ObjectStore.Clients.QuicClient.initialize method
+ObjectStore.Clients.QuicClient.initialize.headers: keyword-parameter
+ObjectStore.Clients.QuicClient.initialize.host: keyword-parameter
+ObjectStore.Clients.QuicClient.initialize.port: keyword-parameter
+ObjectStore.Clients.QuicClient.initialize.tenant_id: keyword-parameter
+ObjectStore.Clients.QuicClient.initialize.timeout: keyword-parameter
+ObjectStore.Clients.QuicClient.initialize.token: keyword-parameter
+ObjectStore.Clients.QuicClient.initialize.use_ssl: keyword-parameter
+ObjectStore.Clients.QuicClient.initialize.verify_ssl: keyword-parameter
+ObjectStore.Clients.QuicClient.list method
+ObjectStore.Clients.QuicClient.list.continue_from: keyword-parameter
+ObjectStore.Clients.QuicClient.list.delimiter: keyword-parameter
+ObjectStore.Clients.QuicClient.list.max_results: keyword-parameter
+ObjectStore.Clients.QuicClient.list.prefix: keyword-parameter
+ObjectStore.Clients.QuicClient.port reader
+ObjectStore.Clients.QuicClient.put method
+ObjectStore.Clients.QuicClient.put.1 required-parameter key
+ObjectStore.Clients.QuicClient.put.2 required-parameter data
+ObjectStore.Clients.QuicClient.put.3 parameter metadata
+ObjectStore.Clients.QuicClient.put_stream method
+ObjectStore.Clients.QuicClient.put_stream.1 required-parameter key
+ObjectStore.Clients.QuicClient.put_stream.2 required-parameter io
+ObjectStore.Clients.QuicClient.put_stream.chunk_size: keyword-parameter
+ObjectStore.Clients.QuicClient.put_stream.metadata: keyword-parameter
+ObjectStore.Clients.QuicClient.remove_policy method
+ObjectStore.Clients.QuicClient.remove_policy.1 required-parameter id
+ObjectStore.Clients.QuicClient.remove_replication_policy method
+ObjectStore.Clients.QuicClient.remove_replication_policy.1 required-parameter id
+ObjectStore.Clients.QuicClient.timeout reader
+ObjectStore.Clients.QuicClient.trigger_replication method
+ObjectStore.Clients.QuicClient.trigger_replication.parallel: keyword-parameter
+ObjectStore.Clients.QuicClient.trigger_replication.policy_id: keyword-parameter
+ObjectStore.Clients.QuicClient.trigger_replication.worker_count: keyword-parameter
+ObjectStore.Clients.QuicClient.update_metadata method
+ObjectStore.Clients.QuicClient.update_metadata.1 required-parameter key
+ObjectStore.Clients.QuicClient.update_metadata.2 required-parameter metadata
+ObjectStore.Clients.QuicClient.use_ssl reader
+ObjectStore.Clients.RestClient class
+ObjectStore.Clients.RestClient.add_policy method
+ObjectStore.Clients.RestClient.add_policy.1 required-parameter policy
+ObjectStore.Clients.RestClient.add_replication_policy method
+ObjectStore.Clients.RestClient.add_replication_policy.1 required-parameter policy
+ObjectStore.Clients.RestClient.apply_policies method
+ObjectStore.Clients.RestClient.archive method
+ObjectStore.Clients.RestClient.archive.1 required-parameter key
+ObjectStore.Clients.RestClient.archive.destination_settings: keyword-parameter
+ObjectStore.Clients.RestClient.archive.destination_type: required-keyword-parameter
+ObjectStore.Clients.RestClient.close method
+ObjectStore.Clients.RestClient.delete method
+ObjectStore.Clients.RestClient.delete.1 required-parameter key
+ObjectStore.Clients.RestClient.exists? method
+ObjectStore.Clients.RestClient.exists?.1 required-parameter key
+ObjectStore.Clients.RestClient.get method
+ObjectStore.Clients.RestClient.get.1 required-parameter key
+ObjectStore.Clients.RestClient.get_metadata method
+ObjectStore.Clients.RestClient.get_metadata.1 required-parameter key
+ObjectStore.Clients.RestClient.get_policies method
+ObjectStore.Clients.RestClient.get_policies.prefix: keyword-parameter
+ObjectStore.Clients.RestClient.get_replication_policies method
+ObjectStore.Clients.RestClient.get_replication_policy method
+ObjectStore.Clients.RestClient.get_replication_policy.1 required-parameter id
+ObjectStore.Clients.RestClient.get_replication_status method
+ObjectStore.Clients.RestClient.get_replication_status.1 required-parameter id
+ObjectStore.Clients.RestClient.get_stream method
+ObjectStore.Clients.RestClient.get_stream.1 required-parameter key
+ObjectStore.Clients.RestClient.get_stream.chunk_size: keyword-parameter
+ObjectStore.Clients.RestClient.health method
+ObjectStore.Clients.RestClient.health.service: keyword-parameter
+ObjectStore.Clients.RestClient.host reader
+ObjectStore.Clients.RestClient.initialize method
+ObjectStore.Clients.RestClient.initialize.headers: keyword-parameter
+ObjectStore.Clients.RestClient.initialize.host: keyword-parameter
+ObjectStore.Clients.RestClient.initialize.port: keyword-parameter
+ObjectStore.Clients.RestClient.initialize.tenant_id: keyword-parameter
+ObjectStore.Clients.RestClient.initialize.timeout: keyword-parameter
+ObjectStore.Clients.RestClient.initialize.token: keyword-parameter
+ObjectStore.Clients.RestClient.initialize.use_ssl: keyword-parameter
+ObjectStore.Clients.RestClient.list method
+ObjectStore.Clients.RestClient.list.continue_from: keyword-parameter
+ObjectStore.Clients.RestClient.list.delimiter: keyword-parameter
+ObjectStore.Clients.RestClient.list.max_results: keyword-parameter
+ObjectStore.Clients.RestClient.list.prefix: keyword-parameter
+ObjectStore.Clients.RestClient.port reader
+ObjectStore.Clients.RestClient.put method
+ObjectStore.Clients.RestClient.put.1 required-parameter key
+ObjectStore.Clients.RestClient.put.2 required-parameter data
+ObjectStore.Clients.RestClient.put.3 parameter metadata
+ObjectStore.Clients.RestClient.put_stream method
+ObjectStore.Clients.RestClient.put_stream.1 required-parameter key
+ObjectStore.Clients.RestClient.put_stream.2 required-parameter io
+ObjectStore.Clients.RestClient.put_stream.chunk_size: keyword-parameter
+ObjectStore.Clients.RestClient.put_stream.metadata: keyword-parameter
+ObjectStore.Clients.RestClient.remove_policy method
+ObjectStore.Clients.RestClient.remove_policy.1 required-parameter id
+ObjectStore.Clients.RestClient.remove_replication_policy method
+ObjectStore.Clients.RestClient.remove_replication_policy.1 required-parameter id
+ObjectStore.Clients.RestClient.timeout reader
+ObjectStore.Clients.RestClient.trigger_replication method
+ObjectStore.Clients.RestClient.trigger_replication.parallel: keyword-parameter
+ObjectStore.Clients.RestClient.trigger_replication.policy_id: keyword-parameter
+ObjectStore.Clients.RestClient.trigger_replication.worker_count: keyword-parameter
+ObjectStore.Clients.RestClient.update_metadata method
+ObjectStore.Clients.RestClient.update_metadata.1 required-parameter key
+ObjectStore.Clients.RestClient.update_metadata.2 required-parameter metadata
+ObjectStore.Clients.RestClient.use_ssl reader
+ObjectStore.Clients.UnixClient class
+ObjectStore.Clients.UnixClient include JsonRpcHelpers
+ObjectStore.Clients.UnixClient.add_policy method
+ObjectStore.Clients.UnixClient.add_policy.1 required-parameter policy
+ObjectStore.Clients.UnixClient.add_replication_policy method
+ObjectStore.Clients.UnixClient.add_replication_policy.1 required-parameter policy
+ObjectStore.Clients.UnixClient.apply_policies method
+ObjectStore.Clients.UnixClient.archive method
+ObjectStore.Clients.UnixClient.archive.1 required-parameter key
+ObjectStore.Clients.UnixClient.archive.destination_settings: keyword-parameter
+ObjectStore.Clients.UnixClient.archive.destination_type: required-keyword-parameter
+ObjectStore.Clients.UnixClient.close method
+ObjectStore.Clients.UnixClient.delete method
+ObjectStore.Clients.UnixClient.delete.1 required-parameter key
+ObjectStore.Clients.UnixClient.exists? method
+ObjectStore.Clients.UnixClient.exists?.1 required-parameter key
+ObjectStore.Clients.UnixClient.get method
+ObjectStore.Clients.UnixClient.get.1 required-parameter key
+ObjectStore.Clients.UnixClient.get_metadata method
+ObjectStore.Clients.UnixClient.get_metadata.1 required-parameter key
+ObjectStore.Clients.UnixClient.get_policies method
+ObjectStore.Clients.UnixClient.get_policies.prefix: keyword-parameter
+ObjectStore.Clients.UnixClient.get_replication_policies method
+ObjectStore.Clients.UnixClient.get_replication_policy method
+ObjectStore.Clients.UnixClient.get_replication_policy.1 required-parameter id
+ObjectStore.Clients.UnixClient.get_replication_status method
+ObjectStore.Clients.UnixClient.get_replication_status.1 required-parameter id
+ObjectStore.Clients.UnixClient.get_stream method
+ObjectStore.Clients.UnixClient.get_stream.1 required-parameter key
+ObjectStore.Clients.UnixClient.health method
+ObjectStore.Clients.UnixClient.health.service: keyword-parameter
+ObjectStore.Clients.UnixClient.host reader
+ObjectStore.Clients.UnixClient.initialize method
+ObjectStore.Clients.UnixClient.initialize.** keywords
+ObjectStore.Clients.UnixClient.initialize.socket_path: keyword-parameter
+ObjectStore.Clients.UnixClient.initialize.timeout: keyword-parameter
+ObjectStore.Clients.UnixClient.list method
+ObjectStore.Clients.UnixClient.list.continue_from: keyword-parameter
+ObjectStore.Clients.UnixClient.list.delimiter: keyword-parameter
+ObjectStore.Clients.UnixClient.list.max_results: keyword-parameter
+ObjectStore.Clients.UnixClient.list.prefix: keyword-parameter
+ObjectStore.Clients.UnixClient.port reader
+ObjectStore.Clients.UnixClient.put method
+ObjectStore.Clients.UnixClient.put.1 required-parameter key
+ObjectStore.Clients.UnixClient.put.2 required-parameter data
+ObjectStore.Clients.UnixClient.put.3 parameter metadata
+ObjectStore.Clients.UnixClient.put_stream method
+ObjectStore.Clients.UnixClient.put_stream.1 required-parameter key
+ObjectStore.Clients.UnixClient.put_stream.2 required-parameter io
+ObjectStore.Clients.UnixClient.put_stream.chunk_size: keyword-parameter
+ObjectStore.Clients.UnixClient.put_stream.metadata: keyword-parameter
+ObjectStore.Clients.UnixClient.remove_policy method
+ObjectStore.Clients.UnixClient.remove_policy.1 required-parameter id
+ObjectStore.Clients.UnixClient.remove_replication_policy method
+ObjectStore.Clients.UnixClient.remove_replication_policy.1 required-parameter id
+ObjectStore.Clients.UnixClient.timeout reader
+ObjectStore.Clients.UnixClient.trigger_replication method
+ObjectStore.Clients.UnixClient.trigger_replication.parallel: keyword-parameter
+ObjectStore.Clients.UnixClient.trigger_replication.policy_id: keyword-parameter
+ObjectStore.Clients.UnixClient.trigger_replication.worker_count: keyword-parameter
+ObjectStore.Clients.UnixClient.update_metadata method
+ObjectStore.Clients.UnixClient.update_metadata.1 required-parameter key
+ObjectStore.Clients.UnixClient.update_metadata.2 required-parameter metadata
+ObjectStore.Clients.UnixClient.use_ssl reader
+ObjectStore.Configuration class
+ObjectStore.Configuration.headers reader
+ObjectStore.Configuration.headers= writer
+ObjectStore.Configuration.host reader
+ObjectStore.Configuration.host= writer
+ObjectStore.Configuration.initialize method
+ObjectStore.Configuration.port reader
+ObjectStore.Configuration.port= writer
+ObjectStore.Configuration.protocol reader
+ObjectStore.Configuration.protocol= writer
+ObjectStore.Configuration.socket_path reader
+ObjectStore.Configuration.socket_path= writer
+ObjectStore.Configuration.tenant_id reader
+ObjectStore.Configuration.tenant_id= writer
+ObjectStore.Configuration.timeout reader
+ObjectStore.Configuration.timeout= writer
+ObjectStore.Configuration.token reader
+ObjectStore.Configuration.token= writer
+ObjectStore.Configuration.use_ssl reader
+ObjectStore.Configuration.use_ssl= writer
+ObjectStore.ConnectionError class
+ObjectStore.ConnectionError extends Error
+ObjectStore.Error class
+ObjectStore.Error extends StandardError
+ObjectStore.Models module
+ObjectStore.Models.ArchiveResponse class
+ObjectStore.Models.ArchiveResponse.initialize method
+ObjectStore.Models.ArchiveResponse.initialize.1 parameter attrs
+ObjectStore.Models.ArchiveResponse.message reader
+ObjectStore.Models.ArchiveResponse.message= writer
+ObjectStore.Models.ArchiveResponse.success reader
+ObjectStore.Models.ArchiveResponse.success= writer
+ObjectStore.Models.ArchiveResponse.success? method
+ObjectStore.Models.DeleteResponse class
+ObjectStore.Models.DeleteResponse.initialize method
+ObjectStore.Models.DeleteResponse.initialize.1 parameter attrs
+ObjectStore.Models.DeleteResponse.message reader
+ObjectStore.Models.DeleteResponse.message= writer
+ObjectStore.Models.DeleteResponse.success reader
+ObjectStore.Models.DeleteResponse.success= writer
+ObjectStore.Models.DeleteResponse.success? method
+ObjectStore.Models.ExistsResponse class
+ObjectStore.Models.ExistsResponse.exists reader
+ObjectStore.Models.ExistsResponse.exists= writer
+ObjectStore.Models.ExistsResponse.exists? method
+ObjectStore.Models.ExistsResponse.initialize method
+ObjectStore.Models.ExistsResponse.initialize.1 parameter attrs
+ObjectStore.Models.GetResponse class
+ObjectStore.Models.GetResponse.data reader
+ObjectStore.Models.GetResponse.data= writer
+ObjectStore.Models.GetResponse.initialize method
+ObjectStore.Models.GetResponse.initialize.1 required-parameter data
+ObjectStore.Models.GetResponse.initialize.2 parameter metadata
+ObjectStore.Models.GetResponse.metadata reader
+ObjectStore.Models.GetResponse.metadata= writer
+ObjectStore.Models.HealthResponse class
+ObjectStore.Models.HealthResponse.healthy? method
+ObjectStore.Models.HealthResponse.initialize method
+ObjectStore.Models.HealthResponse.initialize.1 parameter attrs
+ObjectStore.Models.HealthResponse.message reader
+ObjectStore.Models.HealthResponse.message= writer
+ObjectStore.Models.HealthResponse.status reader
+ObjectStore.Models.HealthResponse.status= writer
+ObjectStore.Models.LifecyclePolicy class
+ObjectStore.Models.LifecyclePolicy.action reader
+ObjectStore.Models.LifecyclePolicy.action= writer
+ObjectStore.Models.LifecyclePolicy.destination_settings reader
+ObjectStore.Models.LifecyclePolicy.destination_settings= writer
+ObjectStore.Models.LifecyclePolicy.destination_type reader
+ObjectStore.Models.LifecyclePolicy.destination_type= writer
+ObjectStore.Models.LifecyclePolicy.id reader
+ObjectStore.Models.LifecyclePolicy.id= writer
+ObjectStore.Models.LifecyclePolicy.initialize method
+ObjectStore.Models.LifecyclePolicy.initialize.1 parameter attrs
+ObjectStore.Models.LifecyclePolicy.prefix reader
+ObjectStore.Models.LifecyclePolicy.prefix= writer
+ObjectStore.Models.LifecyclePolicy.retention_seconds reader
+ObjectStore.Models.LifecyclePolicy.retention_seconds= writer
+ObjectStore.Models.LifecyclePolicy.to_h method
+ObjectStore.Models.LifecyclePolicy.to_json method
+ObjectStore.Models.LifecyclePolicy.to_json.* arguments
+ObjectStore.Models.ListResponse class
+ObjectStore.Models.ListResponse.common_prefixes reader
+ObjectStore.Models.ListResponse.common_prefixes= writer
+ObjectStore.Models.ListResponse.initialize method
+ObjectStore.Models.ListResponse.initialize.1 parameter attrs
+ObjectStore.Models.ListResponse.next_token reader
+ObjectStore.Models.ListResponse.next_token= writer
+ObjectStore.Models.ListResponse.objects reader
+ObjectStore.Models.ListResponse.objects= writer
+ObjectStore.Models.ListResponse.truncated reader
+ObjectStore.Models.ListResponse.truncated= writer
+ObjectStore.Models.Metadata class
+ObjectStore.Models.Metadata.content_encoding reader
+ObjectStore.Models.Metadata.content_encoding= writer
+ObjectStore.Models.Metadata.content_type reader
+ObjectStore.Models.Metadata.content_type= writer
+ObjectStore.Models.Metadata.custom reader
+ObjectStore.Models.Metadata.custom= writer
+ObjectStore.Models.Metadata.etag reader
+ObjectStore.Models.Metadata.etag= writer
+ObjectStore.Models.Metadata.initialize method
+ObjectStore.Models.Metadata.initialize.1 parameter attrs
+ObjectStore.Models.Metadata.last_modified reader
+ObjectStore.Models.Metadata.last_modified= writer
+ObjectStore.Models.Metadata.size reader
+ObjectStore.Models.Metadata.size= writer
+ObjectStore.Models.Metadata.to_h method
+ObjectStore.Models.Metadata.to_json method
+ObjectStore.Models.Metadata.to_json.* arguments
+ObjectStore.Models.MetadataResponse class
+ObjectStore.Models.MetadataResponse.initialize method
+ObjectStore.Models.MetadataResponse.initialize.1 parameter attrs
+ObjectStore.Models.MetadataResponse.message reader
+ObjectStore.Models.MetadataResponse.message= writer
+ObjectStore.Models.MetadataResponse.metadata reader
+ObjectStore.Models.MetadataResponse.metadata= writer
+ObjectStore.Models.MetadataResponse.success reader
+ObjectStore.Models.MetadataResponse.success= writer
+ObjectStore.Models.MetadataResponse.success? method
+ObjectStore.Models.ObjectInfo class
+ObjectStore.Models.ObjectInfo.initialize method
+ObjectStore.Models.ObjectInfo.initialize.1 parameter attrs
+ObjectStore.Models.ObjectInfo.key reader
+ObjectStore.Models.ObjectInfo.key= writer
+ObjectStore.Models.ObjectInfo.metadata reader
+ObjectStore.Models.ObjectInfo.metadata= writer
+ObjectStore.Models.ObjectInfo.to_h method
+ObjectStore.Models.ObjectInfo.to_json method
+ObjectStore.Models.ObjectInfo.to_json.* arguments
+ObjectStore.Models.PutRequest class
+ObjectStore.Models.PutRequest.data reader
+ObjectStore.Models.PutRequest.data= writer
+ObjectStore.Models.PutRequest.initialize method
+ObjectStore.Models.PutRequest.initialize.1 required-parameter key
+ObjectStore.Models.PutRequest.initialize.2 required-parameter data
+ObjectStore.Models.PutRequest.initialize.3 parameter metadata
+ObjectStore.Models.PutRequest.key reader
+ObjectStore.Models.PutRequest.key= writer
+ObjectStore.Models.PutRequest.metadata reader
+ObjectStore.Models.PutRequest.metadata= writer
+ObjectStore.Models.PutRequest.to_h method
+ObjectStore.Models.PutResponse class
+ObjectStore.Models.PutResponse.etag reader
+ObjectStore.Models.PutResponse.etag= writer
+ObjectStore.Models.PutResponse.initialize method
+ObjectStore.Models.PutResponse.initialize.1 parameter attrs
+ObjectStore.Models.PutResponse.message reader
+ObjectStore.Models.PutResponse.message= writer
+ObjectStore.Models.PutResponse.success reader
+ObjectStore.Models.PutResponse.success= writer
+ObjectStore.Models.PutResponse.success? method
+ObjectStore.Models.ReplicationPolicy class
+ObjectStore.Models.ReplicationPolicy.check_interval_seconds reader
+ObjectStore.Models.ReplicationPolicy.check_interval_seconds= writer
+ObjectStore.Models.ReplicationPolicy.destination_backend reader
+ObjectStore.Models.ReplicationPolicy.destination_backend= writer
+ObjectStore.Models.ReplicationPolicy.destination_settings reader
+ObjectStore.Models.ReplicationPolicy.destination_settings= writer
+ObjectStore.Models.ReplicationPolicy.enabled reader
+ObjectStore.Models.ReplicationPolicy.enabled= writer
+ObjectStore.Models.ReplicationPolicy.encryption reader
+ObjectStore.Models.ReplicationPolicy.encryption= writer
+ObjectStore.Models.ReplicationPolicy.id reader
+ObjectStore.Models.ReplicationPolicy.id= writer
+ObjectStore.Models.ReplicationPolicy.initialize method
+ObjectStore.Models.ReplicationPolicy.initialize.1 parameter attrs
+ObjectStore.Models.ReplicationPolicy.last_sync_time reader
+ObjectStore.Models.ReplicationPolicy.last_sync_time= writer
+ObjectStore.Models.ReplicationPolicy.replication_mode reader
+ObjectStore.Models.ReplicationPolicy.replication_mode= writer
+ObjectStore.Models.ReplicationPolicy.source_backend reader
+ObjectStore.Models.ReplicationPolicy.source_backend= writer
+ObjectStore.Models.ReplicationPolicy.source_prefix reader
+ObjectStore.Models.ReplicationPolicy.source_prefix= writer
+ObjectStore.Models.ReplicationPolicy.source_settings reader
+ObjectStore.Models.ReplicationPolicy.source_settings= writer
+ObjectStore.Models.ReplicationPolicy.to_h method
+ObjectStore.Models.ReplicationPolicy.to_json method
+ObjectStore.Models.ReplicationPolicy.to_json.* arguments
+ObjectStore.Models.ReplicationStatus class
+ObjectStore.Models.ReplicationStatus.average_sync_duration_ms reader
+ObjectStore.Models.ReplicationStatus.average_sync_duration_ms= writer
+ObjectStore.Models.ReplicationStatus.destination_backend reader
+ObjectStore.Models.ReplicationStatus.destination_backend= writer
+ObjectStore.Models.ReplicationStatus.enabled reader
+ObjectStore.Models.ReplicationStatus.enabled= writer
+ObjectStore.Models.ReplicationStatus.initialize method
+ObjectStore.Models.ReplicationStatus.initialize.1 parameter attrs
+ObjectStore.Models.ReplicationStatus.last_sync_time reader
+ObjectStore.Models.ReplicationStatus.last_sync_time= writer
+ObjectStore.Models.ReplicationStatus.policy_id reader
+ObjectStore.Models.ReplicationStatus.policy_id= writer
+ObjectStore.Models.ReplicationStatus.source_backend reader
+ObjectStore.Models.ReplicationStatus.source_backend= writer
+ObjectStore.Models.ReplicationStatus.sync_count reader
+ObjectStore.Models.ReplicationStatus.sync_count= writer
+ObjectStore.Models.ReplicationStatus.total_bytes_synced reader
+ObjectStore.Models.ReplicationStatus.total_bytes_synced= writer
+ObjectStore.Models.ReplicationStatus.total_errors reader
+ObjectStore.Models.ReplicationStatus.total_errors= writer
+ObjectStore.Models.ReplicationStatus.total_objects_deleted reader
+ObjectStore.Models.ReplicationStatus.total_objects_deleted= writer
+ObjectStore.Models.ReplicationStatus.total_objects_synced reader
+ObjectStore.Models.ReplicationStatus.total_objects_synced= writer
+ObjectStore.Models.UpdateMetadataResponse class
+ObjectStore.Models.UpdateMetadataResponse.initialize method
+ObjectStore.Models.UpdateMetadataResponse.initialize.1 parameter attrs
+ObjectStore.Models.UpdateMetadataResponse.message reader
+ObjectStore.Models.UpdateMetadataResponse.message= writer
+ObjectStore.Models.UpdateMetadataResponse.success reader
+ObjectStore.Models.UpdateMetadataResponse.success= writer
+ObjectStore.Models.UpdateMetadataResponse.success? method
+ObjectStore.NotFoundError class
+ObjectStore.NotFoundError extends Error
+ObjectStore.ProtocolError class
+ObjectStore.ProtocolError extends Error
+ObjectStore.RateLimitError class
+ObjectStore.RateLimitError extends Error
+ObjectStore.ServerError class
+ObjectStore.ServerError extends Error
+ObjectStore.TimeoutError class
+ObjectStore.TimeoutError extends Error
+ObjectStore.VERSION constant
+ObjectStore.ValidationError class
+ObjectStore.ValidationError extends Error
+ObjectStore.self.configuration reader
+ObjectStore.self.configuration= writer
+ObjectStore.self.configure method
