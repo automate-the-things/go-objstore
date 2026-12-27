@@ -102,16 +102,18 @@ func TestChunkedPublishedVectors(t *testing.T) {
 }
 
 const (
-	testSeed    = "1111111111111111111111111111111111111111111111111111111111111111"
-	testKeyText = "0123456789abcdef0123456789abcdef"
-	testCRC     = "x-amz-checksum-crc32c"
+	testSeed = "1111111111111111111111111111111111111111111111111111111111111111"
+	testCRC  = "x-amz-checksum-crc32c"
 )
+
+// testSigning is the made-up signing key of the chunk tests, 32 bytes of hex digits.
+var testSigning = strings.Repeat("0123456789abcdef", sha256.Size/16)
 
 // chain signs chunks independently of the code under test.
 type chain struct{ previous string }
 
 func (c *chain) sign(name, tail string) string {
-	mac := hmac.New(sha256.New, []byte(testKeyText))
+	mac := hmac.New(sha256.New, []byte(testSigning))
 	fmt.Fprintf(mac, "%s\n20130524T000000Z\n20130524/us-east-1/s3/aws4_request\n%s\n%s", name, c.previous, tail)
 	c.previous = hex.EncodeToString(mac.Sum(nil))
 	return c.previous
@@ -146,7 +148,7 @@ func testChunkReader(ctx context.Context, src io.Reader, mode payloadMode, lengt
 		date: docTime, signature: seed,
 	}
 	key := &signingKey{}
-	copy(key.key[:], testKeyText)
+	copy(key.key[:], testSigning)
 	c, err := newChunkReader(ctx, io.NopCloser(src), headers, auth, mode, key)
 	return c, key, err
 }
