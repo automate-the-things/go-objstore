@@ -21,12 +21,13 @@ The server turns REST and gRPC on by default. QUIC, MCP and the Unix socket are 
 
 ### Size limits
 
-The server binaries limit the size of one request. The limits are fixed:
+The server binaries limit the size of one request. A deployment can change two of the limits: `grpc.max_recv_msg_size` for gRPC and `quic.max_body_size` for QUIC. The table gives their defaults; ask the operator of the server for the values it runs with. The REST, MCP and Unix socket limits have no setting.
 
 | Transport | Largest request | Largest object to upload |
 |-----------|-----------------|--------------------------|
-| REST, QUIC | 100 MiB body | 100 MiB |
-| gRPC | 32 MiB message | Just under 32 MiB |
+| REST | 100 MiB body | 100 MiB |
+| QUIC | `quic.max_body_size`, 100 MiB by default | The same as the limit |
+| gRPC | `grpc.max_recv_msg_size`, 32 MiB by default | Just under the limit |
 | MCP | 100 MiB body | About 75 MiB; the data is base64 in JSON |
 | Unix socket | 10 MiB line | About 7.5 MiB; the data is base64 in JSON |
 
