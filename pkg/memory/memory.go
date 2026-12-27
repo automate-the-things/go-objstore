@@ -377,6 +377,12 @@ func (m *Memory) ListWithOptions(ctx context.Context, opts *common.ListOptions) 
 	return result, nil
 }
 
+// KeyTokens reports that a page token is an entry of the listing; see
+// common.KeyTokenLister.
+func (m *Memory) KeyTokens() bool {
+	return true
+}
+
 // Archive copies an object to another backend for archival.
 func (m *Memory) Archive(key string, destination common.Archiver) error {
 	if err := m.validateKey(key); err != nil {

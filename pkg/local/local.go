@@ -759,6 +759,12 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 	return result, nil
 }
 
+// KeyTokens reports that a page token is an entry of the listing; see
+// common.KeyTokenLister.
+func (l *Local) KeyTokens() bool {
+	return true
+}
+
 // listedMetadata returns the metadata of a listed object, built from the file
 // itself when the sidecar is missing or unreadable. An object whose file is
 // gone too returns an error wrapping fs.ErrNotExist.
