@@ -1,0 +1,78 @@
+objstore_add_policy tool
+objstore_add_policy.action required-argument string enum
+objstore_add_policy.action.archive value
+objstore_add_policy.action.delete value
+objstore_add_policy.destination_settings argument object
+objstore_add_policy.destination_type argument string
+objstore_add_policy.id required-argument string
+objstore_add_policy.prefix argument string
+objstore_add_policy.retention_seconds required-argument integer
+objstore_add_replication_policy tool
+objstore_add_replication_policy.check_interval required-argument integer
+objstore_add_replication_policy.destination_backend required-argument string
+objstore_add_replication_policy.destination_settings argument object
+objstore_add_replication_policy.enabled argument boolean
+objstore_add_replication_policy.encryption argument object
+objstore_add_replication_policy.encryption.backend argument object
+objstore_add_replication_policy.encryption.backend.default_key argument string
+objstore_add_replication_policy.encryption.backend.enabled argument boolean
+objstore_add_replication_policy.encryption.backend.provider argument string
+objstore_add_replication_policy.encryption.destination argument object
+objstore_add_replication_policy.encryption.destination.default_key argument string
+objstore_add_replication_policy.encryption.destination.enabled argument boolean
+objstore_add_replication_policy.encryption.destination.provider argument string
+objstore_add_replication_policy.encryption.source argument object
+objstore_add_replication_policy.encryption.source.default_key argument string
+objstore_add_replication_policy.encryption.source.enabled argument boolean
+objstore_add_replication_policy.encryption.source.provider argument string
+objstore_add_replication_policy.id required-argument string
+objstore_add_replication_policy.replication_mode argument string enum
+objstore_add_replication_policy.replication_mode.opaque value
+objstore_add_replication_policy.replication_mode.transparent value
+objstore_add_replication_policy.source_backend required-argument string
+objstore_add_replication_policy.source_prefix argument string
+objstore_add_replication_policy.source_settings argument object
+objstore_apply_policies tool
+objstore_archive tool
+objstore_archive.destination_settings argument object
+objstore_archive.destination_type required-argument string
+objstore_archive.key required-argument string
+objstore_delete tool
+objstore_delete.key required-argument string
+objstore_exists tool
+objstore_exists.key required-argument string
+objstore_get tool
+objstore_get.key required-argument string
+objstore_get_metadata tool
+objstore_get_metadata.key required-argument string
+objstore_get_policies tool
+objstore_get_policies.prefix argument string
+objstore_get_replication_policy tool
+objstore_get_replication_policy.id required-argument string
+objstore_get_replication_status tool
+objstore_get_replication_status.policy_id required-argument string
+objstore_health tool
+objstore_list tool
+objstore_list.continue_from argument string
+objstore_list.max_results argument integer
+objstore_list.prefix argument string
+objstore_list_replication_policies tool
+objstore_put tool
+objstore_put.data required-argument string
+objstore_put.key required-argument string
+objstore_put.metadata argument object
+objstore_put.metadata.content_encoding argument string
+objstore_put.metadata.content_type argument string
+objstore_put.metadata.custom argument object
+objstore_remove_policy tool
+objstore_remove_policy.id required-argument string
+objstore_remove_replication_policy tool
+objstore_remove_replication_policy.id required-argument string
+objstore_trigger_replication tool
+objstore_trigger_replication.policy_id argument string
+objstore_update_metadata tool
+objstore_update_metadata.key required-argument string
+objstore_update_metadata.metadata required-argument object
+objstore_update_metadata.metadata.content_encoding argument string
+objstore_update_metadata.metadata.content_type argument string
+objstore_update_metadata.metadata.custom argument object

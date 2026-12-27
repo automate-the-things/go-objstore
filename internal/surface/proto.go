@@ -64,18 +64,30 @@ func marshalProto(set *descriptorpb.FileDescriptorSet) ([]byte, error) {
 	return proto.MarshalOptions{Deterministic: true}.Marshal(set)
 }
 
-// checkProto returns an error that names every difference between the
-// committed contract and the current one, and the command that records it.
-func checkProto(committed []byte, current *descriptorpb.FileDescriptorSet) error {
-	old := &descriptorpb.FileDescriptorSet{}
-	if err := proto.Unmarshal(committed, old); err != nil {
-		return fmt.Errorf("%s: %w", ProtoFile, err)
-	}
-	d, err := CompareProto(old, current)
+// ProtoGuard compares the contract in the generated code with ProtoFile.
+func ProtoGuard() (Guard, error) {
+	set, err := ProtoSet()
 	if err != nil {
-		return err
+		return Guard{}, err
 	}
-	return checkBaseline("gRPC contract", ProtoFile, d)
+	return protoGuard(set)
+}
+
+func protoGuard(current *descriptorpb.FileDescriptorSet) (Guard, error) {
+	data, err := marshalProto(current)
+	if err != nil {
+		return Guard{}, err
+	}
+	return Guard{
+		What: "gRPC contract", File: ProtoFile, Current: data,
+		Compare: func(committed []byte) (Difference, error) {
+			old := &descriptorpb.FileDescriptorSet{}
+			if err := proto.Unmarshal(committed, old); err != nil {
+				return nil, err
+			}
+			return CompareProto(old, current)
+		},
+	}, nil
 }
 
 // ProtoDiff is the difference between two sets of .proto files. Each line

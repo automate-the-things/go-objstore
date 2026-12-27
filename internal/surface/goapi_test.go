@@ -32,57 +32,21 @@ import (
 
 var update = flag.Bool("update", false, "write the baselines under api/surface instead of comparing with them")
 
-// TestGoAPI compares the exported Go API of the tree with the committed list.
-func TestGoAPI(t *testing.T) {
-	const root = "../.."
-	version, err := os.ReadFile(filepath.Join(root, "VERSION"))
+// runGuard compares a surface with its baseline, or records it with -update.
+func runGuard(t *testing.T, g Guard, err error) {
+	t.Helper()
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := GoAPI(root, strings.TrimSpace(string(version)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(root, GoAPIFile)
-	if *update {
-		if err := os.WriteFile(file, []byte(strings.Join(current, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return
-	}
-	data, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := checkGoAPI(strings.Split(strings.TrimSuffix(string(data), "\n"), "\n"), current); err != nil {
+	if err := g.Run("../..", *update); err != nil {
 		t.Error(err)
 	}
 }
 
-func TestGoAPICheck(t *testing.T) {
-	const run, stop = "m/p.Run func()", "m/p.Stop func()"
-	for _, tc := range []struct {
-		name         string
-		old, current []string
-		want         []string
-	}{
-		{"same", []string{run}, []string{run}, nil},
-		{"incompatible", []string{run, stop}, []string{run}, []string{"incompatible", stop, "make surface-update"}},
-		{"additive", []string{run}, []string{run, stop}, []string{"compatible addition", stop, "make surface-update"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			err := checkGoAPI(tc.old, tc.current)
-			if tc.want == nil {
-				if err != nil {
-					t.Fatalf("got %v, want no error", err)
-				}
-				return
-			}
-			for _, text := range tc.want {
-				wantErr(t, err, text)
-			}
-		})
-	}
+// TestGoAPI compares the exported Go API of the tree with the committed list.
+func TestGoAPI(t *testing.T) {
+	g, err := GoAPIGuard("../..")
+	runGuard(t, g, err)
 }
 
 // TestGoAPISnapshot lists a small package that has every kind of symbol.
@@ -195,7 +159,7 @@ type unused struct{ Field int }
 	for _, line := range s.sorted() {
 		got = append(got, strings.ReplaceAll(line, pkgPath+".", "P."))
 	}
-	d := CompareGoAPI(want, got)
+	d := CompareLines(want, got)
 	if !d.Empty() {
 		t.Error("the list differs from the wanted one:\n" + d.String())
 	}
@@ -281,6 +245,8 @@ func TestGoAPICompare(t *testing.T) {
 		conf     = "m/p.Conf struct"
 		confName = "m/p.Conf.Name field string"
 		confLoad = "m/p.Conf.Load method func() error"
+		confMust = "m/p.Conf.--must required-flag string"
+		confMay  = "m/p.Conf.--must flag string"
 		closeAll = "m/p.CloseAll func()"
 		other    = "m/p.Other interface"
 		otherGet = "m/p.Other.Get interface-method func()"
@@ -294,38 +260,40 @@ func TestGoAPICompare(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		current      []string
-		want         APIDiff
+		want         LineDiff
 		incompatible bool
 	}{
-		{"same", base, APIDiff{}, false},
-		{"same in another order", []string{conf, storeGet, store, open}, APIDiff{}, false},
-		{"removed symbol", without(open), APIDiff{Removed: []string{open}}, true},
+		{"same", base, LineDiff{}, false},
+		{"same in another order", []string{conf, storeGet, store, open}, LineDiff{}, false},
+		{"removed symbol", without(open), LineDiff{Removed: []string{open}}, true},
 		{
 			"changed signature", append(without(open), openCtx),
-			APIDiff{Removed: []string{open}, Changed: []string{openCtx}}, true,
+			LineDiff{Removed: []string{open}, Changed: []string{openCtx}}, true,
 		},
-		{"removed interface method", without(storeGet), APIDiff{Removed: []string{storeGet}}, true},
-		{"method added to an interface", with(storePut), APIDiff{InterfaceMethods: []string{storePut}}, true},
-		{"added function", with(closeAll), APIDiff{Added: []string{closeAll}}, false},
-		{"added field and method", with(confName, confLoad), APIDiff{Added: []string{confLoad, confName}}, false},
-		{"added interface with its method", with(other, otherGet), APIDiff{Added: []string{other, otherGet}}, false},
+		{"removed interface method", without(storeGet), LineDiff{Removed: []string{storeGet}}, true},
+		{"method added to an interface", with(storePut), LineDiff{Required: []string{storePut}}, true},
+		{"added function", with(closeAll), LineDiff{Added: []string{closeAll}}, false},
+		{"added field and method", with(confName, confLoad), LineDiff{Added: []string{confLoad, confName}}, false},
+		{"added interface with its method", with(other, otherGet), LineDiff{Added: []string{other, otherGet}}, false},
 		{
 			"added function beside a removed one", append(without(open), closeAll),
-			APIDiff{Removed: []string{open}, Added: []string{closeAll}}, true,
+			LineDiff{Removed: []string{open}, Added: []string{closeAll}}, true,
 		},
+		{"required flag on an existing symbol", with(confMust), LineDiff{Required: []string{confMust}}, true},
+		{"optional flag on an existing symbol", with(confMay), LineDiff{Added: []string{confMay}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := CompareGoAPI(base, tc.current)
+			got := CompareLines(base, tc.current)
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got:\n%swant:\n%s", got, tc.want)
 			}
 			if got.Incompatible() != tc.incompatible {
 				t.Errorf("Incompatible() = %v, want %v", got.Incompatible(), tc.incompatible)
 			}
-			if wantEmpty := reflect.DeepEqual(tc.want, APIDiff{}); got.Empty() != wantEmpty {
+			if wantEmpty := reflect.DeepEqual(tc.want, LineDiff{}); got.Empty() != wantEmpty {
 				t.Errorf("Empty() = %v, want %v", got.Empty(), wantEmpty)
 			}
-			for _, line := range slices.Concat(tc.want.Removed, tc.want.Changed, tc.want.InterfaceMethods, tc.want.Added) {
+			for _, line := range slices.Concat(tc.want.Removed, tc.want.Changed, tc.want.Required, tc.want.Added) {
 				if !strings.Contains(got.String(), line) {
 					t.Errorf("the text of the difference does not name %q", line)
 				}
