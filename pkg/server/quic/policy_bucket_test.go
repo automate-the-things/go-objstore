@@ -46,6 +46,11 @@ func TestPolicyRequests_RefuseBucket(t *testing.T) {
 		{http.MethodDelete, "/policies/p", `{"bucket":"photos"}`},
 		{http.MethodPost, "/policies/apply?bucket=photos", ""},
 		{http.MethodPost, "/policies/apply", `{"bucket":"photos"}`},
+		{http.MethodPost, "/policies?bucket=&bucket=photos", add + `}`},
+		{http.MethodGet, "/policies?bucket=&bucket=photos", ""},
+		{http.MethodDelete, "/policies/p?bucket=&bucket=photos", ""},
+		{http.MethodPost, "/policies/apply?bucket=&bucket=photos", ""},
+		{http.MethodPost, "/policies/apply", `{"bucket":"photos","bucket":""}`},
 	} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
