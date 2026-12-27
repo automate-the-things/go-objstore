@@ -107,8 +107,12 @@ On AWS the SDK default applies, which adds a CRC32 to a single PUT and to every
 part of an automatic multipart upload; on any other endpoint a request carries a
 checksum only where the API requires one. The endpoint that counts is the one in
 use: the `endpoint` setting, or one from the SDK configuration, such as
-`AWS_ENDPOINT_URL_S3`. The check of a downloaded object follows the SDK
-configuration (`AWS_RESPONSE_CHECKSUM_VALIDATION`), on every endpoint.
+`AWS_ENDPOINT_URL_S3`. Only the host names of the S3 service itself count as AWS.
+A compatible store behind an AWS load balancer or on EC2 does not count as AWS,
+although its host name also ends in `amazonaws.com`: it gets a checksum only where
+the API requires one, as any other endpoint does. The check of a downloaded object
+follows the SDK configuration (`AWS_RESPONSE_CHECKSUM_VALIDATION`), on every
+endpoint.
 
 An automatic multipart upload on AWS is created with a CRC32 of the full object.
 An upload that you start with `InitiateMultipartUpload` names no checksum
