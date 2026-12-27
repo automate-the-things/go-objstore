@@ -132,6 +132,7 @@ type Bag[T any] struct{ items []T }
 		"P.Number constraint interface{~int | ~string}",
 		"P.Open func(string, ...func(*P.Conf)) (P.Store, error)",
 		"P.Other comparable",
+		"P.Other field-order Anon",
 		"P.Other struct",
 		"P.Other.Anon field struct{A int; b int}",
 		"P.Other.Close pointer-method func()",
@@ -149,6 +150,7 @@ type Bag[T any] struct{ items []T }
 		"P.Store.Put interface-method func(string, any) error",
 		"P.Version const untyped string = VERSION",
 		"P.hidden comparable",
+		"P.hidden field-order Field",
 		"P.hidden struct",
 		"P.hidden.Field field int32",
 		"P.hidden.Use pointer-method func()",
@@ -206,14 +208,15 @@ func TestGoAPIFieldOrder(t *testing.T) {
 	}{
 		{"two fields of one type swapped", old, "Success bool; ETag, Message string", true},
 		{"a field moved to the end", old, "Message, ETag string; Success bool", true},
-		{"a field added at the end", old, old + "; Size int", false},
-		{"a field added at the start", old, "Size int; " + old, false},
+		{"a field added at the end", old, old + "; Size int", true},
+		{"a field added at the start", old, "Size int; " + old, true},
 		{"a field added and two swapped", old, "Success bool; ETag, Message string; Size int", true},
 		{"a field removed", old, "Success bool; Message string", true},
 		{"an embedded field moved", "Base; Name string", "Name string; Base", true},
-		// A literal without field names no longer compiles, so it cannot
-		// exchange two values.
-		{"an unexported field added", old, old + "; note string", false},
+		// A literal without field names no longer compiles.
+		{"an unexported field added", old, old + "; note string", true},
+		{"a field added to a struct of one field", "Name string", "Name string; Size int", true},
+		{"an unexported field added to a struct of one field", "Name string", "Name string; note string", true},
 		{"swapped with an unexported field", old + "; note string", "ETag, Message string; Success bool; note string", false},
 		{"an unexported field removed", old + "; note string", old, false},
 	} {
