@@ -48,7 +48,7 @@ const (
 var goModules = []string{".", "api/sdks/go", "backup"}
 
 // GoAPI returns the exported Go API of the modules under root, one sorted
-// line per symbol, field and method. A value equal to version is written as
+// line per package, symbol, field and method. A value equal to version is written as
 // VERSION, so a release changes no line.
 //
 // The packages are type-checked from source for linux/amd64 without cgo, so
@@ -182,6 +182,8 @@ func (s *snapshot) add(symbol, format string, args ...any) {
 }
 
 func (s *snapshot) addPackage(p *types.Package) {
+	// An importer that gives no name of its own uses the declared one.
+	s.add(p.Path(), "package %s", p.Name())
 	scope := p.Scope()
 	for _, name := range scope.Names() {
 		obj := scope.Lookup(name)

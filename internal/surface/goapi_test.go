@@ -154,6 +154,7 @@ type Bag[T any] struct{ items []T }
 		"P.hidden struct",
 		"P.hidden.Field field int32",
 		"P.hidden.Use pointer-method func()",
+		modulePath + "/p package p",
 	}
 	if d := CompareLines(want, listSource(t, modulePath+"/p", src)); !d.Empty() {
 		t.Error("the list differs from the wanted one:\n" + d.String())
@@ -180,6 +181,16 @@ func listSource(t *testing.T, pkgPath, src string) []string {
 		lines = append(lines, strings.ReplaceAll(line, pkgPath+".", "P."))
 	}
 	return lines
+}
+
+// TestGoAPIPackageName renames only the package. A caller that imports it
+// without a name of its own then has the old name in its code.
+func TestGoAPIPackageName(t *testing.T) {
+	const body = "\n\nfunc New() {}\n"
+	d := CompareLines(listSource(t, modulePath+"/p", "package p"+body), listSource(t, modulePath+"/p", "package q"+body))
+	if !d.Incompatible() {
+		t.Errorf("another package name is compatible:\n%s", d)
+	}
 }
 
 // TestGoAPIComparable adds one unexported field to a struct.
@@ -295,8 +306,11 @@ func TestGoAPILoad(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := []string{
+				modulePath + " package p",
 				modulePath + ".Copy func(io.Reader) error",
+				modulePath + "/api/sdks/go package p",
 				modulePath + "/api/sdks/go.Copy func(io.Reader) error",
+				modulePath + "/backup package p",
 				modulePath + "/backup.Copy func(io.Reader) error",
 			}
 			if !slices.Equal(got, want) {
@@ -331,7 +345,8 @@ func TestGoAPILoadOwnModule(t *testing.T) {
 	for _, dir := range goModules {
 		writeFile(t, filepath.Join(root, dir, "dep", "go.mod"), "module example.com/dep\n\ngo 1.27.0\n")
 		writeFile(t, filepath.Join(root, dir, "dep", "dep.go"), "package dep\n\nconst Name = \""+dir+"\"\n")
-		want = append(want, path.Join(modulePath, dir)+".Name const untyped string = \""+dir+"\"")
+		pkgPath := path.Join(modulePath, dir)
+		want = append(want, pkgPath+" package p", pkgPath+".Name const untyped string = \""+dir+"\"")
 	}
 	got, err := GoAPI(root, "")
 	if err != nil {
