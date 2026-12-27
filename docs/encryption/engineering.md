@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
-Encrypt objects before they reach a backend. Encryption is configured in Go only: no server or CLI setting turns it on. Design and limits: [Encryption Architecture](architecture.md).
+Encrypt objects before they reach a backend. Encryption is configured in Go only: no server or CLI setting turns it on. The flags `--backend-key`, `--source-dek` and `--dest-dek` of `objstore replication add` only write a key ID and an enabled layer into the policy. The server sets no encrypter factory, so it stores that data unencrypted. Design and limits: [Encryption Architecture](architecture.md).
 
 ## Interfaces to implement
 
@@ -24,7 +24,7 @@ type EncrypterFactory interface {
 }
 ```
 
-`examples/encryption/kms_adapter.go` is a reference implementation of both with AES-256-GCM from the Go standard library. It holds each object in memory while encrypting or decrypting it, and its keys are random and are lost when the process ends. Load your own keys before you store data you want to keep.
+`examples/encryption/kms_adapter.go` is a reference implementation of both with AES-256-GCM from the Go standard library. It holds each object in memory while encrypting or decrypting it, and its keys are random and are lost when the process ends. Load your own keys before you store data you want to keep. Its `Encrypt` returns a reader without `io.Seeker` and its `Decrypt` does not close the ciphertext reader, so change both before you use it with `s3` or at rest: see [Requirements](#requirements-for-an-implementation).
 
 ## Wrap a backend
 
@@ -52,7 +52,7 @@ store := local.New().(*local.Local)
 store.SetAtRestEncrypterFactory(encrypterFactory)
 ```
 
-At-rest encryption works with buckets and multipart uploads. The wrapper does not offer either.
+At-rest encryption works with buckets and multipart uploads. The wrapper does not offer either. Set the factory before you open a bucket: a bucket store that is already open keeps the factory it was opened with, and without one it stores objects unencrypted.
 
 ## Existing plaintext objects
 
@@ -79,7 +79,7 @@ These steps apply to the encrypting wrapper on a backend that stores the metadat
 - Use an authenticated mode, such as AES-256-GCM.
 - Use a fresh nonce for every object.
 - Make both types safe for concurrent use.
-- For the `s3` backend, return a reader from `Encrypt` that also implements `io.Seeker`. Any other reader is sent without a `Content-Length` header, which S3 services can refuse.
+- For the `s3` backend, return a reader from `Encrypt` that also implements `io.Seeker`. For any other reader the request is signed with the hash of an empty body, and most readers are also sent without a `Content-Length` header. S3 services can refuse either.
 - For at-rest encryption, closing the reader that `Decrypt` returns must also close the ciphertext reader if it is an `io.Closer`. The `local` backend does not close the file itself.
 - `GetEncrypter` returns an error for an unknown key ID. It does not fall back to another key.
 - Keep key material in [protected memory](../protected-memory/architecture.md).
