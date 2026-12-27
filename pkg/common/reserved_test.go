@@ -28,7 +28,8 @@ func TestPolicyFileName(t *testing.T) {
 	accepted := map[string]string{
 		"":                                        common.LifecyclePolicyFile,
 		common.LifecyclePolicyFile:                common.LifecyclePolicyFile,
-		"./.Lifecycle-Policies.json":              ".Lifecycle-Policies.json",
+		"./.Lifecycle-Policies.json":              common.LifecyclePolicyFile,
+		".tmp-lifecycle/.LIFECYCLE-policies.json": common.LifecyclePolicyFile,
 		"policies.json":                           ".tmp-lifecycle/policies.json",
 		"./conf//policies.json":                   ".tmp-lifecycle/conf/policies.json",
 		`conf\policies.json`:                      ".tmp-lifecycle/conf/policies.json",

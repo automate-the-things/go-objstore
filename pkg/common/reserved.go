@@ -54,7 +54,8 @@ const (
 
 // PolicyFileName returns the name of the lifecycle policy file for setting:
 // slash-separated and relative to the store's root. An empty setting names
-// LifecyclePolicyFile, which every instance reserves. Any other name is
+// LifecyclePolicyFile, which every instance reserves, and so does that name in
+// any letter case. Any other name is
 // cleaned of empty and "." segments and put below ".tmp-lifecycle", which
 // every instance reserves too: "conf/p.json" names
 // ".tmp-lifecycle/conf/p.json". A result with a "/" is always that directory
@@ -98,7 +99,10 @@ func PolicyFileName(setting string) (string, error) {
 		return refuse("is a name the store keeps for another file")
 	}
 	if SameKey(name, LifecyclePolicyFile) {
-		return name, nil
+		// One spelling, so every process opens and locks the same file where
+		// letter case counts. NewPersistentLifecycleManager refuses a store
+		// that still holds the file under another one.
+		return LifecyclePolicyFile, nil
 	}
 	return policyDir + "/" + name, nil
 }
