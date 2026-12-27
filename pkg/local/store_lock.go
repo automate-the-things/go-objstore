@@ -219,17 +219,19 @@ func (l *Local) lockToPublish(ctx context.Context, key string) (release func(), 
 
 // removeStoreLock removes the files the store in dir, a directory below root,
 // keeps for itself, so the directory can be removed: the archive ID file, the
-// publication lock files, and the archive lock and store lock files. It holds
-// the exclusive lock of the last two, the archive lock's taken first, and does
-// not wait for them: a lock someone holds means the store is in use, none of
-// the files is removed, and the error wraps common.ErrUnavailable. A store that
-// waited for a removed file notices, and locks the file that has the name by
-// then. The publication locks have no holder then, and go before the store
-// lock file does.
+// publication lock files, the archive lock and store lock files, and the lock
+// files of its policy files, whose names in dir are policyLocks. It holds the
+// exclusive lock of the archive, of the store and of the policy files, taken in
+// that order, and does not wait for them: a lock someone holds means the store
+// is in use, none of the files is removed, and the error wraps
+// common.ErrUnavailable. A store that waited for a removed file notices, and
+// locks the file that has the name by then. The publication locks have no
+// holder then, and go before the store lock file does.
 //
-// A directory that holds anything else keeps all of them: it cannot be
-// removed, and the store in it goes on archiving under the prefix it has.
-func removeStoreLock(root *os.Root, dir string) error {
+// A directory that holds anything else, such as a policy file, keeps all of
+// them: it cannot be removed, and the store in it goes on archiving under the
+// prefix it has.
+func removeStoreLock(root *os.Root, dir string, policyLocks []string) error {
 	var names []string
 	var releases []func()
 	defer func() {
@@ -237,11 +239,14 @@ func removeStoreLock(root *os.Root, dir string) error {
 			release()
 		}
 	}()
-	for _, lockName := range []string{archiveLockName, common.StoreLockName} {
+	for _, lockName := range append([]string{archiveLockName, common.StoreLockName}, policyLocks...) {
 		name := filepath.Join(dir, lockName)
 		release, err := lockToRemove(root, name)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
+		}
+		if errors.Is(err, common.ErrUnavailable) {
+			return fmt.Errorf("%w: the store in %q is in use", common.ErrUnavailable, dir)
 		}
 		if err != nil {
 			return err
@@ -249,21 +254,16 @@ func removeStoreLock(root *os.Root, dir string) error {
 		names = append(names, name)
 		releases = append(releases, release)
 	}
-	unlocked := []string{archiveIDName}
+	unlocked := []string{filepath.Join(dir, archiveIDName)}
 	for n := range uint32(publishLocks) {
-		unlocked = append(unlocked, publishLockName(n))
+		unlocked = append(unlocked, filepath.Join(dir, publishLockName(n)))
 	}
-	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
-	if err != nil {
+	own, err := holdsOnly(root, dir, append(slices.Clone(names), unlocked...))
+	if err != nil || !own {
 		return err
 	}
-	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
-		return !slices.Contains(unlocked, e.Name()) && !slices.Contains(names, filepath.Join(dir, e.Name()))
-	}) {
-		return nil
-	}
 	for _, name := range unlocked {
-		if err := root.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := root.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 	}
@@ -273,6 +273,23 @@ func removeStoreLock(root *os.Root, dir string) error {
 		}
 	}
 	return nil
+}
+
+// holdsOnly reports whether every file below dir, at any depth, is one of
+// names. All names are relative to root.
+func holdsOnly(root *os.Root, dir string, names []string) (bool, error) {
+	own := true
+	err := fs.WalkDir(root.FS(), filepath.ToSlash(dir), func(path string, e fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !e.IsDir() && !slices.Contains(names, filepath.FromSlash(path)) {
+			own = false
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return own, err
 }
 
 // lockToRemove makes one attempt to lock the file name below root exclusively.
@@ -296,7 +313,7 @@ func lockToRemove(root *os.Root, name string) (release func(), err error) {
 		locked, err = isNamedFile(root, name, file)
 	}
 	if err == nil && !locked {
-		err = fmt.Errorf("%w: the store in %q is in use", common.ErrUnavailable, filepath.Dir(name))
+		err = fmt.Errorf("%w: %q is locked", common.ErrUnavailable, name)
 	}
 	if err != nil {
 		_ = file.Close()
