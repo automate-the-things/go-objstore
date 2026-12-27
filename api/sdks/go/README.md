@@ -305,7 +305,7 @@ fmt.Printf("Processed %d objects\n", result.ObjectsProcessed)
 err = client.RemovePolicy(ctx, "delete-old-logs")
 ```
 
-A policy with the action `archive` also needs `DestinationType` and `DestinationSettings`. The Unix client does not send them, so add such a policy over another protocol. Only gRPC returns `DestinationSettings` from `GetPolicies`; QUIC and Unix do not return `DestinationType` either.
+A policy with the action `archive` also needs `DestinationType` and `DestinationSettings`. The Unix client does not send them, so add such a policy over another protocol. `GetPolicies` returns only the ID, prefix, retention and action over every protocol: the server does not send back `DestinationType` or `DestinationSettings`.
 
 ### Replication
 
@@ -534,6 +534,12 @@ if streamer, ok := client.(objstore.Streamer); ok {
 Over gRPC, `GetStream` returns `nil` metadata. Call `GetMetadata` for it. A server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
 
 Over gRPC, `PutStream` ignores the size. If the server does not know the streaming call, the client reads the whole body into memory and sends it with `Put`.
+
+The tagged version `v0.9.0-alpha`, which `go get` selects by default, is older than the streaming call. Its gRPC `PutStream` always reads the whole body into memory and sends it with `Put`, so the object must also fit the server's message limit. For the behaviour described here, name a newer revision, a branch or a commit:
+
+```bash
+go get github.com/jeremyhahn/go-objstore/api/sdks/go@main
+```
 
 `RequestTimeout` covers the whole transfer of a REST or QUIC stream. Over REST the default is 30 seconds, so raise it for large objects.
 
