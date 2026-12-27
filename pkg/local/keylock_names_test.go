@@ -18,7 +18,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,13 +28,34 @@ import (
 )
 
 const (
-	composedKey   = "logs/caf\u00e9"  // e with acute accent as one character
-	decomposedKey = "logs/cafe\u0301" // e and a combining acute accent
+	composedKey   = "logs/caf\u00e9"   // e with acute accent as one character
+	decomposedKey = "logs/cafe\u0301"  // e and a combining acute accent
+	sharpKey      = "logs/stra\u00dfe" // sharp s, which some file systems take for ss
+	plainKey      = "logs/strasse"
 )
 
-// TestLockName_EqualNamesShareALock: spellings that a file system may take for
-// one name have one key lock and one publication lock file.
-func TestLockName_EqualNamesShareALock(t *testing.T) {
+// wantWait fails the test unless the writer of key waits while that of held
+// writes.
+func wantWait(t *testing.T, held, key string) {
+	t.Helper()
+	var k keyLocks
+	defer k.lock(held)()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := k.lockCtx(ctx, key); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("lockCtx(%+q) while %+q is locked = %v, want DeadlineExceeded", key, held, err)
+	}
+}
+
+// TestLocks_EqualNamesExcludeEachOther: the writers of two spellings that a file
+// system may take for one name wait for each other, in one Local and by the
+// publication lock files.
+func TestLocks_EqualNamesExcludeEachOther(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
 	for name, keys := range map[string][2]string{
 		"composed and decomposed":             {composedKey, decomposedKey},
 		"in a directory":                      {"caf\u00e9/a", "cafe\u0301/a"},
@@ -42,29 +65,100 @@ func TestLockName_EqualNamesShareALock(t *testing.T) {
 		"one character for another":           {"\u2126", "\u03a9"},
 		"Kelvin sign":                         {"\u212a", "k"},
 		"long s":                              {"\u017f", "S"},
+		"sharp s and ASCII":                   {sharpKey, plainKey},
+		"ligature and ASCII":                  {"logs/\ufb01le", "logs/file"},
+		"full width and ASCII":                {"\uff41", "a"},
+		"ignored character and ASCII":         {"lo\u200dgs", "logs"},
+		"not UTF-8 and ASCII":                 {"logs/a\xff", "logs/a"},
 		"ASCII with another case (no change)": {"Logs/A", "logs/a"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if one, two := lockName(keys[0]), lockName(keys[1]); one != two {
-				t.Errorf("lock names of %+q and %+q = %q and %q, want equal", keys[0], keys[1], one, two)
-			}
-			if one, two := publishLockOf(keys[0]), publishLockOf(keys[1]); one != two {
-				t.Errorf("publication locks of %+q and %+q = %s and %s, want one", keys[0], keys[1], one, two)
+			wantWait(t, keys[0], keys[1])
+			wantWait(t, keys[1], keys[0])
+			two := publishLocksFor(root, keys[1])
+			if !slices.ContainsFunc(publishLocksFor(root, keys[0]), func(lock string) bool { return slices.Contains(two, lock) }) {
+				t.Errorf("%+q and %+q have no publication lock in common", keys[0], keys[1])
 			}
 		})
 	}
 }
 
-// TestLockName_OtherASCIIKeysKeepTheirOwnLock: only keys that may be one name
-// share a lock.
-func TestLockName_OtherASCIIKeysKeepTheirOwnLock(t *testing.T) {
-	names := map[string]string{}
-	for _, key := range []string{"logs/a", "logs/b", "logs", "a", composedKey} {
-		name := lockName(key)
-		if other, taken := names[name]; taken {
-			t.Errorf("%+q and %+q share the lock name %q", key, other, name)
+// TestPublishLocksFor_Order: a key with a byte outside ASCII takes every
+// publication lock in ascending order, whatever the key is, and an ASCII key its
+// own one.
+func TestPublishLocksFor_Order(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	var all []string
+	for n := range uint32(publishLocks) {
+		all = append(all, publishLockName(n))
+	}
+	if !slices.IsSorted(all) {
+		t.Fatalf("the lock names %v are not in ascending order", all)
+	}
+	for _, key := range []string{composedKey, decomposedKey, sharpKey, "\u212a", "\xff", "caf\u00e9/a"} {
+		if got := publishLocksFor(root, key); !slices.Equal(got, all) {
+			t.Errorf("publication locks of %+q = %v, want all in ascending order", key, got)
 		}
-		names[name] = key
+	}
+	for _, key := range []string{plainKey, "logs/a"} {
+		if got := publishLocksFor(root, key); !slices.Equal(got, []string{publishLockOf(key)}) {
+			t.Errorf("publication locks of %q = %v, want only its own", key, got)
+		}
+	}
+}
+
+// TestKeyLocks_OtherASCIIKeysGoOn: the writers of two ASCII keys that are not one
+// name do not wait for each other.
+func TestKeyLocks_OtherASCIIKeysGoOn(t *testing.T) {
+	var k keyLocks
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	for _, key := range []string{"logs/a", "logs/b", "logs", "a", plainKey} {
+		unlock, err := k.lockCtx(ctx, key)
+		if err != nil {
+			t.Fatalf("lockCtx(%q) while only other keys are locked: %v", key, err)
+		}
+		defer unlock()
+	}
+}
+
+// TestPut_WritersOfAllSpellingsFinish: writers of keys that take every
+// publication lock and of keys that take one, in two stores on one directory, do
+// not block one another, and none fails.
+func TestPut_WritersOfAllSpellingsFinish(t *testing.T) {
+	// A slow machine must not end a wait that would have had its turn.
+	old := storeLockWait
+	storeLockWait = time.Minute
+	defer func() { storeLockWait = old }()
+	dir := t.TempDir()
+	var writers sync.WaitGroup
+	for range 2 {
+		l := new(Local)
+		if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		for _, key := range []string{sharpKey, plainKey, composedKey, decomposedKey} {
+			writers.Go(func() {
+				for range 25 {
+					if err := l.PutWithMetadata(t.Context(), key, strings.NewReader("x"), nil); err != nil {
+						t.Errorf("Put of %+q: %v", key, err)
+						return
+					}
+				}
+			})
+		}
+	}
+	done := make(chan struct{})
+	go func() { writers.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Minute):
+		t.Fatal("the writers block one another")
 	}
 }
 
