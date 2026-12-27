@@ -50,9 +50,6 @@ type LineDiff struct {
 	Required []string
 	// Added holds every other new line.
 	Added []string
-	// Ended holds the field orders that no longer matter: the struct has an
-	// unexported field now, so no other package can depend on the order.
-	Ended []string
 }
 
 // Incompatible reports whether the difference can break a user of the surface.
@@ -61,7 +58,7 @@ func (d LineDiff) Incompatible() bool {
 }
 
 // Empty reports whether the two lists are equal.
-func (d LineDiff) Empty() bool { return !d.Incompatible() && len(d.Added)+len(d.Ended) == 0 }
+func (d LineDiff) Empty() bool { return !d.Incompatible() && len(d.Added) == 0 }
 
 // String lists the lines of the difference, one per line.
 func (d LineDiff) String() string {
@@ -74,7 +71,6 @@ func (d LineDiff) String() string {
 		{"+ changed to:              ", d.Changed},
 		{"+ added and required:      ", d.Required},
 		{"+ added (compatible):      ", d.Added},
-		{"- ended (compatible):      ", d.Ended},
 	} {
 		for _, line := range part.lines {
 			b.WriteString(part.mark + line + "\n")
@@ -84,20 +80,12 @@ func (d LineDiff) String() string {
 }
 
 // CompareLines compares two lists, each a set of lines. A flag or an argument
-// that is no longer required is a compatible change, and so is a new field
-// between the others of a struct: a literal without field names stops
-// compiling, which is no silent exchange of values.
+// that is no longer required is a compatible change. The fields of a struct
+// with only exported fields are one line, so any change to their number or
+// order is incompatible: a literal without field names would stop compiling.
 func CompareLines(old, current []string) LineDiff {
 	oldLines, currentLines := lineSet(old), lineSet(current)
 	var d LineDiff
-	orders := map[string][]string{}
-	symbols := map[string]bool{}
-	for _, line := range current {
-		symbols[symbolOf(line)] = true
-		if kindOf(line) == kindFieldOrder {
-			orders[symbolOf(line)] = fieldOrder(line)
-		}
-	}
 	removed := map[string]bool{}
 	parents := map[string]bool{}
 	for _, line := range old {
@@ -105,16 +93,6 @@ func CompareLines(old, current []string) LineDiff {
 		parents[symbol] = true
 		if currentLines[line] || currentLines[optional(line)] {
 			continue
-		}
-		if kindOf(line) == kindFieldOrder && symbols[symbol] {
-			order, listed := orders[symbol]
-			if !listed {
-				d.Ended = append(d.Ended, line)
-				continue
-			}
-			if isSubsequence(fieldOrder(line), order) {
-				continue // the new line is in Added
-			}
 		}
 		d.Removed = append(d.Removed, line)
 		removed[symbol] = true
@@ -131,7 +109,7 @@ func CompareLines(old, current []string) LineDiff {
 			d.Added = append(d.Added, line)
 		}
 	}
-	for _, lines := range [][]string{d.Removed, d.Changed, d.Required, d.Added, d.Ended} {
+	for _, lines := range [][]string{d.Removed, d.Changed, d.Required, d.Added} {
 		slices.Sort(lines)
 	}
 	return d
@@ -154,12 +132,6 @@ func kindOf(line string) string {
 	_, rest, _ := strings.Cut(line, " ")
 	kind, _, _ := strings.Cut(rest, " ")
 	return kind
-}
-
-// fieldOrder returns the fields that a line of the kind kindFieldOrder lists.
-func fieldOrder(line string) []string {
-	_, fields, _ := strings.Cut(line, " "+kindFieldOrder+" ")
-	return strings.Split(fields, fieldSeparator)
 }
 
 // isSubsequence reports whether all has the elements of part in the same

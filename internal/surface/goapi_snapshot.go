@@ -236,7 +236,7 @@ func (s *snapshot) addType(named *types.Named) {
 			s.add(symbol, "comparable")
 		}
 		s.addFields(symbol, named, u, map[*types.Struct]bool{})
-		if order := positional(u); len(order) > 1 {
+		if order := positional(u); len(order) > 0 {
 			s.add(symbol, "%s %s", kindFieldOrder, strings.Join(order, fieldSeparator))
 		}
 	default:
