@@ -1,0 +1,118 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build awss3
+
+package s3
+
+import (
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+
+	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/service/s3"
+)
+
+// sendBack is a policy as a client returns it: the ProviderOnly mark is on no
+// wire message.
+func sendBack(p common.LifecyclePolicy) common.LifecyclePolicy {
+	p.ProviderOnly = false
+	return p
+}
+
+func asJSON(t *testing.T, v any) string {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// TestS3_AddPolicy_KeepsProviderOnlyRule: a listed rule that a policy does not
+// state in full stays as it is when a client sends the policy back.
+func TestS3_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
+	logs := &s3.LifecycleRuleFilter{Prefix: aws.String("logs/")}
+	days := &s3.LifecycleExpiration{Days: aws.Int64(365)}
+	move := func(class string) []*s3.Transition {
+		return []*s3.Transition{{Days: aws.Int64(30), StorageClass: aws.String(class)}}
+	}
+	tests := []struct {
+		name         string
+		rule         s3.LifecycleRule
+		providerOnly bool
+	}{
+		{"delete", s3.LifecycleRule{Filter: logs, Expiration: days}, false},
+		{"archive", s3.LifecycleRule{Filter: logs, Transitions: move("GLACIER")}, false},
+		{"tag", s3.LifecycleRule{Expiration: days, Filter: &s3.LifecycleRuleFilter{
+			Tag: &s3.Tag{Key: aws.String("tier"), Value: aws.String("tmp")}}}, true},
+		{"archive then delete", s3.LifecycleRule{Filter: logs, Expiration: days, Transitions: move("GLACIER")}, true},
+		{"another storage class", s3.LifecycleRule{Filter: logs, Transitions: move("STANDARD_IA")}, true},
+		{"two transitions", s3.LifecycleRule{Filter: logs, Transitions: append(move("GLACIER"), move("DEEP_ARCHIVE")...)}, true},
+		{"old versions", s3.LifecycleRule{Filter: logs, Expiration: days,
+			NoncurrentVersionExpiration: &s3.NoncurrentVersionExpiration{NoncurrentDays: aws.Int64(7)}}, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rule := tt.rule
+			rule.ID, rule.Status = aws.String("r"), aws.String("Enabled")
+			svc := &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{Rules: []*s3.LifecycleRule{&rule}}}
+			store := &S3{bucket: "b", svc: svc}
+			before := asJSON(t, svc.lifecycleConfig.Rules)
+			policies, err := store.GetPolicies()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(policies) != 1 || policies[0].ProviderOnly != tt.providerOnly {
+				t.Fatalf("policies = %+v, want one with ProviderOnly = %v", policies, tt.providerOnly)
+			}
+			err = store.AddPolicy(sendBack(policies[0]))
+			if !tt.providerOnly {
+				if err != nil {
+					t.Fatalf("AddPolicy error = %v, want the rule replaced", err)
+				}
+				if n := len(svc.lifecycleConfig.Rules); n != 1 {
+					t.Errorf("%d rules after the replacement, want 1", n)
+				}
+				return
+			}
+			if !errors.Is(err, common.ErrProviderOnlyPolicy) {
+				t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
+			}
+			if after := asJSON(t, svc.lifecycleConfig.Rules); after != before {
+				t.Errorf("rules = %s, want them unchanged: %s", after, before)
+			}
+		})
+	}
+}
+
+// TestS3_AddPolicy_KeepsUnlistedRule: a rule that GetPolicies leaves out is
+// not replaced by a policy with its ID.
+func TestS3_AddPolicy_KeepsUnlistedRule(t *testing.T) {
+	svc := &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{Rules: []*s3.LifecycleRule{{
+		ID: aws.String("r"), Status: aws.String("Disabled"), Prefix: aws.String("logs/"),
+		Expiration: &s3.LifecycleExpiration{Days: aws.Int64(7)},
+	}}}}
+	before := asJSON(t, svc.lifecycleConfig.Rules)
+	err := (&S3{bucket: "b", svc: svc}).AddPolicy(common.LifecyclePolicy{ID: "r", Retention: 24 * time.Hour, Action: "delete"})
+	if !errors.Is(err, common.ErrProviderOnlyPolicy) {
+		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
+	}
+	if after := asJSON(t, svc.lifecycleConfig.Rules); after != before {
+		t.Errorf("rules = %s, want them unchanged: %s", after, before)
+	}
+}
