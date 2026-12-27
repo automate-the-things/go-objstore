@@ -234,7 +234,7 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
-	if err := policy.ValidateWritable(); err != nil {
+	if err := policy.ValidateRetention(); err != nil {
 		return err
 	}
 
@@ -261,7 +261,7 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 				continue
 			}
 			// The new rule would lose what a policy does not hold.
-			if current, ok := rulePolicy(rule); !ok || current.ProviderOnly {
+			if _, whole, _ := rulePolicy(rule); !whole {
 				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
 			}
 		}
@@ -361,6 +361,14 @@ func (s *S3) RemovePolicy(id string) error {
 
 // GetPolicies returns all lifecycle policies by fetching S3 bucket lifecycle rules.
 func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
+	policies, _, err := s.LifecycleRules()
+	return policies, err
+}
+
+// LifecycleRules returns what GetPolicies does, and the IDs of the enabled
+// rules only S3 can apply: those a policy does not state in full, and those
+// with no action a policy can name, which are not among the policies.
+func (s *S3) LifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
 	s.policiesMutex.RLock()
 	defer s.policiesMutex.RUnlock()
 
@@ -372,31 +380,43 @@ func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
 	if err != nil {
 		// If no lifecycle configuration exists, return empty list
 		if isNoSuchLifecycleConfiguration(err) {
-			return []common.LifecyclePolicy{}, nil
+			return []common.LifecyclePolicy{}, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Convert S3 lifecycle rules to common.LifecyclePolicy
-	policies := make([]common.LifecyclePolicy, 0, len(lifecycleConfig.Rules))
+	policies = make([]common.LifecyclePolicy, 0, len(lifecycleConfig.Rules))
 	for _, rule := range lifecycleConfig.Rules {
-		if policy, ok := rulePolicy(rule); ok {
+		policy, whole, ok := rulePolicy(rule)
+		if ok {
 			policies = append(policies, policy)
+		}
+		if !whole && aws.StringValue(rule.Status) == s3.ExpirationStatusEnabled {
+			id := aws.StringValue(rule.ID)
+			if id == "" {
+				id = ruleWithoutID
+			}
+			providerOnly = append(providerOnly, id)
 		}
 	}
 
-	return policies, nil
+	return policies, providerOnly, nil
 }
 
-// rulePolicy returns the lifecycle policy of a rule, and false for a rule that
-// is not enabled or has no action a policy can name. The policy is ProviderOnly
-// when AddPolicy would not write the same rule for it.
-func rulePolicy(rule *s3.LifecycleRule) (common.LifecyclePolicy, bool) {
+// ruleWithoutID stands for the ID of a rule that has none.
+const ruleWithoutID = "(rule without an ID)"
+
+// rulePolicy returns the lifecycle policy of a rule. ok is false for a rule
+// that is not enabled, has no ID or has no action a policy can name. whole
+// tells whether the policy states the rule in full, so that AddPolicy would
+// write the same rule for it.
+func rulePolicy(rule *s3.LifecycleRule) (policy common.LifecyclePolicy, whole, ok bool) {
 	if rule.ID == nil || aws.StringValue(rule.Status) != s3.ExpirationStatusEnabled {
-		return common.LifecyclePolicy{}, false
+		return common.LifecyclePolicy{}, false, false
 	}
-	prefix, whole := rulePrefix(rule)
-	policy := common.LifecyclePolicy{ID: *rule.ID, Prefix: prefix}
+	prefix, onlyPrefix := rulePrefix(rule)
+	policy = common.LifecyclePolicy{ID: *rule.ID, Prefix: prefix}
 
 	// rest loses each part the policy holds. What is left, such as a second
 	// action or another storage class, is what the policy does not state.
@@ -427,12 +447,11 @@ func rulePolicy(rule *s3.LifecycleRule) (common.LifecyclePolicy, bool) {
 			rest.Transitions = nil
 		}
 	default:
-		return common.LifecyclePolicy{}, false
+		return common.LifecyclePolicy{}, false, false
 	}
 	var err error
 	policy.Retention, err = lifecycle.RetentionFromDays(days)
-	policy.ProviderOnly = err != nil || !whole || !reflect.ValueOf(rest).IsZero()
-	return policy, true
+	return policy, err == nil && onlyPrefix && reflect.ValueOf(rest).IsZero(), true
 }
 
 // rulePrefix returns the prefix of a lifecycle rule and whether that prefix is

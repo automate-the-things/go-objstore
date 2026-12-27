@@ -23,7 +23,9 @@ import (
 var (
 	ErrInvalidPolicy         = ErrPolicyNil // Alias for backward compatibility
 	ErrLifecycleNotSupported = ErrInvalidLifecycleManagerType
-	// ErrProviderOnlyPolicy is returned by AddPolicy for a ProviderOnly policy.
+	// ErrProviderOnlyPolicy is returned by AddPolicy for the ID of a rule that
+	// a policy does not state in full: the new rule would lose the rest of it
+	// and match more objects.
 	ErrProviderOnlyPolicy = fmt.Errorf("%w: only the storage provider can apply this lifecycle policy", ErrInvalidArgument)
 )
 
@@ -42,11 +44,6 @@ type LifecyclePolicy struct {
 	// Destination specifies where to archive to when Action=="archive".
 	// For non-archive actions, this is ignored.
 	Destination Archiver
-	// ProviderOnly marks a provider's own rule that the fields above do not
-	// state in full: it has further conditions, or an age they cannot hold.
-	// They match more objects than the rule does, so only the provider may
-	// apply it, and EnforceablePolicies leaves it out.
-	ProviderOnly bool `json:"-"`
 }
 
 // ValidateRetention returns ErrInvalidRetention when the policy's retention is
@@ -59,21 +56,15 @@ func (p *LifecyclePolicy) ValidateRetention() error {
 }
 
 // ValidateWritable returns the error AddPolicy gives for a policy no backend
-// may store: ErrProviderOnlyPolicy for a ProviderOnly one, since the stored
-// rule would lose the conditions behind the mark and match more objects, and
-// otherwise that of ValidateRetention.
+// may store, which is that of ValidateRetention.
 func (p *LifecyclePolicy) ValidateWritable() error {
-	if p.ProviderOnly {
-		return fmt.Errorf("%w: %q", ErrProviderOnlyPolicy, p.ID)
-	}
 	return p.ValidateRetention()
 }
 
 // sameRule reports whether p and o act on the same objects at the same age in
 // the same way. The Destination is not compared.
 func (p *LifecyclePolicy) sameRule(o *LifecyclePolicy) bool {
-	return p.ID == o.ID && p.Prefix == o.Prefix && p.Retention == o.Retention &&
-		p.Action == o.Action && p.ProviderOnly == o.ProviderOnly
+	return p.ID == o.ID && p.Prefix == o.Prefix && p.Retention == o.Retention && p.Action == o.Action
 }
 
 // CurrentPolicy looks policy up in what the manager holds now. It returns the
@@ -107,16 +98,10 @@ func PoliciesToEnforce(manager LifecycleManager) ([]LifecyclePolicy, error) {
 // EnforceablePolicies returns the policies an expiry pass may apply. AddPolicy
 // refuses a policy without a positive retention, but a policy file written
 // earlier or by hand can still hold one: it is left out, and an error with its
-// ID is logged. A ProviderOnly policy is left out with a warning.
+// ID is logged.
 func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []LifecyclePolicy {
 	valid := make([]LifecyclePolicy, 0, len(policies))
 	for i := range policies {
-		if policies[i].ProviderOnly {
-			slog.WarnContext(ctx, "Lifecycle policy left to the storage provider",
-				slog.String("policy_id", policies[i].ID),
-				slog.String("reason", "the rule has conditions a lifecycle policy does not hold"))
-			continue
-		}
 		if err := policies[i].ValidateRetention(); err != nil {
 			slog.ErrorContext(ctx, "Lifecycle policy skipped",
 				slog.String("policy_id", policies[i].ID), slog.Any("error", err))
@@ -125,6 +110,19 @@ func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []Life
 		valid = append(valid, policies[i])
 	}
 	return valid
+}
+
+// LifecycleRules returns the rules of the wrapped storage, and those of them
+// only its provider can apply. Encryption changes no rule, so a pass over the
+// wrapper leaves the same rules out.
+func (e *encryptedStorage) LifecycleRules() (policies []LifecyclePolicy, providerOnly []string, err error) {
+	if holder, ok := e.underlying.(interface {
+		LifecycleRules() ([]LifecyclePolicy, []string, error)
+	}); ok {
+		return holder.LifecycleRules()
+	}
+	policies, err = e.underlying.GetPolicies()
+	return policies, nil, err
 }
 
 // LifecycleManager is the interface for managing lifecycle policies.

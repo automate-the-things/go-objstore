@@ -35,9 +35,10 @@ var ErrListingStalled = errors.New("listing did not advance")
 type Rules struct {
 	// Policies are all policies, also those ProviderOnly names.
 	Policies []common.LifecyclePolicy
-	// ProviderOnly holds the IDs of the policies that do not state their rule
-	// in full. They match more objects than the rule does, so a pass does not
-	// apply them and names them in its error.
+	// ProviderOnly holds the IDs of the rules in force that no policy states
+	// in full. A policy with such an ID matches more objects than the rule
+	// does, and a rule that no policy can stand for has none in Policies. A
+	// pass applies none of them and names them in its error.
 	ProviderOnly []string
 }
 
@@ -134,18 +135,18 @@ type pass struct {
 // archive. An ETag is no such condition, since on some backends it names the
 // content only.
 func (p *pass) applicable(ctx context.Context, rules Rules) []common.LifecyclePolicy {
+	p.providerOnly = rules.ProviderOnly
+	for _, id := range rules.ProviderOnly {
+		slog.WarnContext(ctx, "Lifecycle policy left to the storage provider",
+			slog.String("policy_id", id),
+			slog.String("reason", "the rule holds what a lifecycle policy cannot"))
+	}
 	var stated []common.LifecyclePolicy
 	for i := range rules.Policies {
-		id := rules.Policies[i].ID
-		if slices.Contains(rules.ProviderOnly, id) {
-			slog.WarnContext(ctx, "Lifecycle policy left to the storage provider",
-				slog.String("policy_id", id),
-				slog.String("reason", "the rule has conditions a lifecycle policy does not hold"))
-			continue
+		if !slices.Contains(rules.ProviderOnly, rules.Policies[i].ID) {
+			stated = append(stated, rules.Policies[i])
 		}
-		stated = append(stated, rules.Policies[i])
 	}
-	p.providerOnly = rules.ProviderOnly
 
 	_, deletes := p.storage.(common.ConditionalDeleter)
 	_, archives := p.storage.(common.ConditionalArchiver)
