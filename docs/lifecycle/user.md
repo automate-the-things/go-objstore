@@ -36,7 +36,7 @@ objstore policy remove cleanup-old-logs
 - With the `local` backend, policies are kept in `.lifecycle-policies.json` in the storage path.
 - `policy apply` with a cloud backend returns an error when the bucket has a policy: the provider applies it.
 - A local `archive` policy needs a CLI built with the `glacier` tag and the `archive-vault-name` setting. `archive-region` is the region of the vault; without it the backend region is used. The destination is not saved with the policy, so a later `policy apply` skips it without an error. Use `objstore archive` instead ([CLI](../cli/cli.md#archive)).
-- `<retention-days>` is a whole number. The CLI does not refuse `0`: the next `policy apply` then acts on every object under the prefix.
+- `<retention-days>` is a whole number. The CLI does not refuse `0`: the next `policy apply` then acts on every object under the prefix. It also ignores what follows the first digits: `0.5` counts as `0`, and `12h` as 12 days.
 - Add `--server` to manage a running server's policies.
 - **To add a policy to a server, also set `--server-protocol grpc` or `quic`.** Over `rest`, the default, the CLI does not send the age. The server stores zero, and the next `policy apply` acts on every object under the prefix ([CLI](../cli/cli.md#policy)).
 - The CLI cannot add an `archive` policy to a server: it does not send a destination.
