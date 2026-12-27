@@ -165,36 +165,44 @@ type unused struct{ Field int }
 	}
 }
 
+// writeModules writes the modules of goModules under root. Each has the source
+// file and the go.mod text after its module line.
+func writeModules(t *testing.T, root, goMod, src string) {
+	t.Helper()
+	for _, dir := range goModules {
+		writeFile(t, filepath.Join(root, dir, "go.mod"), "module "+path.Join(modulePath, dir)+"\n\n"+goMod)
+		writeFile(t, filepath.Join(root, dir, "p.go"), src)
+	}
+}
+
+func writeFile(t *testing.T, name, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestGoAPILoad lists small modules, and proves that a tree that does not
 // load is an error and not a shorter list.
 func TestGoAPILoad(t *testing.T) {
 	const (
-		good    = "package p\n\nimport \"io\"\n\nfunc Copy(r io.Reader) error { _, err := io.ReadAll(r); return err }\n"
-		goodMod = "go 1.27.0\n"
+		good  = "package p\n\nimport \"io\"\n\nfunc Copy(r io.Reader) error { _, err := io.ReadAll(r); return err }\n"
+		goMod = "go 1.27.0\n"
 	)
 	for _, tc := range []struct {
-		name, goLine, src, want string
+		name, src, want string
 	}{
-		{"loads", goodMod, good, ""},
-		{"no go line", "", good, "no go line"},
-		{"syntax error", goodMod, "package p\n\nfunc {\n", "expected"},
-		{"type error", goodMod, "package p\n\nvar V Missing\n", "undefined: Missing"},
-		{"missing module", goodMod, "package p\n\nimport _ \"example.com/missing\"\n", "example.com/missing"},
+		{"loads", good, ""},
+		{"syntax error", "package p\n\nfunc {\n", "expected"},
+		{"type error", "package p\n\nvar V Missing\n", "undefined: Missing"},
+		{"missing module", "package p\n\nimport _ \"example.com/missing\"\n", "example.com/missing"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			for _, dir := range goModules {
-				name := path.Join(modulePath, dir)
-				files := map[string]string{"go.mod": "module " + name + "\n\n" + tc.goLine, "p.go": tc.src}
-				for file, text := range files {
-					if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(filepath.Join(root, dir, file), []byte(text), 0o644); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
+			writeModules(t, root, goMod, tc.src)
 			got, err := GoAPI(root, "")
 			if tc.want != "" {
 				wantErr(t, err, tc.want)
@@ -213,10 +221,42 @@ func TestGoAPILoad(t *testing.T) {
 			}
 		})
 	}
-	if _, err := GoAPI(t.TempDir(), ""); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a directory without a module: got %v, want %v", err, fs.ErrNotExist)
+	for _, dir := range goModules {
+		t.Run("no go.mod in "+dir, func(t *testing.T) {
+			root := t.TempDir()
+			writeModules(t, root, goMod, good)
+			if err := os.Remove(filepath.Join(root, dir, "go.mod")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := GoAPI(root, ""); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("got %v, want %v", err, fs.ErrNotExist)
+			}
+		})
 	}
 	wantErr(t, loadErrors(nil), "no Go packages")
+}
+
+// TestGoAPILoadOwnModule gives each module its own copy of a dependency. That
+// is an error in a workspace, whose module graph also needs modules that no
+// module of the repository downloads alone.
+func TestGoAPILoadOwnModule(t *testing.T) {
+	root := t.TempDir()
+	writeModules(t, root,
+		"go 1.27.0\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n",
+		"package p\n\nimport \"example.com/dep\"\n\nconst Name = dep.Name\n")
+	var want []string
+	for _, dir := range goModules {
+		writeFile(t, filepath.Join(root, dir, "dep", "go.mod"), "module example.com/dep\n\ngo 1.27.0\n")
+		writeFile(t, filepath.Join(root, dir, "dep", "dep.go"), "package dep\n\nconst Name = \""+dir+"\"\n")
+		want = append(want, path.Join(modulePath, dir)+".Name const untyped string = \""+dir+"\"")
+	}
+	got, err := GoAPI(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
 }
 
 func TestGoAPIPublicPackages(t *testing.T) {

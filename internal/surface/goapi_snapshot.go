@@ -22,9 +22,7 @@ import (
 	"go/types"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,9 +53,7 @@ var goModules = []string{".", "api/sdks/go", "backup"}
 //
 // The packages are type-checked from source for linux/amd64 without cgo, so
 // the list is the same on every machine. A dependency that is not in the
-// module cache is downloaded as in any build, and go.sum fixes its content. The
-// modules are loaded once, as one workspace: they replace each other with the
-// directories of this repository, so they share their dependencies.
+// module cache is downloaded as in any build, and go.sum fixes its content.
 func GoAPI(root, version string) ([]string, error) {
 	pkgs, err := loadPackages(root)
 	if err != nil {
@@ -86,58 +82,36 @@ func GoAPIGuard(root string) (Guard, error) {
 	return LineGuard("exported Go API", GoAPIFile, lines), nil
 }
 
-var goLine = regexp.MustCompile(`(?m)^go \S+$`)
-
-func loadPackages(root string) (_ []*packages.Package, err error) {
-	root, err = filepath.Abs(root)
-	if err != nil {
-		return nil, err
+// loadPackages loads the packages of every module, each with its own go.mod
+// alone. A workspace of the modules has a larger module graph than any of them,
+// so it needs modules that "go mod download" in each of them does not fetch.
+func loadPackages(root string) ([]*packages.Package, error) {
+	var all []*packages.Package
+	for _, module := range goModules {
+		dir := filepath.Join(root, module)
+		// Without its go.mod, the directory would count as a part of the
+		// module above it.
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
+			return nil, err
+		}
+		pkgs, err := packages.Load(&packages.Config{
+			Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
+				packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes,
+			Dir: dir,
+			Env: append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off",
+				"GOPACKAGESDRIVER=off"),
+			BuildFlags: []string{"-mod=readonly", "-tags=" + goAPITags},
+			ParseFile:  parseDeclarations,
+		}, "./...")
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+		if err := loadErrors(pkgs); err != nil {
+			return nil, fmt.Errorf("%s: %w", dir, err)
+		}
+		all = append(all, pkgs...)
 	}
-	dir, err := os.MkdirTemp("", "go-api-")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	workspace, patterns, err := workspaceOf(root)
-	if err != nil {
-		return nil, err
-	}
-	workFile := filepath.Join(dir, "go.work")
-	if err := os.WriteFile(workFile, workspace, 0o600); err != nil {
-		return nil, err
-	}
-	pkgs, err := packages.Load(&packages.Config{
-		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-			packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes,
-		Dir: root,
-		Env: append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK="+workFile,
-			"GOPACKAGESDRIVER=off"),
-		BuildFlags: []string{"-mod=readonly", "-tags=" + goAPITags},
-		ParseFile:  parseDeclarations,
-	}, patterns...)
-	if err != nil {
-		return nil, err
-	}
-	return pkgs, loadErrors(pkgs)
-}
-
-// workspaceOf returns a go.work file with the modules under root, and the
-// patterns that match all their packages.
-func workspaceOf(root string) (workspace []byte, patterns []string, err error) {
-	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
-	if err != nil {
-		return nil, nil, err
-	}
-	version := goLine.Find(mod)
-	if version == nil {
-		return nil, nil, fmt.Errorf("%s: %w", root, errNoGoLine)
-	}
-	workspace = append(version, '\n')
-	for _, dir := range goModules {
-		workspace = fmt.Appendf(workspace, "use %q\n", filepath.Join(root, dir))
-		patterns = append(patterns, "./"+path.Join(dir, "..."))
-	}
-	return workspace, patterns, nil
+	return all, nil
 }
 
 // parseDeclarations parses a file without its function bodies, which are no
