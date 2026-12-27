@@ -90,7 +90,8 @@ type Guard struct {
 // set, and otherwise compares it with the committed baseline. Under the freeze
 // both compare it also with the baseline of the main branch, so a change that
 // edits the code and the baseline together is still refused. A version that
-// ends the freeze of a major version on the main branch is refused too.
+// goes back from the one on the main branch is refused too, frozen or not: see
+// checkVersionStep.
 func (g Guard) Run(root string, update bool) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -100,10 +101,8 @@ func (g Guard) Run(root string, update bool) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", versionFile, err)
 	}
-	if !freeze.Frozen {
-		if err := checkNotReopened(root, version, freeze); err != nil {
-			return err
-		}
+	if err := checkVersionStep(root, version, freeze); err != nil {
+		return err
 	}
 	if update {
 		return g.record(root, version, freeze)

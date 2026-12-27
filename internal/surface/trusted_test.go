@@ -185,6 +185,50 @@ func TestFrozenMajorIsNotReopened(t *testing.T) {
 
 // TestReleasedMajorStaysClosed follows the main branch from a release to the
 // next major version, which removes a function, and then moves VERSION back.
+// TestVersionGoesBack moves VERSION in the working tree away from the version
+// on the main branch and changes nothing else, so that only the step between
+// the two versions can be refused.
+func TestVersionGoesBack(t *testing.T) {
+	const run = "m/p.Run func()\n"
+	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	for _, tc := range []struct {
+		main, proposed string
+		back           bool
+	}{
+		{"1.0.1", "1.0.1-alpha", true},
+		{"1.1.0", "1.1.0-alpha.3", true},
+		{"1.0.0", "1.0.0-rc.1", true},
+		{"1.0.0-rc.10", "1.0.0-rc.9", true},
+		{"1.0.0-rc.1", "1.0.0-rc", true},
+		{"1.0.0-rc.1", "1.0.0-rc.0", true},
+		{"1.0.0-rc.x", "1.0.0-rc.1", true},
+		{"1.0.10", "1.0.9", true},
+		{"1.1.0-alpha", "1.0.2", true},
+		{"1.0.1", "1.0.1", false},
+		{"1.0.1", "1.0.2-alpha", false},
+		{"1.0.1", "1.1.0-alpha", false},
+		{"1.0.1", "2.0.0-alpha", false},
+		{"1.0.1-alpha", "1.0.1", false},
+		{"1.0.0-rc.9", "1.0.0-rc.10", false},
+		{"1.0.0-rc.1", "1.0.0-rc.x", false},
+		{"1.0.0-alpha.2", "1.0.0-alpha", false},
+	} {
+		for mode, update := range map[string]bool{"check": false, "update": true} {
+			t.Run(tc.main+" to "+tc.proposed+", "+mode, func(t *testing.T) {
+				root := guardTree(t, tc.main, GoAPIFile, []byte(run))
+				writeFile(t, filepath.Join(root, versionFile), tc.proposed+"\n")
+				err := guard.Run(root, update)
+				if tc.back {
+					wantErr(t, err, "version "+tc.proposed+" goes back to an earlier version")
+					wantErr(t, err, "has version "+tc.main)
+				} else if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+}
+
 func TestReleasedMajorStaysClosed(t *testing.T) {
 	const run, stop = "m/p.Run func()\n", "m/p.Stop func()\n"
 	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
