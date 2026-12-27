@@ -345,7 +345,9 @@ func (e *env) verifyAll(ctx context.Context, cfg *serviceConfig) (*restore.Repor
 		return nil, errors.Join(err, s.close())
 	}
 	rep, err := restore.Verify(ctx, r, restore.VerifyOptions{})
-	if len(rep.Problems) > 0 && !errors.Is(err, restore.ErrRepository) && !errors.Is(err, restore.ErrCanceled) {
+	// A finished check returns its problems joined, a stopped one returns the
+	// single error that ended it. The problems are in the report either way.
+	if _, stopped := err.(*restore.Error); !stopped {
 		err = nil
 	}
 	return rep, errors.Join(err, r.Close(), s.close())

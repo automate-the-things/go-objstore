@@ -514,6 +514,32 @@ func TestServiceVerify(t *testing.T) {
 	}
 }
 
+// TestServiceVerifyStopped has an index listing the verify cannot go on from.
+// The check did not finish, so it failed, and its problem is still logged.
+func TestServiceVerifyStopped(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	h.must(exitOK, h.repo("backup", src)...)
+	h.st.Replace("hosts/a/index/stray", []byte("not an index"))
+	config := strings.Replace(h.serviceConfig(src, `, "verify": {"schedule": {"daily": "10:30"}}`),
+		`"every": "1h"`, `"daily": "23:00"`, 1)
+	code, logs := h.serviceRunWith(config, func(_ int, log *logBuffer) bool {
+		return log.count("verify finished")+log.count("verify failed") > 0
+	}, nil, nil)
+	if code != exitOK {
+		t.Fatalf("service = %d, logs %v", code, logs)
+	}
+	failed, problems := pick(logs, "verify failed"), pick(logs, "verify problem")
+	if len(failed) != 1 || failed[0]["level"] != "ERROR" || len(pick(logs, "verify finished")) != 0 {
+		t.Errorf("a stopped verify: logs %v", logs)
+	}
+	if len(problems) != 1 || problems[0]["object"] != "hosts/a/index/stray" {
+		t.Errorf("problems of a stopped verify = %v", problems)
+	}
+}
+
 // damagePack overwrites one pack of the repository.
 func (h *harness) damagePack() {
 	h.t.Helper()
