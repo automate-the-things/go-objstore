@@ -28,7 +28,7 @@ import (
 )
 
 var (
-	errSDKSourceForm = errors.New("the public API of the SDK cannot be read")
+	errSDKSourceForm = errors.New("the source cannot be read by the guard")
 	errSDKNoGuard    = errors.New("no guard reads the public API of")
 )
 

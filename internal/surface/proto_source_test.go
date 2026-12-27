@@ -70,6 +70,68 @@ func TestCheckProtoSource(t *testing.T) {
 	wantErr(t, CheckProtoSource(t.TempDir()), ProtoSourceFile)
 }
 
+// TestStaleGeneratedCode changes the .proto file and commits its new checksum,
+// but no new generated code. This must fail without protoc.
+func TestStaleGeneratedCode(t *testing.T) {
+	const (
+		stale  = "" // the source is read and differs from the generated code
+		option = "option go_package"
+	)
+	for _, tc := range []struct{ name, old, text, want string }{
+		{"new message", option, "message NotGenerated {}\n" + option, stale},
+		{"new enum", option, "enum NotGenerated { NONE = 0; }\n" + option, stale},
+		{"renamed package", "package objstore.v1;", "package objstore.v2;", stale},
+		{"renamed Go package", "api/proto;objstorepb", "api/proto;objstorev1", stale},
+		{"changed type", "message GetRequest {", "message GetRequest {\n  int64 extra = 9;", stale},
+		{"new nested message", "message GetRequest {", "message GetRequest {\n  message Part { Part next = 1; }", stale},
+		{"new field of a oneof", "oneof payload {", "oneof payload {\n    bytes extra = 9;", stale},
+		{"renamed oneof", "oneof payload {", "oneof content {", stale},
+		{"changed map", "map<string, string> custom", "map<string, bytes> custom", stale},
+		{"changed number", "custom = 6;", "custom = 60;", stale},
+		{"removed RPC", "rpc Exists(ExistsRequest) returns (ExistsResponse);", "", stale},
+		{"changed stream", "returns (stream GetResponse)", "returns (GetResponse)", stale},
+		{"changed response", "returns (ExistsResponse)", "returns (GetResponse)", stale},
+		{"new field of an imported type", "message GetRequest {", "message GetRequest {\n  google.protobuf.Timestamp extra = 9;", stale},
+		{"changed syntax", `"proto3"`, `"proto2"`, stale},
+
+		{"import", option, "import \"other.proto\";\n" + option, "an import"},
+		{"public import", "import \"", "import public \"", "a string"},
+		{"extension", option, "extend GetRequest {}\n" + option, "an item"},
+		{"other option", option, "option java_package = \"a\";\n" + option, "an option"},
+		{"field option", "custom = 6;", "custom = 6 [deprecated = true];", protoField},
+		{"optional field", "message GetRequest {", "message GetRequest {\n  optional int64 extra = 9;", protoField},
+		{"reserved number", "message GetRequest {", "message GetRequest {\n  reserved 9;", protoField},
+		{"message option", "message GetRequest {", "message GetRequest {\n  option deprecated = true;", protoField},
+		{"unknown type", "message GetRequest {", "message GetRequest {\n  Missing extra = 9;", "a type"},
+		{"map without a value", "map<string, string> custom", "map<string> custom", "a map"},
+		{"RPC with options", "returns (ExistsResponse);", "returns (ExistsResponse) {}", "an RPC"},
+		{"syntax without a string", `"proto3"`, "proto3", "a string"},
+		{"string with a wrong escape", `"proto3"`, `"\q"`, "a string"},
+		{"repeated number", "custom = 6;", "custom = 1;", ProtoSourceFile},
+		{"no end", "message GetRequest {", "message GetRequest {{", "has no end"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := protoTree(t)
+			name := filepath.Join(root, ProtoSourceFile)
+			source := readFile(t, name)
+			if !strings.Contains(source, tc.old) {
+				t.Fatalf("%s does not hold %q", ProtoSourceFile, tc.old)
+			}
+			writeFile(t, name, strings.Replace(source, tc.old, tc.text, 1))
+			sum, err := protoSum(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(root, ProtoSumFile), sum)
+			err = CheckProtoSource(root)
+			if errors.Is(err, errNotGenerated) != (tc.want == stale) {
+				t.Fatalf("got %v, want a contract that differs: %v", err, tc.want == stale)
+			}
+			wantErr(t, err, tc.want)
+		})
+	}
+}
+
 func TestRecordProtoSource(t *testing.T) {
 	set, err := ProtoSet()
 	if err != nil {
@@ -120,14 +182,15 @@ func TestRecordProtoSource(t *testing.T) {
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
-			if err := CheckProtoSource(root); (err == nil) != tc.recorded {
+			if err := checkProtoSum(root); (err == nil) != tc.recorded {
 				t.Errorf("after the update: %v, want the checksum recorded: %v", err, tc.recorded)
 			}
 		})
 	}
 }
 
-// TestCompileProto compares the real .proto file with the generated code.
+// TestCompileProto compares the real .proto file with the generated code, as
+// protoc reads it. TestCheckProtoSource does so without protoc.
 func TestCompileProto(t *testing.T) {
 	if _, err := exec.LookPath("protoc"); err != nil {
 		t.Skip("protoc is not installed")
