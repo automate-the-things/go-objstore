@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- gcs: `GetMetadata` returns an error when the attributes of an object cannot be read. It returned empty metadata and no error, so an encrypted object looked like one without a key ID (#248)
+- gcs: `Put` and `PutWithMetadata` publish nothing when the data ends with an error. They stored the part they had read as the complete object (#248)
 - lifecycle: on the local backend a pass removes an object only while its policy is held. A policy that another process removed or changed while the pass waited for a lock could still delete or archive one more object (#248)
 - lifecycle: a manual archive on the local backend acts for the policy that selected the object, and stops when that policy, or its destination, has changed (#248)
 - lifecycle: an archived copy that lost a custom entry whose name starts with `at_rest_encryption_` fails the check, and the object stays. Only the algorithm and the key ID that the store writes itself are left out of the check (#248)

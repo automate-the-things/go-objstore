@@ -278,7 +278,10 @@ func withAuthorization(ctx context.Context, policy *common.HeldPolicy) context.C
 // conditional delete or archive called with ctx is for. It is nil for a call
 // that no pass made.
 func AuthorizedBy(ctx context.Context) *common.HeldPolicy {
-	policy, _ := ctx.Value(authorizationKey{}).(*common.HeldPolicy)
+	policy, ok := ctx.Value(authorizationKey{}).(*common.HeldPolicy)
+	if !ok {
+		return nil
+	}
 	return policy
 }
 

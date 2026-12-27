@@ -29,9 +29,9 @@ import (
 )
 
 // TestApplyPoliciesCommand_LocalFollowsPolicyFile: a second manager on the same
-// policy file changes it after the first delete of a pass. A changed policy
-// acts on no further object, also not by its new rule, and a policy file the
-// pass cannot read stops it, before the next policy too.
+// policy file changes it just before the first delete of a pass. A changed policy
+// acts on no object, that first one included and also not by its new rule, and a
+// policy file the pass cannot read stops it, before the next policy too.
 func TestApplyPoliciesCommand_LocalFollowsPolicyFile(t *testing.T) {
 	expire := func(prefix string, retention time.Duration) common.LifecyclePolicy {
 		return common.LifecyclePolicy{ID: "expire", Prefix: prefix, Retention: retention, Action: "delete"}
@@ -46,21 +46,21 @@ func TestApplyPoliciesCommand_LocalFollowsPolicyFile(t *testing.T) {
 		},
 		"removed": {
 			change: func(_ string, other *local.Local) error { return other.RemovePolicy("expire") },
-			left:   []string{"logs/b", "logs/c"},
+			left:   []string{"logs/a", "logs/b", "logs/c"},
 		},
 		"longer retention": {
 			change: func(_ string, other *local.Local) error { return other.AddPolicy(expire("logs/", time.Hour)) },
-			left:   []string{"logs/b", "logs/c"},
+			left:   []string{"logs/a", "logs/b", "logs/c"},
 		},
 		"narrower prefix": {
 			change: func(_ string, other *local.Local) error { return other.AddPolicy(expire("logs/c", 1)) },
-			left:   []string{"logs/b", "logs/c"},
+			left:   []string{"logs/a", "logs/b", "logs/c"},
 		},
 		"unreadable": {
 			change: func(dir string, _ *local.Local) error {
 				return os.WriteFile(filepath.Join(dir, common.LifecyclePolicyFile), []byte("{"), 0o600)
 			},
-			left:  []string{"logs/b", "logs/c", "tmp/a"},
+			left:  []string{"logs/a", "logs/b", "logs/c", "tmp/a"},
 			fails: true,
 		},
 	} {
@@ -92,8 +92,9 @@ func TestApplyPoliciesCommand_LocalFollowsPolicyFile(t *testing.T) {
 				}
 			}
 			time.Sleep(10 * time.Millisecond)
-			// The change comes with the delete of logs/a, so before the pass looks
-			// at logs/b.
+			// The change comes after the pass chose logs/a and before the store
+			// deletes it. The store reads the policy file again first, so logs/a
+			// stays.
 			store.checked = func(key string) {
 				if key != "logs/a" {
 					return
