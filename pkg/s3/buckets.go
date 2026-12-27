@@ -76,6 +76,7 @@ func (s *S3) requireBucket() error {
 // CreateBucket creates a bucket. The location constraint is the configured
 // region, except in the default region, which takes none.
 func (s *S3) CreateBucket(ctx context.Context, name string) error {
+	s = s.snapshot()
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
 	}
@@ -115,6 +116,7 @@ func (s *S3) CreateBucket(ctx context.Context, name string) error {
 // content, as the interface requires, although the service alone would delete
 // the bucket and orphan the upload.
 func (s *S3) DeleteBucket(ctx context.Context, name string) error {
+	s = s.snapshot()
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
 	}
@@ -151,6 +153,7 @@ func bucketError(err error, name string) error {
 
 // ListBuckets returns the buckets of the account, sorted by name.
 func (s *S3) ListBuckets(ctx context.Context) ([]common.BucketInfo, error) {
+	s = s.snapshot()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -172,6 +175,7 @@ func (s *S3) ListBuckets(ctx context.Context) ([]common.BucketInfo, error) {
 // Bucket returns the Storage bound to the named bucket. It shares this
 // client and its credentials.
 func (s *S3) Bucket(ctx context.Context, name string) (common.Storage, error) {
+	s = s.snapshot()
 	if err := common.ValidateBucketName(name); err != nil {
 		return nil, err
 	}
@@ -181,14 +185,6 @@ func (s *S3) Bucket(ctx context.Context, name string) (common.Storage, error) {
 	if _, err := s.svc.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(name)}); err != nil {
 		return nil, bucketError(err, name)
 	}
-	return &S3{
-		svc:                s.svc,
-		bucket:             name,
-		region:             s.region,
-		multipartExpiry:    s.multipartExpiry,
-		storageClass:       s.storageClass,
-		transitionClass:    s.transitionClass,
-		multipartThreshold: s.multipartThreshold,
-		partSize:           s.partSize,
-	}, nil
+	s.bucket = name
+	return s, nil
 }
