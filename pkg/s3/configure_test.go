@@ -77,7 +77,9 @@ func TestS3_ForcePathStyle_ByEndpoint(t *testing.T) {
 				settings["forcePathStyle"] = tt.pathStyle
 			}
 			s := &S3{}
-			if err := s.Configure(settings, common.Credentials{Key: credHandle(t, "ak"), Secret: credHandle(t, "sk")}); err != nil {
+			// FIPS 140 mode refuses to sign with a short secret.
+			creds := common.Credentials{Key: credHandle(t, "AKIAEXAMPLE"), Secret: credHandle(t, "example-secret-access-key")}
+			if err := s.Configure(settings, creds); err != nil {
 				t.Fatalf("Configure: %v", err)
 			}
 			sent := &addressTransport{}
