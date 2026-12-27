@@ -1,6 +1,6 @@
 # C API Reference
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Complete reference for using go-objstore from C applications.
@@ -21,7 +21,7 @@ This creates:
 - `bin/libobjstore.so` - Shared library
 - `examples/c_client/libobjstore.h` - C header file
 
-The library includes every backend by default. Set `GO_BUILD_TAGS` to build fewer, for example `make lib GO_BUILD_TAGS="local awss3"`. A backend that was left out is reported as unknown.
+The library includes every backend by default. Set `GO_BUILD_TAGS` to build fewer, for example `make lib GO_BUILD_TAGS="local awss3"`. A backend that was left out is reported as `unknown backend type`.
 
 ## Quick Start
 
@@ -55,19 +55,22 @@ ObjstoreFreeString(version);
 #### ObjstoreNewStorage
 
 ```c
-int ObjstoreNewStorage(char* backend, char** keys, char** values, int num_pairs);
+int ObjstoreNewStorage(char* backendType, char** settingsKeys, char** settingsValues,
+                       int settingsCount);
 ```
 
 Creates a new storage backend and returns a handle.
 
 **Parameters:**
-- `backend` - Backend type: "local", "memory", "s3", "gcs" or "azure". The archive-only backends "glacier" and "azurearchive" return an error
-- `keys` - Array of configuration key strings
-- `values` - Array of configuration value strings
-- `num_pairs` - Number of key-value pairs
+- `backendType` - Backend type: "local", "memory", "s3", "gcs" or "azure". The archive-only backends "glacier" and "azurearchive" return an error
+- `settingsKeys` - Array of configuration key strings
+- `settingsValues` - Array of configuration value strings
+- `settingsCount` - Number of key-value pairs. `NULL` arrays with `0` pass no settings, which is enough for "memory"
+
+An unknown setting is ignored without an error.
 
 **Returns:**
-- Handle ID (>= 0) on success
+- Handle ID (>= 1) on success. A handle number is never used again
 - -1 on error (check `ObjstoreGetLastError()`)
 
 **Example:**
@@ -83,16 +86,16 @@ if (handle < 0) {
 ```
 
 A key such as `accessKey`, `secretKey`, `accountKey`, `sasToken` or
-`sessionToken` in `keys` is refused. Use `ObjstoreNewStorageWithCredentials`
+`sessionToken` in `settingsKeys` is refused. Use `ObjstoreNewStorageWithCredentials`
 to pass a credential.
 
 #### ObjstoreNewStorageWithCredentials
 
 ```c
-int ObjstoreNewStorageWithCredentials(char* backend, char** keys, char** values,
-                                      int num_pairs,
-                                      char* key, int key_len,
-                                      char* secret, int secret_len);
+int ObjstoreNewStorageWithCredentials(char* backendType, char** settingsKeys,
+                                      char** settingsValues, int settingsCount,
+                                      char* key, int keyLen,
+                                      char* secret, int secretLen);
 ```
 
 Like `ObjstoreNewStorage`, and additionally takes a credential as two byte
@@ -102,9 +105,9 @@ backend from the handle, destroys the handle and zeroizes its own copy before
 it returns.
 
 **Parameters:**
-- `backend`, `keys`, `values`, `num_pairs` - as for `ObjstoreNewStorage`
-- `key`, `key_len` - access key (S3). `NULL` with `0` passes none
-- `secret`, `secret_len` - secret key (S3) or account key (Azure). `NULL` with `0` passes none
+- `backendType`, `settingsKeys`, `settingsValues`, `settingsCount` - as for `ObjstoreNewStorage`
+- `key`, `keyLen` - access key (S3). `NULL` with `0` passes none
+- `secret`, `secretLen` - secret key (S3) or account key in base64, as Azure shows it (Azure). `NULL` with `0` passes none
 
 Passing neither buffer selects the SDK default credential chain, except on
 Azure, which fails without the secret. S3 needs both buffers or neither. A `NULL`
@@ -157,16 +160,16 @@ ObjstoreClose(handle);
 #### ObjstorePut
 
 ```c
-int ObjstorePut(int handle, char* key, char* data, int data_len);
+int ObjstorePut(int handle, char* key, char* data, int dataLen);
 ```
 
-Stores data in the storage backend.
+Stores data in the storage backend. An existing object with the same key is replaced.
 
 **Parameters:**
 - `handle` - Storage handle
 - `key` - Object key/path
 - `data` - Data to store
-- `data_len` - Length of data in bytes
+- `dataLen` - Length of data in bytes. `NULL` with `0` stores an empty object
 
 **Returns:**
 - 0 on success
@@ -186,7 +189,7 @@ if (result != 0) {
 #### ObjstoreGet
 
 ```c
-int ObjstoreGet(int handle, char* key, char* buffer, int buffer_size);
+int ObjstoreGet(int handle, char* key, char* buffer, int bufferSize);
 ```
 
 Retrieves data from storage into a buffer.
@@ -195,15 +198,15 @@ Retrieves data from storage into a buffer.
 - `handle` - Storage handle
 - `key` - Object key/path
 - `buffer` - Buffer to receive data
-- `buffer_size` - Size of buffer in bytes
+- `bufferSize` - Size of buffer in bytes
 
 **Returns:**
 - Number of bytes read on success
 - -1 on error
 
 **Notes:**
-- If data is larger than buffer, error is returned
-- Check error message for "buffer too small"
+- If the object is larger than the buffer, the call fails with `buffer too small: need N bytes, have M` and leaves the buffer as it was. Allocate `N` bytes and call again
+- The library reads the whole object into memory before it checks the buffer size
 - The buffer is never NUL-terminated. To use it as a string, read at most `sizeof(buffer) - 1` bytes and add the terminator
 
 **Example:**
@@ -226,7 +229,7 @@ if (bytes < 0) {
 int ObjstoreDelete(int handle, char* key);
 ```
 
-Deletes an object from storage.
+Deletes an object from storage. On `local` and `memory` a missing key is an error; `s3` reports success.
 
 **Parameters:**
 - `handle` - Storage handle
@@ -274,6 +277,22 @@ if (result < 0) {
 }
 ```
 
+The API has no error codes, only the message. These are the messages of the library itself and of the `local` backend; a cloud backend also returns the text of its SDK:
+
+| Message | Cause |
+|---|---|
+| `unknown backend type` | The name is wrong, or the backend is not in this build |
+| `archive-only backend` | `glacier` or `azurearchive` |
+| `path not set`, `bucket not set` | A required setting is missing |
+| `accountName, accountKey, or containerName not set` | A setting or the account key is missing on `azure` |
+| `accessKey not set`, `secretKey not set` | Only one of the two S3 credentials was passed |
+| `setting <name>: credential supplied in settings; pass it in Credentials` | A credential is in the settings arrays |
+| `invalid storage handle: N` | The handle was closed or never existed |
+| `invalid length: <parameter> must not be negative, got N` | A negative length, or a `NULL` credential buffer with a length above 0 |
+| `buffer too small: need N bytes, have M` | The object is larger than the buffer |
+| `key not found: <key>` | No object has this key |
+| `validation error on field 'key': ...` | The key is empty, absolute, contains `..` or breaks another key rule |
+
 ---
 
 ### Memory Management
@@ -309,7 +328,17 @@ int h = ObjstoreNewStorage("local", keys, values, 1);
 ```
 
 **Configuration:**
-- `path` - Directory path for local storage
+- `path` - Directory path for local storage (required). It is created when it does not exist
+
+The backend writes one log line for each operation to standard error. The `runLifecycle` setting has no effect here, because the C API cannot add a policy.
+
+### Memory
+
+```c
+int h = ObjstoreNewStorage("memory", NULL, NULL, 0);
+```
+
+It has no settings to pass. The objects are lost when the process ends.
 
 ### Amazon S3
 
@@ -320,8 +349,10 @@ int h = ObjstoreNewStorage("s3", keys, values, 2);
 ```
 
 **Configuration:**
-- `region` - AWS region (e.g., "us-east-1")
-- `bucket` - S3 bucket name
+- `bucket` - S3 bucket name (required)
+- `region` - AWS region (e.g., "us-east-1"). Required unless the AWS environment sets it. A missing region is not reported here but by the first operation, as `MissingRegion`
+- `endpoint` - URL of an S3-compatible service. Default: Amazon S3
+- `forcePathStyle` - "true" for path-style requests. Default off, read only with `endpoint`
 
 **Credentials:**
 Pass the access key and secret key to `ObjstoreNewStorageWithCredentials` (see
@@ -339,13 +370,15 @@ int h = ObjstoreNewStorage("gcs", keys, values, 1);
 ```
 
 **Configuration:**
-- `bucket` - GCS bucket name
+- `bucket` - GCS bucket name (required)
 
 **Credentials:**
 Uses Google Application Default Credentials:
 1. `GOOGLE_APPLICATION_CREDENTIALS` environment variable
 2. gcloud CLI credentials
 3. Compute Engine service account
+
+`ObjstoreNewStorage` fails when it finds none of them.
 
 ### Azure Blob Storage
 
@@ -359,8 +392,9 @@ int h = ObjstoreNewStorageWithCredentials("azure", keys, values, 2,
 ```
 
 **Configuration:**
-- `accountName` - Azure storage account name
-- `containerName` - Blob container name
+- `accountName` - Azure storage account name (required)
+- `containerName` - Blob container name (required)
+- `endpoint` - Blob endpoint. Default: `https://<accountName>.blob.core.windows.net`
 
 **Credentials:** the account key is required. A credential never travels in the settings arrays. A key such as
 `accountKey`, `accessKey` or `secretKey` is rejected with an error. Pass the
@@ -430,8 +464,11 @@ int main(void) {
 - Use `ObjstoreFreeString()` for both
 
 **Library manages:**
-- Internal storage state
-- Automatically freed on `ObjstoreClose()`
+- The storage state behind a handle. `ObjstoreClose()` drops the library's reference to it
+
+**Limits:**
+- Lengths are C `int` values, so an object can have at most 2147483647 bytes
+- Put and get hold a full copy of the object in memory. There is no streaming call
 
 ## Error Handling Best Practices
 
@@ -461,7 +498,7 @@ int main(void) {
 ## Thread Safety
 
 - **Handles**: Several threads can use the same handle. The backends are safe for concurrent use
-- **Closing**: Do not close a handle while another thread is about to use it. The later call fails with an invalid handle error
+- **Closing**: Do not close a handle while another thread is about to use it. The later call fails with `invalid storage handle: N`
 - **Errors**: The last error is shared by the whole process, so a thread can read an error from another thread
 
 ## Compilation
