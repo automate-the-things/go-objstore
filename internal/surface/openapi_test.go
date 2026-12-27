@@ -54,6 +54,7 @@ paths:
 	}{
 		{"removed response property", "", "        version:\n          type: string\n", "        build:\n          type: string\n", true},
 		{"integer to string", "", "        size:\n          type: integer\n", "        size:\n          type: string\n", true},
+		{"renamed operation ID", "", "operationId: listObjects\n", "operationId: findObjects\n", true},
 		{"added optional parameter", operations, "parameters: [", "parameters: [{name: r, in: query}, ", false},
 		{"added required parameter", operations, "parameters: [", "parameters: [{name: r, in: query, required: true}, ", true},
 		{"parameter made required", operations, "name: q,", "name: q, required: true,", true},

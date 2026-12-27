@@ -1,4 +1,5 @@
 /archive.post operation
+/archive.post operation-id archiveObject
 /archive.post.request required-body
 /archive.post.request.application/json media
 /archive.post.request.application/json.schema schema object
@@ -29,6 +30,7 @@
 /archive.post.responses.500.application/json.schema.error property string
 /archive.post.responses.500.application/json.schema.message property string
 /exists/{key}.head operation
+/exists/{key}.head operation-id existsObject
 /exists/{key}.head.path:key required-parameter string
 /exists/{key}.head.responses.200 response
 /exists/{key}.head.responses.404 response
@@ -41,6 +43,7 @@
 /exists/{key}.head.responses.500.application/json.schema.error property string
 /exists/{key}.head.responses.500.application/json.schema.message property string
 /health.get operation
+/health.get operation-id healthCheck
 /health.get.responses.200 response
 /health.get.responses.200.application/json media
 /health.get.responses.200.application/json.schema schema object
@@ -48,6 +51,7 @@
 /health.get.responses.200.application/json.schema.status property string
 /health.get.responses.200.application/json.schema.version property string
 /metadata/{key}.get operation
+/metadata/{key}.get operation-id getObjectMetadata
 /metadata/{key}.get.path:key required-parameter string
 /metadata/{key}.get.responses.200 response
 /metadata/{key}.get.responses.200.application/json media
@@ -70,6 +74,7 @@
 /metadata/{key}.get.responses.404.application/json.schema.error property string
 /metadata/{key}.get.responses.404.application/json.schema.message property string
 /metadata/{key}.put operation
+/metadata/{key}.put operation-id updateObjectMetadata
 /metadata/{key}.put.path:key required-parameter string
 /metadata/{key}.put.request required-body
 /metadata/{key}.put.request.application/json media
@@ -112,12 +117,14 @@
 /metadata/{key}.put.responses.500.application/json.schema.error property string
 /metadata/{key}.put.responses.500.application/json.schema.message property string
 /metrics.get operation
+/metrics.get operation-id metrics
 /metrics.get.responses.200 response
 /metrics.get.responses.200.text/plain media
 /metrics.get.responses.200.text/plain.schema schema string
 /metrics.get.responses.401 response
 /metrics.get.responses.403 response
 /objects.get operation
+/objects.get operation-id listObjects
 /objects.get.query:delimiter parameter string
 /objects.get.query:limit parameter integer maximum=1000 minimum=1
 /objects.get.query:prefix parameter string
@@ -151,6 +158,7 @@
 /objects.get.responses.500.application/json.schema.error property string
 /objects.get.responses.500.application/json.schema.message property string
 /objects/{key}.delete operation
+/objects/{key}.delete operation-id deleteObject
 /objects/{key}.delete.path:key required-parameter string
 /objects/{key}.delete.responses.204 response
 /objects/{key}.delete.responses.404 response
@@ -170,6 +178,7 @@
 /objects/{key}.delete.responses.500.application/json.schema.error property string
 /objects/{key}.delete.responses.500.application/json.schema.message property string
 /objects/{key}.get operation
+/objects/{key}.get operation-id getObject
 /objects/{key}.get.path:key required-parameter string
 /objects/{key}.get.responses.200 response
 /objects/{key}.get.responses.200.application/octet-stream media
@@ -195,6 +204,7 @@
 /objects/{key}.get.responses.500.application/json.schema.error property string
 /objects/{key}.get.responses.500.application/json.schema.message property string
 /objects/{key}.head operation
+/objects/{key}.head operation-id headObject
 /objects/{key}.head.path:key required-parameter string
 /objects/{key}.head.responses.200 response
 /objects/{key}.head.responses.200.header:Content-Length header integer
@@ -203,6 +213,7 @@
 /objects/{key}.head.responses.200.header:Last-Modified header string
 /objects/{key}.head.responses.404 response
 /objects/{key}.put operation
+/objects/{key}.put operation-id putObject
 /objects/{key}.put.path:key required-parameter string
 /objects/{key}.put.request body
 /objects/{key}.put.request.application/octet-stream media
@@ -242,6 +253,7 @@
 /objects/{key}.put.responses.500.application/json.schema.error property string
 /objects/{key}.put.responses.500.application/json.schema.message property string
 /policies.get operation
+/policies.get operation-id getPolicies
 /policies.get.query:prefix parameter string
 /policies.get.responses.200 response
 /policies.get.responses.200.application/json media
@@ -262,6 +274,7 @@
 /policies.get.responses.500.application/json.schema.error property string
 /policies.get.responses.500.application/json.schema.message property string
 /policies.post operation
+/policies.post operation-id addPolicy
 /policies.post.request required-body
 /policies.post.request.application/json media
 /policies.post.request.application/json.schema schema object
@@ -303,6 +316,7 @@
 /policies.post.responses.500.application/json.schema.error property string
 /policies.post.responses.500.application/json.schema.message property string
 /policies/apply.post operation
+/policies/apply.post operation-id applyPolicies
 /policies/apply.post.responses.200 response
 /policies/apply.post.responses.200.application/json media
 /policies/apply.post.responses.200.application/json.schema schema object
@@ -318,6 +332,7 @@
 /policies/apply.post.responses.500.application/json.schema.error property string
 /policies/apply.post.responses.500.application/json.schema.message property string
 /policies/{id}.delete operation
+/policies/{id}.delete operation-id removePolicy
 /policies/{id}.delete.path:id required-parameter string
 /policies/{id}.delete.responses.200 response
 /policies/{id}.delete.responses.200.application/json media
@@ -342,6 +357,7 @@
 /policies/{id}.delete.responses.500.application/json.schema.error property string
 /policies/{id}.delete.responses.500.application/json.schema.message property string
 /replication/policies.get operation
+/replication/policies.get operation-id getReplicationPolicies
 /replication/policies.get.responses.200 response
 /replication/policies.get.responses.200.application/json media
 /replication/policies.get.responses.200.application/json.schema schema object
@@ -361,6 +377,7 @@
 /replication/policies.get.responses.500.application/json.schema.error property string
 /replication/policies.get.responses.500.application/json.schema.message property string
 /replication/policies.post operation
+/replication/policies.post operation-id addReplicationPolicy
 /replication/policies.post.request required-body
 /replication/policies.post.request.application/json media
 /replication/policies.post.request.application/json.schema schema object
@@ -393,6 +410,7 @@
 /replication/policies.post.responses.500.application/json.schema.error property string
 /replication/policies.post.responses.500.application/json.schema.message property string
 /replication/policies/{id}.delete operation
+/replication/policies/{id}.delete operation-id removeReplicationPolicy
 /replication/policies/{id}.delete.path:id required-parameter string
 /replication/policies/{id}.delete.responses.200 response
 /replication/policies/{id}.delete.responses.200.application/json media
@@ -417,6 +435,7 @@
 /replication/policies/{id}.delete.responses.500.application/json.schema.error property string
 /replication/policies/{id}.delete.responses.500.application/json.schema.message property string
 /replication/policies/{id}.get operation
+/replication/policies/{id}.get operation-id getReplicationPolicy
 /replication/policies/{id}.get.path:id required-parameter string
 /replication/policies/{id}.get.responses.200 response
 /replication/policies/{id}.get.responses.200.application/json media
@@ -442,6 +461,7 @@
 /replication/policies/{id}.get.responses.500.application/json.schema.error property string
 /replication/policies/{id}.get.responses.500.application/json.schema.message property string
 /replication/status/{id}.get operation
+/replication/status/{id}.get operation-id getReplicationStatus
 /replication/status/{id}.get.path:id required-parameter string
 /replication/status/{id}.get.responses.200 response
 /replication/status/{id}.get.responses.200.application/json media
@@ -468,6 +488,7 @@
 /replication/status/{id}.get.responses.500.application/json.schema.error property string
 /replication/status/{id}.get.responses.500.application/json.schema.message property string
 /replication/trigger.post operation
+/replication/trigger.post operation-id triggerReplication
 /replication/trigger.post.request required-body
 /replication/trigger.post.request.application/json media
 /replication/trigger.post.request.application/json.schema schema object
