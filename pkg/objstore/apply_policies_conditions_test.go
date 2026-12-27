@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
@@ -33,8 +34,14 @@ type ruleHolder struct {
 	providerOnly []string
 }
 
-func (h *ruleHolder) LifecycleRules() ([]common.LifecyclePolicy, []string, error) {
-	return h.policies, h.providerOnly, nil
+func init() {
+	providerrule.Register(func(v any) providerrule.Reader[common.LifecyclePolicy] {
+		h, ok := v.(*ruleHolder)
+		if !ok {
+			return nil
+		}
+		return func() ([]common.LifecyclePolicy, []string, error) { return h.policies, h.providerOnly, nil }
+	})
 }
 
 // TestApplyPolicies_LeavesProviderOnlyRules checks that a manual pass touches

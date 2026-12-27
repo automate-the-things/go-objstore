@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/lifecycletest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -67,7 +68,7 @@ func TestS3_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 			svc := &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{Rules: []*s3.LifecycleRule{&rule}}}
 			store := &S3{bucket: "b", svc: svc}
 			before := asJSON(t, svc.lifecycleConfig.Rules)
-			policies, providerOnly, err := store.LifecycleRules()
+			policies, providerOnly, err := store.lifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -120,8 +121,22 @@ func TestS3_LifecycleRules_NamesUnlistedRules(t *testing.T) {
 		{Status: aws.String("Enabled"), Prefix: aws.String(""), NoncurrentVersionExpiration: old},
 		{ID: aws.String("off"), Status: aws.String("Disabled"), Prefix: aws.String(""), NoncurrentVersionExpiration: old},
 	}}}}
-	policies, providerOnly, err := store.LifecycleRules()
+	policies, providerOnly, err := store.lifecycleRules()
 	if want := []string{"old", ruleWithoutID}; err != nil || len(policies) != 0 || !slices.Equal(providerOnly, want) {
-		t.Errorf("LifecycleRules = %+v, %q, %v, want no policy and %q", policies, providerOnly, err, want)
+		t.Errorf("lifecycleRules = %+v, %q, %v, want no policy and %q", policies, providerOnly, err, want)
 	}
+}
+
+// TestS3_PassLeavesProviderRule: a pass does not apply a rule with a tag by its
+// prefix alone, also not through a type that embeds or hides the store.
+func TestS3_PassLeavesProviderRule(t *testing.T) {
+	days := &s3.LifecycleExpiration{Days: aws.Int64(30)}
+	store := &S3{bucket: "b", svc: &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{Rules: []*s3.LifecycleRule{
+		{ID: aws.String("tagged"), Status: aws.String("Enabled"), Expiration: days, Filter: &s3.LifecycleRuleFilter{
+			Tag: &s3.Tag{Key: aws.String("tier"), Value: aws.String("tmp")}}},
+		{ID: aws.String("plain"), Status: aws.String("Enabled"), Expiration: days, Filter: &s3.LifecycleRuleFilter{Prefix: aws.String("logs/")}},
+	}}}}
+	lifecycletest.LeavesProviderRule(t, "tagged", map[string]common.Storage{
+		"store": store, "embedded": struct{ *S3 }{store},
+	})
 }

@@ -30,6 +30,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -614,18 +615,35 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Only include rules that match our container
 	policies := make([]common.LifecyclePolicy, 0)
 	for _, rule := range rules {
-		if policy, _, ok := a.rulePolicy(rule); ok {
+		if policy, whole, ok := a.rulePolicy(rule); ok {
+			if !whole {
+				providerrule.Mark(&policy)
+			}
 			policies = append(policies, policy)
 		}
 	}
 	return policies, nil
 }
 
-// LifecycleRules returns the policies of the enabled rules that reach the
+func init() {
+	providerrule.Register(func(v any) providerrule.Reader[common.LifecyclePolicy] {
+		// An unexported method is found on a type that embeds *Azure too.
+		if source, ok := v.(interface {
+			ruleReader() providerrule.Reader[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleReader()
+		}
+		return nil
+	})
+}
+
+func (a *Azure) ruleReader() providerrule.Reader[common.LifecyclePolicy] { return a.lifecycleRules }
+
+// lifecycleRules returns the policies of the enabled rules that reach the
 // container, and the IDs of those only Azure can apply: the rules a policy does
 // not state in full, and those with no action a policy can name, which are not
 // among the policies.
-func (a *Azure) LifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+func (a *Azure) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
 	rules, err := a.managementRules()
 	if err != nil {
 		return nil, nil, err
@@ -636,6 +654,9 @@ func (a *Azure) LifecycleRules() (policies []common.LifecyclePolicy, providerOnl
 		}
 		policy, whole, ok := a.rulePolicy(rule)
 		if ok {
+			if !whole {
+				providerrule.Mark(&policy)
+			}
 			policies = append(policies, policy)
 		}
 		if !whole && a.ruleReaches(rule) {

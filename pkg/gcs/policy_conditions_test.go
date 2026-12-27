@@ -69,7 +69,7 @@ func TestGCS_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 			if len(policies) != 1 {
 				t.Fatalf("policies = %+v, want the rule listed", policies)
 			}
-			held, providerOnly, err := g.LifecycleRules()
+			held, providerOnly, err := g.lifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}

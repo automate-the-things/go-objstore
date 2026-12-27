@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 )
 
 var (
@@ -44,6 +46,25 @@ type LifecyclePolicy struct {
 	// Destination specifies where to archive to when Action=="archive".
 	// For non-archive actions, this is ignored.
 	Destination Archiver
+
+	// providerOnly marks the policy of a rule that the policy does not state in
+	// full. A pass does not apply it, since it matches more than the rule does.
+	providerOnly bool
+}
+
+func init() {
+	providerrule.RegisterMark(
+		func(policy *LifecyclePolicy) { policy.providerOnly = true },
+		func(policy *LifecyclePolicy) bool { return policy.providerOnly },
+	)
+	providerrule.Register(func(v any) providerrule.Reader[LifecyclePolicy] {
+		if source, ok := v.(interface {
+			ruleReader() providerrule.Reader[LifecyclePolicy]
+		}); ok {
+			return source.ruleReader()
+		}
+		return nil
+	})
 }
 
 // ValidateRetention returns ErrInvalidRetention when the policy's retention is
@@ -62,9 +83,11 @@ func (p *LifecyclePolicy) ValidateWritable() error {
 }
 
 // sameRule reports whether p and o act on the same objects at the same age in
-// the same way. The Destination is not compared.
+// the same way. The Destination is not compared. A rule that only the provider
+// can apply is not the same as a plain one.
 func (p *LifecyclePolicy) sameRule(o *LifecyclePolicy) bool {
-	return p.ID == o.ID && p.Prefix == o.Prefix && p.Retention == o.Retention && p.Action == o.Action
+	return p.ID == o.ID && p.Prefix == o.Prefix && p.Retention == o.Retention && p.Action == o.Action &&
+		p.providerOnly == o.providerOnly
 }
 
 // CurrentPolicy looks policy up in what the manager holds now. It returns the
@@ -112,17 +135,12 @@ func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []Life
 	return valid
 }
 
-// LifecycleRules returns the rules of the wrapped storage, and those of them
-// only its provider can apply. Encryption changes no rule, so a pass over the
-// wrapper leaves the same rules out.
-func (e *encryptedStorage) LifecycleRules() (policies []LifecyclePolicy, providerOnly []string, err error) {
-	if holder, ok := e.underlying.(interface {
-		LifecycleRules() ([]LifecyclePolicy, []string, error)
-	}); ok {
-		return holder.LifecycleRules()
-	}
-	policies, err = e.underlying.GetPolicies()
-	return policies, nil, err
+// ruleReader returns what reads the rules of the wrapped storage for a
+// lifecycle pass, and nil when nothing does. Encryption changes no rule, so a
+// pass over the wrapper leaves the same rules out. Without a reader the marks
+// of the policies GetPolicies forwards still tell those rules.
+func (e *encryptedStorage) ruleReader() providerrule.Reader[LifecyclePolicy] {
+	return providerrule.Of[LifecyclePolicy](e.underlying)
 }
 
 // LifecycleManager is the interface for managing lifecycle policies.

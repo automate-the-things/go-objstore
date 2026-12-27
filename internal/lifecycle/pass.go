@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -91,15 +92,10 @@ func (r *revisions) current(ctx context.Context, policy *common.LifecyclePolicy)
 	return Held{}, false, nil
 }
 
-// RuleHolder is a storage whose provider can hold rules that a policy does not
-// state in full. LifecycleRules returns the policies of the rules in force and
-// the IDs of those only the provider can apply, both from one read.
-type RuleHolder interface {
-	LifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error)
-}
-
-// ReadRules returns the rules of storage. The policies of a storage that is no
-// RuleHolder state their rules in full.
+// ReadRules returns the rules of storage. A storage without a registered
+// providerrule.Reader, such as a wrapper that hides a cloud store, answers with
+// GetPolicies. The policies marked there are those only the provider can apply,
+// and a rule that has no policy is not named then.
 //
 // The revisions are read first. A policy replaced between the two reads then
 // has a revision that is no longer held, and does not act in this pass.
@@ -110,15 +106,28 @@ func ReadRules(storage common.Storage) (Rules, error) {
 		// The policies are locked, and the read below has no time limit.
 		return Rules{}, err
 	}
-	if holder, ok := storage.(RuleHolder); ok {
-		rules.Policies, rules.ProviderOnly, err = holder.LifecycleRules()
+	if read := providerrule.Of[common.LifecyclePolicy](storage); read != nil {
+		rules.Policies, rules.ProviderOnly, err = read()
 	} else {
 		rules.Policies, err = storage.GetPolicies()
+		rules.ProviderOnly = markedIDs(rules.Policies)
 	}
 	if err != nil {
 		return Rules{}, err
 	}
 	return rules, nil
+}
+
+// markedIDs returns the IDs of the policies marked as not stating their rule in
+// full.
+func markedIDs(policies []common.LifecyclePolicy) []string {
+	var ids []string
+	for i := range policies {
+		if providerrule.Marked(&policies[i]) {
+			ids = append(ids, policies[i].ID)
+		}
+	}
+	return ids
 }
 
 // Options are the settings of a pass.
@@ -206,7 +215,7 @@ func (p *pass) applicable(ctx context.Context, rules Rules) []common.LifecyclePo
 	}
 	var stated []common.LifecyclePolicy
 	for i := range rules.Policies {
-		if !slices.Contains(rules.ProviderOnly, rules.Policies[i].ID) {
+		if !slices.Contains(rules.ProviderOnly, rules.Policies[i].ID) && !providerrule.Marked(&rules.Policies[i]) {
 			stated = append(stated, rules.Policies[i])
 		}
 	}

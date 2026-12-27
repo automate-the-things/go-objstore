@@ -116,7 +116,7 @@ func TestAzure_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 				t.Errorf("prefix, retention = %q, %v, want %q, %v",
 					policies[0].Prefix, policies[0].Retention, tt.prefix, tt.retention)
 			}
-			held, providerOnly, err := a.LifecycleRules()
+			held, providerOnly, err := a.lifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
