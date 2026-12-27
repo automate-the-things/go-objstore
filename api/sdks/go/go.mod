@@ -1,8 +1,6 @@
 module github.com/jeremyhahn/go-objstore/api/sdks/go
 
-go 1.27.4
-
-toolchain go1.27.5
+go 1.27.5
 
 require (
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha.0.20261224155100-77503322a2cb // held: the commit of main with the PutStream call this SDK uses; replaced by the in-repo module ../../.. here; the release moves this version
