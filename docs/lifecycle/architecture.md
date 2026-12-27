@@ -45,7 +45,7 @@ Application happens in three ways:
 
 An apply request examines one listing page, the first 1000 objects of the store across all prefixes. Objects beyond that page are not reached. The background pass and `Process` examine every object.
 
-A server also accepts an apply request on a cloud backend. On `s3` it deletes the objects that are past the age of a `delete` rule itself, and skips `archive` rules. On `gcs` and `azure` it changes nothing, because their listing has no object age.
+The server binaries run only on `local` or `memory`. A server that your application embeds with a cloud backend also accepts an apply request. On `s3` it deletes the objects that are past the age of a `delete` rule itself, and skips `archive` rules. On `gcs` and `azure` it changes nothing, because their listing has no object age.
 
 ## Policy storage
 
