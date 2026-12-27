@@ -54,7 +54,8 @@ var goModules = []string{".", "api/sdks/go", "backup"}
 // VERSION, so a release changes no line.
 //
 // The packages are type-checked from source for linux/amd64 without cgo, so
-// the list is the same on every machine, and from the module cache only. The
+// the list is the same on every machine. A dependency that is not in the
+// module cache is downloaded as in any build, and go.sum fixes its content. The
 // modules are loaded once, as one workspace: they replace each other with the
 // directories of this repository, so they share their dependencies.
 func GoAPI(root, version string) ([]string, error) {
@@ -96,7 +97,7 @@ func loadPackages(root string) (_ []*packages.Package, err error) {
 			packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes,
 		Dir: root,
 		Env: append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK="+workFile,
-			"GOPROXY=off", "GOPACKAGESDRIVER=off"),
+			"GOPACKAGESDRIVER=off"),
 		BuildFlags: []string{"-mod=readonly", "-tags=" + goAPITags},
 		ParseFile:  parseDeclarations,
 	}, patterns...)
