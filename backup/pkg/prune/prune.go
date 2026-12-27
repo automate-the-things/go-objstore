@@ -10,6 +10,11 @@
 // unreferenced and the stored marks have named it for a full grace period,
 // longer than any backup runs.
 //
+// A pack that the index names and the store does not list goes the same way. The
+// run marks it, so a backup stores its chunks again, and a run after the grace
+// period drops its index entries, but not those of a chunk that a kept snapshot
+// uses.
+//
 // A backup stores the chunks of a marked pack again, so a chunk can have several
 // copies. When a run merges the indexes it prefers the copy that no mark names,
 // as a restore does, and it opens the copy it keeps.
@@ -68,6 +73,12 @@ type Report struct {
 	// and UnusedBytes those chunks' bytes. Prune does not repack them.
 	Partial     int
 	UnusedBytes int64
+	// Missing lists the packs that the indexes name and the store does not
+	// list. The run marks them.
+	Missing []seal.ID
+	// Dropped counts the index entries dropped because their pack has been
+	// missing for the grace period and no kept snapshot uses the chunk.
+	Dropped int
 }
 
 // Pruner prunes one repository.
@@ -113,7 +124,8 @@ type run struct {
 	since map[seal.ID]time.Time
 	// stored are the packs listed.
 	stored map[seal.ID]bool
-	// indexes are the index objects read and their entries.
+	// indexes are the index objects read and their entries, without those
+	// the run drops.
 	indexes []seal.ID
 	entries []repo.Entry
 }
@@ -236,6 +248,10 @@ func (ru *run) run(pol Policy) error {
 		}
 	}
 
+	expired := func(id seal.ID) bool {
+		t, ok := ru.since[id]
+		return ok && !t.After(start.Add(-ru.opts.Grace))
+	}
 	marked := make(map[seal.ID]bool)
 	removed := make(map[seal.ID]bool)
 	for _, id := range packIDs {
@@ -243,7 +259,7 @@ func (ru *run) run(pol Policy) error {
 			continue
 		}
 		marked[id] = true
-		if t, ok := ru.since[id]; ok && !t.After(start.Add(-ru.opts.Grace)) {
+		if expired(id) {
 			removed[id] = true
 			ru.rep.Removed = append(ru.rep.Removed, id)
 		} else {
@@ -251,6 +267,23 @@ func (ru *run) run(pol Policy) error {
 		}
 	}
 	ru.account(live, livePacks, removed)
+
+	// A missing pack is marked also when a kept snapshot uses it, because a
+	// backup that needs it would fail. Its entries stay for the grace period:
+	// the pack can be one that a running backup has just written and the
+	// listing does not show yet.
+	for _, e := range ru.entries {
+		if !ru.stored[e.Pack] && !marked[e.Pack] {
+			marked[e.Pack] = true
+			ru.rep.Missing = append(ru.rep.Missing, e.Pack)
+		}
+	}
+	slices.SortFunc(ru.rep.Missing, func(a, b seal.ID) int { return bytes.Compare(a[:], b[:]) })
+	read := len(ru.entries)
+	ru.entries = slices.DeleteFunc(ru.entries, func(e repo.Entry) bool {
+		return !ru.stored[e.Pack] && !live[e.Chunk] && expired(e.Pack)
+	})
+	ru.rep.Dropped = read - len(ru.entries)
 
 	named, err := ru.reindex(marked, removed)
 	if err != nil {
@@ -339,12 +372,12 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 	}
 }
 
-// reindex writes one index of the entries in packs that stay, when packs go
-// or more than one index was read, and names the indexes it supersedes. It
-// returns the packs the index names from then on.
+// reindex writes one index of the entries in packs that stay, when packs go,
+// entries were dropped or more than one index was read, and names the indexes it
+// supersedes. It returns the packs the index names from then on.
 func (ru *run) reindex(marked, removed map[seal.ID]bool) (map[seal.ID]bool, error) {
 	named := make(map[seal.ID]bool)
-	if len(removed) == 0 && len(ru.indexes) < 2 {
+	if len(removed) == 0 && ru.rep.Dropped == 0 && len(ru.indexes) < 2 {
 		for _, e := range ru.entries {
 			named[e.Pack] = true
 		}
