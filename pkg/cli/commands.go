@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
+	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -228,27 +229,51 @@ func (ctx *CommandContext) DeleteCommand(key string) error {
 func (ctx *CommandContext) ListCommand(prefix string) ([]ObjectInfo, error) {
 	ctxBg := context.Background()
 
-	// List objects
-	opts := &common.ListOptions{
-		Prefix: prefix,
-	}
-
-	var result *common.ListResult
+	var objects []*common.ObjectInfo
 	var err error
 
 	if ctx.Client != nil {
 		// Use remote client
-		result, err = ctx.Client.List(ctxBg, opts)
+		objects, err = listEveryPage(ctxBg, prefix, ctx.Client.List)
 	} else {
 		// Use local storage
-		result, err = ctx.Storage.ListWithOptions(ctxBg, opts)
+		objects, err = listEveryPage(ctxBg, prefix, ctx.Storage.ListWithOptions)
 	}
 
 	if err != nil {
 		return nil, err
 	}
 
-	return ConvertListResultToObjectInfo(result), nil
+	return ConvertListResultToObjectInfo(&common.ListResult{Objects: objects}), nil
+}
+
+// listEveryPage calls list until the listing is not truncated and returns the
+// objects of all pages. A listing that cannot advance to its next page ends
+// with replication.ErrListingStalled.
+func listEveryPage(
+	ctx context.Context,
+	prefix string,
+	list func(context.Context, *common.ListOptions) (*common.ListResult, error),
+) ([]*common.ObjectInfo, error) {
+	var objects []*common.ObjectInfo
+	token := ""
+	for {
+		result, err := list(ctx, &common.ListOptions{Prefix: prefix, ContinueFrom: token})
+		if err != nil {
+			return nil, err
+		}
+		if result == nil {
+			return objects, nil
+		}
+		objects = append(objects, result.Objects...)
+		if !result.Truncated {
+			return objects, nil
+		}
+		if result.NextToken == "" || result.NextToken == token {
+			return nil, fmt.Errorf("%w: prefix %q", replication.ErrListingStalled, prefix)
+		}
+		token = result.NextToken
+	}
 }
 
 // ExistsCommand checks if an object exists in the object store.
@@ -456,18 +481,15 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
 	ctxBg := context.Background()
 
-	// List all objects
-	opts := &common.ListOptions{
-		Prefix: "",
-	}
-	result, err := ctx.Storage.ListWithOptions(ctxBg, opts)
+	// Read every page before a policy deletes or archives anything
+	objects, err := listEveryPage(ctxBg, "", ctx.Storage.ListWithOptions)
 	if err != nil {
 		return err
 	}
 
 	// Apply each policy
 	for _, policy := range policies {
-		for _, obj := range result.Objects {
+		for _, obj := range objects {
 			// Check if object matches policy prefix
 			if !strings.HasPrefix(obj.Key, policy.Prefix) {
 				continue
