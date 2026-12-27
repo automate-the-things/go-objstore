@@ -1,6 +1,6 @@
 # Servers: Engineering
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Implementation contract for `internal/serverconfig`, and how to embed a server package. Design is in [architecture.md](architecture.md); the keys are in [README.md](README.md).
@@ -15,6 +15,7 @@ Implementation contract for `internal/serverconfig`, and how to embed a server p
 | `Config.GRPCOptions`, `Config.RESTServerConfig`, `Config.QUICOptions`, `Config.MCPServerConfig`, `Config.UnixServerConfig` | `options.go` | Transport options built from the resolved `Config`. |
 | `Config.Middleware`, `Config.RateLimitConfig`, `Config.AuditOutput`, `Config.GRPCTLSEnabled` | `options.go` | Shared rate limit and audit settings, and whether gRPC serves TLS. |
 | `Config.Authorizer`, `Config.CertAuthenticator`, `AuthConfig.Enabled` | `auth.go` | Mutual TLS authenticator and role authorizer built from `auth.*`. |
+| `UIDSubjectPrefix`, `AnonymousSubject`, `LoopbackHost`, `MinGRPCMessageSize`, `MaxGRPCMessageSize` | `auth.go`, `config.go` | Subject names used in `auth.*`, the default bind host, and the accepted gRPC message size range. |
 | `Config.EnableReplication`, `Config.ReplicationPolicyPath` | `replication.go` | Turns replication on for the server's backend when `path` is set; the policy file path. |
 | `Load(name, args, defaults, bind)` | `loader.go` | Resolves flags, environment and file into a validated `*Config`. |
 | `BindFunc` | `loader.go` | Registers a binary's flags on a `flag.FlagSet`. |
@@ -69,6 +70,7 @@ server, err := grpcserver.NewServer(
 | Setting | Value |
 |---|---|
 | Read, write, idle timeout | 60s, 60s, 120s |
+| Request header timeout and size (fixed) | 10s, 1 MiB |
 | Largest request body | 104857600 bytes (100 MiB) |
 | CORS | On: every origin, no credentials |
 | Security headers, request ID | On |
@@ -121,9 +123,12 @@ These are `quicserver.DefaultOptions()` (`pkg/server/quic`). Embedders change th
 | `EnforceStdioAuthz` | Enforce the authorizer in stdio mode too |
 | `EnableRateLimit`, `RateLimitConfig` | Rate limiting, off by default; stdio mode shares one bucket |
 | `EnableAudit`, `AuditLogger` | Audit logging, off by default |
-| `MaxBodySize` | HTTP request body limit |
+| `MaxBodySize` | HTTP request body limit; 0 means 100 MiB |
+| `AllowClientLocalArchiveDestinations` | Accept `local` archive destinations from clients, off by default |
 | `ResourcePrefix` | Prefix of the listed resources |
 | `Backend` | Facade backend to serve; empty is the default backend |
+
+The HTTP timeouts are fixed: 10s for the request header, 60s to read, 60s to write, 120s idle.
 
 ### Authenticators and authorizers
 
