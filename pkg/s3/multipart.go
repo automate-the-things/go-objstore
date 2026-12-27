@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -483,6 +484,17 @@ const (
 	codeMethodNotAllowed = "MethodNotAllowed"
 )
 
+// Codes of a request refused because the object is not the one its ETag names.
+const (
+	codePreconditionFailed  = "PreconditionFailed"
+	codeConditionalConflict = "ConditionalRequestConflict"
+)
+
+// ErrObjectChanged is returned by UpdateMetadata for an object over 5 GiB that
+// another writer changed while it was copied. The object keeps what that writer
+// stored, and the update can be tried again.
+var ErrObjectChanged = errors.New("s3: the object changed during the metadata update")
+
 // errNoSourceETag is the error for a multipart copy of an object whose ETag is
 // not known: a write in the meantime could not be detected.
 var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the source object")
@@ -503,8 +515,13 @@ var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the sourc
 // The object's tags are read first and carried by the upload. An upload cannot
 // carry annotations, so an object that has any is refused with an error that
 // wraps common.ErrNotSupported. A failure to read either stops the copy before
-// the upload is created. A tag or annotation change does not change the ETag,
-// so one made while the copy runs is not detected and is lost.
+// the upload is created.
+//
+// A change of the tags, the annotations or the encryption does not change the
+// ETag, so all three are read again directly before the completion, and a change
+// aborts the upload with ErrObjectChanged. S3 has no condition on them: a change
+// made between that second read and the end of the completion is not detected
+// and is lost.
 func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int64, etag *string) error {
 	key := aws.ToString(in.Key)
 	if aws.ToString(etag) == "" {
@@ -518,8 +535,12 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 	if err != nil {
 		return err
 	}
-	if err := s.refuseAnnotations(ctx, in.Bucket, in.Key); err != nil {
+	annotated, err := s.hasAnnotations(ctx, in.Bucket, in.Key)
+	if err != nil {
 		return err
+	}
+	if annotated {
+		return fmt.Errorf("%w: %s has annotations and is over 5 GiB, and a multipart copy cannot keep them", common.ErrNotSupported, key)
 	}
 	create := &s3.CreateMultipartUploadInput{
 		Bucket:          in.Bucket,
@@ -561,13 +582,18 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 			CopySourceIfMatch: etag,
 		})
 		if err != nil {
-			return fail(objectError(err, key))
+			return fail(changedError(objectError(err, key)))
 		}
 		var partETag *string
 		if up != nil && up.CopyPartResult != nil {
 			partETag = up.CopyPartResult.ETag
 		}
 		completed = append(completed, types.CompletedPart{ETag: partETag, PartNumber: aws.Int32(n)})
+	}
+	// Nothing may come between this check and the completion: S3 does not guard
+	// the time that remains.
+	if err := s.unchanged(ctx, create, etag); err != nil {
+		return fail(err)
 	}
 	_, err = s.svc.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
 		Bucket:          in.Bucket,
@@ -577,7 +603,51 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: completed},
 	})
 	if err != nil {
-		return fail(uploadError(err, aws.ToString(id)))
+		return fail(changedError(uploadError(err, aws.ToString(id))))
+	}
+	return nil
+}
+
+// changedError makes the refusal of a request that names an ETag wrap
+// ErrObjectChanged as well.
+func changedError(err error) error {
+	var resp *smithyhttp.ResponseError
+	switch code := awsCode(err); {
+	case code == codePreconditionFailed, code == codeConditionalConflict,
+		// The answer to a HEAD request has no body to hold a code.
+		errors.As(err, &resp) && resp.HTTPStatusCode() == http.StatusPreconditionFailed:
+		return fmt.Errorf("%w: %w", ErrObjectChanged, err)
+	}
+	return err
+}
+
+// unchanged returns ErrObjectChanged when the object no longer has the tags and
+// the encryption that create names, or has annotations now. None of these
+// changes the ETag.
+func (s *S3) unchanged(ctx context.Context, create *s3.CreateMultipartUploadInput, etag *string) error {
+	key := aws.ToString(create.Key)
+	now := &s3.CreateMultipartUploadInput{Bucket: create.Bucket, Key: create.Key}
+	if err := s.keepEncryption(ctx, now, etag); err != nil {
+		return err
+	}
+	if now.ServerSideEncryption != create.ServerSideEncryption ||
+		aws.ToString(now.SSEKMSKeyId) != aws.ToString(create.SSEKMSKeyId) ||
+		aws.ToBool(now.BucketKeyEnabled) != aws.ToBool(create.BucketKeyEnabled) {
+		return fmt.Errorf("%w: %s has other encryption now", ErrObjectChanged, key)
+	}
+	annotated, err := s.hasAnnotations(ctx, create.Bucket, create.Key)
+	if err != nil {
+		return err
+	}
+	if annotated {
+		return fmt.Errorf("%w: %s has annotations now", ErrObjectChanged, key)
+	}
+	tagging, err := s.objectTagging(ctx, create.Bucket, create.Key)
+	if err != nil {
+		return err
+	}
+	if aws.ToString(tagging) != aws.ToString(create.Tagging) {
+		return fmt.Errorf("%w: %s has other tags now", ErrObjectChanged, key)
 	}
 	return nil
 }
@@ -592,7 +662,7 @@ func (s *S3) keepEncryption(ctx context.Context, create *s3.CreateMultipartUploa
 	key := aws.ToString(create.Key)
 	head, err := s.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: create.Bucket, Key: create.Key, IfMatch: etag})
 	if err != nil {
-		return fmt.Errorf("s3: read the object encryption: %w", objectError(err, key))
+		return fmt.Errorf("s3: read the object encryption: %w", changedError(objectError(err, key)))
 	}
 	if head == nil {
 		return nil
@@ -638,30 +708,28 @@ func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, e
 	return aws.String(strings.ReplaceAll(tags.Encode(), "+", "%20")), nil
 }
 
-// refuseAnnotations returns an error that wraps common.ErrNotSupported when the
-// object has annotations, which a multipart copy would drop. A store that does
-// not implement annotations has none.
-func (s *S3) refuseAnnotations(ctx context.Context, bucket, key *string) error {
+// hasAnnotations reports whether the object has annotations, which a multipart
+// copy would drop. A store that does not implement annotations has none.
+func (s *S3) hasAnnotations(ctx context.Context, bucket, key *string) (bool, error) {
 	in := &s3.ListObjectAnnotationsInput{Bucket: bucket, Key: key}
 	for {
 		out, err := s.svc.ListObjectAnnotations(ctx, in)
 		switch awsCode(err) {
 		case codeNotImplemented, codeMethodNotAllowed:
-			return nil
+			return false, nil
 		}
 		if err != nil {
-			return fmt.Errorf("s3: list the object annotations: %w", objectError(err, aws.ToString(key)))
+			return false, fmt.Errorf("s3: list the object annotations: %w", objectError(err, aws.ToString(key)))
 		}
 		if out == nil {
-			return nil
+			return false, nil
 		}
 		if len(out.Annotations) > 0 {
-			return fmt.Errorf("%w: %s has annotations and is over 5 GiB, and a multipart copy cannot keep them",
-				common.ErrNotSupported, aws.ToString(key))
+			return true, nil
 		}
 		// A page may be empty and still name a next one.
 		if aws.ToString(out.NextContinuationToken) == "" {
-			return nil
+			return false, nil
 		}
 		in.ContinuationToken = out.NextContinuationToken
 	}

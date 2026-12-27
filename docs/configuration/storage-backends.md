@@ -67,8 +67,14 @@ The object keeps its tags. An upload cannot carry annotations, so an
 object that has any is refused with an error that wraps `common.ErrNotSupported`.
 The caller needs permission to read and write object tags (`s3:GetObjectTagging`,
 `s3:PutObjectTagging`) and to list annotations; without it the update fails and
-the object stays as it is. A tag or annotation changed while the copy runs is
-lost.
+the object stays as it is.
+
+An object that another writer replaces while the copy runs is kept, and the
+update fails with `s3.ErrObjectChanged`. Tags, annotations and encryption are
+read again directly before the upload is completed, and a change fails the update
+in the same way. S3 cannot guard the short time that remains: a change of these
+made between that read and the end of the completion is lost. Do not change the
+tags, annotations or encryption of an object while its metadata is updated.
 
 ### Checksums
 On AWS the SDK default applies, which adds a CRC32 to a single PUT; on any
