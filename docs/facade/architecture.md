@@ -36,7 +36,7 @@ The facade is a process-wide singleton guarded by a mutex; `Initialize` runs onc
 
 ## Trust boundaries
 
-Cloud credentials come from the provider's credential chain or a `common.Credentials` handle, never from settings, and are never logged or stored in object metadata. Server transports add their own authentication; see [Server authentication](../configuration/auth.md).
+Cloud credentials come from the provider's default credential chain or a `common.Credentials` handle, never from settings, and are never logged or stored in object metadata. The chain covers `s3`, `gcs` and `glacier`. Azure storage has no such chain: `azure` and `azurearchive` need an account key in a handle, and replication from or to `azure` needs a `replication.CredentialProvider` that supplies it. Server transports add their own authentication; see [Server authentication](../configuration/auth.md).
 
 ## Does not do
 
