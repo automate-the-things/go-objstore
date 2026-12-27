@@ -26,9 +26,9 @@ import (
 // object can have, and a setting without one is refused.
 func TestPolicyFileName(t *testing.T) {
 	accepted := map[string]string{
-		"":                                        common.LifecyclePolicyFile,
-		common.LifecyclePolicyFile:                common.LifecyclePolicyFile,
-		"./.Lifecycle-Policies.json":              common.LifecyclePolicyFile,
+		"":                           common.LifecyclePolicyFile,
+		common.LifecyclePolicyFile:   common.LifecyclePolicyFile,
+		"./.Lifecycle-Policies.json": common.LifecyclePolicyFile,
 		".tmp-lifecycle/.LIFECYCLE-policies.json": common.LifecyclePolicyFile,
 		"policies.json":                           ".tmp-lifecycle/policies.json",
 		"./conf//policies.json":                   ".tmp-lifecycle/conf/policies.json",
