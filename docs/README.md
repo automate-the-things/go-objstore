@@ -39,7 +39,7 @@ go-objstore puts one Go interface, `common.Storage`, in front of local disk, mem
 ## Development
 
 - [Roadmap](../ROADMAP.md) · [Changelog](../CHANGELOG.md)
-- Plans for work not yet complete: [S3-compatible server API](plans/324.md), [stable public surface](plans/325.md), [lifecycle passes in the servers](plans/224.md), [keeping the newest backup sets](plans/367.md), [S3 storage class and multipart put](plans/223.md), [backup agent keys](plans/221.md), [server write permissions](plans/238.md)
+- Plans for work not yet complete: [S3-compatible server API](plans/324.md), [stable public surface](plans/325.md), [lifecycle passes in the servers](plans/224.md), [keeping the newest backup sets](plans/367.md), [server write permissions](plans/238.md)
 - [Testing](testing.md)
 - [Standards index](reference/README.md): the standards the code implements
 - [Public releasability](release/public-releasability.md)
