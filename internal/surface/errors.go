@@ -29,6 +29,7 @@ var (
 	errNoDescriptor    = errors.New("the generated code has no descriptor")
 	errProtoSource     = errors.New("changed since the generated code was last compared with it")
 	errNotGenerated    = errors.New("the generated code has another contract")
+	errNotRegistered   = errors.New("the generated server does not have the RPCs of the contract")
 	errNoTrustedBase   = errors.New("no baseline of the main branch to compare with")
 	errNoCgoFile       = errors.New("has no cgo file")
 	errHeaderSections  = errors.New("the header does not have the sections cgo writes")
