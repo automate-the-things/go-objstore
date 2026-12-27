@@ -232,7 +232,9 @@ func (o *orderedPolicies) GetPolicies() ([]common.LifecyclePolicy, error) { retu
 // single archive give up after one wait and copy nothing. Every other call
 // goes on at once.
 func TestArchiveLock_OnlyArchivesWait(t *testing.T) {
-	setStoreLockWait(t, 500*time.Millisecond)
+	// A call that does not wait stays far below longWait on a busy machine too.
+	const longWait, shortWait = 30 * time.Second, 500 * time.Millisecond
+	setStoreLockWait(t, longWait)
 	stores := openStores(t, t.TempDir(), 2)
 	a, b := stores[0], stores[1]
 	ctx := t.Context()
@@ -276,21 +278,32 @@ func TestArchiveLock_OnlyArchivesWait(t *testing.T) {
 	defer release()
 	for name, call := range calls {
 		start := time.Now()
+		// The first failure ends the test, since each one takes longWait.
 		if err := call(ctx); err != nil {
-			t.Errorf("%s beside an archive = %v", name, err)
+			t.Fatalf("%s beside an archive = %v", name, err)
 		}
 		if took := time.Since(start); took >= storeLockWait {
-			t.Errorf("%s waited %v for an archive", name, took)
+			t.Fatalf("%s waited %v for an archive", name, took)
 		}
 	}
 
-	// requireOneWait checks that call waited for the lock once.
+	// requireOneWait checks that call waited for the lock once. It counts the
+	// waits, since the time call takes has no upper limit on a busy machine.
+	setStoreLockWait(t, shortWait)
+	waits := 0
+	oldLock := lockArchiveFile
+	t.Cleanup(func() { lockArchiveFile = oldLock })
+	lockArchiveFile = func(l *Local, ctx context.Context) (func(), error) {
+		waits++
+		return oldLock(l, ctx)
+	}
 	requireOneWait := func(name string, call func()) {
 		t.Helper()
+		waits = 0
 		start := time.Now()
 		call()
-		if took := time.Since(start); took < storeLockWait || took >= 2*storeLockWait {
-			t.Errorf("%s took %v, want one wait of %v", name, took, storeLockWait)
+		if took := time.Since(start); waits != 1 || took < storeLockWait {
+			t.Errorf("%s waited %d times in %v, want one wait of %v", name, waits, took, storeLockWait)
 		}
 	}
 	destination := &archiveStore{}
@@ -324,7 +337,8 @@ func TestArchiveLock_OnlyArchivesWait(t *testing.T) {
 			}
 		})
 	}
-	cancelled, cancel := context.WithTimeout(ctx, storeLockWait/10)
+	setStoreLockWait(t, longWait)
+	cancelled, cancel := context.WithTimeout(ctx, shortWait/10)
 	defer cancel()
 	start := time.Now()
 	if err := a.ArchiveIfUnmodified(cancelled, first, judged, destination); !errors.Is(err, context.DeadlineExceeded) {
