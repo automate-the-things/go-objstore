@@ -93,12 +93,13 @@ func (s *S3) objectLock(ctx context.Context, bucket, key *string, head *s3.HeadO
 	return lock, nil
 }
 
-// noObjectLock reports whether err is the answer to a lock query on an object, a
-// bucket or a store that has no Object Lock. S3 gives a bucket without it the
-// general code InvalidRequest, so the message decides there.
+// noObjectLock reports whether err says that the object or its bucket has no
+// Object Lock. S3 gives a bucket without it the general code InvalidRequest, so
+// the message decides there. An endpoint that does not implement or allow the
+// query does not say so: the bucket behind it may hold protected versions.
 func noObjectLock(err error) bool {
 	switch awsCode(err) {
-	case codeNoSuchObjectLock, codeNotImplemented, codeMethodNotAllowed:
+	case codeNoSuchObjectLock:
 		return true
 	case codeInvalidRequest:
 		var api smithy.APIError

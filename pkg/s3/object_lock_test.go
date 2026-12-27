@@ -148,10 +148,16 @@ func TestS3_UpdateMetadata_KeepsObjectLock(t *testing.T) {
 func TestS3_UpdateMetadata_UnreadableObjectLock(t *testing.T) {
 	denied := awsErr("AccessDenied")
 	other := &smithy.GenericAPIError{Code: "InvalidRequest", Message: "Something else"}
+	// An endpoint that does not answer the query says nothing about the lock.
+	noQuery, noMethod := awsErr(codeNotImplemented), awsErr(codeMethodNotAllowed)
 	for name, setup := range map[string]func(*lockedFake) error{
-		"retention":               func(f *lockedFake) error { f.retentionErr = denied; return denied },
-		"legal hold":              func(f *lockedFake) error { f.holdErr = denied; return denied },
-		"another invalid request": func(f *lockedFake) error { f.retentionErr = other; return other },
+		"retention":                  func(f *lockedFake) error { f.retentionErr = denied; return denied },
+		"legal hold":                 func(f *lockedFake) error { f.holdErr = denied; return denied },
+		"another invalid request":    func(f *lockedFake) error { f.retentionErr = other; return other },
+		"retention not implemented":  func(f *lockedFake) error { f.retentionErr = noQuery; return noQuery },
+		"retention not allowed":      func(f *lockedFake) error { f.retentionErr = noMethod; return noMethod },
+		"legal hold not implemented": func(f *lockedFake) error { f.holdErr = noQuery; return noQuery },
+		"legal hold not allowed":     func(f *lockedFake) error { f.holdErr = noMethod; return noMethod },
 		"mode without a date": func(f *lockedFake) error {
 			f.retention = &types.ObjectLockRetention{Mode: types.ObjectLockRetentionModeCompliance}
 			return common.ErrNotSupported
@@ -171,13 +177,12 @@ func TestS3_UpdateMetadata_UnreadableObjectLock(t *testing.T) {
 	}
 }
 
-// Buckets and stores without Object Lock have nothing to keep.
+// Objects and buckets without Object Lock have nothing to keep.
 func TestS3_UpdateMetadata_NoObjectLock(t *testing.T) {
 	for name, err := range map[string]error{
 		"object without a lock": awsErr("NoSuchObjectLockConfiguration"),
 		"bucket without a lock": &smithy.GenericAPIError{Code: "InvalidRequest", Message: "Bucket is missing Object Lock Configuration"},
 		"MinIO bucket":          &smithy.GenericAPIError{Code: "InvalidRequest", Message: "Bucket is missing ObjectLockConfiguration"},
-		"not implemented":       awsErr(codeNotImplemented),
 	} {
 		t.Run(name, func(t *testing.T) {
 			bothCopies(t, func(t *testing.T, f *lockedFake) {
