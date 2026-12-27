@@ -74,16 +74,26 @@ func (d APIDiff) String() string {
 // checkGoAPI returns an error that names every difference between the
 // committed list and the current one, and the command that records it.
 func checkGoAPI(committed, current []string) error {
-	d := CompareGoAPI(committed, current)
+	return checkBaseline("exported Go API", GoAPIFile, CompareGoAPI(committed, current))
+}
+
+// checkBaseline returns an error for a difference between the surface what
+// and its baseline in file.
+func checkBaseline(what, file string, d interface {
+	fmt.Stringer
+	Empty() bool
+	Incompatible() bool
+},
+) error {
 	switch {
 	case d.Empty():
 		return nil
 	case d.Incompatible():
-		return fmt.Errorf("the exported Go API has an incompatible change:\n%s"+
-			"undo it or, if it is intended, run `make surface-update` to record it in %s", d, GoAPIFile)
+		return fmt.Errorf("the %s has an incompatible change:\n%s"+
+			"undo it or, if it is intended, run `make surface-update` to record it in %s", what, d, file)
 	default:
-		return fmt.Errorf("the exported Go API has a compatible addition that is not recorded:\n%s"+
-			"run `make surface-update` to record it in %s", d, GoAPIFile)
+		return fmt.Errorf("the %s has a compatible addition that is not recorded:\n%s"+
+			"run `make surface-update` to record it in %s", what, d, file)
 	}
 }
 

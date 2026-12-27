@@ -14,6 +14,9 @@
 package surface
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,6 +25,99 @@ import (
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
+
+// TestProto compares the contract in the generated code with the committed one.
+func TestProto(t *testing.T) {
+	current, err := ProtoSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join("../..", ProtoFile)
+	if *update {
+		data, err := marshalProto(current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	committed, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkProto(committed, current); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestProtoCheck(t *testing.T) {
+	const (
+		one = `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } }`
+		two = `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } message_type { name: "B" } }`
+	)
+	for _, tc := range []struct {
+		name, old, current string
+		want               []string
+	}{
+		{"same", one, one, nil},
+		{"incompatible", two, one, []string{"gRPC contract has an incompatible change", "message p.B removed", "make surface-update", ProtoFile}},
+		{"additive", one, two, []string{"gRPC contract has a compatible addition", "message p.B", "make surface-update", ProtoFile}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			committed, err := marshalProto(parseProtoSet(t, tc.old))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkProto(committed, parseProtoSet(t, tc.current))
+			if tc.want == nil && err != nil {
+				t.Fatalf("got %v, want no error", err)
+			}
+			for _, text := range tc.want {
+				wantErr(t, err, text)
+			}
+		})
+	}
+	t.Run("damaged file", func(t *testing.T) {
+		wantErr(t, checkProto([]byte("damaged"), parseProtoSet(t, one)), ProtoFile)
+	})
+}
+
+// TestProtoSnapshot checks what the baseline must have: the imports, the JSON
+// names the comparison reads, no source information, and stable bytes.
+func TestProtoSnapshot(t *testing.T) {
+	var runs [2][]byte
+	for i := range runs {
+		set, err := ProtoSet()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var files []string
+		for _, f := range set.GetFile() {
+			files = append(files, f.GetName())
+			if f.GetSourceCodeInfo() != nil {
+				t.Errorf("%s has source information", f.GetName())
+			}
+			for _, m := range f.GetMessageType() {
+				for _, field := range m.GetField() {
+					if field.JsonName == nil {
+						t.Errorf("%s.%s has no JSON name", m.GetName(), field.GetName())
+					}
+				}
+			}
+		}
+		if want := []string{"google/protobuf/timestamp.proto", "objstore.proto"}; !slices.Equal(files, want) {
+			t.Errorf("files %q, want %q", files, want)
+		}
+		if runs[i], err = marshalProto(set); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(runs[0], runs[1]) {
+		t.Error("two runs give different bytes")
+	}
+}
 
 // protoFixture is a small contract with every kind of element.
 const protoFixture = `

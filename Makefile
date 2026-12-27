@@ -1258,7 +1258,7 @@ version-check:
 ## surface-update: Record the current public surfaces as the baselines in api/surface
 surface-update:
 	@echo "$(CYAN)$(BOLD)→ Recording the public surfaces in api/surface...$(RESET)"
-	$(GO) test -count=1 -run '^TestGoAPI$$' ./internal/surface -update
+	$(GO) test -count=1 -run '^(TestGoAPI|TestProto)$$' ./internal/surface -update
 	@echo "$(GREEN)✓ Baselines written$(RESET)"
 
 # version-set takes the new version via VERSION=X.Y.Z. The argument is only

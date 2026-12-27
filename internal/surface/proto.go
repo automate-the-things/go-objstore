@@ -19,11 +19,64 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
+
+	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 )
+
+// ProtoFile is the protobuf baseline's path from the repository root. It
+// holds a FileDescriptorSet.
+const ProtoFile = "api/surface/objstore.protoset"
+
+// ProtoSet returns the contract that the generated code in api/proto was
+// built from, each file after the files it imports.
+func ProtoSet() (*descriptorpb.FileDescriptorSet, error) {
+	set := &descriptorpb.FileDescriptorSet{}
+	if err := addProtoFile(set, map[string]bool{}, objstorepb.File_objstore_proto); err != nil {
+		return nil, err
+	}
+	return set, nil
+}
+
+func addProtoFile(set *descriptorpb.FileDescriptorSet, seen map[string]bool, f protoreflect.FileDescriptor) error {
+	if seen[f.Path()] {
+		return nil
+	}
+	seen[f.Path()] = true
+	if f.IsPlaceholder() {
+		return fmt.Errorf("the generated code has no descriptor of %s", f.Path())
+	}
+	for i := range f.Imports().Len() {
+		if err := addProtoFile(set, seen, f.Imports().Get(i).FileDescriptor); err != nil {
+			return err
+		}
+	}
+	set.File = append(set.File, protodesc.ToFileDescriptorProto(f))
+	return nil
+}
+
+// marshalProto gives the same bytes for the same set.
+func marshalProto(set *descriptorpb.FileDescriptorSet) ([]byte, error) {
+	return proto.MarshalOptions{Deterministic: true}.Marshal(set)
+}
+
+// checkProto returns an error that names every difference between the
+// committed contract and the current one, and the command that records it.
+func checkProto(committed []byte, current *descriptorpb.FileDescriptorSet) error {
+	old := &descriptorpb.FileDescriptorSet{}
+	if err := proto.Unmarshal(committed, old); err != nil {
+		return fmt.Errorf("%s: %w", ProtoFile, err)
+	}
+	d, err := CompareProto(old, current)
+	if err != nil {
+		return err
+	}
+	return checkBaseline("gRPC contract", ProtoFile, d)
+}
 
 // ProtoDiff is the difference between two sets of .proto files. Each line
 // names one element by its full protobuf name. An element that is gone or
