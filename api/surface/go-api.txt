@@ -1,3 +1,664 @@
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest.GetPolicy pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest.Policy field *github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest.GetPolicy pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest.Policy field *github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.GetObjectsProcessed pointer-method func() int32
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.GetPoliciesCount pointer-method func() int32
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.ObjectsProcessed field int32
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.PoliciesCount field int32
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.DestinationSettings field map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.DestinationType field string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.GetDestinationSettings pointer-method func() map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.GetDestinationType pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig struct
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.DefaultKey field string
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.Enabled field bool
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.GetDefaultKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.GetEnabled pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.GetProvider pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.Provider field string
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy struct
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.Backend field *github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.Destination field *github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.GetBackend pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.GetDestination pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.GetSource pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.Source field *github.com/jeremyhahn/go-objstore/api/proto.EncryptionConfig
+github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse.Exists field bool
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse.GetExists pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.File_objstore_proto var google.golang.org/protobuf/reflect/protoreflect.FileDescriptor
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest.GetPrefix pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest.Prefix field string
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.GetPolicies pointer-method func() []*github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.Policies field []*github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse.GetPolicies pointer-method func() []*github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse.Policies field []*github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest.GetId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest.Id field string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse.GetPolicy pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse.Policy field *github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest.GetId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest.Id field string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.GetStatus pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.Status field *github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.Data field []uint8
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.GetData pointer-method func() []uint8
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.GetIsLast pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.GetMetadata pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.IsLast field bool
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.Metadata field *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.GetResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest.GetService pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest.Service field string
+github.com/jeremyhahn/go-objstore/api/proto.HealthRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.GetStatus pointer-method func() github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.Status field github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_NOT_SERVING const github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status = 2
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_SERVING const github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status = 1
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status type int32
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status.Descriptor method func() google.golang.org/protobuf/reflect/protoreflect.EnumDescriptor
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status.Enum method func() *github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status.EnumDescriptor method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status.Number method func() google.golang.org/protobuf/reflect/protoreflect.EnumNumber
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status.String method func() string
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status.Type method func() google.golang.org/protobuf/reflect/protoreflect.EnumType
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status_name var map[int32]string
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status_value var map[string]int32
+github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_UNKNOWN const github.com/jeremyhahn/go-objstore/api/proto.HealthResponse_Status = 0
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy struct
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.Action field string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.DestinationSettings field map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.DestinationType field string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.GetAction pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.GetDestinationSettings pointer-method func() map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.GetDestinationType pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.GetId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.GetPrefix pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.GetRetentionSeconds pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.Id field string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.Prefix field string
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.RetentionSeconds field int64
+github.com/jeremyhahn/go-objstore/api/proto.LifecyclePolicy.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.ContinueFrom field string
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.Delimiter field string
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.GetContinueFrom pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.GetDelimiter pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.GetMaxResults pointer-method func() int32
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.GetPrefix pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.MaxResults field int32
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.Prefix field string
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ListRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.CommonPrefixes field []string
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.GetCommonPrefixes pointer-method func() []string
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.GetNextToken pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.GetObjects pointer-method func() []*github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.GetTruncated pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.NextToken field string
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.Objects field []*github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ListResponse.Truncated field bool
+github.com/jeremyhahn/go-objstore/api/proto.Metadata struct
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.ContentEncoding field string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.ContentType field string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.Custom field map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.Etag field string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.GetContentEncoding pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.GetContentType pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.GetCustom pointer-method func() map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.GetEtag pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.GetLastModified pointer-method func() *google.golang.org/protobuf/types/known/timestamppb.Timestamp
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.GetSize pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.LastModified field *google.golang.org/protobuf/types/known/timestamppb.Timestamp
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.Size field int64
+github.com/jeremyhahn/go-objstore/api/proto.Metadata.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.GetMetadata pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.Metadata field *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.NewObjectStoreClient func(google.golang.org/grpc.ClientConnInterface) github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo struct
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.GetMetadata pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.Metadata field *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ObjectInfo.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient generated-interface
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.AddPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.AddReplicationPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.ApplyPolicies generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.Archive generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.Delete generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.Exists generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.Get generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetRequest, ...google.golang.org/grpc.CallOption) (google.golang.org/grpc.ServerStreamingClient[github.com/jeremyhahn/go-objstore/api/proto.GetResponse], error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.GetMetadata generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.GetPolicies generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.GetReplicationPolicies generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.GetReplicationPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.GetReplicationStatus generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.Health generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.HealthRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.HealthResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.List generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ListRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.ListResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.Put generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.PutRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.PutResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.PutStream generated-interface-method func(context.Context, ...google.golang.org/grpc.CallOption) (google.golang.org/grpc.ClientStreamingClient[github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, github.com/jeremyhahn/go-objstore/api/proto.PutResponse], error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.RemovePolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.RemoveReplicationPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.TriggerReplication generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreClient.UpdateMetadata generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest, ...google.golang.org/grpc.CallOption) (*github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer generated-interface
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.AddPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.AddReplicationPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.ApplyPolicies generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.Archive generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.Delete generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest) (*github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.Exists generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.Get generated-interface-method func(*github.com/jeremyhahn/go-objstore/api/proto.GetRequest, google.golang.org/grpc.ServerStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.GetResponse]) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.GetMetadata generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest) (*github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.GetPolicies generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.GetReplicationPolicies generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.GetReplicationPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.GetReplicationStatus generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.Health generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.HealthRequest) (*github.com/jeremyhahn/go-objstore/api/proto.HealthResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.List generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ListRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ListResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.Put generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.PutRequest) (*github.com/jeremyhahn/go-objstore/api/proto.PutResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.PutStream generated-interface-method func(google.golang.org/grpc.ClientStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, github.com/jeremyhahn/go-objstore/api/proto.PutResponse]) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.RemovePolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.RemoveReplicationPolicy generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.TriggerReplication generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest) (*github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer.UpdateMetadata generated-interface-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest) (*github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_AddPolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/AddPolicy"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_AddReplicationPolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/AddReplicationPolicy"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_ApplyPolicies_FullMethodName const untyped string = "/objstore.v1.ObjectStore/ApplyPolicies"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Archive_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Archive"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Delete_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Delete"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Exists_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Exists"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient alias = google.golang.org/grpc.ServerStreamingClient[github.com/jeremyhahn/go-objstore/api/proto.GetResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetMetadata_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetMetadata"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetPolicies_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetPolicies"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetReplicationPolicies_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetReplicationPolicies"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetReplicationPolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetReplicationPolicy"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetReplicationStatus_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetReplicationStatus"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer alias = google.golang.org/grpc.ServerStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.GetResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Get_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Get"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Health_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Health"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_List_FullMethodName const untyped string = "/objstore.v1.ObjectStore/List"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient alias = google.golang.org/grpc.ClientStreamingClient[github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, github.com/jeremyhahn/go-objstore/api/proto.PutResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer alias = google.golang.org/grpc.ClientStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, github.com/jeremyhahn/go-objstore/api/proto.PutResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStream_FullMethodName const untyped string = "/objstore.v1.ObjectStore/PutStream"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Put_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Put"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_RemovePolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/RemovePolicy"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_RemoveReplicationPolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/RemoveReplicationPolicy"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_ServiceDesc var google.golang.org/grpc.ServiceDesc
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_TriggerReplication_FullMethodName const untyped string = "/objstore.v1.ObjectStore/TriggerReplication"
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_UpdateMetadata_FullMethodName const untyped string = "/objstore.v1.ObjectStore/UpdateMetadata"
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.Data field []uint8
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.GetData pointer-method func() []uint8
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.GetMetadata pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.Metadata field *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.Etag field string
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.GetEtag pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader struct
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.GetMetadata pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.Metadata field *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.GetChunk pointer-method func() []uint8
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.GetHeader pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.GetPayload pointer-method func() github.com/jeremyhahn/go-objstore/api/proto.isPutStreamRequest_Payload
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.Payload field github.com/jeremyhahn/go-objstore/api/proto.isPutStreamRequest_Payload
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest_Chunk struct
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest_Chunk.Chunk field []uint8
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest_Header comparable
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest_Header struct
+github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest_Header.Header field *github.com/jeremyhahn/go-objstore/api/proto.PutStreamHeader
+github.com/jeremyhahn/go-objstore/api/proto.RegisterObjectStoreServer func(google.golang.org/grpc.ServiceRegistrar, github.com/jeremyhahn/go-objstore/api/proto.ObjectStoreServer)
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest.GetId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest.Id field string
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest.GetId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest.Id field string
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode type int32
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode.Descriptor method func() google.golang.org/protobuf/reflect/protoreflect.EnumDescriptor
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode.Enum method func() *github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode.EnumDescriptor method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode.Number method func() google.golang.org/protobuf/reflect/protoreflect.EnumNumber
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode.String method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode.Type method func() google.golang.org/protobuf/reflect/protoreflect.EnumType
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode_OPAQUE const github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode = 1
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode_TRANSPARENT const github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode = 0
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode_name var map[int32]string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode_value var map[string]int32
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy struct
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.CheckIntervalSeconds field int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.DestinationBackend field string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.DestinationSettings field map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.Enabled field bool
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.Encryption field *github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetCheckIntervalSeconds pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetDestinationBackend pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetDestinationSettings pointer-method func() map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetEnabled pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetEncryption pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.EncryptionPolicy
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetLastSyncTime pointer-method func() *google.golang.org/protobuf/types/known/timestamppb.Timestamp
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetReplicationMode pointer-method func() github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetSourceBackend pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetSourcePrefix pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.GetSourceSettings pointer-method func() map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.Id field string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.LastSyncTime field *google.golang.org/protobuf/types/known/timestamppb.Timestamp
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.ReplicationMode field github.com/jeremyhahn/go-objstore/api/proto.ReplicationMode
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.SourceBackend field string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.SourcePrefix field string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.SourceSettings field map[string]string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationPolicy.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus struct
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.AverageSyncDurationMs field int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.DestinationBackend field string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.Enabled field bool
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetAverageSyncDurationMs pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetDestinationBackend pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetEnabled pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetLastSyncTime pointer-method func() *google.golang.org/protobuf/types/known/timestamppb.Timestamp
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetPolicyId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetSourceBackend pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetSyncCount pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetTotalBytesSynced pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetTotalErrors pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetTotalObjectsDeleted pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.GetTotalObjectsSynced pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.LastSyncTime field *google.golang.org/protobuf/types/known/timestamppb.Timestamp
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.PolicyId field string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.SourceBackend field string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.SyncCount field int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.TotalBytesSynced field int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.TotalErrors field int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.TotalObjectsDeleted field int64
+github.com/jeremyhahn/go-objstore/api/proto.ReplicationStatus.TotalObjectsSynced field int64
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult struct
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.BytesTotal field int64
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.Deleted field int32
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.DurationMs field int64
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.Errors field []string
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.Failed field int32
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.GetBytesTotal pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.GetDeleted pointer-method func() int32
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.GetDurationMs pointer-method func() int64
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.GetErrors pointer-method func() []string
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.GetFailed pointer-method func() int32
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.GetPolicyId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.GetSynced pointer-method func() int32
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.PolicyId field string
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.SyncResult.Synced field int32
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.GetParallel pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.GetPolicyId pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.GetWorkerCount pointer-method func() int32
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.Parallel field bool
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.PolicyId field string
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest.WorkerCount field int32
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.GetResult pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.SyncResult
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.Result field *github.com/jeremyhahn/go-objstore/api/proto.SyncResult
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer comparable
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer struct
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.AddPolicy method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.AddReplicationPolicy method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.ApplyPolicies method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ApplyPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.Archive method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ArchiveRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ArchiveResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.Delete method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.DeleteRequest) (*github.com/jeremyhahn/go-objstore/api/proto.DeleteResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.Exists method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ExistsRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ExistsResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.Get method func(*github.com/jeremyhahn/go-objstore/api/proto.GetRequest, google.golang.org/grpc.ServerStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.GetResponse]) error
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.GetMetadata method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetMetadataRequest) (*github.com/jeremyhahn/go-objstore/api/proto.MetadataResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.GetPolicies method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.GetReplicationPolicies method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPoliciesResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.GetReplicationPolicy method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.GetReplicationStatus method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusRequest) (*github.com/jeremyhahn/go-objstore/api/proto.GetReplicationStatusResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.Health method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.HealthRequest) (*github.com/jeremyhahn/go-objstore/api/proto.HealthResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.List method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.ListRequest) (*github.com/jeremyhahn/go-objstore/api/proto.ListResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.Put method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.PutRequest) (*github.com/jeremyhahn/go-objstore/api/proto.PutResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.PutStream method func(google.golang.org/grpc.ClientStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, github.com/jeremyhahn/go-objstore/api/proto.PutResponse]) error
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.RemovePolicy method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.RemovePolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.RemoveReplicationPolicy method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.RemoveReplicationPolicyResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.TriggerReplication method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationRequest) (*github.com/jeremyhahn/go-objstore/api/proto.TriggerReplicationResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnimplementedObjectStoreServer.UpdateMetadata method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest) (*github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.UnsafeObjectStoreServer generated-interface
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest struct
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.GetKey pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.GetMetadata pointer-method func() *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.Key field string
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.Metadata field *github.com/jeremyhahn/go-objstore/api/proto.Metadata
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataRequest.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse struct
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Descriptor pointer-method func() ([]uint8, []int)
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.GetMessage pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.GetSuccess pointer-method func() bool
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Message field string
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.ProtoMessage pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.ProtoReflect pointer-method func() google.golang.org/protobuf/reflect/protoreflect.Message
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.String pointer-method func() string
+github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Success field bool
+github.com/jeremyhahn/go-objstore/api/proto.isPutStreamRequest_Payload generated-interface
+github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult.Message field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult.ObjectsProcessed field int32
@@ -41,10 +702,12 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.ClientConfig.Retry field *github.c
 github.com/jeremyhahn/go-objstore/api/sdks/go.ClientConfig.TenantID field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ClientConfig.Token field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ClientConfig.UseTLS field bool
+github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionConfig comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionConfig struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionConfig.DefaultKey field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionConfig.Enabled field bool
 github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionConfig.Provider field string
+github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionPolicy comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionPolicy struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionPolicy.Backend field *github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionConfig
 github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionPolicy.Destination field *github.com/jeremyhahn/go-objstore/api/sdks/go.EncryptionConfig
@@ -96,6 +759,7 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.GetResult struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.GetResult.Data field []uint8
 github.com/jeremyhahn/go-objstore/api/sdks/go.GetResult.Metadata field *github.com/jeremyhahn/go-objstore/api/sdks/go.Metadata
 github.com/jeremyhahn/go-objstore/api/sdks/go.GetResult.Reader field io.ReadCloser
+github.com/jeremyhahn/go-objstore/api/sdks/go.HealthStatus comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.HealthStatus struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.HealthStatus.Message field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.HealthStatus.Status field string
@@ -106,6 +770,7 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy.DestinationType fi
 github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy.ID field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy.Prefix field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy.RetentionSeconds field int64
+github.com/jeremyhahn/go-objstore/api/sdks/go.ListOptions comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.ListOptions struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.ListOptions.ContinueFrom field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ListOptions.Delimiter field string
@@ -116,6 +781,7 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.ListResult.CommonPrefixes field []
 github.com/jeremyhahn/go-objstore/api/sdks/go.ListResult.NextToken field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ListResult.Objects field []*github.com/jeremyhahn/go-objstore/api/sdks/go.ObjectInfo
 github.com/jeremyhahn/go-objstore/api/sdks/go.ListResult.Truncated field bool
+github.com/jeremyhahn/go-objstore/api/sdks/go.MCPClient comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.MCPClient struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.MCPClient.AddPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/api/sdks/go.MCPClient.AddReplicationPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy) error
@@ -145,6 +811,7 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.Metadata.ETag field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.Metadata.LastModified field time.Time
 github.com/jeremyhahn/go-objstore/api/sdks/go.Metadata.Size field int64
 github.com/jeremyhahn/go-objstore/api/sdks/go.NewClient func(*github.com/jeremyhahn/go-objstore/api/sdks/go.ClientConfig) (github.com/jeremyhahn/go-objstore/api/sdks/go.Client, error)
+github.com/jeremyhahn/go-objstore/api/sdks/go.ObjectInfo comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.ObjectInfo struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.ObjectInfo.Key field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ObjectInfo.Metadata field *github.com/jeremyhahn/go-objstore/api/sdks/go.Metadata
@@ -154,10 +821,12 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.ProtocolMCP const github.com/jerem
 github.com/jeremyhahn/go-objstore/api/sdks/go.ProtocolQUIC const github.com/jeremyhahn/go-objstore/api/sdks/go.Protocol = "quic"
 github.com/jeremyhahn/go-objstore/api/sdks/go.ProtocolREST const github.com/jeremyhahn/go-objstore/api/sdks/go.Protocol = "rest"
 github.com/jeremyhahn/go-objstore/api/sdks/go.ProtocolUnix const github.com/jeremyhahn/go-objstore/api/sdks/go.Protocol = "unix"
+github.com/jeremyhahn/go-objstore/api/sdks/go.PutResult comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.PutResult struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.PutResult.ETag field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.PutResult.Message field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.PutResult.Success field bool
+github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient.AddPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient.AddReplicationPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy) error
@@ -181,6 +850,7 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient.RemovePolicy pointer-me
 github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient.RemoveReplicationPolicy pointer-method func(context.Context, string) error
 github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient.TriggerReplication pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.TriggerReplicationOptions) (*github.com/jeremyhahn/go-objstore/api/sdks/go.SyncResult, error)
 github.com/jeremyhahn/go-objstore/api/sdks/go.QUICClient.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/api/sdks/go.Metadata) error
+github.com/jeremyhahn/go-objstore/api/sdks/go.RESTClient comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.RESTClient struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.RESTClient.AddPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/api/sdks/go.RESTClient.AddReplicationPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy) error
@@ -219,6 +889,7 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy.ReplicationMode 
 github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy.SourceBackend field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy.SourcePrefix field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy.SourceSettings field map[string]string
+github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationStatus comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationStatus struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationStatus.AverageSyncDurationMs field int64
 github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationStatus.DestinationBackend field string
@@ -248,10 +919,12 @@ github.com/jeremyhahn/go-objstore/api/sdks/go.SyncResult.Errors field []string
 github.com/jeremyhahn/go-objstore/api/sdks/go.SyncResult.Failed field int32
 github.com/jeremyhahn/go-objstore/api/sdks/go.SyncResult.PolicyID field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.SyncResult.Synced field int32
+github.com/jeremyhahn/go-objstore/api/sdks/go.TriggerReplicationOptions comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.TriggerReplicationOptions struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.TriggerReplicationOptions.Parallel field bool
 github.com/jeremyhahn/go-objstore/api/sdks/go.TriggerReplicationOptions.PolicyID field string
 github.com/jeremyhahn/go-objstore/api/sdks/go.TriggerReplicationOptions.WorkerCount field int32
+github.com/jeremyhahn/go-objstore/api/sdks/go.UnixClient comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.UnixClient struct
 github.com/jeremyhahn/go-objstore/api/sdks/go.UnixClient.AddPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/api/sdks/go.UnixClient.AddReplicationPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/sdks/go.ReplicationPolicy) error
@@ -278,6 +951,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/backup.ErrCanceled var error
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.ErrFilesystem var error
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.ErrInvalidRoot var error
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.ErrRepository var error
+github.com/jeremyhahn/go-objstore/backup/pkg/backup.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Error.Err field error
@@ -290,11 +964,13 @@ github.com/jeremyhahn/go-objstore/backup/pkg/backup.Options.Host field string
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Options.Now field func() time.Time
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Options.ReadFrom field string
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Options.Skip field []string
+github.com/jeremyhahn/go-objstore/backup/pkg/backup.Result comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Result struct
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Result.Index field github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Result.Snapshot field github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Result.Stats field github.com/jeremyhahn/go-objstore/backup/pkg/backup.Stats
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Run func(context.Context, *github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository, string, github.com/jeremyhahn/go-objstore/backup/pkg/backup.Options) (*github.com/jeremyhahn/go-objstore/backup/pkg/backup.Result, error)
+github.com/jeremyhahn/go-objstore/backup/pkg/backup.Stats comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Stats struct
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Stats.Bytes field int64
 github.com/jeremyhahn/go-objstore/backup/pkg/backup.Stats.BytesNew field int64
@@ -320,17 +996,20 @@ github.com/jeremyhahn/go-objstore/backup/pkg/chunker.MaxMax const untyped int = 
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.MinAvg const untyped int = 256
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.MinMin const untyped int = 64
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.New func(io.Reader, github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params) (*github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Chunker, error)
+github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params struct
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params.Avg field int
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params.Max field int
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params.Min field int
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params.Validate method func() error
+github.com/jeremyhahn/go-objstore/backup/pkg/chunker.ParamsError comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.ParamsError struct
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.ParamsError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.ParamsError.Field field string
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.ParamsError.Is pointer-method func(error) bool
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.ParamsError.Reason field string
 github.com/jeremyhahn/go-objstore/backup/pkg/chunker.ParamsError.Value field int
+github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.DataKey comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.DataKey struct
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.DataKey.Close pointer-method func() error
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.DataKey.Handle pointer-method func() github.com/jeremyhahn/go-enclave.ByteAccess
@@ -342,6 +1021,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.ErrKeyDestroyed var error
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.ErrMalformedWrappedKey var error
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.ErrNilProvider var error
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.ErrUnwrap var error
+github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.Error.Err field error
@@ -353,6 +1033,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.MinIterations const untyped
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.NewDataKey func(context.Context, github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.Provider) (*github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.DataKey, []uint8, error)
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.NewPassphraseProvider func(github.com/jeremyhahn/go-enclave.ByteAccess, int) (*github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.PassphraseProvider, error)
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.OpenDataKey func(context.Context, github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.Provider, []uint8) (*github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.DataKey, error)
+github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.PassphraseProvider comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.PassphraseProvider struct
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.PassphraseProvider.Close pointer-method func() error
 github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.PassphraseProvider.UnwrapKey pointer-method func(context.Context, []uint8) (github.com/jeremyhahn/go-enclave.ByteAccess, error)
@@ -368,6 +1049,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/prune.ErrInvalidOptions var error
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.ErrKeepsNothing var error
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.ErrRepository var error
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.ErrUnindexed var error
+github.com/jeremyhahn/go-objstore/backup/pkg/prune.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Error.Err field error
@@ -386,6 +1068,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/prune.Options struct
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Options.DryRun field bool
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Options.Grace field time.Duration
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Options.Now field func() time.Time
+github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy struct
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy.Daily field int
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy.Last field int
@@ -393,6 +1076,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy.Monthly field int
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy.Weekly field int
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy.Within field time.Duration
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Policy.Yearly field int
+github.com/jeremyhahn/go-objstore/backup/pkg/prune.Pruner comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Pruner struct
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Pruner.Close pointer-method func() error
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Pruner.Repository pointer-method func() *github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository
@@ -409,12 +1093,14 @@ github.com/jeremyhahn/go-objstore/backup/pkg/prune.Report.Removed field []github
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Report.RemovedBytes field int64
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Report.Superseded field []github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID
 github.com/jeremyhahn/go-objstore/backup/pkg/prune.Report.UnusedBytes field int64
+github.com/jeremyhahn/go-objstore/backup/pkg/repo.Config comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Config struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Config.Chunker field github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Config.ID field github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Config.PackSize field int
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Config.Version field int
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.DefaultPackSize const untyped int = 16777216
+github.com/jeremyhahn/go-objstore/backup/pkg/repo.Entry comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Entry struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Entry.Chunk field github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Entry.Length field uint32
@@ -428,6 +1114,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/repo.ErrNoKey var error
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.ErrNoRepository var error
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.ErrRepositoryExists var error
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.ErrStorage var error
+github.com/jeremyhahn/go-objstore/backup/pkg/repo.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Error.Err field error
@@ -445,6 +1132,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/repo.KindKey const github.com/jerem
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.KindMark const github.com/jeremyhahn/go-objstore/backup/pkg/repo.Kind = 5
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.KindPack const github.com/jeremyhahn/go-objstore/backup/pkg/repo.Kind = 2
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.KindSnapshot const github.com/jeremyhahn/go-objstore/backup/pkg/repo.Kind = 4
+github.com/jeremyhahn/go-objstore/backup/pkg/repo.Layout comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Layout struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Layout.Config method func() string
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Layout.Dir method func(github.com/jeremyhahn/go-objstore/backup/pkg/repo.Kind) string
@@ -455,6 +1143,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/repo.Mark struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Mark.Packs field []github.com/jeremyhahn/go-objstore/backup/pkg/repo.Marked
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Mark.Time field time.Time
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Mark.Version field int
+github.com/jeremyhahn/go-objstore/backup/pkg/repo.Marked comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Marked struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Marked.Pack field github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Marked.Since field time.Time
@@ -475,6 +1164,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/repo.NodeFile const github.com/jere
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.NodeSymlink const github.com/jeremyhahn/go-objstore/backup/pkg/repo.NodeType = "symlink"
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.NodeType type string
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Open func(context.Context, github.com/jeremyhahn/go-objstore/backup/pkg/store.Store, string, github.com/jeremyhahn/go-objstore/backup/pkg/keyseam.Provider) (*github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository, error)
+github.com/jeremyhahn/go-objstore/backup/pkg/repo.Options comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Options struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Options.Chunker field github.com/jeremyhahn/go-objstore/backup/pkg/chunker.Params
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Options.PackSize field int
@@ -489,6 +1179,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/repo.Packer.Entries pointer-method 
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Packer.Flush pointer-method func(context.Context) error
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Packer.Has pointer-method func(github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID) bool
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Packer.Written pointer-method func() (int, int)
+github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository struct
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository.ChunkID pointer-method func([]uint8) (github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID, error)
 github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository.Close pointer-method func() error
@@ -526,6 +1217,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/restore.ErrOrphan var error
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.ErrRepository var error
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.ErrUnindexed var error
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.ErrUnsafeEntry var error
+github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error.Chunk field string
@@ -535,6 +1227,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error.Object field string
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error.Op field string
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error.Path field string
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error.Unwrap pointer-method func() []error
+github.com/jeremyhahn/go-objstore/backup/pkg/restore.Options comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Options struct
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Options.Overwrite field bool
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Report struct
@@ -546,6 +1239,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/restore.Report.Packs field int
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Report.Problems field []*github.com/jeremyhahn/go-objstore/backup/pkg/restore.Error
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Report.Snapshots field int
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Restore func(context.Context, *github.com/jeremyhahn/go-objstore/backup/pkg/repo.Repository, github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID, string, github.com/jeremyhahn/go-objstore/backup/pkg/restore.Options) (*github.com/jeremyhahn/go-objstore/backup/pkg/restore.Stats, error)
+github.com/jeremyhahn/go-objstore/backup/pkg/restore.Stats comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Stats struct
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Stats.Bytes field int64
 github.com/jeremyhahn/go-objstore/backup/pkg/restore.Stats.Dirs field int
@@ -566,6 +1260,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/seal.ErrMalformedID var error
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.ErrOpen var error
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.ErrUnknownType var error
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.ErrUnsupportedCompression var error
+github.com/jeremyhahn/go-objstore/backup/pkg/seal.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.Error.Err field error
@@ -577,6 +1272,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID.MarshalText method func() (
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID.String method func() string
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID.UnmarshalText pointer-method func([]uint8) error
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.IDSize const untyped int = 32
+github.com/jeremyhahn/go-objstore/backup/pkg/seal.Keys comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.Keys struct
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.Keys.ChunkID pointer-method func([]uint8) (github.com/jeremyhahn/go-objstore/backup/pkg/seal.ID, error)
 github.com/jeremyhahn/go-objstore/backup/pkg/seal.Keys.Close pointer-method func() error
@@ -597,6 +1293,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Auto const github.com/jerem
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Btrfs const github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Method = "btrfs"
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.BtrfsHiddenDir const untyped string = ".objstore-backup-snapshots"
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.CleanupTimeout const time.Duration = 120000000000
+github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Config comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Config struct
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Config.BtrfsDir field string
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Config.Dir field string
@@ -621,6 +1318,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ErrFilesystem var error
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ErrName var error
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ErrTool var error
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ErrUnsupported var error
+github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error.Err field error
@@ -630,6 +1328,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error.Op field string
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error.Snapshot field string
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error.Unwrap pointer-method func() []error
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Error.Volume field string
+github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ExecRunner comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ExecRunner struct
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ExecRunner.Run method func(context.Context, []string) ([]uint8, error)
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Fail const github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Policy = "fail"
@@ -658,6 +1357,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Snapshotter.Create pointer-
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Snapshotter.Sweep pointer-method func(context.Context, []string) error
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.VSS const github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Method = "vss"
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.ValidName func(string) bool
+github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Volume comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Volume struct
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Volume.Device field string
 github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap.Volume.FSType field string
@@ -669,6 +1369,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/store.ErrBackend var error
 github.com/jeremyhahn/go-objstore/backup/pkg/store.ErrExists var error
 github.com/jeremyhahn/go-objstore/backup/pkg/store.ErrInvalidName var error
 github.com/jeremyhahn/go-objstore/backup/pkg/store.ErrNotFound var error
+github.com/jeremyhahn/go-objstore/backup/pkg/store.Error comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/store.Error struct
 github.com/jeremyhahn/go-objstore/backup/pkg/store.Error.Cause field error
 github.com/jeremyhahn/go-objstore/backup/pkg/store.Error.Err field error
@@ -693,6 +1394,7 @@ github.com/jeremyhahn/go-objstore/backup/pkg/store.PruneStore.Get interface-meth
 github.com/jeremyhahn/go-objstore/backup/pkg/store.PruneStore.List interface-method func(context.Context, string) ([]string, error)
 github.com/jeremyhahn/go-objstore/backup/pkg/store.PruneStore.Put interface-method func(context.Context, string, []uint8) error
 github.com/jeremyhahn/go-objstore/backup/pkg/store.PruneStore.Remove interface-method func(context.Context, string) error
+github.com/jeremyhahn/go-objstore/backup/pkg/store.SDK comparable
 github.com/jeremyhahn/go-objstore/backup/pkg/store.SDK struct
 github.com/jeremyhahn/go-objstore/backup/pkg/store.SDK.Exists pointer-method func(context.Context, string) (bool, error)
 github.com/jeremyhahn/go-objstore/backup/pkg/store.SDK.Get pointer-method func(context.Context, string) ([]uint8, error)
@@ -743,6 +1445,7 @@ github.com/jeremyhahn/go-objstore/pkg/adapters.ErrMTLSRequiresPeer var error
 github.com/jeremyhahn/go-objstore/pkg/adapters.ErrMissingCredentials var error
 github.com/jeremyhahn/go-objstore/pkg/adapters.ErrUnauthorized var error
 github.com/jeremyhahn/go-objstore/pkg/adapters.ErrorLevel const github.com/jeremyhahn/go-objstore/pkg/adapters.LogLevel = 3
+github.com/jeremyhahn/go-objstore/pkg/adapters.Field comparable
 github.com/jeremyhahn/go-objstore/pkg/adapters.Field struct
 github.com/jeremyhahn/go-objstore/pkg/adapters.Field.Key field string
 github.com/jeremyhahn/go-objstore/pkg/adapters.Field.Value field any
@@ -775,12 +1478,15 @@ github.com/jeremyhahn/go-objstore/pkg/adapters.NewNoOpAuthorizer func() *github.
 github.com/jeremyhahn/go-objstore/pkg/adapters.NewNoOpLogger func() github.com/jeremyhahn/go-objstore/pkg/adapters.Logger
 github.com/jeremyhahn/go-objstore/pkg/adapters.NewRBACAuthorizer func(map[string][]string) *github.com/jeremyhahn/go-objstore/pkg/adapters.RBACAuthorizer
 github.com/jeremyhahn/go-objstore/pkg/adapters.NewTLSConfig func() *github.com/jeremyhahn/go-objstore/pkg/adapters.TLSConfig
+github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthenticator comparable
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthenticator struct
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthenticator.AuthenticateGRPC pointer-method func(context.Context, google.golang.org/grpc/metadata.MD) (*github.com/jeremyhahn/go-objstore/pkg/adapters.Principal, error)
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthenticator.AuthenticateHTTP pointer-method func(context.Context, *net/http.Request) (*github.com/jeremyhahn/go-objstore/pkg/adapters.Principal, error)
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthenticator.AuthenticateMTLS pointer-method func(context.Context, *crypto/tls.ConnectionState) (*github.com/jeremyhahn/go-objstore/pkg/adapters.Principal, error)
+github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthorizer comparable
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthorizer struct
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpAuthorizer.Authorize pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/adapters.Principal, string, string) error
+github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpLogger comparable
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpLogger struct
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpLogger.Debug pointer-method func(context.Context, string, ...github.com/jeremyhahn/go-objstore/pkg/adapters.Field)
 github.com/jeremyhahn/go-objstore/pkg/adapters.NoOpLogger.Error pointer-method func(context.Context, string, ...github.com/jeremyhahn/go-objstore/pkg/adapters.Field)
@@ -798,6 +1504,7 @@ github.com/jeremyhahn/go-objstore/pkg/adapters.Principal.Name field string
 github.com/jeremyhahn/go-objstore/pkg/adapters.Principal.Roles field []string
 github.com/jeremyhahn/go-objstore/pkg/adapters.Principal.TenantID field string
 github.com/jeremyhahn/go-objstore/pkg/adapters.Principal.Type field string
+github.com/jeremyhahn/go-objstore/pkg/adapters.PrincipalContextKey comparable
 github.com/jeremyhahn/go-objstore/pkg/adapters.PrincipalContextKey struct
 github.com/jeremyhahn/go-objstore/pkg/adapters.RBACAuthorizer struct
 github.com/jeremyhahn/go-objstore/pkg/adapters.RBACAuthorizer.Authorize pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/adapters.Principal, string, string) error
@@ -838,12 +1545,14 @@ github.com/jeremyhahn/go-objstore/pkg/audit.AuditLoggerKey const github.com/jere
 github.com/jeremyhahn/go-objstore/pkg/audit.AuditMiddleware func(github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger) github.com/gin-gonic/gin.HandlerFunc
 github.com/jeremyhahn/go-objstore/pkg/audit.AuditStreamInterceptor func(github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger) google.golang.org/grpc.StreamServerInterceptor
 github.com/jeremyhahn/go-objstore/pkg/audit.AuditUnaryInterceptor func(github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger) google.golang.org/grpc.UnaryServerInterceptor
+github.com/jeremyhahn/go-objstore/pkg/audit.Config comparable
 github.com/jeremyhahn/go-objstore/pkg/audit.Config struct
 github.com/jeremyhahn/go-objstore/pkg/audit.Config.Enabled field bool
 github.com/jeremyhahn/go-objstore/pkg/audit.Config.Format field github.com/jeremyhahn/go-objstore/pkg/audit.OutputFormat
 github.com/jeremyhahn/go-objstore/pkg/audit.Config.IncludeMetadata field bool
 github.com/jeremyhahn/go-objstore/pkg/audit.Config.Level field github.com/jeremyhahn/go-objstore/pkg/adapters.LogLevel
 github.com/jeremyhahn/go-objstore/pkg/audit.Config.Output field io.Writer
+github.com/jeremyhahn/go-objstore/pkg/audit.DefaultAuditLogger comparable
 github.com/jeremyhahn/go-objstore/pkg/audit.DefaultAuditLogger struct
 github.com/jeremyhahn/go-objstore/pkg/audit.DefaultAuditLogger.GetLevel pointer-method func() github.com/jeremyhahn/go-objstore/pkg/adapters.LogLevel
 github.com/jeremyhahn/go-objstore/pkg/audit.DefaultAuditLogger.LogAuthFailure pointer-method func(context.Context, string, string, string, string, string) error
@@ -905,6 +1614,7 @@ github.com/jeremyhahn/go-objstore/pkg/auditlog.EventObjectMetadataUpdated const 
 github.com/jeremyhahn/go-objstore/pkg/auditlog.EventPolicyChanged const github.com/jeremyhahn/go-objstore/pkg/auditlog.EventType = "POLICY_CHANGED"
 github.com/jeremyhahn/go-objstore/pkg/auditlog.EventType type string
 github.com/jeremyhahn/go-objstore/pkg/auditlog.NewNoOpAuditLogger func() github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger
+github.com/jeremyhahn/go-objstore/pkg/auditlog.NoOpAuditLogger comparable
 github.com/jeremyhahn/go-objstore/pkg/auditlog.NoOpAuditLogger struct
 github.com/jeremyhahn/go-objstore/pkg/auditlog.NoOpAuditLogger.GetLevel pointer-method func() github.com/jeremyhahn/go-objstore/pkg/adapters.LogLevel
 github.com/jeremyhahn/go-objstore/pkg/auditlog.NoOpAuditLogger.LogAuthFailure pointer-method func(context.Context, string, string, string, string, string) error
@@ -917,6 +1627,7 @@ github.com/jeremyhahn/go-objstore/pkg/auditlog.NoOpAuditLogger.SetLevel pointer-
 github.com/jeremyhahn/go-objstore/pkg/auditlog.Result type string
 github.com/jeremyhahn/go-objstore/pkg/auditlog.ResultFailure const github.com/jeremyhahn/go-objstore/pkg/auditlog.Result = "FAILURE"
 github.com/jeremyhahn/go-objstore/pkg/auditlog.ResultSuccess const github.com/jeremyhahn/go-objstore/pkg/auditlog.Result = "SUCCESS"
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure comparable
 github.com/jeremyhahn/go-objstore/pkg/azure.Azure struct
 github.com/jeremyhahn/go-objstore/pkg/azure.Azure.AbortMultipartUpload pointer-method func(context.Context, string, string) error
 github.com/jeremyhahn/go-objstore/pkg/azure.Azure.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
@@ -972,11 +1683,13 @@ github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.Delete inte
 github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.Get interface-method func(context.Context, string, string, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicyName, *github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientGetOptions) (github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientGetResponse, error)
 github.com/jeremyhahn/go-objstore/pkg/azure.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage
 github.com/jeremyhahn/go-objstore/pkg/azure.NewManager func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) (*github.com/jeremyhahn/go-objstore/pkg/azure.Azure, error)
+github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive comparable
 github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive struct
 github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error
 github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive.Put pointer-method func(string, io.Reader) error
 github.com/jeremyhahn/go-objstore/pkg/azurearchive.New func() github.com/jeremyhahn/go-objstore/pkg/common.ArchiveOnlyStorage
 github.com/jeremyhahn/go-objstore/pkg/cli.BackendLocal const untyped string = "local"
+github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext comparable
 github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext struct
 github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext.AddPolicyCommand pointer-method func(string, string, string, string) error
 github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext.AddReplicationPolicyCommand pointer-method func(string, string, string, map[string]string, map[string]string, string, time.Duration, string, string, string, string) error
@@ -1004,6 +1717,7 @@ github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext.RemoveReplicationPolicy
 github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext.Storage field github.com/jeremyhahn/go-objstore/pkg/common.Storage
 github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext.TriggerReplicationCommand pointer-method func(string) (*github.com/jeremyhahn/go-objstore/pkg/common.SyncResult, error)
 github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext.UpdateMetadataCommand pointer-method func(string, string, string, map[string]string) error
+github.com/jeremyhahn/go-objstore/pkg/cli.Config comparable
 github.com/jeremyhahn/go-objstore/pkg/cli.Config struct
 github.com/jeremyhahn/go-objstore/pkg/cli.Config.ArchiveRegion field string
 github.com/jeremyhahn/go-objstore/pkg/cli.Config.ArchiveVaultName field string
@@ -1034,6 +1748,7 @@ github.com/jeremyhahn/go-objstore/pkg/cli.Config.SetBackendSecretEnclave pointer
 github.com/jeremyhahn/go-objstore/pkg/cli.Config.SetBackendSecretFromString pointer-method func(string) error
 github.com/jeremyhahn/go-objstore/pkg/cli.Config.StorageSettings pointer-method func() map[string]string
 github.com/jeremyhahn/go-objstore/pkg/cli.ConvertListResultToObjectInfo func(*github.com/jeremyhahn/go-objstore/pkg/common.ListResult) []github.com/jeremyhahn/go-objstore/pkg/cli.ObjectInfo
+github.com/jeremyhahn/go-objstore/pkg/cli.CredentialUnavailableError comparable
 github.com/jeremyhahn/go-objstore/pkg/cli.CredentialUnavailableError struct
 github.com/jeremyhahn/go-objstore/pkg/cli.CredentialUnavailableError.Credential field string
 github.com/jeremyhahn/go-objstore/pkg/cli.CredentialUnavailableError.Err field error
@@ -1067,11 +1782,13 @@ github.com/jeremyhahn/go-objstore/pkg/cli.GetConfig func(*github.com/spf13/viper
 github.com/jeremyhahn/go-objstore/pkg/cli.GetConfigProtected func(*github.com/spf13/viper.Viper) (*github.com/jeremyhahn/go-objstore/pkg/cli.Config, error)
 github.com/jeremyhahn/go-objstore/pkg/cli.InitConfig func(string) (*github.com/spf13/viper.Viper, error)
 github.com/jeremyhahn/go-objstore/pkg/cli.NewCommandContext func(*github.com/jeremyhahn/go-objstore/pkg/cli.Config) (*github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext, error)
+github.com/jeremyhahn/go-objstore/pkg/cli.ObjectInfo comparable
 github.com/jeremyhahn/go-objstore/pkg/cli.ObjectInfo struct
 github.com/jeremyhahn/go-objstore/pkg/cli.ObjectInfo.Key field string
 github.com/jeremyhahn/go-objstore/pkg/cli.ObjectInfo.LastModified field time.Time
 github.com/jeremyhahn/go-objstore/pkg/cli.ObjectInfo.Size field int64
 github.com/jeremyhahn/go-objstore/pkg/cli.ObjectInfo.StorageClass field string
+github.com/jeremyhahn/go-objstore/pkg/cli.OperationResult comparable
 github.com/jeremyhahn/go-objstore/pkg/cli.OperationResult struct
 github.com/jeremyhahn/go-objstore/pkg/cli.OperationResult.Data field any
 github.com/jeremyhahn/go-objstore/pkg/cli.OperationResult.Error field string
@@ -1100,6 +1817,7 @@ github.com/jeremyhahn/go-objstore/pkg/cli/client.Client.RemovePolicy interface-m
 github.com/jeremyhahn/go-objstore/pkg/cli/client.Client.RemoveReplicationPolicy interface-method func(context.Context, string) error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.Client.TriggerReplication interface-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.SyncResult, error)
 github.com/jeremyhahn/go-objstore/pkg/cli/client.Client.UpdateMetadata interface-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
+github.com/jeremyhahn/go-objstore/pkg/cli/client.Config comparable
 github.com/jeremyhahn/go-objstore/pkg/cli/client.Config struct
 github.com/jeremyhahn/go-objstore/pkg/cli/client.Config.InsecureSkipVerify field bool
 github.com/jeremyhahn/go-objstore/pkg/cli/client.Config.Protocol field string
@@ -1115,6 +1833,7 @@ github.com/jeremyhahn/go-objstore/pkg/cli/client.ErrServerNotServing var error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.ErrServerURLRequired var error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.ErrUnixSocketRequired var error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.ErrUnsupportedProtocol var error
+github.com/jeremyhahn/go-objstore/pkg/cli/client.GRPCClient comparable
 github.com/jeremyhahn/go-objstore/pkg/cli/client.GRPCClient struct
 github.com/jeremyhahn/go-objstore/pkg/cli/client.GRPCClient.AddPolicy pointer-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.GRPCClient.AddReplicationPolicy pointer-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/common.ReplicationPolicy) error
@@ -1141,6 +1860,7 @@ github.com/jeremyhahn/go-objstore/pkg/cli/client.NewGRPCClient func(*github.com/
 github.com/jeremyhahn/go-objstore/pkg/cli/client.NewQUICClient func(*github.com/jeremyhahn/go-objstore/pkg/cli/client.Config) (*github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient, error)
 github.com/jeremyhahn/go-objstore/pkg/cli/client.NewRESTClient func(*github.com/jeremyhahn/go-objstore/pkg/cli/client.Config) (*github.com/jeremyhahn/go-objstore/pkg/cli/client.RESTClient, error)
 github.com/jeremyhahn/go-objstore/pkg/cli/client.NewUnixSocketClient func(*github.com/jeremyhahn/go-objstore/pkg/cli/client.Config) (*github.com/jeremyhahn/go-objstore/pkg/cli/client.RESTClient, error)
+github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient comparable
 github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient struct
 github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient.AddPolicy pointer-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient.AddReplicationPolicy pointer-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/common.ReplicationPolicy) error
@@ -1162,6 +1882,7 @@ github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient.RemovePolicy pointer
 github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient.RemoveReplicationPolicy pointer-method func(context.Context, string) error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient.TriggerReplication pointer-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.SyncResult, error)
 github.com/jeremyhahn/go-objstore/pkg/cli/client.QUICClient.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
+github.com/jeremyhahn/go-objstore/pkg/cli/client.RESTClient comparable
 github.com/jeremyhahn/go-objstore/pkg/cli/client.RESTClient struct
 github.com/jeremyhahn/go-objstore/pkg/cli/client.RESTClient.AddPolicy pointer-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/pkg/cli/client.RESTClient.AddReplicationPolicy pointer-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/common.ReplicationPolicy) error
@@ -1187,6 +1908,7 @@ github.com/jeremyhahn/go-objstore/pkg/common.ArchiveOnlyStorage interface
 github.com/jeremyhahn/go-objstore/pkg/common.ArchiveOnlyStorage.Put interface-method func(string, io.Reader) error
 github.com/jeremyhahn/go-objstore/pkg/common.Archiver interface
 github.com/jeremyhahn/go-objstore/pkg/common.Archiver.Put interface-method func(string, io.Reader) error
+github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo comparable
 github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo struct
 github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo.Created field time.Time
 github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo.Name field string
@@ -1208,18 +1930,22 @@ github.com/jeremyhahn/go-objstore/pkg/common.CodeResourceExhausted const github.
 github.com/jeremyhahn/go-objstore/pkg/common.CodeUnauthenticated const github.com/jeremyhahn/go-objstore/pkg/common.ErrorCode = 5
 github.com/jeremyhahn/go-objstore/pkg/common.CodeUnavailable const github.com/jeremyhahn/go-objstore/pkg/common.ErrorCode = 7
 github.com/jeremyhahn/go-objstore/pkg/common.CodeUnimplemented const github.com/jeremyhahn/go-objstore/pkg/common.ErrorCode = 10
+github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart comparable
 github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart struct
 github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart.ETag field string
 github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart.PartNumber field int
+github.com/jeremyhahn/go-objstore/pkg/common.CredentialSettingError comparable
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialSettingError struct
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialSettingError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialSettingError.Is pointer-method func(error) bool
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialSettingError.Setting field string
+github.com/jeremyhahn/go-objstore/pkg/common.CredentialUnavailableError comparable
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialUnavailableError struct
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialUnavailableError.Credential field string
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialUnavailableError.Err field error
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialUnavailableError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/common.CredentialUnavailableError.Unwrap pointer-method func() error
+github.com/jeremyhahn/go-objstore/pkg/common.Credentials comparable
 github.com/jeremyhahn/go-objstore/pkg/common.Credentials struct
 github.com/jeremyhahn/go-objstore/pkg/common.Credentials.IsZero method func() bool
 github.com/jeremyhahn/go-objstore/pkg/common.Credentials.Key field github.com/jeremyhahn/go-enclave.ByteAccess
@@ -1234,10 +1960,12 @@ github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory interface
 github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory.Close interface-method func() error
 github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory.DefaultKeyID interface-method func() string
 github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory.GetEncrypter interface-method func(string) (github.com/jeremyhahn/go-objstore/pkg/common.Encrypter, error)
+github.com/jeremyhahn/go-objstore/pkg/common.EncryptionConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/common.EncryptionConfig struct
 github.com/jeremyhahn/go-objstore/pkg/common.EncryptionConfig.DefaultKey field string
 github.com/jeremyhahn/go-objstore/pkg/common.EncryptionConfig.Enabled field bool
 github.com/jeremyhahn/go-objstore/pkg/common.EncryptionConfig.Provider field string
+github.com/jeremyhahn/go-objstore/pkg/common.EncryptionPolicy comparable
 github.com/jeremyhahn/go-objstore/pkg/common.EncryptionPolicy struct
 github.com/jeremyhahn/go-objstore/pkg/common.EncryptionPolicy.Backend field *github.com/jeremyhahn/go-objstore/pkg/common.EncryptionConfig
 github.com/jeremyhahn/go-objstore/pkg/common.EncryptionPolicy.Destination field *github.com/jeremyhahn/go-objstore/pkg/common.EncryptionConfig
@@ -1311,6 +2039,7 @@ github.com/jeremyhahn/go-objstore/pkg/common.LifecycleManager interface
 github.com/jeremyhahn/go-objstore/pkg/common.LifecycleManager.AddPolicy interface-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
 github.com/jeremyhahn/go-objstore/pkg/common.LifecycleManager.GetPolicies interface-method func() ([]github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy, error)
 github.com/jeremyhahn/go-objstore/pkg/common.LifecycleManager.RemovePolicy interface-method func(string) error
+github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy comparable
 github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy struct
 github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy.Action field string
 github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy.Destination field github.com/jeremyhahn/go-objstore/pkg/common.Archiver
@@ -1318,6 +2047,7 @@ github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy.ID field string
 github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy.Prefix field string
 github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy.Retention field time.Duration
 github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicyFile const untyped string = ".lifecycle-policies.json"
+github.com/jeremyhahn/go-objstore/pkg/common.ListOptions comparable
 github.com/jeremyhahn/go-objstore/pkg/common.ListOptions struct
 github.com/jeremyhahn/go-objstore/pkg/common.ListOptions.ContinueFrom field string
 github.com/jeremyhahn/go-objstore/pkg/common.ListOptions.Delimiter field string
@@ -1346,6 +2076,7 @@ github.com/jeremyhahn/go-objstore/pkg/common.MetadataSuffix const untyped string
 github.com/jeremyhahn/go-objstore/pkg/common.MinBucketNameLength const untyped int = 3
 github.com/jeremyhahn/go-objstore/pkg/common.MinPartSize const untyped int = 5242880
 github.com/jeremyhahn/go-objstore/pkg/common.MultipartPrefix const untyped string = ".objstore-multipart/"
+github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo comparable
 github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo struct
 github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo.Initiated field time.Time
 github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo.Key field string
@@ -1359,9 +2090,11 @@ github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploader.UploadPart interf
 github.com/jeremyhahn/go-objstore/pkg/common.NewEncryptedStorage func(github.com/jeremyhahn/go-objstore/pkg/common.Storage, github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory) github.com/jeremyhahn/go-objstore/pkg/common.Storage
 github.com/jeremyhahn/go-objstore/pkg/common.NewFileSystemAdapter func(interface{OpenFile(string, int, io/fs.FileMode) (any, error); Remove(string) error; Rename(string, string) error}) github.com/jeremyhahn/go-objstore/pkg/common.FileSystem
 github.com/jeremyhahn/go-objstore/pkg/common.NewPersistentLifecycleManager func(github.com/jeremyhahn/go-objstore/pkg/common.FileSystem, string) (*github.com/jeremyhahn/go-objstore/pkg/common.PersistentLifecycleManager, error)
+github.com/jeremyhahn/go-objstore/pkg/common.ObjectInfo comparable
 github.com/jeremyhahn/go-objstore/pkg/common.ObjectInfo struct
 github.com/jeremyhahn/go-objstore/pkg/common.ObjectInfo.Key field string
 github.com/jeremyhahn/go-objstore/pkg/common.ObjectInfo.Metadata field *github.com/jeremyhahn/go-objstore/pkg/common.Metadata
+github.com/jeremyhahn/go-objstore/pkg/common.PartInfo comparable
 github.com/jeremyhahn/go-objstore/pkg/common.PartInfo struct
 github.com/jeremyhahn/go-objstore/pkg/common.PartInfo.ETag field string
 github.com/jeremyhahn/go-objstore/pkg/common.PartInfo.PartNumber field int
@@ -1456,6 +2189,7 @@ github.com/jeremyhahn/go-objstore/pkg/common.TempFilePrefix const untyped string
 github.com/jeremyhahn/go-objstore/pkg/common.ValidateBucketName func(string) error
 github.com/jeremyhahn/go-objstore/pkg/common.ValidateKey func(string) error
 github.com/jeremyhahn/go-objstore/pkg/common.ValidateMetadata func(map[string]string) error
+github.com/jeremyhahn/go-objstore/pkg/common.ValidationError comparable
 github.com/jeremyhahn/go-objstore/pkg/common.ValidationError struct
 github.com/jeremyhahn/go-objstore/pkg/common.ValidationError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/common.ValidationError.Field field string
@@ -1483,8 +2217,10 @@ github.com/jeremyhahn/go-objstore/pkg/factory.RegisterArchiver func(string, gith
 github.com/jeremyhahn/go-objstore/pkg/factory.RegisterBucketManager func(string, github.com/jeremyhahn/go-objstore/pkg/factory.BucketManagerCreator)
 github.com/jeremyhahn/go-objstore/pkg/factory.RegisterStorage func(string, github.com/jeremyhahn/go-objstore/pkg/factory.StorageCreator)
 github.com/jeremyhahn/go-objstore/pkg/factory.StorageCreator type func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
+github.com/jeremyhahn/go-objstore/pkg/factory.WireOptions comparable
 github.com/jeremyhahn/go-objstore/pkg/factory.WireOptions struct
 github.com/jeremyhahn/go-objstore/pkg/factory.WireOptions.AllowLocalDestinations field bool
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS comparable
 github.com/jeremyhahn/go-objstore/pkg/gcs.GCS struct
 github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.AbortMultipartUpload pointer-method func(context.Context, string, string) error
 github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
@@ -1517,6 +2253,7 @@ github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.UpdateMetadata pointer-method func
 github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.UploadPart pointer-method func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error)
 github.com/jeremyhahn/go-objstore/pkg/gcs.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage
 github.com/jeremyhahn/go-objstore/pkg/gcs.NewManager func(map[string]string) (*github.com/jeremyhahn/go-objstore/pkg/gcs.GCS, error)
+github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier comparable
 github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier struct
 github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error
 github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier.Put pointer-method func(string, io.Reader) error
@@ -1666,6 +2403,7 @@ github.com/jeremyhahn/go-objstore/pkg/objstore.Put func(string, io.Reader) error
 github.com/jeremyhahn/go-objstore/pkg/objstore.PutWithContext func(context.Context, string, io.Reader) error
 github.com/jeremyhahn/go-objstore/pkg/objstore.PutWithMetadata func(context.Context, string, io.Reader, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
 github.com/jeremyhahn/go-objstore/pkg/objstore.RemovePolicy func(string, string) error
+github.com/jeremyhahn/go-objstore/pkg/objstore.ReplicationConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/objstore.ReplicationConfig struct
 github.com/jeremyhahn/go-objstore/pkg/objstore.ReplicationConfig.AllowClientLocalBackends field bool
 github.com/jeremyhahn/go-objstore/pkg/objstore.ReplicationConfig.AuditLog field github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger
@@ -1679,19 +2417,24 @@ github.com/jeremyhahn/go-objstore/pkg/objstore.ReplicationManagerSetter.SetRepli
 github.com/jeremyhahn/go-objstore/pkg/objstore.Reset func()
 github.com/jeremyhahn/go-objstore/pkg/objstore.UpdateMetadata func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
 github.com/jeremyhahn/go-objstore/pkg/objstore.UploadPart func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error)
+github.com/jeremyhahn/go-objstore/pkg/pool.DuplicatePoolError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.DuplicatePoolError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.DuplicatePoolError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.DuplicatePoolError.Name field string
+github.com/jeremyhahn/go-objstore/pkg/pool.EmptyPoolError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.EmptyPoolError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.EmptyPoolError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.EmptyPoolError.Name field string
 github.com/jeremyhahn/go-objstore/pkg/pool.ErrStrategyNotImplemented var *github.com/jeremyhahn/go-objstore/pkg/pool.StrategyNotImplementedError
+github.com/jeremyhahn/go-objstore/pkg/pool.Hint comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.Hint struct
 github.com/jeremyhahn/go-objstore/pkg/pool.Hint.Region field string
 github.com/jeremyhahn/go-objstore/pkg/pool.Hint.SizeHint field int64
 github.com/jeremyhahn/go-objstore/pkg/pool.Hint.TenantID field string
+github.com/jeremyhahn/go-objstore/pkg/pool.InvalidPoolNameError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.InvalidPoolNameError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.InvalidPoolNameError.Error pointer-method func() string
+github.com/jeremyhahn/go-objstore/pkg/pool.LeastUtilizationStrategy comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.LeastUtilizationStrategy struct
 github.com/jeremyhahn/go-objstore/pkg/pool.LeastUtilizationStrategy.Name pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.LeastUtilizationStrategy.Pick pointer-method func(context.Context, []github.com/jeremyhahn/go-objstore/pkg/common.Storage, github.com/jeremyhahn/go-objstore/pkg/pool.Hint) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
@@ -1701,13 +2444,16 @@ github.com/jeremyhahn/go-objstore/pkg/pool.Manager interface
 github.com/jeremyhahn/go-objstore/pkg/pool.Manager.List interface-method func(context.Context) ([]github.com/jeremyhahn/go-objstore/pkg/pool.Pool, error)
 github.com/jeremyhahn/go-objstore/pkg/pool.Manager.Pick interface-method func(context.Context, string, github.com/jeremyhahn/go-objstore/pkg/pool.Hint) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
 github.com/jeremyhahn/go-objstore/pkg/pool.Manager.Register interface-method func(string, []github.com/jeremyhahn/go-objstore/pkg/common.Storage, github.com/jeremyhahn/go-objstore/pkg/pool.Strategy) error
+github.com/jeremyhahn/go-objstore/pkg/pool.MissingStateStoreError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.MissingStateStoreError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.MissingStateStoreError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.MissingStateStoreError.Strategy field string
 github.com/jeremyhahn/go-objstore/pkg/pool.NewManager func() github.com/jeremyhahn/go-objstore/pkg/pool.Manager
+github.com/jeremyhahn/go-objstore/pkg/pool.NilStrategyError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.NilStrategyError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.NilStrategyError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.NilStrategyError.Pool field string
+github.com/jeremyhahn/go-objstore/pkg/pool.NonLocalCandidateError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.NonLocalCandidateError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.NonLocalCandidateError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.NonLocalCandidateError.Pool field string
@@ -1715,9 +2461,11 @@ github.com/jeremyhahn/go-objstore/pkg/pool.Pool struct
 github.com/jeremyhahn/go-objstore/pkg/pool.Pool.Candidates field []github.com/jeremyhahn/go-objstore/pkg/common.Storage
 github.com/jeremyhahn/go-objstore/pkg/pool.Pool.Name field string
 github.com/jeremyhahn/go-objstore/pkg/pool.Pool.Strategy field github.com/jeremyhahn/go-objstore/pkg/pool.Strategy
+github.com/jeremyhahn/go-objstore/pkg/pool.PoolNotFoundError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.PoolNotFoundError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.PoolNotFoundError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.PoolNotFoundError.Name field string
+github.com/jeremyhahn/go-objstore/pkg/pool.RoundRobinStrategy comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.RoundRobinStrategy struct
 github.com/jeremyhahn/go-objstore/pkg/pool.RoundRobinStrategy.Name pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.RoundRobinStrategy.Pick pointer-method func(context.Context, []github.com/jeremyhahn/go-objstore/pkg/common.Storage, github.com/jeremyhahn/go-objstore/pkg/pool.Hint) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
@@ -1728,9 +2476,11 @@ github.com/jeremyhahn/go-objstore/pkg/pool.StateStore.Put interface-method func(
 github.com/jeremyhahn/go-objstore/pkg/pool.Strategy interface
 github.com/jeremyhahn/go-objstore/pkg/pool.Strategy.Name interface-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.Strategy.Pick interface-method func(context.Context, []github.com/jeremyhahn/go-objstore/pkg/common.Storage, github.com/jeremyhahn/go-objstore/pkg/pool.Hint) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
+github.com/jeremyhahn/go-objstore/pkg/pool.StrategyNotImplementedError comparable
 github.com/jeremyhahn/go-objstore/pkg/pool.StrategyNotImplementedError struct
 github.com/jeremyhahn/go-objstore/pkg/pool.StrategyNotImplementedError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/pool.StrategyNotImplementedError.Strategy field string
+github.com/jeremyhahn/go-objstore/pkg/replication.ChangeDetector comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.ChangeDetector struct
 github.com/jeremyhahn/go-objstore/pkg/replication.ChangeDetector.DetectChanges pointer-method func(context.Context, string) ([]string, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.ChangeEvent struct
@@ -1748,6 +2498,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.ChangeLog.RecordChange interfa
 github.com/jeremyhahn/go-objstore/pkg/replication.ChangeLog.Rotate interface-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProvider interface
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProvider.Credentials interface-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/replication.CredentialTarget) (github.com/jeremyhahn/go-objstore/pkg/common.Credentials, error)
+github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderError comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderError struct
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderError.Err field error
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderError.Error pointer-method func() string
@@ -1756,6 +2507,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderError.Target
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderError.Unwrap pointer-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderFunc type func(context.Context, github.com/jeremyhahn/go-objstore/pkg/replication.CredentialTarget) (github.com/jeremyhahn/go-objstore/pkg/common.Credentials, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProviderFunc.Credentials method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/replication.CredentialTarget) (github.com/jeremyhahn/go-objstore/pkg/common.Credentials, error)
+github.com/jeremyhahn/go-objstore/pkg/replication.CredentialTarget comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialTarget struct
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialTarget.PolicyID field string
 github.com/jeremyhahn/go-objstore/pkg/replication.CredentialTarget.Side field github.com/jeremyhahn/go-objstore/pkg/replication.TargetSide
@@ -1773,6 +2525,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcher struct
 github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcher.Events pointer-method func() <-chan (github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemEvent)
 github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcher.Stop pointer-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcher.Watch pointer-method func(string) error
+github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcherConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcherConfig struct
 github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcherConfig.DebounceDelay field time.Duration
 github.com/jeremyhahn/go-objstore/pkg/replication.FSNotifyWatcherConfig.EventBuffer field int
@@ -1781,6 +2534,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.FileSystem interface
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystem.OpenFile interface-method func(string, int, io/fs.FileMode) (github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationFile, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystem.Remove interface-method func(string) error
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystem.Rename interface-method func(string, string) error
+github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemEvent comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemEvent struct
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemEvent.Operation field string
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemEvent.Path field string
@@ -1790,6 +2544,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemWatcher.Events inter
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemWatcher.Stop interface-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.FileSystemWatcher.Watch interface-method func(string) error
 github.com/jeremyhahn/go-objstore/pkg/replication.IsPathBackendType func(string) bool
+github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog struct
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.Close pointer-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.GetUnprocessed pointer-method func(string) ([]github.com/jeremyhahn/go-objstore/pkg/replication.ChangeEvent, error)
@@ -1797,6 +2552,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.MarkProcessed p
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.RecordChange pointer-method func(github.com/jeremyhahn/go-objstore/pkg/replication.ChangeEvent) error
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.Rotate pointer-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.ManagerOption type func(*github.com/jeremyhahn/go-objstore/pkg/replication.PersistentReplicationManager)
+github.com/jeremyhahn/go-objstore/pkg/replication.MetricsSnapshot comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.MetricsSnapshot struct
 github.com/jeremyhahn/go-objstore/pkg/replication.MetricsSnapshot.AverageSyncDuration field time.Duration
 github.com/jeremyhahn/go-objstore/pkg/replication.MetricsSnapshot.LastSyncTime field time.Time
@@ -1815,15 +2571,18 @@ github.com/jeremyhahn/go-objstore/pkg/replication.NewReplicationMetrics func() *
 github.com/jeremyhahn/go-objstore/pkg/replication.NewSyncer func(github.com/jeremyhahn/go-objstore/pkg/common.ReplicationPolicy, github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory, github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory, github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory, github.com/jeremyhahn/go-objstore/pkg/adapters.Logger, github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger) (*github.com/jeremyhahn/go-objstore/pkg/replication.Syncer, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.NewSyncerWithProvider func(context.Context, github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProvider, github.com/jeremyhahn/go-objstore/pkg/common.ReplicationPolicy, github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory, github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory, github.com/jeremyhahn/go-objstore/pkg/common.EncrypterFactory, github.com/jeremyhahn/go-objstore/pkg/adapters.Logger, github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger) (*github.com/jeremyhahn/go-objstore/pkg/replication.Syncer, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.NewWorkerPool func(github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolConfig) *github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPool
+github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypter comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypter struct
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypter.Algorithm pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypter.Decrypt pointer-method func(context.Context, io.Reader) (io.ReadCloser, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypter.Encrypt pointer-method func(context.Context, io.Reader) (io.ReadCloser, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypter.KeyID pointer-method func() string
+github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypterFactory comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypterFactory struct
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypterFactory.Close pointer-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypterFactory.DefaultKeyID pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/replication.NoopEncrypterFactory.GetEncrypter pointer-method func(string) (github.com/jeremyhahn/go-objstore/pkg/common.Encrypter, error)
+github.com/jeremyhahn/go-objstore/pkg/replication.OSFileSystem comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.OSFileSystem struct
 github.com/jeremyhahn/go-objstore/pkg/replication.OSFileSystem.OpenFile pointer-method func(string, int, io/fs.FileMode) (github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationFile, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.OSFileSystem.Remove pointer-method func(string) error
@@ -1850,6 +2609,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationFile.Seek interface
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationFile.Sync interface-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationFile.Truncate interface-method func(int64) error
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationFile.Write interface-method func([]uint8) (int, error)
+github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics struct
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics.GetAverageSyncDuration pointer-method func() time.Duration
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics.GetLastSyncTime pointer-method func() time.Time
@@ -1864,6 +2624,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics.IncrementOb
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics.IncrementObjectsSynced pointer-method func(int64)
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics.RecordSync pointer-method func(time.Duration)
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationMetrics.Reset pointer-method func()
+github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationStatus comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationStatus struct
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationStatus.AverageSyncDuration field time.Duration
 github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationStatus.DestinationBackend field string
@@ -1885,6 +2646,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.Syncer.SyncAllParallel pointer
 github.com/jeremyhahn/go-objstore/pkg/replication.Syncer.SyncIncremental pointer-method func(context.Context, github.com/jeremyhahn/go-objstore/pkg/replication.ChangeLog) (*github.com/jeremyhahn/go-objstore/pkg/common.SyncResult, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.Syncer.SyncObject pointer-method func(context.Context, string) (int64, error)
 github.com/jeremyhahn/go-objstore/pkg/replication.TargetSide type string
+github.com/jeremyhahn/go-objstore/pkg/replication.WatcherError comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.WatcherError struct
 github.com/jeremyhahn/go-objstore/pkg/replication.WatcherError.Err field error
 github.com/jeremyhahn/go-objstore/pkg/replication.WatcherError.Error pointer-method func() string
@@ -1893,8 +2655,10 @@ github.com/jeremyhahn/go-objstore/pkg/replication.WatcherError.Path field string
 github.com/jeremyhahn/go-objstore/pkg/replication.WatcherError.Unwrap pointer-method func() error
 github.com/jeremyhahn/go-objstore/pkg/replication.WithClientLocalBackends func(bool) github.com/jeremyhahn/go-objstore/pkg/replication.ManagerOption
 github.com/jeremyhahn/go-objstore/pkg/replication.WithCredentialProvider func(github.com/jeremyhahn/go-objstore/pkg/replication.CredentialProvider) github.com/jeremyhahn/go-objstore/pkg/replication.ManagerOption
+github.com/jeremyhahn/go-objstore/pkg/replication.WorkItem comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkItem struct
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkItem.Key field string
+github.com/jeremyhahn/go-objstore/pkg/replication.WorkResult comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkResult struct
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkResult.Err field error
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkResult.Key field string
@@ -1906,10 +2670,12 @@ github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPool.Results pointer-met
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPool.Shutdown pointer-method func()
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPool.Start pointer-method func(func(context.Context, github.com/jeremyhahn/go-objstore/pkg/replication.WorkItem) github.com/jeremyhahn/go-objstore/pkg/replication.WorkResult)
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPool.Submit pointer-method func(github.com/jeremyhahn/go-objstore/pkg/replication.WorkItem) error
+github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolConfig struct
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolConfig.Logger field github.com/jeremyhahn/go-objstore/pkg/adapters.Logger
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolConfig.QueueSize field int
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolConfig.WorkerCount field int
+github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics struct
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics.BytesProcessed field int64
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics.ObjectsFailed field int64
@@ -1917,6 +2683,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics.ObjectsProce
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics.ObjectsSucceeded field int64
 github.com/jeremyhahn/go-objstore/pkg/s3.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage
 github.com/jeremyhahn/go-objstore/pkg/s3.NewManager func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) (*github.com/jeremyhahn/go-objstore/pkg/s3.S3, error)
+github.com/jeremyhahn/go-objstore/pkg/s3.S3 comparable
 github.com/jeremyhahn/go-objstore/pkg/s3.S3 struct
 github.com/jeremyhahn/go-objstore/pkg/s3.S3.AbortMultipartUpload pointer-method func(context.Context, string, string) error
 github.com/jeremyhahn/go-objstore/pkg/s3.S3.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
@@ -1975,6 +2742,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/grpc.ErrPoliciesCountExceedsRange v
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.ErrPolicyCannotBeNil var error
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.LoggingStreamInterceptor func(github.com/jeremyhahn/go-objstore/pkg/adapters.Logger) google.golang.org/grpc.StreamServerInterceptor
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.LoggingUnaryInterceptor func(github.com/jeremyhahn/go-objstore/pkg/adapters.Logger) google.golang.org/grpc.UnaryServerInterceptor
+github.com/jeremyhahn/go-objstore/pkg/server/grpc.MetricsCollector comparable
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.MetricsCollector struct
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.MetricsCollector.GetMetrics pointer-method func() map[string]any
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.MetricsStreamInterceptor func(*github.com/jeremyhahn/go-objstore/pkg/server/grpc.MetricsCollector) google.golang.org/grpc.StreamServerInterceptor
@@ -1983,6 +2751,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/grpc.NewMetricsCollector func() *gi
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.NewServer func(...github.com/jeremyhahn/go-objstore/pkg/server/grpc.ServerOption) (*github.com/jeremyhahn/go-objstore/pkg/server/grpc.Server, error)
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.RecoveryStreamInterceptor func() google.golang.org/grpc.StreamServerInterceptor
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.RecoveryUnaryInterceptor func() google.golang.org/grpc.UnaryServerInterceptor
+github.com/jeremyhahn/go-objstore/pkg/server/grpc.Server comparable
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.Server struct
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.Server.AddPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.AddPolicyResponse, error)
 github.com/jeremyhahn/go-objstore/pkg/server/grpc.Server.AddReplicationPolicy pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyRequest) (*github.com/jeremyhahn/go-objstore/api/proto.AddReplicationPolicyResponse, error)
@@ -2077,6 +2846,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.CodeRateLimited const untyp
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.CodeUnauthenticated const untyped int = -32002
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.CodeUnavailable const untyped int = -32003
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.CodeUnimplemented const untyped int = -32006
+github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Error comparable
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Error struct
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Error.Code field int
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Error.Data field any
@@ -2089,6 +2859,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Request.ID field any
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Request.JSONRPC field string
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Request.Method field string
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Request.Params field encoding/json/jsontext.Value
+github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Response comparable
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Response struct
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Response.Error field *github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Error
 github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Response.ID field any
@@ -2115,6 +2886,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/mcp.ErrResourceSubscriptionsNotImpl
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ErrRetentionMustNotBeNegative var error
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ErrUnknownServerMode var error
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ErrUnknownTool var error
+github.com/jeremyhahn/go-objstore/pkg/server/mcp.HTTPHandler comparable
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.HTTPHandler struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.HTTPHandler.ServeHTTP pointer-method func(net/http.ResponseWriter, *net/http.Request)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.JSONRPCError alias = github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Error
@@ -2128,24 +2900,29 @@ github.com/jeremyhahn/go-objstore/pkg/server/mcp.NewResourceManager func(string,
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.NewServer func(*github.com/jeremyhahn/go-objstore/pkg/server/mcp.ServerConfig) (*github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server, error)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.NewToolExecutor func(string) *github.com/jeremyhahn/go-objstore/pkg/server/mcp.ToolExecutor
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.NewToolRegistry func() *github.com/jeremyhahn/go-objstore/pkg/server/mcp.ToolRegistry
+github.com/jeremyhahn/go-objstore/pkg/server/mcp.RPCHandler comparable
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.RPCHandler struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.RPCHandler.Handle pointer-method func(context.Context, *github.com/sourcegraph/jsonrpc2.Conn, *github.com/sourcegraph/jsonrpc2.Request) (any, error)
+github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource comparable
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource.Description field string
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource.MIMEType field string
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource.Name field string
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource.URI field string
+github.com/jeremyhahn/go-objstore/pkg/server/mcp.ResourceManager comparable
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ResourceManager struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ResourceManager.ListResources pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource, error)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ResourceManager.ReadResource pointer-method func(context.Context, string) (string, string, error)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ResourceManager.SubscribeToResource pointer-method func(context.Context, string) error
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ResourceManager.UnsubscribeFromResource pointer-method func(context.Context, string) error
+github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server comparable
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server.CallTool pointer-method func(context.Context, string, map[string]any) (string, error)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server.ListResources pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/server/mcp.Resource, error)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server.ListTools pointer-method func() []github.com/jeremyhahn/go-objstore/pkg/server/mcp.Tool
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server.ReadResource pointer-method func(context.Context, string) (string, string, error)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Server.Start pointer-method func(context.Context) error
+github.com/jeremyhahn/go-objstore/pkg/server/mcp.ServerConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ServerConfig struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ServerConfig.AllowClientLocalArchiveDestinations field bool
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ServerConfig.AuditLogger field github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger
@@ -2167,6 +2944,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/mcp.Tool struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Tool.Description field string
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Tool.InputSchema field map[string]any
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.Tool.Name field string
+github.com/jeremyhahn/go-objstore/pkg/server/mcp.ToolExecutor comparable
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ToolExecutor struct
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ToolExecutor.Execute pointer-method func(context.Context, string, map[string]any) (string, error)
 github.com/jeremyhahn/go-objstore/pkg/server/mcp.ToolRegistry struct
@@ -2192,6 +2970,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/middleware.GRPCRequestIDKey const u
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.GetRequestIDFromContext func(context.Context) string
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.GetRequestIDFromGinContext func(*github.com/gin-gonic/gin.Context) string
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.NewRateLimiter func(*github.com/jeremyhahn/go-objstore/pkg/server/middleware.RateLimitConfig, github.com/jeremyhahn/go-objstore/pkg/adapters.Logger) *github.com/jeremyhahn/go-objstore/pkg/server/middleware.RateLimiter
+github.com/jeremyhahn/go-objstore/pkg/server/middleware.RateLimitConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.RateLimitConfig struct
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.RateLimitConfig.Burst field int
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.RateLimitConfig.PerIP field bool
@@ -2212,6 +2991,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/middleware.RequestIDHeader const un
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.RequestIDMiddleware func() github.com/gin-gonic/gin.HandlerFunc
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.RequestIDStreamInterceptor func() google.golang.org/grpc.StreamServerInterceptor
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.RequestIDUnaryInterceptor func() google.golang.org/grpc.UnaryServerInterceptor
+github.com/jeremyhahn/go-objstore/pkg/server/middleware.SecurityHeadersConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.SecurityHeadersConfig struct
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.SecurityHeadersConfig.ContentSecurityPolicy field string
 github.com/jeremyhahn/go-objstore/pkg/server/middleware.SecurityHeadersConfig.EnableHSTS field bool
@@ -2281,6 +3061,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/quic.Options.WithTLSConfig pointer-
 github.com/jeremyhahn/go-objstore/pkg/server/quic.Options.WithTimeouts pointer-method func(time.Duration, time.Duration, time.Duration) *github.com/jeremyhahn/go-objstore/pkg/server/quic.Options
 github.com/jeremyhahn/go-objstore/pkg/server/quic.Options.WriteTimeout field time.Duration
 github.com/jeremyhahn/go-objstore/pkg/server/quic.SaveCertificateToPEM func(string, string, *crypto/tls.Certificate) error
+github.com/jeremyhahn/go-objstore/pkg/server/quic.Server comparable
 github.com/jeremyhahn/go-objstore/pkg/server/quic.Server struct
 github.com/jeremyhahn/go-objstore/pkg/server/quic.Server.Addr pointer-method func() net.Addr
 github.com/jeremyhahn/go-objstore/pkg/server/quic.Server.Handler pointer-method func() *github.com/jeremyhahn/go-objstore/pkg/server/quic.Handler
@@ -2319,6 +3100,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.DefaultListLimit const untyped
 github.com/jeremyhahn/go-objstore/pkg/server/rest.DefaultServerConfig func() *github.com/jeremyhahn/go-objstore/pkg/server/rest.ServerConfig
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ErrStorageRequired var error
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ErrorHandlingMiddleware func() github.com/gin-gonic/gin.HandlerFunc
+github.com/jeremyhahn/go-objstore/pkg/server/rest.ErrorResponse comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ErrorResponse struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ErrorResponse.Code field int
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ErrorResponse.Error field string
@@ -2329,6 +3111,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.GetPoliciesResponse.Policies f
 github.com/jeremyhahn/go-objstore/pkg/server/rest.GetReplicationPoliciesResponse struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.GetReplicationPoliciesResponse.Count field int
 github.com/jeremyhahn/go-objstore/pkg/server/rest.GetReplicationPoliciesResponse.Policies field []github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationPolicyResponse
+github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler.AddPolicy pointer-method func(*github.com/gin-gonic/gin.Context)
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler.AddReplicationPolicy pointer-method func(*github.com/gin-gonic/gin.Context)
@@ -2350,10 +3133,12 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler.RemovePolicy pointer-m
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler.RemoveReplicationPolicy pointer-method func(*github.com/gin-gonic/gin.Context)
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler.TriggerReplication pointer-method func(*github.com/gin-gonic/gin.Context)
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler.UpdateObjectMetadata pointer-method func(*github.com/gin-gonic/gin.Context)
+github.com/jeremyhahn/go-objstore/pkg/server/rest.HandlerInitError comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.HandlerInitError struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.HandlerInitError.Err field error
 github.com/jeremyhahn/go-objstore/pkg/server/rest.HandlerInitError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.HandlerInitError.Unwrap pointer-method func() error
+github.com/jeremyhahn/go-objstore/pkg/server/rest.HealthResponse comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.HealthResponse struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.HealthResponse.Status field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.HealthResponse.Version field string
@@ -2374,6 +3159,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.ObjectResponse.Key field strin
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ObjectResponse.Metadata field map[string]string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ObjectResponse.Modified field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ObjectResponse.Size field int64
+github.com/jeremyhahn/go-objstore/pkg/server/rest.PolicyResponse comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.PolicyResponse struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.PolicyResponse.Action field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.PolicyResponse.DestinationType field string
@@ -2392,6 +3178,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationPolicyResponse.Repl
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationPolicyResponse.SourceBackend field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationPolicyResponse.SourcePrefix field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationPolicyResponse.SourceSettings field map[string]string
+github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationStatusResponse comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationStatusResponse struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationStatusResponse.AverageSyncDuration field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ReplicationStatusResponse.DestinationBackend field string
@@ -2415,6 +3202,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.RespondWithReplicationPolicy f
 github.com/jeremyhahn/go-objstore/pkg/server/rest.RespondWithReplicationStatus func(*github.com/gin-gonic/gin.Context, *github.com/jeremyhahn/go-objstore/pkg/replication.ReplicationStatus)
 github.com/jeremyhahn/go-objstore/pkg/server/rest.RespondWithSuccess func(*github.com/gin-gonic/gin.Context, int, string, any)
 github.com/jeremyhahn/go-objstore/pkg/server/rest.RespondWithSyncResult func(*github.com/gin-gonic/gin.Context, *github.com/jeremyhahn/go-objstore/pkg/common.SyncResult)
+github.com/jeremyhahn/go-objstore/pkg/server/rest.Server comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Server struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Server.Address pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.Server.Handler pointer-method func() *github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler
@@ -2447,6 +3235,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.ServerConfig.TLSConfig field *
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ServerConfig.TrustedProxies field []string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.ServerConfig.WriteTimeout field time.Duration
 github.com/jeremyhahn/go-objstore/pkg/server/rest.SetupRoutes func(*github.com/gin-gonic/gin.Engine, *github.com/jeremyhahn/go-objstore/pkg/server/rest.Handler)
+github.com/jeremyhahn/go-objstore/pkg/server/rest.SuccessResponse comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.SuccessResponse struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.SuccessResponse.Data field any
 github.com/jeremyhahn/go-objstore/pkg/server/rest.SuccessResponse.Message field string
@@ -2458,10 +3247,12 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.SyncResultResponse.Errors fiel
 github.com/jeremyhahn/go-objstore/pkg/server/rest.SyncResultResponse.Failed field int
 github.com/jeremyhahn/go-objstore/pkg/server/rest.SyncResultResponse.PolicyID field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.SyncResultResponse.Synced field int
+github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationRequest comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationRequest struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationRequest.Parallel field bool
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationRequest.PolicyID field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationRequest.WorkerCount field int
+github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationResponse comparable
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationResponse struct
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationResponse.Message field string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TriggerReplicationResponse.Result field *github.com/jeremyhahn/go-objstore/pkg/server/rest.SyncResultResponse
@@ -2471,6 +3262,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/rest.TrustedProxiesError.Err field 
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TrustedProxiesError.Error pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TrustedProxiesError.Proxies field []string
 github.com/jeremyhahn/go-objstore/pkg/server/rest.TrustedProxiesError.Unwrap pointer-method func() error
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ApplyPoliciesResult comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ApplyPoliciesResult struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ApplyPoliciesResult.ObjectsProcessed field int
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ApplyPoliciesResult.PoliciesCount field int
@@ -2479,6 +3271,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/unix.ArchiveParams.DestinationSetti
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ArchiveParams.DestinationType field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ArchiveParams.Key field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.DefaultConfig func() *github.com/jeremyhahn/go-objstore/pkg/server/unix.ServerConfig
+github.com/jeremyhahn/go-objstore/pkg/server/unix.DeleteParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.DeleteParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.DeleteParams.Key field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.DisablePeerCredentials func() *bool
@@ -2499,22 +3292,30 @@ github.com/jeremyhahn/go-objstore/pkg/server/unix.ErrRequestFailed var error
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ErrServerClosed var error
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ErrSocketPathNotSocket var error
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ErrSocketPathRequired var error
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ExistsParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ExistsParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ExistsParams.Key field string
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ExistsResult comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ExistsResult struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ExistsResult.Exists field bool
+github.com/jeremyhahn/go-objstore/pkg/server/unix.GetMetadataParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.GetMetadataParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.GetMetadataParams.Key field string
+github.com/jeremyhahn/go-objstore/pkg/server/unix.GetParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.GetParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.GetParams.Key field string
+github.com/jeremyhahn/go-objstore/pkg/server/unix.GetResult comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.GetResult struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.GetResult.Data field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.GetResult.Metadata field *github.com/jeremyhahn/go-objstore/pkg/server/unix.MetadataParams
+github.com/jeremyhahn/go-objstore/pkg/server/unix.Handler comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Handler struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Handler.Handle pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Request) *github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Response
+github.com/jeremyhahn/go-objstore/pkg/server/unix.HealthResult comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.HealthResult struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.HealthResult.Status field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.HealthResult.Version field string
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ListParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ListParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ListParams.ContinueFrom field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ListParams.Delimiter field string
@@ -2550,24 +3351,29 @@ github.com/jeremyhahn/go-objstore/pkg/server/unix.MethodTriggerRepl const untype
 github.com/jeremyhahn/go-objstore/pkg/server/unix.MethodUpdateMetadata const untyped string = "update_metadata"
 github.com/jeremyhahn/go-objstore/pkg/server/unix.NewHandler func(string, github.com/jeremyhahn/go-objstore/pkg/adapters.Logger, github.com/jeremyhahn/go-objstore/pkg/adapters.Authenticator, github.com/jeremyhahn/go-objstore/pkg/adapters.Authorizer) *github.com/jeremyhahn/go-objstore/pkg/server/unix.Handler
 github.com/jeremyhahn/go-objstore/pkg/server/unix.NewServer func(*github.com/jeremyhahn/go-objstore/pkg/server/unix.ServerConfig) (*github.com/jeremyhahn/go-objstore/pkg/server/unix.Server, error)
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ObjectInfo comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ObjectInfo struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ObjectInfo.ETag field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ObjectInfo.Key field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ObjectInfo.LastModified field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ObjectInfo.Size field int64
+github.com/jeremyhahn/go-objstore/pkg/server/unix.PolicyParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PolicyParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PolicyParams.Action field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PolicyParams.AfterDays field int
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PolicyParams.ID field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PolicyParams.Prefix field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PolicyParams.RetentionSeconds field int64
+github.com/jeremyhahn/go-objstore/pkg/server/unix.PutParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PutParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PutParams.Data field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PutParams.Key field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.PutParams.Metadata field *github.com/jeremyhahn/go-objstore/pkg/server/unix.MetadataParams
 github.com/jeremyhahn/go-objstore/pkg/server/unix.RPCError alias = github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Error
+github.com/jeremyhahn/go-objstore/pkg/server/unix.RemovePolicyParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.RemovePolicyParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.RemovePolicyParams.ID field string
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyIDParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyIDParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyIDParams.ID field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyParams struct
@@ -2577,6 +3383,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyParams.Enable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyParams.ID field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyParams.Schedule field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationPolicyParams.SourcePrefix field string
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationStatusResult comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationStatusResult struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationStatusResult.LastSyncTime field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationStatusResult.ObjectsFailed field int
@@ -2586,11 +3393,13 @@ github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationStatusResult.Policy
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ReplicationStatusResult.Status field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Request alias = github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Request
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Response alias = github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc.Response
+github.com/jeremyhahn/go-objstore/pkg/server/unix.Server comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Server struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Server.Ready pointer-method func() <-chan (struct{})
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Server.Shutdown pointer-method func(context.Context) error
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Server.SocketPath pointer-method func() string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.Server.Start pointer-method func(context.Context) error
+github.com/jeremyhahn/go-objstore/pkg/server/unix.ServerConfig comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ServerConfig struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ServerConfig.AllowClientLocalArchiveDestinations field bool
 github.com/jeremyhahn/go-objstore/pkg/server/unix.ServerConfig.AuditLogger field github.com/jeremyhahn/go-objstore/pkg/auditlog.AuditLogger
@@ -2611,6 +3420,7 @@ github.com/jeremyhahn/go-objstore/pkg/server/unix.TriggerReplicationResult.Bytes
 github.com/jeremyhahn/go-objstore/pkg/server/unix.TriggerReplicationResult.Errors field []string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.TriggerReplicationResult.ObjectsFailed field int
 github.com/jeremyhahn/go-objstore/pkg/server/unix.TriggerReplicationResult.ObjectsSynced field int
+github.com/jeremyhahn/go-objstore/pkg/server/unix.UpdateMetadataParams comparable
 github.com/jeremyhahn/go-objstore/pkg/server/unix.UpdateMetadataParams struct
 github.com/jeremyhahn/go-objstore/pkg/server/unix.UpdateMetadataParams.Key field string
 github.com/jeremyhahn/go-objstore/pkg/server/unix.UpdateMetadataParams.Metadata field *github.com/jeremyhahn/go-objstore/pkg/server/unix.MetadataParams
@@ -2632,6 +3442,7 @@ github.com/jeremyhahn/go-objstore/pkg/storagefs.File.Truncate interface-method f
 github.com/jeremyhahn/go-objstore/pkg/storagefs.File.Write interface-method func([]uint8) (int, error)
 github.com/jeremyhahn/go-objstore/pkg/storagefs.File.WriteAt interface-method func([]uint8, int64) (int, error)
 github.com/jeremyhahn/go-objstore/pkg/storagefs.File.WriteString interface-method func(string) (int, error)
+github.com/jeremyhahn/go-objstore/pkg/storagefs.FileInfo comparable
 github.com/jeremyhahn/go-objstore/pkg/storagefs.FileInfo struct
 github.com/jeremyhahn/go-objstore/pkg/storagefs.FileInfo.IsDir pointer-method func() bool
 github.com/jeremyhahn/go-objstore/pkg/storagefs.FileInfo.MarshalJSON pointer-method func() ([]uint8, error)
@@ -2657,6 +3468,7 @@ github.com/jeremyhahn/go-objstore/pkg/storagefs.Fs.Rename interface-method func(
 github.com/jeremyhahn/go-objstore/pkg/storagefs.Fs.Stat interface-method func(string) (io/fs.FileInfo, error)
 github.com/jeremyhahn/go-objstore/pkg/storagefs.New func(github.com/jeremyhahn/go-objstore/pkg/common.Storage) *github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS
 github.com/jeremyhahn/go-objstore/pkg/storagefs.NewFileInfo func(string, int64, io/fs.FileMode, time.Time, bool) *github.com/jeremyhahn/go-objstore/pkg/storagefs.FileInfo
+github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS comparable
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS struct
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS.Chmod pointer-method func(string, io/fs.FileMode) error
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS.Chown pointer-method func(string, int, int) error
@@ -2671,6 +3483,7 @@ github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS.Remove pointer-method 
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS.RemoveAll pointer-method func(string) error
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS.Rename pointer-method func(string, string) error
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFS.Stat pointer-method func(string) (io/fs.FileInfo, error)
+github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFile comparable
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFile struct
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFile.Close pointer-method func() error
 github.com/jeremyhahn/go-objstore/pkg/storagefs.StorageFile.Name pointer-method func() string

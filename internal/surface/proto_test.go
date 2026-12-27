@@ -24,8 +24,16 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
-// TestProto compares the contract in the generated code with the committed one.
+// TestProto compares the contract in the generated code with the committed one,
+// and the .proto file with the one the generated code was compared with.
 func TestProto(t *testing.T) {
+	source := CheckProtoSource
+	if *update {
+		source = func(root string) error { return RecordProtoSource(t.Context(), root) }
+	}
+	if err := source("../.."); err != nil {
+		t.Fatal(err)
+	}
 	g, err := ProtoGuard()
 	runGuard(t, g, err)
 }

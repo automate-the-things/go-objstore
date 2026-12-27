@@ -154,9 +154,9 @@ func loadErrors(pkgs []*packages.Package) error {
 }
 
 // isPublic reports whether the package belongs to the API: other modules can
-// import it, and no other guard covers it.
+// import it.
 func isPublic(pkgPath string) bool {
-	return inRepository(pkgPath) && pkgPath != protoPath && !slices.Contains(strings.Split(pkgPath, "/"), "internal")
+	return inRepository(pkgPath) && !slices.Contains(strings.Split(pkgPath, "/"), "internal")
 }
 
 func inRepository(pkgPath string) bool {
@@ -232,11 +232,28 @@ func (s *snapshot) addType(named *types.Named) {
 		return
 	case *types.Struct:
 		s.add(symbol, "struct%s", params)
+		if isComparable(named) {
+			s.add(symbol, "comparable")
+		}
 		s.addFields(symbol, named, u, map[*types.Struct]bool{})
 	default:
 		s.add(symbol, "type%s %s", params, s.typeText(u))
 	}
 	s.addMethods(symbol, named)
+}
+
+// isComparable reports whether == and map keys accept a value of the type. One
+// unexported field can end that. A generic type counts as comparable when it is
+// with comparable type arguments.
+func isComparable(named *types.Named) bool {
+	n := named.TypeParams().Len()
+	if n == 0 {
+		return types.Comparable(named)
+	}
+	args := slices.Repeat([]types.Type{types.Typ[types.Int]}, n)
+	// The arguments need not satisfy the constraints: nothing uses the type.
+	instance, err := types.Instantiate(nil, named, args, false)
+	return err == nil && types.Comparable(instance)
 }
 
 func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
@@ -251,6 +268,11 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 		if !m.Exported() {
 			kind, methodKind = "sealed-interface", "sealed-interface-method"
 		}
+	}
+	// A new RPC adds a method to the generated interfaces. The gRPC contract
+	// allows that, and gRPC does not promise that others can implement them.
+	if strings.HasPrefix(symbol, protoPath+".") {
+		kind, methodKind = "generated-interface", "generated-interface-method"
 	}
 	s.add(symbol, "%s%s", kind, params)
 	for m := range i.Methods() {
@@ -395,7 +417,7 @@ func (s *snapshot) namedText(t *types.Named) string {
 		return obj.Name() // error, comparable
 	}
 	pkgPath := obj.Pkg().Path()
-	if inRepository(pkgPath) && pkgPath != protoPath && !(isPublic(pkgPath) && obj.Exported()) {
+	if inRepository(pkgPath) && !(isPublic(pkgPath) && obj.Exported()) {
 		s.addType(t.Origin())
 	}
 	var args []string
