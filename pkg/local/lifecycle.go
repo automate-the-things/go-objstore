@@ -245,7 +245,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 	if err != nil {
 		return
 	}
-	policies, err := manager.GetPolicies()
+	policies, err := common.PoliciesToEnforce(manager)
 	if err != nil {
 		l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", err)
 		return

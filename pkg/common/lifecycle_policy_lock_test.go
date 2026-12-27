@@ -208,6 +208,14 @@ func TestPersistentLifecycleManager_ReadOnlyStoreStillReads(t *testing.T) {
 			}
 			fs.onLock = func() error { return tt.lockErr }
 
+			// A pass must not act by a policy read without the lock.
+			if policies, err := PoliciesToEnforce(lm); !errors.Is(err, tt.lockErr) {
+				t.Errorf("PoliciesToEnforce() = %+v, %v, want %v", policies, err, tt.lockErr)
+			}
+			kept := deletePolicy("kept")
+			if _, held, err := CurrentPolicy(lm, &kept); held || !errors.Is(err, tt.lockErr) {
+				t.Errorf("CurrentPolicy() = %v, %v, want %v", held, err, tt.lockErr)
+			}
 			if tt.reads {
 				requirePolicyIDs(t, lm, "kept")
 			} else if policies, err := lm.GetPolicies(); !errors.Is(err, tt.lockErr) {

@@ -81,7 +81,7 @@ func (p *LifecyclePolicy) sameRule(o *LifecyclePolicy) bool {
 // manager's own copy, and false when the policy was removed or changed. A pass
 // calls it before each action, so a policy removed while it runs stops acting.
 func CurrentPolicy(manager LifecycleManager, policy *LifecyclePolicy) (LifecyclePolicy, bool, error) {
-	policies, err := manager.GetPolicies()
+	policies, err := PoliciesToEnforce(manager)
 	if err != nil {
 		return LifecyclePolicy{}, false, err
 	}
@@ -91,6 +91,18 @@ func CurrentPolicy(manager LifecycleManager, policy *LifecyclePolicy) (Lifecycle
 		}
 	}
 	return LifecyclePolicy{}, false, nil
+}
+
+// PoliciesToEnforce returns the policies a pass may delete or archive by. A
+// manager whose GetPolicies may answer with a policy that is not settled yet
+// has EnforcedPolicies for this; every other manager answers with GetPolicies.
+func PoliciesToEnforce(manager LifecycleManager) ([]LifecyclePolicy, error) {
+	if enforced, ok := manager.(interface {
+		EnforcedPolicies() ([]LifecyclePolicy, error)
+	}); ok {
+		return enforced.EnforcedPolicies()
+	}
+	return manager.GetPolicies()
 }
 
 // RetentionFromSeconds converts a retention in seconds to a duration. It

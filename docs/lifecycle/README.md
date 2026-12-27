@@ -120,7 +120,7 @@ local.AddPolicy(policy)
 // After process restart, the policy will be automatically reloaded
 ```
 
-**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again before each delete or archive, so a policy removed during a long pass stops acting. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place. A reader takes the same lock for the moment of the read, so it never sees a change whose save then fails; a process that may not create the lock file, as in a read-only directory, reads without it. Other platforms have no such lock.
+**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again before each delete or archive, so a policy removed during a long pass stops acting. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place. A reader takes the same lock for the moment of the read, so it never sees a change whose save then fails; a process that may not create the lock file, as in a read-only directory, reads without it to show the policies. No pass deletes or archives by such a read: the scheduled pass logs the error and does nothing, and `ApplyPolicies` returns it at the first object that is due. Other platforms have no such lock.
 
 `ApplyPolicies` makes the same check before each action on a local backend. On other backends, and on a store wrapped for client-side encryption, it uses the policies it read at the start of the pass.
 
@@ -286,7 +286,7 @@ What follows from this:
 - One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
 - The destination holds one copy for a key of a store below its prefix: the last revision archived.
 
-A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock it copies without it.
+A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock, or when the process may only read the store directory, it copies without it.
 
 ### Several processes on one directory
 
