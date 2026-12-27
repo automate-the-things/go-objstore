@@ -18,6 +18,7 @@
 package s3
 
 import (
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -254,8 +255,13 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 	} else {
 		// Remove existing rule with same ID if it exists
 		for _, rule := range existingConfig.Rules {
-			if rule.ID != nil && *rule.ID != policy.ID {
+			if rule.ID == nil || *rule.ID != policy.ID {
 				rules = append(rules, rule)
+				continue
+			}
+			// The new rule would lose what a policy does not hold.
+			if current, ok := rulePolicy(rule); !ok || current.ProviderOnly {
+				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
 			}
 		}
 	}
@@ -367,41 +373,59 @@ func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Convert S3 lifecycle rules to common.LifecyclePolicy
 	policies := make([]common.LifecyclePolicy, 0, len(lifecycleConfig.Rules))
 	for _, rule := range lifecycleConfig.Rules {
-		if rule.ID == nil || rule.Status == nil || *rule.Status != "Enabled" {
-			continue
+		if policy, ok := rulePolicy(rule); ok {
+			policies = append(policies, policy)
 		}
-
-		prefix, whole := rulePrefix(rule)
-		policy := common.LifecyclePolicy{
-			ID:           *rule.ID,
-			Prefix:       prefix,
-			ProviderOnly: !whole,
-		}
-
-		// Determine action and retention based on rule configuration
-		var days int64
-		if rule.Expiration != nil && rule.Expiration.Days != nil {
-			policy.Action = "delete"
-			days = *rule.Expiration.Days
-			if rule.Expiration.Date != nil || aws.BoolValue(rule.Expiration.ExpiredObjectDeleteMarker) {
-				policy.ProviderOnly = true
-			}
-		} else if len(rule.Transitions) > 0 && rule.Transitions[0].Days != nil {
-			// Use the first transition for archive action
-			policy.Action = "archive"
-			days = *rule.Transitions[0].Days
-		} else {
-			// Skip rules we don't understand
-			continue
-		}
-		if policy.Retention, err = common.RetentionFromDays(days); err != nil {
-			policy.ProviderOnly = true
-		}
-
-		policies = append(policies, policy)
 	}
 
 	return policies, nil
+}
+
+// rulePolicy returns the lifecycle policy of a rule, and false for a rule that
+// is not enabled or has no action a policy can name. The policy is ProviderOnly
+// when AddPolicy would not write the same rule for it.
+func rulePolicy(rule *s3.LifecycleRule) (common.LifecyclePolicy, bool) {
+	if rule.ID == nil || aws.StringValue(rule.Status) != s3.ExpirationStatusEnabled {
+		return common.LifecyclePolicy{}, false
+	}
+	prefix, whole := rulePrefix(rule)
+	policy := common.LifecyclePolicy{ID: *rule.ID, Prefix: prefix}
+
+	// rest loses each part the policy holds. What is left, such as a second
+	// action or another storage class, is what the policy does not state.
+	rest := *rule
+	rest.ID, rest.Status, rest.Filter, rest.Prefix = nil, nil, nil, nil
+	var days int64
+	switch {
+	case rule.Expiration != nil && rule.Expiration.Days != nil:
+		policy.Action = actionDelete
+		days = *rule.Expiration.Days
+		expiration := *rule.Expiration
+		expiration.Days = nil
+		if !aws.BoolValue(expiration.ExpiredObjectDeleteMarker) {
+			expiration.ExpiredObjectDeleteMarker = nil
+		}
+		if reflect.ValueOf(expiration).IsZero() {
+			rest.Expiration = nil
+		}
+	case len(rule.Transitions) > 0 && rule.Transitions[0] != nil && rule.Transitions[0].Days != nil:
+		policy.Action = actionArchive
+		days = *rule.Transitions[0].Days
+		transition := *rule.Transitions[0]
+		transition.Days = nil
+		if aws.StringValue(transition.StorageClass) == s3.TransitionStorageClassGlacier {
+			transition.StorageClass = nil
+		}
+		if len(rule.Transitions) == 1 && reflect.ValueOf(transition).IsZero() {
+			rest.Transitions = nil
+		}
+	default:
+		return common.LifecyclePolicy{}, false
+	}
+	var err error
+	policy.Retention, err = common.RetentionFromDays(days)
+	policy.ProviderOnly = err != nil || !whole || !reflect.ValueOf(rest).IsZero()
+	return policy, true
 }
 
 // rulePrefix returns the prefix of a lifecycle rule and whether that prefix is
