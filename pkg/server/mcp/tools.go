@@ -237,7 +237,7 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaType:        schemaString,
 					schemaDescription: "The storage key/path of the object to archive",
 				},
-				"destination_type": map[string]any{
+				fieldDestinationType: map[string]any{
 					schemaType:        schemaString,
 					schemaDescription: "Type of archival backend (e.g., 'glacier', 'azurearchive')",
 				},
@@ -246,7 +246,7 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaDescription: "Configuration settings for the archival backend",
 				},
 			},
-			schemaRequired: []string{fieldKey, "destination_type"},
+			schemaRequired: []string{fieldKey, fieldDestinationType},
 		},
 	}
 
@@ -273,7 +273,7 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaDescription: "Action to take: 'delete' or 'archive'",
 					"enum":            []string{"delete", "archive"},
 				},
-				"destination_type": map[string]any{
+				fieldDestinationType: map[string]any{
 					schemaType:        schemaString,
 					schemaDescription: "Required for 'archive' action. Type of archival backend.",
 				},
@@ -688,22 +688,15 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 		return "", ErrMissingParameter
 	}
 
-	destinationType, ok := args["destination_type"].(string)
+	destinationType, ok := args[fieldDestinationType].(string)
 	if !ok || destinationType == "" {
 		return "", ErrMissingParameter
 	}
 
 	// Extract destination settings
-	var destinationSettings map[string]string
-	if settingsRaw, ok := args[fieldDestinationSettings]; ok {
-		if settingsMap, ok := settingsRaw.(map[string]any); ok {
-			destinationSettings = make(map[string]string)
-			for k, v := range settingsMap {
-				if strVal, ok := v.(string); ok {
-					destinationSettings[k] = strVal
-				}
-			}
-		}
+	destinationSettings, err := settingsArg(args, fieldDestinationSettings)
+	if err != nil {
+		return "", err
 	}
 
 	// Create archiver from factory
@@ -731,14 +724,27 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 
 // executeAddPolicy executes the objstore_add_policy tool
 func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any) (string, error) {
-	id, ok := args["id"].(string)
-	if !ok || id == "" {
-		return "", ErrMissingParameter
+	// An argument of the wrong type is refused, never read as absent: a prefix
+	// that is dropped makes a rule for every object of the store.
+	id, err := requiredStringArg(args, "id")
+	if err != nil {
+		return "", err
 	}
-
-	action, ok := args["action"].(string)
-	if !ok || action == "" {
-		return "", ErrMissingParameter
+	action, err := requiredStringArg(args, "action")
+	if err != nil {
+		return "", err
+	}
+	prefix, err := stringArg(args, fieldPrefix)
+	if err != nil {
+		return "", err
+	}
+	destinationType, err := stringArg(args, fieldDestinationType)
+	if err != nil {
+		return "", err
+	}
+	destinationSettings, err := settingsArg(args, fieldDestinationSettings)
+	if err != nil {
+		return "", err
 	}
 
 	if action != actionDelete && action != actionArchive {
@@ -764,7 +770,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	case int:
 		retentionSeconds = int64(v)
 	default:
-		return "", ErrInvalidParameter
+		return "", fmt.Errorf("%w: retention_seconds must be a number", ErrInvalidParameter)
 	}
 
 	retention, err := common.RetentionFromSeconds(retentionSeconds)
@@ -773,8 +779,6 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 		// which ErrRetentionMustNotBeNegative wraps.
 		return "", fmt.Errorf("invalid retention_seconds: %w", ErrRetentionMustNotBeNegative)
 	}
-
-	prefix, _ := args[fieldPrefix].(string)
 
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
@@ -786,21 +790,8 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 
 	// Create archiver if action is "archive"
 	if action == "archive" {
-		destinationType, ok := args["destination_type"].(string)
-		if !ok || destinationType == "" {
+		if destinationType == "" {
 			return "", ErrDestinationTypeRequired
-		}
-
-		var destinationSettings map[string]string
-		if settingsRaw, ok := args[fieldDestinationSettings]; ok {
-			if settingsMap, ok := settingsRaw.(map[string]any); ok {
-				destinationSettings = make(map[string]string)
-				for k, v := range settingsMap {
-					if strVal, ok := v.(string); ok {
-						destinationSettings[k] = strVal
-					}
-				}
-			}
 		}
 
 		archiver, err := createArchiver(destinationType, destinationSettings, e.wireOpts)
@@ -828,13 +819,13 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 
 // executeRemovePolicy executes the objstore_remove_policy tool
 func (e *ToolExecutor) executeRemovePolicy(ctx context.Context, args map[string]any) (string, error) {
-	id, ok := args["id"].(string)
-	if !ok || id == "" {
-		return "", ErrMissingParameter
+	id, err := requiredStringArg(args, "id")
+	if err != nil {
+		return "", err
 	}
 
 	// Remove policy using facade
-	err := objstore.RemovePolicy(e.backend, id)
+	err = objstore.RemovePolicy(e.backend, id)
 	if err != nil {
 		return "", err
 	}
@@ -851,7 +842,10 @@ func (e *ToolExecutor) executeRemovePolicy(ctx context.Context, args map[string]
 
 // executeGetPolicies executes the objstore_get_policies tool
 func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]any) (string, error) {
-	prefix, _ := args[fieldPrefix].(string)
+	prefix, err := stringArg(args, fieldPrefix)
+	if err != nil {
+		return "", err
+	}
 
 	// Get policies using facade
 	policies, err := objstore.GetPolicies(e.backend)
@@ -921,6 +915,73 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 
 	jsonResult, _ := json.MarshalIndent(result, "", "  ")
 	return string(jsonResult), nil
+}
+
+// stringArg returns the string argument name, and "" when it is absent. A
+// present argument of another type, null too, is refused.
+func stringArg(args map[string]any, name string) (string, error) {
+	raw, ok := args[name]
+	if !ok {
+		return "", nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%w: %s must be a string", ErrInvalidParameter, name)
+	}
+	return value, nil
+}
+
+// requiredStringArg is stringArg for an argument that must be there and not
+// be empty.
+func requiredStringArg(args map[string]any, name string) (string, error) {
+	value, err := stringArg(args, name)
+	if err == nil && value == "" {
+		return "", ErrMissingParameter
+	}
+	return value, err
+}
+
+// boolArg returns the boolean argument name, and false when it is absent. A
+// present argument of another type, null too, is refused.
+func boolArg(args map[string]any, name string) (bool, error) {
+	raw, ok := args[name]
+	if !ok {
+		return false, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return false, fmt.Errorf("%w: %s must be true or false", ErrInvalidParameter, name)
+	}
+	return value, nil
+}
+
+// objectArg returns the object argument name, and nil when it is absent. A
+// present argument of another type, null too, is refused.
+func objectArg(args map[string]any, name string) (map[string]any, error) {
+	raw, ok := args[name]
+	if !ok {
+		return nil, nil
+	}
+	value, ok := raw.(map[string]any)
+	if !ok || value == nil {
+		return nil, fmt.Errorf("%w: %s must be an object", ErrInvalidParameter, name)
+	}
+	return value, nil
+}
+
+// settingsArg is objectArg for an object whose values are all strings.
+func settingsArg(args map[string]any, name string) (map[string]string, error) {
+	object, err := objectArg(args, name)
+	if object == nil || err != nil {
+		return nil, err
+	}
+	settings := make(map[string]string, len(object))
+	for key := range object {
+		if settings[key], err = stringArg(object, key); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return settings, nil
 }
 
 // createArchiver creates an archiver from factory based on destination type

@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -215,34 +216,29 @@ func (e *ToolExecutor) executeAddReplicationPolicy(ctx context.Context, args map
 	}
 
 	// Extract optional settings
-	var sourceSettings map[string]string
-	if settingsRaw, ok := args["source_settings"]; ok {
-		if settingsMap, ok := settingsRaw.(map[string]any); ok {
-			sourceSettings = make(map[string]string)
-			for k, v := range settingsMap {
-				if strVal, ok := v.(string); ok {
-					sourceSettings[k] = strVal
-				}
-			}
-		}
+	sourceSettings, err := settingsArg(args, "source_settings")
+	if err != nil {
+		return "", err
 	}
 
-	var destinationSettings map[string]string
-	if settingsRaw, ok := args[fieldDestinationSettings]; ok {
-		if settingsMap, ok := settingsRaw.(map[string]any); ok {
-			destinationSettings = make(map[string]string)
-			for k, v := range settingsMap {
-				if strVal, ok := v.(string); ok {
-					destinationSettings[k] = strVal
-				}
-			}
-		}
+	destinationSettings, err := settingsArg(args, fieldDestinationSettings)
+	if err != nil {
+		return "", err
 	}
 
-	sourcePrefix, _ := args["source_prefix"].(string)
-	enabled, _ := args[fieldEnabled].(bool)
-
-	replicationModeStr, _ := args["replication_mode"].(string)
+	// A dropped prefix would replicate every object of the source.
+	sourcePrefix, err := stringArg(args, "source_prefix")
+	if err != nil {
+		return "", err
+	}
+	enabled, err := boolArg(args, fieldEnabled)
+	if err != nil {
+		return "", err
+	}
+	replicationModeStr, err := stringArg(args, "replication_mode")
+	if err != nil {
+		return "", err
+	}
 	replicationMode := common.ReplicationMode(replicationModeStr)
 	if replicationMode == "" {
 		replicationMode = common.ReplicationModeTransparent
@@ -254,30 +250,9 @@ func (e *ToolExecutor) executeAddReplicationPolicy(ctx context.Context, args map
 		return "", ErrInvalidParameter
 	}
 
-	// Build encryption policy if provided
-	var encryptionPolicy *common.EncryptionPolicy
-	if encRaw, ok := args["encryption"]; ok {
-		if encMap, ok := encRaw.(map[string]any); ok {
-			encryptionPolicy = &common.EncryptionPolicy{}
-
-			if backendRaw, ok := encMap["backend"]; ok {
-				if backendMap, ok := backendRaw.(map[string]any); ok {
-					encryptionPolicy.Backend = parseEncryptionConfig(backendMap)
-				}
-			}
-
-			if sourceRaw, ok := encMap["source"]; ok {
-				if sourceMap, ok := sourceRaw.(map[string]any); ok {
-					encryptionPolicy.Source = parseEncryptionConfig(sourceMap)
-				}
-			}
-
-			if destRaw, ok := encMap["destination"]; ok {
-				if destMap, ok := destRaw.(map[string]any); ok {
-					encryptionPolicy.Destination = parseEncryptionConfig(destMap)
-				}
-			}
-		}
+	encryptionPolicy, err := encryptionPolicyArg(args, "encryption")
+	if err != nil {
+		return "", err
 	}
 
 	// Build replication policy
@@ -427,7 +402,11 @@ func (e *ToolExecutor) executeGetReplicationPolicy(ctx context.Context, args map
 
 // executeTriggerReplication executes the objstore_trigger_replication tool
 func (e *ToolExecutor) executeTriggerReplication(ctx context.Context, args map[string]any) (string, error) {
-	policyID, _ := args[fieldPolicyID].(string)
+	// A dropped ID would sync every policy.
+	policyID, err := stringArg(args, fieldPolicyID)
+	if err != nil {
+		return "", err
+	}
 
 	// Get replication manager from facade
 	repMgr, err := objstore.GetReplicationManager(e.backend)
@@ -508,21 +487,41 @@ func (e *ToolExecutor) executeGetReplicationStatus(ctx context.Context, args map
 	return string(jsonResult), nil
 }
 
-// parseEncryptionConfig parses encryption config from map
-func parseEncryptionConfig(m map[string]any) *common.EncryptionConfig {
+// encryptionPolicyArg returns the encryption policy in the object argument
+// name, and nil when it is absent. A part of the wrong type is refused: read as
+// absent, it would replicate without the encryption asked for.
+func encryptionPolicyArg(args map[string]any, name string) (*common.EncryptionPolicy, error) {
+	object, err := objectArg(args, name)
+	if object == nil || err != nil {
+		return nil, err
+	}
+	policy := &common.EncryptionPolicy{}
+	for part, config := range map[string]**common.EncryptionConfig{
+		"backend": &policy.Backend, "source": &policy.Source, "destination": &policy.Destination,
+	} {
+		if *config, err = encryptionConfigArg(object, part); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return policy, nil
+}
+
+// encryptionConfigArg returns the encryption config in the object argument
+// name, and nil when it is absent.
+func encryptionConfigArg(args map[string]any, name string) (*common.EncryptionConfig, error) {
+	object, err := objectArg(args, name)
+	if object == nil || err != nil {
+		return nil, err
+	}
 	config := &common.EncryptionConfig{}
-
-	if enabled, ok := m[fieldEnabled].(bool); ok {
-		config.Enabled = enabled
+	if config.Enabled, err = boolArg(object, fieldEnabled); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-
-	if provider, ok := m["provider"].(string); ok {
-		config.Provider = provider
+	if config.Provider, err = stringArg(object, "provider"); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-
-	if defaultKey, ok := m["default_key"].(string); ok {
-		config.DefaultKey = defaultKey
+	if config.DefaultKey, err = stringArg(object, "default_key"); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
 	}
-
-	return config
+	return config, nil
 }
