@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -366,6 +367,160 @@ func TestTamper(t *testing.T) {
 		}
 		fx.mem.Replace(name, orig)
 	}
+}
+
+// twoCopies returns a repository that holds every chunk in two packs, all of them
+// marked, with the packs a lookup leads to and the others.
+func twoCopies(t *testing.T) (fx *fixture, first, second []string) {
+	t.Helper()
+	ctx := context.Background()
+	fx = newFixture(t)
+	mark := func() {
+		packs, err := fx.r.ListPacks(ctx)
+		if err != nil {
+			t.Fatalf("ListPacks: %v", err)
+		}
+		if err := fx.r.MarkDamaged(ctx, time.Now(), packs); err != nil {
+			t.Fatalf("MarkDamaged: %v", err)
+		}
+	}
+	mark()
+	if _, err := backup.Run(ctx, fx.r, fx.src, backup.Options{Host: "h"}); err != nil {
+		t.Fatalf("backup.Run: %v", err)
+	}
+	mark()
+	ix, err := fx.r.LoadIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	snap, err := fx.r.ReadSnapshot(ctx, fx.id)
+	if err != nil {
+		t.Fatalf("ReadSnapshot: %v", err)
+	}
+	chosen := map[string]bool{}
+	for i := range snap.Nodes {
+		for _, c := range snap.Nodes[i].Chunks {
+			e, _ := ix.Lookup(c)
+			chosen[fx.r.Layout().Name(repo.KindPack, e.Pack)] = true
+		}
+	}
+	packs, _ := fx.mem.List(ctx, prefix+"/packs/")
+	for _, name := range packs {
+		if chosen[name] {
+			first = append(first, name)
+		} else {
+			second = append(second, name)
+		}
+	}
+	if len(first) < 2 || len(first) != len(second) {
+		t.Fatalf("%d packs are chosen and %d are not, want as many", len(first), len(second))
+	}
+	return fx, first, second
+}
+
+// flip damages the byte at offset at of an object, from its end when negative.
+func (fx *fixture) flip(name string, at int) {
+	data, _ := fx.mem.Get(context.Background(), name)
+	bad := bytes.Clone(data)
+	if at < 0 {
+		at += len(bad)
+	}
+	bad[at] ^= 1
+	fx.mem.Replace(name, bad)
+}
+
+// TestOtherCopy damages the copy of every chunk that a lookup leads to. Restore
+// reads the other one, and fails only when that is damaged too. Verify checks
+// every file, and reports each damaged pack although a good copy exists.
+func TestOtherCopy(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		damage func(fx *fixture, pack string)
+		want   error
+	}{
+		"chunk":   {func(fx *fixture, pack string) { fx.flip(pack, 0) }, ErrCorrupt},
+		"trailer": {func(fx *fixture, pack string) { fx.flip(pack, -1) }, ErrCorrupt},
+		"missing": {func(fx *fixture, pack string) { fx.mem.Delete(pack) }, ErrMissing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx, first, second := twoCopies(t)
+			for _, pack := range first {
+				tc.damage(fx, pack)
+			}
+			gets := map[string]int{}
+			fx.st.fail = func(op, name string) error {
+				if gets[name]++; op == "get" && strings.Contains(name, "/packs/") && gets[name] > 1 {
+					t.Errorf("%s is fetched again", name)
+				}
+				return nil
+			}
+			dst := t.TempDir()
+			if _, err := Restore(ctx, fx.r, fx.id, dst, Options{}); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+			fx.st.fail = nil
+			sameTree(t, fx.src, dst)
+
+			rep, err := Verify(ctx, fx.r, VerifyOptions{})
+			if !errors.Is(err, tc.want) || len(rep.Problems) != len(first) {
+				t.Fatalf("Verify = %v, want %d damaged packs", err, len(first))
+			}
+			for _, pack := range first {
+				if !hasProblem(rep, tc.want, pack) {
+					t.Fatalf("Verify = %v, want a problem on %s", err, pack)
+				}
+			}
+			if rep.Files != 8 || rep.Bytes != 2*(64<<10+16) {
+				t.Fatalf("checked %d bytes of %d files, want all of them", rep.Bytes, rep.Files)
+			}
+
+			for _, pack := range second {
+				tc.damage(fx, pack)
+			}
+			dst = t.TempDir()
+			_, err = Restore(ctx, fx.r, fx.id, dst, Options{})
+			assertError(t, err, tc.want)
+			empty(t, dst)
+			rep, err = Verify(ctx, fx.r, VerifyOptions{})
+			if !errors.Is(err, tc.want) || len(rep.Problems) != len(first)+len(second) {
+				t.Fatalf("Verify = %v, want %d damaged packs", err, len(first)+len(second))
+			}
+		})
+	}
+}
+
+// TestOtherCopyStoreError checks that a failure that says nothing about the data
+// ends a restore: it starts no search, and stops one that has started.
+func TestOtherCopyStoreError(t *testing.T) {
+	ctx := context.Background()
+	fx, first, second := twoCopies(t)
+	fx.st.fail = func(op, name string) error {
+		if slices.Contains(second, name) {
+			t.Errorf("%s %s after a store failure", op, name)
+		}
+		if slices.Contains(first, name) {
+			return errDown
+		}
+		return nil
+	}
+	dst := t.TempDir()
+	_, err := Restore(ctx, fx.r, fx.id, dst, Options{})
+	assertError(t, err, ErrRepository, errDown)
+	empty(t, dst)
+
+	fx.st.fail = nil
+	for _, pack := range first {
+		fx.flip(pack, 0)
+	}
+	fx.st.fail = func(_, name string) error {
+		if slices.Contains(second, name) {
+			return errDown
+		}
+		return nil
+	}
+	_, err = Restore(ctx, fx.r, fx.id, dst, Options{})
+	assertError(t, err, ErrRepository, errDown)
+	empty(t, dst)
 }
 
 func TestMissing(t *testing.T) {
