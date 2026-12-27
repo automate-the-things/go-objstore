@@ -154,6 +154,8 @@ const (
 	keywordPrivate = "private"
 	keywordStatic  = "static"
 	keywordConst   = "const"
+	// keywordInterface is the word in the source; kindInterface is the kind in the surface.
+	keywordInterface = "interface"
 )
 
 type sdkToken struct {
@@ -1441,7 +1443,7 @@ func typescriptAPI(fsys fs.FS) []string {
 	exports := p.module(index)
 	for name, lines := range exports {
 		for _, l := range lines {
-			if strings.HasSuffix(l.kind, "class") || l.kind == "interface" {
+			if strings.HasSuffix(l.kind, "class") || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
 					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
 						sdkFail(index, 0, "%s has the base %s, which is not exported", name, base)
@@ -1535,7 +1537,7 @@ func (r *sdkReader) statement() []sdkToken {
 	tokens := r.until(false, ";")
 	r.expect(";", "a statement")
 	for i, t := range tokens {
-		if i > 0 && t.col == 0 && slices.Contains([]string{"export", "import", "class", "function", "interface"}, t.text) {
+		if i > 0 && t.col == 0 && slices.Contains([]string{"export", "import", "class", "function", keywordInterface}, t.text) {
 			sdkFail(r.file, t.line, "a statement without a semicolon before %q", t.text)
 		}
 	}
@@ -1548,7 +1550,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 	async := r.accept("async")
 	kind := r.next()
 	switch kind {
-	case "class", "interface":
+	case "class", keywordInterface:
 		name = r.name("a type")
 		if abstract {
 			kind = "abstract-class"
@@ -1556,7 +1558,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		lines = append(lines, sdkLine{"", kind, typeText(r.until(true, "{"))})
 		in := r.inside(r.group("a type"))
 		for !in.done() {
-			lines = append(lines, typescriptMember(in, kind == "interface")...)
+			lines = append(lines, typescriptMember(in, kind == keywordInterface)...)
 		}
 	case "enum":
 		name = r.name("an enum")
@@ -1760,7 +1762,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 // typeItem reads a type when there is one at the start of r.
 func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
 	kind := r.peek()
-	if !slices.Contains([]string{"class", "struct", "interface", "enum", "record", "delegate"}, kind) {
+	if !slices.Contains([]string{"class", "struct", keywordInterface, "enum", "record", "delegate"}, kind) {
 		return false
 	}
 	if !public {
@@ -1808,7 +1810,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	}
 	in := r.inside(body)
 	for !in.done() {
-		c.member(in, name, simple, strings.HasSuffix(kind, "interface"))
+		c.member(in, name, simple, strings.HasSuffix(kind, keywordInterface))
 	}
 	return true
 }
