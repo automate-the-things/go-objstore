@@ -14,6 +14,8 @@
 package surface
 
 import (
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -113,6 +115,76 @@ func CompareLines(old, current []string) LineDiff {
 		slices.Sort(lines)
 	}
 	return d
+}
+
+// targetMark ends a line that only some release targets have:
+//
+//	import/path.Name kind ... // linux/amd64, linux/arm64
+//
+// No line ends like this by itself: a text in a line is in quotes.
+var targetMark = regexp.MustCompile(` // ([a-z0-9]+/[a-z0-9]+(?:, [a-z0-9]+/[a-z0-9]+)*)$`)
+
+const targetSeparator = ", "
+
+// markTargets joins the lists of the targets, given in the same order, to one
+// sorted list. A line that all targets have is in it once, without a mark.
+func markTargets(targets []string, lists [][]string) []string {
+	having := map[string][]string{}
+	for i, list := range lists {
+		for _, line := range list {
+			having[line] = append(having[line], targets[i])
+		}
+	}
+	var lines []string
+	for line, some := range having {
+		if len(some) < len(targets) {
+			line += " // " + strings.Join(some, targetSeparator)
+		}
+		lines = append(lines, line)
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+// linesOf returns the lines of a marked list that the target has.
+func linesOf(target string, marked []string) []string {
+	var lines []string
+	for _, line := range marked {
+		m := targetMark.FindStringSubmatchIndex(line)
+		if m == nil {
+			lines = append(lines, line)
+		} else if slices.Contains(strings.Split(line[m[2]:m[3]], targetSeparator), target) {
+			lines = append(lines, line[:m[0]])
+		}
+	}
+	return lines
+}
+
+// compareTargets compares two marked lists target by target, so a symbol that
+// one target loses is an incompatible change and one that it gains is not. A
+// target that only a mark in the old list names is compared too.
+func compareTargets(old, current []string) LineDiff {
+	all := lineSet(releaseTargets)
+	for _, line := range old {
+		if m := targetMark.FindStringSubmatch(line); m != nil {
+			maps.Copy(all, lineSet(strings.Split(m[1], targetSeparator)))
+		}
+	}
+	targets := slices.Sorted(maps.Keys(all))
+	var removed, changed, required, added [][]string
+	for _, target := range targets {
+		d := CompareLines(linesOf(target, old), linesOf(target, current))
+		removed = append(removed, d.Removed)
+		changed = append(changed, d.Changed)
+		required = append(required, d.Required)
+		added = append(added, d.Added)
+	}
+	return LineDiff{
+		Removed:  markTargets(targets, removed),
+		Changed:  markTargets(targets, changed),
+		Required: markTargets(targets, required),
+		Added:    markTargets(targets, added),
+	}
 }
 
 func lineSet(lines []string) map[string]bool {

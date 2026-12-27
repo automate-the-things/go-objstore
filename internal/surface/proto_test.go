@@ -15,6 +15,7 @@ package surface
 
 import (
 	"bytes"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,9 +23,12 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
-	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
 	"google.golang.org/protobuf/types/descriptorpb"
+
+	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 )
 
 // TestProto compares the contract in the generated code with the committed one,
@@ -74,41 +78,129 @@ func TestProtoCheck(t *testing.T) {
 }
 
 // TestProtoRegistered changes the contract and leaves the generated server as
-// it is, as when only one of the two generated files is written again.
+// it is, as when only objstore.pb.go is written again.
 func TestProtoRegistered(t *testing.T) {
-	const rpcs = `method { name: "Get" input_type: ".p.A" output_type: ".p.A" }
-      method { name: "Watch" input_type: ".p.A" output_type: ".p.A" server_streaming: true }`
-	services := func(text string) protoreflect.ServiceDescriptors {
-		t.Helper()
-		set := parseProtoSet(t, `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } `+text+` }`)
-		file, err := protodesc.NewFile(set.GetFile()[0], nil)
-		if err != nil {
-			t.Fatal(err)
+	var server registrar
+	objstorepb.RegisterObjectStoreServer(&server, objstorepb.UnimplementedObjectStoreServer{})
+	type rpc = descriptorpb.MethodDescriptorProto
+	// edit changes the RPC with the name, and keeps the name.
+	edit := func(name string, change func(*rpc)) func(*descriptorpb.FileDescriptorProto) {
+		return func(f *descriptorpb.FileDescriptorProto) {
+			methods := f.GetService()[0].GetMethod()
+			change(methods[slices.IndexFunc(methods, func(m *rpc) bool { return m.GetName() == name })])
 		}
-		return file.Services()
 	}
-	service := func(methods string) string { return `service { name: "S" ` + methods + ` }` }
-	server := map[string]grpc.ServiceInfo{"p.S": {Methods: []grpc.MethodInfo{
-		{Name: "Get"}, {Name: "Watch", IsServerStream: true},
-	}}}
-	for _, tc := range []struct{ name, contract, want string }{
-		{"same", service(rpcs), ""},
-		{"an RPC added", service(rpcs + ` method { name: "Put" input_type: ".p.A" output_type: ".p.A" }`), `only in the contract: ["p.S.Put(request) returns (response)"]`},
-		{"an RPC removed", service(strings.Split(rpcs, "\n")[0]), `only on the server: ["p.S.Watch(request) returns (stream response)"]`},
-		{"now a client stream", service(strings.Replace(rpcs, `".p.A" }`, `".p.A" client_streaming: true }`, 1)), "p.S.Get(stream request)"},
-		{"no longer a server stream", service(strings.Replace(rpcs, "server_streaming: true", "", 1)), "p.S.Watch(request) returns (response)"},
-		{"a service added", service(rpcs) + ` service { name: "T" method { name: "Get" input_type: ".p.A" output_type: ".p.A" } }`, "p.T.Get"},
+	const other = ".objstore.v1.HealthResponse"
+	for _, tc := range []struct {
+		name   string
+		change func(*descriptorpb.FileDescriptorProto)
+		want   []string
+	}{
+		{"same", func(*descriptorpb.FileDescriptorProto) {}, nil},
+		{"an RPC added", func(f *descriptorpb.FileDescriptorProto) {
+			added := proto.CloneOf(f.GetService()[0].GetMethod()[0])
+			added.Name = new("Rename")
+			f.Service[0].Method = append(f.Service[0].Method, added)
+		}, []string{`only in the contract: ["objstore.v1.ObjectStore.Rename(`, "only on the server: []"}},
+		{"an RPC removed", func(f *descriptorpb.FileDescriptorProto) {
+			f.Service[0].Method = slices.DeleteFunc(f.Service[0].Method, func(m *rpc) bool { return m.GetName() == "Exists" })
+		}, []string{"only in the contract: []", `only on the server: ["objstore.v1.ObjectStore.Exists(`}},
+		{"a service added", func(f *descriptorpb.FileDescriptorProto) {
+			added := proto.CloneOf(f.GetService()[0])
+			added.Name = new("Second")
+			f.Service = append(f.Service, added)
+		}, []string{"objstore.v1.Second.Get("}},
+		{
+			"now a client stream", edit("Exists", func(m *rpc) { m.ClientStreaming = new(true) }),
+			[]string{"Exists(stream objstore.v1.ExistsRequest)", "Exists(objstore.v1.ExistsRequest)"},
+		},
+		{
+			"no longer a server stream", edit("Get", func(m *rpc) { m.ServerStreaming = nil }),
+			[]string{"returns (objstore.v1.GetResponse)", "returns (stream objstore.v1.GetResponse)"},
+		},
+		{
+			"another response", edit("Exists", func(m *rpc) { m.OutputType = new(other) }),
+			[]string{"returns (objstore.v1.HealthResponse)", "returns (objstore.v1.ExistsResponse)"},
+		},
+		{
+			"another request", edit("Exists", func(m *rpc) { m.InputType = new(other) }),
+			[]string{"Exists(objstore.v1.HealthResponse)", "Exists(objstore.v1.ExistsRequest)"},
+		},
+		{
+			"another streamed response", edit("Get", func(m *rpc) { m.OutputType = new(other) }),
+			[]string{"returns (stream objstore.v1.HealthResponse)", "returns (stream objstore.v1.GetResponse)"},
+		},
+		{
+			"another request of a server stream", edit("Get", func(m *rpc) { m.InputType = new(other) }),
+			[]string{"Get(objstore.v1.HealthResponse)", "Get(objstore.v1.GetRequest)"},
+		},
+		{
+			"another streamed request", edit("PutStream", func(m *rpc) { m.InputType = new(other) }),
+			[]string{"PutStream(stream objstore.v1.HealthResponse)", "PutStream(stream objstore.v1.PutStreamRequest)"},
+		},
+		{
+			"another response of a client stream", edit("PutStream", func(m *rpc) { m.OutputType = new(other) }),
+			[]string{"returns (objstore.v1.HealthResponse)", "returns (objstore.v1.PutResponse)"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := checkRegistered(server, services(tc.contract))
-			if tc.want == "" {
+			contract := protodesc.ToFileDescriptorProto(objstorepb.File_objstore_proto)
+			tc.change(contract)
+			file, err := protodesc.NewFile(contract, protoregistry.GlobalFiles)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkRegistered(server, file.Services())
+			if tc.want == nil {
 				if err != nil {
 					t.Error(err)
 				}
 				return
 			}
-			wantErr(t, err, tc.want)
-			wantErr(t, err, generateProto)
+			for _, text := range append(tc.want, generateProto) {
+				wantErr(t, err, text)
+			}
+		})
+	}
+}
+
+// TestRegisteredRPCs covers the forms of a stream that the contract does not
+// use, and handlers whose messages cannot be read.
+func TestRegisteredRPCs(t *testing.T) {
+	type (
+		request  = objstorepb.ExistsRequest
+		response = objstorepb.ExistsResponse
+	)
+	stream := func(handler any) *grpc.ServiceDesc {
+		return &grpc.ServiceDesc{ServiceName: "p.S", HandlerType: handler, Streams: []grpc.StreamDesc{
+			{StreamName: "Watch", ClientStreams: true, ServerStreams: true},
+		}}
+	}
+	got, err := registeredRPCs(stream((*interface {
+		Watch(stream grpc.BidiStreamingServer[request, response]) error
+	})(nil)))
+	want := []string{"p.S.Watch(stream objstore.v1.ExistsRequest) returns (stream objstore.v1.ExistsResponse)"}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %q and %v, want %q", got, err, want)
+	}
+	for name, service := range map[string]*grpc.ServiceDesc{
+		"no method": stream((*interface{ Other() })(nil)),
+		"no stream": stream((*interface{ Watch(request *request) error })(nil)),
+		"a stream without a use": stream((*interface {
+			Watch(stream grpc.ServerStream) error
+		})(nil)),
+		"no message": {
+			ServiceName: "p.S", HandlerType: (*interface {
+				Get(key *string) (string, error)
+			})(nil),
+			Methods: []grpc.MethodDesc{{MethodName: "Get"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := checkRegistered([]*grpc.ServiceDesc{service}, objstorepb.File_objstore_proto.Services())
+			if !errors.Is(err, errNoSignature) {
+				t.Errorf("got %v, want %v", err, errNoSignature)
+			}
 		})
 	}
 }
