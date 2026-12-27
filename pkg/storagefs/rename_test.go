@@ -165,7 +165,7 @@ func TestRename_DirectoryKeepsFileMetadata(t *testing.T) {
 		t.Errorf("mode = %v, want 0600", info.Mode())
 	}
 	assertContent(t, store, "new/a.txt", "content")
-	assertKeys(t, store, "new/.dir", "new/a.txt", ".meta/new", ".meta/new/a.txt")
+	assertKeys(t, store, "new/.dir", "new/a.txt", ".meta/new/.dir", ".meta/new/a.txt")
 }
 
 func TestRename_DirectoryRefusals(t *testing.T) {
@@ -194,7 +194,7 @@ func TestRename_DirectoryRefusals(t *testing.T) {
 			}
 			assertContent(t, store, "old/a.txt", "old/a.txt")
 			assertContent(t, store, "full/a.txt", "full/a.txt")
-			assertKeys(t, store, "old/.dir", "old/a.txt", "full/.dir", "full/a.txt", ".meta/old", ".meta/full")
+			assertKeys(t, store, "old/.dir", "old/a.txt", "full/.dir", "full/a.txt", ".meta/old/.dir", ".meta/full/.dir")
 		})
 	}
 }
@@ -213,7 +213,7 @@ func TestRename_DirectoryOntoEmptyDirectory(t *testing.T) {
 		t.Fatalf("Rename: %v", err)
 	}
 	assertContent(t, store, "empty/a.txt", "old/a.txt")
-	assertKeys(t, store, "empty/.dir", "empty/a.txt", ".meta/empty")
+	assertKeys(t, store, "empty/.dir", "empty/a.txt", ".meta/empty/.dir")
 }
 
 // failPutStore fails Put for one key.
@@ -236,7 +236,7 @@ func TestRename_DirectoryCopyFailureKeepsOldFiles(t *testing.T) {
 	}{
 		{"new/b.txt", nil},
 		{"new/.dir", nil},
-		{".meta/new", []string{"new/.dir"}},
+		{".meta/new/.dir", []string{"new/.dir"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.failKey, func(t *testing.T) {
@@ -253,14 +253,14 @@ func TestRename_DirectoryCopyFailureKeepsOldFiles(t *testing.T) {
 			for _, key := range []string{"old/a.txt", "old/b.txt", "old/c.txt"} {
 				assertContent(t, store, key, key)
 			}
-			assertKeys(t, store, append([]string{"old/.dir", "old/a.txt", "old/b.txt", "old/c.txt", ".meta/old"}, tt.left...)...)
+			assertKeys(t, store, append([]string{"old/.dir", "old/a.txt", "old/b.txt", "old/c.txt", ".meta/old/.dir"}, tt.left...)...)
 
 			// A second try succeeds once the store works again.
 			store.key = ""
 			if err := sfs.Rename("old", "new"); err != nil {
 				t.Fatalf("second Rename: %v", err)
 			}
-			assertKeys(t, store, "new/.dir", "new/a.txt", "new/b.txt", "new/c.txt", ".meta/new")
+			assertKeys(t, store, "new/.dir", "new/a.txt", "new/b.txt", "new/c.txt", ".meta/new/.dir")
 		})
 	}
 }
