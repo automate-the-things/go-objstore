@@ -524,11 +524,11 @@ func (c *contextReader) Read(p []byte) (int, error) {
 
 // ArchiveIfUnmodified moves key to destination if its LastModified still
 // equals lastModified: it copies the object with its metadata to the store's
-// own prefix at the destination, <archive ID>/<key>, reads the copy back, and removes the object only when both have the same SHA-256 and the
-// destination still has the custom metadata. A destination that stores no
-// metadata takes only objects without an encryption key ID, since that ID is
-// needed to decrypt the copy. It returns an error that
-// wraps common.ErrObjectChanged when the object was replaced or updated since,
+// own prefix at the destination, <archive ID>/<key>, reads the copy back, and
+// removes the object only when both have the same SHA-256 and the destination
+// still has the custom metadata. A destination that stores no metadata takes
+// only objects without an encryption key ID, since that ID is needed to
+// decrypt the copy. It returns an error that wraps common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
 // destination cannot be read back or the platform has no store lock; nothing
 // is copied then. After any error the object stays.

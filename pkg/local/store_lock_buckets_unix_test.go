@@ -86,12 +86,12 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	lockFiles := []string{common.StoreLockName, archiveLockName}
-	requireLockFiles := func(t *testing.T, bucket string) {
+	ownFiles := []string{common.StoreLockName, archiveLockName, archiveIDName}
+	requireOwnFiles := func(t *testing.T, bucket string) {
 		t.Helper()
-		for _, name := range lockFiles {
+		for _, name := range ownFiles {
 			if _, err := os.Stat(filepath.Join(root, bucket, name)); err != nil {
-				t.Fatalf("lock file of the bucket: %v", err)
+				t.Fatalf("file of the store in the bucket: %v", err)
 			}
 		}
 	}
@@ -112,13 +112,10 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 		if err := l.Put(key, strings.NewReader("x")); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.Archive(key, &archiveStore{}); err != nil {
+		if err := l.ArchiveIfUnmodified(ctx, key, ageOf(t, l, key), &archiveStore{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := l.Delete(key); err != nil {
-			t.Fatal(err)
-		}
-		requireLockFiles(t, name)
+		requireOwnFiles(t, name)
 		return l
 	}
 	requireDeleted := func(t *testing.T, name string) {
@@ -136,6 +133,17 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 		requireDeleted(t, "emptied")
 	})
 
+	t.Run("not empty", func(t *testing.T) {
+		const bucket = "not-empty"
+		if err := usedBucket(t, bucket).Put("kept", strings.NewReader("x")); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.DeleteBucket(ctx, bucket); !errors.Is(err, common.ErrBucketNotEmpty) {
+			t.Errorf("DeleteBucket(%s) = %v, want ErrBucketNotEmpty", bucket, err)
+		}
+		requireOwnFiles(t, bucket)
+	})
+
 	for bucket, lock := range map[string]func(*testing.T, *Local) (release func()){
 		"publishing": func(t *testing.T, l *Local) func() {
 			t.Helper()
@@ -148,7 +156,7 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 			if err := b.DeleteBucket(ctx, bucket); !errors.Is(err, common.ErrUnavailable) {
 				t.Errorf("DeleteBucket(%s) = %v, want ErrUnavailable", bucket, err)
 			}
-			requireLockFiles(t, bucket)
+			requireOwnFiles(t, bucket)
 			release()
 			requireDeleted(t, bucket)
 		})
