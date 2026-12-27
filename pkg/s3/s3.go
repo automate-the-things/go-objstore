@@ -83,9 +83,9 @@ type S3 struct {
 	multipartExpiry    time.Duration // zero means multipart.DefaultExpiry
 	storageClass       string        // StorageClass on PutObject and multipart create; empty leaves the bucket default
 	transitionClass    string        // lifecycle "archive" target; empty means GLACIER
-	multipartThreshold int64         // Put above this size goes multipart; zero means DefaultMultipartThreshold
-	partSize           int64         // smallest part of an automatic multipart Put; zero means DefaultPartSize
-	abortTimeout       time.Duration // bound on the cleanup abort of a failed automatic multipart Put; zero means DefaultAbortTimeout
+	multipartThreshold int64         // Put above this size goes multipart; zero means defaultMultipartThreshold
+	partSize           int64         // smallest part of an automatic multipart Put; zero means defaultPartSize
+	abortTimeout       time.Duration // bound on the cleanup abort of a failed automatic multipart Put; zero means defaultAbortTimeout
 	policiesMutex      sync.RWMutex
 	replicationManager common.ReplicationManager
 }
@@ -97,16 +97,21 @@ func New() common.Storage {
 
 // Configure sets up the backend with the necessary settings. The access key
 // and secret key come from creds, never from settings; with a zero creds the
-// SDK's default credential chain applies.
+// SDK's default credential chain applies. After an error the backend is as it
+// was before the call.
 func (s *S3) Configure(settings map[string]string, creds common.Credentials) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
-	s.bucket = settings["bucket"]
-	if s.bucket == "" {
+	bucket := settings["bucket"]
+	if bucket == "" {
 		return common.ErrBucketNotSet
 	}
-	return s.configureClient(settings, creds)
+	if err := s.configureClient(settings, creds); err != nil {
+		return err
+	}
+	s.bucket = bucket
+	return nil
 }
 
 // NewManager returns an S3 that manages buckets and has no bucket of its own,
@@ -125,7 +130,8 @@ func NewManager(settings map[string]string, creds common.Credentials) (*S3, erro
 
 // configureClient builds the client from the region and endpoint settings and
 // the credential handles, and reads the multipartExpiry setting. The handles
-// are opened only to build the SDK credential and are not retained.
+// are opened only to build the SDK credential and are not retained. The fields
+// are set after the last step that can fail.
 func (s *S3) configureClient(settings map[string]string, creds common.Credentials) error {
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
@@ -135,10 +141,6 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 	if err != nil {
 		return err
 	}
-	s.region = settings["region"]
-	s.multipartExpiry = expiry
-	s.storageClass = storageClass
-	s.transitionClass = transitionClass
 
 	// No credential handles leaves the SDK default chain (environment,
 	// shared files, instance role) to find credentials, as the v1 session did.
@@ -176,6 +178,10 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
+	s.region = settings["region"]
+	s.multipartExpiry = expiry
+	s.storageClass = storageClass
+	s.transitionClass = transitionClass
 	return nil
 }
 
