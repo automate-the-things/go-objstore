@@ -1,0 +1,17 @@
+{
+  "count": 2,
+  "policies": [
+    {
+      "id": "expire-logs",
+      "prefix": "logs/",
+      "retention": "30 days",
+      "action": "delete"
+    },
+    {
+      "id": "archive-reports",
+      "prefix": "reports/",
+      "retention": "90 days",
+      "action": "archive"
+    }
+  ]
+}
