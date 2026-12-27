@@ -102,7 +102,10 @@ const (
 
 // Error variables
 var (
-	ErrLifecycleNotAvailable = fmt.Errorf("lifecycle management not available: subscriptionID and resourceGroup required in configuration")
+	// ErrLifecycleNotAvailable is the answer of every policy call of a store
+	// without a management client, which cannot read or write the rules of its
+	// account. It wraps common.ErrNotSupported.
+	ErrLifecycleNotAvailable = fmt.Errorf("%w: lifecycle management not available: subscriptionID and resourceGroup required in configuration", common.ErrNotSupported)
 )
 
 // Function variables to enable unit testing without real network I/O.
@@ -605,6 +608,7 @@ func (a *Azure) RemovePolicy(id string) error {
 }
 
 // GetPolicies returns all lifecycle policies by fetching Azure Blob lifecycle management rules.
+// Without a management client it returns ErrLifecycleNotAvailable.
 func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	rules, err := a.managementRules()
 	if err != nil {
@@ -683,11 +687,12 @@ func (a *Azure) ruleReaches(rule *armstorage.ManagementPolicyRule) bool {
 }
 
 // managementRules reads the lifecycle rules of the storage account. There are
-// none without a management client and without a management policy.
+// none without a management policy. Without a management client nobody knows, so
+// the answer is ErrLifecycleNotAvailable.
 func (a *Azure) managementRules() ([]*armstorage.ManagementPolicyRule, error) {
 	// Check if management client is available
 	if a.mgmtClient == nil {
-		return nil, nil
+		return nil, ErrLifecycleNotAvailable
 	}
 
 	a.policiesMutex.RLock()

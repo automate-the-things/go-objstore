@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -953,11 +954,23 @@ func TestAzure_RemovePolicy_MultipleRules(t *testing.T) {
 func TestAzure_GetPolicies_NoManagementClient(t *testing.T) {
 	a := New().(*Azure)
 	policies, err := a.GetPolicies()
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
+	if !errors.Is(err, ErrLifecycleNotAvailable) || !errors.Is(err, common.ErrNotSupported) {
+		t.Errorf("GetPolicies error = %v, want ErrLifecycleNotAvailable, which is not supported", err)
 	}
-	if len(policies) != 0 {
-		t.Fatalf("expected 0 policies when no management client, got %d", len(policies))
+	if policies != nil {
+		t.Errorf("GetPolicies = %+v, want no answer", policies)
+	}
+}
+
+// TestAzure_ReadRules_NoManagementClient: a pass is told that the rules of the
+// account cannot be read. Only an account without rules gives an empty answer.
+func TestAzure_ReadRules_NoManagementClient(t *testing.T) {
+	if _, err := lifecycle.ReadRules(&Azure{containerName: "box"}); !errors.Is(err, common.ErrNotSupported) {
+		t.Errorf("ReadRules without a management client = %v, want ErrNotSupported", err)
+	}
+	rules, err := lifecycle.ReadRules(&Azure{containerName: "box", mgmtClient: &mockManagementPoliciesClient{}})
+	if err != nil || len(rules.Policies) != 0 || len(rules.ProviderOnly) != 0 {
+		t.Errorf("ReadRules of an account without rules = %+v, %v, want none", rules, err)
 	}
 }
 
