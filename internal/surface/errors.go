@@ -24,7 +24,6 @@ var (
 	errUnendedLine     = errors.New("the last line has no end")
 	errMalformedLine   = errors.New("names no symbol and kind")
 	errNoUpgradeData   = errors.New("has none")
-	errNoGoLine        = errors.New("go.mod has no go line")
 	errNoPackages      = errors.New("no Go packages")
 	errNoDescriptor    = errors.New("the generated code has no descriptor")
 	errNoCgoFile       = errors.New("has no cgo file")
