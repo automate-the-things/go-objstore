@@ -101,6 +101,11 @@ func checkLength(param string, n int) bool {
 	return true
 }
 
+// nullArgumentError reports a NULL pointer in a parameter that needs a value.
+func nullArgumentError(param string) error {
+	return fmt.Errorf("%w: %s must not be NULL", common.ErrInvalidArgument, param)
+}
+
 // Storage handle registry to manage Go objects from C
 var (
 	storageRegistry = make(map[int]any)
@@ -434,6 +439,43 @@ func ObjstoreDelete(handle C.int, key *C.char) C.int {
 //export ObjstoreExists
 func ObjstoreExists(handle C.int, key *C.char) C.int {
 	return C.int(objectExists(int(handle), C.GoString(key)))
+}
+
+// ObjstoreList returns one page of a listing as JSON text:
+// {"objects":[...],"common_prefixes":[...]}. It returns NULL on failure.
+//
+// prefix, delimiter and continueFrom can be NULL or "". maxResults 0 means the
+// default of the backend. *nextToken is NULL on the last page and on failure.
+// If not, there is a next page: pass the token unchanged as continueFrom.
+// nextToken itself must not be NULL, because the caller could then not see
+// that the listing is cut.
+//
+// The caller owns the returned text and *nextToken, and frees each one with
+// ObjstoreFreeString.
+//
+//export ObjstoreList
+func ObjstoreList(handle C.int, prefix *C.char, delimiter *C.char, continueFrom *C.char, maxResults C.int, nextToken **C.char) *C.char {
+	if nextToken == nil {
+		setLastError(nullArgumentError("nextToken"))
+		return nil
+	}
+	*nextToken = nil
+	if !checkLength("maxResults", int(maxResults)) {
+		return nil
+	}
+	page, next, ok := listObjects(int(handle), &common.ListOptions{
+		Prefix:       C.GoString(prefix),
+		Delimiter:    C.GoString(delimiter),
+		MaxResults:   int(maxResults),
+		ContinueFrom: C.GoString(continueFrom),
+	})
+	if !ok {
+		return nil
+	}
+	if next != "" {
+		*nextToken = C.CString(next)
+	}
+	return C.CString(page)
 }
 
 //export ObjstoreClose

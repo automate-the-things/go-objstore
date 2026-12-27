@@ -15,6 +15,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -63,4 +64,36 @@ func objectExists(handle int, key string) int32 {
 		return 1
 	}
 	return 0
+}
+
+// objectPage is the JSON text of one listing page.
+type objectPage struct {
+	Objects        []*common.ObjectInfo `json:"objects"`
+	CommonPrefixes []string             `json:"common_prefixes"`
+}
+
+// listObjects returns one page of a listing as JSON, and the backend's token
+// for the next page, which is empty on the last one.
+func listObjects(handle int, opts *common.ListOptions) (page, next string, ok bool) {
+	storage, err := openStorage(handle)
+	if err != nil {
+		setLastError(err)
+		return "", "", false
+	}
+	result, err := storage.ListWithOptions(context.Background(), opts)
+	if err != nil {
+		setLastError(err)
+		return "", "", false
+	}
+	// A nil slice would become null in the JSON text.
+	text, err := json.Marshal(objectPage{
+		Objects:        append([]*common.ObjectInfo{}, result.Objects...),
+		CommonPrefixes: append([]string{}, result.CommonPrefixes...),
+	})
+	if err != nil {
+		setLastError(err)
+		return "", "", false
+	}
+	setLastError(nil)
+	return string(text), result.NextToken, true
 }

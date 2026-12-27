@@ -15,6 +15,8 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -79,4 +81,113 @@ func TestObjectExists(t *testing.T) {
 			}
 		})
 	}
+}
+
+// listPage is the JSON that listObjects returns.
+type listPage struct {
+	Objects        []common.ObjectInfo `json:"objects"`
+	CommonPrefixes []string            `json:"common_prefixes"`
+}
+
+// mustList reads one page and fails the test on an error.
+func mustList(t *testing.T, handle int, opts *common.ListOptions) (page listPage, text, next string) {
+	t.Helper()
+	text, next, ok := listObjects(handle, opts)
+	if !ok {
+		t.Fatalf("listObjects failed: %s", lastError)
+	}
+	if lastError != "" {
+		t.Errorf("lastError = %q after a success", lastError)
+	}
+	if err := json.Unmarshal([]byte(text), &page); err != nil {
+		t.Fatalf("page is not JSON: %v: %s", err, text)
+	}
+	return page, text, next
+}
+
+func TestListObjects(t *testing.T) {
+	const emptyPage = `{"objects":[],"common_prefixes":[]}`
+
+	for _, backend := range []string{"memory", "local"} {
+		t.Run(backend, func(t *testing.T) {
+			settings := map[string]string{}
+			if backend == "local" {
+				settings["path"] = t.TempDir()
+			}
+			handle, storage := openTestStorage(t, backend, settings)
+
+			if _, text, next := mustList(t, handle, &common.ListOptions{}); text != emptyPage || next != "" {
+				t.Errorf("empty store: page %s, token %q", text, next)
+			}
+
+			want := []string{"docs/a.txt", "docs/b.txt", "docs/c.txt", "docs/d.txt", "docs/sub/e.txt"}
+			for _, key := range want {
+				storeObject(t, storage, key, "data")
+			}
+			storeObject(t, storage, "other/f.txt", "data")
+
+			t.Run("pages", func(t *testing.T) {
+				seen := map[string]int{}
+				token := ""
+				for pages := 0; ; pages++ {
+					if pages == 10 {
+						t.Fatal("the listing does not end")
+					}
+					page, _, next := mustList(t, handle, &common.ListOptions{Prefix: "docs/", MaxResults: 2, ContinueFrom: token})
+					if len(page.Objects) > 2 {
+						t.Errorf("page has %d objects, want at most 2", len(page.Objects))
+					}
+					for _, object := range page.Objects {
+						seen[object.Key]++
+						if object.Metadata == nil || object.Metadata.Size != 4 {
+							t.Errorf("%s: metadata %+v, want size 4", object.Key, object.Metadata)
+						}
+					}
+					if next == "" {
+						break
+					}
+					token = next
+				}
+				if len(seen) != len(want) {
+					t.Errorf("seen %v, want %v", seen, want)
+				}
+				for _, key := range want {
+					if seen[key] != 1 {
+						t.Errorf("%s seen %d times, want once", key, seen[key])
+					}
+				}
+			})
+
+			t.Run("delimiter", func(t *testing.T) {
+				page, _, _ := mustList(t, handle, &common.ListOptions{Prefix: "docs/", Delimiter: "/"})
+				if len(page.Objects) != 4 {
+					t.Errorf("got %d objects, want 4", len(page.Objects))
+				}
+				for _, object := range page.Objects {
+					if object.Key == "docs/sub/e.txt" {
+						t.Error("a nested key must not be in objects")
+					}
+				}
+				if !slices.Equal(page.CommonPrefixes, []string{"docs/sub/"}) {
+					t.Errorf("common_prefixes = %v, want [docs/sub/]", page.CommonPrefixes)
+				}
+			})
+
+			t.Run("no match", func(t *testing.T) {
+				if _, text, next := mustList(t, handle, &common.ListOptions{Prefix: "none/"}); text != emptyPage || next != "" {
+					t.Errorf("page %s, token %q", text, next)
+				}
+			})
+		})
+	}
+
+	t.Run("unknown handle", func(t *testing.T) {
+		setLastError(nil)
+		if text, next, ok := listObjects(unknownHandle, &common.ListOptions{}); ok || text != "" || next != "" {
+			t.Errorf("listObjects = %q, %q, %t, want a failure", text, next, ok)
+		}
+		if lastError == "" {
+			t.Error("lastError must be set")
+		}
+	})
 }
