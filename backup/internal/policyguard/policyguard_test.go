@@ -3,7 +3,6 @@ package policyguard
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net"
 	"slices"
 	"strings"
@@ -114,7 +113,7 @@ func localWithPolicy(t *testing.T, prefix string) common.Storage {
 
 // The local backend cleans a name, so a repository at "./hosts/a" is stored
 // below "hosts/a/", where the policy deletes it.
-func TestCheckRefusesUncleanRepository(t *testing.T) {
+func TestCheckUncleanRepository(t *testing.T) {
 	t.Parallel()
 	b := localWithPolicy(t, "hosts/a/")
 	if err := b.Put("./hosts/a/config", strings.NewReader("x")); err != nil {
@@ -124,32 +123,38 @@ func TestCheckRefusesUncleanRepository(t *testing.T) {
 	if err != nil || !slices.Equal(keys, []string{"hosts/a/config"}) {
 		t.Fatalf("listed %q, %v, want the cleaned name", keys, err)
 	}
-	tests := []struct{ repo, clean string }{
-		{"./hosts/a", "hosts/a"},
-		{"hosts/./a", "hosts/a"},
-		{"hosts//a", "hosts/a"},
-		{"hosts//a//", "hosts/a/"},
-		{"hosts/b/../a", "hosts/a"},
-		{"hosts/a/.", "hosts/a"},
-		{"/hosts/a", "hosts/a"},
-		{".", ""},
-	}
-	for _, tt := range tests {
-		err := Check(context.Background(), localPolicies{b}, tt.repo)
-		if !errors.Is(err, store.ErrInvalidName) {
-			t.Errorf("%q: %v, want ErrInvalidName", tt.repo, err)
-			continue
-		}
-		if !errors.Is(err, errPrefixNotClean) {
-			t.Errorf("%q: %v, want errPrefixNotClean", tt.repo, err)
-		}
-		if want := fmt.Sprintf("the repository prefix is not in its clean form, use %q", tt.clean); !strings.Contains(err.Error(), want) {
-			t.Errorf("%q: %v, want it to name the clean form: %s", tt.repo, err, want)
-		}
-	}
-	for _, repo := range []string{"hosts/a", "hosts/a/", "hosts/a//", "", "/"} {
+	unclean := []string{"./hosts/a", "hosts/./a", "hosts//a", "hosts//a//", "hosts/b/../a", "hosts/a/.", "/hosts/a", "."}
+	for _, repo := range append([]string{"hosts/a", "hosts/a/", "hosts/a//", "", "/"}, unclean...) {
 		if err := Check(context.Background(), localPolicies{b}, repo); !errors.Is(err, ErrConflict) {
 			t.Errorf("%q: %v, want ErrConflict", repo, err)
+		}
+	}
+	for _, repo := range unclean {
+		if err := Check(context.Background(), fixed{}, repo); err != nil {
+			t.Errorf("%q on a server with no policy: %v", repo, err)
+		}
+	}
+}
+
+// Other backends keep a name as it is written, so a policy can cover the
+// written form of a repository and not its clean form.
+func TestCheckLiteralRepository(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		repo, prefix string
+		want         bool // in conflict
+	}{
+		{"hosts/./a", "hosts/./a/packs/", true},
+		{"hosts/b/../a", "hosts/b/", true},
+		{"/hosts/a", "/", true},
+		{"hosts/./a", "hosts/b/", false},
+		{"hosts/b/../a", "hosts/c/", false},
+	}
+	for _, tt := range tests {
+		l := fixed{policies: []Policy{{ID: "p1", Prefix: tt.prefix, Action: ActionDelete}}}
+		err := Check(context.Background(), l, tt.repo)
+		if tt.want != errors.Is(err, ErrConflict) || !tt.want && err != nil {
+			t.Errorf("repository %q, policy %q: %v, want a conflict: %t", tt.repo, tt.prefix, err, tt.want)
 		}
 	}
 }
