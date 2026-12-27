@@ -1,6 +1,6 @@
 # Rust SDK architecture
 
-> **Status: NORMATIVE** · Scope: module layout and transport implementation of the Rust crate · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: module layout and transport implementation of the Rust crate · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Modules
@@ -27,13 +27,13 @@
 
 ## Code generation
 
-`build.rs` runs `tonic_build` on `api/proto/objstore.proto` and writes the result to `src/proto/`. In the Docker image it reads `/proto/objstore.proto` instead.
+`build.rs` runs `tonic_build` on `api/proto/objstore.proto` and writes the result to `src/proto/`. If `/proto/objstore.proto` exists, as in the Docker image, it reads that file instead.
 
 ## Transports
 
 - **REST**: `put` sends the object as the raw request body, with metadata in headers.
 - **gRPC**: plaintext only. `tonic` is built without a TLS feature.
-- **QUIC**: HTTP/3 over TLS. The client verifies against the system roots unless `TlsVerification::Disabled` is set.
+- **QUIC**: HTTP/3 over TLS. Each call opens its own connection. The client verifies against the system roots unless `TlsVerification::Disabled` is set.
 - **MCP**: tool calls to the server's JSON-RPC endpoint. The only client that uses `AuthConfig`.
 - **Unix**: one connection guarded by a mutex, so calls on one client run one at a time.
 
