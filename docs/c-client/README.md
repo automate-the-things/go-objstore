@@ -65,7 +65,7 @@ Creates a new storage backend and returns a handle.
 - `backendType` - Backend type: "local", "memory", "s3", "gcs" or "azure". The archive-only backends "glacier" and "azurearchive" return an error
 - `settingsKeys` - Array of configuration key strings
 - `settingsValues` - Array of configuration value strings
-- `settingsCount` - Number of key-value pairs. `NULL` arrays with `0` pass no settings, which is enough for "memory"
+- `settingsCount` - Number of key-value pairs. `NULL` arrays with `0` pass no settings, which is enough for "memory". `NULL` arrays with a larger count abort the process
 
 An unknown setting is ignored without an error.
 
@@ -102,7 +102,8 @@ Like `ObjstoreNewStorage`, and additionally takes a credential as two byte
 buffers with explicit lengths (not NUL-terminated strings). The library copies
 each buffer into a protected-memory handle at the call boundary, builds the
 backend from the handle, destroys the handle and zeroizes its own copy before
-it returns.
+it returns. The S3 and Azure SDK clients keep their own copy in ordinary memory,
+see [protected memory](../protected-memory/architecture.md).
 
 **Parameters:**
 - `backendType`, `settingsKeys`, `settingsValues`, `settingsCount` - as for `ObjstoreNewStorage`
@@ -110,11 +111,12 @@ it returns.
 - `secret`, `secretLen` - secret key (S3) or account key in base64, as Azure shows it (Azure). `NULL` with `0` passes none
 
 Passing neither buffer selects the SDK default credential chain, except on
-Azure, which fails without the secret. S3 needs both buffers or neither. A `NULL`
+Azure, which fails without the secret. S3 needs both buffers or neither. `local`, `memory`
+and `gcs` ignore a credential without an error. A `NULL`
 buffer with a non-zero length, or a negative length, is an error.
 
 **Caller's duty:** the library cannot reach your buffers. Wipe them as soon as
-the call returns, with `explicit_bzero` (POSIX) or `SecureZeroMemory`
+the call returns, with `explicit_bzero` (glibc, BSD) or `SecureZeroMemory`
 (Windows), never `memset`, which the compiler may remove. The library receives
 the bytes as given, so any copy you made earlier is yours to wipe.
 
@@ -169,7 +171,7 @@ Stores data in the storage backend. An existing object with the same key is repl
 - `handle` - Storage handle
 - `key` - Object key/path
 - `data` - Data to store
-- `dataLen` - Length of data in bytes. `NULL` with `0` stores an empty object
+- `dataLen` - Length of data in bytes. `NULL` with `0` stores an empty object. `NULL` with a larger length aborts the process
 
 **Returns:**
 - 0 on success
@@ -198,7 +200,7 @@ Retrieves data from storage into a buffer.
 - `handle` - Storage handle
 - `key` - Object key/path
 - `buffer` - Buffer to receive data
-- `bufferSize` - Size of buffer in bytes
+- `bufferSize` - Size of buffer in bytes. `NULL` with `0` is valid. `NULL` with a larger size can abort the process
 
 **Returns:**
 - Number of bytes read on success
@@ -229,7 +231,7 @@ if (bytes < 0) {
 int ObjstoreDelete(int handle, char* key);
 ```
 
-Deletes an object from storage. On `local` and `memory` a missing key is an error; `s3` reports success.
+Deletes an object from storage. A missing key is an error on `local`, `memory`, `gcs` and `azure`; `s3` reports success.
 
 **Parameters:**
 - `handle` - Storage handle
@@ -277,7 +279,7 @@ if (result < 0) {
 }
 ```
 
-The API has no error codes, only the message. These are the messages of the library itself and of the `local` backend; a cloud backend also returns the text of its SDK:
+The API has no error codes, only the message. These are the most common messages; a cloud backend also returns the text of its SDK:
 
 | Message | Cause |
 |---|---|
@@ -290,7 +292,7 @@ The API has no error codes, only the message. These are the messages of the libr
 | `invalid storage handle: N` | The handle was closed or never existed |
 | `invalid length: <parameter> must not be negative, got N` | A negative length, or a `NULL` credential buffer with a length above 0 |
 | `buffer too small: need N bytes, have M` | The object is larger than the buffer |
-| `key not found: <key>` | No object has this key |
+| `key not found: <key>` | No object has this key. `ObjstoreDelete` on `gcs` and `azure` returns the text of the SDK instead |
 | `validation error on field 'key': ...` | The key is empty, absolute, contains `..` or breaks another key rule |
 
 ---
@@ -330,7 +332,7 @@ int h = ObjstoreNewStorage("local", keys, values, 1);
 **Configuration:**
 - `path` - Directory path for local storage (required). It is created when it does not exist
 
-The backend writes one log line for each operation to standard error.
+The backend writes a log line to standard error for each successful put, get and delete and for each unexpected failure. A missing key or a refused key is not logged.
 
 Leave the `runLifecycle` setting off, which is the default. The C API cannot add a policy, but with the default `memory` lifecycle manager `true` still starts a background worker. Every hour it removes the multipart uploads under `path` that are past their expiry. `ObjstoreClose()` does not stop the worker: it runs until the process ends.
 
@@ -340,7 +342,7 @@ Leave the `runLifecycle` setting off, which is the default. The C API cannot add
 int h = ObjstoreNewStorage("memory", NULL, NULL, 0);
 ```
 
-It has no settings to pass. The objects are lost when the process ends.
+It has no settings to pass. Each handle has its own empty store. The objects are lost when the handle is closed or the process ends.
 
 ### Amazon S3
 
@@ -352,7 +354,7 @@ int h = ObjstoreNewStorage("s3", keys, values, 2);
 
 **Configuration:**
 - `bucket` - S3 bucket name (required)
-- `region` - AWS region (e.g., "us-east-1"). Required unless the AWS environment sets it. A missing region is not reported here but by the first operation, as `MissingRegion`
+- `region` - AWS region (e.g., "us-east-1"). Required unless `AWS_REGION` is set. `AWS_DEFAULT_REGION` and `~/.aws/config` are read only with `AWS_SDK_LOAD_CONFIG=1`. A missing region is not reported here but by the first operation, as `MissingRegion`
 - `endpoint` - URL of an S3-compatible service. Default: Amazon S3
 - `forcePathStyle` - "true" for path-style requests. Default off, read only with `endpoint`
 
@@ -360,8 +362,11 @@ int h = ObjstoreNewStorage("s3", keys, values, 2);
 Pass the access key and secret key to `ObjstoreNewStorageWithCredentials` (see
 above). When none is passed, the AWS SDK credential chain applies:
 1. Environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
-2. AWS credentials file (`~/.aws/credentials`)
-3. IAM instance role
+2. Web identity token (`AWS_WEB_IDENTITY_TOKEN_FILE` with `AWS_ROLE_ARN`)
+3. AWS credentials file (`~/.aws/credentials`)
+4. IAM role of the container or the EC2 instance
+
+Missing credentials are not reported here but by the first operation, as `NoCredentialProviders`.
 
 ### Google Cloud Storage
 
