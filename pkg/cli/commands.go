@@ -437,7 +437,8 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 		return err
 	}
 
-	if len(rules.Policies) == 0 {
+	// A rule that only the provider can apply may have no policy.
+	if len(rules.Policies) == 0 && len(rules.ProviderOnly) == 0 {
 		return nil // No policies to apply
 	}
 
@@ -448,6 +449,10 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 		return ctx.applyLocalPolicies(rules)
 	default:
 		// For cloud backends, policies are managed by the cloud provider
+		if len(rules.ProviderOnly) > 0 {
+			return fmt.Errorf("%w: %s, which alone can apply these rules: %q",
+				ErrPolicyManagedByProvider, ctx.Config.Backend, rules.ProviderOnly)
+		}
 		return fmt.Errorf("%w: %s", ErrPolicyManagedByProvider, ctx.Config.Backend)
 	}
 }
