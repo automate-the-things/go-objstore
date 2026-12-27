@@ -27,7 +27,7 @@
 
 ## Code generation
 
-`build.rs` runs `tonic_build` on `api/proto/objstore.proto` and writes the result to `src/proto/`. In the Docker image it reads `/proto/objstore.proto` instead.
+`build.rs` runs `tonic_prost_build` on `api/proto/objstore.proto` and writes the result to `src/proto/`. In the Docker image it reads `/proto/objstore.proto` instead.
 
 ## Transports
 

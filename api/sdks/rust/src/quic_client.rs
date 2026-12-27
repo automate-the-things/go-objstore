@@ -1306,7 +1306,7 @@ mod tests {
         async fn start(routes: HashMap<String, MockResponse>) -> Self {
             let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
             let cert_der = cert.cert.der().to_vec();
-            let key_der = cert.key_pair.serialize_der();
+            let key_der = cert.signing_key.serialize_der();
 
             let cert_der = rustls_pki_types::CertificateDer::from(cert_der);
             let key_der = rustls_pki_types::PrivateKeyDer::try_from(key_der).unwrap();
