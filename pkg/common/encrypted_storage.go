@@ -17,6 +17,8 @@ import (
 	"context"
 	"io"
 	"strings"
+
+	"github.com/jeremyhahn/go-objstore/internal/metamerge"
 )
 
 // readCloser combines an io.Reader with a list of Closers to be closed when Close is called.
@@ -174,17 +176,27 @@ func (e *encryptedStorage) GetMetadata(ctx context.Context, key string) (*Metada
 // whole record, so without this an update would drop encryption_key_id and the
 // object would no longer decrypt after the default key changes. Nil metadata
 // clears everything else. Caller supplied "encryption_*" entries are ignored.
-// The caller's metadata is not modified. On a backend with conditional updates
-// an object that is replaced after its entries were read fails the update.
+// The caller's metadata is not modified. A backend that merges metadata itself
+// reads and writes in one operation, so an object that is replaced meanwhile
+// fails the update.
 func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metadata *Metadata) error {
-	if metadata == nil {
-		metadata = &Metadata{}
+	merge := func(stored *Metadata) *Metadata { return keepEncryptionFields(stored, metadata) }
+	if update, ok := metamerge.For[Metadata](e.underlying); ok {
+		return update(ctx, key, merge)
 	}
-	existing, err := e.underlying.GetMetadata(ctx, key)
+	stored, err := e.underlying.GetMetadata(ctx, key)
 	if err != nil {
 		return err
 	}
+	return e.underlying.UpdateMetadata(ctx, key, merge(stored))
+}
 
+// keepEncryptionFields returns a copy of metadata that has the "encryption_*"
+// entries of stored instead of its own.
+func keepEncryptionFields(stored, metadata *Metadata) *Metadata {
+	if metadata == nil {
+		metadata = &Metadata{}
+	}
 	updated := *metadata
 	updated.Custom = make(map[string]string, len(metadata.Custom))
 	for k, v := range metadata.Custom {
@@ -192,8 +204,8 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 			updated.Custom[k] = v
 		}
 	}
-	if existing != nil {
-		for k, v := range existing.Custom {
+	if stored != nil {
+		for k, v := range stored.Custom {
 			if isEncryptionField(k) {
 				updated.Custom[k] = v
 			}
@@ -202,22 +214,7 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 	if len(updated.Custom) == 0 {
 		updated.Custom = nil
 	}
-	if u, ok := e.underlying.(conditionalUpdater); ok {
-		etag := ""
-		if existing != nil {
-			etag = existing.ETag
-		}
-		return u.UpdateMetadataIfMatch(ctx, key, etag, &updated)
-	}
-	return e.underlying.UpdateMetadata(ctx, key, &updated)
-}
-
-// conditionalUpdater is a backend that updates the metadata of an object only
-// while the object has the ETag that GetMetadata reported for it. The encrypted
-// storage uses it so that the key ID it has read never ends up on the bytes that
-// another writer stored after the read.
-type conditionalUpdater interface {
-	UpdateMetadataIfMatch(ctx context.Context, key, etag string, metadata *Metadata) error
+	return &updated
 }
 
 // isEncryptionField reports whether a custom metadata key is owned by the

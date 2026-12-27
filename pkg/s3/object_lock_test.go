@@ -18,6 +18,7 @@ package s3
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -199,8 +200,6 @@ func TestS3_UpdateMetadata_NoObjectLock(t *testing.T) {
 	}
 }
 
-// A lock that is set during the copy of the parts, and that HEAD does not name,
-// stops the completion.
 // GetObjectAcl of the fakes answers with the ACL that S3 gives an object by
 // default: the owner has full control.
 func (m *mockS3Client) GetObjectAcl(context.Context, *s3.GetObjectAclInput, ...func(*s3.Options)) (*s3.GetObjectAclOutput, error) {
@@ -231,11 +230,15 @@ func grantTo(id string, p types.Permission) types.Grant {
 	return types.Grant{Grantee: &types.Grantee{Type: types.TypeCanonicalUser, ID: &id}, Permission: p}
 }
 
-// grantedFake is an object with an ACL.
+// grantedFake is an object with an ACL. refusals are the answers to its first
+// writes that name the settings of the new version, and grants what each of them
+// names for full control.
 type grantedFake struct {
 	*lockedFake
-	acl    *s3.GetObjectAclOutput
-	aclErr error
+	acl      *s3.GetObjectAclOutput
+	aclErr   error
+	refusals []error
+	grants   []string
 }
 
 func (f *grantedFake) GetObjectAcl(_ context.Context, in *s3.GetObjectAclInput, _ ...func(*s3.Options)) (*s3.GetObjectAclOutput, error) {
@@ -245,64 +248,116 @@ func (f *grantedFake) GetObjectAcl(_ context.Context, in *s3.GetObjectAclInput, 
 	return f.acl, f.aclErr
 }
 
+// write records the grants of a write and returns the refusal for it, if any.
+func (f *grantedFake) write(full *string, others ...*string) error {
+	grant := aws.ToString(full)
+	for _, o := range others {
+		if o != nil {
+			grant += " and " + *o
+		}
+	}
+	f.grants = append(f.grants, grant)
+	if len(f.refusals) == 0 {
+		return nil
+	}
+	err := f.refusals[0]
+	f.refusals = f.refusals[1:]
+	return err
+}
+
+func (f *grantedFake) CopyObject(ctx context.Context, in *s3.CopyObjectInput, opts ...func(*s3.Options)) (*s3.CopyObjectOutput, error) {
+	if err := f.write(in.GrantFullControl, in.GrantRead, in.GrantReadACP, in.GrantWriteACP); err != nil {
+		return nil, err
+	}
+	return f.lockedFake.CopyObject(ctx, in, opts...)
+}
+
+func (f *grantedFake) CreateMultipartUpload(ctx context.Context, in *s3.CreateMultipartUploadInput, opts ...func(*s3.Options)) (*s3.CreateMultipartUploadOutput, error) {
+	if err := f.write(in.GrantFullControl, in.GrantRead, in.GrantReadACP, in.GrantWriteACP); err != nil {
+		return nil, err
+	}
+	return f.lockedFake.CreateMultipartUpload(ctx, in, opts...)
+}
+
 func (f *grantedFake) update() error {
 	st := &S3{svc: f, bucket: "test-bucket"}
 	return st.UpdateMetadata(context.Background(), "key", &common.Metadata{ContentType: "text/plain"})
 }
 
-// grants returns the grants that the published copy names.
-func (f *grantedFake) grants() (full, read, readACP, writeACP string) {
-	if c := f.copied; c != nil {
-		return aws.ToString(c.GrantFullControl), aws.ToString(c.GrantRead), aws.ToString(c.GrantReadACP), aws.ToString(c.GrantWriteACP)
-	}
-	c := f.create
-	return aws.ToString(c.GrantFullControl), aws.ToString(c.GrantRead), aws.ToString(c.GrantReadACP), aws.ToString(c.GrantWriteACP)
-}
-
-// S3 gives a copy the private ACL unless the request names grants, so the copy
-// repeats those of the object. The default ACL is not sent: a bucket with ACLs
-// disabled refuses any.
-func TestS3_UpdateMetadata_KeepsGrants(t *testing.T) {
-	const everyone = "http://acs.amazonaws.com/groups/global/AllUsers"
+// The copy may belong to another account than the object, so it names full
+// control for the owner of the object. Only a bucket with ACLs disabled, where
+// every object belongs to the owner of the bucket, gets a copy without it.
+func TestS3_UpdateMetadata_OwnerKeepsFullControl(t *testing.T) {
+	const owner = `id="owner"`
+	disabled, denied := awsErr("AccessControlListNotSupported"), awsErr("AccessDenied")
+	// MinIO names neither the owner nor the grantee.
+	nobody := &s3.GetObjectAclOutput{Owner: &types.Owner{}, Grants: []types.Grant{grantTo("", types.PermissionFullControl)}}
 	for _, tt := range []struct {
-		name string
-		acl  *s3.GetObjectAclOutput
-		want [4]string // full control, read, read ACP, write ACP
+		name     string
+		acl      *s3.GetObjectAclOutput
+		refusals []error
+		want     []string // the grant of each write
+		err      error
 	}{
-		{"default", aclOf(), [4]string{}},
-		// MinIO names neither the owner nor the grantee.
-		{"nobody named", &s3.GetObjectAclOutput{Grants: []types.Grant{grantTo("", types.PermissionFullControl)}}, [4]string{}},
-		{"other account", aclOf(grantTo("reader", types.PermissionRead)), [4]string{`id="owner"`, `id="reader"`}},
-		{"all permissions", aclOf(
-			grantTo("second", types.PermissionFullControl), grantTo(everyone, types.PermissionRead), grantTo("reader", types.PermissionRead),
-			grantTo("auditor", types.PermissionReadAcp), grantTo("admin", types.PermissionWriteAcp),
-		), [4]string{`id="owner", id="second"`, `id="reader", uri="` + everyone + `"`, `id="auditor"`, `id="admin"`}},
-		{"owner reads only", &s3.GetObjectAclOutput{
-			Owner: &types.Owner{ID: aws.String("owner")}, Grants: []types.Grant{grantTo("owner", types.PermissionRead)},
-		}, [4]string{"", `id="owner"`}},
+		{"owner", aclOf(), nil, []string{owner}, nil},
+		{"no owner named", nobody, nil, []string{""}, nil},
+		{"ACLs disabled", aclOf(), []error{disabled}, []string{owner, ""}, nil},
+		{"write denied", aclOf(), []error{denied}, []string{owner}, denied},
+		{"denied without the grant", aclOf(), []error{disabled, denied}, []string{owner, ""}, denied},
+		{"refused without a grant", nobody, []error{disabled}, []string{""}, disabled},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			bothCopies(t, func(t *testing.T, l *lockedFake) {
-				f := &grantedFake{lockedFake: l, acl: tt.acl}
-				if err := f.update(); err != nil {
-					t.Fatalf("UpdateMetadata: %v", err)
+				f := &grantedFake{lockedFake: l, acl: tt.acl, refusals: slices.Clone(tt.refusals)}
+				if err := f.update(); !errors.Is(err, tt.err) {
+					t.Errorf("err = %v, want %v", err, tt.err)
 				}
-				if ok, _, _, _ := f.published(); !ok {
-					t.Fatal("nothing was published")
+				if ok, _, _, _ := f.published(); ok != (tt.err == nil) {
+					t.Errorf("published = %v", ok)
 				}
-				full, read, readACP, writeACP := f.grants()
-				if got := [4]string{full, read, readACP, writeACP}; got != tt.want {
-					t.Errorf("grants = %q, want %q", got, tt.want)
+				if !slices.Equal(f.grants, tt.want) {
+					t.Errorf("grants of the writes = %q, want %q", f.grants, tt.want)
 				}
 			})
 		})
 	}
 }
 
-// Grants that cannot be read or repeated would be lost, so nothing is written.
+// A copy could give back a grant that is revoked after the ACL was read, so an
+// object that grants anything beside the full control of its owner is refused.
+func TestS3_UpdateMetadata_SharedObjectCopiesNothing(t *testing.T) {
+	const everyone = "http://acs.amazonaws.com/groups/global/AllUsers"
+	ownerOnly := func(owner string, g types.Grant) *s3.GetObjectAclOutput {
+		return &s3.GetObjectAclOutput{Owner: &types.Owner{ID: &owner}, Grants: []types.Grant{g}}
+	}
+	for name, acl := range map[string]*s3.GetObjectAclOutput{
+		"reader":            aclOf(grantTo("reader", types.PermissionRead)),
+		"everyone":          aclOf(grantTo(everyone, types.PermissionRead)),
+		"ACL reader":        aclOf(grantTo("auditor", types.PermissionReadAcp)),
+		"ACL writer":        aclOf(grantTo("admin", types.PermissionWriteAcp)),
+		"second account":    aclOf(grantTo("second", types.PermissionFullControl)),
+		"only another":      ownerOnly("owner", grantTo("second", types.PermissionFullControl)),
+		"owner reads only":  ownerOnly("owner", grantTo("owner", types.PermissionRead)),
+		"owner not named":   {Grants: []types.Grant{grantTo("second", types.PermissionFullControl)}},
+		"owner has a quote": ownerOnly(`a", id="b`, grantTo(`a", id="b`, types.PermissionFullControl)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			bothCopies(t, func(t *testing.T, l *lockedFake) {
+				f := &grantedFake{lockedFake: l, acl: acl}
+				if err := f.update(); !errors.Is(err, common.ErrNotSupported) {
+					t.Errorf("err = %v, want ErrNotSupported", err)
+				}
+				if len(f.grants) != 0 {
+					t.Errorf("writes = %q, want none", f.grants)
+				}
+			})
+		})
+	}
+}
+
+// An ACL that cannot be read may grant something, so nothing is written.
 func TestS3_UpdateMetadata_UnknownGrantsCopyNothing(t *testing.T) {
 	denied, noQuery := awsErr("AccessDenied"), awsErr(codeNotImplemented)
-	mail := types.Grant{Grantee: &types.Grantee{Type: types.TypeAmazonCustomerByEmail, EmailAddress: aws.String("a@example.com")}, Permission: types.PermissionRead}
 	for name, tt := range map[string]struct {
 		acl  *s3.GetObjectAclOutput
 		err  error
@@ -310,10 +365,7 @@ func TestS3_UpdateMetadata_UnknownGrantsCopyNothing(t *testing.T) {
 	}{
 		"denied":             {nil, denied, denied},
 		"not implemented":    {nil, noQuery, noQuery},
-		"grantee by mail":    {aclOf(mail), nil, common.ErrNotSupported},
 		"no grantee":         {aclOf(types.Grant{Permission: types.PermissionRead}), nil, common.ErrNotSupported},
-		"other permission":   {aclOf(grantTo("reader", types.PermissionWrite)), nil, common.ErrNotSupported},
-		"name with a quote":  {aclOf(grantTo(`a", id="b`, types.PermissionRead)), nil, common.ErrNotSupported},
 		"answer of no grant": {&s3.GetObjectAclOutput{}, nil, common.ErrNotSupported},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -322,27 +374,38 @@ func TestS3_UpdateMetadata_UnknownGrantsCopyNothing(t *testing.T) {
 				if err := f.update(); !errors.Is(err, tt.want) {
 					t.Errorf("err = %v, want %v", err, tt.want)
 				}
-				if ok, _, _, _ := f.published(); ok || f.create != nil {
-					t.Errorf("published = %v, created = %v, want nothing sent", ok, f.create != nil)
+				if len(f.grants) != 0 {
+					t.Errorf("writes = %q, want none", f.grants)
 				}
 			})
 		})
 	}
 }
 
-// A grant that is revoked during the copy of the parts does not come back: the
-// ACL is no part of the ETag, so it is read again before the completion.
+// The ACL is no part of the ETag, so it is read again before the completion. A
+// grant or an owner that is new since the first read would be lost.
 func TestS3_CopyMultipart_GrantsChangedMeanwhile(t *testing.T) {
-	f := &grantedFake{lockedFake: newLockedFake(maxCopyObjectSize + 1), acl: aclOf(grantTo("reader", types.PermissionRead))}
-	f.afterRead = func(*lockedFake) { f.acl = aclOf() }
-	if err := f.update(); !errors.Is(err, ErrObjectChanged) {
-		t.Errorf("err = %v, want ErrObjectChanged", err)
+	other := &s3.GetObjectAclOutput{
+		Owner: &types.Owner{ID: aws.String("other")}, Grants: []types.Grant{grantTo("other", types.PermissionFullControl)},
 	}
-	if f.complete != nil || len(f.aborts) != 1 {
-		t.Errorf("completed = %v, aborts = %d, want one abort", f.complete != nil, len(f.aborts))
+	for name, now := range map[string]*s3.GetObjectAclOutput{
+		"new grant": aclOf(grantTo("reader", types.PermissionRead)), "new owner": other,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &grantedFake{lockedFake: newLockedFake(maxCopyObjectSize + 1), acl: aclOf()}
+			f.afterRead = func(*lockedFake) { f.acl = now }
+			if err := f.update(); !errors.Is(err, ErrObjectChanged) {
+				t.Errorf("err = %v, want ErrObjectChanged", err)
+			}
+			if f.complete != nil || len(f.aborts) != 1 {
+				t.Errorf("completed = %v, aborts = %d, want one abort", f.complete != nil, len(f.aborts))
+			}
+		})
 	}
 }
 
+// A lock that is set during the copy of the parts, and that HEAD does not name,
+// stops the completion.
 func TestS3_CopyMultipart_LockedMeanwhile(t *testing.T) {
 	f := newLockedFake(maxCopyObjectSize + 1)
 	f.afterRead = func(f *lockedFake) { f.hold = types.ObjectLockLegalHoldStatusOn }

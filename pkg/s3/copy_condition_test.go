@@ -140,8 +140,8 @@ func (k keyEncrypter) Decrypt(_ context.Context, r io.Reader) (io.ReadCloser, er
 	return io.NopCloser(r), nil
 }
 
-// wrappedFake answers the first HEAD, which the encrypted storage sends, with
-// the object under key A. next replaces the object right after it.
+// wrappedFake holds an object of the encrypted storage. next replaces the object
+// right after the first HEAD. A copy fails when its source has another ETag.
 type wrappedFake struct {
 	*lockedFake
 	next *s3.HeadObjectOutput
@@ -153,6 +153,20 @@ func (f *wrappedFake) HeadObject(ctx context.Context, in *s3.HeadObjectInput, op
 		f.headObjectOutput, f.next = f.next, nil
 	}
 	return out, err
+}
+
+func (f *wrappedFake) CopyObject(ctx context.Context, in *s3.CopyObjectInput, opts ...func(*s3.Options)) (*s3.CopyObjectOutput, error) {
+	if aws.ToString(in.CopySourceIfMatch) != aws.ToString(f.headObjectOutput.ETag) {
+		return nil, awsErr(codePreconditionFailed)
+	}
+	return f.lockedFake.CopyObject(ctx, in, opts...)
+}
+
+func (f *wrappedFake) UploadPartCopy(ctx context.Context, in *s3.UploadPartCopyInput, opts ...func(*s3.Options)) (*s3.UploadPartCopyOutput, error) {
+	if aws.ToString(in.CopySourceIfMatch) != aws.ToString(f.headObjectOutput.ETag) {
+		return nil, awsErr(codePreconditionFailed)
+	}
+	return f.lockedFake.UploadPartCopy(ctx, in, opts...)
 }
 
 func newWrappedFake(f *lockedFake) *wrappedFake {
@@ -201,8 +215,11 @@ func TestS3_EncryptedUpdateMetadata_ReplacedUnderOtherKey(t *testing.T) {
 		if !errors.Is(err, ErrObjectChanged) {
 			t.Errorf("err = %v, want ErrObjectChanged", err)
 		}
-		if got := f.written(); got != nil || f.create != nil {
-			t.Errorf("published %v, upload created = %v, want nothing sent", got, f.create != nil)
+		if f.copied != nil || f.complete != nil {
+			t.Errorf("published %v, want nothing", f.written())
+		}
+		if f.create != nil && len(f.aborts) != 1 {
+			t.Errorf("aborts = %d, want one", len(f.aborts))
 		}
 	})
 }
