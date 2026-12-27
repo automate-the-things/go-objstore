@@ -1,6 +1,6 @@
 # Servers: API
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The operations an application can perform and their form on each transport. A capability a transport lacks is `MISSING`. The REST schema is [objstore.yaml](../../api/openapi/objstore.yaml); the gRPC contract is [objstore.proto](../../api/proto/objstore.proto); the embedded Go calls are in [Facade: Engineering](../facade/engineering.md).
@@ -45,7 +45,9 @@ The REST schemas are also served at `/swagger/*`.
 
 QUIC serves the root paths only, without `/api/v1`. Its settings are in [README.md](README.md#quic). A metadata name put over QUIC is stored in canonical header case: `X-Meta-author` is stored as `Author`.
 
-REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. `GET /policies` takes `prefix`. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
+REST `PUT /objects/{key}` takes the object as the raw body, with its `Content-Type`, `Content-Encoding` and `X-Object-Metadata` headers, or as `multipart/form-data` with the data in the field `file` and optional JSON in the field `metadata`.
+
+REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. A `limit` that is negative or not a number answers `400`; one above 1000 counts as 1000. Over QUIC a `max` that is not a number is ignored. `GET /policies` takes `prefix` on REST and QUIC and returns the policies whose own prefix is exactly that value. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
 
 ## Status codes
 
@@ -64,7 +66,11 @@ REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second
 | Precondition failed | `412` | `FailedPrecondition` | `-32007` |
 | Any other error | `500` | `Internal` | `-32603` |
 
-Success on REST and QUIC answers `200`, except `201` for an object put, a policy add and a replication policy add, and `204` for an object delete. A REST error body is `{"error", "code", "message"}`.
+Success on REST and QUIC answers `200`, except `201` for an object put, a policy add and a replication policy add, and `204` for an object delete. A REST error body is `{"error", "code", "message"}`; the answer to a request over the rate limit has no `code`.
+
+- REST `GET /objects/{key}` answers `404` for every failure to read the object, also when the backend is unavailable. `GET /metadata/{key}` answers with the code in the table.
+- REST and QUIC answer `413` to an upload over the [body limit](README.md#limits).
+- REST answers `429` with the headers `Retry-After`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
 
 ## Streaming and validation
 
