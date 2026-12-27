@@ -173,6 +173,7 @@ func TestMD5AndSHA1AreRefusedByName(t *testing.T) {
 			}
 		}
 		for call, args := range map[string][3]string{
+			"create bucket":          {"PUT", "/new-bucket", ""},
 			"put":                    {"PUT", "/bucket/kept", "changed"},
 			"upload part":            {"PUT", upload + "&partNumber=1", "changed"},
 			"create upload":          {"POST", "/bucket/new?uploads", ""},
@@ -189,6 +190,7 @@ func TestMD5AndSHA1AreRefusedByName(t *testing.T) {
 			check(t, srv.putChunked(t, path, "changed", "x-amz-checksum-sha1", sha1Sum), "x-amz-checksum-sha1")
 		}
 
+		srv.do(t, "HEAD", "/new-bucket", "").wantStatus(t, 404)
 		if got := srv.uploads(t, ""); got != "upload" {
 			t.Errorf("uploads = %q", got)
 		}
