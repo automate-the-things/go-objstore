@@ -57,9 +57,9 @@ func (a *recordingAudit) LogObjectAccess(_ context.Context, id, name, bucket, ke
 }
 
 func (a *recordingAudit) LogObjectMutation(_ context.Context, event auditlog.EventType, id, name, bucket, key, ip,
-	requestID string, _ int64, result auditlog.Result, err error,
+	requestID string, size int64, result auditlog.Result, err error,
 ) error {
-	a.add("%s %s %s %s/%s %s %s %s %t", event, id, name, bucket, key, ip, requestID, result, err != nil)
+	a.add("%s %s %s %s/%s %s %s %d %s %t", event, id, name, bucket, key, ip, requestID, size, result, err != nil)
 	return nil
 }
 
@@ -107,8 +107,8 @@ func TestAudit(t *testing.T) {
 	check(aliceKey, "GET", "/bucket/a/b", "READ "+who+" bucket/a/b "+from+" SUCCESS false")
 	check(aliceKey, "HEAD", "/bucket/a/b", "READ "+who+" bucket/a/b "+from+" SUCCESS false")
 	check(aliceKey, "GET", "/bucket/c", "READ "+who+" bucket/c "+from+" FAILURE true")
-	check(aliceKey, "DELETE", "/bucket/a/b", "OBJECT_DELETED "+who+" bucket/a/b "+from+" SUCCESS false")
-	check(aliceKey, "DELETE", "/bucket/a//b", "OBJECT_DELETED "+who+" bucket/a//b "+from+" FAILURE true")
+	check(aliceKey, "DELETE", "/bucket/a/b", "OBJECT_DELETED "+who+" bucket/a/b "+from+" 0 SUCCESS false")
+	check(aliceKey, "DELETE", "/bucket/a//b", "OBJECT_DELETED "+who+" bucket/a//b "+from+" 0 FAILURE true")
 	check(aliceKey, "DELETE", "/bucket", "BUCKET_DELETED "+who+" bucket "+from+" SUCCESS 204")
 	check(aliceKey, "DELETE", "/bucket", "BUCKET_DELETED "+who+" bucket "+from+" FAILURE 404")
 	check("NOBODY", "GET", "/bucket/a", `AUTH "" "" `+from+" InvalidAccessKeyId")
@@ -119,6 +119,28 @@ func TestAudit(t *testing.T) {
 	}).handler
 	check(aliceKey, "GET", "/bucket/a",
 		`AUTH "alice-id" "alice" `+from+" authorization denied: "+adapters.ErrInsufficientPermissions.Error())
+}
+
+func TestAuditOfPut(t *testing.T) {
+	audit := &recordingAudit{}
+	m := memoryManager(t)
+	openBucket(t, m)
+	srv := newServer(t, m, func(c *Config) {
+		c.Audit = audit
+		c.MaxUploadSize = putLimit
+	})
+	for _, tc := range []struct{ path, digest, want string }{
+		{"/bucket/a/b", putDigest("abc"), "bucket/a/b 192.0.2.1  3 SUCCESS false"},
+		{"/bucket/a/b", putDigest("abd"), "bucket/a/b 192.0.2.1  0 FAILURE true"},
+		{"/bucket/a//b", putDigest("abc"), "bucket/a//b 192.0.2.1  0 FAILURE true"},
+		{"/no-bucket/a", putDigest("abc"), "no-bucket/a 192.0.2.1  0 FAILURE true"},
+	} {
+		audit.lines = nil
+		srv.putDirect(t.Context(), t, tc.path, tc.digest, strings.NewReader("abc"), 3)
+		if got, want := strings.Join(audit.lines, "\n"), "OBJECT_CREATED alice-id alice "+tc.want; got != want {
+			t.Errorf("PUT %s audited\n%s, want\n%s", tc.path, got, want)
+		}
+	}
 }
 
 // A download that breaks off is audited as a failure, once.

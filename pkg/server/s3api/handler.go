@@ -214,6 +214,7 @@ func (h *Handler) serveObject(req *request) error {
 		if err == nil {
 			err = h.putObject(req)
 		}
+		h.auditPut(req, err)
 	case callDeleteObject:
 		if err == nil {
 			err = h.deleteObject(req)
@@ -262,6 +263,17 @@ func (h *Handler) auditRead(req *request, err error) {
 	ctx := req.r.Context()
 	_ = h.audit.LogObjectAccess(ctx, req.principal.ID, req.principal.Name, req.bucket, req.key,
 		clientIP(req.r), middleware.GetRequestIDFromContext(ctx), auditResult(err), err)
+}
+
+// auditPut records the size of the object, or 0 when nothing was stored.
+func (h *Handler) auditPut(req *request, err error) {
+	ctx := req.r.Context()
+	size := req.length
+	if err != nil {
+		size = 0
+	}
+	_ = h.audit.LogObjectMutation(ctx, auditlog.EventObjectCreated, req.principal.ID, req.principal.Name,
+		req.bucket, req.key, clientIP(req.r), middleware.GetRequestIDFromContext(ctx), size, auditResult(err), err)
 }
 
 func (h *Handler) auditDelete(req *request, err error) {
