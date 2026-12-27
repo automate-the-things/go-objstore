@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
@@ -32,11 +33,16 @@ type grpcStore struct {
 
 	policies  []*objstorepb.LifecyclePolicy
 	policyErr error
+	// policyToken, if set, is the bearer token GetPolicies requires.
+	policyToken string
 }
 
-func (s *grpcStore) GetPolicies(context.Context, *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
+func (s *grpcStore) GetPolicies(ctx context.Context, _ *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.policyToken != "" && !slices.Contains(metadata.ValueFromIncomingContext(ctx, "authorization"), "Bearer "+s.policyToken) {
+		return nil, status.Error(codes.PermissionDenied, "no right to read policies")
+	}
 	if s.policyErr != nil {
 		return nil, s.policyErr
 	}
@@ -207,7 +213,8 @@ func TestVerifyServerPolicy(t *testing.T) {
 }
 
 // TestServiceCheckServerPolicy checks a service configuration through the SDK.
-// The check asks as the prune identity when there is one.
+// The check covers the server that takes the backups also when the prune identity
+// connects to another one.
 func TestServiceCheckServerPolicy(t *testing.T) {
 	t.Parallel()
 	own, ownAddr := newGRPCStore(t)
@@ -230,13 +237,46 @@ func TestServiceCheckServerPolicy(t *testing.T) {
 	if _, errOut := runSDK(t, exitFailure, alone...); !strings.Contains(errOut, "check server policies") {
 		t.Errorf("--check with unreadable policies: %s", errOut)
 	}
-	runSDK(t, exitOK, pruned...)
-	pruner.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-all", Action: "delete"})
-	if _, errOut := runSDK(t, exitFailure, pruned...); !strings.Contains(errOut, `"expire-all"`) {
-		t.Errorf("--check as the prune identity: %s", errOut)
+	if out, errOut := runSDK(t, exitFailure, pruned...); !strings.Contains(errOut, " connection: prune check server policies") || strings.Contains(out, "is valid") {
+		t.Errorf("--check with unreadable policies on the backup server = %q, %q", out, errOut)
 	}
+	own.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-hosts", Prefix: "hosts/a/packs/", Action: "delete"})
+	if out, errOut := runSDK(t, exitFailure, pruned...); !strings.Contains(errOut, `"expire-hosts"`) || strings.Contains(out, "is valid") {
+		t.Errorf("--check with a policy on the backup server = %q, %q, want the policy named", out, errOut)
+	}
+	pruner.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-all", Action: "delete"})
+	if _, errOut := runSDK(t, exitFailure, pruned...); !strings.Contains(errOut, `"expire-hosts"`) || !strings.Contains(errOut, `"expire-all"`) {
+		t.Errorf("--check with a policy on both servers: %s", errOut)
+	}
+	own.setPolicies(nil)
+	if _, errOut := runSDK(t, exitFailure, pruned...); !strings.Contains(errOut, `prune.connection: prune check server policies "expire-all"`) {
+		t.Errorf("--check with a policy on the prune server: %s", errOut)
+	}
+	pruner.setPolicies(nil)
+	runSDK(t, exitOK, pruned...)
 	if n := own.count() + pruner.count(); n != 0 {
 		t.Errorf("--check wrote %d objects", n)
+	}
+}
+
+// TestServiceCheckPruneIdentity checks a service configuration whose identities
+// connect to one address, where only the prune identity may read policies.
+func TestServiceCheckPruneIdentity(t *testing.T) {
+	t.Parallel()
+	srv, addr := newGRPCStore(t)
+	srv.policyToken = "pruner"
+	h := newHarness(t)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	token := h.file("prune.token", "pruner", 0o600)
+	config := func(name, tenant string) []string {
+		return []string{"service", "--check", "--config", h.file(name, fmt.Sprintf(`{"connection": {"address": %q},
+  "repo": "hosts/a", "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"},
+  "prune": {"connection": {"address": %q, "token_file": %q, "tenant": %q}, "keep_last": 1}}`, addr, h.pass, src, addr, token, tenant), 0o600)}
+	}
+	runSDK(t, exitOK, config("same.json", "")...)
+	// Another tenant can be another store, so the backup identity asks too.
+	if _, errOut := runSDK(t, exitFailure, config("tenant.json", "other")...); !strings.Contains(errOut, " connection: prune check server policies") {
+		t.Errorf("--check with another prune tenant: %s", errOut)
 	}
 }
 
