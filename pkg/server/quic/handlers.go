@@ -841,6 +841,21 @@ func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// errNullPrefix is the answer to a policy request with a null prefix.
+var errNullPrefix = errors.New("prefix must be a string, not null")
+
+// policyPrefix is the prefix of an add-policy request. encoding/json reads a
+// null into a string as "", which covers every object, so null is refused.
+type policyPrefix string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *policyPrefix) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errNullPrefix
+	}
+	return json.Unmarshal(data, (*string)(p))
+}
+
 // handleAddPolicy handles POST requests to add a lifecycle policy.
 func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
@@ -854,14 +869,17 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	// Parse request body
 	var req struct {
 		ID                  string            `json:"id"`
-		Prefix              string            `json:"prefix,omitempty"`
+		Prefix              policyPrefix      `json:"prefix,omitempty"`
 		RetentionSeconds    int64             `json:"retention_seconds"`
 		Action              string            `json:"action"`
 		DestinationType     string            `json:"destination_type,omitempty"`
 		DestinationSettings map[string]string `json:"destination_settings,omitempty"`
 	}
 
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(&req); errors.Is(err, errNullPrefix) {
+		http.Error(w, errNullPrefix.Error(), http.StatusBadRequest)
+		return
+	} else if err != nil {
 		http.Error(w, common.SanitizeErrorMessage(err), http.StatusBadRequest)
 		return
 	}
@@ -890,7 +908,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
 		ID:        req.ID,
-		Prefix:    req.Prefix,
+		Prefix:    string(req.Prefix),
 		Retention: retention,
 		Action:    req.Action,
 	}
