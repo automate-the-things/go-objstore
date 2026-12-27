@@ -581,9 +581,9 @@ const (
 // stored, and the update can be tried again.
 var ErrObjectChanged = errors.New("s3: the object changed during the metadata update")
 
-// errNoSourceETag is the error for a multipart copy of an object whose ETag is
-// not known: a write in the meantime could not be detected.
-var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the source object")
+// errNoSourceETag is the error for a copy of an object whose ETag is not known: a
+// write in the meantime could not be detected.
+var errNoSourceETag = errors.New("s3: a metadata update needs the ETag of the object, which the endpoint does not name")
 
 // copyMultipart copies the size-byte object named by in.CopySource onto
 // in.Key as a multipart upload of UploadPartCopy ranges, carrying the

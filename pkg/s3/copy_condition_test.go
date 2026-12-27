@@ -18,6 +18,8 @@ package s3
 import (
 	"context"
 	"errors"
+	"io"
+	"maps"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -40,6 +42,8 @@ type replacedFake struct {
 	s3API
 	object storedObject
 	next   *storedObject // stored after the HEAD
+	late   *storedObject // stored after the COPY has selected its source
+	copies int
 }
 
 func (f *replacedFake) HeadObject(context.Context, *s3.HeadObjectInput, ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
@@ -57,8 +61,15 @@ func (f *replacedFake) HeadObject(context.Context, *s3.HeadObjectInput, ...func(
 }
 
 func (f *replacedFake) CopyObject(_ context.Context, in *s3.CopyObjectInput, _ ...func(*s3.Options)) (*s3.CopyObjectOutput, error) {
+	f.copies++
 	if m := aws.ToString(in.CopySourceIfMatch); m != "" && m != f.object.etag {
 		return nil, awsErr(codePreconditionFailed)
+	}
+	if f.late != nil {
+		f.object = *f.late
+	}
+	if m := aws.ToString(in.IfMatch); m != "" && m != f.object.etag {
+		return nil, awsErr(codeConditionalConflict)
 	}
 	f.object.class, f.object.key = in.StorageClass, aws.ToString(in.SSEKMSKeyId)
 	return &s3.CopyObjectOutput{}, nil
@@ -78,4 +89,120 @@ func TestS3_UpdateMetadata_ReplacedBeforeCopy(t *testing.T) {
 	if f.object != second {
 		t.Errorf("object = %+v, want the replacement %+v", f.object, second)
 	}
+}
+
+// A replacement that lands after the COPY has selected its source is kept too:
+// the write itself names the ETag.
+func TestS3_UpdateMetadata_ReplacedDuringCopy(t *testing.T) {
+	first := storedObject{etag: `"one"`, class: types.StorageClassStandardIa, key: "key-one"}
+	second := storedObject{etag: `"two"`, class: types.StorageClassGlacierIr, key: "key-two"}
+	f := &replacedFake{object: first, late: &second}
+	st := &S3{svc: f, bucket: "bucket-one"}
+	err := st.UpdateMetadata(context.Background(), "small", &common.Metadata{ContentType: "text/plain"})
+	if !errors.Is(err, ErrObjectChanged) {
+		t.Errorf("err = %v, want ErrObjectChanged", err)
+	}
+	if f.object != second {
+		t.Errorf("object = %+v, want the replacement %+v", f.object, second)
+	}
+}
+
+// Without an ETag a write in the meantime cannot be detected, so nothing is
+// copied.
+func TestS3_UpdateMetadata_NoETagCopiesNothing(t *testing.T) {
+	f := &replacedFake{object: storedObject{key: "key-one"}}
+	st := &S3{svc: f, bucket: "bucket-one"}
+	if err := st.UpdateMetadata(context.Background(), "small", nil); !errors.Is(err, errNoSourceETag) {
+		t.Errorf("err = %v, want errNoSourceETag", err)
+	}
+	if f.copies != 0 {
+		t.Errorf("copies = %d, want none", f.copies)
+	}
+}
+
+// keyFactory encrypts with a key ID and leaves the bytes as they are.
+type keyFactory string
+
+func (k keyFactory) DefaultKeyID() string { return string(k) }
+func (k keyFactory) Close() error         { return nil }
+func (k keyFactory) GetEncrypter(id string) (common.Encrypter, error) {
+	return keyEncrypter(id), nil
+}
+
+type keyEncrypter string
+
+func (k keyEncrypter) Algorithm() string { return "test" }
+func (k keyEncrypter) KeyID() string     { return string(k) }
+func (k keyEncrypter) Encrypt(_ context.Context, r io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(r), nil
+}
+func (k keyEncrypter) Decrypt(_ context.Context, r io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(r), nil
+}
+
+// wrappedFake answers the first HEAD, which the encrypted storage sends, with
+// the object under key A. next replaces the object right after it.
+type wrappedFake struct {
+	*lockedFake
+	next *s3.HeadObjectOutput
+}
+
+func (f *wrappedFake) HeadObject(ctx context.Context, in *s3.HeadObjectInput, opts ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	out, err := f.lockedFake.HeadObject(ctx, in, opts...)
+	if f.next != nil {
+		f.headObjectOutput, f.next = f.next, nil
+	}
+	return out, err
+}
+
+func newWrappedFake(f *lockedFake) *wrappedFake {
+	f.headObjectOutput.Metadata = map[string]string{"Encryption_key_id": "key-a", "Encryption_algorithm": "test", "Owner": "alice"}
+	return &wrappedFake{lockedFake: f}
+}
+
+// written returns the user metadata of the published copy, or nil without one.
+func (f *wrappedFake) written() map[string]string {
+	switch {
+	case f.copied != nil:
+		return f.copied.Metadata
+	case f.complete != nil:
+		return f.create.Metadata
+	}
+	return nil
+}
+
+// A nil update through the encrypted storage keeps the key ID that the object
+// was written under, over 5 GiB too, after the default key has changed.
+func TestS3_EncryptedUpdateMetadata_NilKeepsKeyID(t *testing.T) {
+	bothCopies(t, func(t *testing.T, l *lockedFake) {
+		f := newWrappedFake(l)
+		st := common.NewEncryptedStorage(&S3{svc: f, bucket: "test-bucket"}, keyFactory("key-b"))
+		if err := st.UpdateMetadata(context.Background(), "key", nil); err != nil {
+			t.Fatalf("UpdateMetadata: %v", err)
+		}
+		want := map[string]string{"encryption_key_id": "key-a", "encryption_algorithm": "test"}
+		if got := f.written(); !maps.Equal(got, want) {
+			t.Errorf("user metadata = %v, want %v", got, want)
+		}
+	})
+}
+
+// A replacement under another key that lands between the read of the key ID and
+// the update is kept: the old key ID must not be written onto its bytes.
+func TestS3_EncryptedUpdateMetadata_ReplacedUnderOtherKey(t *testing.T) {
+	bothCopies(t, func(t *testing.T, l *lockedFake) {
+		f := newWrappedFake(l)
+		next := *f.headObjectOutput
+		next.ETag = aws.String(`"other"`)
+		next.Metadata = map[string]string{"Encryption_key_id": "key-c", "Encryption_algorithm": "test"}
+		f.next = &next
+		st := common.NewEncryptedStorage(&S3{svc: f, bucket: "test-bucket"}, keyFactory("key-b"))
+		err := st.UpdateMetadata(context.Background(), "key", &common.Metadata{ContentType: "text/plain"})
+		if !errors.Is(err, ErrObjectChanged) {
+			t.Errorf("err = %v, want ErrObjectChanged", err)
+		}
+		if got := f.written(); got != nil || f.create != nil {
+			t.Errorf("published %v, upload created = %v, want nothing sent", got, f.create != nil)
+		}
+	})
 }
