@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -722,6 +723,237 @@ func TestCheckPackStops(t *testing.T) {
 // TestOnlyCopyDamaged prunes when the only copy of a chunk that a snapshot
 // needs is marked as damaged or missing. The mark stays, so the next backup
 // stores the chunk again and both snapshots restore.
+// lose deletes the packs from the store and returns what they held.
+func (fx *fixture) lose(t *testing.T, packs map[seal.ID]bool) map[string][]byte {
+	t.Helper()
+	held := map[string][]byte{}
+	for id := range packs {
+		name := fx.r.Layout().Name(repo.KindPack, id)
+		data, err := fx.mem.Get(context.Background(), name)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		held[name] = bytes.Clone(data)
+		fx.mem.Delete(name)
+	}
+	return held
+}
+
+// lost stores a snapshot of a and then one of b, forgets the first, and loses
+// the packs of a. One index is left, which still names them. It returns the
+// chunks and the packs of a and the snapshot of b.
+func (fx *fixture) lost(t *testing.T) (chunks, packs map[seal.ID]bool, kept seal.ID) {
+	t.Helper()
+	s1 := fx.backup(t, t0, map[string][]byte{"a": fileA})
+	kept = fx.backup(t, t0.Add(time.Hour), map[string][]byte{"b": fileB})
+	chunks = fx.chunksOf(t, s1)
+	packs = fx.packsOf(t, chunks)
+	// This run only merges the indexes. Without its mark the packs are ones
+	// that no run has marked yet.
+	fx.run(t, Policy{Last: 1}, mark.Add(-time.Hour))
+	marks, err := fx.r.ListMarks(context.Background())
+	if err != nil {
+		t.Fatalf("ListMarks: %v", err)
+	}
+	for _, id := range marks {
+		fx.mem.Delete(fx.r.Layout().Name(repo.KindMark, id))
+	}
+	fx.lose(t, packs)
+	return chunks, packs, kept
+}
+
+// TestMissingPackStoredAgain loses a pack that no kept snapshot uses. One prune
+// is enough for the next backup to store its chunks again.
+func TestMissingPackStoredAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	a := map[string][]byte{"a": fileA}
+	fx := newFixture(t)
+	fx.lost(t)
+	if _, err := backup.Run(ctx, fx.r, fx.tree(t, "src", a), backup.Options{Host: "h"}); !errors.Is(err, repo.ErrCorrupt) {
+		t.Fatalf("backup before the prune: %v, want ErrCorrupt", err)
+	}
+	fx.run(t, Policy{Last: 1}, mark)
+	id := fx.backup(t, mark.Add(time.Hour), a)
+	fx.pruneAll(t, func() { fx.restored(t, id, a) })
+	fx.verify(t, false)
+}
+
+// TestMissingPackDropped loses a pack that no kept snapshot uses, with one index
+// and no pack to remove. The entries stay for the grace period and then go, also
+// when the run that drops them is interrupted. A dry run says so and changes
+// nothing.
+func TestMissingPackDropped(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newFixture(t)
+	chunks, packs, kept := fx.lost(t)
+	for _, at := range []time.Time{mark, sweep.Add(-time.Minute)} {
+		rep := fx.run(t, Policy{Last: 1}, at)
+		if len(rep.Superseded) != 0 || len(rep.Removed) != 0 || len(rep.Missing) != len(packs) || rep.Dropped != 0 ||
+			len(fx.packsOf(t, chunks)) != len(packs) {
+			t.Fatalf("run within grace %+v", rep)
+		}
+	}
+
+	before := contents(fx.mem)
+	opts := Options{Now: func() time.Time { return sweep }}
+	dry := opts
+	dry.DryRun = true
+	rep, err := fx.pr.Run(ctx, Policy{Last: 1}, dry)
+	if err != nil || len(rep.Superseded) != 1 || len(rep.Missing) != len(packs) || rep.Dropped != len(chunks) {
+		t.Fatalf("dry run %+v, %v", rep, err)
+	}
+	sameContents(t, before, contents(fx.mem))
+
+	fx.st.failAt = fx.st.removes + 1
+	_, err = fx.pr.Run(ctx, Policy{Last: 1}, opts)
+	if e := assertPruneError(t, err, errDown); e.Op != "remove index" {
+		t.Fatalf("op %q", e.Op)
+	}
+	rep = fx.run(t, Policy{Last: 1}, sweep)
+	if len(rep.Superseded) != 1 || rep.Index == (seal.ID{}) {
+		t.Fatalf("sweep %+v", rep)
+	}
+	if left := fx.packsOf(t, chunks); len(left) != 0 {
+		t.Fatalf("the index still names %d missing packs", len(left))
+	}
+	fx.verify(t, false)
+	fx.restored(t, kept, map[string][]byte{"b": fileB})
+	if rep = fx.run(t, Policy{Last: 1}, sweep.Add(time.Hour)); len(rep.Superseded) != 0 || len(rep.Missing) != 0 {
+		t.Fatalf("idle run %+v", rep)
+	}
+	fx.restored(t, fx.backup(t, sweep.Add(2*time.Hour), map[string][]byte{"a": fileA}), map[string][]byte{"a": fileA})
+}
+
+// TestMissingPackPartlyUsed loses a pack of which a kept snapshot uses a part.
+// Only the entries of the other part go, and verify still names the pack.
+func TestMissingPackPartlyUsed(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	both := map[string][]byte{"a": content(4, 1<<10), "b": content(5, 1<<10)}
+	b := map[string][]byte{"b": both["b"]}
+	unused := fx.chunksOf(t, fx.backup(t, t0, both))
+	kept := fx.backup(t, t0.Add(time.Hour), b)
+	used := fx.chunksOf(t, kept)
+	for c := range used {
+		delete(unused, c)
+	}
+	packs := fx.packsOf(t, used)
+	if len(packs) != 1 || len(unused) == 0 {
+		t.Fatalf("%d packs, %d unused chunks", len(packs), len(unused))
+	}
+	fx.lose(t, packs)
+	fx.run(t, Policy{Last: 1}, mark)
+	fx.run(t, Policy{Last: 1}, sweep)
+	if left := fx.packsOf(t, unused); len(left) != 0 {
+		t.Fatalf("the index names %d missing packs for unused chunks", len(left))
+	}
+	if left := fx.packsOf(t, used); len(left) != 1 {
+		t.Fatalf("the index names %d packs for the lost chunks, want the missing one", len(left))
+	}
+	_, err := restore.Verify(context.Background(), fx.r, restore.VerifyOptions{})
+	for id := range packs {
+		if err == nil || !strings.Contains(err.Error(), id.String()) {
+			t.Fatalf("Verify: %v, want the missing pack %s", err, id)
+		}
+	}
+
+	// The source still has the data, so the next backup heals the snapshot.
+	again := fx.backup(t, sweep.Add(time.Hour), both)
+	fx.restored(t, kept, b)
+	fx.restored(t, again, both)
+	fx.run(t, Policy{Last: 2}, sweep.Add(2*time.Hour))
+	fx.verify(t, false)
+}
+
+// TestMissingPackEveryEntry drops every entry of the only index.
+func TestMissingPackEveryEntry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	a := map[string][]byte{"a": fileA}
+	fx := newFixture(t)
+	fx.backup(t, t0, nil)
+	index, ids := fx.stopped(t, "h1", a)
+	packs := map[seal.ID]bool{}
+	for _, id := range ids {
+		packs[id] = true
+	}
+	fx.lose(t, packs)
+	fx.run(t, Policy{Last: 1}, mark)
+	rep := fx.run(t, Policy{Last: 1}, sweep)
+	if !slices.Equal(rep.Superseded, []seal.ID{index}) || rep.Index != (seal.ID{}) {
+		t.Fatalf("sweep %+v", rep)
+	}
+	if left, err := fx.r.ListIndexes(ctx); err != nil || len(left) != 0 {
+		t.Fatalf("%d indexes left, %v", len(left), err)
+	}
+	fx.verify(t, false)
+	fx.restored(t, fx.backupOf(t, "h1", "h1", sweep.Add(time.Hour), a), a)
+	fx.verify(t, false)
+}
+
+// TestPackNotListedYet prunes beside a backup that has written its packs and its
+// index but no snapshot, when the listing does not show the packs. No run drops
+// the entries, and the pack loses its mark once it is listed.
+func TestPackNotListedYet(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	a := map[string][]byte{"a": fileA}
+	fx := newFixture(t)
+	fx.backup(t, t0, map[string][]byte{"b": fileB})
+	// hidden runs a prune that does not see the packs of a.
+	var packs map[seal.ID]bool
+	hidden := func(at time.Time) {
+		held := fx.lose(t, packs)
+		fx.run(t, Policy{Last: 1}, at)
+		for name, data := range held {
+			if err := fx.mem.Put(ctx, name, data); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+		}
+	}
+	fx.hook.on = "/snapshots/"
+	fx.hook.before = func() {
+		chunks := map[seal.ID]bool{}
+		ids, err := fx.r.ListIndexes(ctx)
+		if err != nil {
+			t.Fatalf("ListIndexes: %v", err)
+		}
+		for _, id := range ids {
+			entries, err := fx.r.ReadIndex(ctx, id)
+			if err != nil {
+				t.Fatalf("ReadIndex: %v", err)
+			}
+			for _, e := range entries {
+				chunks[e.Chunk] = true
+			}
+		}
+		old, err := fx.r.ListSnapshots(ctx)
+		if err != nil || len(old) != 1 {
+			t.Fatalf("%d snapshots, %v", len(old), err)
+		}
+		for c := range fx.chunksOf(t, old[0]) {
+			delete(chunks, c)
+		}
+		packs = fx.packsOf(t, chunks)
+		hidden(mark)
+	}
+	id := fx.backup(t, mark, a)
+	if len(packs) == 0 {
+		t.Fatal("no pack was hidden")
+	}
+	fx.restored(t, id, a)
+	hidden(sweep)
+	fx.restored(t, id, a)
+	fx.run(t, Policy{Last: 1}, sweep.Add(time.Hour))
+	if got, err := fx.r.Condemned(ctx); err != nil || slices.ContainsFunc(slices.Collect(maps.Keys(packs)), func(p seal.ID) bool { return got[p] }) {
+		t.Fatalf("marked packs %v, %v; want none of the backup's", got, err)
+	}
+	fx.pruneAll(t, func() { fx.restored(t, id, a) })
+	fx.verify(t, false)
+}
+
 func TestOnlyCopyDamaged(t *testing.T) {
 	t.Parallel()
 	a := map[string][]byte{"a": fileA}
