@@ -22,6 +22,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 )
@@ -133,6 +134,10 @@ type persistedPolicies struct {
 //
 // Name the policy file there: the default name is one the local store reserves
 // and refuses as an object key.
+//
+// With the default name, a file whose name differs from it in letter case only
+// is an error that wraps ErrInvalidArgument: an earlier release may have kept
+// policies there, and they are not dropped in silence.
 func NewPersistentLifecycleManager(fs FileSystem, policyFile string) (*PersistentLifecycleManager, error) {
 	if fs == nil {
 		return nil, ErrFileSystemNil
@@ -148,12 +153,74 @@ func NewPersistentLifecycleManager(fs FileSystem, policyFile string) (*Persisten
 		registered: make(map[string]registeredDestination),
 	}
 
+	if err := lm.refuseOtherCase(); err != nil {
+		return nil, err
+	}
+
 	// A file that cannot be read is reported now, not at the first pass.
 	if _, err := lm.committed(); err != nil {
 		return nil, err
 	}
 
 	return lm, nil
+}
+
+// directory is a file of a FileSystem that can list what it holds.
+type directory interface {
+	ReadDir(n int) ([]os.DirEntry, error)
+}
+
+// refuseOtherCase returns an error when the directory of the default policy
+// file holds a file with that name in another letter case. Earlier releases
+// opened the name as configured, so two processes could keep two such files.
+// Which of the policies hold is for the operator to say, so neither file is
+// read. A FileSystem that opens no directory, such as an object store, is not
+// looked through, and neither is one that ignores letter case.
+func (lm *PersistentLifecycleManager) refuseOtherCase() error {
+	if lm.policyFile != LifecyclePolicyFile || lm.writesInPlace() {
+		return nil
+	}
+	root, err := lm.fs.OpenFile(".", os.O_RDONLY, 0)
+	if err != nil {
+		return nil //nolint:nilerr // no directory to look through
+	}
+	defer func() { _ = root.Close() }() // read-only
+	dir, ok := root.(directory)
+	if !ok {
+		return nil
+	}
+	var other string
+	listed := false
+	for {
+		entries, err := dir.ReadDir(1000)
+		for _, entry := range entries {
+			switch name := entry.Name(); {
+			case name == LifecyclePolicyFile:
+				listed = true
+			case strings.EqualFold(name, LifecyclePolicyFile) && !entry.IsDir():
+				other = name
+			}
+		}
+		if errors.Is(err, io.EOF) || (err == nil && len(entries) == 0) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("looking for the lifecycle policy file: %w", err)
+		}
+	}
+	if other == "" {
+		return nil
+	}
+	if !listed {
+		// Where letter case does not count, the default name opens other.
+		if _, exists, err := lm.readPolicyFile(); err != nil || exists {
+			return err
+		}
+		return fmt.Errorf("%w: the lifecycle policy file is %q, but only %q exists: rename it",
+			ErrInvalidArgument, LifecyclePolicyFile, other)
+	}
+	return fmt.Errorf("%w: the lifecycle policy file is %q, but %q exists too: keep the policies that hold in the first and remove the second",
+		ErrInvalidArgument, LifecyclePolicyFile, other)
 }
 
 // fileSystemAdapter adapts any filesystem interface with standard OpenFile/Remove/Rename
