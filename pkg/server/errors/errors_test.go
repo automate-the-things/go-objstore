@@ -112,7 +112,8 @@ func TestRefusePolicyBucket(t *testing.T) {
 	for body, want := range map[string]error{
 		"":                      nil,
 		" \n":                   nil,
-		"null":                  nil,
+		"null":                  ErrPolicyRequestMalformed,
+		" null\n":               ErrPolicyRequestMalformed,
 		"{}":                    nil,
 		`{"bucket":""}`:         nil,
 		`{"bucket":null}`:       nil,

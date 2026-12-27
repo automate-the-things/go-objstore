@@ -42,16 +42,17 @@ var ErrPolicyRequestMalformed = fmt.Errorf("%w: the body of a lifecycle policy r
 
 // RefusePolicyBucket returns ErrPolicyNamesBucket when the JSON object of a
 // lifecycle policy request names a bucket. A null or empty name names none. An
-// empty body is accepted, and any other body that cannot be decoded in full is
-// refused with ErrPolicyRequestMalformed.
+// empty body is accepted. Any other body that is not one JSON object, null among
+// them, is refused with ErrPolicyRequestMalformed.
 func RefusePolicyBucket(body []byte) error {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
-	var request struct {
+	var request *struct {
 		Bucket any `json:"bucket"`
 	}
-	if err := json.Unmarshal(body, &request); err != nil {
+	// A null body decodes without an error and leaves the pointer nil.
+	if err := json.Unmarshal(body, &request); err != nil || request == nil {
 		return ErrPolicyRequestMalformed
 	}
 	return RefusePolicyBucketName(request.Bucket)
