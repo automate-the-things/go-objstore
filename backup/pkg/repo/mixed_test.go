@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/chunker"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/restore"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
@@ -170,5 +172,111 @@ func TestDamagedPackIsNotReused(t *testing.T) {
 				t.Fatalf("Run on the intact pack = %+v, %v", res, err)
 			}
 		})
+	}
+}
+
+// writeStoppedRun stores what a backup of contents by an agent without
+// compression leaves when it stops before its last pack: every full pack, no
+// index and no snapshot. It returns the packs' IDs.
+func writeStoppedRun(t *testing.T, r *repo.Repository, contents [][]byte) map[seal.ID]bool {
+	t.Helper()
+	packs := map[seal.ID]bool{}
+	var pending [][]byte
+	size := 0
+	for _, content := range contents {
+		c, err := chunker.New(bytes.NewReader(content), r.Config().Chunker)
+		if err != nil {
+			t.Fatalf("chunker.New: %v", err)
+		}
+		for {
+			ch, err := c.Next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("Next: %v", err)
+			}
+			blob := len(ch.Data) + seal.Overhead
+			if len(pending) > 0 && size+blob > r.Config().PackSize {
+				entries, err := r.WriteVersion1Pack(context.Background(), pending...)
+				if err != nil {
+					t.Fatalf("WriteVersion1Pack: %v", err)
+				}
+				packs[entries[0].Pack] = true
+				pending, size = nil, 0
+			}
+			pending = append(pending, bytes.Clone(ch.Data))
+			size += blob
+		}
+	}
+	return packs
+}
+
+// TestStoppedOldRun backs up a tree after an agent without compression stopped
+// part way through the same tree. Compressed chunks fill a pack later, so the
+// new packs hold other chunks than the old ones and get other IDs.
+func TestStoppedOldRun(t *testing.T) {
+	ctx := context.Background()
+	r, _ := repo.NewTestRepo(t)
+	contents := make([][]byte, 3)
+	for i := range contents {
+		for n := 0; len(contents[i]) < 3*repo.MinPackSize; n++ {
+			contents[i] = fmt.Appendf(contents[i], "file %d has line %d of its text. ", i, n)
+		}
+	}
+	old := writeStoppedRun(t, r, contents)
+	if len(old) < 2 {
+		t.Fatalf("%d old packs, want more than one", len(old))
+	}
+
+	root := writeTree(t, contents)
+	res, err := backup.Run(ctx, r, root, backup.Options{Host: "h"})
+	if err != nil || res.Stats.PacksWritten == 0 || res.Stats.PacksReused != 0 {
+		t.Fatalf("Run = %+v, %v; want new packs only", res, err)
+	}
+
+	// The new snapshot uses no old pack and restores in full.
+	ix, err := r.LoadIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	snap, err := r.ReadSnapshot(ctx, res.Snapshot)
+	if err != nil {
+		t.Fatalf("ReadSnapshot: %v", err)
+	}
+	for _, n := range snap.Nodes {
+		for _, id := range n.Chunks {
+			if e, ok := ix.Lookup(id); !ok || old[e.Pack] {
+				t.Fatalf("%s: chunk %s has entry %+v, %v; want one in a new pack", n.Path, id, e, ok)
+			}
+		}
+	}
+	target := filepath.Join(t.TempDir(), "out")
+	if _, err := restore.Restore(ctx, r, res.Snapshot, target, restore.Options{}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	for i, want := range contents {
+		got, err := os.ReadFile(filepath.Join(target, fmt.Sprintf("file-%02d", i)))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("restored file %d: %d bytes, want %d, %v", i, len(got), len(want), err)
+		}
+	}
+
+	// Verify reports each old pack as an orphan, and nothing else.
+	rep, err := restore.Verify(ctx, r, restore.VerifyOptions{})
+	if !errors.Is(err, restore.ErrOrphan) || len(rep.Problems) != len(old) || rep.Packs != res.Stats.PacksWritten {
+		t.Fatalf("Verify = %+v, %v; want %d orphans", rep, err, len(old))
+	}
+	reported := map[string]bool{}
+	for _, p := range rep.Problems {
+		if !errors.Is(p, restore.ErrOrphan) {
+			t.Fatalf("Verify reports %v", p)
+		}
+		reported[p.Object] = true
+	}
+	for id := range old {
+		if !reported[r.Layout().Name(repo.KindPack, id)] {
+			t.Fatalf("Verify does not report the old pack %s", id)
+		}
 	}
 }
