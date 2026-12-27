@@ -643,6 +643,50 @@ func TestEveryCopyMarked(t *testing.T) {
 	})
 }
 
+// TestUnmarkedCopyDamaged prunes when two packs that no mark names hold the same
+// chunk and one of them is damaged. Restore reads the other one before the
+// prune, so the merged index has to name it.
+func TestUnmarkedCopyDamaged(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	bothOrders(t, 1, func() []bool {
+		fx := newFixture(t)
+		ix1, ix2, _, bad := fx.twoCopies(t, small)
+		id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+		fx.damage(t, bad)
+		fx.restored(t, id, a)
+		fx.pruneAll(t, func() { fx.restored(t, id, a) })
+		return []bool{less(ix1, ix2)}
+	})
+}
+
+// TestReadsOnlyDuplicates counts the packs a run reads: one for a chunk with two
+// copies, and none for the chunks with one.
+func TestReadsOnlyDuplicates(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	reads := 0
+	fx.st.fail = func(op, name string) error {
+		if op == "get" && strings.Contains(name, "/packs/") {
+			reads++
+		}
+		return nil
+	}
+	fx.three(t)
+	fx.run(t, Policy{Last: 3}, mark)
+	if reads != 0 {
+		t.Fatalf("read %d packs, want none without a second copy", reads)
+	}
+	small := content(5, 2<<10)
+	fx.twoCopies(t, small)
+	fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), map[string][]byte{"a": small})
+	fx.run(t, Policy{Last: 3}, mark)
+	if reads != 1 {
+		t.Fatalf("read %d packs, want the one that holds the kept copies", reads)
+	}
+}
+
 // TestCheckPackStops ends a run while it opens the marked copies of a chunk: by
 // a store that fails and by its context. The run changes nothing.
 func TestCheckPackStops(t *testing.T) {
