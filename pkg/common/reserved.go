@@ -155,17 +155,25 @@ func SameKey(a, b string) bool {
 	return true
 }
 
+// BelowPolicyFile reports whether key lies below the name of one of the policy
+// files. ValidateKey accepts such a key. A backend that keeps its objects as
+// files refuses it: storing it would make a directory where the policy file
+// belongs.
+func BelowPolicyFile(key string) bool {
+	segments := keySegments(key)
+	return len(segments) > 1 && (SameKey(segments[0], LifecyclePolicyFile) || SameKey(segments[0], ReplicationPolicyFile))
+}
+
 // reservedName returns a message when key names a file the backend keeps for
 // itself: a metadata sidecar or a name with TempFilePrefix, such as the
 // store's lock file, at any depth, or one of the policy files at the top
-// level. A key below a policy file's name is refused too: storing it would
-// make a directory where the policy file belongs.
+// level. A key below a policy file's name is not reserved: it is an ordinary
+// object except in a file system; see BelowPolicyFile.
 func reservedName(key string) string {
-	segments := keySegments(key)
-	if len(segments) > 0 && (SameKey(segments[0], LifecyclePolicyFile) || SameKey(segments[0], ReplicationPolicyFile)) {
-		return fmt.Sprintf("key %q uses a reserved policy file name", key)
+	if SameKey(key, LifecyclePolicyFile) || SameKey(key, ReplicationPolicyFile) {
+		return fmt.Sprintf("key %q is a reserved policy file name", key)
 	}
-	for _, seg := range segments {
+	for _, seg := range keySegments(key) {
 		if msg := reservedSegment(seg); msg != "" {
 			return msg
 		}

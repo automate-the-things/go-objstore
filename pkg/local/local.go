@@ -466,9 +466,19 @@ func (l *Local) PutWithContext(ctx context.Context, key string, data io.Reader) 
 	return l.PutWithMetadata(ctx, key, data, nil)
 }
 
-// validateKey checks if a key is safe to use (no path traversal attacks)
+// validateKey checks if a key is safe to use (no path traversal attacks) and
+// leaves the place of the policy files free.
 func (l *Local) validateKey(key string) error {
-	return common.ValidateKey(key)
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
+	if common.BelowPolicyFile(key) {
+		return &common.ValidationError{
+			Field:   fieldKey,
+			Message: fmt.Sprintf("key %q is below the name of a policy file", key),
+		}
+	}
+	return nil
 }
 
 // PutWithMetadata stores an object with associated metadata.

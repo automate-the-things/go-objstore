@@ -216,7 +216,6 @@ func TestLocal_ConfigureCustomPolicyFileOnOtherStores(t *testing.T) {
 	}
 }
 
-// newMemoryStore returns a store on dir with the memory manager.
 // TestLocal_PutBelowPolicyFileRefused: on a fresh store a key below the name
 // of a policy file would make a directory there, and a persistent manager
 // could not start any more.
@@ -230,6 +229,9 @@ func TestLocal_PutBelowPolicyFileRefused(t *testing.T) {
 	} {
 		if err := first.Put(key, strings.NewReader("an object")); !errors.Is(err, common.ErrInvalidArgument) {
 			t.Errorf("Put(%q) = %v, want ErrInvalidArgument", key, err)
+		}
+		if _, err := first.InitiateMultipartUpload(t.Context(), key, nil); !errors.Is(err, common.ErrInvalidArgument) {
+			t.Errorf("InitiateMultipartUpload(%q) = %v, want ErrInvalidArgument", key, err)
 		}
 	}
 	first.Close()
@@ -248,6 +250,7 @@ func TestLocal_PutBelowPolicyFileRefused(t *testing.T) {
 	}
 }
 
+// newMemoryStore returns a store on dir with the memory manager.
 func newMemoryStore(t *testing.T, dir string) *Local {
 	t.Helper()
 	l := new(Local)
