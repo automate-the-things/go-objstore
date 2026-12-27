@@ -17,12 +17,13 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 // keyLocks is a set of mutexes, one per object key, created on first use
 // and dropped when no caller holds or waits for it. Keys that name the same
-// file (the store compares keys without case) share one lock. The zero
-// value is ready to use.
+// file (see lockName) share one lock. The zero value is ready to use.
 type keyLocks struct {
 	mu    sync.Mutex
 	locks map[string]*keyLock
@@ -35,8 +36,42 @@ type keyLock struct {
 	refs int
 }
 
+// otherNames is the lock name of every key that has a character outside ASCII.
+// No key holds a null byte, so it is the lock name of no other key.
+const otherNames = "\x00"
+
+// lockName returns the name of the lock of key, equal for keys that may name the
+// same file. Two ASCII keys do when they differ only in case.
+//
+// Outside ASCII a file system may take more spellings for one name: macOS, and
+// a directory of ext4 that ignores case, find an object under the composed and
+// the decomposed form of its name. Which spellings are equal depends on the file
+// system and on its version, so all these keys share one lock. That costs them a
+// wait for the renames of one another.
+//
+// A letter outside ASCII whose other case is an ASCII letter (the Kelvin sign
+// and the long s) counts as that letter.
 func lockName(key string) string {
-	return strings.ToLower(rootName(key))
+	name := strings.Map(foldToASCII, rootName(key))
+	for i := range len(name) {
+		if name[i] >= utf8.RuneSelf {
+			return otherNames
+		}
+	}
+	return name
+}
+
+// foldToASCII returns the lower-case ASCII letter that r equals without case,
+// or r when there is none.
+func foldToASCII(r rune) rune {
+	for f := r; ; {
+		if 'A' <= f && f <= 'Z' {
+			return f + ('a' - 'A')
+		}
+		if f = unicode.SimpleFold(f); f == r {
+			return r
+		}
+	}
 }
 
 // acquire returns the entry for key with a reference taken.
