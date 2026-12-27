@@ -19,7 +19,7 @@ setup(
         "grpcio>=1.71.2",
         "grpcio-tools>=1.71.2",
         "protobuf>=5.29.6",
-        "httpx[http3]>=0.26.0",
+        "httpx[http2]>=0.26.0",
         "pydantic>=2.5.0",
         "tenacity>=8.2.3",
         "typing-extensions>=4.9.0",
