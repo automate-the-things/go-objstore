@@ -75,7 +75,9 @@ A sync lists the source under the prefix and reads the metadata of each key at t
 3. The sizes differ: copy.
 4. The source was modified after the destination: copy.
 
-Two consequences:
+**A repeat sync from `gcs` or `azure` fails.** These two backends list objects without metadata, and rules 2 to 4 need the metadata of the source. When the destination already has metadata for a listed key, the sync panics while it compares the two sides. It copies nothing, also no new objects, and returns no result and no failure counts. A server recovers from the panic and the request fails; a Go program stops unless it recovers. The first sync to an empty destination works. Use `local` or `s3` as the source of a policy that runs more than once.
+
+Two more consequences:
 
 - **Unchanged objects can be copied again.** Backends compute ETags in different ways, so ETags can differ for equal content. The ETag of the `local` backend contains the time the copy was written, so a policy with a `local` destination normally copies every object on every sync.
 - **Deletes are not replicated.** An object deleted at the source stays at the destination.
