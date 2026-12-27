@@ -178,8 +178,8 @@ func TestPruneServerPolicy(t *testing.T) {
 }
 
 // TestVerifyServerPolicy verifies through the SDK: a policy that covers the
-// repository is a problem next to the damage that is there, and policies that
-// cannot be read are a failure.
+// repository, or policies that cannot be read, are a problem next to the result
+// of the data check.
 func TestVerifyServerPolicy(t *testing.T) {
 	t.Parallel()
 	srv, addr := newGRPCStore(t)
@@ -206,9 +206,47 @@ func TestVerifyServerPolicy(t *testing.T) {
 		t.Errorf("verify --json problems %+v, want the policy and the damaged pack", rep.Problems)
 	}
 
+	// The refused lookup hides neither the damage nor itself.
 	srv.setPolicies(status.Error(codes.PermissionDenied, "no right to read policies"))
-	if _, errOut := runSDK(t, exitFailure, verify...); !strings.Contains(errOut, "check server policies") {
-		t.Errorf("verify with unreadable policies: %s", errOut)
+	out, _ = runSDK(t, exitProblems, append(slices.Clone(verify), "--json")...)
+	rep = verifyReport{}
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Problems) < 2 || rep.Problems[0].Op != "check server policies" || rep.Problems[1].Op == "check server policies" {
+		t.Errorf("verify --json problems %+v, want the refused lookup and the damaged pack", rep.Problems)
+	}
+	out, _ = runSDK(t, exitProblems, verify...)
+	if !strings.Contains(out, "problem: prune check server policies") || !strings.Contains(out, "problem: restore ") {
+		t.Errorf("verify does not report the refused lookup and the damage: %s", out)
+	}
+}
+
+// TestVerifyUnreadablePolicies verifies sound data as an identity that may not
+// read the policies: the data is checked and counted, and the command fails.
+func TestVerifyUnreadablePolicies(t *testing.T) {
+	t.Parallel()
+	srv, addr := newGRPCStore(t)
+	h := newHarness(t)
+	flags := []string{"--address", addr, "--repo", "hosts/a", "--passphrase-file", h.pass}
+	runSDK(t, exitOK, append([]string{"init"}, flags...)...)
+	runSDK(t, exitOK, append([]string{"backup", h.source(map[string]string{"a.txt": "alpha"})}, flags...)...)
+	srv.setPolicies(status.Error(codes.PermissionDenied, "no right to read policies"))
+	verify := append([]string{"verify"}, flags...)
+
+	out, errOut := runSDK(t, exitFailure, verify...)
+	if !strings.Contains(out, "checked 1 snapshots, 1 indexes, 1 packs") || !strings.Contains(out, "problem: prune check server policies") ||
+		!strings.Contains(out, "1 problems found") || !strings.Contains(errOut, "check server policies") {
+		t.Errorf("verify = %q, %q, want the counts and the refused lookup", out, errOut)
+	}
+	out, errOut = runSDK(t, exitFailure, append(verify, "--json")...)
+	var rep verifyReport
+	if err := json.Unmarshal([]byte(out), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Snapshots != 1 || rep.Files != 1 || len(rep.Problems) != 1 || rep.Problems[0].Op != "check server policies" ||
+		!strings.Contains(errOut, "check server policies") {
+		t.Errorf("verify --json = %+v, %q, want the counts and the refused lookup", rep, errOut)
 	}
 }
 
