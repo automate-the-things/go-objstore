@@ -52,10 +52,21 @@ object goes as 96 parts of 64 MiB). The limit is 10 000 parts of 5 GiB, about
 48.8 TiB; a larger body is refused with an error that wraps
 `common.ErrInvalidArgument`. If any part fails the upload is aborted.
 
-A body that cannot seek (a pipe, a network stream) has no known size. It is sent
-in parts of 16 MiB with one part in memory at a time, up to 10 000 parts, about
-156 GiB; a body that fits in one part goes as a single PUT. A longer body is
-refused with the same error, and an error from the reader stores nothing.
+A body that cannot seek (a pipe, a network stream) has no known size. A body
+that fits in one part of 16 MiB goes as a single PUT; a longer one is a multipart
+upload with one part in memory at a time. The part size starts at 16 MiB and
+doubles after every 1000 parts, up to 512 MiB. The first 1000 parts hold about
+15.6 GiB, so only a very long body needs large parts. While the part buffer
+grows, the old and the new buffer exist together, so plan up to 768 MiB of buffers
+for each such upload.
+
+The limit of a body that cannot seek is therefore about 2.9 TiB (10 000 parts),
+less than the 48.8 TiB of a seekable one: parts of 5 GiB would each have to fit
+in memory. A longer body is refused with the same error, but only after the
+parts before the limit were sent; the upload is then aborted. Use a seekable
+body for a larger object. An error from the reader stores nothing. A canceled
+context stops the upload before the next read and aborts it; a read that is
+blocked is not interrupted, so close the source as well.
 
 `UpdateMetadata` on an object over 5 GiB copies it onto itself with a multipart
 upload. The object keeps its server-side encryption (algorithm, KMS key, bucket
