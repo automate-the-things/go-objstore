@@ -594,9 +594,9 @@ var errNoSourceETag = errors.New("s3: a metadata update needs the ETag of the ob
 // errNoSourceETag is returned. Any failure after the upload is created, a refused
 // completion (412 or 409) included, aborts it, bounded by the abort timeout.
 //
-// The upload names the encryption and the Object Lock settings of the source. A
-// source whose encryption it cannot name, or whose lock cannot be read, is
-// refused before the upload is created.
+// The upload names the encryption, the Object Lock settings and the ACL grants of
+// the source. A source whose encryption or grants it cannot name, or whose lock or
+// ACL cannot be read, is refused before the upload is created.
 //
 // The object's tags are read first and carried by the upload. An upload cannot
 // carry annotations, so an object that has any is refused with an error that
@@ -637,6 +637,10 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 	if err != nil {
 		return err
 	}
+	grants, err := s.objectGrants(ctx, in.Bucket, in.Key)
+	if err != nil {
+		return err
+	}
 	create := &s3.CreateMultipartUploadInput{
 		Bucket:                    in.Bucket,
 		Key:                       in.Key,
@@ -651,6 +655,10 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 		ObjectLockMode:            lock.mode,
 		ObjectLockRetainUntilDate: lock.until,
 		ObjectLockLegalHoldStatus: lock.hold,
+		GrantFullControl:          grantHeader(grants.fullControl),
+		GrantRead:                 grantHeader(grants.read),
+		GrantReadACP:              grantHeader(grants.readACP),
+		GrantWriteACP:             grantHeader(grants.writeACP),
 	}
 	out, err := s.svc.CreateMultipartUpload(ctx, create)
 	if err != nil {
@@ -690,7 +698,7 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 	}
 	// Nothing may come between this check and the completion: S3 does not guard
 	// the time that remains.
-	if err := s.unchanged(ctx, in, sourceState{head: head, tagging: tagging, lock: lock, start: start}); err != nil {
+	if err := s.unchanged(ctx, in, sourceState{head: head, tagging: tagging, lock: lock, grants: grants, start: start}); err != nil {
 		return fail(err)
 	}
 	_, err = s.svc.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{
@@ -724,12 +732,14 @@ type sourceState struct {
 	head    *s3.HeadObjectOutput
 	tagging *string
 	lock    objectLock
+	grants  objectGrants
 	start   time.Time // time that lock is relative to
 }
 
 // unchanged returns ErrObjectChanged when the object that in copies is no longer
 // as was describes it: another version, written again, or with other metadata,
-// storage class, encryption, tags or Object Lock settings, or with annotations.
+// storage class, encryption, tags, grants or Object Lock settings, or with
+// annotations.
 // All of these can change while the ETag stays.
 func (s *S3) unchanged(ctx context.Context, in *s3.CopyObjectInput, was sourceState) error {
 	key := aws.ToString(in.Key)
@@ -746,6 +756,13 @@ func (s *S3) unchanged(ctx context.Context, in *s3.CopyObjectInput, was sourceSt
 	}
 	if aws.ToString(tagging) != aws.ToString(was.tagging) {
 		return fmt.Errorf("%w: %s has other tags now", ErrObjectChanged, key)
+	}
+	grants, err := s.objectGrants(ctx, in.Bucket, in.Key)
+	if err != nil {
+		return err
+	}
+	if grants != was.grants {
+		return fmt.Errorf("%w: %s has other grants now", ErrObjectChanged, key)
 	}
 	// HEAD comes after the tags: it also shows a write that brought its own.
 	now, err := s.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: in.Bucket, Key: in.Key, IfMatch: was.head.ETag})
