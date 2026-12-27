@@ -47,6 +47,8 @@ Its only first-party dependency is go-enclave.
 
 ## Later
 
+- **sealed-parts** — an object sealed in parts, so that a byte range is read and authenticated without opening the rest — [#444](../../issues/444) — open
+- **file-engine** — a tree of files for several machines over object storage, sealed on the machine that uses it, with records, locks and keys through interfaces the embedder fills; consumer go-qrdb `tenant-file-store` — [#445](../../issues/445) — blocked: **sealed-parts**, [#382](../../issues/382), [#238](../../issues/238)
 - **object-versioning** — earlier versions of an object kept, listed, restored and expired, with a retention floor nobody can go under — [#364](../../issues/364) — open
 - **s3-api** — an S3-compatible server API in front of the `Storage` interface (path-style addressing, Signature Version 4, conditional writes), served to tenants by go-quicbaas; next after the first cut and object versioning, because tenant backups reach a tenant's bucket through it — [#324](../../issues/324) — open
 - **lifecycle-keep-newest** — expiry by age never deletes the newest N backup sets of a prefix, on every backend or refused — [#367](../../issues/367) — open
