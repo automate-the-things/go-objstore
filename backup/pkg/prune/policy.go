@@ -26,6 +26,8 @@ type PolicyLister interface {
 	GetPolicies(ctx context.Context, prefix string) ([]*objstore.LifecyclePolicy, error)
 }
 
+var _ PolicyLister = (*store.SDK)(nil)
+
 // checkServerPolicies fails with ErrServerPolicy, and names the policies, when a
 // server policy that deletes or archives applies to a name under root, the
 // repository's prefix with its slash. A policy applies to every name that begins

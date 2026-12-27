@@ -25,10 +25,25 @@ type fakeClient struct {
 	stream  bool  // Get returns a Reader instead of Data
 	nilRes  bool  // Get and List return a nil result
 	puts    int
+
+	policies []*objstore.LifecyclePolicy
 }
 
 func newFakeClient() *fakeClient {
 	return &fakeClient{objects: map[string][]byte{}}
+}
+
+func (f *fakeClient) GetPolicies(_ context.Context, prefix string) ([]*objstore.LifecyclePolicy, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	var out []*objstore.LifecyclePolicy
+	for _, p := range f.policies {
+		if prefix == "" || p.Prefix == prefix {
+			out = append(out, p)
+		}
+	}
+	return out, nil
 }
 
 func (f *fakeClient) Put(_ context.Context, key string, data []byte, _ *objstore.Metadata) (*objstore.PutResult, error) {
@@ -279,6 +294,26 @@ func TestSDK(t *testing.T) {
 	if _, err := NewSDK(nil); !errors.Is(err, ErrBackend) {
 		t.Fatalf("NewSDK(nil) = %v", err)
 	}
+}
+
+func TestSDKGetPolicies(t *testing.T) {
+	f := newFakeClient()
+	f.policies = []*objstore.LifecyclePolicy{{ID: "a", Prefix: "p/"}, {ID: "b", Prefix: "q/"}}
+	s, err := NewSDK(f)
+	if err != nil {
+		t.Fatalf("NewSDK: %v", err)
+	}
+	ctx := context.Background()
+	if got, err := s.GetPolicies(ctx, ""); err != nil || len(got) != 2 {
+		t.Fatalf("GetPolicies = %v, %v, want both policies", got, err)
+	}
+	if got, err := s.GetPolicies(ctx, "q/"); err != nil || len(got) != 1 || got[0].ID != "b" {
+		t.Fatalf("GetPolicies(q/) = %v, %v, want policy b", got, err)
+	}
+	f.err = errors.New("permission denied")
+	_, err = s.GetPolicies(ctx, "")
+	assertStoreError(t, err, ErrBackend)
+	assertStoreError(t, err, f.err)
 }
 
 // pagedClient answers each List with the page of the token it is given. It
