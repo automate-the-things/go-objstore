@@ -104,8 +104,7 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	default:
 	}
 
-	// Read all data from the reader
-	dataBytes, err := io.ReadAll(data)
+	dataBytes, err := readBody(ctx, data)
 	if err != nil {
 		return err
 	}
@@ -130,11 +129,8 @@ func (m *Memory) PutIfAbsent(ctx context.Context, key string, data io.Reader, me
 		return err
 	}
 
-	dataBytes, err := io.ReadAll(data)
+	dataBytes, err := readBody(ctx, data)
 	if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
 		return err
 	}
 
@@ -151,6 +147,33 @@ func (m *Memory) PutIfAbsent(ctx context.Context, key string, data io.Reader, me
 	// creator that gets the key.
 	m.objects[key] = newObject(dataBytes, metadata)
 	return nil
+}
+
+// readBody reads data to its end. It stops with the error of ctx at the first
+// read after ctx is done, and also when ctx ended during the last read.
+func readBody(ctx context.Context, data io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(contextReader{ctx: ctx, r: data})
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// contextReader reads from r until ctx is done, and then fails with the error
+// of ctx. It cannot interrupt a Read that is blocked.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c contextReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
 }
 
 // newObject returns the object to store for data. It fills in the size, the

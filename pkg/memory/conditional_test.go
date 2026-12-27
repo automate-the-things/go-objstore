@@ -91,11 +91,12 @@ func TestPutIfAbsentCancelledAtTheLock(t *testing.T) {
 	parent, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// The second call of Err is the check after the body is read, the last one
-	// before the create asks for the lock.
+	// Err is called before the body, before each of its two reads (the data
+	// and io.EOF) and after it. The fourth call is the last one before the
+	// create asks for the lock.
 	bodyRead := make(chan struct{})
 	ctx := &errHookContext{Context: parent, onErr: func(calls int) {
-		if calls == 2 {
+		if calls == 4 {
 			close(bodyRead)
 		}
 	}}
@@ -111,6 +112,73 @@ func TestPutIfAbsentCancelledAtTheLock(t *testing.T) {
 		t.Errorf("PutIfAbsent = %v, want %v", err, context.Canceled)
 	}
 	conditionaltest.RequireAbsent(t, m, "key")
+}
+
+// endlessReader gives data for ever. It calls afterFirst after its first read
+// and fails the test when it is read again.
+type endlessReader struct {
+	t          *testing.T
+	reads      int
+	afterFirst func()
+}
+
+func (r *endlessReader) Read(p []byte) (int, error) {
+	r.reads++
+	if r.reads > 1 {
+		r.t.Error("the body was read after the context was cancelled")
+		return 0, io.ErrUnexpectedEOF
+	}
+	for i := range p {
+		p[i] = 'x'
+	}
+	r.afterFirst()
+	return len(p), nil
+}
+
+// lastReader gives all its data and io.EOF in one read, and calls onRead in it.
+type lastReader struct{ onRead func() }
+
+func (r lastReader) Read(p []byte) (int, error) {
+	r.onRead()
+	return copy(p, "body"), io.EOF
+}
+
+// TestPutStopsWhenCancelled: a put whose context ends while the body is read
+// stops reading and stores nothing, for the create and for the plain puts.
+func TestPutStopsWhenCancelled(t *testing.T) {
+	type putFunc func(m *Memory, ctx context.Context, data io.Reader) error
+	puts := map[string]putFunc{
+		"create": func(m *Memory, ctx context.Context, data io.Reader) error {
+			return m.PutIfAbsent(ctx, "key", data, nil)
+		},
+		"put": func(m *Memory, ctx context.Context, data io.Reader) error {
+			return m.PutWithContext(ctx, "key", data)
+		},
+		"put with metadata": func(m *Memory, ctx context.Context, data io.Reader) error {
+			return m.PutWithMetadata(ctx, "key", data, &common.Metadata{})
+		},
+	}
+	bodies := map[string]func(t *testing.T, cancel func()) io.Reader{
+		"after the first chunk": func(t *testing.T, cancel func()) io.Reader {
+			return &endlessReader{t: t, afterFirst: cancel}
+		},
+		"in the last read": func(_ *testing.T, cancel func()) io.Reader {
+			return lastReader{onRead: cancel}
+		},
+	}
+	for putName, put := range puts {
+		for bodyName, body := range bodies {
+			t.Run(putName+" "+bodyName, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				m := New().(*Memory)
+				if err := put(m, ctx, body(t, cancel)); !errors.Is(err, context.Canceled) {
+					t.Errorf("put = %v, want %v", err, context.Canceled)
+				}
+				conditionaltest.RequireAbsent(t, m, "key")
+			})
+		}
+	}
 }
 
 // TestPutKeepsItsOwnMetadata: the store and the caller share no metadata, for
