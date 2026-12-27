@@ -14,17 +14,26 @@ import (
 // own here, because a frame is decoded into the buffer that is returned.
 const maxWindow = min(1<<41+7<<38, math.MaxInt)
 
-// A zstd block is at least minBlock bytes and holds at most maxBlock bytes of
-// plaintext.
+// The parts of a frame that frameLen passes over (RFC 8878, section 3.1.1): the
+// length of a block header, the type of a block that repeats one byte, and the
+// length of the checksum at the end.
 const (
-	minBlock = 4
-	maxBlock = 128 << 10
+	blockHeader = 3
+	blockRLE    = 1
+	checksumLen = 4
 )
 
-// skippableHeader is the length of a skippable frame's magic number and size.
-const skippableHeader = 8
+// A stated content size gets its memory at once up to believedSize bytes, or up
+// to believedRatio times the frame's length.
+const (
+	believedSize  = 1 << 20
+	believedRatio = 16
+)
 
-var errCutFrame = errors.New("payload ends inside a skippable zstd frame")
+var (
+	errCutFrame = errors.New("payload ends inside a zstd frame")
+	errNoFrame  = errors.New("payload holds no zstd data frame")
+)
 
 // codec is the encoder and the decoder of one Keys. Their buffers keep
 // plaintext between calls, so they live no longer than the keys do. Both are
@@ -68,7 +77,7 @@ type decoder struct {
 }
 
 // newDecoder returns a decoder that refuses to decompress past limit bytes. It
-// writes only into the capacity of the buffer it is given, and decodeZstd keeps
+// writes only into the capacity of the buffer it is given, and appendFrame keeps
 // that capacity within limit. The library's own memory limit is no bound for
 // this: it starts again with each frame, and it refuses a frame that states a
 // larger window however little the frame holds.
@@ -119,51 +128,136 @@ func encodeZstd(op string, enc *zstd.Encoder, limit int, plaintext []byte) ([]by
 // plaintext, but any other run of frames that holds a data frame is decoded too,
 // with or without content sizes. Skippable frames are passed over.
 //
-// The room for the output starts at the first data frame's content size, or at
-// the payload's length when the frame has none, and doubles until the output fits.
-// It never passes what the payload's blocks can hold, so a small payload does
-// not claim the whole limit. decodeZstd returns no bytes with an error: the
-// decoder's partial output is dropped.
+// It returns no bytes with an error: the decoder's partial output is dropped.
 func decodeZstd(op string, dec *decoder, payload []byte) ([]byte, error) {
-	var h zstd.Header
-	for {
+	plaintext, found := []byte{}, false
+	for len(payload) > 0 {
+		var h zstd.Header
 		if err := h.Decode(payload); err != nil {
 			return nil, newError(op, ErrMalformed, err)
 		}
-		if !h.Skippable {
-			break
+		size, err := frameLen(payload, &h)
+		if err != nil {
+			return nil, newError(op, ErrMalformed, err)
 		}
-		size := skippableHeader + uint64(h.SkippableSize)
-		if size > uint64(len(payload)) {
-			return nil, newError(op, ErrMalformed, errCutFrame)
+		if !h.Skippable {
+			found = true
+			plaintext, err = dec.appendFrame(plaintext, payload[:size], &h)
+			switch {
+			case errors.Is(err, zstd.ErrDecoderSizeExceeded):
+				return nil, newError(op, ErrTooLarge, err)
+			case err != nil:
+				return nil, newError(op, ErrMalformed, err)
+			}
 		}
 		payload = payload[size:]
 	}
-	if h.HasFCS && h.FrameContentSize > dec.limit {
-		return nil, newError(op, ErrTooLarge, nil)
+	if !found {
+		return nil, newError(op, ErrMalformed, errNoFrame)
 	}
-	length := uint64(len(payload))
-	most := min(dec.limit, (length/minBlock+1)*maxBlock)
-	room := length
-	if h.HasFCS {
-		room = h.FrameContentSize
+	return plaintext, nil
+}
+
+// frameLen returns the length of the frame that payload starts with and whose
+// header is h. It reads the block headers and not the blocks.
+func frameLen(payload []byte, h *zstd.Header) (int, error) {
+	left := uint64(len(payload))
+	size := uint64(h.HeaderSize)
+	if h.Skippable {
+		size += uint64(h.SkippableSize)
 	}
-	for {
-		room = min(room, most)
-		plaintext, err := dec.DecodeAll(payload, make([]byte, 0, room))
-		switch {
-		case err == nil:
-			return plaintext, nil
-		case !errors.Is(err, zstd.ErrDecoderSizeExceeded):
-			return nil, newError(op, ErrMalformed, err)
-		case room == dec.limit:
-			return nil, newError(op, ErrTooLarge, err)
-		case room == most:
-			// A frame states more than its blocks can hold.
-			return nil, newError(op, ErrMalformed, err)
+	for last := h.Skippable; !last; {
+		if size+blockHeader > left {
+			return 0, errCutFrame
 		}
-		room = 2*room + length
+		b := payload[size:]
+		v := uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16
+		last = v&1 != 0
+		size += blockHeader
+		if v>>1&3 == blockRLE {
+			size++
+		} else {
+			size += v >> 3
+		}
 	}
+	if h.HasCheckSum {
+		size += checksumLen
+	}
+	if size > left {
+		return 0, errCutFrame
+	}
+	return int(size), nil
+}
+
+// appendFrame decompresses frame, one data frame with the header h, and appends
+// its content to out. The error is zstd.ErrDecoderSizeExceeded when out would
+// pass the limit.
+//
+// The room for the content starts at the content size that the header states, or
+// at the frame's length when it states none. A stated size far above the frame's
+// length is not believed at first: a false one would claim up to the limit for a
+// few bytes of input. The frame is then decoded without its size, and the room
+// doubles each time the content has filled it, until the stated size fits. So
+// the memory used follows the content that is there. The last pass always
+// decodes the frame as it is, which checks the stated size.
+func (d *decoder) appendFrame(out, frame []byte, h *zstd.Header) ([]byte, error) {
+	used := uint64(len(out))
+	if h.HasFCS && h.FrameContentSize > d.limit-used {
+		return nil, zstd.ErrDecoderSizeExceeded
+	}
+	claim := uint64(len(frame))
+	if h.HasFCS {
+		claim = min(h.FrameContentSize, max(believedSize, believedRatio*claim))
+	}
+	room := uint64(cap(out))
+	if room-used < claim {
+		room = min(max(used+claim, 2*room), d.limit)
+	}
+	var unsized []byte
+	for {
+		if room > uint64(cap(out)) {
+			out = append(make([]byte, 0, room), out...)
+		}
+		fits := !h.HasFCS || h.FrameContentSize <= room-used
+		input := frame
+		if !fits {
+			if unsized == nil {
+				var err error
+				if unsized, err = d.withoutSize(frame, h); err != nil {
+					return nil, err
+				}
+			}
+			input = unsized
+		}
+		got, err := d.DecodeAll(input, out)
+		switch {
+		case err == nil && !fits:
+			// The content ended below the stated size.
+			return nil, zstd.ErrFrameSizeMismatch
+		case !errors.Is(err, zstd.ErrDecoderSizeExceeded):
+			return got, err
+		case h.HasFCS && fits:
+			// The content goes on past the stated size.
+			return nil, zstd.ErrFrameSizeExceeded
+		case room == d.limit:
+			return nil, err
+		}
+		room = min(2*room+claim, d.limit)
+		if h.HasFCS {
+			room = min(room, used+h.FrameContentSize)
+		}
+	}
+}
+
+// withoutSize returns a copy of frame, whose header is h, that states no content
+// size. Its window is the limit, which no content within the limit can pass.
+func (d *decoder) withoutSize(frame []byte, h *zstd.Header) ([]byte, error) {
+	plain := zstd.Header{WindowSize: d.limit, DictionaryID: h.DictionaryID, HasCheckSum: h.HasCheckSum}
+	out, err := plain.AppendTo(make([]byte, 0, len(frame)))
+	if err != nil {
+		return nil, err
+	}
+	return append(out, frame[h.HeaderSize:]...), nil
 }
 
 // algorithmError is the cause of ErrUnsupportedCompression. It names the
