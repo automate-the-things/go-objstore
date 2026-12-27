@@ -7,8 +7,12 @@
 // the packs no kept snapshot uses in a sealed mark; a backup reads every mark
 // before it loads the index and neither reuses a marked pack nor writes one
 // under a marked name. A later run removes a pack only when it is still
-// unreferenced and the newest earlier mark has named it for a full grace
-// period, longer than any backup runs.
+// unreferenced and the stored marks have named it for a full grace period,
+// longer than any backup runs.
+//
+// A backup also marks a pack it finds missing or damaged, and stores the chunks
+// again. So a run reads every mark, and when it merges the indexes it chooses
+// the copy of a chunk that no mark names, as a restore does.
 package prune
 
 import (
@@ -102,9 +106,13 @@ type run struct {
 	opts Options
 	now  func() time.Time
 	rep  Report
-	// marks are the marks read, prev the newest of them.
+	// marks are the marks read. since holds every pack they name, with the
+	// latest time any of them gives it, which can only delay its removal.
 	marks []seal.ID
-	prev  *repo.Mark
+	since map[seal.ID]time.Time
+	// stored are the packs listed, and opened those opened to check them.
+	stored map[seal.ID]bool
+	opened map[seal.ID]*opened
 	// indexes are the index objects read and their entries.
 	indexes []seal.ID
 	entries []repo.Entry
@@ -128,7 +136,12 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 	if opts.Grace == 0 {
 		opts.Grace = DefaultGrace
 	}
-	ru := &run{p: p, ctx: ctx, opts: opts, now: opts.Now}
+	ru := &run{
+		p: p, ctx: ctx, opts: opts, now: opts.Now,
+		since:  map[seal.ID]time.Time{},
+		stored: map[seal.ID]bool{},
+		opened: map[seal.ID]*opened{},
+	}
 	if ru.now == nil {
 		ru.now = time.Now
 	}
@@ -157,6 +170,9 @@ func (ru *run) run(pol Policy) error {
 	packIDs, err := r.ListPacks(ru.ctx)
 	if err != nil {
 		return fromRepo("list packs", err)
+	}
+	for _, id := range packIDs {
+		ru.stored[id] = true
 	}
 
 	snaps := make([]dated, 0, len(snapIDs))
@@ -206,6 +222,11 @@ func (ru *run) run(pol Policy) error {
 		}
 		ru.entries = append(ru.entries, entries...)
 	}
+	// A backup marks a damaged pack before it writes the index of the good
+	// copy. So the marks are read again: every index read has its marks read.
+	if err := ru.readMarks(); err != nil {
+		return err
+	}
 	// Every pack that holds a copy of a live chunk is live.
 	livePacks := make(map[seal.ID]bool)
 	indexed := make(map[seal.ID]bool)
@@ -221,12 +242,6 @@ func (ru *run) run(pol Policy) error {
 		}
 	}
 
-	since := make(map[seal.ID]time.Time)
-	if ru.prev != nil {
-		for _, m := range ru.prev.Packs {
-			since[m.Pack] = m.Since
-		}
-	}
 	marked := make(map[seal.ID]bool)
 	removed := make(map[seal.ID]bool)
 	for _, id := range packIDs {
@@ -234,7 +249,7 @@ func (ru *run) run(pol Policy) error {
 			continue
 		}
 		marked[id] = true
-		if t, ok := since[id]; ok && !t.After(start.Add(-ru.opts.Grace)) {
+		if t, ok := ru.since[id]; ok && !t.After(start.Add(-ru.opts.Grace)) {
 			removed[id] = true
 			ru.rep.Removed = append(ru.rep.Removed, id)
 		} else {
@@ -243,13 +258,17 @@ func (ru *run) run(pol Policy) error {
 	}
 	ru.account(live, livePacks, removed)
 
-	if err := ru.reindex(marked, removed, since); err != nil {
+	named, err := ru.reindex(marked, removed)
+	if err != nil {
 		return err
 	}
 	if ru.opts.DryRun {
 		return nil
 	}
-	markID, err := ru.writeMark(packIDs, marked, since)
+	if err := ru.keepMarks(named, marked); err != nil {
+		return err
+	}
+	markID, err := ru.writeMark(marked)
 	if err != nil {
 		return err
 	}
@@ -266,22 +285,27 @@ func (ru *run) run(pol Policy) error {
 	return ru.remove(repo.KindMark, old)
 }
 
-// readMarks reads every mark and keeps the newest. A mark that does not
-// open stops the run: without it a pack could be removed too early.
+// readMarks reads every mark it has not read yet. A mark that does not open
+// stops the run: without it a pack could be removed too early.
 func (ru *run) readMarks() error {
 	r := ru.p.r
 	ids, err := r.ListMarks(ru.ctx)
 	if err != nil {
 		return fromRepo("list marks", err)
 	}
-	ru.marks = ids
 	for _, id := range ids {
+		if slices.Contains(ru.marks, id) {
+			continue
+		}
 		m, err := r.ReadMark(ru.ctx, id)
 		if err != nil {
 			return fromRepo("read mark", err)
 		}
-		if ru.prev == nil || m.Time.After(ru.prev.Time) {
-			ru.prev = m
+		ru.marks = append(ru.marks, id)
+		for _, k := range m.Packs {
+			if t, ok := ru.since[k.Pack]; !ok || k.Since.After(t) {
+				ru.since[k.Pack] = k.Since
+			}
 		}
 	}
 	return nil
@@ -325,22 +349,60 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 }
 
 // reindex writes one index of the entries in packs that stay, when packs go
-// or more than one index was read, and names the indexes it supersedes.
-func (ru *run) reindex(marked, removed map[seal.ID]bool, since map[seal.ID]time.Time) error {
+// or more than one index was read, and names the indexes it supersedes. It
+// returns the packs the index names from then on.
+func (ru *run) reindex(marked, removed map[seal.ID]bool) (map[seal.ID]bool, error) {
+	named := make(map[seal.ID]bool)
 	if len(removed) == 0 && len(ru.indexes) < 2 {
-		return nil
-	}
-	// One entry per chunk, preferring a pack no mark names, so a copy a
-	// backup stored again after a mark wins and the marked one can go.
-	rank := func(pack seal.ID) int {
-		switch {
-		case marked[pack]:
-			return 2
-		case !since[pack].IsZero():
-			return 1
-		default:
-			return 0
+		for _, e := range ru.entries {
+			named[e.Pack] = true
 		}
+		return named, nil
+	}
+	best, err := ru.choose(marked, removed)
+	if err != nil {
+		return nil, err
+	}
+	entries := make([]repo.Entry, 0, len(best))
+	for _, e := range best {
+		entries = append(entries, e)
+		named[e.Pack] = true
+	}
+	slices.SortFunc(entries, func(a, b repo.Entry) int { return bytes.Compare(a.Chunk[:], b.Chunk[:]) })
+	if len(entries) > 0 && !ru.opts.DryRun {
+		id, err := ru.p.r.WriteIndex(ru.ctx, entries)
+		if err != nil {
+			return nil, fromRepo("write index", err)
+		}
+		ru.rep.Index = id
+	}
+	for _, id := range ru.indexes {
+		if id != ru.rep.Index || len(entries) == 0 {
+			ru.rep.Superseded = append(ru.rep.Superseded, id)
+		}
+	}
+	return named, nil
+}
+
+// choose returns one entry for each chunk in the packs that stay. The packs of
+// the other copies can go in a later run, so the choice must be a good copy. A
+// stored pack wins over a missing one, then one that no earlier mark names over
+// one that a mark names, as in LoadIndex, and then one in use over one this run
+// marks. A mark does not say whether its pack is damaged, so when marks name
+// every copy the packs are opened, and the first copy that opens wins.
+func (ru *run) choose(marked, removed map[seal.ID]bool) (map[seal.ID]repo.Entry, error) {
+	rank := func(pack seal.ID) int {
+		n := 0
+		if !ru.stored[pack] {
+			n += 4
+		}
+		if _, ok := ru.since[pack]; ok {
+			n += 2
+		}
+		if marked[pack] {
+			n++
+		}
+		return n
 	}
 	best := make(map[seal.ID]repo.Entry)
 	for _, e := range ru.entries {
@@ -351,43 +413,113 @@ func (ru *run) reindex(marked, removed map[seal.ID]bool, since map[seal.ID]time.
 			best[e.Chunk] = e
 		}
 	}
-	entries := make([]repo.Entry, 0, len(best))
-	for _, e := range best {
-		entries = append(entries, e)
+	if ru.opts.DryRun {
+		return best, nil
 	}
-	slices.SortFunc(entries, func(a, b repo.Entry) int { return bytes.Compare(a.Chunk[:], b.Chunk[:]) })
-	if len(entries) > 0 && !ru.opts.DryRun {
-		id, err := ru.p.r.WriteIndex(ru.ctx, entries)
-		if err != nil {
-			return fromRepo("write index", err)
+	for _, e := range ru.entries {
+		cur, ok := best[e.Chunk]
+		if _, suspect := ru.since[cur.Pack]; !ok || !suspect || removed[e.Pack] || e == cur {
+			continue
 		}
-		ru.rep.Index = id
+		good, err := ru.opens(cur)
+		if err != nil {
+			return nil, err
+		}
+		if good {
+			continue
+		}
+		if good, err = ru.opens(e); err != nil {
+			return nil, err
+		}
+		if good {
+			best[e.Chunk] = e
+		}
 	}
-	for _, id := range ru.indexes {
-		if id != ru.rep.Index || len(entries) == 0 {
-			ru.rep.Superseded = append(ru.rep.Superseded, id)
+	return best, nil
+}
+
+// opened is what opening a pack found.
+type opened struct {
+	// good are the entries whose chunks open, and sound is set when all do.
+	good  map[repo.Entry]bool
+	sound bool
+}
+
+// open opens a pack and every chunk in it, once in a run. A missing or damaged
+// pack is no error.
+func (ru *run) open(pack seal.ID) (*opened, error) {
+	if o, ok := ru.opened[pack]; ok {
+		return o, nil
+	}
+	const op = "check pack"
+	o := &opened{good: map[repo.Entry]bool{}}
+	p, err := ru.p.r.LoadPack(ru.ctx, pack)
+	switch {
+	case err == nil:
+		o.sound = true
+		for _, e := range p.Entries {
+			if err := ru.ctx.Err(); err != nil {
+				return nil, newError(op, "", ErrCanceled, err)
+			}
+			_, err := p.Chunk(e)
+			switch {
+			case err == nil:
+				o.good[e] = true
+			case errors.Is(err, repo.ErrCorrupt):
+				o.sound = false
+			default:
+				return nil, fromRepo(op, err)
+			}
+		}
+	case !errors.Is(err, repo.ErrCorrupt):
+		return nil, fromRepo(op, err)
+	}
+	ru.opened[pack] = o
+	return o, nil
+}
+
+// opens reports whether the chunk at e opens.
+func (ru *run) opens(e repo.Entry) (bool, error) {
+	o, err := ru.open(e.Pack)
+	if err != nil {
+		return false, err
+	}
+	return o.good[e], nil
+}
+
+// keepMarks adds to marked the packs in use that a mark names and the index
+// still does, unless they are sound. Without its mark a damaged pack would be
+// reused by the next backup, and preferred to a copy a running one stores.
+func (ru *run) keepMarks(named, marked map[seal.ID]bool) error {
+	for id := range named {
+		if _, ok := ru.since[id]; !ok || marked[id] {
+			continue
+		}
+		o, err := ru.open(id)
+		if err != nil {
+			return err
+		}
+		if !o.sound {
+			marked[id] = true
 		}
 	}
 	return nil
 }
 
-// writeMark records the packs marked, each with the time a run first marked
-// it.
-func (ru *run) writeMark(packIDs []seal.ID, marked map[seal.ID]bool, since map[seal.ID]time.Time) (seal.ID, error) {
+// writeMark records the packs marked, each with the time it was first marked.
+func (ru *run) writeMark(marked map[seal.ID]bool) (seal.ID, error) {
 	// The time is taken now, not at the start, so no backup that has not
 	// read this mark starts later than the time recorded.
 	now := ru.now().UTC()
-	m := &repo.Mark{Time: now, Packs: []repo.Marked{}}
-	for _, id := range packIDs {
-		if !marked[id] {
-			continue
-		}
-		t, ok := since[id]
+	m := &repo.Mark{Time: now, Packs: make([]repo.Marked, 0, len(marked))}
+	for id := range marked {
+		t, ok := ru.since[id]
 		if !ok {
 			t = now
 		}
 		m.Packs = append(m.Packs, repo.Marked{Pack: id, Since: t})
 	}
+	slices.SortFunc(m.Packs, func(a, b repo.Marked) int { return bytes.Compare(a.Pack[:], b.Pack[:]) })
 	id, err := ru.p.r.WriteMark(ru.ctx, m)
 	if err != nil {
 		return seal.ID{}, fromRepo("write mark", err)
