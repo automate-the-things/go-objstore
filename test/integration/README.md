@@ -1,6 +1,6 @@
 # Integration Tests
 
-> **Status: NORMATIVE** · Scope: the suites under `test/integration`, their commands and settings · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the suites under `test/integration`, their commands and settings · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 These suites run the backends, the CLI and the servers in Docker containers. They need Docker with the `docker compose` plugin. `make test-servers` also needs `openssl` on the host.
@@ -54,8 +54,9 @@ The compose file sets these variables for the tests:
 | `QUIC_SERVER_ADDR` | `https://quic-server:4433` | `https://localhost:4433` |
 | `MCP_SERVER_ADDR` | `http://mcp-server:8081` | `http://localhost:8081` |
 | `CERT_FILE` | `/certs/server.crt` | `/certs/server.crt` |
+| `SSL_CERT_FILE` | `/certs/server.crt` | none. Go reads it for the trusted certificates |
 
-The defaults let you run one test against servers that you started yourself:
+The defaults let you run one test against servers that you started yourself. Every test of this suite needs the gRPC server, because the suite connects to it first and stops when it cannot. A QUIC test also needs `CERT_FILE` with the certificate of your server.
 
 ```bash
 make build-server
@@ -88,6 +89,6 @@ For a new suite, add its folder with a `Dockerfile` and a `docker-compose.yml`, 
 | Problem | Action |
 |---|---|
 | Containers remain after a failed run | `make clean-test-containers`. It covers every suite except `server` |
-| `server` containers remain | Run `make test-servers` again. It removes the old containers first |
+| `server` containers remain after an interrupted run | Run `make test-servers` again. It removes the old containers first |
 
 Make gives each suite its own compose project name, so a plain `docker compose logs` or `docker compose down` in a suite's folder does not find its containers.
