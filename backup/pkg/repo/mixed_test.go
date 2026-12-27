@@ -19,6 +19,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/restore"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
 // TestMixedRepository restores and verifies a repository that holds the
@@ -278,5 +279,128 @@ func TestStoppedOldRun(t *testing.T) {
 		if !reported[r.Layout().Name(repo.KindPack, id)] {
 			t.Fatalf("Verify does not report the old pack %s", id)
 		}
+	}
+}
+
+// TestReusableAfterStop stops a run after its index and before its snapshot, and
+// asks whether the next run can use the pack again. A damaged or missing one is
+// refused and its chunks go to a new pack; one that a snapshot refers to is not
+// read.
+func TestReusableAfterStop(t *testing.T) {
+	ctx := context.Background()
+	contents := [][]byte{[]byte("first file"), []byte("second file"), []byte("third file")}
+	damage := func(st *store.Memory, name string, pack []byte) {
+		bad := bytes.Clone(pack)
+		bad[0] ^= 1
+		st.Replace(name, bad)
+	}
+	for name, tc := range map[string]struct {
+		finished bool
+		change   func(st *store.Memory, name string, pack []byte)
+		want     bool
+	}{
+		"intact":              {false, func(*store.Memory, string, []byte) {}, true},
+		"damaged":             {false, damage, false},
+		"missing":             {false, func(st *store.Memory, name string, _ []byte) { st.Delete(name) }, false},
+		"damaged, but in use": {true, damage, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, st := repo.NewTestRepo(t)
+			res, err := backup.Run(ctx, r, writeTree(t, contents), backup.Options{Host: "h"})
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if !tc.finished {
+				st.Delete(r.Layout().Name(repo.KindSnapshot, res.Snapshot))
+			}
+			ix, err := r.LoadIndex(ctx)
+			if err != nil {
+				t.Fatalf("LoadIndex: %v", err)
+			}
+			entries, err := r.ReadIndex(ctx, res.Index)
+			if err != nil {
+				t.Fatalf("ReadIndex: %v", err)
+			}
+			old := entries[0].Pack
+			packName := r.Layout().Name(repo.KindPack, old)
+			pack, err := st.Get(ctx, packName)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			tc.change(st, packName, pack)
+
+			p := r.NewPacker()
+			avoid := map[seal.ID]bool{}
+			p.Avoid(avoid)
+			for _, c := range contents {
+				id, err := r.ChunkID(c)
+				if err != nil {
+					t.Fatalf("ChunkID: %v", err)
+				}
+				e, ok := ix.Lookup(id)
+				if !ok {
+					t.Fatalf("chunk %s is not in the index", id)
+				}
+				got, err := p.Reusable(ctx, ix, e)
+				if err != nil || got != tc.want {
+					t.Fatalf("Reusable = %v, %v; want %v", got, err, tc.want)
+				}
+				if got {
+					continue
+				}
+				if err := p.Add(ctx, id, c); err != nil {
+					t.Fatalf("Add: %v", err)
+				}
+			}
+			if err := p.Flush(ctx); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			if len(avoid) != 0 {
+				t.Fatalf("the caller's map has %d packs, want none", len(avoid))
+			}
+			if tc.want {
+				if len(p.Entries()) != 0 {
+					t.Fatalf("%d chunks stored again, want none", len(p.Entries()))
+				}
+				return
+			}
+			if len(p.Entries()) != len(contents) {
+				t.Fatalf("%d chunks stored again, want %d", len(p.Entries()), len(contents))
+			}
+			for i, e := range p.Entries() {
+				got, err := r.ReadChunk(ctx, e)
+				if err != nil || e.Pack == old || !bytes.Equal(got, contents[i]) {
+					t.Fatalf("chunk %d from pack %s: %q, %v", i, e.Pack, got, err)
+				}
+			}
+		})
+	}
+}
+
+// TestReusableErrors checks that a canceled run learns nothing about a pack.
+func TestReusableErrors(t *testing.T) {
+	r, st := repo.NewTestRepo(t)
+	res, err := backup.Run(context.Background(), r, writeTree(t, [][]byte{[]byte("a file")}), backup.Options{Host: "h"})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	st.Delete(r.Layout().Name(repo.KindSnapshot, res.Snapshot))
+	ix, err := r.LoadIndex(context.Background())
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	entries, err := r.ReadIndex(context.Background(), res.Index)
+	if err != nil {
+		t.Fatalf("ReadIndex: %v", err)
+	}
+	p := r.NewPacker()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if ok, err := p.Reusable(ctx, ix, entries[0]); ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Reusable = %v, %v; want %v", ok, err, context.Canceled)
+	}
+	if ok, err := p.Reusable(context.Background(), ix, entries[0]); !ok || err != nil {
+		t.Fatalf("Reusable after the cancellation = %v, %v; want true", ok, err)
 	}
 }

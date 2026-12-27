@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
@@ -78,17 +79,93 @@ type Packer struct {
 	written int
 	reused  int
 	avoid   map[seal.ID]bool
+
+	// sound holds the packs a finished snapshot refers to, and those checked by
+	// Reusable. unread lists the snapshots not looked at yet, once listed is set.
+	sound  map[seal.ID]bool
+	unread []seal.ID
+	listed bool
 }
 
 // NewPacker returns a Packer that writes packs to r.
 func (r *Repository) NewPacker() *Packer {
-	return &Packer{r: r, held: map[seal.ID]bool{}}
+	return &Packer{r: r, held: map[seal.ID]bool{}, sound: map[seal.ID]bool{}}
 }
 
 // Avoid makes the Packer never write a pack under, or reuse, any ID in packs.
 // A pack whose natural ID is avoided is written under a derived one instead.
 func (p *Packer) Avoid(packs map[seal.ID]bool) {
 	p.avoid = packs
+}
+
+// Reusable reports whether a run can refer to the chunk at e, found in ix,
+// without storing it again. A run that stopped after it wrote its index leaves
+// packs that ix lists but no snapshot refers to, and nothing has relied on them
+// yet. So a pack is taken as it is when ix places a chunk of a stored snapshot in
+// it. Any other pack is read once and every chunk in it opened.
+//
+// A pack that is missing or damaged is avoided from then on, as one given to
+// Avoid, and its chunks are not reusable. An error is one that says nothing
+// about the pack: the store or the keys failed, or ctx is done.
+func (p *Packer) Reusable(ctx context.Context, ix *Index, e Entry) (bool, error) {
+	if p.avoid[e.Pack] {
+		return false, nil
+	}
+	referred, err := p.referred(ctx, ix, e.Pack)
+	if referred || err != nil {
+		return referred, err
+	}
+	pack, err := p.r.LoadPack(ctx, e.Pack)
+	if err == nil {
+		err = pack.check(ctx)
+	}
+	switch {
+	case err == nil:
+		p.sound[e.Pack] = true
+		return true, nil
+	case errors.Is(err, ErrCorrupt):
+		// The caller of Avoid keeps its own map.
+		avoid := maps.Clone(p.avoid)
+		if avoid == nil {
+			avoid = map[seal.ID]bool{}
+		}
+		avoid[e.Pack] = true
+		p.avoid = avoid
+		return false, nil
+	default:
+		return false, err
+	}
+}
+
+// referred reports whether pack is known to be sound, and reads the snapshots
+// not looked at yet until one refers to it.
+func (p *Packer) referred(ctx context.Context, ix *Index, pack seal.ID) (bool, error) {
+	if !p.listed && !p.sound[pack] {
+		ids, err := p.r.ListSnapshots(ctx)
+		if err != nil {
+			return false, err
+		}
+		p.unread, p.listed = ids, true
+	}
+	for !p.sound[pack] && len(p.unread) > 0 {
+		snap, err := p.r.ReadSnapshot(ctx, p.unread[0])
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			// Deleted since it was listed.
+		case err != nil:
+			return false, err
+		default:
+			for _, n := range snap.Nodes {
+				for _, id := range n.Chunks {
+					if e, ok := ix.Lookup(id); ok {
+						p.sound[e.Pack] = true
+					}
+				}
+			}
+		}
+		p.unread = p.unread[1:]
+	}
+	return p.sound[pack], nil
 }
 
 // Has reports whether the packer already holds the chunk, written or pending.
