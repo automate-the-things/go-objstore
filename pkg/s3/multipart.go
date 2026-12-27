@@ -497,6 +497,9 @@ var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the sourc
 // created, a refused completion (412 or 409) included, aborts it, bounded by
 // the abort timeout.
 //
+// The upload names the encryption of the source, and a source whose encryption
+// it cannot name is refused before the upload is created.
+//
 // The object's tags are read first and carried by the upload. An upload cannot
 // carry annotations, so an object that has any is refused with an error that
 // wraps common.ErrNotSupported. A failure to read either stops the copy before
@@ -518,7 +521,7 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 	if err := s.refuseAnnotations(ctx, in.Bucket, in.Key); err != nil {
 		return err
 	}
-	out, err := s.svc.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+	create := &s3.CreateMultipartUploadInput{
 		Bucket:          in.Bucket,
 		Key:             in.Key,
 		ContentType:     in.ContentType,
@@ -526,7 +529,11 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 		Metadata:        in.Metadata,
 		StorageClass:    in.StorageClass,
 		Tagging:         tagging,
-	})
+	}
+	if err := s.keepEncryption(ctx, create, etag); err != nil {
+		return err
+	}
+	out, err := s.svc.CreateMultipartUpload(ctx, create)
 	if err != nil {
 		return objectError(err, key)
 	}
@@ -572,6 +579,43 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 	if err != nil {
 		return fail(uploadError(err, aws.ToString(id)))
 	}
+	return nil
+}
+
+// keepEncryption sets on create the server-side encryption of the version of
+// the object that etag names: algorithm, KMS key and bucket key. A request that
+// leaves them out gets the default of the bucket, which may be another key.
+// Encryption that the upload cannot repeat is an error that wraps
+// common.ErrNotSupported. S3 does not report a KMS encryption context, so a
+// context of the caller's own is not kept.
+func (s *S3) keepEncryption(ctx context.Context, create *s3.CreateMultipartUploadInput, etag *string) error {
+	key := aws.ToString(create.Key)
+	head, err := s.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: create.Bucket, Key: create.Key, IfMatch: etag})
+	if err != nil {
+		return fmt.Errorf("s3: read the object encryption: %w", objectError(err, key))
+	}
+	if head == nil {
+		return nil
+	}
+	if aws.ToString(head.SSECustomerAlgorithm) != "" {
+		return fmt.Errorf("%w: %s is encrypted with a key of the customer, which a multipart copy needs", common.ErrNotSupported, key)
+	}
+	switch alg := head.ServerSideEncryption; alg {
+	case "", types.ServerSideEncryptionAes256:
+	case types.ServerSideEncryptionAwsKms, types.ServerSideEncryptionAwsKmsDsse:
+		if aws.ToString(head.SSEKMSKeyId) == "" {
+			return fmt.Errorf("%w: %s has %s encryption and the endpoint does not name its key", common.ErrNotSupported, key, alg)
+		}
+		create.SSEKMSKeyId = head.SSEKMSKeyId
+		// S3 reports a bucket key only when there is one. Dual-layer
+		// encryption has none.
+		if alg == types.ServerSideEncryptionAwsKms {
+			create.BucketKeyEnabled = aws.Bool(aws.ToBool(head.BucketKeyEnabled))
+		}
+	default:
+		return fmt.Errorf("%w: %s has %s encryption, which a multipart copy cannot keep", common.ErrNotSupported, key, alg)
+	}
+	create.ServerSideEncryption = head.ServerSideEncryption
 	return nil
 }
 
