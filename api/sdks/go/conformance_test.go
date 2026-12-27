@@ -6,6 +6,9 @@
 // transport observes identical state — including byte-for-byte round trips of
 // binary payloads written via one transport and read via every other.
 //
+// TestConformanceUpgrade serves the data directories that earlier releases
+// wrote with the same server and transports.
+//
 // Run with: make conformance-test
 // (or: go test -tags conformance -run TestConformance -v ./...)
 package objstore
@@ -13,16 +16,25 @@ package objstore
 import (
 	"bytes"
 	"context"
+	"flag"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+// upgradeDir holds one data directory for each release, named by its version.
+const upgradeDir = "api/surface/upgrade"
+
+var upgradeFrom = flag.String("upgrade-from", "",
+	"write the data directory of this release tag or commit with its own server, and do not test it")
 
 // conformanceEnv holds the shared server process and per-protocol clients.
 type conformanceEnv struct {
@@ -42,25 +54,33 @@ func freePort(t *testing.T) int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
-// startConformanceServer builds and launches cmd/objstore-server with every
-// transport enabled, returning a ready-to-use client per protocol.
-func startConformanceServer(t *testing.T) *conformanceEnv {
+// conformanceRoot returns the repository root.
+func conformanceRoot(t *testing.T) string {
 	t.Helper()
-
-	repoRoot, err := filepath.Abs("../../..")
+	root, err := filepath.Abs("../../..")
 	if err != nil {
 		t.Fatalf("resolve repo root: %v", err)
 	}
+	return root
+}
 
-	binDir := t.TempDir()
-	binPath := filepath.Join(binDir, "objstore-server")
+// buildServer builds cmd/objstore-server from the source tree at root.
+func buildServer(t *testing.T, root string) string {
+	t.Helper()
+	binPath := filepath.Join(t.TempDir(), "objstore-server")
 	build := exec.Command("go", "build", "-o", binPath, "./cmd/objstore-server")
-	build.Dir = repoRoot
+	build.Dir = root
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build objstore-server: %v\n%s", err, out)
 	}
+	return binPath
+}
 
-	storageDir := t.TempDir()
+// startConformanceServer launches the server binPath on storageDir with every
+// transport enabled, returning a ready-to-use client per protocol.
+func startConformanceServer(t *testing.T, binPath, storageDir string) *conformanceEnv {
+	t.Helper()
+
 	restPort := freePort(t)
 	grpcPort := freePort(t)
 	quicPort := freePort(t)
@@ -133,7 +153,7 @@ func (e *conformanceEnv) protocolNames() []string {
 
 // TestConformance is the cross-protocol drift guard.
 func TestConformance(t *testing.T) {
-	env := startConformanceServer(t)
+	env := startConformanceServer(t, buildServer(t, conformanceRoot(t)), t.TempDir())
 	ctx := context.Background()
 
 	payloads := map[string][]byte{
@@ -306,4 +326,210 @@ func TestConformance(t *testing.T) {
 			}
 		}
 	})
+}
+
+// upgradeObject is one object of an upgrade data directory.
+type upgradeObject struct {
+	key    string
+	writer string
+	data   []byte
+	meta   *Metadata
+}
+
+// upgradeObjects returns the objects every upgrade data directory holds. A
+// committed directory cannot change, so neither can this list.
+func upgradeObjects() []upgradeObject {
+	meta := func(contentType string) *Metadata {
+		return &Metadata{ContentType: contentType, Custom: map[string]string{"owner": "upgrade-test"}}
+	}
+	objects := []upgradeObject{
+		{"upgrade/empty", "rest", []byte{}, meta("application/octet-stream")},
+		{"upgrade/nested/deeply/object.txt", "grpc", []byte("héllo wörld"), meta("text/plain")},
+	}
+	for _, p := range (&conformanceEnv{}).protocolNames() {
+		data := append([]byte(p), 0x00, 0x01, 0xff, 0xfe, 0x80, '\n', '\r')
+		objects = append(objects, upgradeObject{"upgrade/by/" + p, p, data, meta("application/x-upgrade")})
+	}
+	return objects
+}
+
+func upgradeReplicationPolicy() *ReplicationPolicy {
+	return &ReplicationPolicy{
+		ID: "upgrade-replication", SourceBackend: "memory", SourcePrefix: "upgrade/",
+		DestinationBackend: "memory", CheckIntervalSeconds: 86400, Enabled: true,
+	}
+}
+
+// TestConformanceUpgrade starts the current server on a copy of the data
+// directory each earlier release wrote. Every transport must read, list,
+// change and delete what is in it.
+func TestConformanceUpgrade(t *testing.T) {
+	root := conformanceRoot(t)
+	if *upgradeFrom != "" {
+		writeUpgradeData(t, root, *upgradeFrom)
+		return
+	}
+	releases, err := filepath.Glob(filepath.Join(root, upgradeDir, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(releases) == 0 {
+		// Before the freeze only. From then on TestUpgradeData in
+		// internal/surface fails when the previous release has none.
+		t.Skipf("NOT TESTED: no release has a data directory in %s", upgradeDir)
+	}
+	binPath := buildServer(t, root)
+	for _, release := range releases {
+		t.Run(filepath.Base(release), func(t *testing.T) {
+			storageDir := t.TempDir()
+			if err := os.CopyFS(storageDir, os.DirFS(release)); err != nil {
+				t.Fatal(err)
+			}
+			testUpgrade(t, startConformanceServer(t, binPath, storageDir))
+		})
+	}
+}
+
+func testUpgrade(t *testing.T, env *conformanceEnv) {
+	t.Helper()
+	ctx := context.Background()
+	objects := upgradeObjects()
+	var keys []string
+	for _, o := range objects {
+		keys = append(keys, o.key)
+	}
+	slices.Sort(keys)
+
+	for _, p := range env.protocolNames() {
+		client := env.clients[p]
+		for _, o := range objects {
+			checkUpgradeObject(t, p, client, o)
+		}
+		res, err := client.List(ctx, &ListOptions{Prefix: "upgrade/"})
+		if err != nil {
+			t.Errorf("list via %s: %v", p, err)
+			continue
+		}
+		var listed []string
+		for _, o := range res.Objects {
+			listed = append(listed, o.Key)
+		}
+		slices.Sort(listed)
+		if !slices.Equal(listed, keys) {
+			t.Errorf("list via %s: %q, want %q", p, listed, keys)
+		}
+		want := upgradeReplicationPolicy()
+		policy, err := client.GetReplicationPolicy(ctx, want.ID)
+		if err != nil {
+			t.Errorf("replication policy via %s: %v", p, err)
+			continue
+		}
+		if p == "unix" { // Its client returns neither field, on new data too.
+			want.SourceBackend, want.CheckIntervalSeconds = policy.SourceBackend, policy.CheckIntervalSeconds
+		}
+		if policy.SourceBackend != want.SourceBackend || policy.SourcePrefix != want.SourcePrefix ||
+			policy.DestinationBackend != want.DestinationBackend ||
+			policy.CheckIntervalSeconds != want.CheckIntervalSeconds || policy.Enabled != want.Enabled {
+			t.Errorf("replication policy via %s: %+v, want %+v", p, policy, want)
+		}
+	}
+
+	// Each transport replaces an object of the earlier release, and the next
+	// transport reads the new one and deletes it.
+	names := env.protocolNames()
+	for i, p := range names {
+		next := names[(i+1)%len(names)]
+		o := upgradeObject{
+			key: "upgrade/by/" + p, data: []byte("replaced via " + p),
+			meta: &Metadata{ContentType: "text/plain", Custom: map[string]string{"owner": "current"}},
+		}
+		if _, err := env.clients[p].Put(ctx, o.key, o.data, o.meta); err != nil {
+			t.Errorf("replace %s via %s: %v", o.key, p, err)
+			continue
+		}
+		checkUpgradeObject(t, next, env.clients[next], o)
+		if err := env.clients[next].Delete(ctx, o.key); err != nil {
+			t.Errorf("delete %s via %s: %v", o.key, next, err)
+		}
+		if ok, err := env.clients[p].Exists(ctx, o.key); err != nil || ok {
+			t.Errorf("%s after the delete, via %s: exists=%v err=%v", o.key, p, ok, err)
+		}
+	}
+}
+
+// checkUpgradeObject compares what the client of transport p reads with o.
+func checkUpgradeObject(t *testing.T, p string, client Client, o upgradeObject) {
+	t.Helper()
+	ctx := context.Background()
+	got, err := client.Get(ctx, o.key)
+	if err != nil {
+		t.Errorf("get %s via %s: %v", o.key, p, err)
+		return
+	}
+	if !bytes.Equal(got.Data, o.data) {
+		t.Errorf("get %s via %s: %q, want %q", o.key, p, got.Data, o.data)
+	}
+	meta, err := client.GetMetadata(ctx, o.key)
+	if err != nil {
+		t.Errorf("metadata of %s via %s: %v", o.key, p, err)
+		return
+	}
+	// HTTP carries the names in headers and changes their case.
+	custom := map[string]string{}
+	for k, v := range meta.Custom {
+		custom[strings.ToLower(k)] = v
+	}
+	if meta.ContentType != o.meta.ContentType || !maps.Equal(custom, o.meta.Custom) {
+		t.Errorf("metadata of %s via %s: %+v, want %+v", o.key, p, meta, o.meta)
+	}
+}
+
+// writeUpgradeData builds the server of a release from its source in git and
+// lets it write the release's data directory. A directory that exists is left
+// alone: it is the record of what the release wrote.
+func writeUpgradeData(t *testing.T, root, rev string) {
+	t.Helper()
+	src := t.TempDir()
+	archive := filepath.Join(src, "source.tar")
+	tree := filepath.Join(src, "tree")
+	if err := os.Mkdir(tree, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"git", "-C", root, "archive", "--format=tar", "--output=" + archive, "--end-of-options", rev},
+		{"tar", "-xf", archive, "-C", tree},
+	} {
+		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", args[0], err, out)
+		}
+	}
+	version, err := os.ReadFile(filepath.Join(tree, "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(root, upgradeDir, strings.TrimSpace(string(version)))
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("%s exists or cannot be read: %v", dest, err)
+	}
+
+	storageDir := t.TempDir()
+	written := t.Run("write", func(t *testing.T) {
+		ctx := context.Background()
+		env := startConformanceServer(t, buildServer(t, tree), storageDir)
+		for _, o := range upgradeObjects() {
+			if _, err := env.clients[o.writer].Put(ctx, o.key, o.data, o.meta); err != nil {
+				t.Errorf("put %s via %s: %v", o.key, o.writer, err)
+			}
+		}
+		if err := env.clients["rest"].AddReplicationPolicy(ctx, upgradeReplicationPolicy()); err != nil {
+			t.Errorf("add the replication policy: %v", err)
+		}
+	})
+	if !written {
+		return
+	}
+	if err := os.CopyFS(dest, os.DirFS(storageDir)); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("written by %s: %s", rev, dest)
 }
