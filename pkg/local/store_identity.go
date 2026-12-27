@@ -16,13 +16,30 @@ package local
 import (
 	"io/fs"
 	"os"
+
+	"github.com/jeremyhahn/go-objstore/internal/wrappedstore"
 )
 
-// IsStoreDirectory reports whether the directory that dir describes is the one
+// self returns the store. An unexported method is found on a type that embeds
+// *Local too.
+func (l *Local) self() *Local { return l }
+
+// localStoreOf returns the local store that holds the objects of v, also when v
+// is a wrapper of common.NewEncryptedStorage, and nil when there is none.
+func localStoreOf(v any) *Local {
+	for v != nil {
+		if store, ok := v.(interface{ self() *Local }); ok {
+			return store.self()
+		}
+		v = wrappedstore.Of(v)
+	}
+	return nil
+}
+
+// isStoreDirectory reports whether the directory that dir describes is the one
 // that holds the objects of this store. The answer is false for a store whose
-// directory cannot be opened. The wrapper of common.NewEncryptedStorage passes
-// the question on, so it can be asked without access to the wrapped store.
-func (l *Local) IsStoreDirectory(dir fs.FileInfo) (bool, error) {
+// directory cannot be opened.
+func (l *Local) isStoreDirectory(dir fs.FileInfo) (bool, error) {
 	root, err := l.fsRoot()
 	if err != nil {
 		return false, nil //nolint:nilerr // without a directory it is not this one

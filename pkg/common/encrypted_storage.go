@@ -16,11 +16,11 @@ package common
 import (
 	"context"
 	"io"
-	"io/fs"
 	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
+	"github.com/jeremyhahn/go-objstore/internal/wrappedstore"
 )
 
 // readCloser combines an io.Reader with a list of Closers to be closed when Close is called.
@@ -157,36 +157,20 @@ func (e *encryptedStorage) revisionHolder() policyrev.Holder[LifecyclePolicy] {
 	return policyrev.Of[LifecyclePolicy](e.underlying)
 }
 
-// storeDirectory is a storage that can tell whether its objects are in a
-// directory.
-type storeDirectory interface {
-	IsStoreDirectory(dir fs.FileInfo) (bool, error)
-}
-
-// IsStoreDirectory reports whether the encrypted objects are in the directory
-// that dir describes. It asks the wrapped storage and does not hand that storage
-// out, because its holder could write plaintext to it or read the ciphertext.
-// The answer is false for a storage that has no directory.
-func (e *encryptedStorage) IsStoreDirectory(dir fs.FileInfo) (bool, error) {
-	store, ok := e.underlying.(storeDirectory)
-	if !ok {
-		return false, nil
-	}
-	return store.IsStoreDirectory(dir)
-}
-
-// IsStoreInside reports whether the encrypted objects are in a directory
-// somewhere below the one that dir describes. It asks the wrapped storage as
-// IsStoreDirectory does, and is false for a storage that has no directory.
-func (e *encryptedStorage) IsStoreInside(dir fs.FileInfo) (bool, error) {
-	store, ok := e.underlying.(interface {
-		IsStoreInside(dir fs.FileInfo) (bool, error)
+func init() {
+	wrappedstore.Register(func(v any) any {
+		// The method is found on each struct NewEncryptedStorage returns.
+		if wrapper, ok := v.(interface{ wrappedStorage() Storage }); ok {
+			return wrapper.wrappedStorage()
+		}
+		return nil
 	})
-	if !ok {
-		return false, nil
-	}
-	return store.IsStoreInside(dir)
 }
+
+// wrappedStorage returns the storage that holds the encrypted objects. It is
+// not exported, because who holds that storage could write plaintext to it or
+// read the ciphertext.
+func (e *encryptedStorage) wrappedStorage() Storage { return e.underlying }
 
 // Configure passes the settings and the credential handles through to the
 // underlying storage unchanged.

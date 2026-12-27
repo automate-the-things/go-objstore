@@ -651,24 +651,12 @@ func (e *noReadBackError) Unwrap() error { return common.ErrNotSupported }
 // be archived again, or deleted when it is the only one.
 var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itself or a directory in it", common.ErrNotSupported)
 
-// storeDirectory is a destination that can tell where its objects are, also
-// through the wrapper of common.NewEncryptedStorage.
-type storeDirectory interface {
-	IsStoreDirectory(dir fs.FileInfo) (bool, error)
-}
-
-// nestedDirectory is a storeDirectory that can also tell whether its objects are
-// below a directory.
-type nestedDirectory interface {
-	IsStoreInside(dir fs.FileInfo) (bool, error)
-}
-
 // checkArchiveToSelf returns errArchiveToSelf when the objects of destination
-// are in the directory of this store or in one below it. A destination that
-// cannot tell has no directory.
+// are in the directory of this store or in one below it. A destination that is no
+// local store, also behind an encrypted wrapper, has no such directory.
 func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
-	other, ok := destination.(storeDirectory)
-	if !ok {
+	other := localStoreOf(destination)
+	if other == nil {
 		return nil
 	}
 	root, err := l.fsRoot()
@@ -679,18 +667,14 @@ func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 	if err != nil {
 		return err
 	}
-	same, err := other.IsStoreDirectory(own)
+	same, err := other.isStoreDirectory(own)
 	if err != nil {
 		return err
 	}
 	if same {
 		return errArchiveToSelf
 	}
-	nested, ok := destination.(nestedDirectory)
-	if !ok {
-		return nil
-	}
-	inside, err := nested.IsStoreInside(own)
+	inside, err := other.isStoreInside(own)
 	if err != nil {
 		return err
 	}
@@ -704,15 +688,15 @@ func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 // store has open, so nobody can say what that directory is in.
 var errStoreMoved = fmt.Errorf("%w: the path of the store leads to another directory than the one it has open", common.ErrUnavailable)
 
-// IsStoreInside reports whether the directory that holds the objects of this
+// isStoreInside reports whether the directory that holds the objects of this
 // store is somewhere below the directory that dir describes. It is false for
-// that directory itself, which IsStoreDirectory reports, and for a store whose
+// that directory itself, which isStoreDirectory reports, and for a store whose
 // directory cannot be opened. Links in the path of the store are followed first,
 // so the answer is about the place of the objects and not about the name the
 // store was opened by. When the path leads to another directory by now, as after
 // a change of a link in it, the error is errStoreMoved: the objects still go to
 // the directory that was opened.
-func (l *Local) IsStoreInside(dir fs.FileInfo) (bool, error) {
+func (l *Local) isStoreInside(dir fs.FileInfo) (bool, error) {
 	root, err := l.fsRoot()
 	if err != nil {
 		return false, nil //nolint:nilerr // without a directory it is in none

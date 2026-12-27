@@ -16,9 +16,9 @@
 package local
 
 import (
-	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -58,15 +58,32 @@ func TestIsStoreDirectory_ThroughEncryption(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			asker, ok := wrapped.(interface {
-				IsStoreDirectory(dir fs.FileInfo) (bool, error)
-			})
-			if !ok {
-				t.Fatalf("%T cannot tell its directory", wrapped)
+			got := false
+			if inner := localStoreOf(wrapped); inner != nil {
+				if got, err = inner.isStoreDirectory(info); err != nil {
+					t.Fatal(err)
+				}
 			}
-			if got, err := asker.IsStoreDirectory(info); err != nil || got != tc.want {
-				t.Errorf("IsStoreDirectory() = %v, %v; want %v", got, err, tc.want)
+			if got != tc.want {
+				t.Errorf("isStoreDirectory() = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestStoreIdentity_NotExported: neither a store nor its encrypted wrapper
+// offers a caller a method that asks for the place of the objects or for the
+// store below the encryption.
+func TestStoreIdentity_NotExported(t *testing.T) {
+	store := openStores(t, t.TempDir(), 1)[0]
+	for name, v := range map[string]common.Storage{
+		"plain":   store,
+		"wrapped": common.NewEncryptedStorage(store, rotatedFactory("first")),
+	} {
+		for _, method := range []string{"IsStoreDirectory", "IsStoreInside"} {
+			if _, ok := reflect.TypeOf(v).MethodByName(method); ok {
+				t.Errorf("%s store: %s is exported", name, method)
+			}
+		}
 	}
 }
