@@ -46,6 +46,10 @@ var storedDirs = []string{
 	"backup/pkg/repo/testdata/golden",
 }
 
+// errLinked refuses recorded data that is somewhere else: it can change there,
+// and TestConformanceUpgrade skips a release that is no real directory.
+var errLinked = errors.New("is a link or a special file, not the data itself")
+
 // errMissingTags refuses to take an incomplete list of releases for a complete
 // one.
 var errMissingTags = errors.New("the release tags are incomplete")
@@ -204,8 +208,9 @@ func isRestoreCommit(root, release, version string) (bool, error) {
 
 // CheckUpgradeUnchanged refuses, under the freeze, a change to the recorded
 // data of a release that the main branch has: a changed, removed or added file
-// in UpgradeDir or in one of storedDirs. The data of a new release can be
-// added, under a name of its own in the directory.
+// in UpgradeDir or in one of storedDirs, or a link in place of a file or a
+// directory. The data of a new release can be added, under a name of its own in
+// the directory.
 func CheckUpgradeUnchanged(root string) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -253,7 +258,7 @@ func checkUnchanged(root, commit, dir string) error {
 		if err != nil {
 			return fmt.Errorf("read %s on the main branch: %w", file, err)
 		}
-		now, err := os.ReadFile(filepath.Join(root, file)) // #nosec G304 -- a file the main branch names
+		now, err := readUnlinked(root, file)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s %w: %w", file, errUpgradeChanged, err))
 		} else if !bytes.Equal(was, now) {
@@ -276,4 +281,21 @@ func checkUnchanged(root, commit, dir string) error {
 		errs = append(errs, fmt.Errorf("walk %s: %w", dir, err))
 	}
 	return errors.Join(errs...)
+}
+
+// readUnlinked reads file, a slash-separated path below root. It refuses a link
+// at any place of that path.
+func readUnlinked(root, file string) ([]byte, error) {
+	name := ""
+	for part := range strings.SplitSeq(file, "/") {
+		name = path.Join(name, part)
+		info, err := os.Lstat(filepath.Join(root, name))
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() && !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%s %w", name, errLinked)
+		}
+	}
+	return os.ReadFile(filepath.Join(root, file)) // #nosec G304 -- a file the main branch names
 }
