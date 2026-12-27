@@ -193,6 +193,46 @@ func (c *RESTClient) Exists(ctx context.Context, key string) (bool, error) {
 	return resp.StatusCode == http.StatusOK, nil
 }
 
+// restListResponse is the listing answer of the REST server. The metadata of
+// an object is flat there, and "metadata" holds only the custom entries.
+type restListResponse struct {
+	Objects []struct {
+		Key         string            `json:"key"`
+		Size        int64             `json:"size"`
+		Modified    time.Time         `json:"modified"`
+		ETag        string            `json:"etag"`
+		ContentType string            `json:"content_type"`
+		Metadata    map[string]string `json:"metadata"`
+	} `json:"objects"`
+	CommonPrefixes []string `json:"common_prefixes"`
+	NextToken      string   `json:"next_token"`
+	Truncated      bool     `json:"truncated"`
+}
+
+// toListResult converts the answer to the common listing result.
+func (r *restListResponse) toListResult() *common.ListResult {
+	result := &common.ListResult{
+		Objects:        make([]*common.ObjectInfo, 0, len(r.Objects)),
+		CommonPrefixes: r.CommonPrefixes,
+		NextToken:      r.NextToken,
+		Truncated:      r.Truncated,
+	}
+	for i := range r.Objects {
+		obj := &r.Objects[i]
+		result.Objects = append(result.Objects, &common.ObjectInfo{
+			Key: obj.Key,
+			Metadata: &common.Metadata{
+				ContentType:  obj.ContentType,
+				Size:         obj.Size,
+				LastModified: obj.Modified,
+				ETag:         obj.ETag,
+				Custom:       obj.Metadata,
+			},
+		})
+	}
+	return result
+}
+
 // List lists objects with optional filters
 func (c *RESTClient) List(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	urlStr := fmt.Sprintf("%s/api/v1/objects", c.baseURL)
@@ -207,10 +247,10 @@ func (c *RESTClient) List(ctx context.Context, opts *common.ListOptions) (*commo
 			params.Set("delimiter", opts.Delimiter)
 		}
 		if opts.MaxResults > 0 {
-			params.Set("max_results", strconv.Itoa(opts.MaxResults))
+			params.Set("limit", strconv.Itoa(opts.MaxResults))
 		}
 		if opts.ContinueFrom != "" {
-			params.Set("continue_from", opts.ContinueFrom)
+			params.Set("token", opts.ContinueFrom)
 		}
 	}
 
@@ -237,12 +277,12 @@ func (c *RESTClient) List(ctx context.Context, opts *common.ListOptions) (*commo
 		return nil, fmt.Errorf("%w %d", ErrServerError, resp.StatusCode)
 	}
 
-	var result common.ListResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	var page restListResponse
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		return nil, err
 	}
 
-	return &result, nil
+	return page.toListResult(), nil
 }
 
 // GetMetadata retrieves object metadata
