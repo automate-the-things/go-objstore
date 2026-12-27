@@ -14,7 +14,9 @@
 package rest
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -24,43 +26,12 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-const (
-	openAPIFile = "../../../api/openapi/objstore.yaml"
+const openAPIFile = "../../../api/openapi/objstore.yaml"
 
-	// apiPrefix is the versioned base path. The document names it as a server
-	// URL, so its paths do not repeat it.
-	apiPrefix = "/api/v1"
-)
-
-// Reasons why a served route is not an operation of its own in the document.
-const (
-	reasonAlias   = "unversioned alias of the /api/v1 route, kept for older clients"
-	reasonSwagger = "serves the documentation itself, not part of the API"
-)
-
-// undocumentedRoutes are the served routes the document leaves out on purpose.
+// undocumentedRoutes are the served routes the document leaves out on purpose,
+// each with the reason.
 var undocumentedRoutes = map[operation]string{
-	{http.MethodGet, "/swagger/*any"}: reasonSwagger,
-
-	{http.MethodGet, "/metadata/*key"}:               reasonAlias,
-	{http.MethodPut, "/metadata/*key"}:               reasonAlias,
-	{http.MethodHead, "/exists/*key"}:                reasonAlias,
-	{http.MethodGet, "/objects"}:                     reasonAlias,
-	{http.MethodPut, "/objects/*key"}:                reasonAlias,
-	{http.MethodGet, "/objects/*key"}:                reasonAlias,
-	{http.MethodDelete, "/objects/*key"}:             reasonAlias,
-	{http.MethodHead, "/objects/*key"}:               reasonAlias,
-	{http.MethodPost, "/archive"}:                    reasonAlias,
-	{http.MethodGet, "/policies"}:                    reasonAlias,
-	{http.MethodPost, "/policies"}:                   reasonAlias,
-	{http.MethodDelete, "/policies/*id"}:             reasonAlias,
-	{http.MethodPost, "/policies/apply"}:             reasonAlias,
-	{http.MethodPost, "/replication/policies"}:       reasonAlias,
-	{http.MethodGet, "/replication/policies"}:        reasonAlias,
-	{http.MethodGet, "/replication/policies/*id"}:    reasonAlias,
-	{http.MethodDelete, "/replication/policies/*id"}: reasonAlias,
-	{http.MethodPost, "/replication/trigger"}:        reasonAlias,
-	{http.MethodGet, "/replication/status/*id"}:      reasonAlias,
+	{http.MethodGet, "/swagger/*any"}: "serves the documentation itself, not part of the API",
 }
 
 // operation is one HTTP method on one path.
@@ -133,18 +104,24 @@ func TestOpenAPIMismatchIsReported(t *testing.T) {
 	}
 }
 
-// documentedOperations reads the operations of the OpenAPI document.
-func documentedOperations(t *testing.T) []operation {
-	t.Helper()
-	data, err := os.ReadFile(openAPIFile)
-	if err != nil {
-		t.Fatalf("read the OpenAPI document: %v", err)
-	}
+// openAPIServers is the list of servers that a document, a path or an operation
+// can have. The nearest one counts.
+type openAPIServers struct {
+	Servers []struct {
+		URL string `yaml:"url"`
+	} `yaml:"servers"`
+}
+
+// documentedOperations returns the operations of an OpenAPI document, once for
+// each server that offers it. The paths start with the path of the server.
+func documentedOperations(data []byte) ([]operation, error) {
 	var doc struct {
+		openAPIServers `yaml:",inline"`
+
 		Paths map[string]map[string]yaml.Node `yaml:"paths"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("parse %s: %v", openAPIFile, err)
+		return nil, err
 	}
 
 	// A path item also holds keys that are not methods, such as parameters.
@@ -154,16 +131,72 @@ func documentedOperations(t *testing.T) []operation {
 	}
 	var ops []operation
 	for path, item := range doc.Paths {
-		for key := range item {
-			if method := strings.ToUpper(key); slices.Contains(methods, method) {
-				ops = append(ops, operation{method, path})
+		servers := doc.openAPIServers
+		if own, ok := item["servers"]; ok {
+			if err := own.Decode(&servers.Servers); err != nil {
+				return nil, fmt.Errorf("%s: %w", path, err)
+			}
+		}
+		for key, node := range item {
+			method := strings.ToUpper(key)
+			if !slices.Contains(methods, method) {
+				continue
+			}
+			at := servers
+			if err := node.Decode(&at); err != nil {
+				return nil, fmt.Errorf("%s %s: %w", method, path, err)
+			}
+			for _, server := range at.Servers {
+				base, err := url.Parse(server.URL)
+				if err != nil {
+					return nil, fmt.Errorf("%s %s: %w", method, path, err)
+				}
+				ops = append(ops, operation{method, strings.TrimSuffix(base.Path, "/") + path})
 			}
 		}
 	}
-	if len(ops) == 0 {
-		t.Fatalf("%s documents no operation", openAPIFile)
+	return ops, nil
+}
+
+// TestOpenAPIEffectivePaths covers the servers of the document, of a path and
+// of an operation.
+func TestOpenAPIEffectivePaths(t *testing.T) {
+	const doc = `
+servers:
+  - url: http://localhost:8080
+  - url: http://localhost:8080/api/v1
+paths:
+  /objects:
+    parameters: []
+    get: {}
+    put:
+      servers: [{url: /api/v2/}]
+  /health:
+    servers: [{url: "http://localhost:8080/"}]
+    get: {}
+`
+	got, err := documentedOperations([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return ops
+	want := []operation{
+		{http.MethodGet, "/objects"},
+		{http.MethodGet, "/api/v1/objects"},
+		{http.MethodPut, "/api/v2/objects"},
+		{http.MethodGet, "/health"},
+	}
+	if undocumented, unserved := compareOperations(want, got); len(got) != len(want) || len(undocumented)+len(unserved) != 0 {
+		t.Errorf("got %q, want %q", got, want)
+	}
+
+	// Without its own server the root-only path is offered under /api/v1 too.
+	got, err = documentedOperations([]byte(strings.Replace(doc, `    servers: [{url: "http://localhost:8080/"}]`, "", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, unserved := compareOperations(want, got); !slices.Equal(unserved, []string{"GET /api/v1/health"}) {
+		t.Errorf("unserved = %q, want GET /api/v1/health", unserved)
+	}
 }
 
 // TestOpenAPIMatchesRoutes compares the routes the server registers with the
@@ -175,23 +208,31 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 		routes[operation{r.Method, r.Path}] = true
 	}
 
-	for op, reason := range undocumentedRoutes {
+	for op := range undocumentedRoutes {
 		if !routes[op] {
 			t.Errorf("%s is in undocumentedRoutes but is not served; remove it from the list", op)
-		}
-		if reason == reasonAlias && !routes[operation{op.method, apiPrefix + op.path}] {
-			t.Errorf("%s is listed as an alias but %s%s is not served", op, apiPrefix, op.path)
 		}
 	}
 
 	var served []operation
 	for op := range routes {
 		if _, listed := undocumentedRoutes[op]; !listed {
-			served = append(served, operation{op.method, strings.TrimPrefix(op.path, apiPrefix)})
+			served = append(served, op)
 		}
 	}
 
-	undocumented, unserved := compareOperations(served, documentedOperations(t))
+	data, err := os.ReadFile(openAPIFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documented, err := documentedOperations(data)
+	if err != nil {
+		t.Fatalf("%s: %v", openAPIFile, err)
+	}
+	if len(documented) == 0 {
+		t.Fatalf("%s documents no operation", openAPIFile)
+	}
+	undocumented, unserved := compareOperations(served, documented)
 	for _, op := range undocumented {
 		t.Errorf("%s is served but is not in %s", op, openAPIFile)
 	}
