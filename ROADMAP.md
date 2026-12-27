@@ -59,6 +59,6 @@ None.
 
 ## Dependencies
 
-- Upstream: go-enclave v0.11.1-alpha and Go 1.27.4 adopted; go-enclave v0.13.5-alpha to adopt ([#334](../../issues/334)).
+- Upstream: go-enclave v0.13.25-alpha and Go 1.27.5 adopted ([#334](../../issues/334)).
 - Downstream: go-xkms, go-trusted-ca, go-quicbaas and go-qrdb consume this library; go-qrdb waits on **qrdb-storage-provider**.
 - Standards watch: none pinned.
