@@ -50,7 +50,7 @@ var (
 )
 
 // Register adds a function that returns the holder of a value, or nil for a
-// value it does not know. Packages call it when they are initialised.
+// value it does not know. Packages call it when they are initialized.
 func Register[P any](find func(v any) Holder[P]) {
 	mutex.Lock()
 	defer mutex.Unlock()
