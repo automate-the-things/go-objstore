@@ -266,6 +266,10 @@ func (m *Memory) DeleteIfUnmodified(ctx context.Context, key string, lastModifie
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	// The wait for the lock does not end with ctx, so ctx may have ended in it.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	obj, exists := m.objects[key]
 	if !exists {
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)

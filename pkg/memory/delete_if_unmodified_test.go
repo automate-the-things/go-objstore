@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,5 +59,49 @@ func TestMemory_DeleteIfUnmodified(t *testing.T) {
 	}
 	if err := m.DeleteIfUnmodified(ctx, "a", seen.LastModified); !errors.Is(err, common.ErrKeyNotFound) {
 		t.Errorf("deleted: %v, want ErrKeyNotFound", err)
+	}
+}
+
+// checkedContext tells when its error was asked for the first time.
+type checkedContext struct {
+	context.Context
+	once    sync.Once
+	checked chan struct{}
+}
+
+func (c *checkedContext) Err() error {
+	err := c.Context.Err()
+	c.once.Do(func() { close(c.checked) })
+	return err
+}
+
+// TestMemory_DeleteIfUnmodified_CancelledInTheWait: a context that ends while
+// another operation holds the lock deletes nothing.
+func TestMemory_DeleteIfUnmodified_CancelledInTheWait(t *testing.T) {
+	m, ok := New().(*Memory)
+	if !ok {
+		t.Fatal("New() is not a *Memory")
+	}
+	if err := m.Put("a", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := m.GetMetadata(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := &checkedContext{Context: inner, checked: make(chan struct{})}
+	answer := make(chan error, 1)
+	m.mu.Lock()
+	go func() { answer <- m.DeleteIfUnmodified(ctx, "a", seen.LastModified) }()
+	<-ctx.checked
+	cancel()
+	m.mu.Unlock()
+	if err := <-answer; !errors.Is(err, context.Canceled) {
+		t.Errorf("DeleteIfUnmodified = %v, want context.Canceled", err)
+	}
+	if kept, err := m.Exists(t.Context(), "a"); err != nil || !kept {
+		t.Errorf("a exists = %v, %v, want it kept", kept, err)
 	}
 }
