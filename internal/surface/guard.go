@@ -39,7 +39,8 @@ type Freeze struct {
 // FreezeAt returns the freeze state of version. A version without the
 // pre-release identifier "alpha" is frozen. An alpha version that follows a
 // release of its own major version, such as 1.1.0-alpha, is frozen too:
-// nothing is removed inside a major version.
+// nothing is removed inside a major version. The owner decided this rule: see
+// question 1 in docs/plans/325.md.
 func FreezeAt(version string) (Freeze, error) {
 	m := semver.FindStringSubmatch(version)
 	if m == nil {
@@ -77,7 +78,9 @@ type Guard struct {
 }
 
 // Run records the current surface in the repository at root when update is
-// set, and otherwise compares it with the committed baseline.
+// set, and otherwise compares it with the committed baseline. Under the freeze
+// both compare it also with the baseline of the main branch, so a change that
+// edits the code and the baseline together is still refused.
 func (g Guard) Run(root string, update bool) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -95,13 +98,17 @@ func (g Guard) Run(root string, update bool) error {
 
 func (g Guard) check(root, version string, freeze Freeze) error {
 	d, err := g.compare(root)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
+	}
+	if freeze.Frozen {
+		if err := g.checkFrozen(root, version, freeze, d); err != nil {
+			return err
+		}
+	}
+	switch {
 	case d.Empty():
 		return nil
-	case d.Incompatible() && freeze.Frozen:
-		return g.refusal(d, version, freeze)
 	case d.Incompatible():
 		return fmt.Errorf("the %s %w:\n%s"+
 			"undo it or, if it is intended, run `make surface-update` to record it in %s",
@@ -120,17 +127,41 @@ func (g Guard) record(root, version string, freeze Freeze) error {
 		if err != nil {
 			return fmt.Errorf("version %s is frozen, and the baseline cannot be compared: %w", version, err)
 		}
-		if d.Incompatible() {
-			return g.refusal(d, version, freeze)
+		if err := g.checkFrozen(root, version, freeze, d); err != nil {
+			return err
 		}
 	}
 	return os.WriteFile(filepath.Join(root, g.File), g.Current, 0o600)
 }
 
-func (g Guard) refusal(d Difference, version string, freeze Freeze) error {
-	return fmt.Errorf("the %s %w, and version %s is frozen:\n%s"+
+// checkFrozen refuses an incompatible change from the committed baseline,
+// which is the difference d, or from the trusted one.
+func (g Guard) checkFrozen(root, version string, freeze Freeze, d Difference) error {
+	if d.Incompatible() {
+		return g.refusal(d, g.File, version, freeze)
+	}
+	trusted, commit, err := trustedBaseline(root, g.File)
+	if err != nil {
+		return fmt.Errorf("version %s is frozen, and %s has %w", version, g.File, err)
+	}
+	if trusted == nil {
+		return nil // a new surface
+	}
+	from := fmt.Sprintf("%s at commit %s of the main branch", g.File, commit)
+	d, err = g.Compare(trusted)
+	if err != nil {
+		return fmt.Errorf("%s: %w", from, err)
+	}
+	if d.Incompatible() {
+		return g.refusal(d, from, version, freeze)
+	}
+	return nil
+}
+
+func (g Guard) refusal(d Difference, from, version string, freeze Freeze) error {
+	return fmt.Errorf("the %s %w from %s, and version %s is frozen:\n%s"+
 		"undo it: %s can record it only from version %s on",
-		g.What, errIncompatible, version, d, g.File, freeze.Next)
+		g.What, errIncompatible, from, version, d, g.File, freeze.Next)
 }
 
 func (g Guard) compare(root string) (Difference, error) {

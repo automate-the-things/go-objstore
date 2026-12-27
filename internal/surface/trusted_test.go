@@ -1,0 +1,159 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// commitAll commits the whole tree at root, and makes the commit the main
+// branch of origin when main is set.
+func commitAll(t *testing.T, root string, main bool) {
+	t.Helper()
+	commands := [][]string{
+		{"init", "--quiet"},
+		{"add", "--all"},
+		{
+			"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
+			"-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "--message=t",
+		},
+	}
+	if main {
+		commands = append(commands, []string{"update-ref", trustedRef, "HEAD"})
+	}
+	for _, args := range commands {
+		if _, err := git(root, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestTrustedBaseline edits the baseline in the working tree, as a pull
+// request does that changes the code and the baseline together.
+func TestTrustedBaseline(t *testing.T) {
+	const run, stop, wait = "m/p.Run func()\n", "m/p.Stop func()\n", "m/p.Wait func()\n"
+	for _, tc := range []struct {
+		name, version string
+		// trusted is the baseline on the main branch, and edited the one in the
+		// tree, which is also the current surface.
+		trusted, edited string
+		want            string
+	}{
+		{"frozen, removed in both", "1.0.0", run + stop, run, "m/p.Stop"},
+		{"frozen, changed in both", "1.0.0", run, "m/p.Run func(int)\n", "m/p.Run func(int)"},
+		{"frozen, added in both", "1.0.0", run, run + stop, ""},
+		{"frozen, new surface", "1.0.0", "", run, ""},
+		{"frozen, damaged on main", "1.0.0", "m/p", run, "of the main branch: the last line has no end"},
+		{"alpha, removed in both", "1.0.0-alpha", run + stop, run, ""},
+	} {
+		for mode, update := range map[string]bool{"check": false, "update": true} {
+			t.Run(tc.name+", "+mode, func(t *testing.T) {
+				var trusted []byte
+				if tc.trusted != "" {
+					trusted = []byte(tc.trusted)
+				}
+				root := guardTree(t, tc.version, GoAPIFile, trusted)
+				writeFile(t, filepath.Join(root, GoAPIFile), tc.edited)
+				lines, err := parseLines(tc.edited)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = LineGuard("exported Go API", GoAPIFile, lines).Run(root, update)
+				if tc.want != "" {
+					wantErr(t, err, tc.want)
+				} else if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
+
+	same := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	t.Run("a commit of the branch is not trusted", func(t *testing.T) {
+		root := guardTree(t, "1.0.0", GoAPIFile, []byte(run+stop))
+		writeFile(t, filepath.Join(root, GoAPIFile), run)
+		commitAll(t, root, false)
+		wantErr(t, same.Run(root, false), "m/p.Stop")
+	})
+	t.Run("main moved on", func(t *testing.T) {
+		root := guardTree(t, "1.0.0", GoAPIFile, []byte(run))
+		if _, err := git(root, "branch", "row"); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(root, GoAPIFile), run+wait)
+		commitAll(t, root, true)
+		if _, err := git(root, "checkout", "--quiet", "row"); err != nil {
+			t.Fatal(err)
+		}
+		if err := same.Run(root, false); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("in a git hook", func(t *testing.T) {
+		root := guardTree(t, "1.0.0", GoAPIFile, []byte(run))
+		t.Setenv("GIT_DIR", filepath.Join(root, "none"))
+		if err := same.Run(root, false); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// TestTrustedBaselineWithoutHistory proves that a frozen guard never passes
+// because it cannot see the main branch.
+func TestTrustedBaselineWithoutHistory(t *testing.T) {
+	const run = "m/p.Run func()\n"
+	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	for _, tc := range []struct {
+		name    string
+		destroy func(t *testing.T, root string)
+	}{
+		{"no repository", func(t *testing.T, root string) {
+			t.Helper()
+			if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"no main branch", func(t *testing.T, root string) {
+			t.Helper()
+			if _, err := git(root, "update-ref", "-d", trustedRef); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"no common commit", func(t *testing.T, root string) {
+			t.Helper()
+			if _, err := git(root, "checkout", "--quiet", "--orphan", "other"); err != nil {
+				t.Fatal(err)
+			}
+			// The same tree in the same second would be the same commit.
+			writeFile(t, filepath.Join(root, "other"), "")
+			commitAll(t, root, false)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := guardTree(t, "1.0.0", GoAPIFile, []byte(run))
+			tc.destroy(t, root)
+			for _, update := range []bool{false, true} {
+				err := guard.Run(root, update)
+				wantErr(t, err, "git fetch origin")
+				wantErr(t, err, "fetch-depth: 0")
+			}
+			writeFile(t, filepath.Join(root, versionFile), "1.0.0-alpha\n")
+			if err := guard.Run(root, false); err != nil {
+				t.Errorf("before the freeze: %v", err)
+			}
+		})
+	}
+}

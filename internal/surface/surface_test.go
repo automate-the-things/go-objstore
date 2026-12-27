@@ -113,6 +113,46 @@ func TestSurfacesListed(t *testing.T) {
 	}
 }
 
+// TestSDKsListed proves that every SDK needs its own entry.
+func TestSDKsListed(t *testing.T) {
+	dirs, err := fs.ReadDir(repoRoot(), sdkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, dir := range dirs {
+		if !dir.IsDir() {
+			continue
+		}
+		found++
+		name := sdkNamePrefix + dir.Name()
+		t.Run("no entry "+name, func(t *testing.T) {
+			l := mustLoad(t)
+			l.Surfaces = slices.DeleteFunc(l.Surfaces, func(s Surface) bool { return s.Name == name })
+			wantErr(t, CheckListed(l, repoRoot(), mustSpecRow(t)), sdkDir+"/"+dir.Name()+" has no entry named")
+		})
+	}
+	if found == 0 {
+		t.Fatalf("%s has no directory", sdkDir)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(s *Surface)
+		want   string
+	}{
+		{"no directory", func(s *Surface) { s.Name = "sdk-cobol" }, `"sdk-cobol": an SDK's name`},
+		{"source of another SDK", func(s *Surface) { s.VersionSource = Source{File: "api/sdks/go/version.go", Constant: "Version"} }, "not in the SDK's directory " + sdkDir + "/ruby"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := mustLoad(t)
+			i := slices.IndexFunc(l.Surfaces, func(s Surface) bool { return s.Name == "sdk-ruby" })
+			tc.change(&l.Surfaces[i])
+			wantErr(t, CheckListed(l, repoRoot(), mustSpecRow(t)), tc.want)
+		})
+	}
+}
+
 func TestSurfaceVersions(t *testing.T) {
 	version := mustVersion(t)
 	if err := CheckVersions(mustLoad(t), repoRoot(), version); err != nil {

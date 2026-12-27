@@ -69,6 +69,7 @@ The tests in `internal/surface` run with the unit tests. They fail when:
 
 - a version source does not exist or cannot be read;
 - the SPEC row names a surface that has no entry, or an entry names a surface that the row does not;
+- a directory in `api/sdks` has no `sdk-<directory>` entry, or an SDK entry reads its version from outside its directory;
 - the OpenAPI document or an SDK has a version other than the release version.
 
 To change the release version, edit `VERSION` and run `make version-sync`. `make version-check` verifies the result.
@@ -79,8 +80,9 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 
 | Surface | Baseline in `api/surface` | Test |
 |---|---|---|
-| Exported Go API | `go-api.txt` | `TestGoAPI` in `internal/surface` |
+| Exported Go API, with the generated code in `api/proto` | `go-api.txt` | `TestGoAPI` in `internal/surface` |
 | gRPC contract | `objstore.protoset` | `TestProto` in `internal/surface` |
+| Source of the gRPC contract, `api/proto/objstore.proto` | `objstore.proto.sha256` | `TestProto` in `internal/surface` |
 | MCP tools: names, arguments, types, allowed values | `mcp-tools.txt` | `TestMCPTools` in `internal/surface` |
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
 | `objstore` command: commands, arguments, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
@@ -89,11 +91,18 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 
 Run `make surface-update` to record a change, and commit the baselines in the same pull request, so the change shows in review. Under the freeze the target records additions only. It refuses an incompatible change, and also a baseline that is missing or damaged, because it cannot compare it.
 
+Under the freeze a guard also compares the code with the baseline at the merge base of the branch and `origin/main`. A pull request that changes the code and its baseline together is therefore refused too. A guard that cannot read that commit fails and says what to fetch; a workflow needs `fetch-depth: 0`. Before the freeze the guards do not read the history.
+
+After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test.
+
+A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. In `api/proto` a method added to a generated interface is an addition, because every new RPC adds one.
+
 The guards do not see:
 
 - the output of the `objstore` command, and values that a flag accepts;
 - the results of the MCP tools;
-- a baseline edited by hand: only review stops that.
+- a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that;
+- a change that also moves `VERSION` back to a version that is not frozen: only review stops that.
 
 ## Upgrade from an earlier release
 
@@ -101,6 +110,6 @@ The guards do not see:
 
 After a release, run `make upgrade-data FROM=<tag or commit>` and commit the new directory. The target builds the server from the release's own source and `go.sum`. Never change a recorded directory to make the test pass.
 
-Under the freeze, `TestUpgradeData` in `internal/surface` fails when the previous release has no directory, if that release is frozen and has the same major version.
+Under the freeze, `TestUpgradeData` in `internal/surface` fails when the previous release has no directory, if it has the same major version. That release can be an alpha: `1.0.0-rc.1` after `1.0.0-alpha` needs the data of `1.0.0-alpha`.
 
 **No release has a directory yet, so the test is skipped.** The source of 0.9.0-alpha needs `go-enclave` v0.10.0-alpha, and the copy that the module proxy serves does not match the checksum in the release's `go.sum`.

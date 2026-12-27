@@ -26,8 +26,9 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/server/mcp"
 )
 
-// guardTree makes a repository with the version and one baseline. A nil
-// baseline makes no file.
+// guardTree makes a tree with the version and one baseline. A nil baseline
+// makes no file. With a frozen version the tree is also a git repository, whose
+// main branch has the same content.
 func guardTree(t *testing.T, version, file string, baseline []byte) string {
 	t.Helper()
 	root := t.TempDir()
@@ -41,6 +42,9 @@ func guardTree(t *testing.T, version, file string, baseline []byte) string {
 		if err := os.WriteFile(filepath.Join(root, file), baseline, 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if freeze, err := FreezeAt(version); err == nil && freeze.Frozen {
+		commitAll(t, root, true)
 	}
 	return root
 }
