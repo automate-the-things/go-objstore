@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 )
 
 // listStore answers every listing with one page.
@@ -143,6 +144,62 @@ func TestListObjectsV2(t *testing.T) {
 }
 
 // A listing states only what the store knows about an object.
+func TestListTokenMismatch(t *testing.T) {
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		if err := m.CreateBucket(t.Context(), "other"); err != nil {
+			t.Fatal(err)
+		}
+		srv := newServer(t, m, nil)
+		// The longest prefix and keys still give a token the server accepts.
+		dir := strings.Repeat(strings.Repeat("d", 199)+"/", 5)
+		for _, key := range []string{"p/1", "p/2", dir + "1", dir + "2"} {
+			put(t, store, key, "body", nil)
+		}
+		first := func(query string) string {
+			t.Helper()
+			got := listPage(t, srv.do(t, "GET", "/bucket?list-type=2&max-keys=1"+query, ""))
+			if got.NextToken == "" {
+				t.Fatalf("%q: no token", query)
+			}
+			return got.NextToken
+		}
+		next := func(target, token string) response {
+			return srv.do(t, "GET", target+"&continuation-token="+url.QueryEscape(token), "")
+		}
+
+		token := first("&prefix=p/&delimiter=/")
+		good := listPage(t, next("/bucket?list-type=2&prefix=p/&delimiter=/", token))
+		if good.entries() != "p/2" || good.Token != token {
+			t.Errorf("second page = %+v", good)
+		}
+		if got := listPage(t, next("/bucket?list-type=2&prefix="+dir, first("&prefix="+dir))); got.entries() != dir+"2" {
+			t.Errorf("second page of a long prefix = %q", got.entries())
+		}
+
+		scope := listScope("bucket", "p/", "/")
+		for name, tc := range map[string][2]string{
+			"bucket":        {"/other?list-type=2&prefix=p/&delimiter=/", token},
+			"prefix":        {"/bucket?list-type=2&prefix=p&delimiter=/", token},
+			"no prefix":     {"/bucket?list-type=2&delimiter=/", token},
+			"delimiter":     {"/bucket?list-type=2&prefix=p/&delimiter=1", token},
+			"no delimiter":  {"/bucket?list-type=2&prefix=p/", token},
+			"empty":         {"/bucket?list-type=2&prefix=p/&delimiter=/", ""},
+			"not base64url": {"/bucket?list-type=2&prefix=p/&delimiter=/", "%" + token},
+			"store's own":   {"/bucket?list-type=2&prefix=p/&delimiter=/", "p/1"},
+			"cut short":     {"/bucket?list-type=2&prefix=p/&delimiter=/", token[:20]},
+			"nothing after": {"/bucket?list-type=2&prefix=p/&delimiter=/", wrapListToken(scope, "")},
+			"too long": {"/bucket?list-type=2&prefix=p/&delimiter=/",
+				wrapListToken(scope, strings.Repeat("k", server.MaxContinueTokenLength))},
+			"no keys wanted": {"/bucket?list-type=2&max-keys=0", token},
+		} {
+			t.Run(name, func(t *testing.T) {
+				next(tc[0], tc[1]).wantError(t, 400, "InvalidArgument")
+			})
+		}
+	})
+}
+
 func TestListObjectDetails(t *testing.T) {
 	written := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 	store := &fakeStore{Storage: &listStore{page: common.ListResult{Objects: []*common.ObjectInfo{
