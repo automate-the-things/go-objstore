@@ -65,7 +65,9 @@ type Config struct {
 	// sigv4.Verifier.
 	TLSTerminated bool
 
-	// MaxUploadSize is the largest object accepted, in bytes.
+	// MaxUploadSize is the largest body accepted, in bytes: that of an object,
+	// or that of one part of an upload. An object made of parts can be larger,
+	// since common.MultipartUploader does not tell the sizes at completion.
 	MaxUploadSize int64
 
 	// Now is the clock; nil means time.Now.
@@ -183,16 +185,18 @@ func (h *Handler) serve(req *request) error {
 		return h.listBuckets(req)
 	case callCreateBucket:
 		err := h.createBucket(req)
-		h.auditBucket(req, auditlog.EventBucketCreated, http.StatusOK, err)
+		h.auditCall(req, auditlog.EventBucketCreated, http.StatusOK, err)
 		return err
 	case callHeadBucket:
 		return h.headBucket(req)
 	case callDeleteBucket:
 		err := h.deleteBucket(req)
-		h.auditBucket(req, auditlog.EventBucketDeleted, http.StatusNoContent, err)
+		h.auditCall(req, auditlog.EventBucketDeleted, http.StatusNoContent, err)
 		return err
 	case callListObjects:
 		return h.listObjects(req)
+	case callListMultipartUploads:
+		return h.listUploads(req)
 	case callBadMethod:
 		return errMethodNotAllowed
 	default:
@@ -214,12 +218,31 @@ func (h *Handler) serveObject(req *request) error {
 		if err == nil {
 			err = h.putObject(req)
 		}
-		h.auditPut(req, err)
+		h.auditPut(req, req.length, err)
 	case callDeleteObject:
 		if err == nil {
 			err = h.deleteObject(req)
 		}
 		h.auditDelete(req, err)
+	case callCreateMultipartUpload:
+		if err == nil {
+			err = h.createUpload(req)
+		}
+	case callUploadPart:
+		if err == nil {
+			err = h.uploadPart(req)
+		}
+	case callCompleteMultipartUpload:
+		var size int64
+		if err == nil {
+			size, err = h.completeUpload(req)
+		}
+		h.auditPut(req, size, err)
+	case callAbortMultipartUpload:
+		if err == nil {
+			err = h.abortUpload(req)
+		}
+		h.auditCall(req, eventUploadAborted, http.StatusNoContent, err)
 	case callBadMethod:
 		if err == nil {
 			err = errMethodNotAllowed
@@ -266,9 +289,8 @@ func (h *Handler) auditRead(req *request, err error) {
 }
 
 // auditPut records the size of the object, or 0 when nothing was stored.
-func (h *Handler) auditPut(req *request, err error) {
+func (h *Handler) auditPut(req *request, size int64, err error) {
 	ctx := req.r.Context()
-	size := req.length
 	if err != nil {
 		size = 0
 	}
@@ -282,17 +304,18 @@ func (h *Handler) auditDelete(req *request, err error) {
 		req.bucket, req.key, clientIP(req.r), middleware.GetRequestIDFromContext(ctx), 0, auditResult(err), err)
 }
 
-// auditBucket records the creation or removal of a bucket. status is that of
-// a success.
-func (h *Handler) auditBucket(req *request, event auditlog.EventType, status int, err error) {
+// auditCall records a call that auditlog.AuditLogger has no method for. status
+// is that of a success.
+func (h *Handler) auditCall(req *request, event auditlog.EventType, status int, err error) {
 	ctx := req.r.Context()
 	entry := &auditlog.AuditEvent{
 		Timestamp:  h.now(),
 		EventType:  event,
 		UserID:     req.principal.ID,
 		Principal:  req.principal.Name,
-		Resource:   req.bucket,
+		Resource:   req.resource(),
 		Bucket:     req.bucket,
+		Key:        req.key,
 		Action:     string(req.call),
 		Result:     auditResult(err),
 		IPAddress:  clientIP(req.r),
