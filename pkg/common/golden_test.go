@@ -45,10 +45,10 @@ const (
 
 var errGoldenUnknownKey = errors.New("golden test: unknown key ID")
 
-// goldenEncrypter is a deterministic AES-256-GCM encrypter. The key is the
-// SHA-256 of the key ID and the nonce is taken from the SHA-256 of the
-// plaintext, so the same text always gives the same bytes. It protects
-// nothing and exists only for the golden files.
+// goldenEncrypter is an AES-256-GCM encrypter whose key is the SHA-256 of
+// the key ID. The random nonce is in front of the ciphertext, and the
+// construction is one that GODEBUG=fips140=only allows. It protects nothing
+// and exists only for the golden files.
 type goldenEncrypter struct{ keyID string }
 
 func (e goldenEncrypter) aead() (cipher.AEAD, error) {
@@ -57,7 +57,7 @@ func (e goldenEncrypter) aead() (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
-	return cipher.NewGCM(block)
+	return cipher.NewGCMWithRandomNonce(block)
 }
 
 func (e goldenEncrypter) Encrypt(_ context.Context, plaintext io.Reader) (io.ReadCloser, error) {
@@ -69,9 +69,7 @@ func (e goldenEncrypter) Encrypt(_ context.Context, plaintext io.Reader) (io.Rea
 	if err != nil {
 		return nil, err
 	}
-	sum := sha256.Sum256(plain)
-	nonce := sum[:aead.NonceSize()]
-	return io.NopCloser(bytes.NewReader(aead.Seal(bytes.Clone(nonce), nonce, plain, nil))), nil
+	return io.NopCloser(bytes.NewReader(aead.Seal(nil, nil, plain, nil))), nil
 }
 
 func (e goldenEncrypter) Decrypt(_ context.Context, ciphertext io.Reader) (io.ReadCloser, error) {
@@ -83,10 +81,7 @@ func (e goldenEncrypter) Decrypt(_ context.Context, ciphertext io.Reader) (io.Re
 	if err != nil {
 		return nil, err
 	}
-	if len(sealed) < aead.NonceSize() {
-		return nil, io.ErrUnexpectedEOF
-	}
-	plain, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
+	plain, err := aead.Open(nil, nil, sealed, nil)
 	if err != nil {
 		return nil, err
 	}
