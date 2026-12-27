@@ -720,13 +720,12 @@ type metadataReader interface {
 }
 
 const (
-	// atRestPrefix starts the custom entries that describe how this store
-	// encrypts its files. They say nothing about the bytes a reader gets.
-	atRestPrefix = "at_rest_encryption_"
-	// atRestAlgorithm and atRestKeyID name the algorithm and the key a file is
-	// encrypted with.
-	atRestAlgorithm = atRestPrefix + "algorithm"
-	atRestKeyID     = atRestPrefix + "key_id"
+	// atRestAlgorithm and atRestKeyID are the custom entries that name the
+	// algorithm and the key this store encrypts a file with. They say nothing
+	// about the bytes a reader gets. Another entry that starts like them belongs
+	// to the user.
+	atRestAlgorithm = "at_rest_encryption_algorithm"
+	atRestKeyID     = "at_rest_encryption_key_id"
 	// encryptionPrefix starts the custom entries of common.NewEncryptedStorage,
 	// which finds them by their exact names.
 	encryptionPrefix = "encryption_"
@@ -736,8 +735,8 @@ const (
 )
 
 // archivedMetadata returns the part of an object's metadata that goes with its
-// archived copy. The at-rest entries stay out: the copy is sent decrypted, and
-// the destination records its own.
+// archived copy. The two at-rest entries stay out: the copy is sent decrypted,
+// and the destination records its own.
 func archivedMetadata(metadata *common.Metadata) *common.Metadata {
 	archived := &common.Metadata{
 		ContentType:     metadata.ContentType,
@@ -745,7 +744,7 @@ func archivedMetadata(metadata *common.Metadata) *common.Metadata {
 		Custom:          make(map[string]string, len(metadata.Custom)),
 	}
 	for name, value := range metadata.Custom {
-		if !strings.HasPrefix(name, atRestPrefix) {
+		if name != atRestAlgorithm && name != atRestKeyID {
 			archived.Custom[name] = value
 		}
 	}
@@ -916,7 +915,7 @@ func (l *Local) makeArchiveID(root *os.Root) (string, error) {
 	if err := root.Rename(staged, archiveIDName); err != nil {
 		return "", errors.Join(err, root.Remove(staged))
 	}
-	return id, syncDir(root, ".")
+	return id, syncRenamed(root, archiveIDName)
 }
 
 // archiveRevision archives the revision of key last modified at judged. The

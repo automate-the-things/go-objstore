@@ -464,14 +464,14 @@ func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
 	}
 }
 
-// Rename replaces dst with src and syncs the directory of dst, so the change
-// survives a crash. When only the sync fails, dst is already replaced.
+// Rename replaces dst with src and flushes the rename, so the change survives a
+// crash. When only the sync fails, dst is already replaced.
 func (lfs *localFileSystem) Rename(src, dst string) error {
 	name := rootName(dst)
 	if err := lfs.root.Rename(rootName(src), name); err != nil {
 		return err
 	}
-	return syncDir(lfs.root, filepath.Dir(name))
+	return syncRenamed(lfs.root, name)
 }
 
 // localFile wraps os.File to implement common.LifecycleFile
@@ -768,7 +768,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err := l.replaceMetadata(ctx, root, key, metadata); err != nil {
 		return err
 	}
-	return syncDir(root, filepath.Dir(rootName(key)))
+	return syncRenamed(root, rootName(key)+metadataSuffix)
 }
 
 // replaceMetadata stages the sidecar of an existing object and renames it
@@ -1401,7 +1401,7 @@ func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName st
 // for publishBoth only, so lifecycle expiry and every other writer of key, in
 // this process or another, see the object either as it was or as it is now. No
 // fsync runs under them: the files were flushed when they were staged, and the
-// directory is flushed after the release.
+// renames are flushed after the release.
 func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) error {
 	if l.afterStage != nil {
 		l.afterStage(key)
@@ -1416,7 +1416,7 @@ func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, 
 	if err != nil {
 		return err
 	}
-	return syncDir(root, filepath.Dir(rootName(key)))
+	return syncRenamed(root, rootName(key), rootName(key)+metadataSuffix)
 }
 
 // publishLocked is the part of publishStaged under the locks. The caller holds
@@ -1746,7 +1746,7 @@ func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io
 		_ = root.Remove(tmpName)
 		return err
 	}
-	return syncDir(root, filepath.Dir(name))
+	return syncRenamed(root, name)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1902,25 +1902,6 @@ func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, m
 	}
 	staged = true
 	return tmpName, nil
-}
-
-// syncDir flushes the directory dir, so a rename into it is durable on the
-// inode level.
-func syncDir(root *os.Root, dir string) error {
-	d, err := root.Open(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		// A concurrent delete removed the renamed file and pruned the now
-		// empty directory; there is nothing left to make durable.
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
-		return err
-	}
-	return d.Close()
 }
 
 // formatBytes formats a byte count as a human-readable string
