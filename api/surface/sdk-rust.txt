@@ -103,7 +103,15 @@ error.Error implements From<&str>
 error.Error implements From<String>
 error.Error implements From<h3::error::ConnectionError>
 error.Error implements From<h3::error::StreamError>
+error.Error implements From<quinn::ConnectionError>
+error.Error implements From<quinn::ReadError>
+error.Error implements From<quinn::WriteError>
+error.Error implements From<reqwest::Error>
+error.Error implements From<serde_json::Error>
+error.Error implements From<std::io::Error>
 error.Error implements From<tonic::Status>
+error.Error implements From<tonic::transport::Error>
+error.Error implements From<url::ParseError>
 error.Error.AlreadyExists required-variant (String)
 error.Error.Configuration required-variant (String)
 error.Error.Forbidden required-variant (String)
