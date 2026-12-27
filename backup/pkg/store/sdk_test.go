@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 )
@@ -53,6 +54,72 @@ func TestSDKListStuck(t *testing.T) {
 
 // TestExportedNames keeps the package to its storage seam: a helper of the
 // commands belongs in an internal package.
+// silentClient answers nothing: each request waits for its context to end.
+type silentClient struct {
+	objstore.Client
+	// has is the answer of Exists, if it is to answer.
+	has *bool
+}
+
+func (c silentClient) Put(ctx context.Context, _ string, _ []byte, _ *objstore.Metadata) (*objstore.PutResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (c silentClient) Get(ctx context.Context, _ string) (*objstore.GetResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (c silentClient) List(ctx context.Context, _ *objstore.ListOptions) (*objstore.ListResult, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func (c silentClient) Exists(ctx context.Context, _ string) (bool, error) {
+	if c.has != nil {
+		return *c.has, nil
+	}
+	<-ctx.Done()
+	return false, ctx.Err()
+}
+
+func (c silentClient) Delete(ctx context.Context, _ string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestSDKRequestTimeout(t *testing.T) {
+	t.Parallel()
+	// The outer deadline ends a request the timeout does not.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	has := false
+	for name, tt := range map[string]struct {
+		c    silentClient
+		call func(s *SDK) error
+	}{
+		"get":        {call: func(s *SDK) error { _, err := s.Get(ctx, "a"); return err }},
+		"list":       {call: func(s *SDK) error { _, err := s.List(ctx, "a"); return err }},
+		"exists":     {call: func(s *SDK) error { _, err := s.Exists(ctx, "a"); return err }},
+		"remove":     {call: func(s *SDK) error { return s.Remove(ctx, "a") }},
+		"put":        {c: silentClient{has: &has}, call: func(s *SDK) error { return s.Put(ctx, "a", nil) }},
+		"put exists": {call: func(s *SDK) error { return s.Put(ctx, "a", nil) }},
+	} {
+		s, err := NewSDK(tt.c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = tt.call(s.WithRequestTimeout(time.Millisecond))
+		if !errors.Is(err, ErrBackend) || !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s = %v, want ErrBackend from a timeout", name, err)
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("%s waited for the caller's deadline", name)
+		}
+	}
+}
+
 func TestExportedNames(t *testing.T) {
 	t.Parallel()
 	files, err := filepath.Glob("*.go")
@@ -108,7 +175,7 @@ func TestExportedNames(t *testing.T) {
 		"Memory", "Memory.Delete", "Memory.Each", "Memory.Exists", "Memory.Get", "Memory.List", "Memory.Put",
 		"Memory.Remove", "Memory.Replace",
 		"NewMemory", "NewSDK", "PruneStore",
-		"SDK", "SDK.Exists", "SDK.Get", "SDK.List", "SDK.Put", "SDK.Remove",
+		"SDK", "SDK.Exists", "SDK.Get", "SDK.List", "SDK.Put", "SDK.Remove", "SDK.WithRequestTimeout",
 		"Store",
 	}
 	if !slices.Equal(got, want) {

@@ -37,6 +37,9 @@ type grpcStore struct {
 	// stuckDir is a prefix whose listing says there is more to come, with
 	// stuckToken as the token of every page.
 	stuckDir, stuckToken string
+
+	// silentDir is a prefix whose objects the server never sends.
+	silentDir string
 }
 
 // GetPolicies filters by exact prefix, as the server does.
@@ -91,6 +94,10 @@ func (s *grpcStore) Put(_ context.Context, req *objstorepb.PutRequest) (*objstor
 }
 
 func (s *grpcStore) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_GetServer) error {
+	if s.silentDir != "" && strings.HasPrefix(req.GetKey(), s.silentDir) {
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	}
 	s.mu.Lock()
 	data, ok := s.objs[req.GetKey()]
 	s.mu.Unlock()
@@ -279,5 +286,48 @@ func TestGRPCVerifyStuckListing(t *testing.T) {
 				t.Errorf("want one failed verify and no finished one:\n%s", logs.String())
 			}
 		})
+	}
+}
+
+// TestGRPCVerifyStalledRead has a server that never answers the read of a
+// pack: the scheduled verify must fail after the connection's timeout and let
+// the backup that waits for it run.
+func TestGRPCVerifyStalledRead(t *testing.T) {
+	t.Parallel()
+	srv, addr := serveGRPC(t)
+	srv.silentDir = "hosts/a/packs/"
+	h := newHarness(t)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	cfg := h.file("service.json", fmt.Sprintf(`{
+  "connection": {"address": %q, "timeout": "1s"}, "repo": "hosts/a", "passphrase_file": %q, "sources": [%q],
+  "schedule": {"every": "1h"}, "verify": {"schedule": {"every": "1h"}}, "log_format": "json"
+}`, addr, h.pass, src), 0o600)
+	// The deadline ends the service if the verify never lets go.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var stdout bytes.Buffer
+	var logs logBuffer
+	released := func() bool {
+		_, after, failed := strings.Cut(logs.String(), `"msg":"verify failed"`)
+		return failed && strings.Contains(after, `"msg":"run finished"`)
+	}
+	e := &env{
+		stdin: strings.NewReader(""), stdout: &stdout, stderr: &logs, open: openSDK,
+		clock: &stepClock{now: time.Date(2026, 3, 10, 9, 0, 0, 0, time.UTC)},
+		ran: func() {
+			if released() {
+				cancel()
+			}
+		},
+	}
+	if code := runWith(ctx, e, []string{"init", "--address", addr, "--repo", "hosts/a", "--passphrase-file", h.pass}); code != exitOK {
+		t.Fatalf("init = %d: %s", code, logs.String())
+	}
+	code := runWith(ctx, e, []string{"service", "--config", cfg})
+	if !released() {
+		t.Fatalf("service = %d, want a failed verify and then a finished backup:\n%s", code, logs.String())
+	}
+	if code != exitOK {
+		t.Errorf("service = %d: %s", code, logs.String())
 	}
 }
