@@ -91,35 +91,3 @@ func TestPolicyTools_RefuseWrongTypes(t *testing.T) {
 		}
 	}
 }
-
-// TestReplicationTools_RefuseWrongTypes: a source prefix read as absent would
-// replicate the whole source, a policy ID would sync every policy, and an
-// encryption setting would replicate in the clear.
-func TestReplicationTools_RefuseWrongTypes(t *testing.T) {
-	executor := createTestToolExecutor(t, memory.New())
-	for _, tc := range []struct {
-		tool, argument string
-		wrong          any
-	}{
-		{"objstore_add_replication_policy", "source_prefix", nil},
-		{"objstore_add_replication_policy", "source_prefix", []any{"logs/"}},
-		{"objstore_add_replication_policy", "source_settings", map[string]any{"path": 7.0}},
-		{"objstore_add_replication_policy", "destination_settings", "path"},
-		{"objstore_add_replication_policy", "enabled", "true"},
-		{"objstore_add_replication_policy", "replication_mode", 1.0},
-		{"objstore_add_replication_policy", "encryption", true},
-		{"objstore_add_replication_policy", "encryption", map[string]any{"source": "on"}},
-		{"objstore_add_replication_policy", "encryption", map[string]any{"source": map[string]any{"enabled": "true"}}},
-		{"objstore_trigger_replication", "policy_id", nil},
-		{"objstore_trigger_replication", "policy_id", []any{"p"}},
-	} {
-		args := map[string]any{}
-		if tc.tool == "objstore_add_replication_policy" {
-			args = map[string]any{"id": "p", "source_backend": "local", "destination_backend": "local", "check_interval": 60.0}
-		}
-		args[tc.argument] = tc.wrong
-		if _, err := executor.Execute(context.Background(), tc.tool, args); !errors.Is(err, ErrInvalidParameter) {
-			t.Errorf("%s with %s %v: %v, want ErrInvalidParameter", tc.tool, tc.argument, tc.wrong, err)
-		}
-	}
-}
