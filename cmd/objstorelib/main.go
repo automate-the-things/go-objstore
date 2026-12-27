@@ -29,6 +29,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
+	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
 // Errors for C API
@@ -158,7 +159,7 @@ func setLastError(err error) {
 
 //export ObjstoreVersion
 func ObjstoreVersion() *C.char {
-	return C.CString("go-objstore v0.1.0")
+	return C.CString("go-objstore v" + version.Get())
 }
 
 //export ObjstoreGetLastError
