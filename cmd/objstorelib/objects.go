@@ -17,9 +17,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
 )
 
 // The functions in this file are the Go half of the exported object calls.
@@ -136,4 +139,36 @@ func putObjectWithMetadata(handle int, key string, data []byte, metadata *common
 		return status(err)
 	}
 	return status(storage.PutWithMetadata(context.Background(), key, bytes.NewReader(data), metadata))
+}
+
+// archiveObject copies key to a new archiver of type destinationType. The
+// credential reaches the archiver as in buildStorage: in protected memory that
+// is destroyed before the copy starts. The caller owns credKey and credSecret
+// and zeroizes them.
+func archiveObject(handle int, key, destinationType string, settings map[string]string, credKey, credSecret []byte) int32 {
+	storage, err := openStorage(handle)
+	if err != nil {
+		return status(err)
+	}
+	creds, release, err := protectCredentials(credKey, credSecret)
+	if err != nil {
+		return status(err)
+	}
+	archiver, err := factory.NewArchiver(destinationType, settings, creds)
+	if err = errors.Join(err, release()); err == nil {
+		err = storage.Archive(key, archiver)
+	}
+	return status(errors.Join(err, closeArchiver(archiver)))
+}
+
+// closeArchiver releases what an archiver owns. A local one has a goroutine
+// and an open directory, and a Close method without a result.
+func closeArchiver(archiver common.Archiver) error {
+	switch closer := archiver.(type) {
+	case io.Closer:
+		return closer.Close()
+	case interface{ Close() }:
+		closer.Close()
+	}
+	return nil
 }
