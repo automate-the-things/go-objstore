@@ -192,7 +192,7 @@ func TestMultipart(t *testing.T) {
 				wantError(t, 400, "InvalidArgument")
 			for _, header := range [][2]string{
 				{"If-None-Match", "*"}, {"x-amz-tagging", "a=b"}, {"x-amz-storage-class", "GLACIER"},
-				{"x-amz-checksum-algorithm", "SHA1"}, {"x-amz-checksum-type", "FULL_OBJECT"},
+				{"x-amz-checksum-algorithm", "SHA512"}, {"x-amz-checksum-type", "FULL_OBJECT"},
 				{"x-amz-checksum-crc32", "AAAAAA=="},
 			} {
 				srv.do(t, "POST", "/bucket/key?uploads", "", header[0], header[1]).wantError(t, 501, "NotImplemented")
@@ -228,8 +228,8 @@ func TestMultipartPart(t *testing.T) {
 			srv.do(t, "PUT", upload+"&partNumber="+url.QueryEscape(number), "abc").wantError(t, 400, "InvalidArgument")
 		}
 		for _, header := range [][2]string{
-			{"If-None-Match", "*"}, {"x-amz-copy-source", "/bucket/other"}, {"Content-MD5", "x"},
-			{"x-amz-meta-color", "blue"}, {"x-amz-storage-class", "STANDARD"}, {"x-amz-checksum-sha1", "x"},
+			{"If-None-Match", "*"}, {"x-amz-copy-source", "/bucket/other"},
+			{"x-amz-meta-color", "blue"}, {"x-amz-storage-class", "STANDARD"}, {"x-amz-checksum-sha512", "x"},
 		} {
 			srv.do(t, "PUT", part, "abc", header[0], header[1]).wantError(t, 501, "NotImplemented")
 		}

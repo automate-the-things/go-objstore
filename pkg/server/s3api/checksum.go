@@ -28,6 +28,11 @@ const (
 	checksumPrefix          = "X-Amz-Checksum-"
 	checksumAlgorithmHeader = "X-Amz-Sdk-Checksum-Algorithm"
 	trailerHeader           = "X-Amz-Trailer"
+
+	// The digests that are never accepted.
+	md5Header  = "Content-Md5"
+	sha1Header = checksumPrefix + "Sha1"
+	sha1Name   = "SHA1"
 )
 
 var (
@@ -49,6 +54,29 @@ type checksum struct {
 	name   string
 	stated http.Header // the headers or trailer that hold the value
 	sum    hash.Hash
+}
+
+// refuseWeakChecksum refuses MD5 and SHA-1 by name, in each form a request can
+// state them, so that a client learns what to send instead.
+func refuseWeakChecksum(header http.Header) error {
+	if _, ok := header[md5Header]; ok {
+		return errWeakChecksum("Content-MD5")
+	}
+	_, stated := header[sha1Header]
+	for name := range strings.SplitSeq(strings.Join(header.Values(trailerHeader), ","), ",") {
+		stated = stated || strings.EqualFold(strings.TrimSpace(name), sha1Header)
+	}
+	if stated {
+		return errWeakChecksum(strings.ToLower(sha1Header))
+	}
+	for _, name := range []string{checksumAlgorithmHeader, uploadChecksumHeader} {
+		for _, algorithm := range header.Values(name) {
+			if strings.EqualFold(strings.TrimSpace(algorithm), sha1Name) {
+				return errWeakChecksum(sha1Name + " in " + strings.ToLower(name))
+			}
+		}
+	}
+	return nil
 }
 
 // parseChecksum returns the checksum of a request, or nil when it has none. One

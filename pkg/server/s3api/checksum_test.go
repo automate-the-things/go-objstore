@@ -121,19 +121,17 @@ func TestUnsupportedChecksumIsRefused(t *testing.T) {
 	openBucket(t, m)
 	srv := putServer(t, m)
 	for _, header := range [][2]string{
-		{"Content-MD5", "nQTuGBq6wVRm3LwEmXkNbA=="},
-		{"x-amz-checksum-sha1", "EfZSuMkXzTkWbpd6fVJ7kHgvXJ0="},
 		{"x-amz-checksum-sha512", "x"},
 		{"x-amz-checksum-type", "FULL_OBJECT"},
-		{"x-amz-sdk-checksum-algorithm", "SHA1"},
-		{"x-amz-trailer", "x-amz-checksum-sha1"},
+		{"x-amz-sdk-checksum-algorithm", "SHA512"},
+		{"x-amz-trailer", "x-amz-checksum-sha512"},
 		{"x-amz-trailer", "x-amz-meta-late"},
 	} {
 		t.Run(header[0]+" "+header[1], func(t *testing.T) {
 			srv.do(t, "PUT", "/bucket/key", "x", header[0], header[1]).wantError(t, 501, "NotImplemented")
 		})
 	}
-	srv.putChunked(t, "/bucket/key", "x", "x-amz-checksum-sha1", "x").wantError(t, 501, "NotImplemented")
+	srv.putChunked(t, "/bucket/key", "x", "x-amz-checksum-sha512", "x").wantError(t, 501, "NotImplemented")
 
 	// A trailer of HTTP itself, which a client can declare beside a length.
 	r := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/bucket/key", strings.NewReader("x"))
@@ -144,4 +142,62 @@ func TestUnsupportedChecksumIsRefused(t *testing.T) {
 	response{status: w.Code, body: w.Body.String()}.wantError(t, 501, "NotImplemented")
 
 	srv.do(t, "GET", "/bucket/key", "").wantError(t, 404, "NoSuchKey")
+}
+
+func TestMD5AndSHA1AreRefusedByName(t *testing.T) {
+	const md5Sum, sha1Sum = "nQTuGBq6wVRm3LwEmXkNbA==", "EfZSuMkXzTkWbpd6fVJ7kHgvXJ0="
+	// What a request states, and how the answer names it.
+	refused := []struct{ header, value, named string }{
+		{"Content-MD5", md5Sum, "Content-MD5"},
+		{"Content-MD5", "", "Content-MD5"},
+		{"x-amz-checksum-sha1", sha1Sum, "x-amz-checksum-sha1"},
+		{"x-amz-trailer", "x-amz-checksum-sha1", "x-amz-checksum-sha1"},
+		{"x-amz-trailer", "x-amz-checksum-crc32, X-Amz-Checksum-SHA1", "x-amz-checksum-sha1"},
+		{"x-amz-sdk-checksum-algorithm", "SHA1", "x-amz-sdk-checksum-algorithm"},
+		{"x-amz-checksum-algorithm", "sha1", "x-amz-checksum-algorithm"},
+	}
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		srv := multipartServer(t, m)
+		put(t, store, "kept", "kept", nil)
+		upload := srv.createUpload(t, "/bucket/upload")
+		part := srv.uploadPart(t, upload, 1, "kept")
+
+		check := func(t *testing.T, got response, named string) {
+			t.Helper()
+			got.wantError(t, 400, "InvalidRequest")
+			for _, want := range []string{named, "CRC32,", "CRC32C", "CRC64NVME", "SHA256"} {
+				if !strings.Contains(got.body, want) {
+					t.Errorf("the answer does not name %s: %s", want, got.body)
+				}
+			}
+		}
+		for call, args := range map[string][3]string{
+			"put":                    {"PUT", "/bucket/kept", "changed"},
+			"upload part":            {"PUT", upload + "&partNumber=1", "changed"},
+			"create upload":          {"POST", "/bucket/new?uploads", ""},
+			"complete upload":        {"POST", upload, completeXML(part)},
+			"delete of several keys": {"POST", "/bucket?delete", deleteXML("kept")},
+		} {
+			for _, r := range refused {
+				t.Run(call+" "+r.header+" "+r.value, func(t *testing.T) {
+					check(t, srv.do(t, args[0], args[1], args[2], r.header, r.value), r.named)
+				})
+			}
+		}
+		for _, path := range []string{"/bucket/kept", upload + "&partNumber=1"} {
+			check(t, srv.putChunked(t, path, "changed", "x-amz-checksum-sha1", sha1Sum), "x-amz-checksum-sha1")
+		}
+
+		if got := srv.uploads(t, ""); got != "upload" {
+			t.Errorf("uploads = %q", got)
+		}
+		if got := bucketKeys(t, store); got != "kept" {
+			t.Errorf("the bucket holds %q", got)
+		}
+		srv.putWantObject(t, "/bucket/kept", "kept")
+		// The tag of the part no longer matches if a refused one replaced it.
+		srv.do(t, "POST", upload, completeXML(part)).wantStatus(t, 200)
+		srv.putWantObject(t, "/bucket/upload", "kept")
+	})
 }
