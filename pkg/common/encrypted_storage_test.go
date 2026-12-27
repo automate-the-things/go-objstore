@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -800,6 +801,42 @@ func TestEncryptedStorage_UpdateMetadata_KeepsKeyIDAcrossKeyChange(t *testing.T)
 	readerB := NewEncryptedStorage(underlying, newKeyedFactory("keyB"))
 	if got := readAllString(t, readerB, "obj"); got != plaintext {
 		t.Errorf("read after update and key change = %q, want %q", got, plaintext)
+	}
+}
+
+// A nil update clears the caller's metadata but keeps the key id, so an object
+// written under an earlier default key still decrypts.
+func TestEncryptedStorage_UpdateMetadata_NilKeepsKeyID(t *testing.T) {
+	ctx := context.Background()
+	underlying := newMockUnderlyingStorage()
+	const plaintext = "secret written with key A"
+
+	writerA := NewEncryptedStorage(underlying, newKeyedFactory("keyA"))
+	if err := writerA.PutWithMetadata(ctx, "obj", bytes.NewReader([]byte(plaintext)), &Metadata{
+		ContentType: "text/plain",
+		Custom:      map[string]string{"owner": "alice"},
+	}); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	// The default key changes to B before the update.
+	storageB := NewEncryptedStorage(underlying, newKeyedFactory("keyB"))
+	if err := storageB.UpdateMetadata(ctx, "obj", nil); err != nil {
+		t.Fatalf("UpdateMetadata: %v", err)
+	}
+	md, err := underlying.GetMetadata(ctx, "obj")
+	if err != nil {
+		t.Fatalf("GetMetadata: %v", err)
+	}
+	if md == nil {
+		t.Fatal("the update stored no metadata")
+	}
+	want := map[string]string{"encryption_key_id": "keyA", "encryption_algorithm": "test-keyed"}
+	if !maps.Equal(md.Custom, want) || md.ContentType != "" {
+		t.Errorf("metadata = %+v, want only the custom entries %v", md, want)
+	}
+	if got := readAllString(t, storageB, "obj"); got != plaintext {
+		t.Errorf("read after nil update = %q, want %q", got, plaintext)
 	}
 }
 
