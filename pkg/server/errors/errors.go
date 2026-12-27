@@ -41,21 +41,41 @@ var ErrPolicyNamesBucket = fmt.Errorf("%w: a lifecycle policy request cannot nam
 var ErrPolicyRequestMalformed = fmt.Errorf("%w: the body of a lifecycle policy request must be one JSON object", common.ErrInvalidArgument)
 
 // RefusePolicyBucket returns ErrPolicyNamesBucket when the JSON object of a
-// lifecycle policy request names a bucket. A null or empty name names none. An
-// empty body is accepted. Any other body that is not one JSON object, null among
+// lifecycle policy request names a bucket, or has more than one bucket entry. A
+// single null or empty name names none. An empty body is accepted. Any other body that is not one JSON object, null among
 // them, is refused with ErrPolicyRequestMalformed.
 func RefusePolicyBucket(body []byte) error {
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}
 	var request *struct {
-		Bucket any `json:"bucket"`
+		Bucket policyBucket `json:"bucket"`
 	}
 	// A null body decodes without an error and leaves the pointer nil.
 	if err := json.Unmarshal(body, &request); err != nil || request == nil {
 		return ErrPolicyRequestMalformed
 	}
-	return RefusePolicyBucketName(request.Bucket)
+	if request.Bucket.refused {
+		return ErrPolicyNamesBucket
+	}
+	return nil
+}
+
+// policyBucket is the bucket entry of a policy request. encoding/json decodes
+// each entry of a repeated name in turn, so a later one hides none before it.
+type policyBucket struct {
+	seen, refused bool
+}
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (b *policyBucket) UnmarshalJSON(data []byte) error {
+	var name any
+	if err := json.Unmarshal(data, &name); err != nil {
+		return err
+	}
+	b.refused = b.seen || RefusePolicyBucketName(name) != nil
+	b.seen = true
+	return nil
 }
 
 // RefusePolicyBucketName is RefusePolicyBucket for a decoded bucket value.
@@ -71,7 +91,12 @@ func RefusePolicyBucketName(bucket any) error {
 // whole body, which the caller has bounded with http.MaxBytesReader; a body over
 // that limit gives an *http.MaxBytesError. An accepted body can be read again.
 func RefusePolicyBucketRequest(r *http.Request) error {
-	if err := RefusePolicyBucketName(r.URL.Query().Get("bucket")); err != nil {
+	// A repeated parameter is refused whatever its values are.
+	query := r.URL.Query()
+	if len(query["bucket"]) > 1 {
+		return ErrPolicyNamesBucket
+	}
+	if err := RefusePolicyBucketName(query.Get("bucket")); err != nil {
 		return err
 	}
 	if r.Method == http.MethodGet || r.Body == nil {

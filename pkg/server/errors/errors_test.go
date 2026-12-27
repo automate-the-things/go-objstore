@@ -110,22 +110,46 @@ func TestHTTPStatus_BodyTooLarge(t *testing.T) {
 // be decoded in full is refused instead of read as one without a bucket.
 func TestRefusePolicyBucket(t *testing.T) {
 	for body, want := range map[string]error{
-		"":                      nil,
-		" \n":                   nil,
-		"null":                  ErrPolicyRequestMalformed,
-		" null\n":               ErrPolicyRequestMalformed,
-		"{}":                    nil,
-		`{"bucket":""}`:         nil,
-		`{"bucket":null}`:       nil,
-		`{"bucket":"photos"}`:   ErrPolicyNamesBucket,
-		`{"bucket":7}`:          ErrPolicyNamesBucket,
-		`{"bucket":`:            ErrPolicyRequestMalformed,
-		`[{"bucket":"photos"}]`: ErrPolicyRequestMalformed,
-		`{}{"bucket":"photos"}`: ErrPolicyRequestMalformed,
-		"bucket=photos":         ErrPolicyRequestMalformed,
+		"":                                  nil,
+		" \n":                               nil,
+		"null":                              ErrPolicyRequestMalformed,
+		" null\n":                           ErrPolicyRequestMalformed,
+		"{}":                                nil,
+		`{"bucket":""}`:                     nil,
+		`{"bucket":null}`:                   nil,
+		`{"bucket":"photos"}`:               ErrPolicyNamesBucket,
+		`{"bucket":7}`:                      ErrPolicyNamesBucket,
+		`{"bucket":"photos","bucket":""}`:   ErrPolicyNamesBucket,
+		`{"bucket":"","bucket":"photos"}`:   ErrPolicyNamesBucket,
+		`{"bucket":"photos","bucket":null}`: ErrPolicyNamesBucket,
+		`{"bucket":`:                        ErrPolicyRequestMalformed,
+		`[{"bucket":"photos"}]`:             ErrPolicyRequestMalformed,
+		`{}{"bucket":"photos"}`:             ErrPolicyRequestMalformed,
+		"bucket=photos":                     ErrPolicyRequestMalformed,
 	} {
 		if err := RefusePolicyBucket([]byte(body)); !errors.Is(err, want) {
 			t.Errorf("RefusePolicyBucket(%q) = %v, want %v", body, err, want)
+		}
+	}
+}
+
+// TestRefusePolicyBucketRequest_RepeatedParameter: a bucket parameter given more
+// than once is refused whatever the order and the values, so no value is ignored.
+func TestRefusePolicyBucketRequest_RepeatedParameter(t *testing.T) {
+	for query, want := range map[string]error{
+		"":                      nil,
+		"bucket=":               nil,
+		"bucket=photos":         ErrPolicyNamesBucket,
+		"bucket=&bucket=photos": ErrPolicyNamesBucket,
+		"bucket=photos&bucket=": ErrPolicyNamesBucket,
+		"bucket=&bucket=":       ErrPolicyNamesBucket,
+	} {
+		r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "/policies?"+query, http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := RefusePolicyBucketRequest(r); !errors.Is(err, want) {
+			t.Errorf("RefusePolicyBucketRequest(%q) = %v, want %v", query, err, want)
 		}
 	}
 }
