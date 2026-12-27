@@ -33,7 +33,8 @@
       "spec": "REST",
       "version_source": {"file": "pkg/server/rest/middleware.go", "pattern": "^const apiV1Prefix = \"/api/(v[0-9]+)\""},
       "before_freeze": "Any route, parameter or body may change, with no compatibility or migration code.",
-      "after_freeze": "No route, parameter or response field is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No route, parameter or response field is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/rest-routes.txt"
     },
     {
       "name": "quic",
