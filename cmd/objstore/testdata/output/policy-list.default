@@ -1,0 +1,12 @@
+Found 2 lifecycle policy(ies):
+
+ID: expire-logs
+  Prefix: logs/
+  Retention: 30 days
+  Action: delete
+
+ID: archive-reports
+  Prefix: reports/
+  Retention: 90 days
+  Action: archive
+

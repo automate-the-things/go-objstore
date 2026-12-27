@@ -1,0 +1,11 @@
+Total policies: 1
+
+ID: mirror
+  Source: local
+  Source Prefix: reports/
+  Destination: s3
+  Mode: 
+  Enabled: true
+  Check Interval: 1h0m0s
+  Last Sync: 2026-01-02T03:04:05Z
+

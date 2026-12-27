@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/surface"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	"github.com/jeremyhahn/go-objstore/pkg/server/grpc"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -92,6 +93,50 @@ func (outputStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
 	}, nil
 }
 
+// outputReplication is the fixed replication manager of outputStorage. A method
+// that no command under test needs is absent and panics.
+type outputReplication struct{ common.ReplicationManager }
+
+func (outputStorage) GetReplicationManager() (common.ReplicationManager, error) {
+	return outputReplication{}, nil
+}
+
+func (outputReplication) policy() common.ReplicationPolicy {
+	return common.ReplicationPolicy{
+		ID: "mirror", SourceBackend: "local", DestinationBackend: "s3", SourcePrefix: "reports/",
+		CheckInterval: time.Hour, LastSyncTime: outputTime, Enabled: true, ReplicationMode: common.ReplicationModeTransparent,
+	}
+}
+
+func (r outputReplication) GetPolicies() ([]common.ReplicationPolicy, error) {
+	return []common.ReplicationPolicy{r.policy()}, nil
+}
+
+func (r outputReplication) GetPolicy(string) (*common.ReplicationPolicy, error) {
+	p := r.policy()
+	return &p, nil
+}
+
+func (outputReplication) result() (*common.SyncResult, error) {
+	return &common.SyncResult{PolicyID: "mirror", Synced: 3, Deleted: 1, BytesTotal: 2048, Duration: time.Second}, nil
+}
+
+func (r outputReplication) SyncPolicy(context.Context, string) (*common.SyncResult, error) {
+	return r.result()
+}
+
+func (r outputReplication) SyncPolicyParallel(context.Context, string, int) (*common.SyncResult, error) {
+	return r.result()
+}
+
+func (outputReplication) GetReplicationStatus(string) (*replication.ReplicationStatus, error) {
+	return &replication.ReplicationStatus{
+		PolicyID: "mirror", SourceBackend: "local", DestinationBackend: "s3", Enabled: true,
+		TotalObjectsSynced: 3, TotalObjectsDeleted: 1, TotalBytesSynced: 2048, LastSyncTime: outputTime,
+		AverageSyncDuration: time.Second, SyncCount: 2,
+	}, nil
+}
+
 // startOutputServer serves outputStorage over gRPC and returns its address. The
 // REST client of the command drops some fields, such as the size of a listed
 // object, so its output cannot serve as a fixture.
@@ -130,9 +175,9 @@ func startOutputServer(t *testing.T) string {
 const recordOutput = "go test -tags local -run TestCommandOutput ./cmd/objstore -update"
 
 // TestCommandOutput runs the commands that print data, each in its own process,
-// and compares the JSON and the table output with testdata/output. The
-// replication commands are absent, because the clients of the command lose
-// fields of their answers. After an intended change, run recordOutput. Under
+// and compares the output in the default format, as JSON and as a table with
+// testdata/output. A replication fixture holds what the command prints, which
+// lacks the fields that its client drops. After an intended change, run recordOutput. Under
 // the freeze it records additions only.
 func TestCommandOutput(t *testing.T) {
 	address := startOutputServer(t)
@@ -159,12 +204,22 @@ func TestCommandOutput(t *testing.T) {
 		"config-server": append([]string{"config"}, remote...),
 		"health":        append([]string{"health"}, local...),
 		"health-server": append([]string{"health"}, remote...),
+
+		"replication-list":    append([]string{"replication", "list"}, remote...),
+		"replication-get":     append([]string{"replication", "get", "mirror"}, remote...),
+		"replication-status":  append([]string{"replication", "status", "mirror"}, remote...),
+		"replication-trigger": append([]string{"replication", "trigger", "mirror"}, remote...),
 	} {
-		for _, format := range []string{"json", "table"} {
+		// The default format is the one without -o.
+		for _, format := range []string{"default", "json", "table"} {
 			t.Run(name+"/"+format, func(t *testing.T) {
 				t.Parallel()
 				dir := t.TempDir()
-				cmd := exec.CommandContext(t.Context(), exe, append([]string{"-o", format}, args...)...)
+				flags := []string{"-o", format}
+				if format == "default" {
+					flags = nil
+				}
+				cmd := exec.CommandContext(t.Context(), exe, append(flags, args...)...)
 				cmd.Dir = dir
 				cmd.Env = []string{runMainEnv + "=1", "HOME=" + dir, "TZ=UTC", "GODEBUG=" + os.Getenv("GODEBUG")}
 				var stdout, stderr bytes.Buffer
@@ -173,7 +228,7 @@ func TestCommandOutput(t *testing.T) {
 					t.Fatalf("objstore %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
 				}
 				got := stable.Replace(stdout.String())
-				if format == "table" && strings.HasPrefix(name, "health") {
+				if format != "json" && strings.HasPrefix(name, "health") {
 					// The command prints these rows in random order.
 					lines := strings.SplitAfter(got, "\n")
 					slices.Sort(lines)
