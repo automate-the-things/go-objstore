@@ -149,6 +149,11 @@ const (
 	csharp
 )
 
+// Keywords of the SDK languages that the readers match in more than one place.
+const (
+	keywordPrivate = "private"
+)
+
 type sdkToken struct {
 	text      string
 	line, col int
@@ -979,7 +984,7 @@ func rubyFile(file, src string) []string {
 		} else if text == "class << self" {
 			blocks = append(blocks, rubyBlock{prefix: block.prefix + "self.", indent: indent})
 		} else if m := rubyMethod.FindStringSubmatch(text); m != nil {
-			// "private" does not hide a method defined on self.
+			// keywordPrivate does not hide a method defined on self.
 			if public || strings.HasPrefix(m[1], "self.") {
 				symbol := block.prefix + m[1]
 				add("%s method", symbol)
@@ -1011,7 +1016,7 @@ func rubyFile(file, src string) []string {
 			if public {
 				add("%s%s alias %s", block.prefix, m[1], m[2])
 			}
-		} else if text == "private" || text == "protected" || text == "public" {
+		} else if text == keywordPrivate || text == "protected" || text == "public" {
 			block.private = text != "public"
 		} else if !rubyRequire.MatchString(text) {
 			sdkFail(file, number, "unknown form at %q", text)
@@ -1583,7 +1588,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
-		"public", "private", "protected", "static", "abstract", "async", "readonly", "get", "set", "override", "declare",
+		"public", keywordPrivate, "protected", "static", "abstract", "async", "readonly", "get", "set", "override", "declare",
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
@@ -1593,7 +1598,7 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 			prefix += m + "-"
 		}
 	}
-	private := modifiers["private"] || r.accept("#")
+	private := modifiers[keywordPrivate] || r.accept("#")
 	var lines []sdkLine
 	if inInterface && r.peek() == "[" {
 		lines = []sdkLine{{".[]", "index", typeText(r.until(true, ";", ","))}}
@@ -1657,9 +1662,9 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 	lines := []sdkLine{{suffix, kind, strings.TrimSpace(generics + " " + result)}}
 	for i, param := range parameters {
 		property := false
-		for constructor && slices.Contains([]string{"public", "readonly", "private", "protected"}, param.peek()) {
+		for constructor && slices.Contains([]string{"public", "readonly", keywordPrivate, "protected"}, param.peek()) {
 			property = property || param.peek() == "public" || param.peek() == "readonly"
-			if m := param.next(); m == "private" || m == "protected" {
+			if m := param.next(); m == keywordPrivate || m == "protected" {
 				property = false
 				param.accept("readonly")
 			}
@@ -1708,7 +1713,7 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 }
 
 var csharpModifiers = []string{
-	"public", "private", "protected", "internal", "static", "abstract", "sealed", "virtual", "override",
+	"public", keywordPrivate, "protected", "internal", "static", "abstract", "sealed", "virtual", "override",
 	"async", "readonly", "const", "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
@@ -1808,8 +1813,8 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 
 func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bool) {
 	modifiers := csharpHead(r)
-	public := modifiers["public"] || modifiers["protected"] && !modifiers["private"] ||
-		inInterface && !modifiers["private"] && !modifiers["internal"]
+	public := modifiers["public"] || modifiers["protected"] && !modifiers[keywordPrivate] ||
+		inInterface && !modifiers[keywordPrivate] && !modifiers["internal"]
 	if c.typeItem(r, owner+".", modifiers, public) {
 		return
 	}
@@ -1884,7 +1889,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			if !slices.Contains([]string{"get", "set", "init"}, accessor) {
 				sdkFail(r.file, 0, "unknown accessor %q of %s.%s", accessor, owner, name)
 			}
-			c.add(public && !limits["private"] && !limits["internal"], owner+"."+name, accessor, "")
+			c.add(public && !limits[keywordPrivate] && !limits["internal"], owner+"."+name, accessor, "")
 			in.skip()
 		}
 		if r.accept("=") {
