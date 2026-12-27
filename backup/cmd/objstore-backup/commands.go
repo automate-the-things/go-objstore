@@ -70,6 +70,10 @@ snapshot of one. A pack no kept snapshot uses is first marked, and removed by
 a later run once the grace period has passed; the grace period must exceed
 the longest backup.
 
+Prune also reports each pack that an index names and the store does not have.
+It marks the pack, so that a backup stores the chunks again, and drops its
+index entries once the grace period has passed and no kept snapshot uses them.
+
 Prune deletes objects, so it needs a delete-capable identity, which the
 backup identity must not be. It connects with its own settings, the
 --prune-* flags (--prune-address, --prune-token-file, ...), and does not
@@ -474,6 +478,8 @@ type pruneReport struct {
 	RemovedBytes int64        `json:"removed_bytes"`
 	Partial      int          `json:"partial"`
 	UnusedBytes  int64        `json:"unused_bytes"`
+	Missing      []seal.ID    `json:"missing"`
+	Dropped      int          `json:"dropped"`
 }
 
 // pruneGroup is one host's snapshots of one directory, which the policy
@@ -538,6 +544,7 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 		DryRun: rep.DryRun, Kept: nonNil(rep.Kept), Forgotten: nonNil(rep.Forgotten), Groups: pruneGroups(rep.Groups),
 		Superseded: nonNil(rep.Superseded), Marked: rep.Marked, Removed: nonNil(rep.Removed),
 		RemovedBytes: rep.RemovedBytes, Partial: rep.Partial, UnusedBytes: rep.UnusedBytes,
+		Missing: nonNil(rep.Missing), Dropped: rep.Dropped,
 	}
 	if rep.Index != (seal.ID{}) {
 		out.Index = rep.Index.String()
@@ -570,9 +577,9 @@ func checkPolicy(pol prune.Policy, grace time.Duration) error {
 }
 
 func printPrune(w io.Writer, r pruneReport) {
-	verb := "removed"
+	verb, drop := "removed", "dropped"
 	if r.DryRun {
-		verb = "would remove"
+		verb, drop = "would remove", "would drop"
 		fmt.Fprintln(w, "dry run: nothing was written or removed")
 	}
 	fmt.Fprintf(w, "kept %d snapshots, forgot %d\n", len(r.Kept), len(r.Forgotten))
@@ -592,6 +599,15 @@ func printPrune(w io.Writer, r pruneReport) {
 		verb, len(r.Removed), r.RemovedBytes, r.Marked)
 	if r.Partial > 0 {
 		fmt.Fprintf(w, "%d partly used packs hold %d unused bytes\n", r.Partial, r.UnusedBytes)
+	}
+	if len(r.Missing) > 0 {
+		fmt.Fprintf(w, "%d packs that an index names are not in the store\n", len(r.Missing))
+	}
+	for _, id := range r.Missing {
+		fmt.Fprintf(w, "  missing %s\n", id)
+	}
+	if r.Dropped > 0 {
+		fmt.Fprintf(w, "%s %d index entries of missing packs\n", drop, r.Dropped)
 	}
 }
 
