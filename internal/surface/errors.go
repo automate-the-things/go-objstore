@@ -25,6 +25,8 @@ var (
 	errUnendedLine     = errors.New("the last line has no end")
 	errMalformedLine   = errors.New("names no symbol and kind")
 	errNoUpgradeData   = errors.New("has none")
+	errNoTags          = errors.New("the repository has no release tag")
+	errUpgradeChanged  = errors.New("of a release must stay as the main branch has it")
 	errNoPackages      = errors.New("no Go packages")
 	errNoDescriptor    = errors.New("the generated code has no descriptor")
 	errProtoSource     = errors.New("changed since the generated code was last compared with it")
