@@ -631,6 +631,8 @@ objstore replication remove --id=backup-policy
 4. **Enable Incremental Sync (Phase 2)**
    - Use change log for large datasets
    - Reduces metadata scanning overhead
+   - A damaged line in the change log stops the incremental sync with an error that names the file and the line number, and the log is neither rewritten nor rotated. Repair or remove the line to go on; new changes are still recorded
+   - A last line that a crash cut off does not stop the sync. It is logged as a warning, and the next recorded change moves it to `<log>.partial`
 
 ### Security Best Practices
 
