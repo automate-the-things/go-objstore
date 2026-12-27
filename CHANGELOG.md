@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Upgrade:** encryption: objects written by `Put` or `PutWithContext` before this release carry no `encryption_key_id`; if the default key was already rotated, set the old key as the default again to read or rewrite them (#226)
 - server: with `auth` set, any authenticated identity may call the objstore gRPC `Health` RPC whatever its roles; it needed `admin` before. A call with no principal is still refused, and any other unknown gRPC method still needs `admin`. The standard health and reflection services skip authorization by exact service prefix instead of a substring match (#239)
 - memory: a put whose context ends while the body is read stops reading, stores nothing and returns the error of the context (#238)
+- encryption: the storage of `common.NewEncryptedStorage` is a `common.ConditionalPutter` only when the storage it wraps is one, also with several wrappers; a create that cannot be served is refused before the body is read or encrypted (#238)
 
 ### Security
 
