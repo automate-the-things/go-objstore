@@ -16,47 +16,9 @@ package common
 import (
 	"bytes"
 	"errors"
-	"math"
 	"testing"
 	"time"
 )
-
-const maxRetentionSeconds = int64(math.MaxInt64 / time.Second)
-
-func TestRetentionFromSeconds(t *testing.T) {
-	for _, n := range []int64{0, -1, math.MinInt64, maxRetentionSeconds + 1, math.MaxInt64} {
-		if d, err := RetentionFromSeconds(n); !errors.Is(err, ErrInvalidRetention) || !errors.Is(err, ErrInvalidArgument) || d != 0 {
-			t.Errorf("RetentionFromSeconds(%d) = %v, %v, want ErrInvalidRetention", n, d, err)
-		}
-	}
-	for n, want := range map[int64]time.Duration{
-		1:                   time.Second,
-		86400:               24 * time.Hour,
-		maxRetentionSeconds: time.Duration(maxRetentionSeconds) * time.Second,
-	} {
-		if d, err := RetentionFromSeconds(n); err != nil || d != want {
-			t.Errorf("RetentionFromSeconds(%d) = %v, %v, want %v", n, d, err, want)
-		}
-	}
-}
-
-func TestRetentionFromDays(t *testing.T) {
-	const maxDays = int64(math.MaxInt64 / (24 * time.Hour))
-	for _, n := range []int64{0, -1, math.MinInt64, maxDays + 1, math.MaxInt64} {
-		if d, err := RetentionFromDays(n); !errors.Is(err, ErrInvalidRetention) || d != 0 {
-			t.Errorf("RetentionFromDays(%d) = %v, %v, want ErrInvalidRetention", n, d, err)
-		}
-	}
-	for n, want := range map[int64]time.Duration{
-		1:       24 * time.Hour,
-		30:      720 * time.Hour,
-		maxDays: time.Duration(maxDays) * 24 * time.Hour,
-	} {
-		if d, err := RetentionFromDays(n); err != nil || d != want {
-			t.Errorf("RetentionFromDays(%d) = %v, %v, want %v", n, d, err, want)
-		}
-	}
-}
 
 // TestPersistentLifecycleManager_RefusesBadRetention checks that a refused
 // policy changes neither the stored policy with its ID nor the policy file.

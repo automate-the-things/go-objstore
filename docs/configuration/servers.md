@@ -123,6 +123,18 @@ on exit. `lifecycle.manager` must be `persistent` or
 `memory`, and `lifecycle.interval` a positive duration, also when `run` is
 `false`.
 
+`lifecycle.run` is on by default, so the server deletes and archives by itself,
+without a request, as soon as a stored rule is due. **No `delete` or `archive`
+rule may cover a backup repository.** A rule covers one when its prefix is the
+start of the repository's prefix, is empty, or lies inside the repository. Such a
+rule removes data that kept snapshots still need, because it knows only the age
+of an object. The retention of a repository is the `prune` of the
+[backup agent](../backup-agent/README.md) and nothing else. The server does not
+check this. The check belongs to the backup agent, which is to refuse to run
+beside such a rule (#384). The agent does not have that check yet, so compare
+`objstore policy list` with the prefix of each repository before you add a rule
+or start the server on a store with backups.
+
 The policy file is `.lifecycle-policies.json` in `path`. With
 `lifecycle.policy_file` set to another name it is a file below `.tmp-lifecycle`
 in `path`: `conf/policies.json` is stored as
