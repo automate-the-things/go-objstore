@@ -149,6 +149,19 @@ const (
 	csharp
 )
 
+// Keywords of the SDK languages that the readers match in more than one place.
+const (
+	keywordPrivate   = "private"
+	keywordStatic    = "static"
+	keywordConst     = "const"
+	keywordAbstract  = "abstract"
+	keywordProtected = "protected"
+	keywordReadonly  = "readonly"
+	keywordPublic    = "public"
+	// keywordInterface is the word in the source; kindInterface is the kind in the surface.
+	keywordInterface = "interface"
+)
+
 type sdkToken struct {
 	text      string
 	line, col int
@@ -979,7 +992,7 @@ func rubyFile(file, src string) []string {
 		} else if text == "class << self" {
 			blocks = append(blocks, rubyBlock{prefix: block.prefix + "self.", indent: indent})
 		} else if m := rubyMethod.FindStringSubmatch(text); m != nil {
-			// "private" does not hide a method defined on self.
+			// keywordPrivate does not hide a method defined on self.
 			if public || strings.HasPrefix(m[1], "self.") {
 				symbol := block.prefix + m[1]
 				add("%s method", symbol)
@@ -1011,8 +1024,8 @@ func rubyFile(file, src string) []string {
 			if public {
 				add("%s%s alias %s", block.prefix, m[1], m[2])
 			}
-		} else if text == "private" || text == "protected" || text == "public" {
-			block.private = text != "public"
+		} else if text == keywordPrivate || text == keywordProtected || text == keywordPublic {
+			block.private = text != keywordPublic
 		} else if !rubyRequire.MatchString(text) {
 			sdkFail(file, number, "unknown form at %q", text)
 		}
@@ -1161,7 +1174,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 		case "impl":
 			r.next()
 			c.impl(r, a.test)
-		case "use", "type", "static":
+		case "use", "type", keywordStatic:
 			r.next()
 			c.simple(r, prefix, item, public)
 		case "mod":
@@ -1179,8 +1192,8 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 				r.fail("an item")
 			}
 			r.skip()
-		case "const", "async", "unsafe", "fn", "extern":
-			if item == "const" && len(r.tokens) > 2 && r.tokens[2].text == ":" {
+		case keywordConst, "async", "unsafe", "fn", "extern":
+			if item == keywordConst && len(r.tokens) > 2 && r.tokens[2].text == ":" {
 				r.next()
 				c.simple(r, prefix, item, public)
 				continue
@@ -1365,7 +1378,7 @@ func (c *rustCrate) impl(r *sdkReader, test bool) {
 			body.group("a visibility")
 			public = false
 		}
-		if body.peek() == "const" && len(body.tokens) > 2 && body.tokens[2].text == ":" {
+		if body.peek() == keywordConst && len(body.tokens) > 2 && body.tokens[2].text == ":" {
 			body.next()
 			constant := body.name("a constant")
 			body.next()
@@ -1373,7 +1386,7 @@ func (c *rustCrate) impl(r *sdkReader, test bool) {
 			body.until(false, ";")
 			body.expect(";", "a constant")
 			if public && !a.test {
-				add(sdkLine{"." + constant, "const", typ})
+				add(sdkLine{"." + constant, keywordConst, typ})
 			}
 			continue
 		}
@@ -1434,7 +1447,7 @@ func typescriptAPI(fsys fs.FS) []string {
 	exports := p.module(index)
 	for name, lines := range exports {
 		for _, l := range lines {
-			if strings.HasSuffix(l.kind, "class") || l.kind == "interface" {
+			if strings.HasSuffix(l.kind, "class") || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
 					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
 						sdkFail(index, 0, "%s has the base %s, which is not exported", name, base)
@@ -1528,7 +1541,7 @@ func (r *sdkReader) statement() []sdkToken {
 	tokens := r.until(false, ";")
 	r.expect(";", "a statement")
 	for i, t := range tokens {
-		if i > 0 && t.col == 0 && slices.Contains([]string{"export", "import", "class", "function", "interface"}, t.text) {
+		if i > 0 && t.col == 0 && slices.Contains([]string{"export", "import", "class", "function", keywordInterface}, t.text) {
 			sdkFail(r.file, t.line, "a statement without a semicolon before %q", t.text)
 		}
 	}
@@ -1537,11 +1550,11 @@ func (r *sdkReader) statement() []sdkToken {
 
 func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 	r.accept("declare")
-	abstract := r.accept("abstract")
+	abstract := r.accept(keywordAbstract)
 	async := r.accept("async")
 	kind := r.next()
 	switch kind {
-	case "class", "interface":
+	case "class", keywordInterface:
 		name = r.name("a type")
 		if abstract {
 			kind = "abstract-class"
@@ -1549,7 +1562,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		lines = append(lines, sdkLine{"", kind, typeText(r.until(true, "{"))})
 		in := r.inside(r.group("a type"))
 		for !in.done() {
-			lines = append(lines, typescriptMember(in, kind == "interface")...)
+			lines = append(lines, typescriptMember(in, kind == keywordInterface)...)
 		}
 	case "enum":
 		name = r.name("an enum")
@@ -1563,7 +1576,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 			kind = "async-function"
 		}
 		lines = typescriptFunction(r, "", kind, false)
-	case "const", "let":
+	case keywordConst, "let":
 		name = r.name("a constant")
 		in := r.inside(r.statement())
 		typ := ""
@@ -1583,17 +1596,17 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
-		"public", "private", "protected", "static", "abstract", "async", "readonly", "get", "set", "override", "declare",
+		keywordPublic, keywordPrivate, keywordProtected, keywordStatic, keywordAbstract, "async", keywordReadonly, "get", "set", "override", "declare",
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
 	prefix := ""
-	for _, m := range []string{"protected", "static", "abstract", "readonly"} {
+	for _, m := range []string{keywordProtected, keywordStatic, keywordAbstract, keywordReadonly} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
 	}
-	private := modifiers["private"] || r.accept("#")
+	private := modifiers[keywordPrivate] || r.accept("#")
 	var lines []sdkLine
 	if inInterface && r.peek() == "[" {
 		lines = []sdkLine{{".[]", "index", typeText(r.until(true, ";", ","))}}
@@ -1657,11 +1670,11 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 	lines := []sdkLine{{suffix, kind, strings.TrimSpace(generics + " " + result)}}
 	for i, param := range parameters {
 		property := false
-		for constructor && slices.Contains([]string{"public", "readonly", "private", "protected"}, param.peek()) {
-			property = property || param.peek() == "public" || param.peek() == "readonly"
-			if m := param.next(); m == "private" || m == "protected" {
+		for constructor && slices.Contains([]string{keywordPublic, keywordReadonly, keywordPrivate, keywordProtected}, param.peek()) {
+			property = property || param.peek() == keywordPublic || param.peek() == keywordReadonly
+			if m := param.next(); m == keywordPrivate || m == keywordProtected {
 				property = false
-				param.accept("readonly")
+				param.accept(keywordReadonly)
 			}
 		}
 		rest := param.accept("...")
@@ -1708,8 +1721,8 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 }
 
 var csharpModifiers = []string{
-	"public", "private", "protected", "internal", "static", "abstract", "sealed", "virtual", "override",
-	"async", "readonly", "const", "partial", "required", "new", "unsafe", "extern", "volatile", "file",
+	keywordPublic, keywordPrivate, keywordProtected, "internal", keywordStatic, keywordAbstract, "sealed", "virtual", "override",
+	"async", keywordReadonly, keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
 func csharpHead(r *sdkReader) map[string]bool {
@@ -1744,7 +1757,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 			continue
 		}
 		modifiers := csharpHead(r)
-		if !c.typeItem(r, prefix, modifiers, modifiers["public"]) {
+		if !c.typeItem(r, prefix, modifiers, modifiers[keywordPublic]) {
 			r.fail("a declaration")
 		}
 	}
@@ -1753,7 +1766,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 // typeItem reads a type when there is one at the start of r.
 func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
 	kind := r.peek()
-	if !slices.Contains([]string{"class", "struct", "interface", "enum", "record", "delegate"}, kind) {
+	if !slices.Contains([]string{"class", "struct", keywordInterface, "enum", "record", "delegate"}, kind) {
 		return false
 	}
 	if !public {
@@ -1769,7 +1782,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	if r.peek() == "<" {
 		name += "<" + strings.ReplaceAll(typeText(r.group("a type")), " ", "") + ">"
 	}
-	for _, m := range []string{"sealed", "abstract", "static"} {
+	for _, m := range []string{"sealed", keywordAbstract, keywordStatic} {
 		if modifiers[m] {
 			kind = m + "-" + kind
 		}
@@ -1801,23 +1814,23 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	}
 	in := r.inside(body)
 	for !in.done() {
-		c.member(in, name, simple, strings.HasSuffix(kind, "interface"))
+		c.member(in, name, simple, strings.HasSuffix(kind, keywordInterface))
 	}
 	return true
 }
 
 func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bool) {
 	modifiers := csharpHead(r)
-	public := modifiers["public"] || modifiers["protected"] && !modifiers["private"] ||
-		inInterface && !modifiers["private"] && !modifiers["internal"]
+	public := modifiers[keywordPublic] || modifiers[keywordProtected] && !modifiers[keywordPrivate] ||
+		inInterface && !modifiers[keywordPrivate] && !modifiers["internal"]
 	if c.typeItem(r, owner+".", modifiers, public) {
 		return
 	}
 	prefix := ""
-	if modifiers["protected"] {
+	if modifiers[keywordProtected] {
 		prefix = "protected-"
 	}
-	for _, m := range []string{"static", "abstract", "const", "readonly"} {
+	for _, m := range []string{keywordStatic, keywordAbstract, keywordConst, keywordReadonly} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
@@ -1884,7 +1897,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			if !slices.Contains([]string{"get", "set", "init"}, accessor) {
 				sdkFail(r.file, 0, "unknown accessor %q of %s.%s", accessor, owner, name)
 			}
-			c.add(public && !limits["private"] && !limits["internal"], owner+"."+name, accessor, "")
+			c.add(public && !limits[keywordPrivate] && !limits["internal"], owner+"."+name, accessor, "")
 			in.skip()
 		}
 		if r.accept("=") {
