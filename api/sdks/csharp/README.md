@@ -1,6 +1,6 @@
 # Go-ObjStore C# SDK
 
-> **Status: NORMATIVE** · Scope: go-objstore C# SDK · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore C# SDK · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 C# client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, QUIC/HTTP3, MCP and a Unix socket. It targets .NET 9.
@@ -16,6 +16,21 @@ C# client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server 
 | Unix socket | `UnixClient` | `/var/run/objstore.sock` | None; the server reads the peer credential | Buffered; `MaxBufferSize` limits uploads |
 
 The server turns REST and gRPC on by default. QUIC, MCP and the Unix socket are off until configured. `QuicClient` needs HTTP/3 support in the .NET runtime (`libmsquic` on Linux). `MaxBufferSize` defaults to 64 MiB.
+
+`GetStreamAsync` over gRPC, MCP and the Unix socket reads the whole object into memory before it returns. MCP does not return the ETag or the metadata of an object with its data: `PutAsync` returns the key, and `GetAsync` returns `null` as metadata. Use `GetMetadataAsync`.
+
+### Size limits
+
+The server binaries limit the size of one request. The limits are fixed:
+
+| Transport | Largest request | Largest object to upload |
+|-----------|-----------------|--------------------------|
+| REST, QUIC | 100 MiB body | 100 MiB |
+| gRPC | 32 MiB message | Just under 32 MiB |
+| MCP | 100 MiB body | About 75 MiB; the data is base64 in JSON |
+| Unix socket | 10 MiB line | About 7.5 MiB; the data is base64 in JSON |
+
+The Unix socket limit is below the default of `MaxBufferSize`. The server closes the connection on a longer request, and the client throws `OperationFailedException`.
 
 ## Installation
 
@@ -131,7 +146,13 @@ socket. A token is useful behind a proxy, or with a server that embeds its own a
 client certificate, pass your own `HttpClient` or `GrpcChannel` to the constructor. The same holds for a server with a
 self-signed certificate.
 
+These constructors take no token, tenant or headers. Set the `BaseAddress` of your `HttpClient`, and add
+the headers to its `DefaultRequestHeaders`. The SDK does not dispose an `HttpClient` you pass, but
+`GrpcClient` disposes the channel you pass.
+
 ```csharp
+using ObjStore.SDK.Clients;
+
 // Bearer token
 using var tokenClient = new RestClient(
     "http://localhost:8080",
@@ -152,6 +173,29 @@ using var grpcClient = new GrpcClient(
     token: "my-bearer-token",
     tenantId: "acme-corp");
 ```
+
+### Dependency Injection
+
+`ObjStore.SDK.Extensions` registers one client as `IObjectStoreClient`. Each method takes an `Action<ObjectStoreClientOptions>` or an `IConfiguration` section:
+
+```csharp
+using ObjStore.SDK.Extensions;
+
+services.AddObjectStoreRestClient(options =>
+{
+    options.BaseUrl = "http://localhost:8080";
+    options.Timeout = TimeSpan.FromSeconds(30);
+});
+```
+
+| Method | Options it uses |
+|--------|-----------------|
+| `AddObjectStoreRestClient`, `AddObjectStoreQuicClient` | `BaseUrl`, `Timeout` |
+| `AddObjectStoreGrpcClient` | `BaseUrl`, `MaxMessageSize` |
+| `AddObjectStoreMcpClient` | `BaseUrl`, `Timeout`, `Token`, `TenantId`, `Headers`, `MaxBufferSize` |
+| `AddObjectStoreUnixClient` | `BaseUrl` (the socket path), `MaxBufferSize` |
+
+`Timeout` and `MaxMessageSize` have no default in the SDK: the defaults of `HttpClient` (100 seconds) and of the gRPC channel apply. REST, QUIC and gRPC clients registered this way send no `Token`, `TenantId` or `Headers`. The other options (`Protocol`, `RetryCount`, `RetryDelay`, `UseExponentialBackoff`, `AllowInsecureTls`, `CaCertificatePath`) have no effect. The SDK does not retry a failed request.
 
 ### Streaming
 
@@ -184,7 +228,10 @@ var policy = new LifecyclePolicy
     Action = "delete"
 };
 
-await client.AddPolicyAsync(policy);
+if (!await client.AddPolicyAsync(policy))
+{
+    Console.WriteLine("The server refused the policy");
+}
 
 // Get all policies
 var policies = await client.GetPoliciesAsync();
@@ -196,6 +243,8 @@ Console.WriteLine($"Applied {policiesCount} policies to {objectsProcessed} objec
 // Remove a policy
 await client.RemovePolicyAsync("delete-old-logs");
 ```
+
+`Action` is `delete` or `archive`. An `archive` policy also needs `DestinationType` and `DestinationSettings`.
 
 ### Replication Policies
 
@@ -225,11 +274,12 @@ var replicationPolicy = new ReplicationPolicy
 await client.AddReplicationPolicyAsync(replicationPolicy);
 
 // Trigger replication
-await client.TriggerReplicationAsync(policyId: "replicate-to-backup");
+var trigger = await client.TriggerReplicationAsync(policyId: "replicate-to-backup");
+Console.WriteLine($"Success: {trigger.Success}, failed objects: {trigger.SyncResult?.Failed}");
 
-// Get replication status
+// Get replication status, null when the server has none
 var status = await client.GetReplicationStatusAsync("replicate-to-backup");
-Console.WriteLine($"Synced: {status.TotalObjectsSynced}, Errors: {status.TotalErrors}");
+Console.WriteLine($"Synced: {status?.TotalObjectsSynced}, Errors: {status?.TotalErrors}");
 ```
 
 The server binaries do not run replication on `CheckIntervalSeconds`, or lifecycle policies on a schedule. Call `TriggerReplicationAsync` and `ApplyPoliciesAsync`.
@@ -240,7 +290,7 @@ The server binaries do not run replication on `CheckIntervalSeconds`, or lifecyc
 using var client = ObjectStoreClientFactory.CreateRestClient("http://localhost:8080");
 
 // Archive an object to a different backend
-await client.ArchiveAsync(
+var archived = await client.ArchiveAsync(
     key: "important/document.pdf",
     destinationType: "glacier",
     destinationSettings: new Dictionary<string, string>
@@ -258,8 +308,8 @@ using var client = ObjectStoreClientFactory.CreateRestClient("http://localhost:8
 
 // Get metadata without downloading content
 var metadata = await client.GetMetadataAsync("documents/large-file.bin");
-Console.WriteLine($"Size: {metadata.Size} bytes");
-Console.WriteLine($"Last Modified: {metadata.LastModified}");
+Console.WriteLine($"Size: {metadata?.Size} bytes");
+Console.WriteLine($"Last Modified: {metadata?.LastModified}");
 
 // Update metadata
 var updatedMetadata = new ObjectMetadata
@@ -290,7 +340,7 @@ Over the Unix socket the server answers `ok`, which the client reports as `Healt
 
 ## Error Handling
 
-All SDK errors derive from `ObjectStoreException`, which exposes a nullable `StatusCode`
+The SDK's own exceptions derive from `ObjectStoreException`, which exposes a nullable `StatusCode`
 (the HTTP status code or its equivalent for non-HTTP transports):
 
 ```text
@@ -302,11 +352,11 @@ ObjectStoreException                  base type, optional StatusCode
 ├── PolicyNotFoundException           replication policy missing (404, REST only); carries PolicyId, PolicyType
 ├── AlreadyExistsException            resource already exists (409, gRPC AlreadyExists, JSON-RPC -32005)
 ├── RateLimitException                rate limited (429, gRPC ResourceExhausted, JSON-RPC -32029)
-├── ConnectionException               transport-level connection failure; carries Endpoint
+├── ConnectionException               no connection (any MCP or Unix call, REST HealthAsync); carries Endpoint
 └── OperationFailedException          any other failure (5xx etc.); carries Operation and StatusCode
 ```
 
-Errors are classified by status or error code, never by message text:
+Errors are classified by status or error code. The exception is gRPC: `GetAsync`, `DeleteAsync` and `UpdateMetadataAsync` also read "not found" in the status message as a missing object:
 
 | Exception | HTTP (REST/QUIC/MCP) | gRPC | JSON-RPC (MCP/Unix) |
 |-----------|----------------------|------|---------------------|
@@ -342,6 +392,31 @@ catch (ObjectStoreException ex)
     Console.WriteLine($"Operation failed (HTTP {ex.StatusCode}): {ex.Message}");
 }
 ```
+
+### Failures that do not throw
+
+Check the return value. Over REST and QUIC an error status does not throw in these calls:
+
+| Call | Result on an error status |
+|------|---------------------------|
+| `DeleteAsync`, `ArchiveAsync`, `AddPolicyAsync`, `RemovePolicyAsync`, `AddReplicationPolicyAsync`, `RemoveReplicationPolicyAsync` | `false` |
+| `UpdateMetadataAsync` | `false`; `ObjectNotFoundException` on 404 |
+| `GetMetadataAsync`, `GetReplicationStatusAsync` | `null` |
+| `GetReplicationPolicyAsync` | `null`; `PolicyNotFoundException` on 404 over REST |
+| `GetPoliciesAsync`, `GetReplicationPoliciesAsync` | An empty list |
+| `ApplyPoliciesAsync` | `(false, 0, 0)` |
+| `TriggerReplicationAsync` | `Success` is `false` |
+| `HealthAsync` | `HealthStatus.NotServing` |
+
+So `null` from `GetMetadataAsync` can mean a missing object, but also a refused request. `ExistsAsync` returns `false` only on 404 and throws on any other error.
+
+### Exceptions from the libraries below
+
+Some calls do not wrap the error of the transport library. Catch these too:
+
+- gRPC: `Grpc.Core.RpcException` from every call except `PutAsync`, `PutStreamAsync` and `DeleteAsync`. `GetAsync`, `GetStreamAsync` and `UpdateMetadataAsync` wrap only the codes in the table above.
+- QUIC: `HttpRequestException` when the connection fails, from every call except `PutAsync` and `PutStreamAsync`. REST wraps it in `OperationFailedException`.
+- REST, QUIC and MCP: `TaskCanceledException` on a timeout.
 
 ## Building from Source
 
