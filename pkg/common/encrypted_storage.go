@@ -15,7 +15,6 @@ package common
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"maps"
 	"strings"
@@ -55,12 +54,18 @@ type encryptedStorage struct {
 // parts do not join into such a stream. It therefore offers neither
 // MultipartUploader nor BucketManager, whatever the wrapped storage offers,
 // and the facade reports ErrNotSupported for a wrapped backend.
+//
+// The wrapper is a ConditionalPutter exactly when the wrapped storage is one.
 func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) Storage {
-	return &encryptedStorage{
+	e := &encryptedStorage{
 		underlying:       underlying,
 		encrypterFactory: encrypterFactory,
 		defaultKeyID:     encrypterFactory.DefaultKeyID(),
 	}
+	if creator, ok := underlying.(ConditionalPutter); ok {
+		return &encryptedCreator{encryptedStorage: e, creator: creator}
+	}
+	return e
 }
 
 // Configure passes the settings and the credential handles through to the
@@ -89,21 +94,25 @@ func (e *encryptedStorage) PutWithMetadata(ctx context.Context, key string, data
 	return e.putEncrypted(ctx, key, data, metadata, e.underlying.PutWithMetadata)
 }
 
+// encryptedCreator is the encryptedStorage over a storage that has the atomic
+// create. NewEncryptedStorage returns it only for such a storage, so a type
+// assertion to ConditionalPutter tells the truth however many wrappers there
+// are.
+type encryptedCreator struct {
+	*encryptedStorage
+	creator ConditionalPutter // the underlying storage
+}
+
 // PutIfAbsent encrypts data and creates the object with the atomic create of
-// the underlying storage, see ConditionalPutter. When that storage has none,
-// the error wraps ErrNotSupported and nothing is encrypted. A create that
-// fails does not change the caller's metadata.
-func (e *encryptedStorage) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *Metadata) error {
-	creator, ok := e.underlying.(ConditionalPutter)
-	if !ok {
-		return fmt.Errorf("%w: the encrypted storage has no atomic create (put if absent)", ErrNotSupported)
-	}
+// the underlying storage, see ConditionalPutter. A create that fails does not
+// change the caller's metadata.
+func (e *encryptedCreator) PutIfAbsent(ctx context.Context, key string, data io.Reader, metadata *Metadata) error {
 	if metadata == nil {
 		metadata = &Metadata{}
 	}
 	stored := *metadata
 	stored.Custom = maps.Clone(metadata.Custom)
-	if err := e.putEncrypted(ctx, key, data, &stored, creator.PutIfAbsent); err != nil {
+	if err := e.putEncrypted(ctx, key, data, &stored, e.creator.PutIfAbsent); err != nil {
 		return err
 	}
 	*metadata = stored
@@ -286,4 +295,7 @@ func (e *encryptedStorage) GetPolicies() ([]LifecyclePolicy, error) {
 }
 
 // Ensure encryptedStorage implements Storage interface at compile time
-var _ Storage = (*encryptedStorage)(nil)
+var (
+	_ Storage           = (*encryptedStorage)(nil)
+	_ ConditionalPutter = (*encryptedCreator)(nil)
+)

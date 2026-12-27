@@ -14,8 +14,10 @@
 package common_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
@@ -23,8 +25,10 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/internal/conditionaltest"
+	"github.com/jeremyhahn/go-objstore/internal/conditionaltest/servertest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
+	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 )
 
 // xorFactory is an encrypter factory with one key. Its cipher keeps the length
@@ -125,18 +129,89 @@ func TestEncryptedPutIfAbsent(t *testing.T) {
 	})
 }
 
+// creatorOnly shows the atomic create of a memory backend and no other
+// optional capability.
+type creatorOnly struct {
+	common.Storage
+	common.ConditionalPutter
+}
+
+// TestEncryptedConditionalPutterFollowsUnderlying: the wrapper is a
+// ConditionalPutter exactly when the wrapped storage is one, at every depth.
+func TestEncryptedConditionalPutterFollowsUnderlying(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wrap func(m common.Storage) common.Storage
+		want bool
+	}{
+		{"with atomic create", func(m common.Storage) common.Storage {
+			return creatorOnly{m, m.(common.ConditionalPutter)}
+		}, true},
+		{"without atomic create", func(m common.Storage) common.Storage {
+			return struct{ common.Storage }{m}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			underlying := tc.wrap(memory.New())
+			store := underlying
+			for depth := 1; depth <= 2; depth++ {
+				store = common.NewEncryptedStorage(store, &xorFactory{})
+				if _, ok := store.(common.ConditionalPutter); ok != tc.want {
+					t.Errorf("%d wrappers: is a ConditionalPutter = %t, want %t", depth, ok, tc.want)
+				}
+				if !tc.want {
+					continue
+				}
+				key := fmt.Sprintf("key-%d", depth)
+				if err := putIfAbsent(t, store, key, "body", nil); err != nil {
+					t.Fatalf("%d wrappers: PutIfAbsent: %v", depth, err)
+				}
+				conditionaltest.RequireObject(t, store, key, "body", "")
+				if err := putIfAbsent(t, store, key, "other", nil); !errors.Is(err, common.ErrAlreadyExists) {
+					t.Errorf("%d wrappers: second PutIfAbsent = %v, want %v", depth, err, common.ErrAlreadyExists)
+				}
+			}
+		})
+	}
+}
+
+// readingEncrypter reads the whole body before it returns the ciphertext.
+type readingEncrypter struct{ xorEncrypter }
+
+func (e readingEncrypter) Encrypt(ctx context.Context, r io.Reader) (io.ReadCloser, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	return e.xorEncrypter.Encrypt(ctx, bytes.NewReader(body))
+}
+
+type readingFactory struct{ xorFactory }
+
+func (f *readingFactory) GetEncrypter(string) (common.Encrypter, error) {
+	f.calls.Add(1)
+	return readingEncrypter{}, nil
+}
+
+// TestEncryptedPutIfAbsentUnsupportedUnderlying: through the facade, a create
+// on a wrapped backend without the atomic create is refused before a byte is
+// read or encrypted.
 func TestEncryptedPutIfAbsentUnsupportedUnderlying(t *testing.T) {
 	// The struct hides every optional capability of the memory backend.
 	underlying := struct{ common.Storage }{memory.New()}
-	factory := &xorFactory{}
-	store := common.NewEncryptedStorage(underlying, factory)
+	inner, outer := &readingFactory{}, &readingFactory{}
+	once := common.NewEncryptedStorage(underlying, inner)
+	twice := common.NewEncryptedStorage(once, outer)
 
-	err := store.(common.ConditionalPutter).PutIfAbsent(context.Background(), "key", conditionaltest.UnreadReader(t), nil)
-	if !errors.Is(err, common.ErrNotSupported) {
-		t.Errorf("PutIfAbsent = %v, want %v", err, common.ErrNotSupported)
+	servertest.InitFacade(t, map[string]common.Storage{"main": once, "twice": twice})
+	for _, backend := range []string{"main", "twice"} {
+		err := objstore.PutIfAbsent(context.Background(), backend+":key", conditionaltest.UnreadReader(t), nil)
+		if !errors.Is(err, common.ErrNotSupported) {
+			t.Errorf("%s: PutIfAbsent = %v, want %v", backend, err, common.ErrNotSupported)
+		}
 	}
-	if n := factory.calls.Load(); n != 0 {
-		t.Errorf("the encrypter factory was called %d times, want 0", n)
+	if n := inner.calls.Load() + outer.calls.Load(); n != 0 {
+		t.Errorf("the encrypter factories were called %d times, want 0", n)
 	}
 	conditionaltest.RequireAbsent(t, underlying, "key")
 }
