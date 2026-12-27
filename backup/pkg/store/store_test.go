@@ -281,13 +281,19 @@ func TestSDK(t *testing.T) {
 	}
 }
 
-// pagedClient answers each List with the page of the token it is given.
+// pagedClient answers each List with the page of the token it is given. It
+// fails the test when it is asked for far more pages than it has.
 type pagedClient struct {
 	*fakeClient
+	t     *testing.T
 	pages map[string]*objstore.ListResult
+	calls int
 }
 
 func (c *pagedClient) List(_ context.Context, opts *objstore.ListOptions) (*objstore.ListResult, error) {
+	if c.calls++; c.calls > 2*len(c.pages)+2 {
+		c.t.Fatalf("List does not end: %d calls for %d pages", c.calls, len(c.pages))
+	}
 	return c.pages[opts.ContinueFrom], nil
 }
 
@@ -309,7 +315,7 @@ func TestSDKListTruncated(t *testing.T) {
 		"token after the end": {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "1", false)}, want: []string{"a", "b"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s, err := NewSDK(&pagedClient{fakeClient: newFakeClient(), pages: tc.pages})
+			s, err := NewSDK(&pagedClient{fakeClient: newFakeClient(), t: t, pages: tc.pages})
 			if err != nil {
 				t.Fatalf("NewSDK: %v", err)
 			}
