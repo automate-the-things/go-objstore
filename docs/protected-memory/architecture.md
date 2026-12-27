@@ -12,7 +12,9 @@ The primitive is the memory enclave from
 [`github.com/jeremyhahn/go-enclave`](https://github.com/jeremyhahn/go-enclave):
 a region of locked, zeroized memory that go-enclave maps itself. The bytes sit
 on `mlock`'d pages (never paged to swap), fenced by inaccessible guard pages,
-preceded by a random canary, and wiped when the enclave is destroyed. On Linux
+preceded by a random canary, and wiped when the enclave is destroyed. Material
+whose size is an exact multiple of the page size leaves no room for the canary
+and has only the guard pages. On Linux
 the pages are also marked `MADV_DONTDUMP`, which keeps them out of core dumps,
 and `MADV_DONTFORK`, so a forked child has no mapping there. The enclave's
 concrete type is internal to go-enclave: `NewMemory` hands it out as an `enclave.ByteAccess`, and
@@ -79,10 +81,13 @@ discipline is a lock over the whole access, not a flag:
 
   `cli.Config.Destroy` and `adapters.TLSConfig.Destroy` return it, and
   `cli.Config.SetBackendKeyEnclave` / `SetBackendSecretEnclave` return the
-  report of the enclave they replaced. The fluent `TLSConfig.With*` setters have
+  report of the enclave they replaced. Both `Destroy` methods drop their handles
+  whatever the result: a second call returns `nil`, and only `WipeAll` retries a
+  refused release. The fluent `TLSConfig.With*` setters have
   no error to return, so the config keeps it and `TLSConfig.Destroy` returns it.
 - `enclave.WipeAll` destroys every enclave of the process and retries refused
-  releases. No binary or package in this repository calls it: an application
+  releases. It skips and counts an enclave that is still borrowed when its
+  context ends. No binary or package in this repository calls it: an application
   that wants it calls `WipeAll` from its main package at shutdown.
 
 ## Selecting the protected path removes the plain copy
@@ -107,7 +112,9 @@ and has not.
 copy outright: replacing or destroying a source wipes only memory this
 repository allocated, never the caller's array, and a replacement that aliases
 the value being replaced cannot be zeroized on its way in. A caller holding its
-own copy is responsible for wiping it.
+own copy is responsible for wiping it. A caller that assigns the `ServerKeyPEM`
+field directly shares its array with the config, and replacing or destroying the
+source wipes that array.
 
 ## Fail-closed on the credential path
 
@@ -126,11 +133,20 @@ material the caller believed it had replaced.
 - `Configure` of `s3`, `azure` and `azurearchive`, the backends that read a
   credential handle, does the same: a `Credentials`
   handle that is destroyed or holds no material fails with
-  `*common.CredentialUnavailableError`, and the backend is left unconfigured.
+  `*common.CredentialUnavailableError`. A new backend is left unconfigured. A
+  backend that was configured before keeps its earlier client and credential, so
+  discard it after a failed `Configure`.
   The SDK default credential chain is never substituted for a credential that
   was supplied but is unusable.
 - `adapters.TLSConfig.Build` returns `ErrEnclaveDestroyed` rather than serving
   TLS from `ServerKeyPEM`.
+
+This covers an enclave destroyed through its own handle. `cli.Config.Destroy`
+and `adapters.TLSConfig.Destroy` also remove the handle and the plain field, so
+the object then holds no credential at all: `Credentials` returns no handles and
+no error, and an `s3` backend configured with them uses the SDK default chain.
+`Build` returns `ErrInvalidCertificate`. Do not use either object after
+`Destroy`.
 
 The deprecated plain fields are still read normally when **no** enclave was
 ever set; the rule closes a fallback, not the compatibility path.
@@ -233,29 +249,38 @@ repository does not own:
   process, plain string on the wire.** The REST, gRPC, QUIC, unix and MCP
   servers accept archive credentials in `destination_settings`. At the API boundary
   `factory.NewArchiverFromWireOpts` moves the
-  credential entries out of the map into go-enclave handles, builds the
+  access key, secret key and account key out of the map into go-enclave handles,
+  builds the
   archiver with `Configure(settings, creds)` (the settings it sees hold no
-  credential), and destroys the handles when the call returns. The C library's
+  credential), and destroys the handles when the call returns. A SAS token or a
+  session token has no handle: it stays in the settings and `Configure` refuses
+  it with `*common.CredentialSettingError`. The C library's
   `ObjstoreNewStorageWithCredentials` does the same for the key and secret
   buffers it is given. **Residual:** the JSON or protobuf decoder (or the
   caller's C buffer) holds the value before it reaches the handle, and Go
   cannot wipe a decoded `string`; the library zeroizes only its own copies, and
   the C caller must wipe its buffers.
-- **Replication policies** — a persisted policy never holds a credential.
-  `AddPolicy` refuses a policy whose settings carry one, so none is written to
-  the policy file. Instead the embedding application supplies a
+- **Replication policies** — a policy must not hold a credential.
+  `AddPolicy` refuses a policy whose settings carry one. The check does not run
+  on a policy file that is loaded: a credential that is already in the file stays
+  there, and every sync of that policy fails with
+  `*common.CredentialSettingError`. Instead the embedding application supplies a
   `replication.CredentialProvider` when it constructs the replication manager
   (`replication.WithCredentialProvider`, or `ReplicationConfig.CredentialProvider`
   on the facade). For each sync the manager asks it for one handle per target,
   passes the handle to `Configure` and destroys it when that backend is
   configured. The provider is never persisted, a provider failure fails that
-  sync with `*replication.CredentialProviderError`, and a nil provider uses the
-  SDK default chain. That error's message leaves out the provider's error text,
+  sync with `*replication.CredentialProviderError`, and a nil provider
+  gives the backend no handles: `s3` uses the SDK default chain, and `azure`
+  fails with `common.ErrAccountNotSet` because it needs the account key. That error's message leaves out the provider's error text,
   but `Unwrap` returns the provider's error, so a provider must not put a
   credential in it.
 - **Flag and configuration parsing** — cobra and viper hand out `string`
-  values, which cannot be wiped. One unprotected copy therefore exists between
-  the parser and the enclave.
+  values, which cannot be wiped. An unprotected copy therefore stays in the
+  parser for as long as the application keeps it. The `objstore` CLI keeps its
+  parser until the process ends.
+- **Key files read by `TLSConfig.Build`** — the PEM is read into an ordinary
+  buffer, which is wiped when the key moves into the enclave.
 - **gRPC and QUIC listener key files** — the gRPC server, when it runs without
   the `auth` section, and the QUIC server load their key file with
   `tls.LoadX509KeyPair`, which reads the PEM into ordinary memory.
@@ -263,12 +288,14 @@ repository does not own:
   load a client key file the same way, and a bearer token is a plain `string` in
   `ClientConfig`.
 - **Backup agent** — PBKDF2 takes the passphrase as a `string`, so a transient
-  copy exists while a key is derived. The expanded AES key schedule lives in
-  ordinary memory while a cipher is in use. A bearer token is a plain `string`
+  copy exists while a key is derived. A derived or unwrapped key is in an
+  ordinary buffer until it moves into its enclave, which wipes the buffer. The
+  expanded AES key schedule and the HMAC key state live in ordinary memory while
+  they are in use. A bearer token is a plain `string`
   in the client SDK configuration.
 - **`crypto/tls` and `crypto/x509`** — `tls.X509KeyPair` parses the enclaved
   PEM into a `crypto.PrivateKey` held in the returned `tls.Certificate`, and
-  the RSA or ECDSA private parameters then live in ordinary, pageable Go heap
+  the private parameters then live in ordinary, pageable Go heap
   memory for the lifetime of the `tls.Config`. Destroying the enclave removes
   the PEM encoding, not the parsed key. Go's TLS stack signs with an in-heap
   `crypto.Signer`; only a signer backed by a KMS or HSM would avoid that, and
