@@ -26,6 +26,8 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -372,7 +374,7 @@ func (l *Local) expireObject(ctx context.Context, root *os.Root, key string, jud
 		}
 		// archiveRevision takes the key's lock itself.
 		unlock()
-		return l.expireToArchive(ctx, key, judged, &held)
+		return l.expireToArchive(ctx, key, judged, manager, &held)
 	}
 	return nil
 }
@@ -401,9 +403,12 @@ func (l *Local) expireLocked(ctx context.Context, key string, judged time.Time) 
 
 // expireToArchive archives key for policy. An error it returns ends the walk,
 // except errArchiveMetadata, which the walk logs once for the policy. Another
-// failure of this one object is logged here. The object stays for the next pass.
-func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Time, policy *common.LifecyclePolicy) error {
-	err := l.archiveRevision(ctx, key, judged, policy.Destination)
+// failure of this one object is logged here. The object stays for the next pass,
+// also when the policy is removed or changed during the copy.
+func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Time, manager common.LifecycleManager, policy *common.LifecyclePolicy) error {
+	err := l.archiveRevision(ctx, key, judged, policy.Destination, func() error {
+		return requireHeld(manager, policy)
+	})
 	if err == nil || revisionGone(err) {
 		return nil
 	}
@@ -413,8 +418,10 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 	var unlocked *storeLockError
 	var noReadBack *noReadBackError
 	var unreadable *sidecarError
+	var unread *policyReadError
 	switch {
-	case errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchiveToSelf),
+	case errors.As(err, &unread), errors.Is(err, errPolicyChanged),
+		errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchiveToSelf),
 		errors.Is(err, errArchivePrefix), errors.Is(err, errArchiveMetadata):
 		return err
 	case errors.As(err, &unreadable):
@@ -424,6 +431,56 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 			adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
 	}
 	return nil
+}
+
+// requireHeld returns errPolicyChanged when manager no longer holds policy, or
+// holds it with another destination, and a policyReadError when it cannot tell.
+func requireHeld(manager common.LifecycleManager, policy *common.LifecyclePolicy) error {
+	held, ok, err := common.CurrentPolicy(manager, policy)
+	if err != nil {
+		return &policyReadError{err: err}
+	}
+	if !ok || !sameDestination(held.Destination, policy.Destination) {
+		return errPolicyChanged
+	}
+	return nil
+}
+
+// sameDestination reports whether a and b are one destination. Two values Go
+// cannot compare count as one when their types are equal.
+func sameDestination(a, b common.Archiver) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if !va.Comparable() || !vb.Comparable() {
+		return va.Type() == vb.Type()
+	}
+	return a == b
+}
+
+// archivePoliciesHeld reads the archive policies that cover key and returns a
+// function that checks, as requireHeld does, that each is still held. A manual
+// pass archives for one of them and does not say for which.
+func (l *Local) archivePoliciesHeld(key string) (stillHeld func() error, err error) {
+	if l.lifecycleManager == nil {
+		return func() error { return nil }, nil
+	}
+	policies, err := common.PoliciesToEnforce(l.lifecycleManager)
+	if err != nil {
+		return nil, &policyReadError{err: err}
+	}
+	covering := slices.DeleteFunc(slices.Clone(policies), func(p common.LifecyclePolicy) bool {
+		return p.Action != actionArchive || !strings.HasPrefix(key, p.Prefix)
+	})
+	return func() error {
+		for i := range covering {
+			if err := requireHeld(l.lifecycleManager, &covering[i]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
 }
 
 // revisionGone reports whether err says that the object was replaced or
@@ -629,6 +686,10 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // copied; the same when the store's archive ID cannot be read or made. An
 // object replaced during the copy stays, the destination holds the
 // revision named by lastModified, and the call returns nil.
+//
+// When an archive policy that covers key is removed or changed during the
+// copy, or the policies cannot be read again, the object stays and the call
+// returns an error: the caller may have acted for that policy.
 func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -639,7 +700,11 @@ func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModifie
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return l.archiveRevision(ctx, key, lastModified, destination)
+	stillHeld, err := l.archivePoliciesHeld(key)
+	if err != nil {
+		return err
+	}
+	return l.archiveRevision(ctx, key, lastModified, destination, stillHeld)
 }
 
 // archiveIDName is the file in the store's root that holds the store's archive
@@ -726,7 +791,10 @@ func (l *Local) makeArchiveID(root *os.Root) (string, error) {
 // open that revision, and again to remove it, but not in between. Writers
 // publish by rename, so the open file is the judged revision whatever is
 // written to key meanwhile.
-func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Time, destination common.Archiver) error {
+//
+// stillAllowed is asked after the copy, just before the removal. Its error is
+// returned and the object stays.
+func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Time, destination common.Archiver, stillAllowed func() error) error {
 	readBack, err := l.archiveReadBackOf(destination)
 	if err != nil {
 		return err
@@ -755,7 +823,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 	if err := l.copyRevision(ctx, key, name, file, metadata, destination, readBack); err != nil {
 		return err
 	}
-	return l.removeRevision(ctx, key, judged, file)
+	return l.removeRevision(ctx, key, judged, file, stillAllowed)
 }
 
 // lockRevision takes the key's lock and then the exclusive store lock. An
@@ -956,7 +1024,12 @@ func readCopy(ctx context.Context, name string, readBack archiveReadBack, w io.W
 // removeRevision deletes key after its copy was verified, if its data file is
 // still the open file and its age is still judged. Otherwise the store holds a
 // replacement, which stays.
-func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time, file *os.File) error {
+//
+// stillAllowed is the last thing asked, with both locks held, so no wait for a
+// lock of the store comes between its answer and the delete. It takes the lock
+// of the policy file after the store lock. Whoever holds that lock waits for
+// none of the store's, so the two cannot block one another.
+func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time, file *os.File, stillAllowed func() error) error {
 	release, err := l.lockRevision(ctx, key)
 	if err != nil {
 		return err
@@ -982,6 +1055,9 @@ func (l *Local) removeRevision(ctx context.Context, key string, judged time.Time
 	}
 	if !os.SameFile(opened, current) {
 		return nil
+	}
+	if err := stillAllowed(); err != nil {
+		return fmt.Errorf("%s was copied and stays in the store: %w", key, err)
 	}
 	return l.deleteLocked(key)
 }
