@@ -88,7 +88,7 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
 | `objstore` command: commands, arguments and how many each command accepts, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
 
-`TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. After an intended change, write them again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. This also works under the freeze, so review must refuse an incompatible change of these files.
+`TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get` to a file, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. In JSON a new field is an addition, and a field that is gone or has another value is an incompatible change. In a table a new line is an addition, and every other change is incompatible. After an intended change, write the files again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. The freeze applies to them as to every baseline.
 
 `baseline` in the list names the baseline of the other surfaces that have one.
 

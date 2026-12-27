@@ -18,9 +18,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +68,10 @@ func (outputStorage) metadata() *common.Metadata {
 
 func (s outputStorage) GetMetadata(context.Context, string) (*common.Metadata, error) {
 	return s.metadata(), nil
+}
+
+func (outputStorage) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("a report")), nil
 }
 
 func (outputStorage) Exists(_ context.Context, key string) (bool, error) {
@@ -122,13 +126,14 @@ func startOutputServer(t *testing.T) string {
 	return server.GetAddress()
 }
 
+// recordOutput writes the fixtures of TestCommandOutput again.
+const recordOutput = "go test -tags local -run TestCommandOutput ./cmd/objstore -update"
+
 // TestCommandOutput runs the commands that print data, each in its own process,
 // and compares the JSON and the table output with testdata/output. The
 // replication commands are absent, because the clients of the command lose
-// fields of their answers. After an intended change, write the fixtures again
-// with
-//
-//	go test -tags local -run TestCommandOutput ./cmd/objstore -update
+// fields of their answers. After an intended change, run recordOutput. Under
+// the freeze it records additions only.
 func TestCommandOutput(t *testing.T) {
 	address := startOutputServer(t)
 	exe, err := os.Executable()
@@ -147,6 +152,7 @@ func TestCommandOutput(t *testing.T) {
 	for name, args := range map[string][]string{
 		"policy-list":   append([]string{"policy", "list"}, remote...),
 		"get-metadata":  append([]string{"get", "reports/2026.txt", "--metadata"}, remote...),
+		"get-file":      append([]string{"get", "reports/2026.txt", "report.txt"}, remote...),
 		"list":          append([]string{"list", "reports/"}, remote...),
 		"exists":        append([]string{"exists", "reports/2026.txt"}, remote...),
 		"config":        append([]string{"config"}, local...),
@@ -174,19 +180,14 @@ func TestCommandOutput(t *testing.T) {
 					got = strings.Join(lines, "")
 				}
 
-				path := filepath.Join("testdata", "output", name+"."+format)
-				if *update {
-					if err := os.WriteFile(path, []byte(got), 0o600); err != nil {
-						t.Fatal(err)
-					}
-					return
-				}
-				want, err := os.ReadFile(path)
+				guard, err := surface.OutputGuard("output of objstore "+strings.Join(args, " "),
+					"cmd/objstore/testdata/output/"+name+"."+format, []byte(got))
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got != string(want) {
-					t.Errorf("the output changed\n--- %s\n%s\n--- now\n%s", path, want, got)
+				guard.Record = recordOutput
+				if err := guard.Run("../..", *update); err != nil {
+					t.Error(err)
 				}
 			})
 		}
