@@ -106,8 +106,13 @@ type hidden struct{ Field rune }
 func (h *hidden) Use() {}
 
 type unused struct{ Field int }
+
+type Runner struct{ run func() }
+type Bag[T any] struct{ items []T }
 `
 	want := []string{
+		"P.Bag struct[T any]",
+		"P.Conf comparable",
 		"P.Conf struct",
 		"P.Conf.Load method func() error",
 		"P.Conf.Name field string",
@@ -126,24 +131,36 @@ type unused struct{ Field int }
 		"P.New func() *P.hidden",
 		"P.Number constraint interface{~int | ~string}",
 		"P.Open func(string, ...func(*P.Conf)) (P.Store, error)",
+		"P.Other comparable",
 		"P.Other struct",
 		"P.Other.Anon field struct{A int; b int}",
 		"P.Other.Close pointer-method func()",
+		"P.Pair comparable",
 		"P.Pair struct[T any]",
 		"P.Pair.Left field T",
 		"P.Pair.Right field T",
 		"P.Pairs alias = P.Pair[int]",
+		"P.Runner struct",
 		"P.Sealed sealed-interface",
 		"P.Sealed.Do sealed-interface-method func()",
 		"P.Store interface",
 		"P.Store.Get interface-method func(string) error",
 		"P.Store.Put interface-method func(string, any) error",
 		"P.Version const untyped string = VERSION",
+		"P.hidden comparable",
 		"P.hidden struct",
 		"P.hidden.Field field int32",
 		"P.hidden.Use pointer-method func()",
 	}
-	const pkgPath = modulePath + "/p"
+	if d := CompareLines(want, listSource(t, modulePath+"/p", src)); !d.Empty() {
+		t.Error("the list differs from the wanted one:\n" + d.String())
+	}
+}
+
+// listSource lists the package with the source src. The lines have P for the
+// package path.
+func listSource(t *testing.T, pkgPath, src string) []string {
+	t.Helper()
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "p.go", src, 0)
 	if err != nil {
@@ -155,13 +172,39 @@ type unused struct{ Field int }
 	}
 	s := newSnapshot("1.2.3")
 	s.addPackage(pkg)
-	var got []string
+	var lines []string
 	for _, line := range s.sorted() {
-		got = append(got, strings.ReplaceAll(line, pkgPath+".", "P."))
+		lines = append(lines, strings.ReplaceAll(line, pkgPath+".", "P."))
 	}
-	d := CompareLines(want, got)
-	if !d.Empty() {
-		t.Error("the list differs from the wanted one:\n" + d.String())
+	return lines
+}
+
+// TestGoAPIComparable adds one unexported field to a struct.
+func TestGoAPIComparable(t *testing.T) {
+	for _, tc := range []struct {
+		field        string
+		incompatible bool
+	}{{"b int", false}, {"b []int", true}, {"b func()", true}} {
+		for _, params := range []string{"", "[T any]"} {
+			start := "package p\n\ntype S" + params + " struct { a int; "
+			d := CompareLines(listSource(t, modulePath+"/p", start+"}"), listSource(t, modulePath+"/p", start+tc.field+" }"))
+			if d.Incompatible() != tc.incompatible {
+				t.Errorf("S%s with the new field %q: incompatible = %v, want %v:\n%s", params, tc.field, d.Incompatible(), tc.incompatible, d)
+			}
+		}
+	}
+}
+
+// TestGoAPIGenerated adds an RPC to the generated client, which the gRPC
+// contract allows, and removes one.
+func TestGoAPIGenerated(t *testing.T) {
+	const start = "package p\n\ntype Client interface { Get()"
+	one, two := listSource(t, protoPath, start+" }"), listSource(t, protoPath, start+"; Put() }")
+	if d := CompareLines(one, two); d.Incompatible() || d.Empty() {
+		t.Errorf("a new RPC:\n%swant a compatible addition", d)
+	}
+	if d := CompareLines(two, one); !d.Incompatible() {
+		t.Errorf("a removed RPC:\n%swant an incompatible change", d)
 	}
 }
 
@@ -265,7 +308,7 @@ func TestGoAPIPublicPackages(t *testing.T) {
 		modulePath + "/backup/pkg/repo":  true,
 		modulePath + "/internal/surface": false,
 		modulePath + "/backup/internal":  false,
-		protoPath:                        false,
+		protoPath:                        true,
 		modulePath + "-other/pkg":        false,
 		"io":                             false,
 	} {

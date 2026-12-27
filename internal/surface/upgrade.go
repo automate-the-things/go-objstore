@@ -32,8 +32,8 @@ const (
 var releaseHeading = regexp.MustCompile(`(?m)^## \[(\d[^\]\n]*)\]`)
 
 // CheckUpgradeData reports a missing data directory of the previous release.
-// It is required once that release is frozen and has the major version of the
-// current one. The previous release is the first one in the changelog that is
+// It is required once the current version is frozen, if both have the same
+// major version, whether the previous release was frozen or not. The previous release is the first one in the changelog that is
 // not the current version.
 func CheckUpgradeData(fsys fs.FS) error {
 	version, err := Source{File: versionFile}.Read(fsys)
@@ -43,6 +43,9 @@ func CheckUpgradeData(fsys fs.FS) error {
 	current, err := FreezeAt(version)
 	if err != nil {
 		return fmt.Errorf("%s: %w", versionFile, err)
+	}
+	if !current.Frozen {
+		return nil
 	}
 	changelog, err := fs.ReadFile(fsys, changelogFile)
 	if err != nil {
@@ -57,7 +60,7 @@ func CheckUpgradeData(fsys fs.FS) error {
 		if err != nil {
 			return fmt.Errorf("%s: %w", changelogFile, err)
 		}
-		if !previous.Frozen || previous.Next != current.Next {
+		if previous.Next != current.Next {
 			return nil
 		}
 		dir := path.Join(UpgradeDir, release)

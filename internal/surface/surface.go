@@ -19,9 +19,9 @@
 // one surface with its committed baseline:
 //
 //   - GoAPIGuard: the exported Go API of the repository's modules, without
-//     internal and main packages, test files and the generated code in
-//     api/proto, which belongs to the next guard;
-//   - ProtoGuard: the descriptors in that generated code;
+//     internal and main packages and test files;
+//   - ProtoGuard: the descriptors in the generated code in api/proto, with
+//     CheckProtoSource for the .proto file it was generated from;
 //   - MCPGuard: the tools of the MCP server with their input schemas;
 //   - CHeaderGuard: the header of the C library;
 //   - LineGuard with Commands: the command tree of objstore. Its test is in
@@ -41,6 +41,8 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
+	"path"
 	"regexp"
 	"slices"
 	"strconv"
@@ -53,6 +55,10 @@ const (
 
 	kindOpenAPI = "openapi"
 	kindSDK     = "sdk"
+
+	// sdkDir has one directory for each SDK.
+	sdkDir        = "api/sdks"
+	sdkNamePrefix = "sdk-"
 
 	specRowPrefix = "| public-surface-stability |"
 	specListStart = "listed with its version:"
@@ -231,7 +237,7 @@ func SpecRow(spec string) (string, error) {
 
 // CheckListed reports every incomplete entry, every version source that
 // cannot be read in fsys, and every difference between the list and the
-// surfaces the SPEC row names.
+// surfaces the SPEC row names or the SDKs in fsys.
 func CheckListed(l *List, fsys fs.FS, specRow string) error {
 	var errs []error
 	seen := map[string]bool{}
@@ -262,7 +268,40 @@ func CheckListed(l *List, fsys fs.FS, specRow string) error {
 			}
 		}
 	}
-	return errors.Join(append(errs, checkSpec(l, specRow))...)
+	return errors.Join(append(errs, checkSpec(l, specRow), checkSDKs(l, fsys))...)
+}
+
+// checkSDKs compares the SDK entries with the directories in sdkDir. The SPEC
+// row names all SDKs with one text, so it does not show that one is missing.
+func checkSDKs(l *List, fsys fs.FS) error {
+	entries, err := fs.ReadDir(fsys, sdkDir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	missing := map[string]bool{}
+	for _, e := range entries {
+		if e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			missing[sdkNamePrefix+e.Name()] = true
+		}
+	}
+	for i := range l.Surfaces {
+		s := &l.Surfaces[i]
+		if s.Kind != kindSDK {
+			continue
+		}
+		dir := path.Join(sdkDir, strings.TrimPrefix(s.Name, sdkNamePrefix))
+		if !missing[s.Name] {
+			errs = append(errs, fmt.Errorf("surface %q: %w %s", s.Name, errSDKName, sdkDir))
+		} else if !strings.HasPrefix(s.VersionSource.File, dir+"/") {
+			errs = append(errs, fmt.Errorf("surface %q: %w %s", s.Name, errSDKSource, dir))
+		}
+		delete(missing, s.Name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(missing)) {
+		errs = append(errs, fmt.Errorf("%s/%s %w %q", sdkDir, strings.TrimPrefix(name, sdkNamePrefix), errNoSDK, name))
+	}
+	return errors.Join(errs...)
 }
 
 func checkSpec(l *List, row string) error {
