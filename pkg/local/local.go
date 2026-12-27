@@ -93,6 +93,9 @@ type Local struct {
 	afterJudge       func(key string)
 	underStoreLock   func(key string)
 	afterArchiveOpen func(key string)
+	// unlinkData, when set, removes the data file of an object in the place of
+	// root.Remove, so a test can make that fail.
+	unlinkData func(root *os.Root, name string) error
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -928,9 +931,9 @@ func (l *Local) checkRevision(key string, lastModified time.Time) error {
 	return nil
 }
 
-// deleteLocked removes key, its metadata sidecar and the marker of an unfinished
-// write. The caller holds the
-// key's lock, and either the exclusive store lock or what lockToPublish takes.
+// deleteLocked removes key, and then its metadata sidecar and the marker of an
+// unfinished write. When the data file cannot be removed, the other two stay
+// too. The caller holds the key's lock, and either the exclusive store lock or what lockToPublish takes.
 func (l *Local) deleteLocked(key string) error {
 	root, err := l.fsRoot()
 	if err != nil {
@@ -951,11 +954,18 @@ func (l *Local) deleteLocked(key string) error {
 		return err
 	}
 
-	// Delete metadata file if it exists
-	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
-
-	err = root.Remove(name)
+	// The data file goes first. When that fails the object stays as it was, with
+	// its metadata: without the sidecar a later archive would replace a verified
+	// copy with one that lost the metadata.
+	unlink := (*os.Root).Remove
+	if l.unlinkData != nil {
+		unlink = l.unlinkData
+	}
+	err = unlink(root, name)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		if serr := root.Remove(name + metadataSuffix); serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+			log.Printf("[LOCAL] ✗ DELETE '%s': its metadata file was not removed: %v", key, serr)
+		}
 		// Without a data file there is no unfinished object either.
 		_ = root.Remove(unfinishedName(name))
 	}
