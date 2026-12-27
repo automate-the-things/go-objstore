@@ -17,6 +17,7 @@ package prune
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -110,9 +111,8 @@ type run struct {
 	// latest time any of them gives it, which can only delay its removal.
 	marks []seal.ID
 	since map[seal.ID]time.Time
-	// stored are the packs listed, and opened those opened to check them.
+	// stored are the packs listed.
 	stored map[seal.ID]bool
-	opened map[seal.ID]*opened
 	// indexes are the index objects read and their entries.
 	indexes []seal.ID
 	entries []repo.Entry
@@ -140,7 +140,6 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 		p: p, ctx: ctx, opts: opts, now: opts.Now,
 		since:  map[seal.ID]time.Time{},
 		stored: map[seal.ID]bool{},
-		opened: map[seal.ID]*opened{},
 	}
 	if ru.now == nil {
 		ru.now = time.Now
@@ -384,12 +383,11 @@ func (ru *run) reindex(marked, removed map[seal.ID]bool) (map[seal.ID]bool, erro
 	return named, nil
 }
 
-// choose returns one entry for each chunk in the packs that stay. The packs of
-// the other copies can go in a later run, so the choice must be a good copy. A
-// stored pack wins over a missing one, then one that no earlier mark names over
-// one that a mark names, as in LoadIndex, and then one in use over one this run
-// marks. A mark does not say whether its pack is damaged, so when marks name
-// every copy the packs are opened, and the first copy that opens wins.
+// choose returns one entry for each chunk in the packs that stay. A stored pack
+// wins over a missing one, then one that no earlier mark names over one that a
+// mark names, as in LoadIndex, and then one in use over one this run marks. The
+// packs of the other copies can go in a later run, so a chunk with more than one
+// copy gets the first that opens. A dry run opens nothing.
 func (ru *run) choose(marked, removed map[seal.ID]bool) (map[seal.ID]repo.Entry, error) {
 	rank := func(pack seal.ID) int {
 		n := 0
@@ -405,101 +403,129 @@ func (ru *run) choose(marked, removed map[seal.ID]bool) (map[seal.ID]repo.Entry,
 		return n
 	}
 	best := make(map[seal.ID]repo.Entry)
+	// copies holds every entry of the chunks that have more than one.
+	copies := make(map[seal.ID][]repo.Entry)
 	for _, e := range ru.entries {
 		if removed[e.Pack] {
 			continue
 		}
-		if cur, ok := best[e.Chunk]; !ok || rank(e.Pack) < rank(cur.Pack) {
+		cur, dup := best[e.Chunk]
+		if !dup {
 			best[e.Chunk] = e
+			continue
 		}
+		if e == cur || slices.Contains(copies[e.Chunk], e) {
+			continue
+		}
+		if copies[e.Chunk] == nil {
+			copies[e.Chunk] = []repo.Entry{cur}
+		}
+		copies[e.Chunk] = append(copies[e.Chunk], e)
+	}
+	for c, of := range copies {
+		slices.SortStableFunc(of, func(a, b repo.Entry) int { return cmp.Compare(rank(a.Pack), rank(b.Pack)) })
+		best[c] = of[0]
 	}
 	if ru.opts.DryRun {
 		return best, nil
 	}
-	for _, e := range ru.entries {
-		cur, ok := best[e.Chunk]
-		if _, suspect := ru.since[cur.Pack]; !ok || !suspect || removed[e.Pack] || e == cur {
-			continue
-		}
-		good, err := ru.opens(cur)
-		if err != nil {
-			return nil, err
-		}
-		if good {
-			continue
-		}
-		if good, err = ru.opens(e); err != nil {
-			return nil, err
-		}
-		if good {
-			best[e.Chunk] = e
-		}
-	}
-	return best, nil
+	return best, ru.confirm(best, copies)
 }
 
-// opened is what opening a pack found.
-type opened struct {
-	// good are the entries whose chunks open, and sound is set when all do.
-	good  map[repo.Entry]bool
-	sound bool
+// confirm sets best to the first of the copies of each chunk that opens, and
+// leaves it when none does. It takes the first copy of every chunk, then the
+// second of those whose first did not open, and so on, and reads a pack once for
+// all the chunks it needs from it. It empties copies.
+func (ru *run) confirm(best map[seal.ID]repo.Entry, copies map[seal.ID][]repo.Entry) error {
+	for len(copies) > 0 {
+		byPack := make(map[seal.ID][]repo.Entry)
+		for _, of := range copies {
+			byPack[of[0].Pack] = append(byPack[of[0].Pack], of[0])
+		}
+		for id, entries := range byPack {
+			p, err := ru.load(id)
+			if err != nil {
+				return err
+			}
+			for _, e := range entries {
+				good, err := ru.opens(p, e)
+				if err != nil {
+					return err
+				}
+				if good {
+					best[e.Chunk] = e
+				}
+				if rest := copies[e.Chunk][1:]; good || len(rest) == 0 {
+					delete(copies, e.Chunk)
+				} else {
+					copies[e.Chunk] = rest
+				}
+			}
+		}
+	}
+	return nil
 }
 
-// open opens a pack and every chunk in it, once in a run. A missing or damaged
-// pack is no error.
-func (ru *run) open(pack seal.ID) (*opened, error) {
-	if o, ok := ru.opened[pack]; ok {
-		return o, nil
-	}
-	const op = "check pack"
-	o := &opened{good: map[repo.Entry]bool{}}
-	p, err := ru.p.r.LoadPack(ru.ctx, pack)
+// load reads a pack. It returns nil when the pack is missing or damaged.
+func (ru *run) load(id seal.ID) (*repo.Pack, error) {
+	p, err := ru.p.r.LoadPack(ru.ctx, id)
 	switch {
 	case err == nil:
-		o.sound = true
-		for _, e := range p.Entries {
-			if err := ru.ctx.Err(); err != nil {
-				return nil, newError(op, "", ErrCanceled, err)
-			}
-			_, err := p.Chunk(e)
-			switch {
-			case err == nil:
-				o.good[e] = true
-			case errors.Is(err, repo.ErrCorrupt):
-				o.sound = false
-			default:
-				return nil, fromRepo(op, err)
-			}
-		}
-	case !errors.Is(err, repo.ErrCorrupt):
-		return nil, fromRepo(op, err)
+		return p, nil
+	case errors.Is(err, repo.ErrCorrupt):
+		return nil, nil
+	default:
+		return nil, fromRepo("check pack", err)
 	}
-	ru.opened[pack] = o
-	return o, nil
 }
 
-// opens reports whether the chunk at e opens.
-func (ru *run) opens(e repo.Entry) (bool, error) {
-	o, err := ru.open(e.Pack)
-	if err != nil {
+// opens reports whether the chunk at e opens in p, the pack load returned.
+func (ru *run) opens(p *repo.Pack, e repo.Entry) (bool, error) {
+	const op = "check pack"
+	if err := ru.ctx.Err(); err != nil {
+		return false, newError(op, "", ErrCanceled, err)
+	}
+	if p == nil {
+		return false, nil
+	}
+	_, err := p.Chunk(e)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, repo.ErrCorrupt):
+		return false, nil
+	default:
+		return false, fromRepo(op, err)
+	}
+}
+
+// sound reports whether the pack is stored and every chunk in it opens.
+func (ru *run) sound(id seal.ID) (bool, error) {
+	p, err := ru.load(id)
+	if p == nil || err != nil {
 		return false, err
 	}
-	return o.good[e], nil
+	for _, e := range p.Entries {
+		if good, err := ru.opens(p, e); !good || err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 // keepMarks adds to marked the packs in use that a mark names and the index
-// still does, unless they are sound. Without its mark a damaged pack would be
-// reused by the next backup, and preferred to a copy a running one stores.
+// still does, unless they are sound. Without its mark a damaged pack would stop
+// the next backup that needs a chunk in it.
 func (ru *run) keepMarks(named, marked map[seal.ID]bool) error {
 	for id := range named {
 		if _, ok := ru.since[id]; !ok || marked[id] {
 			continue
 		}
-		o, err := ru.open(id)
+		sound, err := ru.sound(id)
 		if err != nil {
 			return err
 		}
-		if !o.sound {
+		if !sound {
 			marked[id] = true
 		}
 	}
