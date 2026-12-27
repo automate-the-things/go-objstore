@@ -248,7 +248,8 @@ func signPayload(o *s3.Options, withMD5 bool) {
 
 // sendsChecksum reports whether the checksum policy of the client is to send
 // one with every request that can carry it. configureClient sets the policy:
-// the SDK default on AWS, and only where the API requires one elsewhere.
+// the SDK default on AWS, and only where the API requires one elsewhere, unless
+// the SDK configuration of a custom endpoint names when_supported explicitly.
 func sendsChecksum(o s3.Options) bool {
 	return o.RequestChecksumCalculation == aws.RequestChecksumCalculationWhenSupported
 }
@@ -983,19 +984,16 @@ func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, e
 }
 
 // hasAnnotations reports whether the object has annotations, which a multipart
-// copy would drop. A store that answers NotImplemented has none: it says that it
-// does not know the feature, so it cannot have stored any. MethodNotAllowed can
-// come from a gateway in front of a store that has annotations. It says nothing
-// about the object and is an error that wraps common.ErrNotSupported, as is an
-// answer that is not an annotation list.
+// copy would drop. NotImplemented and MethodNotAllowed say nothing about the
+// object: a gateway in front of a store that has annotations can give either
+// answer. Each is an error that wraps common.ErrNotSupported, as is an answer that
+// is not an annotation list.
 func (s *S3) hasAnnotations(ctx context.Context, bucket, key *string) (bool, error) {
 	in := &s3.ListObjectAnnotationsInput{Bucket: bucket, Key: key}
 	for {
 		out, err := s.svc.ListObjectAnnotations(ctx, in, knownXML(annotationsRoot, annotationsResultRoot))
 		switch awsCode(err) {
-		case codeNotImplemented:
-			return false, nil
-		case codeMethodNotAllowed:
+		case codeNotImplemented, codeMethodNotAllowed:
 			return false, fmt.Errorf("%w: the endpoint does not let the object annotations be listed, and a multipart copy would drop them: %w", common.ErrNotSupported, err)
 		}
 		if err != nil {
