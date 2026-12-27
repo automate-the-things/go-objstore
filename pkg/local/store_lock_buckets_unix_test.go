@@ -86,7 +86,7 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	ownFiles := []string{common.StoreLockName, archiveLockName, archiveIDName}
+	ownFiles := []string{common.StoreLockName, archiveLockName, archiveIDName, publishLockOf("a/b")}
 	requireOwnFiles := func(t *testing.T, bucket string) {
 		t.Helper()
 		for _, name := range ownFiles {
