@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import gzip
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 
 import pytest
@@ -998,6 +1000,205 @@ def test_retry_put_file_sends_full_body() -> None:
     result = _client().put("k", BytesIO(b"file bytes"))
     assert result.success is True
     assert bodies == [b"file bytes", b"file bytes"]
+
+
+# ---- put and put_stream: redirects, against a local server ----------
+
+
+class _UploadServer(ThreadingHTTPServer):
+    """Store every upload, or answer with the redirect set for its path."""
+
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        super().__init__(("127.0.0.1", 0), _UploadHandler)
+        self.url = f"http://127.0.0.1:{self.server_address[1]}"
+        self.redirects: dict = {}  # path -> (status, Location)
+        self.uploads: list = []  # (path, headers, body) of every PUT
+        self.stored: dict = {}  # path -> body
+
+
+class _UploadHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def _read_body(self) -> bytes:
+        if self.headers.get("Transfer-Encoding") != "chunked":
+            return self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        body = b""
+        while True:
+            size = int(self.rfile.readline(), 16)
+            body += self.rfile.read(size)
+            self.rfile.readline()
+            if size == 0:
+                return body
+
+    def do_PUT(self) -> None:
+        body = self._read_body()
+        self.server.uploads.append((self.path, self.headers, body))
+        status, location = self.server.redirects.get(self.path, (201, None))
+        if location is None:
+            self.server.stored[self.path] = body
+        self._answer(status, location)
+
+    def do_GET(self) -> None:
+        # requests turns a PUT into a GET when it follows a 302.
+        self._answer(201, None)
+
+    def _answer(self, status: int, location) -> None:
+        answer = b'{"message": "ok", "data": {}}'
+        self.send_response(status)
+        if location is not None:
+            self.send_header("Location", location)
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+@pytest.fixture
+def upload_servers(monkeypatch):
+    """Two running upload servers, which differ in their port."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    servers = [_UploadServer(), _UploadServer()]
+    for server in servers:
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    yield servers
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+class _Unseekable:
+    """A source that can only be read."""
+
+    def __init__(self, data: bytes) -> None:
+        self._source = BytesIO(data)
+
+    def read(self, size: int = -1) -> bytes:
+        return self._source.read(size)
+
+
+OBJECT = "/api/v1/objects/k"
+BODY = b"0123456789" * 2000  # more than one chunk of put_stream
+
+
+@pytest.mark.parametrize("status", [307, 308])
+@pytest.mark.parametrize("method", ["put", "put_stream"])
+@pytest.mark.parametrize("source", [bytes, BytesIO])
+def test_redirect_put_stores_whole_body(upload_servers, source, method, status) -> None:
+    server, _ = upload_servers
+    server.redirects[OBJECT] = (status, "/moved?sig=a%2Fb")
+    result = getattr(RestClient(base_url=server.url), method)(
+        "k", source(BODY), metadata=Metadata(content_type="text/plain"))
+    assert result.success is True
+    assert server.stored == {"/moved?sig=a%2Fb": BODY}
+    assert server.uploads[-1][1]["Content-Type"] == "text/plain"
+
+
+@pytest.mark.parametrize("method", ["put", "put_stream"])
+def test_redirect_put_keeps_start_position(upload_servers, method) -> None:
+    server, _ = upload_servers
+    server.redirects[OBJECT] = (307, "/moved")
+    source = BytesIO(BODY)
+    source.seek(5)
+    getattr(RestClient(base_url=server.url), method)("k", source)
+    assert server.stored == {"/moved": BODY[5:]}
+
+
+def test_redirect_put_not_seekable_raises(upload_servers) -> None:
+    server, _ = upload_servers
+    server.redirects[OBJECT] = (307, "/moved?sig=secret")
+    with pytest.raises(ObjectStoreError, match="HTTP 307 to /moved") as caught:
+        RestClient(base_url=server.url).put_stream("k", _Unseekable(BODY))
+    assert "secret" not in str(caught.value)
+    assert len(server.uploads) == 1
+    assert server.stored == {}
+
+
+def test_redirect_put_follows_five(upload_servers) -> None:
+    # More redirects than the retry has attempts: they do not count as failures.
+    server, _ = upload_servers
+    server.redirects = {OBJECT: (307, "/1"), "/1": (307, "/2"), "/2": (308, "/3"),
+                        "/3": (307, "/4"), "/4": (307, "/5")}
+    RestClient(base_url=server.url).put_stream("k", BytesIO(BODY))
+    assert server.stored == {"/5": BODY}
+
+
+@pytest.mark.parametrize("method", ["put", "put_stream"])
+def test_redirect_put_loop_raises(upload_servers, method) -> None:
+    server, _ = upload_servers
+    server.redirects[OBJECT] = (307, OBJECT)
+    with pytest.raises(ObjectStoreError, match="more than 5 redirects"):
+        getattr(RestClient(base_url=server.url), method)("k", BODY)
+    # The first upload and five redirects; the retry does not start over.
+    assert len(server.uploads) == 6
+
+
+@pytest.mark.parametrize("method", ["put", "put_stream"])
+@pytest.mark.parametrize("status", [301, 302, 303, 304])
+def test_redirect_put_other_3xx_raises(upload_servers, status, method) -> None:
+    server, _ = upload_servers
+    server.redirects[OBJECT] = (status, "/moved")
+    with pytest.raises(ObjectStoreError, match=f"HTTP {status}") as caught:
+        getattr(RestClient(base_url=server.url), method)("k", BODY)
+    assert caught.value.status_code == status
+    assert len(server.uploads) == 1
+    assert server.stored == {}
+
+
+@pytest.mark.parametrize("location", ["", "ftp://127.0.0.1/k", "http://h:port/k",
+                                      "http://*h/k", "http://[h/k"])
+def test_redirect_put_unusable_target_raises(upload_servers, location) -> None:
+    server, _ = upload_servers
+    server.redirects[OBJECT] = (307, location)
+    with pytest.raises(ObjectStoreError, match="HTTP 307"):
+        RestClient(base_url=server.url).put_stream("k", BODY)
+    assert len(server.uploads) == 1
+
+
+CREDENTIALS = {"Authorization": "Bearer tok", "X-Tenant-ID": "t1", "X-Api-Key": "s"}
+
+
+def _client_with_credentials(server: _UploadServer) -> RestClient:
+    return RestClient(base_url=server.url, token="tok", tenant_id="t1",
+                      headers={"X-Api-Key": "s"})
+
+
+@pytest.mark.parametrize("method", ["put", "put_stream"])
+def test_redirect_put_other_host_gets_no_credentials(upload_servers, method) -> None:
+    first, second = upload_servers
+    # The way back to the first server does not bring the credentials back.
+    first.redirects[OBJECT] = (307, f"{second.url}/moved")
+    second.redirects["/moved"] = (307, f"{first.url}/back")
+    getattr(_client_with_credentials(first), method)("k", BODY)
+    assert first.stored == {"/back": BODY}
+    sent = [first.uploads[0], second.uploads[0], first.uploads[1]]
+    for name, value in CREDENTIALS.items():
+        assert [headers.get(name) for _, headers, _ in sent] == [value, None, None]
+
+
+def test_redirect_put_other_host_gets_no_session_auth(upload_servers) -> None:
+    first, second = upload_servers
+    first.redirects[OBJECT] = (307, f"{second.url}/moved")
+    client = RestClient(base_url=first.url, headers={"content-type": "a/b"})
+    client.session.auth = ("user", "password")
+    client.put_stream("k", BODY, metadata=Metadata(content_type="text/plain"))
+    assert first.uploads[0][1]["Authorization"].startswith("Basic ")
+    assert second.uploads[0][1]["Authorization"] is None
+    # Only the headers of the client are left out, not those of the object.
+    assert second.uploads[0][1]["Content-Type"] == "text/plain"
+
+
+@pytest.mark.parametrize("method", ["put", "put_stream"])
+def test_redirect_put_same_host_keeps_credentials(upload_servers, method) -> None:
+    server, _ = upload_servers
+    server.redirects[OBJECT] = (307, f"{server.url}/moved")
+    getattr(_client_with_credentials(server), method)("k", BODY)
+    for name, value in CREDENTIALS.items():
+        assert [headers.get(name) for _, headers, _ in server.uploads] == [value, value]
 
 
 # =====================================================================
