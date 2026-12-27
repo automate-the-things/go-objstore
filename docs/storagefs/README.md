@@ -24,12 +24,13 @@ These affect StorageFS on every real backend, unless the entry names one.
 - **On `local`, a directory made with `Mkdir` cannot hold files.** The metadata of the directory `docs` is the file `.meta/docs`, so the metadata of `docs/a.txt` has no place. `Close` and `Sync` then return an error after they stored the content, and `Stat` reports size 0. `MkdirAll` with more than one level fails the same way. On `local`, write the file without creating its directory first; `Mkdir` for that directory then fails.
 - **Creating a new file fails.** `Create`, and `OpenFile` with `os.O_RDWR|os.O_CREATE`, first read the object. The backends return a wrapped "key not found" error that StorageFS does not recognize, so the call returns that error. `OpenFile` with `os.O_WRONLY|os.O_CREATE|os.O_TRUNC` skips the read.
 - **`RemoveAll` deletes nothing and returns `nil`.** It cannot list keys on any real backend. To delete a tree, list the prefix and delete each key through the storage backend.
+- **Renaming a file fails on Amazon S3.** The `s3` backend needs a reader that can seek, and `Rename` passes it the download stream. The file keeps its old name.
 - **Renaming a directory leaves its files behind.** `Rename` moves only the directory's marker object, so the files keep their old keys.
 - **`Remove` does not refuse a directory that still has files.** It deletes the marker and leaves the files.
 - **A write that keeps old content can lose it.** `OpenFile` with `os.O_WRONLY` and `os.O_APPEND`, or with `os.O_CREATE` but not `os.O_TRUNC`, reads the object first. When that read fails for any reason, the file counts as empty and `Close` overwrites the object.
 - **`os.O_WRONLY` alone replaces the file.** Without `os.O_APPEND`, `os.O_CREATE` or `os.O_TRUNC`, the file starts empty, so `Close` stores only what you wrote. It also creates a missing file.
 - **Objects stored directly through the backend have no StorageFS metadata.** `Stat` reports size 0 and the current time for them. `Rename`, `Chmod` and `Chtimes` return the backend's error.
-- **`Remove` can fail after it deletes the file.** This happens on `local`, `memory` and `gcs` when the object has no StorageFS metadata.
+- **`Remove` can fail after it deletes the file.** This happens on `local`, `memory`, `gcs` and `azure` when the object has no StorageFS metadata.
 - **The root directory does not list its files.** It opens only after `Mkdir(".")`, which fails on `local` once StorageFS has stored metadata. Reading it returns only names that begin with `.`.
 - **Directory listings stop after the first page.** `Readdir` and `Readdirnames` return at most the first page of the backend's listing, 1000 keys by default. They also leave out files whose name ends in `.dir`. On `azure` they leave out subdirectories.
 - **A directory without a marker does not open.** `Mkdir` and `MkdirAll` create the marker. A prefix that only holds objects is not a directory.

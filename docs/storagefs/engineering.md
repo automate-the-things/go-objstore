@@ -54,9 +54,10 @@ Backslashes become `/`, the path is cleaned with `path.Clean`, and one leading `
 - Directory reads make one `ListWithOptions` call and ignore its next-page token, so they return one page (1000 keys by default). They skip each key that ends in `.dir`, also when it is a file such as `notes.dir`. The `azure` backend ignores the delimiter, so subdirectories are missing there.
 - `Open` recognizes a directory only by its `.dir` marker. The root has no marker unless `Mkdir(".")` creates one.
 - Reading the root lists the prefix `.` instead of the empty prefix. It returns only names that begin with `.`, such as `.meta`, and none of the other files.
+- `Rename` of a file passes the reader from `Get` to `Put`. The `s3` backend [needs a reader that can seek](../storage-interface/architecture.md#advanced-operations), so Amazon S3 refuses the copy and `Rename` returns the error. The old object stays.
 - `OpenFile` does not look at `O_EXCL`.
 - `O_WRONLY` without `O_APPEND`, `O_CREATE` or `O_TRUNC` starts with an empty buffer and does not read the object. `Close` replaces the content, and creates the file when it is missing.
-- `Remove` deletes the object first, then its metadata. When the metadata is missing and the backend reports a delete of a missing key as an error (`local`, `memory` and `gcs` do), `Remove` returns that error although the object is gone.
+- `Remove` deletes the object first, then its metadata. When the metadata is missing and the backend reports a delete of a missing key as an error (`local`, `memory`, `gcs` and `azure` do), `Remove` returns that error although the object is gone.
 
 ## Test strategy
 
