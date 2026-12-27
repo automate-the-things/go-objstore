@@ -35,11 +35,11 @@ const (
 	// lifecycle policies.
 	LifecyclePolicyFile = ".lifecycle-policies.json"
 
-	// LifecyclePolicyDir is the directory, in the local store's root, that
-	// holds a lifecycle policy file with a name other than
-	// LifecyclePolicyFile. TempFilePrefix reserves it in every instance, so
-	// one with other settings does not offer the file as an object.
-	LifecyclePolicyDir = TempFilePrefix + "lifecycle"
+	// policyDir is the directory, in the local store's root, that holds a
+	// lifecycle policy file with a name other than LifecyclePolicyFile.
+	// TempFilePrefix reserves it in every instance, so one with other
+	// settings does not offer the file as an object.
+	policyDir = TempFilePrefix + "lifecycle"
 
 	// ReplicationPolicyFile is the default name of the file that persists
 	// the replication policies.
@@ -55,15 +55,16 @@ const (
 // PolicyFileName returns the name of the lifecycle policy file for setting:
 // slash-separated and relative to the store's root. An empty setting names
 // LifecyclePolicyFile, which every instance reserves. Any other name is
-// cleaned of empty and "." segments and put below LifecyclePolicyDir, which
+// cleaned of empty and "." segments and put below ".tmp-lifecycle", which
 // every instance reserves too: "conf/p.json" names
-// ".tmp-lifecycle/conf/p.json".
+// ".tmp-lifecycle/conf/p.json". A result with a "/" is always that directory
+// and the cleaned name.
 //
-// It is the one place that cleans, checks and maps the setting. It takes the
-// setting and not a name it returned: that one is refused, because it is
-// already below a reserved directory. A name the store uses for something
-// else is refused, and so is a parent segment, which could lead out of the
-// directory. Every refusal wraps ErrInvalidArgument.
+// It is the one place that cleans, checks and maps the setting. A setting that
+// already starts with ".tmp-lifecycle" gives what the rest of it gives, so a
+// name this function returned gives itself. A name the store uses for
+// something else is refused, and so is a parent segment, which could lead out
+// of the directory. Every refusal wraps ErrInvalidArgument.
 func PolicyFileName(setting string) (string, error) {
 	if setting == "" {
 		return LifecyclePolicyFile, nil
@@ -75,6 +76,9 @@ func PolicyFileName(setting string) (string, error) {
 		return refuse("contains a NUL byte")
 	}
 	segments := keySegments(setting)
+	if len(segments) > 0 && segments[0] == policyDir {
+		segments = segments[1:]
+	}
 	if len(segments) == 0 {
 		return refuse("names no file")
 	}
@@ -96,7 +100,7 @@ func PolicyFileName(setting string) (string, error) {
 	if SameKey(name, LifecyclePolicyFile) {
 		return name, nil
 	}
-	return LifecyclePolicyDir + "/" + name, nil
+	return policyDir + "/" + name, nil
 }
 
 // PolicyStagingName returns the name a policy file is written under before it
