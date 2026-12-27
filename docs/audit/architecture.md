@@ -22,29 +22,34 @@ never links the server-side stacks.
 
 `BUCKET_CREATED` is defined for applications that embed the library; nothing in
 go-objstore records it. `AUTH_SUCCESS` and `AUTH_FAILURE` are recorded by the
-REST server; the other servers record a refused request as an event with the
-result `FAILURE`.
+REST server, one for each request that needs authentication and in addition to
+the record of the request. A request that the authorizer refuses has both: its
+`AUTH_FAILURE` gives the reason `authorization denied: ...`. The other servers
+record a refused request as an event with the result `FAILURE`.
 
-Each server records one event per request, except for health checks and, over
-HTTP, `/metrics` and `/ping`. The rate limiter of the REST, gRPC, QUIC and MCP
-HTTP servers runs first, so a request it refuses is not recorded. Over HTTP the
-result is `FAILURE` from status 400 up.
+Each server records one event per request. REST, gRPC, QUIC and MCP HTTP leave
+out health checks and, over HTTP, `/metrics` and `/ping`; Unix and MCP stdio
+record every call, but Unix records no request that it cannot parse. The rate
+limiter of the REST, gRPC, QUIC and MCP HTTP servers runs first, so a request it
+refuses is not recorded; on Unix and MCP stdio it is recorded as a `FAILURE`.
+Over HTTP the result is `FAILURE` from status 400 up.
 
 The event type of that record comes from the HTTP method and path or the RPC
 name, so it is a coarse class: a `POST` is `OBJECT_CREATED`, also when it adds a
 lifecycle policy. The `action` field holds
-the HTTP method and path or the RPC name; for an MCP tool it is `tools/call`,
+the HTTP method and path or the RPC name. Unix and MCP stdio put `unix` or
+`mcp-stdio` before the method; for an MCP tool the method is `tools/call`,
 without the name of the tool.
 
-Some requests have a second record. The REST and gRPC servers write one for a
-put, a delete, an archive and a replication policy change or trigger. The MCP
+Some requests have a second record. The gRPC server writes one for a put, a
+delete, an archive and a replication policy change or trigger; the REST server
+does not, so only gRPC records `OBJECT_ARCHIVED`. The MCP
 HTTP server writes one for each JSON-RPC call, with an `action` that starts with
 `mcp-stdio`; a JSON-RPC error returned with status 200 is a `FAILURE` only there.
 
 Replication uses its own event types: `replication_success`,
-`replication_failed` and `replication_delete` from the engine, names that start
-with `replication_` from the REST server and with `REPLICATION_` from the gRPC
-server.
+`replication_failed` and `replication_delete` from the engine, and names that
+start with `REPLICATION_` from the gRPC server.
 
 An `AuditLogger` has `LogEvent`, `LogAuthFailure`, `LogAuthSuccess`,
 `LogObjectAccess`, `LogObjectMutation`, `LogPolicyChange`,
@@ -54,11 +59,16 @@ An `AuditLogger` has `LogEvent`, `LogAuthFailure`, `LogAuthSuccess`,
 
 The server binaries enable auditing with `audit.enabled`
 (`OBJSTORE_AUDIT_ENABLED`, `-audit`; default `true`). The records go to standard
-output as JSON, one per line, or to standard error when MCP runs in stdio mode.
+output as JSON, one per line, or to standard error when the MCP mode is `stdio`.
+With `audit.enabled` set to `false`, the REST server still writes its
+`AUTH_SUCCESS` and `AUTH_FAILURE` records, and the gRPC server its
+`REPLICATION_` records, always to standard output.
 
 An application that embeds a server sets `EnableAudit` and `AuditLogger` in its
 options. `EnableAudit` is `true` by default for REST and gRPC and `false` for
-QUIC, MCP and Unix.
+QUIC, MCP and Unix. With `EnableAudit` set and a nil `AuditLogger`, REST, MCP
+and Unix write JSON to standard output; gRPC and QUIC record nothing,
+except that QUIC `WithAudit(nil)` also creates that logger.
 
 `audit.NewAuditLogger` takes an `audit.Config`. A nil `Config` means
 `DefaultConfig()`:
