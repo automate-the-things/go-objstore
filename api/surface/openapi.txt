@@ -656,6 +656,7 @@
 /replication/status/{id}.get.responses.500.application/json.schema.message property string
 /replication/trigger.post operation
 /replication/trigger.post operation-id triggerReplication
+/replication/trigger.post.query:policy_id parameter string
 /replication/trigger.post.request body
 /replication/trigger.post.request.application/json media
 /replication/trigger.post.request.application/json.schema ref TriggerReplicationRequest

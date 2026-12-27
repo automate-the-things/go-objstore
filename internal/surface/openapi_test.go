@@ -78,6 +78,7 @@ components:
 		{"added required request property", operations, "required: [a], properties: {", "required: [a, e], properties: {e: {type: string}, ", true},
 		{"response property made optional", operations, "required: [c], ", "", true},
 		{"response property always there", operations, "required: [c]", "required: [c, d]", false},
+		{"removed query form of the trigger", "", "        - name: policy_id\n          in: query\n", "        - name: policy\n          in: query\n", true},
 		{"changed default of a parameter", "", "            default: 100\n", "            default: 50\n", true},
 		{"removed default of a parameter", "", "            default: 100\n", "", true},
 		{"changed default of a body field", "", "          default: transparent\n", "          default: opaque\n", true},
