@@ -37,17 +37,18 @@ The REST schemas are also served at `/swagger/*`.
 
 | Item | REST | gRPC | QUIC | MCP | Unix socket |
 |---|---|---|---|---|---|
-| Page size of a list | `limit` (default 100, maximum 1000) | `max_results` | `max` | `max_results` | `max_results` |
+| Page size of a list | `limit` (default 100, maximum 1000) | `max_results` (default 1000) | `max` (default 1000) | `max_results` (default 1000) | `max_results` (default 1000) |
 | Continue a list | `token` | `continue_from` | `continue` | `continue_from` | `continue_from` |
 | Next page in the answer | `next_token`, `truncated` | `next_token`, `truncated` | `next_token`, `truncated` | `next_token`, `truncated` | `next_cursor`, `is_truncated` |
-| Custom metadata on put and get | `X-Object-Metadata` header, a JSON object | `Metadata` message | one `X-Meta-<name>` header per key | `metadata` argument on put; `objstore_get` does not return it, `objstore_get_metadata` does | `metadata` parameter on put, `metadata` field in the answer |
+| Directories, when the list has a `delimiter` | `common_prefixes` | `common_prefixes` | `prefixes` | MISSING; there is no `delimiter` | MISSING |
+| Custom metadata on put and get | `X-Object-Metadata` header, a JSON object | `Metadata` message | one `X-Meta-<name>` header per key | `metadata.custom` argument on put; `objstore_get` does not return it, `objstore_get_metadata` does | `metadata.custom` parameter on put, `metadata.custom` field in the answer |
 | Object data | body | bytes | body | base64 string | base64 string |
 
 QUIC serves the root paths only, without `/api/v1`. Its settings are in [README.md](README.md#quic). A metadata name put over QUIC is stored in canonical header case: `X-Meta-author` is stored as `Author`.
 
 REST `PUT /objects/{key}` takes the object as the raw body, with its `Content-Type`, `Content-Encoding` and `X-Object-Metadata` headers, or as `multipart/form-data` with the data in the field `file` and optional JSON in the field `metadata`.
 
-REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. A `limit` that is negative or not a number answers `400`; one above 1000 counts as 1000. Over QUIC a `max` that is not a number is ignored. `GET /policies` takes `prefix` on REST and QUIC and returns the policies whose own prefix is exactly that value. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
+REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. A `limit` that is negative or not a number answers `400`; one above 1000 counts as 1000. Over QUIC a `max` that is not a number is ignored. MCP lists return keys only, without size or time. `add_policy` over the Unix socket ignores the archive destination. `GET /policies` takes `prefix` on REST and QUIC and returns the policies whose own prefix is exactly that value. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
 
 ## Status codes
 
@@ -81,7 +82,7 @@ Success on REST and QUIC answers `200`, except `201` for an object put, a policy
 ## MCP
 
 - **stdio**: JSON-RPC 2.0 over standard input and output. Each message has a `Content-Length` header before the JSON, not one JSON message per line, so a client that expects line-delimited messages cannot connect. Logs and audit records go to standard error.
-- **http**: JSON-RPC 2.0 over HTTP `POST`, request body at most 100 MB. `GET /health` returns `OK` without authentication.
+- **http**: JSON-RPC 2.0 over HTTP `POST`, request body at most 100 MiB. `GET /health` returns `OK` without authentication.
 
 Methods: `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list`, `resources/read`.
 
