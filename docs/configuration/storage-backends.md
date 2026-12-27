@@ -75,6 +75,16 @@ encryption context, so one of your own is not kept. An object whose encryption
 cannot be repeated, such as one encrypted with a key of the customer, is refused
 with an error that wraps `common.ErrNotSupported`, before anything is written.
 
+The object also keeps its Object Lock settings: the legal hold, and the mode and
+date of a retention that has not ended. In a bucket with versions the caller
+needs permission to read them (`s3:GetObjectRetention`, `s3:GetObjectLegalHold`)
+and, for an object that has them, to set them (`s3:PutObjectRetention`,
+`s3:PutObjectLegalHold`). When they cannot be read or set again the update fails
+and nothing is written.
+
+An object that another writer replaces with other bytes during the update is
+kept, and the update fails with `s3.ErrObjectChanged`.
+
 The rest of this section is about objects over 5 GiB.
 
 The object keeps its tags. An upload cannot carry annotations, so an
@@ -85,24 +95,31 @@ the object stays as it is. An endpoint may refuse the annotation query as not
 implemented; one that answers it, or the tag query, with something else, such as
 the object itself, gets the update refused with `common.ErrNotSupported`.
 
-An object that another writer replaces while the copy runs is kept, and the
-update fails with `s3.ErrObjectChanged`. Tags, annotations and encryption are
-read again directly before the upload is completed, and a change fails the update
-in the same way. S3 cannot guard the short time that remains: a change of these
-made between that read and the end of the completion is lost. Do not change the
-tags, annotations or encryption of an object while its metadata is updated.
+Directly before the upload is completed the object is read again. The update
+fails with `s3.ErrObjectChanged` when it is another version, was written again,
+or has other user metadata, content headers, storage class, encryption, tags,
+annotations or Object Lock settings. S3 cannot guard the short time that remains:
+a change that keeps the ETag, made between that read and the end of the
+completion, is lost.
 
 ### Checksums
 On AWS the SDK default applies, which adds a CRC32 to a single PUT and to every
-part of a multipart upload; on any other `endpoint` a request carries a checksum
-only where the API requires one. A part whose body can seek is also signed with
-its SHA-256, on every endpoint. A part whose body cannot seek is sent unsigned
-and only over https, on AWS with the CRC32 after the body.
+part of an automatic multipart upload; on any other endpoint a request carries a
+checksum only where the API requires one. The endpoint that counts is the one in
+use: the `endpoint` setting, or one from the SDK configuration, such as
+`AWS_ENDPOINT_URL_S3`. The check of a downloaded object follows the SDK
+configuration (`AWS_RESPONSE_CHECKSUM_VALIDATION`), on every endpoint.
 
-A multipart upload on AWS is created with a CRC32 of the full object. An upload
-that an older version started has no checksum algorithm, and S3 may refuse the
-parts that this version sends for it: complete or abort such uploads before you
-update.
+An automatic multipart upload on AWS is created with a CRC32 of the full object.
+An upload that you start with `InitiateMultipartUpload` names no checksum
+algorithm, because S3 completes an upload that names one only with the parts 1,
+2, 3 and so on. A part of it whose body can seek is signed with its SHA-256, on
+every endpoint, and has a `Content-MD5` on AWS. A part whose body cannot seek is
+sent unsigned, without a checksum and only over https; a bucket with an Object
+Lock retention may refuse it, so use a seekable body there.
+
+An upload that was started with a checksum algorithm may refuse the parts that
+this version sends for it: complete or abort such uploads before you update.
 
 ### Credentials
 Static credentials are given as the `Key` and `Secret` handles of
