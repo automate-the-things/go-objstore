@@ -15,6 +15,7 @@ import (
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
+	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/chunker"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
@@ -50,12 +51,13 @@ func passphrase(t *testing.T) keyseam.Provider {
 }
 
 // pruning is the privileged store prune runs with. It fails the failAt-th
-// Remove, and any call fail rejects.
+// Remove, and any call fail rejects. policies are its server's.
 type pruning struct {
 	*store.Memory
-	removes int
-	failAt  int
-	fail    func(op, name string) error
+	policies []*objstore.LifecyclePolicy
+	removes  int
+	failAt   int
+	fail     func(op, name string) error
 }
 
 func (s *pruning) check(op, name string) error {
@@ -63,6 +65,13 @@ func (s *pruning) check(op, name string) error {
 		return s.fail(op, name)
 	}
 	return nil
+}
+
+func (s *pruning) GetPolicies(_ context.Context, p string) ([]*objstore.LifecyclePolicy, error) {
+	if err := s.check("policies", p); err != nil {
+		return nil, err
+	}
+	return s.policies, nil
 }
 
 func (s *pruning) Get(ctx context.Context, name string) ([]byte, error) {

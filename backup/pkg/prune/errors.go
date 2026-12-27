@@ -16,6 +16,10 @@ var (
 	// group, or a repository with no snapshot. The error's Object names the
 	// group. Prune removes nothing then.
 	ErrKeepsNothing = errors.New("prune: policy keeps no snapshot")
+	// ErrServerPolicy reports a lifecycle policy of the server that deletes or
+	// archives objects of the repository. The error's Object names each such
+	// policy. Prune changes nothing then.
+	ErrServerPolicy = errors.New("prune: a server lifecycle policy covers the repository")
 	// ErrCorrupt reports a repository object that does not open or decode.
 	// Prune removes nothing it has not already removed.
 	ErrCorrupt = errors.New("prune: repository data is corrupt")

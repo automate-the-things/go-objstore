@@ -140,6 +140,10 @@ type run struct {
 // restorable if the run stops part way: the new index is written first, then
 // forgotten snapshots, superseded indexes, unreferenced packs and old marks
 // are removed. Running again completes an interrupted run.
+//
+// When the store is a PolicyLister, a run, also a dry run, first fails with
+// ErrServerPolicy if a server policy deletes or archives under the repository's
+// prefix.
 func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, newError("start", "", ErrCanceled, err)
@@ -171,6 +175,9 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 
 func (ru *run) run(pol Policy) error {
 	r := ru.p.r
+	if err := checkServerPolicies(ru.ctx, ru.p.st, r.Layout().Prefix()); err != nil {
+		return err
+	}
 	start := ru.now().UTC()
 	if err := ru.readMarks(); err != nil {
 		return err
