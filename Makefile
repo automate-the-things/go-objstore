@@ -473,10 +473,13 @@ test-cli: integration-test-cli
 test-servers:
 	@echo "$(CYAN)$(BOLD)→ Running server integration tests...$(RESET)"
 	@echo "$(CYAN)  Generating test certificates...$(RESET)"
-	@cd test/integration/server && bash generate-certs.sh
-	@echo "$(CYAN)  Starting server test environment...$(RESET)"
-	@cd test/integration/server && $(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT)-server down -v --remove-orphans --timeout 30 >/dev/null 2>&1 || true
-	@cd test/integration/server && $(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT)-server up --build --abort-on-container-exit --exit-code-from test; status=$$?; $(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT)-server down -v --remove-orphans --timeout 30; exit $$status
+	@CERT_DIR=$$(mktemp -d) || exit 1; export CERT_DIR; \
+	trap 'rm -rf "$${CERT_DIR:?}"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM; \
+	go run ./internal/testutil/testcerts/cmd/gencerts "$$CERT_DIR" || exit 1; \
+	echo "$(CYAN)  Starting server test environment...$(RESET)"; \
+	cd test/integration/server || exit 1; \
+	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT)-server down -v --remove-orphans --timeout 30 >/dev/null 2>&1 || true; \
+	$(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT)-server up --build --abort-on-container-exit --exit-code-from test; status=$$?; $(DOCKER_COMPOSE) -p $(COMPOSE_PROJECT)-server down -v --remove-orphans --timeout 30; exit $$status
 	@echo "$(GREEN)✓ Server integration tests complete$(RESET)"
 
 .PHONY: integration-test-all
