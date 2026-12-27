@@ -403,6 +403,38 @@ func TestServicePolicies(t *testing.T) {
 	}
 }
 
+// TestServicePolicyTimeout has a server that never answers a policy listing:
+// each guard of the service gives up after its connection's timeout.
+func TestServicePolicyTimeout(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	h.st.silent = true
+	config := strings.Replace(h.serviceConfig(src, `,
+  "prune": {"connection": {"address": "prune.example:9000", "timeout": "20ms"}, "keep_last": 1},
+  "verify": {"schedule": {"every": "1h"}}`),
+		`"address": "backup.example:9000"`, `"address": "backup.example:9000", "timeout": "20ms"`, 1)
+
+	code, out, errOut := h.run("", "service", "--config", h.file("check.json", config, 0o600), "--check")
+	if code != exitFailure || out != "" || strings.Count(errOut, context.DeadlineExceeded.Error()) != 2 {
+		t.Errorf("--check = %d, stdout %q, stderr %q, want two timeouts", code, out, errOut)
+	}
+
+	removes := 0
+	code, logs := h.serviceRunWith(config, func(_ int, log *logBuffer) bool {
+		return log.count("run failed") > 0 && log.count("verify failed") > 0
+	}, &removes, nil)
+	if code != exitOK || removes != 0 {
+		t.Fatalf("service = %d, %d removals, logs %v", code, removes, logs)
+	}
+	for _, r := range append(pick(logs, "run failed"), pick(logs, "verify failed")...) {
+		if !strings.Contains(fmt.Sprint(r), context.DeadlineExceeded.Error()) {
+			t.Errorf("a guard did not time out: %v", r)
+		}
+	}
+}
+
 func TestServiceVerify(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

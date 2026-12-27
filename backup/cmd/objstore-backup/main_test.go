@@ -29,6 +29,7 @@ type policyStore struct {
 	mu       sync.Mutex
 	policies []store.Policy
 	err      error
+	silent   bool // a listing gets no answer; set before any command runs
 }
 
 // setPolicies makes Policies return policies, or fail if err is not nil.
@@ -39,6 +40,13 @@ func (s *policyStore) setPolicies(err error, policies ...store.Policy) {
 }
 
 func (s *policyStore) Policies(ctx context.Context) ([]store.Policy, error) {
+	if s.silent {
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Second):
+			return nil, errors.New("the listing has no deadline")
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := errors.Join(ctx.Err(), s.err); err != nil {
