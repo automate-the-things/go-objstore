@@ -19,6 +19,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -255,6 +257,35 @@ func TestPutObject_WriteOnly_UnsupportedBackendLeavesBodyUnread(t *testing.T) {
 		t.Errorf("answer = %q, want 501", got)
 	}
 	conditionaltest.RequireAbsent(t, store, "key")
+}
+
+// TestNewHandler_LogsRefusedCreate: a handler from NewHandler, without
+// NewServer, writes the warning about a backend without an atomic create.
+func TestNewHandler_LogsRefusedCreate(t *testing.T) {
+	servertest.InitFacade(t, map[string]common.Storage{"main": servertest.Plain(servertest.NewLocal(t, t.TempDir()))})
+	out, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = out.Close() }()
+	// The default logger takes os.Stdout when it is made.
+	stdout := os.Stdout
+	os.Stdout = out
+	put := newRESTPut(t, "", servertest.Authorizer(adapters.ActionWrite))
+	os.Stdout = stdout
+
+	if got := put("some-key", strings.NewReader("body")); got != "501" {
+		t.Errorf("answer = %q, want 501", got)
+	}
+	logged, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"level":"WARN"`, "Put without the overwrite permission refused", "some-key"} {
+		if !strings.Contains(string(logged), want) {
+			t.Errorf("log = %q, want %q in it", logged, want)
+		}
+	}
 }
 
 // TestPutObject_WriteOnly_StoppedUploadPublishesNothing: a body that ends with
