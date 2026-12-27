@@ -132,11 +132,12 @@ are not checked at startup: a `burst` of 0 refuses every request. Audit records 
 standard output, or to standard error when `mcp.mode` is `stdio`, where standard
 output carries the JSON-RPC stream.
 
-`archive.allow_client_local_destinations` is off by default: gRPC, REST, QUIC,
-MCP and the Unix socket refuse an archive call or lifecycle policy that names a
+`archive.allow_client_local_destinations` is off by default: every transport
+refuses an archive call, and gRPC, REST, QUIC and MCP a lifecycle policy, with a
 `local` (filesystem path) destination, because the client would choose a
 directory the server's user writes into. Turn it on only where every client is
-trusted with the server's filesystem.
+trusted with the server's filesystem. A lifecycle policy added over the Unix
+socket has no destination at all: the server ignores the destination fields.
 
 A replication policy's source and destination backend type and settings come
 from the client, so a backend whose settings take a filesystem path (`local`)
