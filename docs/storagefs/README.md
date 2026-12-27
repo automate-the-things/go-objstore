@@ -276,6 +276,10 @@ err := fs.Chtimes("file.txt", newTime, newTime)
 err := fs.Rename("old/path.txt", "new/path.txt")
 ```
 
+A rename copies the data to the new name and then deletes the old name. It is not atomic. If the delete fails, `Rename` returns the error and both names can exist; no data is lost.
+
+A directory moves with everything below it. If a copy fails, all files stay below the old name. If the new name is a directory that is not empty, `Rename` returns `os.ErrExist`. If the new name is inside the old directory, or one of the names is the root, it returns `os.ErrInvalid`.
+
 ### Advanced Operations
 
 #### Truncate File
