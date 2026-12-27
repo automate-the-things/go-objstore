@@ -51,13 +51,22 @@ func MCPGuard() (Guard, error) {
 }
 
 func mcpGuard(ask askTool) (Guard, error) {
-	registry := mcp.NewToolRegistry()
-	registry.RegisterDefaultTools()
-	lines, err := MCPTools(registry.ListTools())
+	return servedMCPGuard(serveMCP, ask)
+}
+
+// servedMCPGuard takes the tools from the answer of serve to tools/list, which
+// is what a client sees. A tool that can be called but is not listed is gone
+// for a client, so its lines are too.
+func servedMCPGuard(serve serveRPC, ask askTool) (Guard, error) {
+	tools, err := servedTools(serve)
 	if err != nil {
 		return Guard{}, err
 	}
-	results, err := mcpResults(registry.ListTools(), ask)
+	lines, err := MCPTools(tools)
+	if err != nil {
+		return Guard{}, err
+	}
+	results, err := mcpResults(tools, ask)
 	if err != nil {
 		return Guard{}, err
 	}
@@ -112,6 +121,46 @@ var mcpCalls = []mcpCall{
 	{"objstore_get_replication_status", `{"policy_id":"copy-reports"}`, mcpMainResult, mcpFilled},
 }
 
+// serveRPC sends a request to an MCP server on the backend and returns the
+// answer.
+type serveRPC func(backend, method string, params any) (any, error)
+
+// serveMCP is the serveRPC of the real server. It needs the storages of
+// startMCP.
+func serveMCP(backend, method string, params any) (any, error) {
+	server, err := mcp.NewServer(&mcp.ServerConfig{Backend: backend})
+	if err != nil {
+		return nil, err
+	}
+	data, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	return mcp.NewRPCHandler(server).Handle(context.Background(), nil,
+		&jsonrpc2.Request{Method: method, Params: (*json.RawMessage)(&data)})
+}
+
+// servedTools returns the tools in the answer to tools/list. The server sends
+// them in one answer. Any other field is an error, so a nextCursor, which
+// announces another page, cannot hide the tools on it.
+func servedTools(serve serveRPC) ([]mcp.Tool, error) {
+	answer, err := serve(mcpFilled, "tools/list", map[string]any{})
+	if err != nil {
+		return nil, fmt.Errorf("tools/list: %w", err)
+	}
+	data, err := json.Marshal(answer)
+	if err != nil {
+		return nil, fmt.Errorf("tools/list: %w", err)
+	}
+	var list struct {
+		Tools []mcp.Tool `json:"tools"`
+	}
+	if err := decodeStrict(data, &list); err != nil {
+		return nil, fmt.Errorf("tools/list: %w", err)
+	}
+	return list.Tools, nil
+}
+
 // askTool makes a call and returns the text of the answer.
 type askTool func(call mcpCall) (string, error)
 
@@ -133,16 +182,8 @@ func startMCP() (askTool, error) {
 		return nil, err
 	}
 	return func(call mcpCall) (string, error) {
-		server, err := mcp.NewServer(&mcp.ServerConfig{Backend: call.backend})
-		if err != nil {
-			return "", err
-		}
-		params, err := json.Marshal(map[string]any{"name": call.tool, "arguments": json.RawMessage(call.arguments)})
-		if err != nil {
-			return "", err
-		}
-		answer, err := mcp.NewRPCHandler(server).Handle(context.Background(), nil,
-			&jsonrpc2.Request{Method: "tools/call", Params: (*json.RawMessage)(&params)})
+		answer, err := serveMCP(call.backend, "tools/call",
+			map[string]any{"name": call.tool, "arguments": json.RawMessage(call.arguments)})
 		if err != nil {
 			return "", err
 		}

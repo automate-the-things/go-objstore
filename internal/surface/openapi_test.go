@@ -49,6 +49,20 @@ paths:
             application/json:
               schema: {type: object, required: [c], properties: {c: {type: string}, d: {type: string}}}
 `
+	const defaults = `
+paths:
+  /a:
+    get:
+      parameters:
+        - {name: q, in: query, schema: {type: boolean, default: false}}
+        - {name: r, in: query, schema: {$ref: '#/components/schemas/Names'}}
+      responses:
+        200:
+          headers: {X-Wait: {schema: {type: integer, default: 5}}}
+components:
+  schemas:
+    Names: {type: array, default: [x]}
+`
 	for _, tc := range []struct {
 		name, document, old, text string
 		incompatible              bool
@@ -64,6 +78,16 @@ paths:
 		{"added required request property", operations, "required: [a], properties: {", "required: [a, e], properties: {e: {type: string}, ", true},
 		{"response property made optional", operations, "required: [c], ", "", true},
 		{"response property always there", operations, "required: [c]", "required: [c, d]", false},
+		{"removed query form of the trigger", "", "        - name: policy_id\n          in: query\n", "        - name: policy\n          in: query\n", true},
+		{"changed default of a parameter", "", "            default: 100\n", "            default: 50\n", true},
+		{"removed default of a parameter", "", "            default: 100\n", "", true},
+		{"changed default of a body field", "", "          default: transparent\n", "          default: opaque\n", true},
+		{"removed default of a body field", "", "          default: transparent\n", "", true},
+		{"default of another type", defaults, "default: false", "default: 'false'", true},
+		{"changed default of a header", defaults, "default: 5", "default: 6", true},
+		{"changed default of a component", defaults, "default: [x]", "default: [x, y]", true},
+		{"default added to a parameter", operations, "schema: {type: string}", "schema: {type: string, default: x}", false},
+		{"default added to a body field", operations, "a: {type: string}", "a: {type: string, default: x}", false},
 		{"removed response", operations, "        200:", "        201:", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -175,6 +199,7 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/x'}}]\n", "refers to"},
 		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/components/schemas/A'}}]\n" +
 			"components: {schemas: {A: {$ref: '#/components/schemas/A'}}}\n", "another reference"},
+		{op + "      parameters: [{name: q, in: query, schema: {type: number, default: .inf}}]\n", "default that is not JSON"},
 	} {
 		lines, err := openAPILines([]byte(tc.document))
 		if err == nil {

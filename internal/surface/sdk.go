@@ -161,6 +161,7 @@ const (
 	// keywordInterface is the word in the source; kindInterface is the kind in the surface.
 	keywordInterface = "interface"
 	keywordEnum      = "enum"
+	keywordClass     = "class"
 )
 
 type sdkToken struct {
@@ -656,7 +657,8 @@ type pythonReader struct {
 	out   []string
 }
 
-// pythonLines joins the tokens of each logical line.
+// pythonLines joins the tokens of each logical line, without the backslashes
+// that only join two lines.
 func pythonLines(file, src string) []*sdkReader {
 	var lines []*sdkReader
 	r := &sdkReader{file: file, lang: python, tokens: lex(file, src, python)}
@@ -673,7 +675,10 @@ func pythonLines(file, src string) []*sdkReader {
 				break
 			}
 		}
-		lines = append(lines, r.inside(r.tokens[:n]))
+		joins := func(t sdkToken) bool { return !t.quoted && t.text == `\` }
+		if tokens := slices.DeleteFunc(slices.Clone(r.tokens[:n]), joins); len(tokens) > 0 {
+			lines = append(lines, r.inside(tokens))
+		}
 		r.tokens = r.tokens[n:]
 	}
 	return lines
@@ -753,7 +758,7 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 			l.next()
 			decorators = append(decorators, typeText(l.until(false, "(")))
 			continue
-		case first == "class" && declares:
+		case first == keywordClass && declares:
 			if decorators != nil {
 				l.fail("a decorated class")
 			}
@@ -847,33 +852,52 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 	}
 	symbol := prefix + name
 	p.add("%s %s", symbol, kind)
+	if l.accept("->") {
+		result := p.typeOf(l.until(false, ":"))
+		// Nobody reads the result of a constructor or a setter, and a setter
+		// has the symbol of its property.
+		if name != "__init__" && !strings.HasSuffix(kind, "setter") {
+			p.add("%s returns %s", symbol, result)
+		}
+	}
 	if receiver {
 		if len(parameters) == 0 {
 			l.fail("a method without self")
 		}
 		if name == "__init__" {
-			l.until(false, ":")
 			l.expect(":", "a constructor")
 			p.constructor(prefix, parameters[0].peek(), indent, l)
 		}
 		parameters = parameters[1:]
+	}
+	// An annotation has a line of its own, so adding one is an addition.
+	annotation := func(param *sdkReader, symbol string) {
+		if param.accept(":") {
+			p.add("%s type %s", symbol, p.typeOf(param.until(false, "=")))
+		}
 	}
 	position, keywordOnly := 0, false
 	for _, param := range parameters {
 		switch {
 		case param.accept("**"):
 			p.add("%s.** keywords", symbol)
+			param.name("a parameter")
+			annotation(param, symbol+".**")
 			continue
 		case param.accept("*"):
 			keywordOnly = true
 			if !param.done() {
 				p.add("%s.* arguments", symbol)
+				param.name("a parameter")
+				annotation(param, symbol+".*")
 			}
 			continue
 		}
 		name := param.name("a parameter")
-		if param.accept(":") {
-			param.until(false, "=")
+		if keywordOnly {
+			annotation(param, symbol+"."+name+":")
+		} else {
+			annotation(param, fmt.Sprintf("%s.%d", symbol, position+1))
 		}
 		required := !param.accept("=")
 		if required {
@@ -886,6 +910,48 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 		position++
 		p.add("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name)
 	}
+}
+
+// typeOf writes an annotation in one way, whatever its line breaks, spaces and
+// quotes are.
+func (p *pythonReader) typeOf(annotation []sdkToken) string {
+	return typeText(p.unquoted(annotation))
+}
+
+// unquoted replaces each forward reference in an annotation by the tokens in
+// its quotes. The strings in Literal, and those after the type in Annotated,
+// are values and stay.
+func (p *pythonReader) unquoted(annotation []sdkToken) []sdkToken {
+	var tokens []sdkToken
+	r := &sdkReader{file: p.file, lang: python, tokens: annotation}
+	for !r.done() {
+		t := r.tokens[0]
+		r.tokens = r.tokens[1:]
+		if t.quoted {
+			text := strings.Trim(t.text, t.text[:1])
+			tokens = append(tokens, p.unquoted(lex(p.file, text, python))...)
+			continue
+		}
+		tokens = append(tokens, t)
+		if t.text != "Literal" && t.text != "Annotated" || r.peek() != "[" {
+			continue
+		}
+		n := r.match(0, false)
+		values := r.inside(r.tokens[1:n])
+		tokens = append(tokens, r.tokens[0])
+		if t.text == "Annotated" {
+			tokens = append(tokens, p.unquoted(values.until(false, ","))...)
+		}
+		for _, value := range values.tokens {
+			if value.quoted && !strings.Contains(value.text, `"`) && !strings.Contains(value.text, `\`) {
+				value.text = `"` + strings.Trim(value.text, "'") + `"`
+			}
+			tokens = append(tokens, value)
+		}
+		tokens = append(tokens, r.tokens[n])
+		r.tokens = r.tokens[n+1:]
+	}
+	return tokens
 }
 
 // constructor lists the public fields that __init__ assigns on self, its first
@@ -940,9 +1006,7 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	annotated := l.accept(":")
 	fieldType := ""
 	if annotated {
-		// A backslash only joins two lines, so it is no part of the type.
-		joins := func(t sdkToken) bool { return !t.quoted && t.text == `\` }
-		fieldType = typeText(slices.DeleteFunc(slices.Clone(l.until(false, "=")), joins))
+		fieldType = p.typeOf(l.until(false, "="))
 	}
 	assigned := l.accept("=")
 	if !annotated && !assigned {
@@ -1562,7 +1626,7 @@ func typescriptAPI(fsys fs.FS) []string {
 	exports := p.module(index)
 	for name, lines := range exports {
 		for _, l := range lines {
-			if strings.HasSuffix(l.kind, "class") || l.kind == kindInterface {
+			if strings.HasSuffix(l.kind, keywordClass) || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
 					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
 						sdkFail(index, 0, "%s has the base %s, which is not exported", name, base)
@@ -1656,7 +1720,7 @@ func (r *sdkReader) statement() []sdkToken {
 	tokens := r.until(false, ";")
 	r.expect(";", "a statement")
 	for i, t := range tokens {
-		if i > 0 && t.col == 0 && slices.Contains([]string{"export", "import", "class", "function", keywordInterface}, t.text) {
+		if i > 0 && t.col == 0 && slices.Contains([]string{"export", "import", keywordClass, "function", keywordInterface}, t.text) {
 			sdkFail(r.file, t.line, "a statement without a semicolon before %q", t.text)
 		}
 	}
@@ -1669,7 +1733,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 	async := r.accept("async")
 	kind := r.next()
 	switch kind {
-	case "class", keywordInterface:
+	case keywordClass, keywordInterface:
 		name = r.name("a type")
 		if abstract {
 			kind = "abstract-class"
@@ -1820,14 +1884,25 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 // csharpAPI lists the public types of the library. An overload has the types
 // of its parameters in its symbol.
 func csharpAPI(fsys fs.FS) []string {
-	c := &csharpReader{}
+	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}}
 	for _, file := range sdkFiles(fsys, ".", ".cs", "Tests", "bin", "obj") {
 		c.namespace(newReader(fsys, file, csharp), "")
+	}
+	for name, kind := range c.implicit {
+		c.add(!c.constructed[name], name+".new()", kind, "")
 	}
 	return c.out
 }
 
-type csharpReader struct{ out []string }
+type csharpReader struct {
+	out []string
+	// implicit holds, by class, the kind of the constructor that C# supplies.
+	implicit map[string]string
+	// constructed holds the classes that C# supplies no constructor for.
+	constructed map[string]bool
+}
+
+const kindConstructor = "constructor"
 
 func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 	if public {
@@ -1881,10 +1956,14 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 // typeItem reads a type when there is one at the start of r.
 func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
 	kind := r.peek()
-	if !slices.Contains([]string{"class", "struct", keywordInterface, keywordEnum, "record", "delegate"}, kind) {
+	if !slices.Contains([]string{keywordClass, "struct", keywordInterface, keywordEnum, "record", "delegate"}, kind) {
 		return false
 	}
 	if !public {
+		// A part of a public type can go without the modifier.
+		if modifiers["partial"] && !modifiers["internal"] && !modifiers[keywordPrivate] && !modifiers["file"] {
+			r.fail("a part of a type")
+		}
 		r.skip()
 		return true
 	}
@@ -1892,6 +1971,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	if kind == "record" || kind == "delegate" {
 		r.fail("a type")
 	}
+	declared := kind
 	simple := r.name("a type")
 	name := prefix + simple
 	if r.peek() == "<" {
@@ -1927,11 +2007,29 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 		}
 		return true
 	}
+	c.implicitConstructor(name, declared, modifiers)
 	in := r.inside(body)
 	for !in.done() {
 		c.member(in, name, simple, strings.HasSuffix(kind, keywordInterface))
 	}
 	return true
+}
+
+// implicitConstructor notes the constructor without parameters that C# gives a
+// type. A struct always has it. A class has it when no part declares an
+// instance constructor, so csharpAPI writes it after the last file.
+func (c *csharpReader) implicitConstructor(name, kind string, modifiers map[string]bool) {
+	switch {
+	case kind == "struct":
+		c.add(true, name+".new()", kindConstructor, "")
+	case kind != keywordClass:
+	case modifiers[keywordStatic]:
+		c.constructed[name] = true
+	case modifiers[keywordAbstract]:
+		c.implicit[name] = keywordProtected + "-" + kindConstructor
+	case c.implicit[name] == "":
+		c.implicit[name] = kindConstructor
+	}
 }
 
 func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bool) {
@@ -1993,7 +2091,10 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			if name != simple {
 				r.fail("a method without a type")
 			}
-			name, kind = "new", "constructor"
+			name, kind = "new", kindConstructor
+			if !modifiers[keywordStatic] {
+				c.constructed[owner] = true
+			}
 		}
 		c.method(r, public, owner+"."+name+generics, prefix+kind, typ, inInterface)
 	case typ == "":

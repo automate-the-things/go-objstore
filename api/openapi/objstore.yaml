@@ -713,6 +713,14 @@ paths:
       summary: Trigger replication
       description: Run one replication policy now, or every policy when the request names none
       operationId: triggerReplication
+      parameters:
+        - name: policy_id
+          in: query
+          description: Replication policy to run when the body names none; the policy_id of the body comes first
+          required: false
+          schema:
+            type: string
+            example: "replicate-to-backup"
       requestBody:
         required: false
         content:
