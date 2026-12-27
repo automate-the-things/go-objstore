@@ -6,8 +6,9 @@
 // Regular files, directories and symlinks are backed up; symlinks are
 // recorded, not followed. Anything else, such as sockets, pipes and devices,
 // is skipped and counted. The manifest is written last, so a run that fails
-// part way leaves packs and perhaps an index object, but no snapshot; the
-// next run reuses what it left.
+// part way leaves packs and perhaps an index object, but no snapshot. The
+// next run checks what it left and reuses it, or marks a damaged pack and
+// stores its chunks again.
 package backup
 
 import (
@@ -77,14 +78,14 @@ type Result struct {
 
 // run is the state of one backup run.
 type run struct {
-	// condemned holds the packs a prune run marked: the run neither reuses
-	// nor rewrites them.
-	condemned map[seal.ID]bool
-	r         *repo.Repository
-	index     *repo.Index
-	packer    *repo.Packer
-	snap      repo.Snapshot
-	stats     Stats
+	r      *repo.Repository
+	index  *repo.Index
+	packer *repo.Packer
+	snap   repo.Snapshot
+	stats  Stats
+	now    func() time.Time
+	// marked counts the damaged packs the run has marked.
+	marked int
 }
 
 // Run backs up the tree under root into r and returns the manifest's ID.
@@ -130,12 +131,13 @@ func Run(ctx context.Context, r *repo.Repository, root string, opts Options) (*R
 		return nil, newError("load index", "", ErrRepository, err)
 	}
 	b := &run{
-		r:         r,
-		index:     index,
-		packer:    r.NewPacker(),
-		condemned: condemned,
-		snap:      repo.Snapshot{Time: now().UTC(), Host: host, Root: abs},
+		r:      r,
+		index:  index,
+		packer: r.NewPacker(),
+		now:    now,
+		snap:   repo.Snapshot{Time: now().UTC(), Host: host, Root: abs},
 	}
+	// The run neither reuses nor rewrites a pack that a mark names.
 	b.packer.Avoid(condemned)
 	skip := make(map[string]bool, len(opts.Skip))
 	for _, p := range opts.Skip {
@@ -237,7 +239,11 @@ func (b *run) file(ctx context.Context, path string, node *repo.Node) (err error
 			return newError("read file", path, ErrRepository, err)
 		}
 		node.Chunks = append(node.Chunks, id)
-		if e, ok := b.index.Lookup(id); (ok && !b.condemned[e.Pack]) || b.packer.Has(id) {
+		stored, err := b.stored(ctx, path, id)
+		if err != nil {
+			return err
+		}
+		if stored {
 			b.stats.ChunksDeduped++
 			continue
 		}
@@ -249,6 +255,39 @@ func (b *run) file(ctx context.Context, path string, node *repo.Node) (err error
 	}
 	node.SHA256 = hex.EncodeToString(digest.Sum(nil))
 	return nil
+}
+
+// stored reports whether the snapshot can refer to the chunk without storing
+// it again. A pack found missing or damaged is marked at once, so that the
+// lookups of a restore and of the next runs prefer the copy this run stores,
+// even if this run stops before its snapshot.
+func (b *run) stored(ctx context.Context, path string, id seal.ID) (bool, error) {
+	if b.packer.Has(id) {
+		return true, nil
+	}
+	e, ok := b.index.Lookup(id)
+	if !ok {
+		return false, nil
+	}
+	reusable, err := b.packer.Reusable(ctx, b.index, e)
+	if err != nil {
+		return false, checkError(ctx, "check stored pack", path, err)
+	}
+	if damaged := b.packer.Damaged(); len(damaged) > b.marked {
+		if err := b.r.MarkDamaged(ctx, b.now(), damaged); err != nil {
+			return false, checkError(ctx, "mark damaged pack", path, err)
+		}
+		b.marked = len(damaged)
+	}
+	return reusable, nil
+}
+
+// checkError tells a canceled run from a failure of the repository.
+func checkError(ctx context.Context, op, path string, err error) error {
+	if ctx.Err() != nil {
+		return newError(op, path, ErrCanceled, err)
+	}
+	return newError(op, path, ErrRepository, err)
 }
 
 // finish writes the last pack, the index object and, last, the manifest.

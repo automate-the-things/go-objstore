@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
@@ -85,6 +86,8 @@ type Packer struct {
 	sound  map[seal.ID]bool
 	unread []seal.ID
 	listed bool
+	// damaged lists the packs Reusable refused as missing or damaged.
+	damaged []seal.ID
 }
 
 // NewPacker returns a Packer that writes packs to r.
@@ -105,8 +108,10 @@ func (p *Packer) Avoid(packs map[seal.ID]bool) {
 // it. Any other pack is read once and every chunk in it opened.
 //
 // A pack that is missing or damaged is avoided from then on, as one given to
-// Avoid, and its chunks are not reusable. An error is one that says nothing
-// about the pack: the store or the keys failed, or ctx is done.
+// Avoid, and its chunks are not reusable. Damaged lists it, and the caller has
+// to pass it to MarkDamaged, because the stored index keeps naming it. An error
+// is one that says nothing about the pack: the store or the keys failed, or ctx
+// is done.
 func (p *Packer) Reusable(ctx context.Context, ix *Index, e Entry) (bool, error) {
 	if p.avoid[e.Pack] {
 		return false, nil
@@ -131,10 +136,73 @@ func (p *Packer) Reusable(ctx context.Context, ix *Index, e Entry) (bool, error)
 		}
 		avoid[e.Pack] = true
 		p.avoid = avoid
+		p.damaged = append(p.damaged, e.Pack)
 		return false, nil
 	default:
 		return false, err
 	}
+}
+
+// Damaged returns the packs Reusable found missing or damaged, in the order it
+// found them.
+func (p *Packer) Damaged() []seal.ID {
+	return slices.Clone(p.damaged)
+}
+
+// MarkDamaged writes a mark that names packs, so that LoadIndex prefers any
+// other copy of their chunks and no later run reuses them. The indexes that
+// name the packs stay: a backup cannot remove or replace an object.
+//
+// Prune takes the times from the newest mark alone. So the new mark also names
+// every pack that a stored mark names, with the time the newest one gives it,
+// and is dated after all of them even when the clocks of the hosts differ. A
+// pack without such a time gets the time of the new mark, which can only delay
+// its removal.
+func (r *Repository) MarkDamaged(ctx context.Context, at time.Time, packs []seal.ID) error {
+	ids, err := r.ListMarks(ctx)
+	if err != nil {
+		return err
+	}
+	named := make(map[seal.ID]bool)
+	for _, id := range packs {
+		named[id] = true
+	}
+	var newest Mark
+	for _, id := range ids {
+		m, err := r.ReadMark(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			// A prune run removed it since it was listed.
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, k := range m.Packs {
+			named[k.Pack] = true
+		}
+		if m.Time.After(newest.Time) {
+			newest = *m
+		}
+	}
+	at = at.UTC()
+	if !at.After(newest.Time) {
+		at = newest.Time.Add(time.Nanosecond)
+	}
+	since := make(map[seal.ID]time.Time, len(newest.Packs))
+	for _, k := range newest.Packs {
+		since[k.Pack] = k.Since
+	}
+	m := &Mark{Time: at, Packs: make([]Marked, 0, len(named))}
+	for id := range named {
+		t, ok := since[id]
+		if !ok {
+			t = at
+		}
+		m.Packs = append(m.Packs, Marked{Pack: id, Since: t})
+	}
+	slices.SortFunc(m.Packs, func(a, b Marked) int { return bytes.Compare(a.Pack[:], b.Pack[:]) })
+	_, err = r.WriteMark(ctx, m)
+	return err
 }
 
 // referred reports whether pack is known to be sound, and reads the snapshots
