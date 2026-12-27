@@ -230,6 +230,10 @@ func (l *Local) logUnknownAge(key string, err error) {
 // back, is left out of the pass with one warning and its objects stay. Without
 // a destination there is nowhere to copy them. Without the read back they could
 // never be removed, so every pass would copy them again.
+//
+// An encrypted object is not copied to a destination that cannot keep the ID of
+// its key. The pass logs that once for a policy, at the first such object, and
+// archives the policy's other objects.
 func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleManager) {
 	// Uploads past their expiry are dropped on the same schedule as the
 	// retention policies.
@@ -262,6 +266,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 				continue
 			}
 		}
+		metadataWarned := false
 		// walkObjects visits only objects (no sidecars, temp files, staged
 		// uploads or reserved names), and an object's age is the
 		// LastModified objectMetadata gives it, the same age ApplyPolicies
@@ -282,7 +287,16 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			if time.Since(metadata.LastModified) <= policy.Retention {
 				return nil
 			}
-			return l.expireObject(ctx, root, key, metadata.LastModified, manager, &policy)
+			err = l.expireObject(ctx, root, key, metadata.LastModified, manager, &policy)
+			if !errors.Is(err, errArchiveMetadata) {
+				return err
+			}
+			if !metadataWarned {
+				metadataWarned = true
+				l.logLifecycle(slog.LevelWarn, "lifecycle: encrypted objects of the policy not archived, they stay in the store", err,
+					adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
+			}
+			return nil
 		}
 		// A walk that failed to read a directory leaves its objects for the
 		// next pass.
@@ -383,9 +397,9 @@ func (l *Local) expireLocked(ctx context.Context, key string, judged time.Time) 
 	return nil
 }
 
-// expireToArchive archives key for policy. An error it returns ends the walk;
-// a failure of this one object is logged, and the object stays for the next
-// pass.
+// expireToArchive archives key for policy. An error it returns ends the walk,
+// except errArchiveMetadata, which the walk logs once for the policy. Another
+// failure of this one object is logged here. The object stays for the next pass.
 func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Time, policy *common.LifecyclePolicy) error {
 	err := l.archiveRevision(ctx, key, judged, policy.Destination)
 	if err == nil || revisionGone(err) {
@@ -398,7 +412,7 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 	var noReadBack *noReadBackError
 	var unreadable *sidecarError
 	switch {
-	case errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchivePrefix):
+	case errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchivePrefix), errors.Is(err, errArchiveMetadata):
 		return err
 	case errors.As(err, &unreadable):
 		l.logUnknownAge(key, err)
@@ -495,6 +509,12 @@ func (l *Local) logNoReadBack(policyID string, err error) {
 // errArchiveNotVerified reports a copy that was not read back as it was sent.
 // The source stays.
 var errArchiveNotVerified = errors.New("archived copy not verified")
+
+// errArchiveMetadata reports an encrypted object that was not copied, because
+// the destination cannot store the ID of its key and give it back. It is the
+// answer for this object only: the destination takes objects without a key ID.
+// The source stays.
+var errArchiveMetadata = errors.New("archive destination cannot keep the encryption key ID")
 
 // errArchiveCopyFailed reports a destination that took no copy, for a reason
 // copyError does not wrap. The source stays.
@@ -733,8 +753,8 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
 	if metadata.Custom[encryptionKeyID] != "" && (!writes || !reads) {
-		return fmt.Errorf("%w: %s: destination %T cannot store the ID of the key that decrypts it and give it back",
-			errArchiveNotVerified, key, destination)
+		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
+			errArchiveMetadata, key, destination)
 	}
 
 	reader, err := l.objectReader(ctx, key, keptOpen{file})
