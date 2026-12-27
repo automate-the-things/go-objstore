@@ -199,19 +199,10 @@ func (g *GCS) configureClient(settings map[string]string) error {
 	return nil
 }
 
-// Put stores an object in the backend.
+// Put stores an object in the backend. If data ends with an error, nothing is
+// stored and that error is returned.
 func (g *GCS) Put(key string, data io.Reader) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(context.Background(), nil)
-	if _, err := io.Copy(w, data); err != nil {
-		// Close the writer to release resources; ignore the close error since
-		// the copy error is the primary failure.
-		_ = w.Close()
-		return err
-	}
-	return w.Close()
+	return g.PutWithContext(context.Background(), key, data)
 }
 
 // Get retrieves an object from the backend. A missing key returns an error
