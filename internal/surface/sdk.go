@@ -151,10 +151,13 @@ const (
 
 // Keywords of the SDK languages that the readers match in more than one place.
 const (
-	keywordPrivate  = "private"
-	keywordStatic   = "static"
-	keywordConst    = "const"
-	keywordAbstract = "abstract"
+	keywordPrivate   = "private"
+	keywordStatic    = "static"
+	keywordConst     = "const"
+	keywordAbstract  = "abstract"
+	keywordProtected = "protected"
+	keywordReadonly  = "readonly"
+	keywordPublic    = "public"
 	// keywordInterface is the word in the source; kindInterface is the kind in the surface.
 	keywordInterface = "interface"
 )
@@ -1021,8 +1024,8 @@ func rubyFile(file, src string) []string {
 			if public {
 				add("%s%s alias %s", block.prefix, m[1], m[2])
 			}
-		} else if text == keywordPrivate || text == "protected" || text == "public" {
-			block.private = text != "public"
+		} else if text == keywordPrivate || text == keywordProtected || text == keywordPublic {
+			block.private = text != keywordPublic
 		} else if !rubyRequire.MatchString(text) {
 			sdkFail(file, number, "unknown form at %q", text)
 		}
@@ -1593,12 +1596,12 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
-		"public", keywordPrivate, "protected", keywordStatic, keywordAbstract, "async", "readonly", "get", "set", "override", "declare",
+		keywordPublic, keywordPrivate, keywordProtected, keywordStatic, keywordAbstract, "async", keywordReadonly, "get", "set", "override", "declare",
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
 	prefix := ""
-	for _, m := range []string{"protected", keywordStatic, keywordAbstract, "readonly"} {
+	for _, m := range []string{keywordProtected, keywordStatic, keywordAbstract, keywordReadonly} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
@@ -1667,11 +1670,11 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 	lines := []sdkLine{{suffix, kind, strings.TrimSpace(generics + " " + result)}}
 	for i, param := range parameters {
 		property := false
-		for constructor && slices.Contains([]string{"public", "readonly", keywordPrivate, "protected"}, param.peek()) {
-			property = property || param.peek() == "public" || param.peek() == "readonly"
-			if m := param.next(); m == keywordPrivate || m == "protected" {
+		for constructor && slices.Contains([]string{keywordPublic, keywordReadonly, keywordPrivate, keywordProtected}, param.peek()) {
+			property = property || param.peek() == keywordPublic || param.peek() == keywordReadonly
+			if m := param.next(); m == keywordPrivate || m == keywordProtected {
 				property = false
-				param.accept("readonly")
+				param.accept(keywordReadonly)
 			}
 		}
 		rest := param.accept("...")
@@ -1718,8 +1721,8 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 }
 
 var csharpModifiers = []string{
-	"public", keywordPrivate, "protected", "internal", keywordStatic, keywordAbstract, "sealed", "virtual", "override",
-	"async", "readonly", keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
+	keywordPublic, keywordPrivate, keywordProtected, "internal", keywordStatic, keywordAbstract, "sealed", "virtual", "override",
+	"async", keywordReadonly, keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
 func csharpHead(r *sdkReader) map[string]bool {
@@ -1754,7 +1757,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 			continue
 		}
 		modifiers := csharpHead(r)
-		if !c.typeItem(r, prefix, modifiers, modifiers["public"]) {
+		if !c.typeItem(r, prefix, modifiers, modifiers[keywordPublic]) {
 			r.fail("a declaration")
 		}
 	}
@@ -1818,16 +1821,16 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 
 func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bool) {
 	modifiers := csharpHead(r)
-	public := modifiers["public"] || modifiers["protected"] && !modifiers[keywordPrivate] ||
+	public := modifiers[keywordPublic] || modifiers[keywordProtected] && !modifiers[keywordPrivate] ||
 		inInterface && !modifiers[keywordPrivate] && !modifiers["internal"]
 	if c.typeItem(r, owner+".", modifiers, public) {
 		return
 	}
 	prefix := ""
-	if modifiers["protected"] {
+	if modifiers[keywordProtected] {
 		prefix = "protected-"
 	}
-	for _, m := range []string{keywordStatic, keywordAbstract, keywordConst, "readonly"} {
+	for _, m := range []string{keywordStatic, keywordAbstract, keywordConst, keywordReadonly} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
