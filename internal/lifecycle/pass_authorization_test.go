@@ -91,3 +91,10 @@ func TestApply_NamesThePolicyItActsFor(t *testing.T) {
 		})
 	}
 }
+
+// TestAuthorizedBy_NoPolicy: a context outside a pass holds no policy.
+func TestAuthorizedBy_NoPolicy(t *testing.T) {
+	if policy := AuthorizedBy(t.Context()); policy != nil {
+		t.Errorf("AuthorizedBy = %+v, want nil", policy)
+	}
+}
