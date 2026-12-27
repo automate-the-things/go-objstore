@@ -64,6 +64,7 @@ func wantExists(t *testing.T, l *Local, want map[string]bool) {
 // TestProcessLifecycle_FollowsOtherStore: another store on the directory
 // changes a policy while a pass runs. The pass deletes nothing more for it.
 func TestProcessLifecycle_FollowsOtherStore(t *testing.T) {
+	requireFileLock(t)
 	policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}
 	longer := policy
 	longer.Retention = 24 * time.Hour

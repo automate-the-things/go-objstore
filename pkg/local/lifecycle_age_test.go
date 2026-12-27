@@ -29,6 +29,7 @@ import (
 // (which ages objects by the listing's Metadata.LastModified); an old object
 // with no update is expired by both.
 func TestLocal_ScheduledPassAgesLikeManualPass(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 	l := new(Local)
 	if err := l.Configure(map[string]string{"path": dir}, noCreds); err != nil {
