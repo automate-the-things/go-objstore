@@ -236,6 +236,9 @@ func (s *snapshot) addType(named *types.Named) {
 			s.add(symbol, "comparable")
 		}
 		s.addFields(symbol, named, u, map[*types.Struct]bool{})
+		if order := positional(u); len(order) > 1 {
+			s.add(symbol, "%s %s", kindFieldOrder, strings.Join(order, fieldSeparator))
+		}
 	default:
 		s.add(symbol, "type%s %s", params, s.typeText(u))
 	}
@@ -245,6 +248,21 @@ func (s *snapshot) addType(named *types.Named) {
 // isComparable reports whether == and map keys accept a value of the type. One
 // unexported field can end that. A generic type counts as comparable when it is
 // with comparable type arguments.
+// positional returns the field names of a struct in their order when another
+// package can write a literal of it without them, such as Pair{1, 2}, and nil
+// when an unexported field prevents that. Two fields that change places
+// exchange their values in such a literal, and it can still compile.
+func positional(u *types.Struct) []string {
+	var names []string
+	for f := range u.Fields() {
+		if !f.Exported() {
+			return nil
+		}
+		names = append(names, f.Name())
+	}
+	return names
+}
+
 func isComparable(named *types.Named) bool {
 	n := named.TypeParams().Len()
 	if n == 0 {

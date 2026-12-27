@@ -100,7 +100,7 @@ Before the freeze a guard reads only `VERSION` at that merge base, to refuse a c
 
 After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test.
 
-A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. In `api/proto` a method added to a generated interface is an addition, because every new RPC adds one.
+A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. A struct whose fields are all exported has the line `field-order`, because another package can write it without field names: two fields of the same type that change places would exchange their values with no error. Under the freeze the fields keep their order. A new field can go anywhere, because a literal without field names then stops compiling. In `api/proto` a method added to a generated interface is an addition, because every new RPC adds one.
 
 The guards do not see:
 

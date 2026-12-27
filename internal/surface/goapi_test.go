@@ -136,6 +136,7 @@ type Bag[T any] struct{ items []T }
 		"P.Other.Anon field struct{A int; b int}",
 		"P.Other.Close pointer-method func()",
 		"P.Pair comparable",
+		"P.Pair field-order Left, Right",
 		"P.Pair struct[T any]",
 		"P.Pair.Left field T",
 		"P.Pair.Right field T",
@@ -192,6 +193,42 @@ func TestGoAPIComparable(t *testing.T) {
 				t.Errorf("S%s with the new field %q: incompatible = %v, want %v:\n%s", params, tc.field, d.Incompatible(), tc.incompatible, d)
 			}
 		}
+	}
+}
+
+// TestGoAPIFieldOrder changes a struct that another package can write without
+// field names, such as PutResult{true, message, etag}.
+func TestGoAPIFieldOrder(t *testing.T) {
+	const old = "Success bool; Message, ETag string"
+	for _, tc := range []struct {
+		name, old, current string
+		incompatible       bool
+	}{
+		{"two fields of one type swapped", old, "Success bool; ETag, Message string", true},
+		{"a field moved to the end", old, "Message, ETag string; Success bool", true},
+		{"a field added at the end", old, old + "; Size int", false},
+		{"a field added at the start", old, "Size int; " + old, false},
+		{"a field added and two swapped", old, "Success bool; ETag, Message string; Size int", true},
+		{"a field removed", old, "Success bool; Message string", true},
+		{"an embedded field moved", "Base; Name string", "Name string; Base", true},
+		// A literal without field names no longer compiles, so it cannot
+		// exchange two values.
+		{"an unexported field added", old, old + "; note string", false},
+		{"swapped with an unexported field", old + "; note string", "ETag, Message string; Success bool; note string", false},
+		{"an unexported field removed", old + "; note string", old, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := func(fields string) []string {
+				return listSource(t, modulePath+"/p", "package p\n\ntype Base struct{ ID int }\n\ntype S struct { "+fields+" }")
+			}
+			d := CompareLines(list(tc.old), list(tc.current))
+			if d.Incompatible() != tc.incompatible {
+				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+			if d.Empty() && tc.name != "swapped with an unexported field" {
+				t.Error("the change is not reported")
+			}
+		})
 	}
 }
 
