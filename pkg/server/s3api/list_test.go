@@ -200,6 +200,50 @@ func TestListTokenMismatch(t *testing.T) {
 	})
 }
 
+// What a token points at is gone before the next page is asked for.
+func TestListAcrossDeletedKey(t *testing.T) {
+	keys := []string{"a.txt", "a/1", "a/2", "b", "c/1", "d"}
+	for _, tc := range []struct{ query, want string }{
+		{"&max-keys=1", "a.txt a/1 a/2 b c/1 d"},
+		{"&max-keys=2", "a.txt a/1 a/2 b c/1 d"},
+		{"&max-keys=4", "a.txt a/1 a/2 b c/1 d"},
+		{"&max-keys=1&delimiter=/", "a.txt a/ b c/ d"},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			eachManager(t, func(t *testing.T, m common.BucketManager) {
+				store := openBucket(t, m)
+				for _, key := range keys {
+					put(t, store, key, "body", nil)
+				}
+				srv := newServer(t, m, nil)
+				var seen []string
+				token := ""
+				for range len(keys) {
+					got := listPage(t, srv.do(t, "GET", "/bucket?list-type=2"+tc.query+token, ""))
+					entries := strings.Fields(got.entries())
+					seen = append(seen, entries...)
+					if !got.IsTruncated {
+						break
+					}
+					if len(entries) == 0 {
+						t.Fatal("a page before the last one is empty")
+					}
+					last := entries[len(entries)-1]
+					for _, key := range keys {
+						if key == last || strings.HasSuffix(last, "/") && strings.HasPrefix(key, last) {
+							srv.do(t, "DELETE", "/bucket/"+key, "").wantStatus(t, 204)
+						}
+					}
+					token = "&continuation-token=" + url.QueryEscape(got.NextToken)
+				}
+				if got := strings.Join(seen, " "); got != tc.want {
+					t.Errorf("pages = %q, want %q", got, tc.want)
+				}
+			})
+		})
+	}
+}
+
 func TestListObjectDetails(t *testing.T) {
 	written := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
 	store := &fakeStore{Storage: &listStore{page: common.ListResult{Objects: []*common.ObjectInfo{
