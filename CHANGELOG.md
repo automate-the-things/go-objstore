@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - server: an `auth` section turns on mutual TLS (client certificates verified against `auth.client_ca`) and role-based access control on gRPC, REST, QUIC, MCP HTTP, MCP stdio and the Unix socket; identities are the certificate common name or `uid:N` of the local user; invalid or incomplete settings refuse to start; without `auth` behaviour is unchanged and each listener logs a warning; `rest.tls_cert`/`rest.tls_key` and `mcp.tls_cert`/`mcp.tls_key` serve TLS. See `docs/configuration/auth.md` (#216)
 - build: the unit tests compare the public API of the Python, Ruby, Rust, TypeScript and C# SDKs with a baseline in `api/surface`, and fail when a public name or parameter is removed or renamed (#325)
 - build: the unit tests compare the QUIC requests and the Unix socket messages with a baseline in `api/surface`, and compare `api/proto/objstore.proto` with the generated code without `protoc`; the baselines also hold Go package names, OpenAPI operation IDs, Python instance attributes and Rust error conversions (#325)
+- build: the baselines also hold the fields of the MCP tool results, the names of the OpenAPI components, the type of each Python model field and the Python stub class and method of each RPC; the gRPC guard compares the request and response types of the generated server (#325)
+- build: the surface guards refuse a `VERSION` of an earlier major version than the main branch has, and find the previous release, whose data an upgrade must read, from the release tags (#325)
 
 ### Changed
 
@@ -25,6 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Fixed
 
 - replication: a damaged line in the change log is an error that names the file and the line number, and is no longer skipped and then deleted; a last line that a crash cut off is logged, and the next change is no longer written onto it (#325)
+- replication: a line in the change log without a key, an operation, a time or the `processed` field is reported as damaged, and `RecordChange` refuses an event without a key or an operation (#325)
+- replication: several handles and processes can use one change log at the same time; a lock file `<log>.lock` is made beside it and stays there. File locks need Windows or a Unix system with `flock` (#325)
+- replication: a rotation of the change log never replaces an earlier backup from the same second (#325)
+- replication: marking a change as processed keeps the fields of a later version in the change log, and the log file is closed before it is renamed, as Windows needs (#325)
+- openapi: the replication requests and responses have the fields that the server uses, `source_backend` and `check_interval_seconds` as required ones included; clients generated from the document change (#325)
 - openapi: `/health` and `/metrics` name the server root as their only server; the document also offered them under `/api/v1`, where they are not served (#325)
 - s3: `GetMetadata` returns user metadata keys lowercased, as they were written; the SDK returned them in header case (`Encryption_key_id`), so the encrypted storage missed `encryption_key_id` on S3 and decrypted with the default key. The encrypted storage's `UpdateMetadata` matches `encryption_*` entries whatever their case (#245)
 - encryption: `Put` and `PutWithContext` on the encrypted storage now record `encryption_key_id` (and `encryption_algorithm`) like `PutWithMetadata`, so an object still decrypts after the default key changes; `PutWithMetadata` accepts nil metadata. `UpdateMetadata` keeps the stored `encryption_*` entries, so a metadata update no longer drops the key id; caller-supplied `encryption_*` entries are ignored. Objects stored earlier without `encryption_key_id` still decrypt with the default key only (#226)
