@@ -282,7 +282,7 @@ What follows from this:
 - The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - An object of the client-side encryption has the ID of its key in its metadata. A destination that cannot store metadata and give it back would lose that ID. A pass does not copy such an object to it, and the object stays. The other objects of the policy are archived. The scheduled pass logs one warning for each such policy.
 - The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
-- The destination must not be the store itself.
+- The destination must not be the store itself. A pass and a direct `Archive` refuse a destination that is the same store or another `local` store on the same directory, and the objects stay. The scheduled pass leaves the policy out and logs one warning. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
 - The destination holds one copy for a key of a store below its prefix: the last revision archived.
 

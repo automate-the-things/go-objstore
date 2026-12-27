@@ -228,13 +228,56 @@ func (g *gateReader) Read([]byte) (int, error) {
 	return 0, io.EOF
 }
 
-func TestLifecycle_ArchiveToSameStoreReturns(t *testing.T) {
-	l := openStores(t, t.TempDir(), 1)[0]
-	putOldObject(t, l, "logs/a")
-	mustAddPolicy(t, l, archivePolicy(l))
-	passInBackground(t.Context(), t, l)()
-	wantContent(t, l, passCopyName(t, l, "logs/a"), "old")
-	requireSource(t, l, "logs/a", false)
+// TestArchive_DestinationIsTheStore: no archive goes to the store itself, also
+// not through another Local on its directory. The object stays, nothing is
+// written, and a pass logs that once for the policy.
+func TestArchive_DestinationIsTheStore(t *testing.T) {
+	const key, second = "logs/a", "logs/b"
+	for name, other := range map[string]bool{"same Local": false, "same directory": true} {
+		t.Run(name, func(t *testing.T) {
+			stores := openStores(t, t.TempDir(), 2)
+			l, destination := stores[0], stores[0]
+			if other {
+				destination = stores[1]
+			}
+			putOldObject(t, l, key)
+			putOldObject(t, l, second)
+
+			if err := l.Archive(key, destination); !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("Archive() = %v, want ErrNotSupported", err)
+			}
+			err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination)
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("ArchiveIfUnmodified() = %v, want ErrNotSupported", err)
+			}
+
+			recorder := newPassRecorder()
+			l.SetLogger(recorder)
+			mustAddPolicy(t, l, archivePolicy(destination))
+			passInBackground(t.Context(), t, l)()
+			if len(recorder.warnings) != 1 || recorder.warnings[0]["policy_id"] != "archive-logs" || len(recorder.errors) != 0 {
+				t.Errorf("warnings %v and errors %v logged, want one warning for the policy", recorder.warnings, recorder.errors)
+			}
+			keys, err := l.List("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(keys)
+			if want := []string{key, second}; !slices.Equal(keys, want) {
+				t.Errorf("objects in the store = %v, want %v", keys, want)
+			}
+			wantContent(t, l, key, "old")
+		})
+	}
+
+	t.Run("another directory", func(t *testing.T) {
+		l, destination := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
+		putOldObject(t, l, key)
+		mustAddPolicy(t, l, archivePolicy(destination))
+		l.processLifecycle(t.Context())
+		wantContent(t, destination, passCopyName(t, l, key), "old")
+		requireSource(t, l, key, false)
+	})
 }
 
 func TestLifecycle_ArchiveCopyHoldsNoLock(t *testing.T) {
