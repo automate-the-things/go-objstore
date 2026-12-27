@@ -135,8 +135,9 @@ func (p *Packer) Add(ctx context.Context, id seal.ID, data []byte) error {
 // same ID already exists, as after an interrupted run, Flush reads it and
 // uses it when its trailer lists the same chunks with the same plain sizes in
 // the same order and every chunk in it opens. It fails with ErrCorrupt when one
-// does not. The places of the chunks are then the existing pack's, whose blobs
-// can have other lengths.
+// does not, and with the context's error when it is canceled during the check.
+// The places of the chunks are then the existing pack's, whose blobs can have
+// other lengths.
 func (p *Packer) Flush(ctx context.Context) error {
 	const op = "write pack"
 	if len(p.pending) == 0 {
@@ -188,10 +189,8 @@ func (p *Packer) Flush(ctx context.Context) error {
 		}
 		// The trailer says nothing about the blobs, so each is opened before
 		// the run relies on it.
-		for _, e := range existing.Entries {
-			if _, err := existing.Chunk(e); err != nil {
-				return err
-			}
+		if err := existing.check(ctx); err != nil {
+			return err
 		}
 		p.pending = existing.Entries
 		p.reused++
@@ -337,6 +336,20 @@ func (p *Pack) Chunk(e Entry) ([]byte, error) {
 		return nil, newError(op, name, ErrCorrupt, nil)
 	}
 	return plain, nil
+}
+
+// check opens every chunk of the pack. It stops at the first that does not open,
+// and when ctx is done.
+func (p *Pack) check(ctx context.Context) error {
+	for _, e := range p.Entries {
+		if _, err := p.Chunk(e); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return fromStore("check pack", p.r.layout.Name(KindPack, p.ID), err)
+		}
+	}
+	return nil
 }
 
 // ReadChunk loads e's pack and returns the chunk.
