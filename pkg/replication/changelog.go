@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -314,10 +315,16 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 	var events []ChangeEvent
 	for _, event := range all {
 		if !event.Processed[policyID] {
-			events = append(events, event)
+			events = append(events, event.ChangeEvent)
 		}
 	}
 	return events, nil
+}
+
+// loggedEvent is an event with its line in the log, without the newline.
+type loggedEvent struct {
+	ChangeEvent
+	line []byte
 }
 
 // readLog reads all events of the log (must be called with the log locked).
@@ -325,7 +332,7 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 // other line that cannot be read is an error with the file and the line number.
 // The error leaves out the cause, because the messages of encoding/json quote
 // the content of the line.
-func (cl *JSONLChangeLog) readLog() (events []ChangeEvent, fragment []byte, err error) {
+func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err error) {
 	if _, err := cl.file.Seek(0, io.SeekStart); err != nil {
 		return nil, nil, fmt.Errorf("failed to seek to start: %w", err)
 	}
@@ -344,7 +351,7 @@ func (cl *JSONLChangeLog) readLog() (events []ChangeEvent, fragment []byte, err 
 		event, ok := parseLine(line)
 		switch {
 		case ok:
-			events = append(events, event)
+			events = append(events, loggedEvent{ChangeEvent: event, line: bytes.TrimSuffix(line, []byte{'\n'})})
 		case atEnd:
 			return events, line, nil
 		default:
@@ -374,10 +381,45 @@ func parseLine(line []byte) (event ChangeEvent, ok bool) {
 	return event, true
 }
 
+// setProcessed returns a line of the log with another value in its processed
+// field. All other bytes stay as they are, so a field that only a later version
+// knows is not lost.
+func setProcessed(line []byte, processed map[string]bool) ([]byte, error) {
+	value, err := json.Marshal(processed)
+	if err != nil {
+		return nil, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	if _, err := decoder.Token(); err != nil { // the opening brace
+		return nil, err
+	}
+	var changed []byte
+	copied := 0
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		var old json.RawMessage
+		if err := decoder.Decode(&old); err != nil {
+			return nil, err
+		}
+		// encoding/json also ignores the case of a field name.
+		if field, ok := name.(string); !ok || !strings.EqualFold(field, "processed") {
+			continue
+		}
+		end := int(decoder.InputOffset())
+		changed = append(changed, line[copied:end-len(old)]...)
+		changed = append(changed, value...)
+		copied = end
+	}
+	return append(changed, line[copied:]...), nil
+}
+
 // MarkProcessed marks an event as processed by the given policy.
-// Safe for concurrent use. It rewrites the entire file. A line that cannot be
-// read is an error and leaves the file as it is. A cut-off last line stays in
-// the file.
+// Safe for concurrent use. It rewrites the entire file and changes nothing but
+// the processed field of the event. A line that cannot be read is an error and
+// leaves the file as it is. A cut-off last line stays in the file.
 func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -393,19 +435,23 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 		return err
 	}
 
-	// Mark the matching events as processed
-	for i := range events {
-		if events[i].Key != key {
-			continue
+	var content []byte
+	for _, event := range events {
+		line := event.line
+		if event.Key == key {
+			processed := event.Processed
+			if processed == nil {
+				processed = make(map[string]bool)
+			}
+			processed[policyID] = true
+			if line, err = setProcessed(line, processed); err != nil {
+				return fmt.Errorf("failed to mark event: %w", err)
+			}
 		}
-		if events[i].Processed == nil {
-			events[i].Processed = make(map[string]bool)
-		}
-		events[i].Processed[policyID] = true
+		content = append(content, line...)
+		content = append(content, '\n')
 	}
-
-	// Rewrite file atomically
-	return cl.rewriteFile(events, fragment...)
+	return cl.replaceFile(append(content, fragment...))
 }
 
 // Rotate rotates the log file. A log with a line that cannot be read is not
@@ -483,12 +529,11 @@ func (cl *JSONLChangeLog) freeBackupPath() string {
 	}
 }
 
-// rewriteFile rewrites the entire file with the given events atomically
-// (must be called with the log locked). The fragment is the cut-off last line that
-// readLog returned; it goes to the end as it is. rewriteFile writes to a sibling temp file, fsyncs
-// it, renames it over the log file, then reopens the log file for appending.
-// A crash between write and rename leaves the original file intact.
-func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent, fragment ...byte) error {
+// replaceFile gives the log file new content atomically (must be called with
+// the log locked). It writes to a sibling temp file, fsyncs it, renames it over
+// the log file, then reopens the log file for appending. A crash between write
+// and rename leaves the original file intact.
+func (cl *JSONLChangeLog) replaceFile(content []byte) error {
 	dir := filepath.Dir(cl.filePath)
 	tmp, err := os.CreateTemp(dir, ".changelog-tmp-*")
 	if err != nil {
@@ -505,18 +550,8 @@ func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent, fragment ...byte) er
 		}
 	}()
 
-	// Write all events to the temp file.
-	for _, event := range events {
-		data, err := json.Marshal(event)
-		if err != nil {
-			return fmt.Errorf("failed to marshal event: %w", err)
-		}
-		if _, err := tmp.Write(append(data, '\n')); err != nil {
-			return fmt.Errorf("failed to write event: %w", err)
-		}
-	}
-	if _, err := tmp.Write(fragment); err != nil {
-		return fmt.Errorf("failed to write the cut-off last line: %w", err)
+	if _, err := tmp.Write(content); err != nil {
+		return fmt.Errorf("failed to write temp file: %w", err)
 	}
 
 	if err := tmp.Sync(); err != nil {
