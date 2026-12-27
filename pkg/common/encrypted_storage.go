@@ -17,6 +17,7 @@ import (
 	"context"
 	"io"
 	"maps"
+	"strconv"
 	"strings"
 )
 
@@ -44,7 +45,17 @@ type encryptedStorage struct {
 	underlying       Storage
 	encrypterFactory EncrypterFactory
 	defaultKeyID     string
+
+	depth          int    // 1 for the layer next to the store, 2 for the one around it, ...
+	algorithmField string // custom metadata entry with the algorithm of this layer
+	keyIDField     string // custom metadata entry with the key ID of this layer
 }
+
+// Custom metadata entries of the innermost layer.
+const (
+	encryptionAlgorithmField = "encryption_algorithm"
+	encryptionKeyIDField     = "encryption_key_id"
+)
 
 // NewEncryptedStorage creates a new encrypted storage wrapper.
 // The underlying storage backend will store encrypted data.
@@ -56,16 +67,42 @@ type encryptedStorage struct {
 // and the facade reports ErrNotSupported for a wrapped backend.
 //
 // The wrapper is a ConditionalPutter exactly when the wrapped storage is one.
+//
+// An encrypted storage can wrap another one. The innermost layer records its
+// key ID as encryption_key_id, the layers around it as encryption_key_id_2,
+// encryption_key_id_3 and so on, and the algorithm likewise. The layers are
+// counted only while one directly wraps the other: a type of the caller
+// between them hides the inner layer.
 func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) Storage {
 	e := &encryptedStorage{
 		underlying:       underlying,
 		encrypterFactory: encrypterFactory,
 		defaultKeyID:     encrypterFactory.DefaultKeyID(),
+		depth:            encryptionDepth(underlying) + 1,
+		algorithmField:   encryptionAlgorithmField,
+		keyIDField:       encryptionKeyIDField,
+	}
+	if e.depth > 1 {
+		suffix := "_" + strconv.Itoa(e.depth)
+		e.algorithmField += suffix
+		e.keyIDField += suffix
 	}
 	if creator, ok := underlying.(ConditionalPutter); ok {
 		return &encryptedCreator{encryptedStorage: e, creator: creator}
 	}
 	return e
+}
+
+// encryptionDepth returns the number of encryption layers of storage.
+func encryptionDepth(storage Storage) int {
+	switch s := storage.(type) {
+	case *encryptedStorage:
+		return s.depth
+	case *encryptedCreator:
+		return s.depth
+	default:
+		return 0
+	}
 }
 
 // Configure passes the settings and the credential handles through to the
@@ -135,19 +172,20 @@ func (e *encryptedStorage) putEncrypted(ctx context.Context, key string, data io
 	}
 	defer func() { _ = encryptedData.Close() }()
 
-	recordEncryption(metadata, encrypter)
+	e.recordEncryption(metadata, encrypter)
 
 	return put(ctx, key, encryptedData, metadata)
 }
 
 // recordEncryption stores the encrypter's algorithm and key ID in the custom
-// metadata; GetWithContext reads encryption_key_id to pick the decryption key.
-func recordEncryption(metadata *Metadata, encrypter Encrypter) {
+// metadata, in the fields of this layer; GetWithContext reads the key ID to
+// pick the decryption key.
+func (e *encryptedStorage) recordEncryption(metadata *Metadata, encrypter Encrypter) {
 	if metadata.Custom == nil {
 		metadata.Custom = make(map[string]string)
 	}
-	metadata.Custom["encryption_algorithm"] = encrypter.Algorithm()
-	metadata.Custom["encryption_key_id"] = encrypter.KeyID()
+	metadata.Custom[e.algorithmField] = encrypter.Algorithm()
+	metadata.Custom[e.keyIDField] = encrypter.KeyID()
 }
 
 // Get retrieves and decrypts data from the underlying storage
@@ -163,7 +201,11 @@ func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.R
 	metadata, err := e.underlying.GetMetadata(ctx, key)
 	var keyID string
 	if err == nil && metadata != nil && metadata.Custom != nil {
-		keyID = metadata.Custom["encryption_key_id"]
+		keyID = metadata.Custom[e.keyIDField]
+		if keyID == "" {
+			// Before each layer had a field of its own, all wrote this one.
+			keyID = metadata.Custom[encryptionKeyIDField]
+		}
 	}
 	// If no key ID found in metadata, use default
 	if keyID == "" {
@@ -205,7 +247,7 @@ func (e *encryptedStorage) GetMetadata(ctx context.Context, key string) (*Metada
 // UpdateMetadata updates metadata for an object (metadata is not encrypted)
 // UpdateMetadata replaces the object's metadata but keeps every
 // "encryption_*" entry of the stored metadata: backends replace the whole
-// record, so without this an update would drop encryption_key_id and the
+// record, so without this an update would drop the key ID of a layer and the
 // object would no longer decrypt after the default key changes. Caller
 // supplied "encryption_*" entries are ignored. The caller's metadata is not
 // modified.

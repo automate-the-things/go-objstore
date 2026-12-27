@@ -176,6 +176,161 @@ func TestEncryptedConditionalPutterFollowsUnderlying(t *testing.T) {
 }
 
 // readingEncrypter reads the whole body before it returns the ciphertext.
+// keyring is an encrypter factory that refuses an ID it does not know. Each ID
+// has its own cipher, a XOR with one byte.
+type keyring struct {
+	defaultID string
+	keys      map[string]byte
+}
+
+func (k *keyring) GetEncrypter(id string) (common.Encrypter, error) {
+	key, ok := k.keys[id]
+	if !ok {
+		return nil, fmt.Errorf("unknown key %q", id)
+	}
+	return ringEncrypter{id: id, key: key}, nil
+}
+
+func (k *keyring) DefaultKeyID() string { return k.defaultID }
+func (*keyring) Close() error           { return nil }
+
+type ringEncrypter struct {
+	id  string
+	key byte
+}
+
+func (e ringEncrypter) Encrypt(_ context.Context, r io.Reader) (io.ReadCloser, error) {
+	body, err := io.ReadAll(r)
+	if err != nil {
+		return nil, err
+	}
+	for i := range body {
+		body[i] ^= e.key
+	}
+	return io.NopCloser(bytes.NewReader(body)), nil
+}
+
+func (e ringEncrypter) Decrypt(ctx context.Context, r io.Reader) (io.ReadCloser, error) {
+	return e.Encrypt(ctx, r)
+}
+
+func (e ringEncrypter) Algorithm() string { return "xor-" + e.id }
+func (e ringEncrypter) KeyID() string     { return e.id }
+
+// TestEncryptedLayersKeepTheirKeyIDs: each of several encrypted storages around
+// one store records its own key ID and algorithm, so an object is read back
+// after an update of its metadata and after a change of the default keys.
+func TestEncryptedLayersKeepTheirKeyIDs(t *testing.T) {
+	ctx := context.Background()
+	puts := map[string]func(store common.Storage, key string, md *common.Metadata) error{
+		"Put": func(store common.Storage, key string, _ *common.Metadata) error {
+			return store.Put(key, strings.NewReader("body"))
+		},
+		"PutWithMetadata": func(store common.Storage, key string, md *common.Metadata) error {
+			return store.PutWithMetadata(ctx, key, strings.NewReader("body"), md)
+		},
+		"PutIfAbsent": func(store common.Storage, key string, md *common.Metadata) error {
+			return putIfAbsent(t, store, key, "body", md)
+		},
+	}
+	for name, put := range puts {
+		for _, atomic := range []bool{true, false} {
+			if name == "PutIfAbsent" && !atomic {
+				continue
+			}
+			t.Run(fmt.Sprintf("%s/atomic=%t", name, atomic), func(t *testing.T) {
+				var underlying common.Storage = memory.New()
+				if !atomic {
+					underlying = struct{ common.Storage }{underlying}
+				}
+				rings := []*keyring{
+					{"inner", map[string]byte{"inner": 0x11, "inner-new": 0x12}},
+					{"middle", map[string]byte{"middle": 0x23, "middle-new": 0x24}},
+					{"outer", map[string]byte{"outer": 0x47, "outer-new": 0x48}},
+				}
+				wrap := func() common.Storage {
+					store := underlying
+					for _, ring := range rings {
+						store = common.NewEncryptedStorage(store, ring)
+					}
+					return store
+				}
+				store := wrap()
+				want := map[string]string{
+					"encryption_algorithm": "xor-inner", "encryption_key_id": "inner",
+					"encryption_algorithm_2": "xor-middle", "encryption_key_id_2": "middle",
+					"encryption_algorithm_3": "xor-outer", "encryption_key_id_3": "outer",
+				}
+
+				if err := put(store, "key", &common.Metadata{}); err != nil {
+					t.Fatalf("put: %v", err)
+				}
+				md, err := store.GetMetadata(ctx, "key")
+				if err != nil {
+					t.Fatalf("GetMetadata: %v", err)
+				}
+				if !reflect.DeepEqual(md.Custom, want) {
+					t.Errorf("custom metadata = %v, want %v", md.Custom, want)
+				}
+				conditionaltest.RequireObject(t, store, "key", "body", "")
+
+				if err := store.UpdateMetadata(ctx, "key", &common.Metadata{ContentType: "text/plain"}); err != nil {
+					t.Fatalf("UpdateMetadata: %v", err)
+				}
+				for _, ring := range rings {
+					ring.defaultID += "-new"
+				}
+				store = wrap()
+				conditionaltest.RequireObject(t, store, "key", "body", "text/plain")
+
+				// The caller hands back the metadata it read.
+				if md, err = store.GetMetadata(ctx, "key"); err != nil {
+					t.Fatalf("GetMetadata: %v", err)
+				}
+				if err := put(store, "copy", md); err != nil {
+					t.Fatalf("put with the metadata of another object: %v", err)
+				}
+				if md, err = store.GetMetadata(ctx, "copy"); err != nil {
+					t.Fatalf("GetMetadata: %v", err)
+				}
+				for field, id := range want {
+					if got := md.Custom[field]; got != id+"-new" {
+						t.Errorf("%s of the copy = %q, want %q", field, got, id+"-new")
+					}
+				}
+				r, err := store.Get("copy")
+				if err != nil {
+					t.Fatalf("Get of the copy: %v", err)
+				}
+				defer func() { _ = r.Close() }()
+				if body, err := io.ReadAll(r); err != nil || string(body) != "body" {
+					t.Errorf("copy = %q, %v, want %q", body, err, "body")
+				}
+			})
+		}
+	}
+}
+
+// TestEncryptedLayersReadOlderObject: an object that two layers with one key ID
+// stored before each layer had a field of its own is read with that ID, not
+// with the default key of the outer layer.
+func TestEncryptedLayersReadOlderObject(t *testing.T) {
+	underlying := memory.New()
+	old := &common.Metadata{Custom: map[string]string{"encryption_algorithm": "xor", "encryption_key_id": "shared"}}
+	const inner, outer = 0x11, 0x23
+	sealed := []byte("body")
+	for i := range sealed {
+		sealed[i] ^= inner ^ outer
+	}
+	if err := underlying.PutWithMetadata(context.Background(), "key", bytes.NewReader(sealed), old); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	store := common.NewEncryptedStorage(
+		common.NewEncryptedStorage(underlying, &keyring{"new", map[string]byte{"shared": inner, "new": 0x31}}),
+		&keyring{"new", map[string]byte{"shared": outer, "new": 0x32}})
+	conditionaltest.RequireObject(t, store, "key", "body", "")
+}
+
 type readingEncrypter struct{ xorEncrypter }
 
 func (e readingEncrypter) Encrypt(ctx context.Context, r io.Reader) (io.ReadCloser, error) {
