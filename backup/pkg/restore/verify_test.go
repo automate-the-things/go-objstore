@@ -154,6 +154,72 @@ func TestVerifyAfterRepair(t *testing.T) {
 	}
 }
 
+// TestVerifyUnreadableMark checks that Verify names each mark that does not
+// open, which stops a backup and a prune, and still checks everything else.
+// Restore does not need the marks.
+func TestVerifyUnreadableMark(t *testing.T) {
+	ctx := context.Background()
+	fx := newFixture(t)
+	for i := range 3 {
+		if err := fx.r.MarkDamaged(ctx, time.Now(), []seal.ID{{byte(i + 1)}}); err != nil {
+			t.Fatalf("MarkDamaged: %v", err)
+		}
+	}
+	marks, _ := fx.mem.List(ctx, prefix+"/marks/")
+	if len(marks) != 3 {
+		t.Fatalf("%d marks, want 3", len(marks))
+	}
+	clean, err := Verify(ctx, fx.r, VerifyOptions{})
+	if err != nil {
+		t.Fatalf("Verify with sound marks: %v", err)
+	}
+	fx.flip(marks[0], 0)
+	fx.flip(marks[2], -1)
+	if _, err := fx.r.Condemned(ctx); !errors.Is(err, repo.ErrCorrupt) {
+		t.Fatalf("Condemned = %v, want the damaged mark", err)
+	}
+
+	rep, err := Verify(ctx, fx.r, VerifyOptions{})
+	assertError(t, err, ErrCorrupt)
+	if len(rep.Problems) != 2 || !hasProblem(rep, ErrCorrupt, marks[0]) || !hasProblem(rep, ErrCorrupt, marks[2]) {
+		t.Fatalf("problems %v, want marks %s and %s", rep.Problems, marks[0], marks[2])
+	}
+	if rep.Packs != clean.Packs || rep.Chunks != clean.Chunks || rep.Files != clean.Files || rep.Bytes != clean.Bytes {
+		t.Fatalf("report %+v, want the counts of %+v", rep, clean)
+	}
+	dst := t.TempDir()
+	if _, err := Restore(ctx, fx.r, fx.id, dst, Options{}); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	sameTree(t, fx.src, dst)
+}
+
+// TestVerifyMarkErrors checks a mark that cannot be fetched. One that a prune
+// removed after the listing is not a fault, and a store failure stops Verify.
+func TestVerifyMarkErrors(t *testing.T) {
+	ctx := context.Background()
+	fx := newFixture(t)
+	if err := fx.r.MarkDamaged(ctx, time.Now(), []seal.ID{{1}}); err != nil {
+		t.Fatalf("MarkDamaged: %v", err)
+	}
+	fx.st.fail = failOn("get", "/marks/")
+	rep, err := Verify(ctx, fx.r, VerifyOptions{})
+	assertError(t, err, ErrRepository, errDown)
+	if len(rep.Problems) != 0 {
+		t.Fatalf("problems %v, want none", rep.Problems)
+	}
+
+	fx.st.fail = func(op, name string) error {
+		if op == "get" && strings.Contains(name, "/marks/") {
+			fx.mem.Delete(name)
+		}
+		return nil
+	}
+	if _, err := Verify(ctx, fx.r, VerifyOptions{}); err != nil {
+		t.Fatalf("Verify with a mark removed: %v", err)
+	}
+}
+
 func TestVerifyErrors(t *testing.T) {
 	ctx := context.Background()
 	fx := newFixture(t)
