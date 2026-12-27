@@ -122,7 +122,7 @@ func TestAzure_WrapperMethods(t *testing.T) {
 	blobWrap := blobWrapper{blobURL}
 
 	// These will all fail with network errors, but cover the code paths
-	_ = blobWrap.UploadFromReader(context.Background(), strings.NewReader("test"), azblob.BlobHTTPHeaders{}, nil)
+	_ = blobWrap.UploadFromReader(context.Background(), strings.NewReader("test"))
 	_, _ = blobWrap.NewReader(context.Background())
 	_ = blobWrap.Delete(context.Background())
 }

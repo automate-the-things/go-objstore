@@ -42,7 +42,7 @@ func TestAzure_Wrappers_Coverage(t *testing.T) {
 	cw := containerWrapper{azblob.NewContainerURL(*u, azblob.NewPipeline(azblob.NewAnonymousCredential(), azblob.PipelineOptions{}))}
 	bw := cw.NewBlockBlob("k").(blobWrapper)
 
-	if err := bw.UploadFromReader(nil, bytes.NewBufferString("d"), azblob.BlobHTTPHeaders{}, nil); err != nil {
+	if err := bw.UploadFromReader(nil, bytes.NewBufferString("d")); err != nil {
 		t.Fatalf("upload stubbed err: %v", err)
 	}
 	rc, err := bw.NewReader(nil)
@@ -58,8 +58,8 @@ func TestAzure_Wrappers_Coverage(t *testing.T) {
 func TestContainerWrapper_ListBlobsFlat(t *testing.T) {
 	// Stub the list function
 	oldList := azureListFn
-	azureListFn = func(_ context.Context, _ azblob.ContainerURL, prefix string) ([]string, error) {
-		return []string{"file1.txt", "file2.txt"}, nil
+	azureListFn = func(_ context.Context, _ azblob.ContainerURL, prefix string) ([]listedBlob, error) {
+		return []listedBlob{{name: "file1.txt"}, {name: "file2.txt"}}, nil
 	}
 	defer func() { azureListFn = oldList }()
 

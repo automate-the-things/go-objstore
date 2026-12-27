@@ -59,8 +59,7 @@ type BlobProperties struct {
 
 // Small internal interfaces for testability without network.
 type BlobAPI interface {
-	// UploadFromReader replaces the blob, its headers and its metadata.
-	UploadFromReader(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error
+	UploadFromReader(ctx context.Context, r io.Reader) error
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	GetProperties(ctx context.Context) (*BlobProperties, error)
@@ -71,6 +70,24 @@ type BlobAPI interface {
 type ContainerAPI interface {
 	NewBlockBlob(name string) BlobAPI
 	ListBlobsFlat(ctx context.Context, prefix string) ([]string, error)
+}
+
+// metadataUploader is a blob that can take its headers and its metadata in the
+// same write as its data.
+type metadataUploader interface {
+	uploadWithMetadata(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error
+}
+
+// blobLister is a container whose listing holds more than the names.
+type blobLister interface {
+	listBlobs(ctx context.Context, prefix string) ([]listedBlob, error)
+}
+
+// listedBlob is one entry of a listing. metadata is nil when the listing does
+// not tell the size.
+type listedBlob struct {
+	name     string
+	metadata *common.Metadata
 }
 
 type containerWrapper struct{ azblob.ContainerURL }
@@ -129,9 +146,9 @@ var (
 		_, err := b.SetHTTPHeaders(ctx, headers, azblob.BlobAccessConditions{})
 		return err
 	}
-	azureListFn = func(ctx context.Context, c azblob.ContainerURL, prefix string) ([]string, error) {
+	azureListFn = func(ctx context.Context, c azblob.ContainerURL, prefix string) ([]listedBlob, error) {
 		// Pre-allocate with reasonable capacity to reduce allocations
-		keys := make([]string, 0, 100)
+		blobs := make([]listedBlob, 0, 100)
 		marker := azblob.Marker{}
 
 		for marker.NotDone() {
@@ -142,14 +159,19 @@ var (
 				return nil, err
 			}
 
-			for _, blob := range listBlob.Segment.BlobItems {
-				keys = append(keys, blob.Name)
+			for i := range listBlob.Segment.BlobItems {
+				item := &listBlob.Segment.BlobItems[i]
+				blob := listedBlob{name: item.Name}
+				if size := item.Properties.ContentLength; size != nil {
+					blob.metadata = &common.Metadata{Size: *size, LastModified: item.Properties.LastModified}
+				}
+				blobs = append(blobs, blob)
 			}
 
 			marker = listBlob.NextMarker
 		}
 
-		return keys, nil
+		return blobs, nil
 	}
 )
 
@@ -158,10 +180,28 @@ func (c containerWrapper) NewBlockBlob(name string) BlobAPI {
 }
 
 func (c containerWrapper) ListBlobsFlat(ctx context.Context, prefix string) ([]string, error) {
+	blobs, err := c.listBlobs(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(blobs))
+	for i, blob := range blobs {
+		keys[i] = blob.name
+	}
+	return keys, nil
+}
+
+// listBlobs implements blobLister.
+func (c containerWrapper) listBlobs(ctx context.Context, prefix string) ([]listedBlob, error) {
 	return azureListFn(ctx, c.ContainerURL, prefix)
 }
 
-func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error {
+func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader) error {
+	return b.uploadWithMetadata(ctx, r, azblob.BlobHTTPHeaders{}, nil)
+}
+
+// uploadWithMetadata implements metadataUploader.
+func (b blobWrapper) uploadWithMetadata(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error {
 	return azureUploadFn(ctx, r, b.BlockBlobURL, headers, metadata)
 }
 func (b blobWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
@@ -180,7 +220,6 @@ func (b blobWrapper) SetHTTPHeaders(ctx context.Context, headers azblob.BlobHTTP
 	return azureSetHTTPHeadersFn(ctx, b.BlockBlobURL, headers)
 }
 
-// Azure is a storage backend that stores files in Azure Blob Storage.
 // storedBytes is a pipeline whose responses hold the bytes of a blob as they are
 // stored. Without it net/http asks for gzip itself and decompresses a blob with
 // that content encoding, which fails for one that holds ciphertext.
@@ -192,6 +231,7 @@ func (p storedBytes) Do(ctx context.Context, methodFactory pipeline.Factory, req
 	return p.Pipeline.Do(ctx, methodFactory, request)
 }
 
+// Azure is a storage backend that stores files in Azure Blob Storage.
 type Azure struct {
 	container ContainerAPI
 	// For testing purposes, allow injecting a pre-configured ContainerURL
@@ -341,7 +381,7 @@ func (a *Azure) Put(key string, data io.Reader) error {
 		return err
 	}
 	blob := a.container.NewBlockBlob(key)
-	return blob.UploadFromReader(context.Background(), data, azblob.BlobHTTPHeaders{}, nil)
+	return blob.UploadFromReader(context.Background(), data)
 }
 
 // Get retrieves an object from the backend. A missing key returns an error

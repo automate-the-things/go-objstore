@@ -32,7 +32,7 @@ type mockBlobAPI struct {
 	data []byte
 }
 
-func (m *mockBlobAPI) UploadFromReader(ctx context.Context, r io.Reader, _ azblob.BlobHTTPHeaders, _ map[string]string) error {
+func (m *mockBlobAPI) UploadFromReader(ctx context.Context, r io.Reader) error {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err
