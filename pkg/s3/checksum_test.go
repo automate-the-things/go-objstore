@@ -17,6 +17,11 @@ package s3
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
 	"io"
 	"net/http"
 	"strings"
@@ -136,5 +141,225 @@ func TestS3_Put_SendsChecksumOnAWS(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// sentRequest is one request of a multipart upload.
+type sentRequest struct {
+	header http.Header
+	body   []byte
+}
+
+// uploadTransport answers the requests of a multipart upload as S3 does, with
+// the checksum of a part in the answer, and keeps them.
+type uploadTransport struct {
+	creates, parts, completes []sentRequest
+}
+
+func (u *uploadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	sent := sentRequest{header: req.Header.Clone()}
+	if req.Body != nil {
+		var err error
+		if sent.body, err = io.ReadAll(req.Body); err != nil {
+			return nil, err
+		}
+		_ = req.Body.Close()
+	}
+	header, body := http.Header{}, ""
+	q := req.URL.Query()
+	switch {
+	case req.Method == http.MethodPost && q.Has("uploads"):
+		u.creates = append(u.creates, sent)
+		body = `<InitiateMultipartUploadResult><UploadId>upload-1</UploadId></InitiateMultipartUploadResult>`
+	case req.Method == http.MethodPut && q.Has("partNumber"):
+		u.parts = append(u.parts, sent)
+		header.Set("ETag", `"part-etag"`)
+		if sum := sent.header.Get("X-Amz-Checksum-Crc32"); sum != "" {
+			header.Set("X-Amz-Checksum-Crc32", sum)
+		}
+	case req.Method == http.MethodPost && q.Has("uploadId"):
+		u.completes = append(u.completes, sent)
+		body = `<CompleteMultipartUploadResult><ETag>"whole"</ETag></CompleteMultipartUploadResult>`
+	case req.Method == http.MethodGet && q.Has("uploads"):
+		body = `<ListMultipartUploadsResult></ListMultipartUploadsResult>`
+	default:
+		return nil, fmt.Errorf("unexpected request %s %s", req.Method, req.URL)
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     header,
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    req,
+	}, nil
+}
+
+func crc32Base64(b []byte) string {
+	return base64.StdEncoding.EncodeToString(binary.BigEndian.AppendUint32(nil, crc32.ChecksumIEEE(b)))
+}
+
+var multipartEndpoints = []struct {
+	name     string
+	endpoint string
+	sum      bool // parts carry a CRC32
+}{
+	{"AWS", "", true},
+	{"custom endpoint", "https://s3.example.org:9000", false},
+}
+
+// uploadBackend is a backend for endpoint whose requests end in the returned
+// transport.
+func uploadBackend(t *testing.T, endpoint string) (*S3, *uploadTransport) {
+	t.Helper()
+	s := checksumBackend(t, endpoint)
+	transport := &uploadTransport{}
+	s.svc = s3.New(s.svc.(*s3.Client).Options(), func(o *s3.Options) {
+		o.HTTPClient = &http.Client{Transport: transport}
+		o.RetryMaxAttempts = 1
+	})
+	return s, transport
+}
+
+// checkCreate wants the create to name the checksum of the parts, and none
+// where the parts have none.
+func (u *uploadTransport) checkCreate(t *testing.T, sum bool) {
+	t.Helper()
+	if len(u.creates) != 1 {
+		t.Fatalf("creates = %d, want 1", len(u.creates))
+	}
+	algorithm, kind := "", ""
+	if sum {
+		algorithm, kind = "CRC32", "FULL_OBJECT"
+	}
+	h := u.creates[0].header
+	if got := h.Get("X-Amz-Checksum-Algorithm"); got != algorithm {
+		t.Errorf("create: checksum algorithm = %q, want %q", got, algorithm)
+	}
+	if got := h.Get("X-Amz-Checksum-Type"); got != kind {
+		t.Errorf("create: checksum type = %q, want %q", got, kind)
+	}
+}
+
+// checkSignedPart wants the SHA-256 of the part in the signature and, with sum,
+// its CRC32 in a header.
+func checkSignedPart(t *testing.T, part sentRequest, want []byte, sum bool) {
+	t.Helper()
+	if !bytes.Equal(part.body, want) {
+		t.Errorf("part body has %d bytes, want the %d of the part", len(part.body), len(want))
+	}
+	if got := part.header.Get("X-Amz-Content-Sha256"); got != sha256Hex(want) {
+		t.Errorf("payload hash = %q, want the sha256 of the part", got)
+	}
+	crc := ""
+	if sum {
+		crc = crc32Base64(want)
+		if auth := part.header.Get("Authorization"); !strings.Contains(auth, "x-amz-checksum-crc32") {
+			t.Errorf("the checksum header is not signed: %q", auth)
+		}
+	}
+	if got := part.header.Get("X-Amz-Checksum-Crc32"); got != crc {
+		t.Errorf("CRC32 = %q, want %q", got, crc)
+	}
+	if got := part.header.Get("X-Amz-Trailer"); got != "" {
+		t.Errorf("trailer = %q, want none", got)
+	}
+}
+
+// A large Put follows the checksum policy of its endpoint in the create, in
+// every part and in the completion.
+func TestS3_PutMultipart_Checksum(t *testing.T) {
+	for _, tt := range multipartEndpoints {
+		t.Run(tt.name, func(t *testing.T) {
+			s, sent := uploadBackend(t, tt.endpoint)
+			s.multipartThreshold, s.partSize = 1, common.MinPartSize
+			payload := patterned(common.MinPartSize + 10)
+			if err := s.Put("key", bytes.NewReader(payload)); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			sent.checkCreate(t, tt.sum)
+			if len(sent.parts) != 2 || len(sent.completes) != 1 {
+				t.Fatalf("parts = %d, completes = %d, want 2 and 1", len(sent.parts), len(sent.completes))
+			}
+			complete := string(sent.completes[0].body)
+			for i, want := range [][]byte{payload[:common.MinPartSize], payload[common.MinPartSize:]} {
+				checkSignedPart(t, sent.parts[i], want, tt.sum)
+				if got := strings.Contains(complete, "<ChecksumCRC32>"+crc32Base64(want)+"</ChecksumCRC32>"); got != tt.sum {
+					t.Errorf("completion names the CRC32 of part %d: %v, want %v", i+1, got, tt.sum)
+				}
+			}
+		})
+	}
+}
+
+// The calls of an explicit upload follow the same policy. common.CompletedPart
+// holds no checksum, so the completion names none.
+func TestS3_ExplicitMultipart_Checksum(t *testing.T) {
+	for _, tt := range multipartEndpoints {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			s, sent := uploadBackend(t, tt.endpoint)
+			id, err := s.InitiateMultipartUpload(ctx, "key", nil)
+			if err != nil {
+				t.Fatalf("InitiateMultipartUpload: %v", err)
+			}
+			payloads := [][]byte{[]byte("a seekable part"), {}}
+			parts := make([]common.CompletedPart, 0, len(payloads))
+			for i, p := range payloads {
+				info, err := s.UploadPart(ctx, "key", id, i+1, bytes.NewReader(p), int64(len(p)))
+				if err != nil {
+					t.Fatalf("UploadPart %d: %v", i+1, err)
+				}
+				parts = append(parts, common.CompletedPart{PartNumber: info.PartNumber, ETag: info.ETag})
+			}
+			if err := s.CompleteMultipartUpload(ctx, "key", id, parts); err != nil {
+				t.Fatalf("CompleteMultipartUpload: %v", err)
+			}
+			sent.checkCreate(t, tt.sum)
+			if len(sent.parts) != len(payloads) || len(sent.completes) != 1 {
+				t.Fatalf("parts = %d, completes = %d", len(sent.parts), len(sent.completes))
+			}
+			for i, p := range payloads {
+				checkSignedPart(t, sent.parts[i], p, tt.sum)
+			}
+			if body := string(sent.completes[0].body); strings.Contains(body, "Checksum") {
+				t.Errorf("completion = %s, want no checksum", body)
+			}
+		})
+	}
+}
+
+// A part that cannot be read twice has its CRC32 after the body, in a trailer.
+func TestS3_UploadPart_StreamedChecksum(t *testing.T) {
+	for _, payload := range []string{"a streamed part", ""} {
+		for _, tt := range multipartEndpoints {
+			t.Run(fmt.Sprintf("%s, %d bytes", tt.name, len(payload)), func(t *testing.T) {
+				s, sent := uploadBackend(t, tt.endpoint)
+				_, err := s.UploadPart(context.Background(), "key", "upload-1", 1, onlyReader{strings.NewReader(payload)}, int64(len(payload)))
+				if err != nil {
+					t.Fatalf("UploadPart: %v", err)
+				}
+				if len(sent.parts) != 1 {
+					t.Fatalf("parts = %d, want 1", len(sent.parts))
+				}
+				part, crc := sent.parts[0], crc32Base64([]byte(payload))
+				if !tt.sum {
+					if got := part.header.Get("X-Amz-Content-Sha256"); got != "UNSIGNED-PAYLOAD" || string(part.body) != payload {
+						t.Errorf("payload hash = %q, body = %q, want the plain part", got, part.body)
+					}
+					if got := part.header.Get("X-Amz-Trailer") + part.header.Get("X-Amz-Checksum-Crc32"); got != "" {
+						t.Errorf("checksum = %q, want none", got)
+					}
+					return
+				}
+				if part.header.Get("X-Amz-Checksum-Crc32") == crc {
+					return
+				}
+				if got := part.header.Get("X-Amz-Trailer"); got != "x-amz-checksum-crc32" {
+					t.Errorf("trailer = %q, want the CRC32", got)
+				}
+				if !strings.Contains(string(part.body), "x-amz-checksum-crc32:"+crc) {
+					t.Errorf("body = %q, want the CRC32 %s at its end", part.body, crc)
+				}
+			})
+		}
 	}
 }
