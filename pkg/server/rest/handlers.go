@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
 	"github.com/jeremyhahn/go-objstore/pkg/validation"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -514,6 +515,11 @@ func (h *Handler) Archive(c *gin.Context) {
 
 // AddPolicy handles adding a new lifecycle policy
 func (h *Handler) AddPolicy(c *gin.Context) {
+	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	var req AddPolicyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		RespondWithError(c, http.StatusBadRequest, "invalid request body: "+err.Error())
@@ -573,6 +579,11 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 
 // RemovePolicy handles removing a lifecycle policy
 func (h *Handler) RemovePolicy(c *gin.Context) {
+	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	id := c.Param("id")
 	if id == "" {
 		RespondWithError(c, http.StatusBadRequest, "policy ID is required")
@@ -602,6 +613,11 @@ func (h *Handler) RemovePolicy(c *gin.Context) {
 
 // GetPolicies handles listing all lifecycle policies
 func (h *Handler) GetPolicies(c *gin.Context) {
+	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	prefix := c.Query("prefix")
 
 	// Get policies using facade
@@ -653,6 +669,11 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 
 // ApplyPolicies handles POST /api/v1/policies/apply - executes all lifecycle policies.
 func (h *Handler) ApplyPolicies(c *gin.Context) {
+	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+		RespondWithBackendError(c, err)
+		return
+	}
+
 	// The facade pages through the whole listing.
 	result, err := objstore.ApplyPolicies(c.Request.Context(), h.backend, nil)
 	// A pass that left policies out returns a result next to its error. The text
