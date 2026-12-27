@@ -99,6 +99,8 @@ func TestUnreadableSidecar_IsNotActedOn(t *testing.T) {
 				t.Error("the listing did not log the object")
 			}
 
+			// What follows deletes, and so needs the lock.
+			requireFileLock(t)
 			if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: time.Hour, Action: "delete"}); err != nil {
 				t.Fatal(err)
 			}
@@ -114,6 +116,7 @@ func TestUnreadableSidecar_IsNotActedOn(t *testing.T) {
 // TestUnreadableSidecar_DuringPass: a sidecar damaged after the object was
 // judged expired keeps the object too.
 func TestUnreadableSidecar_DuringPass(t *testing.T) {
+	requireFileLock(t)
 	for name, damage := range damagedSidecars {
 		t.Run(name, func(t *testing.T) {
 			logs := captureWarnings(t)
@@ -142,6 +145,7 @@ func TestUnreadableSidecar_DuringPass(t *testing.T) {
 // TestMissingSidecar_UsesFileTime: an object written without a sidecar still
 // ages by its file's modification time.
 func TestMissingSidecar_UsesFileTime(t *testing.T) {
+	requireFileLock(t)
 	dir := t.TempDir()
 	l := persistentStore(t, dir)
 	putAged(t, l, dir, "logs/a")

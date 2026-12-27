@@ -60,6 +60,7 @@ func TestLocal_AddPolicy_RefusesBadRetention(t *testing.T) {
 // refused them. The scheduled pass deletes nothing for them, logs each one,
 // and still runs the valid policy beside them.
 func TestLocal_ScheduledPassSkipsStoredBadRetention(t *testing.T) {
+	requireFileLock(t)
 	logs := logcapture.Default(t)
 	dir := t.TempDir()
 

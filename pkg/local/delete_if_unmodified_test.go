@@ -17,6 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -26,7 +29,57 @@ import (
 var _ common.ConditionalDeleter = (*Local)(nil)
 
 // TestLocal_DeleteIfUnmodified deletes only the revision the caller saw.
+// requireFileLock skips t where the platform has no advisory lock between
+// processes: nothing is deleted or archived there.
+func requireFileLock(t *testing.T) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "probe.lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	_, err = tryLockFile(file, true)
+	if errors.Is(err, common.ErrNotSupported) {
+		t.Skipf("needs the lock between processes: %v", err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// withoutFileLock makes the store lock and the archive lock answer as they do
+// on a platform without the lock, until t ends.
+func withoutFileLock(t *testing.T) {
+	t.Helper()
+	oldStore, oldArchive := lockStoreFile, lockArchiveFile
+	t.Cleanup(func() { lockStoreFile, lockArchiveFile = oldStore, oldArchive })
+	noLock := fmt.Errorf("%w: no lock in this test", common.ErrNotSupported)
+	lockStoreFile = func(*Local, context.Context, bool) (func(), error) { return nil, noLock }
+	lockArchiveFile = func(*Local, context.Context) (func(), error) { return nil, noLock }
+}
+
+// TestLocal_DeleteIfUnmodifiedWithoutLock keeps the object: without the lock
+// nobody can tell whether another process is replacing it.
+func TestLocal_DeleteIfUnmodifiedWithoutLock(t *testing.T) {
+	withoutFileLock(t)
+	l := newConfigured(t, t.TempDir())
+	defer l.Close()
+	if err := l.Put("a", bytes.NewBufferString("x")); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := l.ObservedMetadata(t.Context(), "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := l.DeleteIfUnmodified(t.Context(), "a", seen.LastModified); !errors.Is(err, common.ErrNotSupported) {
+		t.Errorf("DeleteIfUnmodified() = %v, want ErrNotSupported", err)
+	}
+	wantContent(t, l, "a", "x")
+}
+
 func TestLocal_DeleteIfUnmodified(t *testing.T) {
+	requireFileLock(t)
 	l := new(Local)
 	if err := l.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
 		t.Fatal(err)
