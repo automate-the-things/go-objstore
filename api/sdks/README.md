@@ -33,16 +33,16 @@ The caller chooses the transport. No SDK falls back from one to another.
 
 | Language | REST | gRPC | QUIC/HTTP3 | MCP | Unix socket |
 |---|---|---|---|---|---|
-| Go | yes | yes | yes | yes | yes |
-| Python | yes | yes | `MISSING` | yes | yes |
-| Ruby | yes | yes | `MISSING` | yes | yes |
+| Go | yes | yes | yes | yes | in part |
+| Python | yes | yes | `MISSING` | yes | in part |
+| Ruby | yes | yes | `MISSING` | yes | in part |
 | Rust | yes | yes | in part | yes | in part |
-| TypeScript | yes | yes | `MISSING` | yes | yes |
-| C# | yes | yes | yes | yes | yes |
+| TypeScript | yes | yes | `MISSING` | yes | in part |
+| C# | yes | yes | yes | yes | in part |
 
 The Python, Ruby and TypeScript SDKs export a QUIC client that sends HTTP over TCP. It cannot reach the server's QUIC listener, which is UDP only.
 
-The Rust QUIC client cannot list objects, and some calls of the Rust Unix client leave fields out. See [Rust transport support](rust/README.md#transport-support). Read the page of your SDK for the limits of the other clients.
+The server's Unix protocol has no fields for the destination of a lifecycle policy or the source backend of a replication policy, so every Unix client leaves them out. Add these policies over another transport. The Rust QUIC client cannot list objects, and more calls of the Rust Unix client leave fields out. See [Rust transport support](rust/README.md#transport-support). Read the page of your SDK for the limits of the other clients.
 
 ## Operations
 
