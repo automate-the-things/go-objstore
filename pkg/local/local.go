@@ -74,8 +74,8 @@ type Local struct {
 	// it renames the staged object and its metadata into place; lifecycle
 	// expiry holds it while it re-reads an object's age and deletes it, so
 	// it never deletes a replacement it did not judge. The store lock (see
-	// lockStore) does the same between processes, and is always taken after
-	// the key's lock.
+	// lockStore) does the same between processes. store_lock.go gives the
+	// order of all the locks.
 	keyMu keyLocks
 
 	// Hooks for tests; nil otherwise. afterStage runs when a write has
@@ -709,6 +709,10 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 // LastModified is published either before expiry judges the object (which then
 // keeps it) or after expiry has finished. The store lock gives the same
 // between processes.
+//
+// The size and the ETag in the sidecar are those of the data file. When another
+// process replaces that file before the sidecar is in place, the sidecar is
+// staged again for the new one.
 func (l *Local) replaceMetadata(ctx context.Context, root *os.Root, key string, metadata *common.Metadata) error {
 	unlock, err := l.keyMu.lockCtx(ctx, key)
 	if err != nil {
@@ -716,32 +720,40 @@ func (l *Local) replaceMetadata(ctx context.Context, root *os.Root, key string, 
 	}
 	defer unlock()
 
-	// Verify object exists
-	info, err := root.Stat(rootName(key))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	for {
+		info, err := root.Stat(rootName(key))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+			}
+			return err
 		}
-		return err
-	}
 
-	// Update size and last modified from file
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
-	metadata.Size = info.Size()
-	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
+		// Update size and last modified from file
+		if metadata == nil {
+			metadata = &common.Metadata{}
+		}
+		metadata.Size = info.Size()
+		metadata.LastModified = time.Now()
+		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 
-	metaTmp, err := l.stageMetadata(key, metadata)
-	if err != nil {
-		return err
+		metaTmp, err := l.stageMetadata(key, metadata)
+		if err != nil {
+			return err
+		}
+		if l.afterStage != nil {
+			l.afterStage(key)
+		}
+		err = l.publishLocked(ctx, root, key, "", metaTmp, info)
+		if !errors.Is(err, errDataReplaced) {
+			return err
+		}
 	}
-	if l.afterStage != nil {
-		l.afterStage(key)
-	}
-	return l.publishLocked(ctx, root, key, "", metaTmp)
 }
+
+// errDataReplaced reports a data file that is no longer the one a staged
+// sidecar describes.
+var errDataReplaced = errors.New("the data file was replaced")
 
 // Delete removes an object from the backend.
 func (l *Local) Delete(key string) error {
@@ -765,6 +777,11 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 		return err
 	}
 	defer unlock()
+	release, err := l.lockToPublish(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer release()
 	return l.deleteLocked(key)
 }
 
@@ -868,7 +885,7 @@ func (l *Local) ObservedMetadata(ctx context.Context, key string) (*common.Metad
 }
 
 // deleteLocked removes key and its metadata sidecar. The caller holds the
-// key's lock.
+// key's lock, and either the exclusive store lock or what lockToPublish takes.
 func (l *Local) deleteLocked(key string) error {
 	root, err := l.fsRoot()
 	if err != nil {
@@ -1304,9 +1321,9 @@ func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName st
 // into place, and makes the renames durable. The temporary files are gone when
 // it returns.
 //
-// The key's lock and the shared store lock are held for the two renames only,
-// so lifecycle expiry, in this process or another, sees the object either as
-// it was or as it is now. No fsync runs under them: the files were flushed
+// The key's lock, the shared store lock and the key's publication lock are held
+// for the two renames only, so lifecycle expiry and every other writer of key,
+// in this process or another, see the object either as it was or as it is now. No fsync runs under them: the files were flushed
 // when they were staged, and the directory is flushed after the release.
 func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) error {
 	if l.afterStage != nil {
@@ -1317,7 +1334,7 @@ func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, 
 		removeStaged(root, dataTmp, metaTmp)
 		return err
 	}
-	err = l.publishLocked(ctx, root, key, dataTmp, metaTmp)
+	err = l.publishLocked(ctx, root, key, dataTmp, metaTmp, nil)
 	unlock()
 	if err != nil {
 		return err
@@ -1327,15 +1344,15 @@ func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, 
 
 // publishLocked is the part of publishStaged under the locks. The caller holds
 // the key's lock. An empty dataTmp publishes the sidecar alone, and only while
-// the object is still there: an expiry in another process may have removed it
-// since it was looked at.
-func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) (err error) {
+// the data file is the one described tells of: another process may have removed
+// the object since, or replaced it, which is errDataReplaced.
+func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string, described fs.FileInfo) (err error) {
 	defer func() {
 		if err != nil {
 			removeStaged(root, dataTmp, metaTmp)
 		}
 	}()
-	release, err := l.lockStoreToPublish(ctx)
+	release, err := l.lockToPublish(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -1346,11 +1363,17 @@ func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, 
 		if err := root.Rename(dataTmp, name); err != nil {
 			return err
 		}
-	} else if _, err := root.Stat(name); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
-		}
+		return root.Rename(metaTmp, name+metadataSuffix)
+	}
+	info, err := root.Stat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
 		return err
+	}
+	if !os.SameFile(info, described) || !info.ModTime().Equal(described.ModTime()) || info.Size() != described.Size() {
+		return errDataReplaced
 	}
 	return root.Rename(metaTmp, name+metadataSuffix)
 }

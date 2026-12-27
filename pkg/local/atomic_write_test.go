@@ -23,7 +23,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
@@ -44,7 +43,8 @@ func (r *errReaderAtomic) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// noTempFilesLeft asserts that no atomic-write temporaries remain anywhere under dir.
+// noTempFilesLeft asserts that no atomic-write temporaries remain anywhere under
+// dir. The files the store keeps in its root start with ".tmp-objstore".
 func noTempFilesLeft(t *testing.T, dir string) {
 	t.Helper()
 	var leftovers []string
@@ -52,7 +52,7 @@ func noTempFilesLeft(t *testing.T, dir string) {
 		if err != nil {
 			return err
 		}
-		if !d.IsDir() && strings.HasPrefix(d.Name(), ".tmp-") && d.Name() != common.StoreLockName {
+		if !d.IsDir() && strings.HasPrefix(d.Name(), ".tmp-") && !strings.HasPrefix(d.Name(), ".tmp-objstore") {
 			leftovers = append(leftovers, path)
 		}
 		return nil
