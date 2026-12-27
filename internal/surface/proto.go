@@ -1,0 +1,369 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/reflect/protoregistry"
+	"google.golang.org/protobuf/types/descriptorpb"
+)
+
+// ProtoDiff is the difference between two sets of .proto files. Each line
+// names one element by its full protobuf name. An element that is gone or
+// new has one line, and what is inside it has none.
+type ProtoDiff struct {
+	// Breaking holds the differences that can break a client or a server
+	// built from the old set.
+	Breaking []string
+	// Added holds every other difference.
+	Added []string
+}
+
+// Incompatible reports whether the difference can break a user of the
+// contract.
+func (d ProtoDiff) Incompatible() bool { return len(d.Breaking) > 0 }
+
+// Empty reports whether the two sets have the same contract.
+func (d ProtoDiff) Empty() bool { return len(d.Breaking)+len(d.Added) == 0 }
+
+// String lists the lines of the difference, one per line.
+func (d ProtoDiff) String() string {
+	var b strings.Builder
+	for _, line := range d.Breaking {
+		b.WriteString("- incompatible:        " + line + "\n")
+	}
+	for _, line := range d.Added {
+		b.WriteString("+ added (compatible):  " + line + "\n")
+	}
+	return b.String()
+}
+
+func (d *ProtoDiff) breaking(format string, args ...any) {
+	d.Breaking = append(d.Breaking, fmt.Sprintf(format, args...))
+}
+
+func (d *ProtoDiff) added(format string, args ...any) {
+	d.Added = append(d.Added, fmt.Sprintf(format, args...))
+}
+
+// changed records an incompatible change when the two values differ.
+func (d *ProtoDiff) changed(element, what, old, current string) {
+	if old != current {
+		d.breaking("%s: %s changed from %s to %s", element, what, old, current)
+	}
+}
+
+// CompareProto compares two sets of .proto files, each with all its imports.
+// Options and extensions are not compared.
+func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, error) {
+	oldFiles, err := protodesc.NewFiles(old)
+	if err != nil {
+		return ProtoDiff{}, fmt.Errorf("the old set: %w", err)
+	}
+	currentFiles, err := protodesc.NewFiles(current)
+	if err != nil {
+		return ProtoDiff{}, fmt.Errorf("the current set: %w", err)
+	}
+
+	var d ProtoDiff
+	// A new package renames everything in the file. That is one difference,
+	// so the file's content is left out.
+	renamed := map[string]bool{}
+	oldFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool {
+		if now, err := currentFiles.FindFileByPath(f.Path()); err == nil && now.Package() != f.Package() {
+			renamed[f.Path()] = true
+			d.changed("file "+f.Path(), "package", string(f.Package()), string(now.Package()))
+		}
+		return true
+	})
+	was, now := topLevel(oldFiles, renamed), topLevel(currentFiles, renamed)
+	compareNamed(&d, "message", was.messages, now.messages, d.compareMessage)
+	compareNamed(&d, "enum", was.enums, now.enums, d.compareEnum)
+	compareNamed(&d, "service", was.services, now.services, d.compareService)
+	slices.Sort(d.Breaking)
+	slices.Sort(d.Added)
+	return d, nil
+}
+
+type byName[D protoreflect.Descriptor] map[protoreflect.FullName]D
+
+// protoElements holds the top-level elements of a set. The file an element is
+// in is not part of the contract.
+type protoElements struct {
+	messages byName[protoreflect.MessageDescriptor]
+	enums    byName[protoreflect.EnumDescriptor]
+	services byName[protoreflect.ServiceDescriptor]
+}
+
+func topLevel(files *protoregistry.Files, skip map[string]bool) protoElements {
+	e := protoElements{
+		messages: byName[protoreflect.MessageDescriptor]{},
+		enums:    byName[protoreflect.EnumDescriptor]{},
+		services: byName[protoreflect.ServiceDescriptor]{},
+	}
+	files.RangeFiles(func(f protoreflect.FileDescriptor) bool {
+		if !skip[f.Path()] {
+			maps.Copy(e.messages, named(f.Messages()))
+			maps.Copy(e.enums, named(f.Enums()))
+			maps.Copy(e.services, named(f.Services()))
+		}
+		return true
+	})
+	return e
+}
+
+func named[D protoreflect.Descriptor](list interface {
+	Len() int
+	Get(i int) D
+},
+) byName[D] {
+	m := make(byName[D], list.Len())
+	for i := range list.Len() {
+		m[list.Get(i).FullName()] = list.Get(i)
+	}
+	return m
+}
+
+// compareNamed compares elements that only their name identifies.
+func compareNamed[D protoreflect.Descriptor](d *ProtoDiff, kind string, old, current byName[D], compare func(old, current D)) {
+	for name, was := range old {
+		if now, ok := current[name]; ok {
+			compare(was, now)
+		} else {
+			d.breaking("%s %s removed", kind, name)
+		}
+	}
+	for name := range current {
+		if _, ok := old[name]; !ok {
+			d.added("%s %s", kind, name)
+		}
+	}
+}
+
+// numbered describes the members of a message or an enum, which both a name
+// and a number identify.
+type numbered[D protoreflect.Descriptor] struct {
+	old, current byName[D]
+	label        func(D) string
+	number       func(D) int64
+	// reserved reports whether the old message or enum reserves the number.
+	reserved func(number int64) bool
+	names    protoreflect.Names
+	// compare compares the rest of a member that both sets have.
+	compare func(old, current D)
+}
+
+func compareNumbered[D protoreflect.Descriptor](d *ProtoDiff, m numbered[D]) {
+	newNames := slices.DeleteFunc(slices.Sorted(maps.Keys(m.current)), func(name protoreflect.FullName) bool {
+		_, ok := m.old[name]
+		return ok
+	})
+	renamed := map[protoreflect.FullName]bool{}
+	for name, was := range m.old {
+		if now, ok := m.current[name]; ok {
+			if m.number(was) != m.number(now) {
+				d.breaking("%s renumbered from %d to %d", m.label(was), m.number(was), m.number(now))
+			}
+			m.compare(was, now)
+			continue
+		}
+		i := slices.IndexFunc(newNames, func(n protoreflect.FullName) bool {
+			return m.number(m.current[n]) == m.number(was)
+		})
+		if i < 0 {
+			d.breaking("%s removed", m.label(was))
+			continue
+		}
+		now := m.current[newNames[i]]
+		renamed[newNames[i]] = true
+		d.breaking("%s renamed to %s", m.label(was), now.Name())
+		m.compare(was, now)
+	}
+	for _, name := range newNames {
+		now := m.current[name]
+		switch {
+		case renamed[name]:
+		case m.reserved(m.number(now)):
+			d.breaking("%s added with the reserved number %d", m.label(now), m.number(now))
+		case m.names.Has(now.Name()):
+			d.breaking("%s added with a reserved name", m.label(now))
+		default:
+			d.added("%s = %d", m.label(now), m.number(now))
+		}
+	}
+}
+
+func (d *ProtoDiff) compareMessage(old, current protoreflect.MessageDescriptor) {
+	compareNamed(d, "message", named(old.Messages()), named(current.Messages()), d.compareMessage)
+	compareNamed(d, "enum", named(old.Enums()), named(current.Enums()), d.compareEnum)
+	reserved := messageReserved(old)
+	compareNumbered(d, numbered[protoreflect.FieldDescriptor]{
+		old:      named(old.Fields()),
+		current:  named(current.Fields()),
+		label:    fieldLabel,
+		number:   func(f protoreflect.FieldDescriptor) int64 { return int64(f.Number()) },
+		reserved: func(n int64) bool { return covers(reserved, numberRange{n, n + 1}) },
+		names:    old.ReservedNames(),
+		compare:  d.compareField,
+	})
+	d.compareReserved("message "+string(old.FullName()), reserved, messageReserved(current),
+		old.ReservedNames(), current.ReservedNames())
+}
+
+func (d *ProtoDiff) compareField(old, current protoreflect.FieldDescriptor) {
+	label := fieldLabel(old)
+	d.changed(label, "type", fieldType(old), fieldType(current))
+	d.changed(label, "cardinality", cardinality(old), cardinality(current))
+	d.changed(label, "oneof", oneofName(old), oneofName(current))
+	// A renamed field has a line already, and its JSON name follows the name.
+	if old.Name() == current.Name() {
+		d.changed(label, "JSON name", old.JSONName(), current.JSONName())
+	}
+}
+
+func (d *ProtoDiff) compareEnum(old, current protoreflect.EnumDescriptor) {
+	reserved := enumReserved(old)
+	compareNumbered(d, numbered[protoreflect.EnumValueDescriptor]{
+		old:     named(old.Values()),
+		current: named(current.Values()),
+		// The full name of a value does not have the name of its enum.
+		label: func(v protoreflect.EnumValueDescriptor) string {
+			return fmt.Sprintf("enum value %s of %s", v.FullName(), v.Parent().FullName())
+		},
+		number:   func(v protoreflect.EnumValueDescriptor) int64 { return int64(v.Number()) },
+		reserved: func(n int64) bool { return covers(reserved, numberRange{n, n + 1}) },
+		names:    old.ReservedNames(),
+		compare:  func(_, _ protoreflect.EnumValueDescriptor) {},
+	})
+	d.compareReserved("enum "+string(old.FullName()), reserved, enumReserved(current),
+		old.ReservedNames(), current.ReservedNames())
+}
+
+func (d *ProtoDiff) compareService(old, current protoreflect.ServiceDescriptor) {
+	compareNamed(d, "RPC", named(old.Methods()), named(current.Methods()),
+		func(old, current protoreflect.MethodDescriptor) {
+			label := "RPC " + string(old.FullName())
+			d.changed(label, "request",
+				rpcMessage(old.IsStreamingClient(), old.Input()), rpcMessage(current.IsStreamingClient(), current.Input()))
+			d.changed(label, "response",
+				rpcMessage(old.IsStreamingServer(), old.Output()), rpcMessage(current.IsStreamingServer(), current.Output()))
+		})
+}
+
+// compareReserved compares what a message or an enum reserves. A reservation
+// that is gone is incompatible: without it, a later change could reuse the
+// number and this guard would not see it.
+func (d *ProtoDiff) compareReserved(label string, old, current []numberRange, oldNames, currentNames protoreflect.Names) {
+	for _, r := range old {
+		if !covers(current, r) {
+			d.breaking("%s: no longer reserves %s", label, r)
+		}
+	}
+	for _, r := range current {
+		if !covers(old, r) {
+			d.added("%s: reserves %s", label, r)
+		}
+	}
+	for i := range oldNames.Len() {
+		if name := oldNames.Get(i); !currentNames.Has(name) {
+			d.breaking("%s: no longer reserves the name %s", label, name)
+		}
+	}
+	for i := range currentNames.Len() {
+		if name := currentNames.Get(i); !oldNames.Has(name) {
+			d.added("%s: reserves the name %s", label, name)
+		}
+	}
+}
+
+// numberRange is a range of numbers, without its end.
+type numberRange struct{ start, end int64 }
+
+func (r numberRange) String() string {
+	if r.end-r.start == 1 {
+		return fmt.Sprint(r.start)
+	}
+	return fmt.Sprintf("%d to %d", r.start, r.end-1)
+}
+
+// covers reports whether the ranges together hold every number of r.
+func covers(ranges []numberRange, r numberRange) bool {
+	for at := r.start; at < r.end; {
+		i := slices.IndexFunc(ranges, func(c numberRange) bool { return c.start <= at && at < c.end })
+		if i < 0 {
+			return false
+		}
+		at = ranges[i].end
+	}
+	return true
+}
+
+func messageReserved(m protoreflect.MessageDescriptor) []numberRange {
+	ranges := make([]numberRange, m.ReservedRanges().Len())
+	for i := range ranges {
+		r := m.ReservedRanges().Get(i)
+		ranges[i] = numberRange{int64(r[0]), int64(r[1])}
+	}
+	return ranges
+}
+
+// enumReserved adds one to each end, because an enum's ranges include it.
+func enumReserved(e protoreflect.EnumDescriptor) []numberRange {
+	ranges := make([]numberRange, e.ReservedRanges().Len())
+	for i := range ranges {
+		r := e.ReservedRanges().Get(i)
+		ranges[i] = numberRange{int64(r[0]), int64(r[1]) + 1}
+	}
+	return ranges
+}
+
+func fieldLabel(f protoreflect.FieldDescriptor) string { return "field " + string(f.FullName()) }
+
+func fieldType(f protoreflect.FieldDescriptor) string {
+	switch {
+	case f.Message() != nil:
+		return f.Kind().String() + " " + string(f.Message().FullName())
+	case f.Enum() != nil:
+		return f.Kind().String() + " " + string(f.Enum().FullName())
+	default:
+		return f.Kind().String()
+	}
+}
+
+func cardinality(f protoreflect.FieldDescriptor) string {
+	if f.Cardinality() == protoreflect.Optional && !f.HasOptionalKeyword() {
+		return "singular"
+	}
+	return f.Cardinality().String()
+}
+
+func oneofName(f protoreflect.FieldDescriptor) string {
+	if o := f.ContainingOneof(); o != nil && !o.IsSynthetic() {
+		return string(o.Name())
+	}
+	return "none"
+}
+
+func rpcMessage(stream bool, m protoreflect.MessageDescriptor) string {
+	if stream {
+		return "stream " + string(m.FullName())
+	}
+	return string(m.FullName())
+}
