@@ -396,7 +396,7 @@ func TestS3_ExplicitMultipart_Checksum(t *testing.T) {
 				// A bucket with an Object Lock retention wants one of the two.
 				// FIPS 140 mode has no MD5.
 				want := ""
-				if tt.sum && !fips140.Enabled() {
+				if !fips140.Enabled() {
 					sum := md5.Sum(p)
 					want = base64.StdEncoding.EncodeToString(sum[:])
 				}

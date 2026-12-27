@@ -191,6 +191,20 @@ const endpointStep = "ResolveEndpointV2"
 // and once to send it, so it must be seekable.
 func signedPayload(o *s3.Options) { signPayload(o, false) }
 
+// ctxReader reads from r until ctx is done. A part can hold 5 GiB, and hashing it
+// must stop when the caller gives up.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
 // signPayload is signedPayload, with the MD5 of the body in a signed
 // Content-MD5 header as well when withMD5 is set.
 func signPayload(o *s3.Options, withMD5 bool) {
@@ -213,7 +227,7 @@ func signPayload(o *s3.Options, withMD5 bool) {
 					writers = append(writers, digest)
 				}
 				if stream := req.GetStream(); stream != nil {
-					if _, err := io.Copy(io.MultiWriter(writers...), stream); err != nil {
+					if _, err := io.Copy(io.MultiWriter(writers...), ctxReader{ctx: ctx, r: stream}); err != nil {
 						return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("s3: hash the part: %w", err)
 					}
 					if err := req.RewindStream(); err != nil {
@@ -247,14 +261,17 @@ func withoutChecksum(o *s3.Options) {
 	o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 }
 
-// signedPart is signedPayload for a part of an explicit upload. Where the policy
-// of the endpoint asks for a checksum the part has a Content-MD5 in its place,
-// because a bucket with an Object Lock retention wants one of the two. MD5 is
-// left out in FIPS 140 mode, which does not allow it.
+// signedPart is signedPayload for a part of an explicit upload. The part has a
+// Content-MD5 on every endpoint and under every checksum policy: a bucket with
+// an Object Lock retention refuses a part that has neither that nor a checksum,
+// and Content-MD5 is older than the checksums the policy is about.
+//
+// FIPS 140 mode does not allow MD5, so there the part has neither, and a bucket
+// with an Object Lock retention refuses it. A checksum cannot take its place: S3
+// refuses one on a part whose upload names no algorithm, see withoutChecksum.
 func signedPart(o *s3.Options) {
-	withMD5 := sendsChecksum(*o) && !fips140.Enabled()
 	withoutChecksum(o)
-	signPayload(o, withMD5)
+	signPayload(o, !fips140.Enabled())
 }
 
 // nameChecksum names on the create of an automatic upload the checksum that its
@@ -564,7 +581,8 @@ func (s *S3) uploadParts(ctx context.Context, in *s3.PutObjectInput, parts func(
 // object is copied part by part with UploadPartCopy.
 const maxCopyObjectSize = int64(5) << 30
 
-// Codes of a store that does not implement object annotations.
+// Codes of an endpoint that does not answer the query for object annotations, see
+// hasAnnotations.
 const (
 	codeNotImplemented   = "NotImplemented"
 	codeMethodNotAllowed = "MethodNotAllowed"
@@ -930,15 +948,20 @@ func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, e
 }
 
 // hasAnnotations reports whether the object has annotations, which a multipart
-// copy would drop. A store that refuses the query as not implemented has none;
-// an answer that is not an annotation list says nothing and is an error.
+// copy would drop. A store that answers NotImplemented has none: it says that it
+// does not know the feature, so it cannot have stored any. MethodNotAllowed can
+// come from a gateway in front of a store that has annotations. It says nothing
+// about the object and is an error that wraps common.ErrNotSupported, as is an
+// answer that is not an annotation list.
 func (s *S3) hasAnnotations(ctx context.Context, bucket, key *string) (bool, error) {
 	in := &s3.ListObjectAnnotationsInput{Bucket: bucket, Key: key}
 	for {
 		out, err := s.svc.ListObjectAnnotations(ctx, in, knownXML(annotationsRoot, annotationsResultRoot))
 		switch awsCode(err) {
-		case codeNotImplemented, codeMethodNotAllowed:
+		case codeNotImplemented:
 			return false, nil
+		case codeMethodNotAllowed:
+			return false, fmt.Errorf("%w: the endpoint does not let the object annotations be listed, and a multipart copy would drop them: %w", common.ErrNotSupported, err)
 		}
 		if err != nil {
 			return false, fmt.Errorf("s3: list the object annotations: %w", objectError(err, aws.ToString(key)))
