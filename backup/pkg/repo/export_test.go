@@ -11,12 +11,11 @@ import (
 // NewTestRepo is newRepo for the external test package.
 var NewTestRepo = newRepo
 
-// WriteVersion1 stores the chunks as an agent without compression did: one
-// version 1 pack of uncompressed blobs and one version 1 index. It returns
-// the chunk IDs in order.
-func (r *Repository) WriteVersion1(ctx context.Context, chunks ...[]byte) ([]seal.ID, error) {
-	var ids []seal.ID
-	var idBytes, body, trailerEntries []byte
+// WriteVersion1Pack stores the chunks as an agent without compression did, in
+// one version 1 pack of uncompressed blobs, and writes no index, as a run that
+// stopped early. It returns the pack's entries in order.
+func (r *Repository) WriteVersion1Pack(ctx context.Context, chunks ...[]byte) ([]Entry, error) {
+	var idBytes, body []byte
 	var entries []Entry
 	for _, c := range chunks {
 		id, err := r.ChunkID(c)
@@ -27,37 +26,56 @@ func (r *Repository) WriteVersion1(ctx context.Context, chunks ...[]byte) ([]sea
 		if err != nil {
 			return nil, err
 		}
-		e := Entry{Chunk: id, Offset: uint64(len(body)), Length: uint32(len(blob))}
-		trailerEntries = append(trailerEntries, id[:]...)
-		trailerEntries = appendLocation(trailerEntries, e)
+		entries = append(entries, Entry{
+			Chunk: id, Offset: uint64(len(body)), Length: uint32(len(blob)), Plain: uint32(len(c)),
+		})
 		body = append(body, blob...)
-		ids, idBytes, entries = append(ids, id), append(idBytes, id[:]...), append(entries, e)
+		idBytes = append(idBytes, id[:]...)
 	}
-	header := binary.BigEndian.AppendUint32([]byte{1}, uint32(len(entries)))
-
 	packID, err := r.keys.ObjectID(seal.TypePack, idBytes)
 	if err != nil {
 		return nil, err
 	}
-	trailer, err := r.keys.Seal(seal.TypePack, trailerAD(packID), seal.CompressionNone,
-		slices.Concat(header, trailerEntries))
+	plain := version1Header(entries)
+	for i := range entries {
+		entries[i].Pack = packID
+		plain = append(plain, entries[i].Chunk[:]...)
+		plain = appendLocation(plain, entries[i])
+	}
+	trailer, err := r.keys.Seal(seal.TypePack, trailerAD(packID), seal.CompressionNone, plain)
 	if err != nil {
 		return nil, err
 	}
 	pack := slices.Concat(body, trailer, binary.BigEndian.AppendUint32(nil, uint32(len(trailer))))
-	if err := r.st.Put(ctx, r.layout.Name(KindPack, packID), pack); err != nil {
+	return entries, r.st.Put(ctx, r.layout.Name(KindPack, packID), pack)
+}
+
+// WriteVersion1 stores the chunks as WriteVersion1Pack does, with a version 1
+// index of the pack. It returns the chunk IDs in order.
+func (r *Repository) WriteVersion1(ctx context.Context, chunks ...[]byte) ([]seal.ID, error) {
+	entries, err := r.WriteVersion1Pack(ctx, chunks...)
+	if err != nil {
 		return nil, err
 	}
-
+	ids := make([]seal.ID, len(entries))
+	for i, e := range entries {
+		ids[i] = e.Chunk
+	}
 	slices.SortFunc(entries, func(a, b Entry) int { return slices.Compare(a.Chunk[:], b.Chunk[:]) })
-	index := slices.Clone(header)
+	index := version1Header(entries)
 	for _, e := range entries {
 		index = append(index, e.Chunk[:]...)
-		index = append(index, packID[:]...)
+		index = append(index, e.Pack[:]...)
 		index = appendLocation(index, e)
 	}
 	_, err = r.putSealed(ctx, "test", KindIndex, index)
 	return ids, err
+}
+
+// version1Header returns the version and count that start a version 1 trailer
+// or index of entries.
+func version1Header(entries []Entry) []byte {
+	return binary.BigEndian.AppendUint32([]byte{1}, uint32(len(entries)))
 }
 
 // appendLocation appends the offset and length of a version 1 entry.
