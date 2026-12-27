@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -899,7 +900,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	retention, err := common.RetentionFromSeconds(req.RetentionSeconds)
+	retention, err := lifecycle.RetentionFromSeconds(req.RetentionSeconds)
 	if err != nil {
 		http.Error(w, "invalid retention_seconds: "+err.Error(), http.StatusBadRequest)
 		return
