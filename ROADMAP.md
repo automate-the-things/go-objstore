@@ -16,7 +16,6 @@ Its only first-party dependency is go-enclave.
 ## Complete
 
 - **local-provider** — listing tolerates concurrent writes and deletes — [#130](../../issues/130) — done
-- **cloud-providers** — `s3`, `gcs` and `azure` providers; S3-compatible endpoints use `s3` — [#127](../../issues/127) — done
 - **archive-providers** — Glacier and Azure Archive as archive destinations — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **facade** — single validated entry point — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **servers** — one viper-based configuration layer for every server binary — [#96](../../issues/96) — done
@@ -37,6 +36,7 @@ Its only first-party dependency is go-enclave.
 
 ## Next
 
+- **cloud-providers** — `azure` takes the SDK credential chain and `gcs` a passed credential; `s3` storage classes and multipart above 5 GiB — [#428](../../issues/428), [#223](../../issues/223) — open
 - **storage-interface** — every provider behaves the same: metadata on put, a failed put leaves no object, delimiter listing — [#329](../../issues/329) — open
 - **c-client** — `libobjstore` C library: existence, listing, metadata and archive calls next to put, get and delete — [#389](../../issues/389) — open
 - **backup-agent** — prune and verify refuse a repository under a lifecycle policy; the service runs verify on a schedule — [#384](../../issues/384) — open
