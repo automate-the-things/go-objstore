@@ -63,9 +63,9 @@ for event := range watcher.Events() {
 ## Limits
 
 - **A write can go unreported.** The first write to a path is reported at once, and later writes within `DebounceDelay` are dropped with no closing event. Deletes are never dropped this way.
-- **Some directories are not watched.** A directory created later whose name starts with `.` is not watched. Neither is a directory that is deleted and created again at the same path, even if `Watch` is called for it again. `Watch` does not look below symbolic links.
+- **Some directories are not watched.** A directory created later is not watched when its name is one of the ignored names above. Neither is a directory that is deleted or renamed and then created again at the same path, even if `Watch` is called for it again. The same holds for a single file given to `Watch` that is replaced. `Watch` does not look below symbolic links; when its own path is a link to a directory, it watches that directory but not its subdirectories.
 - **Some errors are only logged.** If a subdirectory cannot be watched, `Watch` still returns `nil`. Errors from the operating system while the watcher runs, such as a queue overflow, are not returned either. Set `Logger` to see them.
-- **Files written to a new directory can go unreported** until the watcher has added the directory.
+- **Files written to a new directory can go unreported** until the watcher has added the directory. When a directory is moved into the tree, the files and subdirectories already in it are not reported.
 - **A full channel drops events**, with a logged warning. Read the channel without blocking, or raise `EventBuffer`.
 - **Changes made while the watcher is not running are not reported.**
 - **Network filesystems may not deliver events.** On NFS or SMB, changes made by another host are usually not reported.
