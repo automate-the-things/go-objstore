@@ -72,6 +72,15 @@ func readRevisions(ctx context.Context, storage common.Storage) *revisions {
 	return r
 }
 
+// policies returns the policies that were read.
+func (r *revisions) policies() []common.LifecyclePolicy {
+	policies := make([]common.LifecyclePolicy, len(r.held))
+	for i := range r.held {
+		policies[i] = r.held[i].Policy
+	}
+	return policies
+}
+
 // current looks policy up again at the revision the pass began with. Another
 // revision, also of an equal policy, is not held.
 func (r *revisions) current(ctx context.Context, policy *common.LifecyclePolicy) (Held, bool, error) {
@@ -92,24 +101,33 @@ func (r *revisions) current(ctx context.Context, policy *common.LifecyclePolicy)
 	return Held{}, false, nil
 }
 
-// ReadRules returns the rules of storage. A storage without a registered
-// providerrule.Reader, such as a wrapper that hides a cloud store, answers with
-// GetPolicies. The policies marked there are those only the provider can apply,
-// and a rule that has no policy is not named then.
-//
-// The revisions are read first. A policy replaced between the two reads then
-// has a revision that is no longer held, and does not act in this pass.
+// ReadRules is ReadRulesContext without an end of the wait.
 func ReadRules(storage common.Storage) (Rules, error) {
-	rules := Rules{revisions: readRevisions(context.Background(), storage)}
-	err := rules.revisions.err
-	if errors.Is(err, common.ErrUnavailable) {
-		// The policies are locked, and the read below has no time limit.
+	return ReadRulesContext(context.Background(), storage)
+}
+
+// ReadRulesContext returns the rules of storage. A storage that can tell the
+// revisions of its policies (the local backend) is read once: the policies are
+// those of the revisions, and the wait for their lock ends with ctx.
+//
+// Any other storage without a registered providerrule.Reader, such as a wrapper
+// that hides a cloud store, answers with GetPolicies. The policies marked there
+// are those only the provider can apply, and a rule that has no policy is not
+// named then.
+func ReadRulesContext(ctx context.Context, storage common.Storage) (Rules, error) {
+	rules := Rules{revisions: readRevisions(ctx, storage)}
+	if err := rules.revisions.err; err != nil {
 		return Rules{}, err
 	}
+	var err error
 	if read := providerrule.Of[common.LifecyclePolicy](storage); read != nil {
 		rules.Policies, rules.ProviderOnly, err = read()
 	} else {
-		rules.Policies, err = storage.GetPolicies()
+		if rules.revisions.holder != nil {
+			rules.Policies = rules.revisions.policies()
+		} else {
+			rules.Policies, err = storage.GetPolicies()
+		}
 		rules.ProviderOnly = markedIDs(rules.Policies)
 	}
 	if err != nil {
