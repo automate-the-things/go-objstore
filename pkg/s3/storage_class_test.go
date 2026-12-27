@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,7 @@ type classRecorder struct {
 	createClasses []string
 	puts, aborts  int
 	lifecycle     *types.BucketLifecycleConfiguration
+	lifecycleErr  error // answers PutBucketLifecycleConfiguration when set
 
 	// onUploadPart runs before each UploadPart is answered.
 	onUploadPart func(ctx context.Context)
@@ -84,6 +86,9 @@ func (r *classRecorder) GetBucketLifecycleConfiguration(context.Context, *s3.Get
 }
 
 func (r *classRecorder) PutBucketLifecycleConfiguration(_ context.Context, in *s3.PutBucketLifecycleConfigurationInput, _ ...func(*s3.Options)) (*s3.PutBucketLifecycleConfigurationOutput, error) {
+	if r.lifecycleErr != nil {
+		return nil, r.lifecycleErr
+	}
 	r.lifecycle = in.LifecycleConfiguration
 	return &s3.PutBucketLifecycleConfigurationOutput{}, nil
 }
@@ -193,14 +198,29 @@ func TestS3_AddPolicy_TransitionClass(t *testing.T) {
 	} {
 		r := newClassRecorder()
 		s := &S3{svc: r, bucket: "bucket-one", transitionClass: tt.configured}
-		err := s.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 48 * time.Hour, Action: "archive"})
+		err := s.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 30 * 24 * time.Hour, Action: "archive"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		tr := r.lifecycle.Rules[0].Transitions
-		if len(tr) != 1 || string(tr[0].StorageClass) != tt.want || aws.ToInt32(tr[0].Days) != 2 {
+		if len(tr) != 1 || string(tr[0].StorageClass) != tt.want || aws.ToInt32(tr[0].Days) != 30 {
 			t.Errorf("configured %q: transitions = %v", tt.configured, tr)
 		}
+	}
+}
+
+// S3 refuses a transition to STANDARD_IA before 30 days. The policy is sent with
+// the time that was asked for, and the refusal is returned.
+func TestS3_AddPolicy_TransitionRefused(t *testing.T) {
+	r := newClassRecorder()
+	r.lifecycleErr = sdkFailure("InvalidArgument", http.StatusBadRequest)
+	s := &S3{svc: r, bucket: "bucket-one", transitionClass: string(types.TransitionStorageClassStandardIa)}
+	err := s.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 48 * time.Hour, Action: "archive"})
+	if !errors.Is(err, r.lifecycleErr) {
+		t.Errorf("err = %v, want the refusal of the service", err)
+	}
+	if r.lifecycle != nil {
+		t.Errorf("lifecycle = %v, want none stored", r.lifecycle)
 	}
 }
 
