@@ -6,8 +6,12 @@
  * 2. Putting data into storage
  * 3. Getting data from storage
  * 4. Deleting data from storage
- * 5. Proper error handling
- * 6. Resource cleanup
+ * 5. Checking whether an object exists
+ * 6. Listing objects page by page
+ * 7. Storing, reading and replacing metadata
+ * 8. Archiving an object to a second storage
+ * 9. Proper error handling
+ * 10. Resource cleanup
  */
 
 #include <stdio.h>
@@ -454,6 +458,268 @@ static int test_exists(int handle) {
     return 0;
 }
 
+/* Test 12: Paged listing */
+static int test_list_pages(int handle) {
+    PRINT_TEST("Paged Listing");
+
+    const char *keys[] = {"list/a.txt", "list/b.txt", "list/c.txt", "list/d.txt", "list/e.txt"};
+    int seen[5] = {0};
+
+    for (int i = 0; i < 5; i++) {
+        if (ObjstorePut(handle, (char *)keys[i], (char *)"x", 1) != 0) {
+            print_objstore_error("Failed to store an object to list");
+            return -1;
+        }
+    }
+
+    /* The first call passes NULL; each later call passes the token of the page
+     * before it. The page limit stops a token that never ends. */
+    char *token = NULL;
+    int pages = 0;
+    do {
+        char *next = NULL;
+        char *page = ObjstoreList(handle, (char *)"list/", NULL, token, 2, &next);
+        if (token != NULL) {
+            ObjstoreFreeString(token);
+        }
+        token = next;
+        if (page == NULL) {
+            print_objstore_error("Failed to list a page");
+            return -1;
+        }
+        pages++;
+
+        int on_page = 0;
+        for (int i = 0; i < 5; i++) {
+            char quoted[32];
+            snprintf(quoted, sizeof(quoted), "\"%s\"", keys[i]);
+            for (const char *at = strstr(page, quoted); at != NULL; at = strstr(at + 1, quoted)) {
+                seen[i]++;
+                on_page++;
+            }
+        }
+        ObjstoreFreeString(page);
+        if (on_page > 2) {
+            PRINT_FAIL("A page holds more objects than maxResults");
+            ObjstoreFreeString(token);
+            return -1;
+        }
+    } while (token != NULL && pages < 10);
+
+    if (token != NULL) {
+        PRINT_FAIL("The listing did not end after ten pages");
+        ObjstoreFreeString(token);
+        return -1;
+    }
+    for (int i = 0; i < 5; i++) {
+        if (seen[i] != 1) {
+            PRINT_FAIL("Each key must be listed once");
+            printf("       %s was listed %d times\n", keys[i], seen[i]);
+            return -1;
+        }
+    }
+    printf("       Listed 5 objects on %d pages\n", pages);
+
+    /* A returned string is a failure of the test and is still freed. */
+    char *page = ObjstoreList(handle, (char *)"list/", NULL, NULL, -1, &token);
+    if (page != NULL) {
+        PRINT_FAIL("List with a negative maxResults must return NULL");
+        ObjstoreFreeString(page);
+        ObjstoreFreeString(token);
+        return -1;
+    }
+    if (check_negative_length_error("maxResults") != 0) {
+        return -1;
+    }
+
+    page = ObjstoreList(handle, (char *)"list/", NULL, NULL, 2, NULL);
+    if (page != NULL) {
+        PRINT_FAIL("List without nextToken must return NULL");
+        ObjstoreFreeString(page);
+        return -1;
+    }
+    if (check_negative_length_error("nextToken") != 0) {
+        return -1;
+    }
+
+    page = ObjstoreList(999999, (char *)"list/", NULL, NULL, 2, &token);
+    if (page != NULL) {
+        PRINT_FAIL("List with an invalid handle must return NULL");
+        ObjstoreFreeString(page);
+        ObjstoreFreeString(token);
+        return -1;
+    }
+    if (expect_error_text("List with an invalid handle") != 0) {
+        return -1;
+    }
+
+    PRINT_PASS("Paged listing successful");
+    return 0;
+}
+
+/* Test 13: Metadata */
+static int test_metadata(int handle) {
+    PRINT_TEST("Metadata");
+
+    const char *key = "metadata/report.txt";
+    const char *missing = "metadata/missing.txt";
+    const char *data = "report";
+    char *custom_keys[] = {(char *)"author"};
+    char *custom_values[] = {(char *)"c-client-test"};
+
+    if (ObjstorePutWithMetadata(handle, (char *)key, (char *)data, (int)strlen(data),
+                                (char *)"text/plain", NULL, custom_keys, custom_values, 1) != 0) {
+        print_objstore_error("Failed to store an object with metadata");
+        return -1;
+    }
+
+    char *metadata = ObjstoreGetMetadata(handle, (char *)key);
+    if (metadata == NULL) {
+        print_objstore_error("Failed to get metadata");
+        return -1;
+    }
+    printf("       Stored: %s\n", metadata);
+    int complete = strstr(metadata, "\"text/plain\"") != NULL &&
+                   strstr(metadata, "\"author\"") != NULL &&
+                   strstr(metadata, "\"c-client-test\"") != NULL;
+    ObjstoreFreeString(metadata);
+    if (!complete) {
+        PRINT_FAIL("The content type or the custom entry is missing");
+        return -1;
+    }
+
+    /* An update replaces all of it, so the custom entry must go. */
+    if (ObjstoreUpdateMetadata(handle, (char *)key, (char *)"application/json", NULL, NULL, NULL, 0) != 0) {
+        print_objstore_error("Failed to update metadata");
+        return -1;
+    }
+    metadata = ObjstoreGetMetadata(handle, (char *)key);
+    if (metadata == NULL) {
+        print_objstore_error("Failed to get metadata after the update");
+        return -1;
+    }
+    printf("       Updated: %s\n", metadata);
+    int replaced = strstr(metadata, "\"application/json\"") != NULL &&
+                   strstr(metadata, "text/plain") == NULL &&
+                   strstr(metadata, "author") == NULL;
+    ObjstoreFreeString(metadata);
+    if (!replaced) {
+        PRINT_FAIL("The update did not replace the old metadata");
+        return -1;
+    }
+
+    metadata = ObjstoreGetMetadata(handle, (char *)missing);
+    if (metadata != NULL) {
+        PRINT_FAIL("GetMetadata of a missing key must return NULL");
+        ObjstoreFreeString(metadata);
+        return -1;
+    }
+    if (expect_error_text("GetMetadata of a missing key") != 0) {
+        return -1;
+    }
+    if (ObjstoreUpdateMetadata(handle, (char *)missing, (char *)"text/plain", NULL, NULL, NULL, 0) != -1) {
+        PRINT_FAIL("UpdateMetadata of a missing key must return -1");
+        return -1;
+    }
+    if (expect_error_text("UpdateMetadata of a missing key") != 0) {
+        return -1;
+    }
+
+    if (ObjstorePutWithMetadata(handle, (char *)key, (char *)data, (int)strlen(data),
+                                NULL, NULL, custom_keys, custom_values, -1) != -1) {
+        PRINT_FAIL("PutWithMetadata with a negative customCount must return -1");
+        return -1;
+    }
+    if (check_negative_length_error("customCount") != 0) {
+        return -1;
+    }
+    if (ObjstoreUpdateMetadata(handle, (char *)key, NULL, NULL, custom_keys, custom_values, -1) != -1) {
+        PRINT_FAIL("UpdateMetadata with a negative customCount must return -1");
+        return -1;
+    }
+    if (check_negative_length_error("customCount") != 0) {
+        return -1;
+    }
+
+    PRINT_PASS("Metadata calls successful");
+    return 0;
+}
+
+/* Test 14: Archive to a second local directory */
+static int test_archive(int handle) {
+    PRINT_TEST("Archive");
+
+    const char *archive_dir = "/tmp/objstore_test_archive";
+    const char *key = "archive/old.txt";
+    const char *data = "archived data";
+    char *settings_keys[] = {(char *)"path"};
+    char *settings_values[] = {(char *)archive_dir};
+    char buffer[64];
+    int archive = -1;
+    int result = -1;
+
+    if (create_temp_dir(archive_dir) != 0) {
+        PRINT_FAIL("Failed to create the archive directory");
+        goto done;
+    }
+    if (ObjstorePut(handle, (char *)key, (char *)data, (int)strlen(data)) != 0) {
+        print_objstore_error("Failed to store the object to archive");
+        goto done;
+    }
+    if (ObjstoreArchive(handle, (char *)key, (char *)"local", settings_keys, settings_values, 1,
+                        NULL, 0, NULL, 0) != 0) {
+        print_objstore_error("Failed to archive the object");
+        goto done;
+    }
+
+    /* Read the copy back through a storage of its own. */
+    archive = ObjstoreNewStorage((char *)"local", settings_keys, settings_values, 1);
+    if (archive < 0) {
+        print_objstore_error("Failed to open the archive directory");
+        goto done;
+    }
+    int bytes_read = ObjstoreGet(archive, (char *)key, buffer, sizeof(buffer));
+    if (bytes_read < 0) {
+        print_objstore_error("Failed to read the archived object");
+        goto done;
+    }
+    if (bytes_read != (int)strlen(data) || memcmp(buffer, data, strlen(data)) != 0) {
+        PRINT_FAIL("The archived object differs from the source");
+        goto done;
+    }
+    if (ObjstoreExists(handle, (char *)key) != 1) {
+        PRINT_FAIL("Archive must leave the source object in place");
+        goto done;
+    }
+
+    if (ObjstoreArchive(handle, (char *)"archive/missing.txt", (char *)"local", settings_keys,
+                        settings_values, 1, NULL, 0, NULL, 0) != -1) {
+        PRINT_FAIL("Archive of a missing key must return -1");
+        goto done;
+    }
+    if (expect_error_text("Archive of a missing key") != 0) {
+        goto done;
+    }
+    if (ObjstoreArchive(handle, (char *)key, (char *)"no-such-type", settings_keys,
+                        settings_values, 1, NULL, 0, NULL, 0) != -1) {
+        PRINT_FAIL("Archive to an unknown destination type must return -1");
+        goto done;
+    }
+    if (expect_error_text("Archive to an unknown destination type") != 0) {
+        goto done;
+    }
+
+    PRINT_PASS("Archive successful");
+    result = 0;
+
+done:
+    if (archive >= 0) {
+        ObjstoreClose(archive);
+    }
+    cleanup_temp_dir("/tmp/objstore_test_archive");
+    return result;
+}
+
 int main(void) {
     int handle = -1;
     int failed_tests = 0;
@@ -499,6 +765,15 @@ int main(void) {
     printf("\n");
 
     if (test_exists(handle) != 0) failed_tests++;
+    printf("\n");
+
+    if (test_list_pages(handle) != 0) failed_tests++;
+    printf("\n");
+
+    if (test_metadata(handle) != 0) failed_tests++;
+    printf("\n");
+
+    if (test_archive(handle) != 0) failed_tests++;
     printf("\n");
 
 cleanup:
