@@ -185,26 +185,11 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 // cannot repeat is an error that wraps common.ErrNotSupported. S3 does not report
 // a KMS encryption context, so a context of the caller's own is not kept.
 func copyEncryption(in *s3.CopyObjectInput, head *s3.HeadObjectOutput) error {
-	key := aws.ToString(in.Key)
-	if aws.ToString(head.SSECustomerAlgorithm) != "" {
-		return fmt.Errorf("%w: %s is encrypted with a key of the customer, which a copy needs", common.ErrNotSupported, key)
+	sse, err := encryptionOf(head, aws.ToString(in.Key), "copy")
+	if err != nil {
+		return err
 	}
-	switch alg := head.ServerSideEncryption; alg {
-	case "", types.ServerSideEncryptionAes256:
-	case types.ServerSideEncryptionAwsKms, types.ServerSideEncryptionAwsKmsDsse:
-		if aws.ToString(head.SSEKMSKeyId) == "" {
-			return fmt.Errorf("%w: %s has %s encryption and the endpoint does not name its key", common.ErrNotSupported, key, alg)
-		}
-		in.SSEKMSKeyId = head.SSEKMSKeyId
-		// S3 reports a bucket key only when there is one. Dual-layer
-		// encryption has none.
-		if alg == types.ServerSideEncryptionAwsKms {
-			in.BucketKeyEnabled = aws.Bool(aws.ToBool(head.BucketKeyEnabled))
-		}
-	default:
-		return fmt.Errorf("%w: %s has %s encryption, which a copy cannot keep", common.ErrNotSupported, key, alg)
-	}
-	in.ServerSideEncryption = head.ServerSideEncryption
+	in.ServerSideEncryption, in.SSEKMSKeyId, in.BucketKeyEnabled = sse.algorithm, sse.kmsKeyID, sse.bucketKey
 	return nil
 }
 
