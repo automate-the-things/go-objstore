@@ -105,7 +105,7 @@ env:
   # Keep in lockstep with ci-template's GO_VERSION — the fips job's setup-go
   # reads ${{ env.GO_VERSION }} and an undeclared value resolves to EMPTY,
   # handing setup-go no version at all (nightly-template v1.2).
-  GO_VERSION: '1.27.3'
+  GO_VERSION: '1.27.5'
 
 on:
   schedule:
