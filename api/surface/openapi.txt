@@ -139,6 +139,7 @@
 /objects.get operation
 /objects.get operation-id listObjects
 /objects.get.query:delimiter parameter string
+/objects.get.query:limit default 100
 /objects.get.query:limit parameter integer maximum=1000 minimum=1
 /objects.get.query:prefix parameter string
 /objects.get.query:token parameter string
@@ -459,6 +460,7 @@
 /replication/policies.post.request.application/json.schema.destination_backend required-property string
 /replication/policies.post.request.application/json.schema.destination_settings property object
 /replication/policies.post.request.application/json.schema.destination_settings.{} values string
+/replication/policies.post.request.application/json.schema.enabled default false
 /replication/policies.post.request.application/json.schema.enabled property boolean
 /replication/policies.post.request.application/json.schema.encryption property object
 /replication/policies.post.request.application/json.schema.encryption ref ReplicationEncryption
@@ -478,6 +480,7 @@
 /replication/policies.post.request.application/json.schema.encryption.source.enabled property boolean
 /replication/policies.post.request.application/json.schema.encryption.source.provider property string
 /replication/policies.post.request.application/json.schema.id required-property string
+/replication/policies.post.request.application/json.schema.replication_mode default "transparent"
 /replication/policies.post.request.application/json.schema.replication_mode property string enum=opaque|transparent
 /replication/policies.post.request.application/json.schema.source_backend required-property string
 /replication/policies.post.request.application/json.schema.source_prefix property string
@@ -653,10 +656,12 @@
 /replication/status/{id}.get.responses.500.application/json.schema.message property string
 /replication/trigger.post operation
 /replication/trigger.post operation-id triggerReplication
+/replication/trigger.post.query:policy_id parameter string
 /replication/trigger.post.request body
 /replication/trigger.post.request.application/json media
 /replication/trigger.post.request.application/json.schema ref TriggerReplicationRequest
 /replication/trigger.post.request.application/json.schema schema object
+/replication/trigger.post.request.application/json.schema.parallel default false
 /replication/trigger.post.request.application/json.schema.parallel property boolean
 /replication/trigger.post.request.application/json.schema.policy_id property string
 /replication/trigger.post.request.application/json.schema.worker_count property integer
