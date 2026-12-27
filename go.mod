@@ -16,7 +16,7 @@ require (
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/gin-gonic/gin v1.12.0
 	github.com/google/uuid v1.6.0
-	github.com/jeremyhahn/go-enclave v0.13.0-alpha // held: the newest alpha that builds on Go 1.27.4, the minimum of docs/SPEC.md; every later one requires Go 1.27.5 (#334)
+	github.com/jeremyhahn/go-enclave v0.13.25-alpha
 	github.com/quic-go/quic-go v0.66.0
 	github.com/sourcegraph/jsonrpc2 v0.2.5
 	github.com/spf13/cobra v1.10.2
