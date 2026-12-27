@@ -24,6 +24,7 @@ import (
 
 	"cloud.google.com/go/storage"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/lifecycletest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -63,7 +64,7 @@ func TestGCS_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 			attrs := &storage.BucketAttrs{Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{tt.rule}}}
 			store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: attrs}}}
 			before := asJSON(t, attrs.Lifecycle.Rules)
-			policies, providerOnly, err := store.LifecycleRules()
+			policies, providerOnly, err := store.lifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,10 +131,25 @@ func TestGCS_LifecycleRules_NamesUnlistedRules(t *testing.T) {
 		{Action: storage.LifecycleAction{Type: storage.AbortIncompleteMPUAction}, Condition: storage.LifecycleCondition{AgeInDays: 7}},
 	}}}
 	store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: attrs}}}
-	policies, providerOnly, err := store.LifecycleRules()
+	policies, providerOnly, err := store.lifecycleRules()
 	if want := []string{"rule-1"}; err != nil || len(policies) != 1 || !slices.Equal(providerOnly, want) {
-		t.Errorf("LifecycleRules = %+v, %q, %v, want one policy and %q", policies, providerOnly, err, want)
+		t.Errorf("lifecycleRules = %+v, %q, %v, want one policy and %q", policies, providerOnly, err, want)
 	}
+}
+
+// TestGCS_PassLeavesProviderRule: a pass does not apply a rule for old versions
+// to the live objects, also not through a type that embeds or hides the store.
+func TestGCS_PassLeavesProviderRule(t *testing.T) {
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: &storage.BucketAttrs{
+		Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{
+			{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: 30, Liveness: storage.Archived}},
+			{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: 30, MatchesPrefix: []string{"logs/"}}},
+		}},
+	}}}}
+	lifecycletest.LeavesProviderRule(t, "rule-0", map[string]common.Storage{
+		"store": store, "embedded": struct{ *GCS }{store},
+	})
 }
 
 // TestGCS_AddPolicy_RefusesIDOfUnlistedRule: the ID of a rule whose action no

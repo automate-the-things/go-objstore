@@ -21,6 +21,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/lifecycletest"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
@@ -79,7 +80,7 @@ func TestAzure_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 			}}
 			store := &Azure{containerName: "box", mgmtClient: client}
 			before := asJSON(t, client.policy.Properties.Policy.Rules)
-			policies, providerOnly, err := store.LifecycleRules()
+			policies, providerOnly, err := store.lifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -126,8 +127,30 @@ func TestAzure_LifecycleRules_NamesUnlistedRules(t *testing.T) {
 			Rules: []*armstorage.ManagementPolicyRule{rule("snapshots", "box/logs/", nil), rule("off", "box/logs/", &off), rule("other", "crate/logs/", nil)},
 		}},
 	}}}
-	policies, providerOnly, err := store.LifecycleRules()
+	policies, providerOnly, err := store.lifecycleRules()
 	if want := []string{"snapshots"}; err != nil || len(policies) != 0 || !slices.Equal(providerOnly, want) {
-		t.Errorf("LifecycleRules = %+v, %q, %v, want no policy and %q", policies, providerOnly, err, want)
+		t.Errorf("lifecycleRules = %+v, %q, %v, want no policy and %q", policies, providerOnly, err, want)
 	}
+}
+
+// TestAzure_PassLeavesProviderRule: a pass does not delete by a rule that also
+// acts on snapshots, also not through a type that embeds or hides the store.
+func TestAzure_PassLeavesProviderRule(t *testing.T) {
+	block, days := "blockBlob", float32(30)
+	rule := func(name, prefix string, snapshot *armstorage.ManagementPolicySnapShot) *armstorage.ManagementPolicyRule {
+		return &armstorage.ManagementPolicyRule{Name: &name, Definition: &armstorage.ManagementPolicyDefinition{
+			Filters: &armstorage.ManagementPolicyFilter{BlobTypes: []*string{&block}, PrefixMatch: []*string{&prefix}},
+			Actions: &armstorage.ManagementPolicyAction{Snapshot: snapshot, BaseBlob: &armstorage.ManagementPolicyBaseBlob{
+				Delete: &armstorage.DateAfterModification{DaysAfterModificationGreaterThan: &days}}},
+		}}
+	}
+	snapshot := &armstorage.ManagementPolicySnapShot{Delete: &armstorage.DateAfterCreation{DaysAfterCreationGreaterThan: &days}}
+	store := &Azure{containerName: "box", mgmtClient: &mockManagementPoliciesClient{policy: &armstorage.ManagementPolicy{
+		Properties: &armstorage.ManagementPolicyProperties{Policy: &armstorage.ManagementPolicySchema{
+			Rules: []*armstorage.ManagementPolicyRule{rule("snapshots", "box/keep/", snapshot), rule("plain", "box/logs/", nil)},
+		}},
+	}}}
+	lifecycletest.LeavesProviderRule(t, "snapshots", map[string]common.Storage{
+		"store": store, "embedded": struct{ *Azure }{store},
+	})
 }

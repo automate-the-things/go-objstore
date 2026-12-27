@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -97,8 +98,13 @@ func TestApplyPoliciesCommand_ChangedPolicyEnds(t *testing.T) {
 // policy states, as an S3 bucket with noncurrent-version expirations only.
 type providerRuleStore struct{ *pagedStore }
 
-func (providerRuleStore) LifecycleRules() ([]common.LifecyclePolicy, []string, error) {
-	return nil, []string{"old-versions"}, nil
+func init() {
+	providerrule.Register(func(v any) providerrule.Reader[common.LifecyclePolicy] {
+		if _, ok := v.(providerRuleStore); !ok {
+			return nil
+		}
+		return func() ([]common.LifecyclePolicy, []string, error) { return nil, []string{"old-versions"}, nil }
+	})
 }
 
 // TestApplyPoliciesCommand_ProviderOnlyRules: a store whose rules all belong to

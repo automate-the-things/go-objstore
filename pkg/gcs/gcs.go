@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -462,14 +463,28 @@ func rulePolicy(i int, rule *storage.LifecycleRule) (policy common.LifecyclePoli
 
 // GetPolicies returns all lifecycle policies by fetching GCS bucket lifecycle rules.
 func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
-	policies, _, err := g.LifecycleRules()
+	policies, _, err := g.lifecycleRules()
 	return policies, err
 }
 
-// LifecycleRules returns what GetPolicies does, and the IDs of the rules only
+func init() {
+	providerrule.Register(func(v any) providerrule.Reader[common.LifecyclePolicy] {
+		// An unexported method is found on a type that embeds *GCS too.
+		if source, ok := v.(interface {
+			ruleReader() providerrule.Reader[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleReader()
+		}
+		return nil
+	})
+}
+
+func (g *GCS) ruleReader() providerrule.Reader[common.LifecyclePolicy] { return g.lifecycleRules }
+
+// lifecycleRules returns what GetPolicies does, and the IDs of the rules only
 // GCS can apply: those a policy does not state in full, and those with an
 // action no policy can name, which are not among the policies.
-func (g *GCS) LifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+func (g *GCS) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
 	g.policiesMutex.RLock()
 	defer g.policiesMutex.RUnlock()
 
@@ -492,6 +507,9 @@ func (g *GCS) LifecycleRules() (policies []common.LifecyclePolicy, providerOnly 
 	for i := range attrs.Lifecycle.Rules {
 		policy, whole, known := rulePolicy(i, &attrs.Lifecycle.Rules[i])
 		if known {
+			if !whole {
+				providerrule.Mark(&policy)
+			}
 			policies = append(policies, policy)
 		}
 		if !whole {

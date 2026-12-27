@@ -91,7 +91,7 @@ func TestS3_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 			if tt.listed && policies[0].Prefix != tt.prefix {
 				t.Errorf("prefix = %q, want %q", policies[0].Prefix, tt.prefix)
 			}
-			held, providerOnly, err := store.LifecycleRules()
+			held, providerOnly, err := store.lifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
