@@ -210,8 +210,11 @@ func TestRecordChangeAfterCutLastLine(t *testing.T) {
 	assert.NotContains(t, logged.String(), "secret-key")
 
 	// A write that fails in a running process leaves the same.
-	_, err := cl.file.WriteString("{")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	require.NoError(t, err)
+	_, err = file.WriteString("{")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "newer", Operation: "put"}))
 	assert.Equal(t, []string{"a", "new", "newer"}, unprocessedKeys(t, cl))
 	assertContent(t, path+".partial", cutLine+"\n{\n")

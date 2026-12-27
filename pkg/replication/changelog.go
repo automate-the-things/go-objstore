@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -81,11 +82,34 @@ type JSONLChangeLog struct {
 	mutex    sync.Mutex
 	maxSize  int64
 	closed   bool
+
+	// closeIdle closes the file after each operation. Windows does not rename
+	// a file that is open, or rename another one over it, no matter which
+	// change log or process has it open.
+	closeIdle bool
+	rename    func(oldPath, newPath string) error
 }
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
 // maxSize is the maximum file size before rotation is triggered.
 func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) {
+	return newJSONLChangeLog(filePath, maxSize, runtime.GOOS == "windows")
+}
+
+func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLChangeLog, error) {
+	if closeIdle {
+		// Another writer can be about to rename the file.
+		lockPath := filePath
+		if target, err := filepath.EvalSymlinks(filePath); err == nil {
+			lockPath = target
+		}
+		unlock, err := lockChangeLog(lockPath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to lock change log: %w", err)
+		}
+		defer unlock()
+	}
+
 	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- filePath from configuration, not user input
 	if err != nil {
 		return nil, fmt.Errorf("failed to open change log file: %w", err)
@@ -102,15 +126,30 @@ func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) 
 		filePath = target
 	}
 
-	return &JSONLChangeLog{
-		file:     file,
-		filePath: filePath,
-		maxSize:  maxSize,
-	}, nil
+	cl := &JSONLChangeLog{
+		file:      file,
+		filePath:  filePath,
+		maxSize:   maxSize,
+		closeIdle: closeIdle,
+		rename:    os.Rename,
+	}
+	if closeIdle {
+		cl.closeFile()
+	}
+	return cl, nil
 }
 
-// ensureFile lazily (re)opens the log file when a prior rotation or rewrite
-// failed and left the handle nil. A changelog that has been explicitly closed
+// closeFile closes the log file. Everything in it is already synced, so an error
+// changes nothing. The next operation opens it again via ensureFile.
+func (cl *JSONLChangeLog) closeFile() {
+	if cl.file != nil {
+		_ = cl.file.Close()
+		cl.file = nil
+	}
+}
+
+// ensureFile lazily (re)opens the log file when it was closed after the last
+// operation, or when a prior rotation or rewrite failed and left the handle nil. A changelog that has been explicitly closed
 // stays closed. Must be called with the mutex held.
 func (cl *JSONLChangeLog) ensureFile() error {
 	if cl.closed {
@@ -132,12 +171,23 @@ func (cl *JSONLChangeLog) ensureFile() error {
 // renamed it before the lock was taken. Nothing that was read from the file
 // before lockLog is valid after it. Must be called with the mutex held.
 func (cl *JSONLChangeLog) lockLog() (unlock func(), err error) {
-	if err := cl.ensureFile(); err != nil {
-		return nil, err
+	if cl.closed {
+		return nil, ErrChangeLogClosed
 	}
-	unlock, err = lockChangeLog(cl.filePath)
+	if !cl.closeIdle { // otherwise the file is opened only with the lock held
+		if err := cl.ensureFile(); err != nil {
+			return nil, err
+		}
+	}
+	unlockPath, err := lockChangeLog(cl.filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lock change log: %w", err)
+	}
+	unlock = func() {
+		if cl.closeIdle {
+			cl.closeFile()
+		}
+		unlockPath()
 	}
 	if err := cl.refreshFile(); err != nil {
 		unlock()
@@ -146,9 +196,12 @@ func (cl *JSONLChangeLog) lockLog() (unlock func(), err error) {
 	return unlock, nil
 }
 
-// refreshFile opens the log file again when the path of the log no longer
-// names the open file.
+// refreshFile opens the log file when it is not open, or when the path of the
+// log no longer names the open file.
 func (cl *JSONLChangeLog) refreshFile() error {
+	if cl.file == nil {
+		return cl.ensureFile()
+	}
 	opened, err := cl.file.Stat()
 	if err != nil {
 		return fmt.Errorf("failed to stat file: %w", err)
@@ -160,8 +213,7 @@ func (cl *JSONLChangeLog) refreshFile() error {
 	if err == nil && os.SameFile(opened, current) {
 		return nil
 	}
-	_ = cl.file.Close()
-	cl.file = nil
+	cl.closeFile()
 	return cl.ensureFile()
 }
 
@@ -270,7 +322,9 @@ func (cl *JSONLChangeLog) endLastLine() error {
 	if err := appendLine(partialPath, fragment); err != nil {
 		return fmt.Errorf("failed to save the cut-off last line: %w", err)
 	}
-	if err := cl.file.Truncate(int64(start)); err != nil {
+	// Windows does not truncate through a handle that is open for appending.
+	// os.Truncate uses one of its own.
+	if err := os.Truncate(cl.filePath, int64(start)); err != nil {
 		return fmt.Errorf("failed to remove the cut-off last line: %w", err)
 	}
 	slog.Warn("The last line of the change log was cut off and is moved to another file",
@@ -488,7 +542,7 @@ func (cl *JSONLChangeLog) rotate() error {
 	backupPath := cl.freeBackupPath()
 
 	// Rename current file to backup
-	if err := os.Rename(cl.filePath, backupPath); err != nil {
+	if err := cl.rename(cl.filePath, backupPath); err != nil {
 		// Try to reopen the original file to maintain consistency. On failure
 		// cl.file stays nil and the next operation retries via ensureFile.
 		file, openErr := os.OpenFile(cl.filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
@@ -530,8 +584,8 @@ func (cl *JSONLChangeLog) freeBackupPath() string {
 }
 
 // replaceFile gives the log file new content atomically (must be called with
-// the log locked). It writes to a sibling temp file, fsyncs it, renames it over
-// the log file, then reopens the log file for appending. A crash between write
+// the log locked). It writes to a sibling temp file, fsyncs it, closes the
+// log file, renames the temp file over it, then reopens it for appending. A crash between write
 // and rename leaves the original file intact.
 func (cl *JSONLChangeLog) replaceFile(content []byte) error {
 	dir := filepath.Dir(cl.filePath)
@@ -561,23 +615,15 @@ func (cl *JSONLChangeLog) replaceFile(content []byte) error {
 		return fmt.Errorf("failed to close temp file: %w", err)
 	}
 
-	// Atomic replace.
-	if err := os.Rename(tmpName, cl.filePath); err != nil {
+	// Atomic replace. The log file is closed first, because Windows does not
+	// rename a file over an open one. On failure it stays closed and the next
+	// operation opens it again via ensureFile.
+	cl.closeFile()
+	if err := cl.rename(tmpName, cl.filePath); err != nil {
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
 	committed = true
-
-	// Reopen the canonical file for subsequent appends. On failure cl.file is
-	// cleared so the next operation retries the open via ensureFile instead of
-	// writing to a closed handle.
-	_ = cl.file.Close()
-	cl.file = nil
-	newFile, err := os.OpenFile(cl.filePath, os.O_APPEND|os.O_RDWR, 0600) // #nosec G304 -- path from configuration
-	if err != nil {
-		return fmt.Errorf("failed to reopen log file: %w", err)
-	}
-	cl.file = newFile
-	return nil
+	return cl.ensureFile()
 }
 
 // Close closes the change log file. Subsequent operations return
