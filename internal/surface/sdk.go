@@ -759,7 +759,7 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 			}
 			p.class(prefix, indent, l)
 		case (first == "def" || first == "async") && declares:
-			p.function(prefix, scope, decorators, l)
+			p.function(prefix, indent, scope, decorators, l)
 			p.skipBody(indent)
 		case slices.Contains([]string{"try", "except", "else", "finally", "if"}, first) &&
 			(scope == pythonModule || scope == pythonBranch):
@@ -814,7 +814,7 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 	p.block(prefix+name+".", p.lines[0].tokens[0].col, scope)
 }
 
-func (p *pythonReader) function(prefix string, scope pythonScope, decorators []string, l *sdkReader) {
+func (p *pythonReader) function(prefix string, indent int, scope pythonScope, decorators []string, l *sdkReader) {
 	kind := "function"
 	if scope != pythonModule {
 		kind = "method"
@@ -851,6 +851,11 @@ func (p *pythonReader) function(prefix string, scope pythonScope, decorators []s
 		if len(parameters) == 0 {
 			l.fail("a method without self")
 		}
+		if name == "__init__" {
+			l.until(false, ":")
+			l.expect(":", "a constructor")
+			p.constructor(prefix, parameters[0].peek(), indent, l)
+		}
 		parameters = parameters[1:]
 	}
 	position, keywordOnly := 0, false
@@ -880,6 +885,50 @@ func (p *pythonReader) function(prefix string, scope pythonScope, decorators []s
 		}
 		position++
 		p.add("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name)
+	}
+}
+
+// constructor lists the public fields that __init__ assigns on self, its first
+// parameter. first holds what follows the colon on the line of the def.
+func (p *pythonReader) constructor(prefix, self string, indent int, first *sdkReader) {
+	body := []*sdkReader{first}
+	for _, l := range p.lines {
+		if l.tokens[0].col <= indent {
+			break
+		}
+		body = append(body, l)
+	}
+	for _, l := range body {
+		text := func(i int) string {
+			if i < 0 || i >= len(l.tokens) {
+				return ""
+			}
+			return l.tokens[i].text
+		}
+		for i := range l.tokens {
+			if text(i) == "setattr" || text(i) == "__dict__" {
+				l.fail("a field set by its name")
+			}
+			if text(i) != self || text(i-1) == "." || text(i+1) != "." {
+				continue
+			}
+			assigned := false
+			switch text(i + 3) {
+			case "=":
+				assigned = text(i+4) != "=" // a comparison
+			case ":": // an annotation when it starts the line, else the end of a condition
+				rest := l.inside(l.tokens[i+4:])
+				rest.until(false, "=")
+				assigned = i == 0 && !rest.done()
+			case ",":
+				if i == 0 {
+					l.fail("a field")
+				}
+			}
+			if name := text(i + 2); assigned && !pythonPrivate(name) {
+				p.add("%s%s attribute", prefix, name)
+			}
+		}
 	}
 }
 
@@ -1135,7 +1184,9 @@ type rustAttributes struct {
 	test          bool
 	exports       bool
 	nonExhaustive bool
-	derives       []string
+	// from marks a field that thiserror generates a From impl for.
+	from    bool
+	derives []string
 }
 
 func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
@@ -1159,6 +1210,8 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			a.exports = true
 		case "non_exhaustive":
 			a.nonExhaustive = true
+		case "from":
+			a.from = true
 		}
 	}
 	return a
@@ -1333,11 +1386,14 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 		c.add(symbol, "exhaustive", "")
 	}
 	for i, member := range members {
-		c.attributes(member)
+		from := c.attributes(member).from
 		if item == keywordEnum {
 			variant := member.name("a variant")
-			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), rustVariant(member))
+			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, member))
 			continue
+		}
+		if from {
+			c.conversion(symbol, *member, !tuple)
 		}
 		if !member.accept("pub") || member.peek() == "(" && !tuple {
 			continue
@@ -1351,7 +1407,6 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	}
 }
 
-// rustVariant returns the values of a variant without their attributes.
 // allPublicFields reports whether every member of a struct is a public field.
 // It reads copies of the members, so they can be read again.
 func allPublicFields(members []*sdkReader, tuple bool) bool {
@@ -1367,7 +1422,22 @@ func allPublicFields(members []*sdkReader, tuple bool) bool {
 	return true
 }
 
-func rustVariant(member *sdkReader) string {
+// conversion lists the From impl that the attribute #[from] of a field
+// generates, as an impl block in the source is listed.
+func (c *rustCrate) conversion(symbol string, field sdkReader, named bool) {
+	if field.accept("pub") && named && field.peek() == "(" {
+		field.group("a visibility")
+	}
+	if named {
+		field.name("a field")
+		field.expect(":", "a field")
+	}
+	c.add(symbol, "implements", "From<"+typeText(field.tokens)+">")
+}
+
+// variant returns the values of a variant without their attributes, and lists
+// the conversions they generate for the enum symbol.
+func (c *rustCrate) variant(symbol string, member *sdkReader) string {
 	if member.done() {
 		return ""
 	}
@@ -1377,8 +1447,8 @@ func rustVariant(member *sdkReader) string {
 	open := member.peek()
 	var values []string
 	for _, value := range member.split(member.group("a variant"), ",") {
-		for value.accept("#") {
-			value.group("an attribute")
+		if c.attributes(value).from {
+			c.conversion(symbol, *value, open == "{")
 		}
 		values = append(values, typeText(value.tokens))
 	}

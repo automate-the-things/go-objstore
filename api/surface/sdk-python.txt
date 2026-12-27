@@ -119,6 +119,8 @@ client.ObjectStoreClient.list.1 parameter prefix
 client.ObjectStoreClient.list.2 parameter delimiter
 client.ObjectStoreClient.list.3 parameter max_results
 client.ObjectStoreClient.list.4 parameter continue_from
+client.ObjectStoreClient.max_retries attribute
+client.ObjectStoreClient.protocol attribute
 client.ObjectStoreClient.put method
 client.ObjectStoreClient.put.1 required-parameter key
 client.ObjectStoreClient.put.2 required-parameter data
@@ -131,6 +133,7 @@ client.ObjectStoreClient.remove_policy method
 client.ObjectStoreClient.remove_policy.1 required-parameter policy_id
 client.ObjectStoreClient.remove_replication_policy method
 client.ObjectStoreClient.remove_replication_policy.1 required-parameter policy_id
+client.ObjectStoreClient.timeout attribute
 client.ObjectStoreClient.trigger_replication method
 client.ObjectStoreClient.trigger_replication.1 required-parameter opts
 client.ObjectStoreClient.update_metadata method
@@ -163,11 +166,14 @@ exceptions.ObjectNotFoundError class
 exceptions.ObjectNotFoundError extends ObjectStoreError
 exceptions.ObjectNotFoundError.__init__ method
 exceptions.ObjectNotFoundError.__init__.1 required-parameter key
+exceptions.ObjectNotFoundError.key attribute
 exceptions.ObjectStoreError class
 exceptions.ObjectStoreError extends Exception
 exceptions.ObjectStoreError.__init__ method
 exceptions.ObjectStoreError.__init__.1 required-parameter message
 exceptions.ObjectStoreError.__init__.2 parameter status_code
+exceptions.ObjectStoreError.message attribute
+exceptions.ObjectStoreError.status_code attribute
 exceptions.RateLimitError class
 exceptions.RateLimitError extends ObjectStoreError
 exceptions.RateLimitError.__init__ method
@@ -202,11 +208,13 @@ grpc_client.GrpcClient.archive method
 grpc_client.GrpcClient.archive.1 required-parameter key
 grpc_client.GrpcClient.archive.2 required-parameter destination_type
 grpc_client.GrpcClient.archive.3 required-parameter settings
+grpc_client.GrpcClient.channel attribute
 grpc_client.GrpcClient.close method
 grpc_client.GrpcClient.delete method
 grpc_client.GrpcClient.delete.1 required-parameter key
 grpc_client.GrpcClient.exists method
 grpc_client.GrpcClient.exists.1 required-parameter key
+grpc_client.GrpcClient.extra_headers attribute
 grpc_client.GrpcClient.get method
 grpc_client.GrpcClient.get.1 required-parameter key
 grpc_client.GrpcClient.get_metadata method
@@ -221,11 +229,14 @@ grpc_client.GrpcClient.get_replication_status.1 required-parameter policy_id
 grpc_client.GrpcClient.get_stream method
 grpc_client.GrpcClient.get_stream.1 required-parameter key
 grpc_client.GrpcClient.health method
+grpc_client.GrpcClient.host attribute
 grpc_client.GrpcClient.list method
 grpc_client.GrpcClient.list.1 parameter prefix
 grpc_client.GrpcClient.list.2 parameter delimiter
 grpc_client.GrpcClient.list.3 parameter max_results
 grpc_client.GrpcClient.list.4 parameter continue_from
+grpc_client.GrpcClient.max_retries attribute
+grpc_client.GrpcClient.port attribute
 grpc_client.GrpcClient.put method
 grpc_client.GrpcClient.put.1 required-parameter key
 grpc_client.GrpcClient.put.2 required-parameter data
@@ -238,6 +249,10 @@ grpc_client.GrpcClient.remove_policy method
 grpc_client.GrpcClient.remove_policy.1 required-parameter policy_id
 grpc_client.GrpcClient.remove_replication_policy method
 grpc_client.GrpcClient.remove_replication_policy.1 required-parameter policy_id
+grpc_client.GrpcClient.stub attribute
+grpc_client.GrpcClient.tenant_id attribute
+grpc_client.GrpcClient.timeout attribute
+grpc_client.GrpcClient.token attribute
 grpc_client.GrpcClient.trigger_replication method
 grpc_client.GrpcClient.trigger_replication.1 required-parameter opts
 grpc_client.GrpcClient.update_metadata method
@@ -263,11 +278,13 @@ mcp_client.McpClient.archive method
 mcp_client.McpClient.archive.1 required-parameter key
 mcp_client.McpClient.archive.2 required-parameter destination_type
 mcp_client.McpClient.archive.3 required-parameter settings
+mcp_client.McpClient.base_url attribute
 mcp_client.McpClient.close method
 mcp_client.McpClient.delete method
 mcp_client.McpClient.delete.1 required-parameter key
 mcp_client.McpClient.exists method
 mcp_client.McpClient.exists.1 required-parameter key
+mcp_client.McpClient.extra_headers attribute
 mcp_client.McpClient.get method
 mcp_client.McpClient.get.1 required-parameter key
 mcp_client.McpClient.get_metadata method
@@ -287,6 +304,7 @@ mcp_client.McpClient.list.1 parameter prefix
 mcp_client.McpClient.list.2 parameter delimiter
 mcp_client.McpClient.list.3 parameter max_results
 mcp_client.McpClient.list.4 parameter continue_from
+mcp_client.McpClient.max_retries attribute
 mcp_client.McpClient.put method
 mcp_client.McpClient.put.1 required-parameter key
 mcp_client.McpClient.put.2 required-parameter data
@@ -299,6 +317,10 @@ mcp_client.McpClient.remove_policy method
 mcp_client.McpClient.remove_policy.1 required-parameter policy_id
 mcp_client.McpClient.remove_replication_policy method
 mcp_client.McpClient.remove_replication_policy.1 required-parameter policy_id
+mcp_client.McpClient.session attribute
+mcp_client.McpClient.tenant_id attribute
+mcp_client.McpClient.timeout attribute
+mcp_client.McpClient.token attribute
 mcp_client.McpClient.trigger_replication method
 mcp_client.McpClient.trigger_replication.1 required-parameter opts
 mcp_client.McpClient.update_metadata method
@@ -690,16 +712,20 @@ quic_client.QuicClient.add_policy async-method
 quic_client.QuicClient.add_policy.1 required-parameter policy
 quic_client.QuicClient.add_replication_policy async-method
 quic_client.QuicClient.add_replication_policy.1 required-parameter policy
+quic_client.QuicClient.api_version attribute
 quic_client.QuicClient.apply_policies async-method
 quic_client.QuicClient.archive async-method
 quic_client.QuicClient.archive.1 required-parameter key
 quic_client.QuicClient.archive.2 required-parameter destination_type
 quic_client.QuicClient.archive.3 required-parameter settings
+quic_client.QuicClient.base_url attribute
+quic_client.QuicClient.client attribute
 quic_client.QuicClient.close async-method
 quic_client.QuicClient.delete async-method
 quic_client.QuicClient.delete.1 required-parameter key
 quic_client.QuicClient.exists async-method
 quic_client.QuicClient.exists.1 required-parameter key
+quic_client.QuicClient.extra_headers attribute
 quic_client.QuicClient.get async-method
 quic_client.QuicClient.get.1 required-parameter key
 quic_client.QuicClient.get_metadata async-method
@@ -731,11 +757,15 @@ quic_client.QuicClient.remove_policy async-method
 quic_client.QuicClient.remove_policy.1 required-parameter policy_id
 quic_client.QuicClient.remove_replication_policy async-method
 quic_client.QuicClient.remove_replication_policy.1 required-parameter policy_id
+quic_client.QuicClient.tenant_id attribute
+quic_client.QuicClient.timeout attribute
+quic_client.QuicClient.token attribute
 quic_client.QuicClient.trigger_replication async-method
 quic_client.QuicClient.trigger_replication.1 required-parameter opts
 quic_client.QuicClient.update_metadata async-method
 quic_client.QuicClient.update_metadata.1 required-parameter key
 quic_client.QuicClient.update_metadata.2 required-parameter metadata
+quic_client.QuicClient.verify_ssl attribute
 rest_client.RestClient class
 rest_client.RestClient.__enter__ method
 rest_client.RestClient.__exit__ method
@@ -752,16 +782,19 @@ rest_client.RestClient.add_policy method
 rest_client.RestClient.add_policy.1 required-parameter policy
 rest_client.RestClient.add_replication_policy method
 rest_client.RestClient.add_replication_policy.1 required-parameter policy
+rest_client.RestClient.api_version attribute
 rest_client.RestClient.apply_policies method
 rest_client.RestClient.archive method
 rest_client.RestClient.archive.1 required-parameter key
 rest_client.RestClient.archive.2 required-parameter destination_type
 rest_client.RestClient.archive.3 required-parameter settings
+rest_client.RestClient.base_url attribute
 rest_client.RestClient.close method
 rest_client.RestClient.delete method
 rest_client.RestClient.delete.1 required-parameter key
 rest_client.RestClient.exists method
 rest_client.RestClient.exists.1 required-parameter key
+rest_client.RestClient.extra_headers attribute
 rest_client.RestClient.get method
 rest_client.RestClient.get.1 required-parameter key
 rest_client.RestClient.get_metadata method
@@ -781,6 +814,7 @@ rest_client.RestClient.list.1 parameter prefix
 rest_client.RestClient.list.2 parameter delimiter
 rest_client.RestClient.list.3 parameter max_results
 rest_client.RestClient.list.4 parameter continue_from
+rest_client.RestClient.max_retries attribute
 rest_client.RestClient.put method
 rest_client.RestClient.put.1 required-parameter key
 rest_client.RestClient.put.2 required-parameter data
@@ -794,6 +828,10 @@ rest_client.RestClient.remove_policy method
 rest_client.RestClient.remove_policy.1 required-parameter policy_id
 rest_client.RestClient.remove_replication_policy method
 rest_client.RestClient.remove_replication_policy.1 required-parameter policy_id
+rest_client.RestClient.session attribute
+rest_client.RestClient.tenant_id attribute
+rest_client.RestClient.timeout attribute
+rest_client.RestClient.token attribute
 rest_client.RestClient.trigger_replication method
 rest_client.RestClient.trigger_replication.1 required-parameter opts
 rest_client.RestClient.update_metadata method
@@ -851,6 +889,8 @@ unix_client.UnixClient.remove_policy method
 unix_client.UnixClient.remove_policy.1 required-parameter policy_id
 unix_client.UnixClient.remove_replication_policy method
 unix_client.UnixClient.remove_replication_policy.1 required-parameter policy_id
+unix_client.UnixClient.socket_path attribute
+unix_client.UnixClient.timeout attribute
 unix_client.UnixClient.trigger_replication method
 unix_client.UnixClient.trigger_replication.1 required-parameter opts
 unix_client.UnixClient.update_metadata method

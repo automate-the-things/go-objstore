@@ -99,6 +99,8 @@ func TestSDKChanges(t *testing.T) {
 		{"python", "renamed method", "objstore/mcp_client.py", "def exists(", "def has(", "mcp_client.McpClient.exists method"},
 		{"python", "removed export", "objstore/__init__.py", "from objstore.unix_client import UnixClient\n", "", "UnixClient export"},
 		{"python", "added method", "objstore/rest_client.py", "    def close(self)", "    def ping(self) -> None:\n        pass\n\n    def close(self)", ""},
+		{"python", "removed attribute", "objstore/exceptions.py", "        self.status_code = status_code\n", "", "exceptions.ObjectStoreError.status_code attribute"},
+		{"python", "hidden attribute", "objstore/exceptions.py", "self.key = key", "self._key = key", "exceptions.ObjectNotFoundError.key attribute"},
 		{"python", "removed from the export list", "objstore/__init__.py", "    \"UnixClient\",\n", "", "UnixClient listed"},
 		{
 			"python", "removed RPC", "objstore/proto/objstore_pb2_grpc.py",
@@ -121,6 +123,7 @@ func TestSDKChanges(t *testing.T) {
 		{"ruby", "removed attribute", "lib/objstore/models.rb", ":content_encoding, ", "", "ObjectStore.Models.Metadata.content_encoding reader"},
 		{"ruby", "added method", "lib/objstore/client.rb", "    def close\n", "    def ping\n    end\n\n    def close\n", ""},
 		{"rust", "renamed method", "src/unix_client.rs", "pub fn new(", "pub fn open(", "unix_client.UnixClient.new method"},
+		{"rust", "removed conversion", "src/error.rs", "Io(#[from] std::io::Error)", "Io(std::io::Error)", "error.Error implements From<std::io::Error>"},
 		{"rust", "hidden module", "src/lib.rs", "pub mod duration;", "mod duration;", "duration module"},
 		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
@@ -178,7 +181,15 @@ class A(Base):
     @staticmethod
     async def make(a, *, b, c=1): return a
 
-    def _private(self): pass
+    def _private(self): self.no = 1
+    def __init__(this, n) -> dict[str, int]:
+        this.n = n
+        this.typed: dict = {}
+        this._no = 1
+        this.other: int
+        if this.compared == n:
+            other.no = this.last = {"a": this.read}
+        this.n.deep = 1
     def call(self, *args, **kw):
         def inner(): pass
 
@@ -187,7 +198,7 @@ try:
     OK = True
 except ImportError:
     OK = False
-`, `a.A class; a.A extends Base; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: keyword-parameter; a.A.name required-field; a.A.note required-field; a.A.size required-field; a.A.tag field; a.A.tags field; a.OK constant`},
+`, `a.A class; a.A extends Base; a.A.__init__ method; a.A.__init__.1 required-parameter n; a.A.last attribute; a.A.n attribute; a.A.typed attribute; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: keyword-parameter; a.A.name required-field; a.A.note required-field; a.A.size required-field; a.A.tag field; a.A.tags field; a.OK constant`},
 		{"ruby", `
 # comment
 module M
@@ -214,7 +225,8 @@ end
 pub struct A<'a, T: Copy> { pub x: &'a str, y: char, pub(crate) z: Vec<T>, }
 pub struct Pair(pub u8, u8);
 struct Hidden { x: u8 }
-pub enum E { One, #[error("a")] Two(#[from] Hidden), Three { a: u8 } }
+pub enum E { One, #[error("a")] Two(#[from] Hidden), Three { a: u8 }, Four { #[from] source: io::Error } }
+pub struct F { #[from] pub(crate) a: G<u8> }
 pub trait T { fn must(&self, n: u8) -> u8; fn may(&self) {} }
 impl<'a, T: Copy> A<'a, T> {
     pub const MAX: usize = 3;
@@ -225,7 +237,7 @@ impl Hidden { pub fn not_listed(&self) {} }
 impl<'a, T: Copy> Drop for A<'a, T> { fn drop(&mut self) {} }
 #[cfg(test)]
 mod tests { pub fn t() {} }
-`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
+`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E implements From<Hidden>; E implements From<io::Error>; F struct; F implements From<G<u8>>; E.Four required-variant {source: io::Error}; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
 		{"typescript", `
 import x from 'y';
 export abstract class A extends Error {
@@ -289,6 +301,8 @@ func TestSDKUnreadable(t *testing.T) {
 		{"python", "if X:\n    def f(): pass\n", "unknown form"},
 		{"python", "for x in y: pass\n", "unknown form"},
 		{"python", "class A:\n    x: int = Field(1, alias='y')\n", "a field"},
+		{"python", "class A:\n    def __init__(self, a):\n        self.a, self.b = a\n", "a field"},
+		{"python", "class A:\n    def __init__(self, a):\n        setattr(self, 'a', a)\n", "a field set by its name"},
 		{"python", "def f(a,\n", "has no end"},
 		{"python", "x = '''a\n", "a string has no end"},
 		{"python", "_x = 1\n", "declares no public name"},
