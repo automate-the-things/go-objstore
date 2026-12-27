@@ -24,6 +24,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
+- lifecycle: on the local backend a pass removes an object only while its policy is held. A policy that another process removed or changed while the pass waited for a lock could still delete or archive one more object (#248)
+- lifecycle: a manual archive on the local backend acts for the policy that selected the object, and stops when that policy, or its destination, has changed (#248)
+- lifecycle: an archived copy that lost a custom entry whose name starts with `at_rest_encryption_` fails the check, and the object stays. Only the algorithm and the key ID that the store writes itself are left out of the check (#248)
+- local: two keys of one object, through a symbolic link to a directory inside the store, take turns in publishing. They could use two locks, and leave the data of one write beside the metadata of the other (#248)
+- local: a policy in a file can be added, changed and removed on Windows. Each change failed there, because Windows cannot flush a directory (#248)
+- common: the encrypted storage no longer hands out the storage it wraps through exported fields (#248)
 - local: a `Configure` call that returns an error changes nothing: the store keeps its directory, its policies and its lifecycle worker. An accepted call waits for the pass under way before the new directory is in place, so no pass deletes there by the old policies (#248)
 - local: a write that stops between the data and its metadata file leaves a marker, and no lifecycle pass, `ApplyPolicies` or `objstore policy apply` deletes or archives the object by the age of other data. Reads work, and the next complete write of the key clears the marker (#248)
 - lifecycle: a manual pass on an encrypted store reads each policy again before it acts, as it does on the store below, so a policy removed meanwhile deletes nothing (#248)

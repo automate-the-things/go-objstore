@@ -202,6 +202,32 @@ func TestArchive_AtRestEntriesAreTheDestinations(t *testing.T) {
 	}
 }
 
+// TestArchive_EntryNamedLikeAtRestOnes: a custom entry of the user whose name
+// only starts like the two of the store goes with the copy, and the object
+// stays when the destination does not keep it.
+func TestArchive_EntryNamedLikeAtRestOnes(t *testing.T) {
+	const key, entry = "logs/a", "at_rest_encryption_note"
+	for name, drops := range map[string]bool{"kept": false, "dropped": true} {
+		t.Run(name, func(t *testing.T) {
+			l, destination := openStores(t, t.TempDir(), 1)[0], &metadataStore{}
+			l.SetAtRestEncrypterFactory(atRestFactory())
+			if drops {
+				destination.keep = func(custom map[string]string) { delete(custom, entry) }
+			}
+			putOldWith(t, l, l, key, &common.Metadata{Custom: map[string]string{entry: "checked"}})
+			err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination)
+			if drops != errors.Is(err, errArchiveNotVerified) || !drops && err != nil {
+				t.Errorf("ArchiveIfUnmodified = %v, want errArchiveNotVerified: %v", err, drops)
+			}
+			requireSource(t, l, key, drops)
+			want := map[string]string{entry: "checked"}
+			if got := destination.metadata[passCopyName(t, l, key)]; !drops && (got == nil || !maps.Equal(got.Custom, want)) {
+				t.Errorf("metadata of the copy = %+v, want the custom entries %v", got, want)
+			}
+		})
+	}
+}
+
 // TestArchive_DestinationWithoutMetadataCalls: such a destination would lose
 // the metadata of an object, the key ID of an encrypted one and the content
 // headers among it, so nothing is copied to it. It still takes an object without

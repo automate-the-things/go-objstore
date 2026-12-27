@@ -18,6 +18,7 @@ import (
 	"io"
 	"io/fs"
 	"strings"
+	"time"
 )
 
 // readCloser combines an io.Reader with a list of Closers to be closed when Close is called.
@@ -68,58 +69,96 @@ func NewEncryptedStorage(underlying Storage, encrypterFactory EncrypterFactory) 
 	deleter, deletes := underlying.(ConditionalDeleter)
 	archiver, archives := underlying.(ConditionalArchiver)
 	policies, rereads := underlying.(currentPolicyReader)
-	// Each struct holds the wrapped storage in its embedded interfaces, and
-	// shows the methods of those only.
+	// Each struct has the methods of the capabilities it embeds. They keep the
+	// wrapped storage in unexported fields, since who gets hold of it could
+	// write plaintext to it or read the ciphertext.
 	switch {
 	case deletes && archives && rereads:
 		return &struct {
 			*encryptedStorage
-			ConditionalDeleter
-			ConditionalArchiver
-			currentPolicyReader
-		}{e, deleter, archiver, policies}
+			conditionalDelete
+			conditionalArchive
+			policyReread
+		}{e, conditionalDelete{deleter}, conditionalArchive{archiver}, policyReread{policies}}
 	case deletes && archives:
 		return &struct {
 			*encryptedStorage
-			ConditionalDeleter
-			ConditionalArchiver
-		}{e, deleter, archiver}
+			conditionalDelete
+			conditionalArchive
+		}{e, conditionalDelete{deleter}, conditionalArchive{archiver}}
 	case deletes && rereads:
 		return &struct {
 			*encryptedStorage
-			ConditionalDeleter
-			currentPolicyReader
-		}{e, deleter, policies}
+			conditionalDelete
+			policyReread
+		}{e, conditionalDelete{deleter}, policyReread{policies}}
 	case archives && rereads:
 		return &struct {
 			*encryptedStorage
-			ConditionalArchiver
-			currentPolicyReader
-		}{e, archiver, policies}
+			conditionalArchive
+			policyReread
+		}{e, conditionalArchive{archiver}, policyReread{policies}}
 	case deletes:
 		return &struct {
 			*encryptedStorage
-			ConditionalDeleter
-		}{e, deleter}
+			conditionalDelete
+		}{e, conditionalDelete{deleter}}
 	case archives:
 		return &struct {
 			*encryptedStorage
-			ConditionalArchiver
-		}{e, archiver}
+			conditionalArchive
+		}{e, conditionalArchive{archiver}}
 	case rereads:
 		return &struct {
 			*encryptedStorage
-			currentPolicyReader
-		}{e, policies}
+			policyReread
+		}{e, policyReread{policies}}
 	default:
 		return e
 	}
+}
+
+// conditionalDelete forwards the conditional delete to the wrapped storage.
+type conditionalDelete struct{ to ConditionalDeleter }
+
+// DeleteIfUnmodified implements ConditionalDeleter.
+func (c conditionalDelete) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	return c.to.DeleteIfUnmodified(ctx, key, lastModified)
+}
+
+// conditionalArchive forwards the conditional archive to the wrapped storage.
+type conditionalArchive struct{ to ConditionalArchiver }
+
+// ArchiveIfUnmodified implements ConditionalArchiver.
+func (c conditionalArchive) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination Archiver) error {
+	return c.to.ArchiveIfUnmodified(ctx, key, lastModified, destination)
 }
 
 // currentPolicyReader is a storage that can look a lifecycle policy up again
 // when a pass is about to act for it.
 type currentPolicyReader interface {
 	CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy, bool, error)
+}
+
+// policyReread forwards the second look at a lifecycle policy to the wrapped
+// storage.
+type policyReread struct{ to currentPolicyReader }
+
+// CurrentPolicy returns the answer of the wrapped storage.
+func (p policyReread) CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy, bool, error) {
+	return p.to.CurrentPolicy(policy)
+}
+
+// HeldPolicy returns the policy with its revision, as the wrapped storage tells
+// it. The revision is empty for a storage that has none to tell.
+func (p policyReread) HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error) {
+	if holder, ok := p.to.(interface {
+		HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error)
+	}); ok {
+		return holder.HeldPolicy(policy)
+	}
+	current, held, err := p.to.CurrentPolicy(policy)
+	return HeldPolicy{Policy: current}, held, err
 }
 
 // storeDirectory is a storage that can tell whether its objects are in a
