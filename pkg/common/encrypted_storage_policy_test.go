@@ -15,6 +15,7 @@ package common
 
 import (
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -29,6 +30,93 @@ func (p *policyRecorder) CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy
 	p.asked = policy.ID
 	return LifecyclePolicy{ID: "current", Retention: time.Hour}, true, p.err
 }
+
+// TestNewEncryptedStorage_NoExportedField: whatever the wrapped storage can do,
+// the wrapper has no field another package can read. Its holder could take the
+// wrapped storage from there and write plaintext to it.
+func TestNewEncryptedStorage_NoExportedField(t *testing.T) {
+	plain, del, arch, rec := newMockUnderlyingStorage(), &deleteRecorder{}, &archiveRecorder{}, &policyRecorder{}
+	for name, inner := range map[string]Storage{
+		"plain": plain,
+		"delete": &struct {
+			Storage
+			*deleteRecorder
+		}{plain, del},
+		"archive": &struct {
+			Storage
+			*archiveRecorder
+		}{plain, arch},
+		"policy": &struct {
+			Storage
+			*policyRecorder
+		}{plain, rec},
+		"delete, archive": &struct {
+			Storage
+			*deleteRecorder
+			*archiveRecorder
+		}{plain, del, arch},
+		"delete, policy": &struct {
+			Storage
+			*deleteRecorder
+			*policyRecorder
+		}{plain, del, rec},
+		"archive, policy": &struct {
+			Storage
+			*archiveRecorder
+			*policyRecorder
+		}{plain, arch, rec},
+		"delete, archive, policy": &struct {
+			Storage
+			*deleteRecorder
+			*archiveRecorder
+			*policyRecorder
+		}{plain, del, arch, rec},
+	} {
+		wrapper := reflect.TypeOf(NewEncryptedStorage(inner, newKeyedFactory("keyA")))
+		for _, field := range reflect.VisibleFields(wrapper.Elem()) {
+			if field.IsExported() {
+				t.Errorf("%s: field %s of type %s is exported", name, field.Name, field.Type)
+			}
+		}
+	}
+}
+
+// revisionRecorder is a policyRecorder that tells a revision.
+type revisionRecorder struct{ policyRecorder }
+
+func (r *revisionRecorder) HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error) {
+	current, held, err := r.CurrentPolicy(policy)
+	return HeldPolicy{Policy: current, Revision: "r1"}, held, err
+}
+
+// TestNewEncryptedStorage_HeldPolicy: the wrapper tells the revision that the
+// wrapped storage tells, and none for a storage that has only CurrentPolicy.
+func TestNewEncryptedStorage_HeldPolicy(t *testing.T) {
+	plain := newMockUnderlyingStorage()
+	for want, inner := range map[string]Storage{
+		"": &struct {
+			Storage
+			*policyRecorder
+		}{plain, &policyRecorder{err: errPolicyAnswer}},
+		"r1": &struct {
+			Storage
+			*revisionRecorder
+		}{plain, &revisionRecorder{policyRecorder{err: errPolicyAnswer}}},
+	} {
+		reader, ok := NewEncryptedStorage(inner, newKeyedFactory("keyA")).(interface {
+			HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error)
+		})
+		if !ok {
+			t.Fatal("the wrapper has no HeldPolicy")
+		}
+		got, held, err := reader.HeldPolicy(&LifecyclePolicy{ID: "asked"})
+		if got.Policy.ID != "current" || got.Revision != want || !held || !errors.Is(err, errPolicyAnswer) {
+			t.Errorf("HeldPolicy() = %+v, %v, %v, want revision %q", got, held, err, want)
+		}
+	}
+}
+
+var errPolicyAnswer = errors.New("policy answer")
 
 // TestNewEncryptedStorage_CurrentPolicyFollowsWrappedStorage: the wrapper reads
 // a policy again exactly when the wrapped storage does, whatever else that
