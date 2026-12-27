@@ -444,16 +444,7 @@ func (s *Server) GetPolicies(ctx context.Context, req *objstorepb.GetPoliciesReq
 // ApplyPolicies executes all lifecycle policies.
 func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPoliciesRequest) (*objstorepb.ApplyPoliciesResponse, error) {
 	// The facade pages through the whole listing.
-	result, err := objstore.ApplyPolicies(ctx, s.backend, func(key, action string, err error) {
-		msg := "Failed to delete object during policy application"
-		if action == "archive" {
-			msg = "Failed to archive object during policy application"
-		}
-		s.opts.Logger.Error(ctx, msg,
-			adapters.Field{Key: "key", Value: key},
-			adapters.Field{Key: fieldError, Value: err.Error()},
-		)
-	})
+	result, err := objstore.ApplyPolicies(ctx, s.backend, servererrors.PolicyErrorLogger(ctx, s.opts.Logger))
 	// A pass that left policies out returns a result next to its error. The text
 	// of that error is the facade's own: the backend label and the policy IDs.
 	// Any other error, also one that stopped the pass, keeps the generic text.
