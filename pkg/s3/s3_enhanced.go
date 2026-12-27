@@ -129,7 +129,8 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 // returns an error that wraps common.ErrKeyNotFound, a missing bucket one that
 // wraps common.ErrBucketNotFound. The object keeps its storage class and its
 // encryption; encryption that cannot be repeated is refused with an error that
-// wraps common.ErrNotSupported.
+// wraps common.ErrNotSupported. An object that another writer replaces in the
+// meantime is kept, and the update returns ErrObjectChanged.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -173,10 +174,15 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 		if err := copyEncryption(input, head); err != nil {
 			return err
 		}
+		// The class and the encryption above belong to this version of the
+		// object, so a copy of another version is refused.
+		if aws.ToString(head.ETag) != "" {
+			input.CopySourceIfMatch = head.ETag
+		}
 	}
 
 	_, err = s.svc.CopyObject(ctx, input)
-	return objectError(err, key)
+	return changedError(objectError(err, key))
 }
 
 // copyEncryption sets on in the server-side encryption that head reports for the

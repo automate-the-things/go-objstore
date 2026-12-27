@@ -544,8 +544,8 @@ const (
 	codeConditionalConflict = "ConditionalRequestConflict"
 )
 
-// ErrObjectChanged is returned by UpdateMetadata for an object over 5 GiB that
-// another writer changed while it was copied. The object keeps what that writer
+// ErrObjectChanged is returned by UpdateMetadata for an object that another
+// writer changed while it was copied. The object keeps what that writer
 // stored, and the update can be tried again.
 var ErrObjectChanged = errors.New("s3: the object changed during the metadata update")
 
