@@ -491,7 +491,8 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]
 // one copy, and a later run would remove the packs of the others, although a
 // failed read can hide a good one. The same holds for a chunk that no snapshot
 // needs yet, when a pack that the store listed was not found: a running backup
-// can refer to that copy.
+// can refer to that copy. The missing packs get their mark first, so that the next
+// backup stores their chunks again.
 //
 // A pack that was not found and is not listed can be one that a running backup has
 // just written. No snapshot needs its chunk yet, and its entries are here only
@@ -525,6 +526,9 @@ func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copie
 			}
 		}
 		if !found && unsure {
+			if err := ru.markMissing(); err != nil {
+				return nil, err
+			}
 			return nil, newError("check copies", ru.packNames(of), ErrNoGoodCopy, nil)
 		}
 		if whole || live[c] || !absent {
@@ -671,6 +675,32 @@ func (ru *run) writeMark(marked map[seal.ID]bool) (seal.ID, error) {
 		return seal.ID{}, fromRepo("write mark", err)
 	}
 	return id, nil
+}
+
+// markMissing marks the packs that the store neither lists nor returns, for a run
+// that stops before it writes its mark. Without one the next backup would try to
+// reuse such a pack and fail, although the source still has its chunks. The mark
+// takes nothing away: the indexes stay, so a pack that a running backup has just
+// written stays in use. A pack that an earlier mark names keeps that one.
+func (ru *run) markMissing() error {
+	missing := make(map[seal.ID]bool)
+	for _, id := range ru.rep.Missing {
+		if _, ok := ru.since[id]; ok {
+			continue
+		}
+		k, err := ru.check(id, nil)
+		if err != nil {
+			return err
+		}
+		if k.absent {
+			missing[id] = true
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	_, err := ru.writeMark(missing)
+	return err
 }
 
 // remove deletes each object of kind k. An object already gone counts as
