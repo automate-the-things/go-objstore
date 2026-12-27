@@ -1,6 +1,6 @@
 # Testing Guide
 
-> **Status: NORMATIVE** · Scope: the make targets, build tags, emulators and environment variables of the test suites · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the make targets, build tags, emulators and environment variables of the test suites · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Run every command from the repository root.
@@ -13,7 +13,7 @@ Run every command from the repository root.
 | Backend and CLI integration | Docker | `make integration-test` |
 | Server integration | Docker, `openssl` | `make test-servers` |
 | Real cloud | Cloud credentials | `make test-cloud-integration` |
-| SDK unit | Docker | `make test-sdks` |
+| SDK unit | Docker, for each `make test-sdk-<language>` too | `make test-sdks` |
 | SDK integration | Docker | `make integration-test-sdks` |
 | Cross-protocol conformance | Go | `make conformance-test` |
 | SDK smoke over MCP and Unix | Go. Python, Ruby, TypeScript and C# are skipped when their tools are missing: `pytest`, `rspec`, `api/sdks/typescript/node_modules` and the .NET 9 SDK. The Rust one is not included; run `cargo run --example e2e_smoke` in `api/sdks/rust` | `make sdk-smoke` |
@@ -75,15 +75,17 @@ The [integration suite page](../test/integration/README.md) lists the files, tes
 
 ## Module credentials
 
-The devcontainer images resolve every module from the public proxy, unless you
-name another one in `GO_BUILD_PROXY` or `GOPROXY`. The root `Dockerfile`,
+The devcontainer images resolve modules from the public proxy alone, unless you
+name another one in `GO_BUILD_PROXY` or `GOPROXY`. `GO_BUILD_PROXY` wins when both
+are set. A private module that `GOPRIVATE` names does not use the proxy. The root `Dockerfile`,
 `api/sdks/go/Dockerfile` and the Dockerfiles under `test/integration` run
 `go mod download` with Go's own default: it asks the public proxy first, and goes
 to the source host, for example GitHub, when the proxy does not have a module.
 `make integration-test-local` is a target that uses this second kind.
 
 A public module needs no credential in either kind. For a private module, name a
-credential file in `MODULE_ENV_FILE`, one `NAME=value` per line:
+credential file in `MODULE_ENV_FILE`, one `NAME=value` per line. Only the four names
+below are allowed, and any other line stops the build:
 
 ```bash
 GOPRIVATE=github.com/jeremyhahn/*
@@ -92,8 +94,9 @@ GIT_CONFIG_KEY_0=url.https://x:<token>@<host>/<owner>/.insteadOf
 GIT_CONFIG_VALUE_0=https://github.com/jeremyhahn/
 ```
 
-The devcontainer images load the file as written, so without the `GOPRIVATE` line
-go asks the public proxy for the private module.
+When `MODULE_ENV_FILE` is not set, make takes the same four names from the
+environment. The devcontainer images use the `GOPRIVATE` line of the file, so without
+it go asks the public proxy for the private module.
 
 ```bash
 make integration-test-local MODULE_ENV_FILE=/path/to/gomodauth.env
@@ -162,7 +165,15 @@ The Dockerfiles under `test/integration` pin their own tags.
 
 ## Benchmarks
 
-`make bench` runs `bench-local`, `bench-s3`, `bench-gcs`, `bench-azure`, `bench-factory`, `bench-common` and `bench-storagefs`. Each is also a target of its own.
+`make bench` runs `bench-local`, `bench-s3`, `bench-gcs`, `bench-azure`, `bench-factory`, `bench-common` and `bench-storagefs`. Each is also a target of its own, and runs the unit tests of its package before the benchmarks. No benchmark calls a cloud: the S3, GCS and Azure ones use a mock client.
+
+Three targets fail at present, so `make bench` stops at `bench-s3`. Use `make -k bench` to run the others too.
+
+| Target | Benchmark that fails | Reason |
+|---|---|---|
+| `bench-s3` | `BenchmarkS3AddPolicy` | The mock client does not implement the lifecycle calls, and the benchmark panics |
+| `bench-azure` | `BenchmarkAzureAddPolicy` | The benchmark sets no subscription ID and resource group, which `AddPolicy` needs |
+| `bench-factory` | `BenchmarkNewStorage_S3` | The target builds with the `local` tag alone, so the S3 backend is unknown |
 
 ## Lint and security gates
 
@@ -180,9 +191,11 @@ A gate fails with an install hint when a tool is missing. `scripts/require-tool.
 that `make deps-check` refuses, in each module, and leaves the held ones alone. It
 also proves that a run which fails changes no file: the updates happen in a copy,
 and the tree gets the new `go.mod` and `go.sum` files only after every check. When
-the replacement of these files fails halfway, every file is put back, and an edit
-that another program made is kept. A release younger than 7 days stays out. The test
-needs no network and runs in `make lint-gates`.
+the replacement of these files fails halfway, the old files are put back, and an edit
+that another program made is kept. An old file that cannot go back stays as
+`<file>.deps-bump-old.<pid>`, and the message names it. A release younger than 7 days is not taken by
+itself, but it can still come in when another update requires it. The test needs no
+network and runs in `make lint-gates`.
 
 ## Writing tests
 
