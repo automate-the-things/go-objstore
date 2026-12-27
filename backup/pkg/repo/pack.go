@@ -223,7 +223,8 @@ func (p *Packer) referred(ctx context.Context, ix *Index, pack seal.ID) (bool, e
 		case err != nil:
 			return false, err
 		default:
-			for _, n := range snap.Nodes {
+			for i := range snap.Nodes {
+				n := &snap.Nodes[i]
 				for _, id := range n.Chunks {
 					if e, ok := ix.Lookup(id); ok {
 						p.sound[e.Pack] = true
