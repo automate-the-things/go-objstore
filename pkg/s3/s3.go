@@ -22,6 +22,7 @@ import (
 	"io"
 	"math"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -177,7 +178,7 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 			o.BaseEndpoint = aws.String(endpoint)
 			o.UsePathStyle = pathStyle
 		}
-		// AWS keeps the SDK default, a CRC on every write: a bucket with an
+		// Amazon S3 keeps the SDK default, a CRC on every write: a bucket with an
 		// Object Lock retention refuses a PutObject without one. Other
 		// S3-compatible endpoints do not all accept the default CRC32
 		// trailers, so they get checksums only where the API requires them.
@@ -198,8 +199,17 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 	return nil
 }
 
-// isAWSEndpoint reports whether the endpoint of a client is AWS itself: it is
-// empty, or its host is an amazonaws.com or amazonaws.com.cn name.
+// awsRegionLabel matches a region in a host name, such as us-gov-west-1.
+var awsRegionLabel = regexp.MustCompile(`^[a-z]+(-[a-z]+)+-[0-9]+$`)
+
+// isAWSEndpoint reports whether the endpoint of a client is Amazon S3 itself: it
+// is empty, or its host is a name of the S3 service. Other amazonaws.com names,
+// such as a load balancer or the public name of an EC2 instance, can be a
+// compatible store of the user.
+//
+// The labels before the domain are, from the right: "vpce" for an interface
+// endpoint, the region, "dualstack", and the service. Only the service is always
+// there. What comes before it, a bucket or an access point, does not count.
 func isAWSEndpoint(endpoint string) bool {
 	if endpoint == "" {
 		return true
@@ -209,12 +219,25 @@ func isAWSEndpoint(endpoint string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	for _, domain := range []string{"amazonaws.com", "amazonaws.com.cn"} {
-		if host == domain || strings.HasSuffix(host, "."+domain) {
-			return true
+	name, ok := strings.CutSuffix(host, ".amazonaws.com")
+	if !ok {
+		if name, ok = strings.CutSuffix(host, ".amazonaws.com.cn"); !ok {
+			return false
 		}
 	}
-	return false
+	labels := strings.Split(name, ".")
+	last := func() string { return labels[len(labels)-1] }
+	drop := func(match bool) {
+		if match && len(labels) > 1 {
+			labels = labels[:len(labels)-1]
+		}
+	}
+	drop(last() == "vpce")
+	drop(awsRegionLabel.MatchString(last()))
+	drop(last() == "dualstack")
+	// "s3-" starts the names of the FIPS, accelerate and access point endpoints
+	// and the old form s3-us-west-2; "s3express-" those of directory buckets.
+	return last() == "s3" || strings.HasPrefix(last(), "s3-") || strings.HasPrefix(last(), "s3express-")
 }
 
 // Put stores an object in the backend.
