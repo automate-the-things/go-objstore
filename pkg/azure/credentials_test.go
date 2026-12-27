@@ -284,8 +284,17 @@ func TestChainTokenRenewal(t *testing.T) {
 		t.Errorf("ended token: err = %v, request sent = %v", err, reached)
 	}
 	token.err = nil
-	if err := send(); err == nil || reached {
+	if err := send(); !errors.Is(err, errTokenEnded) || reached {
 		t.Errorf("ended token without a failure: err = %v, request sent = %v", err, reached)
+	}
+
+	// A source that answers with no usable token is a failure too.
+	src.get = func() (azcore.AccessToken, error) { return azcore.AccessToken{}, nil }
+	if wait := token.renew(cred); wait != tokenRetry {
+		t.Errorf("wait after an empty token = %v", wait)
+	}
+	if err := send(); !errors.Is(err, errNoValidToken) || reached {
+		t.Errorf("empty token: err = %v, request sent = %v", err, reached)
 	}
 
 	src.get = func() (azcore.AccessToken, error) {

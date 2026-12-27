@@ -95,6 +95,9 @@ const (
 // Error variables
 var (
 	ErrLifecycleNotAvailable = fmt.Errorf("lifecycle management not available: subscriptionID and resourceGroup required in configuration")
+
+	errNoValidToken = errors.New("the credential chain returned no valid token")
+	errTokenEnded   = errors.New("no valid access token: it ended before it was renewed")
 )
 
 // Function variables to enable unit testing without real network I/O.
@@ -394,7 +397,7 @@ func (c *chainToken) renew(credential azblob.TokenCredential) time.Duration {
 	defer cancel()
 	token, err := c.source.GetToken(ctx, policy.TokenRequestOptions{Scopes: []string{storageScope}})
 	if err == nil && (token.Token == "" || !time.Now().Before(token.ExpiresOn)) {
-		err = errors.New("the credential chain returned no valid token")
+		err = errNoValidToken
 	}
 
 	c.mu.Lock()
@@ -422,7 +425,7 @@ func (c *chainToken) check() error {
 	case c.err != nil:
 		return fmt.Errorf("no valid access token: %w", c.err)
 	}
-	return errors.New("no valid access token: it ended before it was renewed")
+	return errTokenEnded
 }
 
 // chainCredential refuses a request once its token has ended, so that the
