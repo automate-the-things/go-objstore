@@ -14,7 +14,9 @@
 package surface
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -129,10 +131,20 @@ func (g Guard) check(root, version string, freeze Freeze) error {
 }
 
 // record writes the baseline. Under the freeze it needs the committed one,
-// so that deleting the file is no way around the refusal.
+// so that deleting the file is no way around the refusal. Only a surface that
+// the main branch has no baseline of either is new, and gets its first one.
 func (g Guard) record(root, version string, freeze Freeze) error {
 	if freeze.Frozen {
 		d, err := g.compare(root)
+		if errors.Is(err, fs.ErrNotExist) {
+			trusted, _, trustedErr := trustedBaseline(root, g.File)
+			if trustedErr != nil {
+				return fmt.Errorf("version %s is frozen, and %s has %w", version, g.File, trustedErr)
+			}
+			if trusted == nil {
+				return g.write(root)
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("version %s is frozen, and the baseline cannot be compared: %w", version, err)
 		}
@@ -140,6 +152,10 @@ func (g Guard) record(root, version string, freeze Freeze) error {
 			return err
 		}
 	}
+	return g.write(root)
+}
+
+func (g Guard) write(root string) error {
 	return os.WriteFile(filepath.Join(root, g.File), g.Current, 0o600)
 }
 

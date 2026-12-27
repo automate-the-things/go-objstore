@@ -69,7 +69,7 @@ func trustedBaseline(root, file string) (content []byte, commit string, err erro
 // freeze they do, so a workflow that runs them has it by then.
 func checkNotReopened(root, version string, freeze Freeze) error {
 	if _, err := git(root, "rev-parse", "--verify", "--quiet", trustedRef+"^{commit}"); err != nil {
-		return nil //nolint:nilerr // see above
+		return nil
 	}
 	content, commit, err := trustedBaseline(root, versionFile)
 	if err != nil {

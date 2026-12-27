@@ -82,6 +82,33 @@ func TestTrustedBaseline(t *testing.T) {
 	}
 
 	same := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	t.Run("the first baseline of a new surface", func(t *testing.T) {
+		root := guardTree(t, "1.0.0", GoAPIFile, nil)
+		if err := same.Run(root, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFile(t, filepath.Join(root, GoAPIFile)); got != run {
+			t.Errorf("the baseline is %q, want %q", got, run)
+		}
+		if err := same.Run(root, false); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Run("a deleted baseline is not a new surface", func(t *testing.T) {
+		for _, committed := range []bool{false, true} {
+			root := guardTree(t, "1.0.0", GoAPIFile, []byte(run+stop))
+			if err := os.Remove(filepath.Join(root, GoAPIFile)); err != nil {
+				t.Fatal(err)
+			}
+			if committed {
+				commitAll(t, root, false)
+			}
+			wantErr(t, same.Run(root, true), "cannot be compared")
+			if _, err := os.Stat(filepath.Join(root, GoAPIFile)); !os.IsNotExist(err) {
+				t.Errorf("the refused update wrote the baseline: %v", err)
+			}
+		}
+	})
 	t.Run("a commit of the branch is not trusted", func(t *testing.T) {
 		root := guardTree(t, "1.0.0", GoAPIFile, []byte(run+stop))
 		writeFile(t, filepath.Join(root, GoAPIFile), run)
