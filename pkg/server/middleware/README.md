@@ -1,229 +1,125 @@
 # Server Middleware
 
-This package provides comprehensive middleware systems for both REST (Gin) and gRPC servers in the go-objstore project.
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
-## Features
+Package `middleware` holds the request handling that the servers in `pkg/server/*` share: rate limiting, request IDs and security headers. The servers turn each part on from their own options; an application needs this package for the configuration types and to read the request ID.
 
-### 1. Rate Limiting (`ratelimit.go`)
+## Rate limiting (`ratelimit.go`, `http.go`)
 
-Rate limiting middleware to protect your APIs from abuse and ensure fair resource usage.
+`NewRateLimiter(config, logger)` returns a token-bucket `RateLimiter` (`golang.org/x/time/rate`). Rate limiting is off by default in every server.
 
-**Features:**
-- Configurable requests per second and burst limits
-- Per-IP or global rate limiting
-- Proper HTTP 429 / gRPC ResourceExhausted error responses
-- Uses `golang.org/x/time/rate` for token bucket algorithm
+| `RateLimitConfig` field | Default | Meaning |
+|---|---|---|
+| `RequestsPerSecond` | 100 | Requests allowed per second |
+| `Burst` | 200 | Largest burst; 0 refuses every request |
+| `PerIP` | `false` | `true` gives each client address its own limit, `false` is one limit for all clients |
 
-**Usage (REST):**
+The defaults are `DefaultRateLimitConfig()`. A configuration you build yourself is used as it is: a field left at 0 is 0, not the default.
+
+| Method | Use |
+|---|---|
+| `GinMiddleware()` | REST. The client address is gin's `ClientIP()`, which reads forwarding headers only from the proxies in `restserver.ServerConfig.TrustedProxies` (default: none). |
+| `HTTPMiddleware(next)` | QUIC and MCP over HTTP. The client address is the peer address. |
+| `UnaryInterceptor()`, `StreamInterceptor()` | gRPC. The client address is the peer address. A stream counts as one request. |
+| `AllowKey(key)` | Any other transport; the caller chooses the key. |
+| `Stop()` | Ends the goroutine that removes the limits of clients idle for 5 minutes. The servers call it at shutdown. |
+
+`RateLimitMiddleware`, `RateLimitUnaryInterceptor` and `RateLimitStreamInterceptor` are deprecated. They give no way to call `Stop`.
+
+A refused request gets:
+
+| Transport | Answer |
+|---|---|
+| REST | `429`, JSON body `{"error", "message"}` |
+| QUIC, MCP over HTTP | `429`, plain text body |
+| gRPC | `ResourceExhausted` |
+
+The HTTP answers carry `Retry-After: 1`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
+
+## Request IDs (`requestid.go`, `http.go`)
+
+Every request gets an ID, 32 hexadecimal characters from `crypto/rand`. A client may send its own in the `X-Request-ID` header (`x-request-id` metadata on gRPC). It is kept when it has 1 to 128 characters from `A-Z a-z 0-9 . _ -`; any other value is replaced with a new ID. The answer carries the ID in the same header.
+
+| Function | Use |
+|---|---|
+| `RequestIDMiddleware()` | REST |
+| `RequestIDHTTPMiddleware(next)` | QUIC and MCP over HTTP |
+| `RequestIDUnaryInterceptor()`, `RequestIDStreamInterceptor()` | gRPC |
+| `EnsureRequestID(ctx)` | Transports without headers: returns the context with an ID, and the ID |
+| `GetRequestIDFromGinContext(c)`, `GetRequestIDFromContext(ctx)` | Read the ID; an empty string when there is none |
+
+`restserver.DefaultServerConfig()` and `grpcserver.DefaultServerOptions()` turn request IDs on.
+
+## Security headers (`security.go`)
+
+`SecurityHeadersMiddleware(config)` sets these headers on REST answers. An empty field sends no header. A `nil` configuration means `DefaultSecurityHeadersConfig()`; in a configuration you build yourself, a field you leave out is empty, so start from the defaults.
+
+| `SecurityHeadersConfig` field | Header | Default |
+|---|---|---|
+| `XContentTypeOptions` | `X-Content-Type-Options` | `nosniff` |
+| `XFrameOptions` | `X-Frame-Options` | `DENY` |
+| `XXSSProtection` | `X-XSS-Protection` | `1; mode=block` |
+| `ContentSecurityPolicy` | `Content-Security-Policy` | `default-src 'self'` |
+| `ReferrerPolicy` | `Referrer-Policy` | `strict-origin-when-cross-origin` |
+| `PermissionsPolicy` | `Permissions-Policy` | empty |
+| `EnableHSTS` | `Strict-Transport-Security` | `false` |
+| `HSTSMaxAge`, `HSTSIncludeSubdomains`, `HSTSPreload` | parts of `Strict-Transport-Security` | 31536000, `true`, `false` |
+
+`Strict-Transport-Security` is sent only when `EnableHSTS` is set and the request came over TLS to this server.
+
+## Order
+
+| Step | REST | gRPC |
+|---|---|---|
+| 1 | Recovery | Recovery |
+| 2 | Error handling | Request ID, if enabled |
+| 3 | Metrics | Rate limit, if enabled |
+| 4 | Request ID, if enabled | Audit, if enabled |
+| 5 | Rate limit, if enabled | Authentication |
+| 6 | Security headers, if enabled | Authorization |
+| 7 | CORS, if enabled | Logging, if enabled |
+| 8 | Audit, if enabled | Metrics, if enabled |
+| 9 | Authentication | Custom interceptors |
+| 10 | Authorization | |
+| 11 | Logging, if enabled | |
+| 12 | Request size limit, if set | |
+
+## Configuration
+
+Initialize the `pkg/objstore` facade first; see [Servers: Engineering](../../../docs/servers/engineering.md#embedding).
+
 ```go
-import "github.com/jeremyhahn/go-objstore/pkg/server/middleware"
+import (
+    grpcserver "github.com/jeremyhahn/go-objstore/pkg/server/grpc"
+    "github.com/jeremyhahn/go-objstore/pkg/server/middleware"
+    restserver "github.com/jeremyhahn/go-objstore/pkg/server/rest"
+)
 
-config := &middleware.RateLimitConfig{
+limit := &middleware.RateLimitConfig{
     RequestsPerSecond: 100,
     Burst:             200,
-    PerIP:             true, // Enable per-IP rate limiting
+    PerIP:             true,
 }
 
-server, _ := rest.NewServer(storage, &rest.ServerConfig{
-    EnableRateLimit: true,
-    RateLimitConfig: config,
-})
-```
+headers := middleware.DefaultSecurityHeadersConfig()
+headers.EnableHSTS = true // sent over TLS only
 
-**Usage (gRPC):**
-```go
-import "github.com/jeremyhahn/go-objstore/pkg/server/middleware"
+config := restserver.DefaultServerConfig()
+config.EnableRateLimit = true
+config.RateLimitConfig = limit
+config.SecurityHeadersConfig = headers
+restServer, err := restserver.NewServer(nil, config)
 
-config := &middleware.RateLimitConfig{
-    RequestsPerSecond: 100,
-    Burst:             200,
-    PerIP:             false, // Global rate limit for gRPC
-}
-
-server, _ := grpc.NewServer(storage,
-    grpc.WithRateLimit(true, config),
+grpcServer, err := grpcserver.NewServer(
+    grpcserver.WithRateLimit(true, limit),
 )
 ```
 
-### 2. Security Headers (`security.go`)
+The server binaries set the rate limit through `rate_limit.*`; see [Servers](../../../docs/servers/README.md#keys). They have no setting for request IDs or security headers.
 
-Adds comprehensive security headers to HTTP responses to protect against common web vulnerabilities.
-
-**Security Headers:**
-- `X-Content-Type-Options: nosniff` - Prevents MIME type sniffing
-- `X-Frame-Options: DENY` - Prevents clickjacking attacks
-- `X-XSS-Protection: 1; mode=block` - Enables browser XSS protection
-- `Content-Security-Policy: default-src 'self'` - Controls resource loading
-- `Strict-Transport-Security` - Forces HTTPS (only when TLS is enabled)
-- `Referrer-Policy` - Controls referrer information
-- `Permissions-Policy` - Controls browser features
-
-**Usage:**
-```go
-import "github.com/jeremyhahn/go-objstore/pkg/server/middleware"
-
-config := &middleware.SecurityHeadersConfig{
-    EnableHSTS:            true,  // Enable only when using TLS
-    HSTSMaxAge:            31536000,
-    HSTSIncludeSubdomains: true,
-    ContentSecurityPolicy: "default-src 'self'; script-src 'self' 'unsafe-inline'",
-    XFrameOptions:         "SAMEORIGIN",
-}
-
-server, _ := rest.NewServer(storage, &rest.ServerConfig{
-    EnableSecurityHeaders: true,
-    SecurityHeadersConfig: config,
-})
-```
-
-### 3. Request ID Tracking (`requestid.go`)
-
-Generates unique request IDs for request tracing and correlation across services.
-
-**Features:**
-- Automatic generation of unique request IDs
-- X-Request-ID header passthrough support
-- Context propagation for logging and tracing
-- Works with both REST and gRPC
-
-**Usage (REST):**
-```go
-server, _ := rest.NewServer(storage, &rest.ServerConfig{
-    EnableRequestID: true, // Enabled by default
-})
-
-// In your handler, retrieve the request ID:
-requestID := middleware.GetRequestIDFromGinContext(c)
-```
-
-**Usage (gRPC):**
-```go
-server, _ := grpc.NewServer(storage,
-    grpc.WithRequestID(true), // Enabled by default
-)
-
-// In your handler, retrieve the request ID:
-requestID := middleware.GetRequestIDFromContext(ctx)
-```
-
-## Middleware Execution Order
-
-### REST (Gin)
-1. Recovery (always enabled)
-2. Error Handling (always enabled)
-3. **Request ID** (tracks all requests)
-4. **Rate Limiting** (protects against abuse)
-5. **Security Headers** (adds security headers)
-6. CORS (if enabled)
-7. Authentication (always enabled)
-8. Logging (if enabled)
-9. Request Size Limit (if configured)
-
-### gRPC
-1. Recovery (always enabled)
-2. **Request ID** (tracks all requests)
-3. **Rate Limiting** (protects against abuse)
-4. Authentication (always enabled)
-5. Logging (if enabled)
-6. Metrics (if enabled)
-7. Custom interceptors
-
-## Configuration Examples
-
-### Complete REST Server Configuration
-```go
-server, err := rest.NewServer(storage, &rest.ServerConfig{
-    Host:                  "0.0.0.0",
-    Port:                  8080,
-    EnableCORS:            true,
-    EnableLogging:         true,
-    EnableRequestID:       true,
-    EnableRateLimit:       true,
-    RateLimitConfig: &middleware.RateLimitConfig{
-        RequestsPerSecond: 100,
-        Burst:             200,
-        PerIP:             true,
-    },
-    EnableSecurityHeaders: true,
-    SecurityHeadersConfig: &middleware.SecurityHeadersConfig{
-        EnableHSTS:            true,
-        HSTSMaxAge:            31536000,
-        ContentSecurityPolicy: "default-src 'self'",
-        XFrameOptions:         "DENY",
-    },
-    MaxRequestSize: 100 * 1024 * 1024, // 100MB
-    Logger:         adapters.NewDefaultLogger(),
-    Authenticator:  adapters.NewNoOpAuthenticator(),
-})
-```
-
-### Complete gRPC Server Configuration
-```go
-server, err := grpc.NewServer(storage,
-    grpc.WithAddress(":50051"),
-    grpc.WithRequestID(true),
-    grpc.WithRateLimit(true, &middleware.RateLimitConfig{
-        RequestsPerSecond: 100,
-        Burst:             200,
-    }),
-    grpc.WithLogging(true),
-    grpc.WithMetrics(true),
-)
-```
-
-## Testing
-
-All middleware includes comprehensive unit tests with high coverage:
+## Tests
 
 ```bash
-go test ./pkg/server/middleware/... -v -cover
+go test ./pkg/server/middleware/...
 ```
-
-Current test coverage: **96.2%**
-
-## Default Configurations
-
-### Rate Limiting Defaults
-- Requests per second: 100
-- Burst: 200
-- Per-IP: false (global rate limit)
-
-### Security Headers Defaults
-- HSTS: Disabled (enable only with TLS)
-- HSTS Max Age: 31536000 (1 year)
-- CSP: "default-src 'self'"
-- X-Frame-Options: "DENY"
-- X-Content-Type-Options: "nosniff"
-- X-XSS-Protection: "1; mode=block"
-- Referrer-Policy: "strict-origin-when-cross-origin"
-
-### Request ID
-- Enabled by default
-- Uses cryptographically secure random generation
-- 32-character hexadecimal ID format
-
-## Performance Considerations
-
-- Rate limiting uses in-memory token buckets (efficient and fast)
-- Per-IP rate limiting creates limiters on-demand with concurrent access protection
-- Request ID generation uses crypto/rand for security
-- Security headers are static and add minimal overhead
-- All middleware is designed for high-performance production use
-
-## Thread Safety
-
-All middleware implementations are thread-safe:
-- Rate limiting uses sync.RWMutex for concurrent access to per-IP limiters
-- Request ID generation uses crypto/rand which is thread-safe
-- Security headers are stateless
-
-## Error Handling
-
-### Rate Limiting
-- REST: Returns HTTP 429 (Too Many Requests) with Retry-After header
-- gRPC: Returns ResourceExhausted status code
-
-### Request ID
-- Gracefully handles missing request IDs
-- Supports passthrough of existing X-Request-ID headers
-- Works with both incoming and outgoing contexts
