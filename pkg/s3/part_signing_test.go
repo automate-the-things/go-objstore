@@ -23,6 +23,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -106,49 +108,101 @@ func TestS3_PartHash_StopsOnCancel(t *testing.T) {
 	}
 }
 
-// AWS_REQUEST_CHECKSUM_CALCULATION is about the CRC: a part of an explicit upload
-// has its Content-MD5 with every value, and never a CRC.
-func TestS3_UploadPart_ContentMD5WithChecksumSetting(t *testing.T) {
-	payload := []byte("a seekable part")
-	want := ""
-	if !fips140.Enabled() {
-		sum := md5.Sum(payload)
-		want = base64.StdEncoding.EncodeToString(sum[:])
+// contentMD5 is the Content-MD5 of a signed part. FIPS 140 mode has no MD5.
+func contentMD5(payload []byte) string {
+	if fips140.Enabled() {
+		return ""
 	}
-	for _, setting := range []string{"", "when_supported", "when_required"} {
-		for _, tt := range multipartEndpoints {
-			t.Run(tt.name+" "+setting, func(t *testing.T) {
-				// checksumBackend clears the variable, so the client is built here.
-				t.Setenv("AWS_REQUEST_CHECKSUM_CALCULATION", setting)
-				settings := map[string]string{"bucket": "test-bucket", "region": "us-east-1", "endpoint": tt.endpoint}
-				creds := common.Credentials{Key: credHandle(t, "AKIAEXAMPLE"), Secret: credHandle(t, "example-secret-access-key")}
-				s := New().(*S3)
-				if err := s.Configure(settings, creds); err != nil {
-					t.Fatalf("Configure: %v", err)
-				}
-				if got := sendsChecksum(s.svc.(*s3.Client).Options()); got != (tt.sum && setting != "when_required") {
-					t.Fatalf("the client sends a CRC: %v", got)
-				}
-				sent := &uploadTransport{}
-				s.svc = s3.New(s.svc.(*s3.Client).Options(), func(o *s3.Options) {
-					o.HTTPClient = &http.Client{Transport: sent}
-				})
-				if _, err := s.UploadPart(context.Background(), "key", "upload-1", 1, bytes.NewReader(payload), int64(len(payload))); err != nil {
-					t.Fatalf("UploadPart: %v", err)
-				}
-				if len(sent.parts) != 1 {
-					t.Fatalf("parts = %d, want 1", len(sent.parts))
-				}
-				part := sent.parts[0]
-				checkSignedPart(t, part, payload, false)
-				if got := part.header.Get("Content-Md5"); got != want {
-					t.Errorf("Content-MD5 = %q, want %q", got, want)
-				}
-				if auth := part.header.Get("Authorization"); want != "" && !strings.Contains(auth, "content-md5") {
-					t.Errorf("the Content-MD5 is not signed: %q", auth)
-				}
+	sum := md5.Sum(payload)
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// sharedChecksumSetting writes an SDK configuration file that sets the checksum
+// calculation to value, and makes the SDK read it.
+func sharedChecksumSetting(t *testing.T, value string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte("[default]\nrequest_checksum_calculation = "+value+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AWS_CONFIG_FILE", path)
+}
+
+// A seekable part of an explicit upload never has a CRC. On AWS it has a
+// Content-MD5 with every checksum setting, on another endpoint only when the
+// setting asks for checksums, and in a directory bucket never.
+func TestS3_UploadPart_ContentMD5(t *testing.T) {
+	const (
+		custom    = "https://s3.example.org:9000"
+		supported = "when_supported"
+		required  = "when_required"
+		directory = "name--use1-az4--x-s3"
+	)
+	payload := []byte("a seekable part")
+	tests := []struct {
+		name                         string
+		bucket, endpoint, env, share string
+		policy, md5                  bool // the client sends checksums; the part has a Content-MD5
+	}{
+		{name: "AWS", policy: true, md5: true},
+		{name: "AWS when_supported", env: supported, policy: true, md5: true},
+		{name: "AWS when_required", env: required, md5: true},
+		{name: "custom", endpoint: custom},
+		{name: "custom when_required", endpoint: custom, env: required},
+		{name: "custom when_supported", endpoint: custom, env: supported, policy: true, md5: true},
+		{name: "custom when_supported in the file", endpoint: custom, share: supported, policy: true, md5: true},
+		{name: "custom, the environment comes before the file", endpoint: custom, env: required, share: supported},
+		{name: "directory bucket", bucket: directory, policy: true},
+		{name: "directory bucket when_required", bucket: directory, env: required},
+		{name: "directory bucket access point", bucket: "point--use1-az4--xa-s3", policy: true},
+		{name: "directory bucket name on a custom endpoint", bucket: directory, endpoint: custom, env: supported, policy: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// checksumBackend clears the variable, so the client is built here.
+			t.Setenv("AWS_REQUEST_CHECKSUM_CALCULATION", tt.env)
+			if tt.share != "" {
+				sharedChecksumSetting(t, tt.share)
+			}
+			bucket := tt.bucket
+			if bucket == "" {
+				bucket = "test-bucket"
+			}
+			settings := map[string]string{"bucket": bucket, "region": "us-east-1", "endpoint": tt.endpoint}
+			creds := common.Credentials{Key: credHandle(t, "AKIAEXAMPLE"), Secret: credHandle(t, "example-secret-access-key")}
+			s := New().(*S3)
+			if err := s.Configure(settings, creds); err != nil {
+				t.Fatalf("Configure: %v", err)
+			}
+			if got := sendsChecksum(s.svc.(*s3.Client).Options()); got != tt.policy {
+				t.Errorf("the client sends checksums: %v, want %v", got, tt.policy)
+			}
+			sent := &uploadTransport{}
+			s.svc = s3.New(s.svc.(*s3.Client).Options(), func(o *s3.Options) {
+				o.HTTPClient = &http.Client{Transport: sent}
+				o.RetryMaxAttempts = 1
+				// The session of a directory bucket is a request of its own.
+				o.DisableS3ExpressSessionAuth = aws.Bool(true)
 			})
-		}
+			if _, err := s.UploadPart(context.Background(), "key", "upload-1", 1, bytes.NewReader(payload), int64(len(payload))); err != nil {
+				t.Fatalf("UploadPart: %v", err)
+			}
+			if len(sent.parts) != 1 {
+				t.Fatalf("parts = %d, want 1", len(sent.parts))
+			}
+			part := sent.parts[0]
+			checkSignedPart(t, part, payload, false)
+			want := ""
+			if tt.md5 {
+				want = contentMD5(payload)
+			}
+			if got := part.header.Get("Content-Md5"); got != want {
+				t.Errorf("Content-MD5 = %q, want %q", got, want)
+			}
+			if auth := part.header.Get("Authorization"); want != "" && !strings.Contains(auth, "content-md5") {
+				t.Errorf("the Content-MD5 is not signed: %q", auth)
+			}
+		})
 	}
 }
 

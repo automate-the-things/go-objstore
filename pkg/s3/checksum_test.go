@@ -18,8 +18,6 @@ package s3
 import (
 	"bytes"
 	"context"
-	"crypto/fips140"
-	"crypto/md5"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -216,6 +214,36 @@ func TestS3_Put_SendsChecksumOnAWS(t *testing.T) {
 	}
 }
 
+// A custom endpoint gets the CRC of a Put when the SDK configuration asks for
+// checksums by name.
+func TestS3_Put_ChecksumSettingOnCustomEndpoint(t *testing.T) {
+	for setting, want := range map[string]string{"when_supported": "x-amz-checksum-crc32", "when_required": ""} {
+		t.Run(setting, func(t *testing.T) {
+			t.Setenv("AWS_REQUEST_CHECKSUM_CALCULATION", setting)
+			s := New().(*S3)
+			settings := map[string]string{"bucket": "test-bucket", "region": "us-east-1", "endpoint": "https://s3.example.org:9000"}
+			creds := common.Credentials{Key: credHandle(t, "AKIAEXAMPLE"), Secret: credHandle(t, "example-secret-access-key")}
+			if err := s.Configure(settings, creds); err != nil {
+				t.Fatalf("Configure: %v", err)
+			}
+			transport := &recordingTransport{}
+			s.svc = s3.New(s.svc.(*s3.Client).Options(), func(o *s3.Options) {
+				o.HTTPClient = &http.Client{Transport: transport}
+				o.RetryMaxAttempts = 1
+			})
+			if err := s.Put("key", bytes.NewReader([]byte("payload"))); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			if len(transport.headers) != 1 {
+				t.Fatalf("requests = %d, want 1", len(transport.headers))
+			}
+			if got := transport.headers[0].Get("X-Amz-Trailer"); got != want {
+				t.Errorf("X-Amz-Trailer = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // sentRequest is one request of a multipart upload.
 type sentRequest struct {
 	header http.Header
@@ -393,12 +421,11 @@ func TestS3_ExplicitMultipart_Checksum(t *testing.T) {
 			}
 			for i, p := range payloads {
 				checkSignedPart(t, sent.parts[i], p, false)
-				// A bucket with an Object Lock retention wants one of the two.
-				// FIPS 140 mode has no MD5.
+				// A bucket on AWS with an Object Lock retention wants one of the
+				// two. Another endpoint gets neither.
 				want := ""
-				if !fips140.Enabled() {
-					sum := md5.Sum(p)
-					want = base64.StdEncoding.EncodeToString(sum[:])
+				if tt.sum {
+					want = contentMD5(p)
 				}
 				if got := sent.parts[i].header.Get("Content-Md5"); got != want {
 					t.Errorf("Content-MD5 = %q, want %q", got, want)

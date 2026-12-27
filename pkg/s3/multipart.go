@@ -261,17 +261,20 @@ func withoutChecksum(o *s3.Options) {
 	o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 }
 
-// signedPart is signedPayload for a part of an explicit upload. The part has a
-// Content-MD5 on every endpoint and under every checksum policy: a bucket with
-// an Object Lock retention refuses a part that has neither that nor a checksum,
-// and Content-MD5 is older than the checksums the policy is about.
+// signedPart is signedPayload for a part of an explicit upload. A bucket with an
+// Object Lock retention refuses a part that has neither a checksum nor a
+// Content-MD5, so the part has a Content-MD5 on AWS under every checksum policy.
+// Another endpoint gets one only under a policy that sends checksums: its API
+// requires none for a part. A directory bucket takes no Content-MD5, see
+// UploadPart.
 //
 // FIPS 140 mode does not allow MD5, so there the part has neither, and a bucket
 // with an Object Lock retention refuses it. A checksum cannot take its place: S3
 // refuses one on a part whose upload names no algorithm, see withoutChecksum.
 func signedPart(o *s3.Options) {
+	withMD5 := isAWSEndpoint(aws.ToString(o.BaseEndpoint)) || sendsChecksum(*o)
 	withoutChecksum(o)
-	signPayload(o, !fips140.Enabled())
+	signPayload(o, withMD5 && !fips140.Enabled())
 }
 
 // nameChecksum names on the create of an automatic upload the checksum that its
@@ -1062,6 +1065,9 @@ func (s *S3) UploadPart(ctx context.Context, key, uploadID string, partNumber in
 	body, sized, opts, err := partBody(data, size)
 	if err != nil {
 		return common.PartInfo{}, err
+	}
+	if _, ok := body.(*sizedSeeker); ok && isDirectoryBucket(s.bucket) {
+		opts = []func(*s3.Options){withoutChecksum, signedPayload}
 	}
 	out, err := s.svc.UploadPart(ctx, &s3.UploadPartInput{
 		Bucket:        aws.String(s.bucket),
