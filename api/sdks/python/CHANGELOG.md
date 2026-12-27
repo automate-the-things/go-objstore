@@ -8,7 +8,8 @@
 ## 0.1.0 (2025-11-23)
 
 - Initial release
-- REST, gRPC, and QUIC/HTTP3 support
+- REST and gRPC support
+- `QuicClient` class, which sends HTTP/2 over TCP and not HTTP/3
 - Comprehensive test suite
 - Full API coverage
 - Streaming support
