@@ -129,7 +129,8 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 // returns an error that wraps common.ErrKeyNotFound, a missing bucket one that
 // wraps common.ErrBucketNotFound. The object keeps its storage class and its
 // encryption; encryption that cannot be repeated is refused with an error that
-// wraps common.ErrNotSupported. An object that another writer replaces in the
+// wraps common.ErrNotSupported. It also keeps its legal hold and its retention;
+// when these cannot be read the update fails. An object that another writer replaces in the
 // meantime is kept, and the update returns ErrObjectChanged.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	input := &s3.CopyObjectInput{
@@ -168,14 +169,21 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 	// CopyObject takes sources up to 5 GiB; Put stores larger seekable
 	// bodies as multipart uploads, so those are copied part by part.
 	if head != nil {
-		if size := aws.ToInt64(head.ContentLength); size > maxCopyObjectSize {
-			return s.copyMultipart(ctx, input, size, head.ETag)
+		if aws.ToInt64(head.ContentLength) > maxCopyObjectSize {
+			return s.copyMultipart(ctx, input, head)
 		}
 		if err := copyEncryption(input, head); err != nil {
 			return err
 		}
-		// The class and the encryption above belong to this version of the
-		// object, so a copy of another version is refused.
+		// The copy is a new version, which has only the protection that the
+		// request names.
+		lock, err := s.objectLock(ctx, input.Bucket, input.Key, head, time.Now())
+		if err != nil {
+			return err
+		}
+		input.ObjectLockMode, input.ObjectLockRetainUntilDate, input.ObjectLockLegalHoldStatus = lock.mode, lock.until, lock.hold
+		// The class, the encryption and the lock belong to this version of the
+		// object, so a copy of another one is refused.
 		if aws.ToString(head.ETag) != "" {
 			input.CopySourceIfMatch = head.ETag
 		}
