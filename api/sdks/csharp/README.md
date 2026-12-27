@@ -282,6 +282,8 @@ var status = await client.GetReplicationStatusAsync("replicate-to-backup");
 Console.WriteLine($"Synced: {status?.TotalObjectsSynced}, Errors: {status?.TotalErrors}");
 ```
 
+The server refuses credentials in `SourceSettings` and `DestinationSettings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
+
 The server binaries do not run replication on `CheckIntervalSeconds`, or lifecycle policies on a schedule. Call `TriggerReplicationAsync` and `ApplyPoliciesAsync`.
 
 ### Archive Objects
@@ -300,6 +302,8 @@ var archived = await client.ArchiveAsync(
     }
 );
 ```
+
+The server must be built with the `glacier` or `azurearchive` build tag to use that type. It refuses a `local` destination unless `archive.allow_client_local_destinations` is true.
 
 ### Metadata Operations
 
@@ -323,6 +327,8 @@ var updatedMetadata = new ObjectMetadata
 };
 await client.UpdateMetadataAsync("documents/config.json", updatedMetadata);
 ```
+
+Over the Unix socket, `GetMetadataAsync` returns only the content type, the content encoding and the custom metadata.
 
 ### Health Checks
 
