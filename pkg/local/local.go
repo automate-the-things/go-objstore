@@ -663,8 +663,6 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 // when the store encrypts at rest. Closing the reader closes the file; after
 // an error the caller closes it.
 func (l *Local) objectReader(ctx context.Context, key string, file fs.File) (io.ReadCloser, error) {
-	path := filepath.Join(l.path, rootName(key))
-
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
 	if l.atRestEncrypterFactory != nil {
@@ -674,8 +672,38 @@ func (l *Local) objectReader(ctx context.Context, key string, file fs.File) (io.
 			return nil, fmt.Errorf("failed to get encrypter: %w", err)
 		}
 	}
+	return l.decryptedReader(ctx, key, file, encrypter)
+}
 
-	// Decrypt data if encrypter is available
+// revisionReader is objectReader for a file whose metadata is known: it decrypts
+// with the key the metadata records, not with the current one of the store. The
+// error wraps errAtRestKey when the store does not have that key, since the file
+// is not the content of the object then.
+func (l *Local) revisionReader(ctx context.Context, key string, file fs.File, metadata *common.Metadata) (io.ReadCloser, error) {
+	keyID, encrypted := metadata.Custom[atRestKeyID]
+	if _, named := metadata.Custom[atRestAlgorithm]; !encrypted && !named {
+		return l.objectReader(ctx, key, file)
+	}
+	if l.atRestEncrypterFactory == nil {
+		return nil, fmt.Errorf("%w: %s: key %q, and the store has no encryption at rest", errAtRestKey, key, keyID)
+	}
+	encrypter, err := l.atRestEncrypterFactory.GetEncrypter(keyID)
+	if err != nil {
+		// The cause is in the message only: a key store's
+		// common.ErrKeyNotFound says nothing about the object.
+		return nil, fmt.Errorf("%w: %s: key %q: %v", errAtRestKey, key, keyID, err)
+	}
+	if encrypter == nil || encrypter.KeyID() != keyID {
+		return nil, fmt.Errorf("%w: %s: key %q, and the store got another", errAtRestKey, key, keyID)
+	}
+	return l.decryptedReader(ctx, key, file, encrypter)
+}
+
+// decryptedReader returns the content of key from its open data file, decrypted
+// by encrypter unless that is nil.
+func (l *Local) decryptedReader(ctx context.Context, key string, file fs.File, encrypter common.Encrypter) (io.ReadCloser, error) {
+	path := filepath.Join(l.path, rootName(key))
+
 	if encrypter != nil {
 		decryptedData, err := encrypter.Decrypt(ctx, file)
 		if err != nil {
@@ -1239,7 +1267,8 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 // Archive copies an object with its metadata to another backend for archival.
 // The source stays, and the copy is not read back. A destination that takes no
 // metadata gets the bytes alone, but no object with an encryption key ID: that
-// ID is needed to decrypt the copy.
+// ID is needed to decrypt the copy. An object encrypted at rest with a key this
+// store does not have is refused.
 //
 // The archive lock is held until the destination has returned, so the copy
 // cannot end after a later archive of the key. When another archive keeps it
@@ -1276,11 +1305,12 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 		return fmt.Errorf("%w: %s: destination %T has no call that stores metadata",
 			errArchiveMetadata, key, destination)
 	}
-	reader, err := l.objectReader(ctx, key, keptOpen{file})
+	reader, err := l.revisionReader(ctx, key, keptOpen{file}, metadata)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = reader.Close() }()
+	metadata = archivedMetadata(metadata)
 	if writes {
 		return writer.PutWithMetadata(ctx, key, reader, metadata)
 	}
@@ -1295,8 +1325,8 @@ func lockCannotBeHad(err error) bool {
 	return errors.Is(err, common.ErrNotSupported) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
 }
 
-// openToArchive opens the data file of key and returns the metadata its copy
-// is archived with. Both are taken under the key's lock and the exclusive store
+// openToArchive opens the data file of key and returns its metadata, with the
+// at-rest entries that tell how to read the file. Both are taken under the key's lock and the exclusive store
 // lock, so no write lands in between and lends its key ID to other data. A
 // store that cannot have the store lock, because of its platform or because it
 // is read-only, is read without it.
@@ -1329,7 +1359,7 @@ func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *commo
 		_ = file.Close()
 		return nil, nil, &sidecarError{err: err}
 	}
-	return file, archivedMetadata(metadata), nil
+	return file, metadata, nil
 }
 
 // AddPolicy adds a new lifecycle policy.
