@@ -149,7 +149,9 @@ func TestArchive_NameTellsWhichKeysFold(t *testing.T) {
 		longKey(longest):               "plain",
 		"logs/App.log":                 "folded",
 		"logs/\u65e5\u8a8c":            "folded",
-		"logs/a:b":                     "folded",
+		"logs/a:b":                     "plain",
+		"logs/a:":                      "folded",
+		"logs/a::$data":                "folded",
 		"logs/progra~1":                "folded",
 		"logs/a.":                      "folded",
 		"logs /a":                      "folded",
@@ -173,7 +175,7 @@ func TestArchive_NameTellsWhichKeysFold(t *testing.T) {
 		}
 		names[foldName(got)] = key
 	}
-	if len(names) != 14 {
-		t.Errorf("14 keys have %d names after folding: %q", len(names), slices.Collect(maps.Values(names)))
+	if len(names) != 16 {
+		t.Errorf("16 keys have %d names after folding: %q", len(names), slices.Collect(maps.Values(names)))
 	}
 }
