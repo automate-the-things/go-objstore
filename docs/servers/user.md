@@ -1,6 +1,6 @@
 # Servers: User Guide
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How to install, configure and run the server binaries. Every key, flag and environment variable is in [README.md](README.md).
@@ -60,6 +60,8 @@ objstore-server -config /etc/objstore/objstore.yaml
 
 [`packaging/systemd/objstore-server.service`](../../packaging/systemd/objstore-server.service) runs the server as the unprivileged `objstore` user with a read-only file system except its storage root. Its header lists the install commands. The configuration template is [`configs/objstore-server.yaml.example`](../../configs/objstore-server.yaml.example). Keep `path` inside the unit's `ReadWritePaths=`. The unit sets `OBJSTORE_UNIX_SOCKET`, which overrides `unix.socket` in the file.
 
+The unit restarts the server only after a failure exit status. When a listener fails, for example because its port is in use, the server logs the error and exits with status 0, so systemd does not restart it. Check the log and start the unit again.
+
 ## Container
 
 The root `Dockerfile` builds an image with `/app/objstore-server` and `/app/objstore`, run as user ID 1000. `BUILD_BACKENDS` is `all` (default) or `local`.
@@ -87,5 +89,8 @@ REST serves Prometheus metrics at `GET /metrics`; they need authorization unless
 | Server exits at startup naming a key | Unknown or mistyped key in the file, or a value out of range. Fix the named key. |
 | Server exits naming a missing file | `-config` or `OBJSTORE_CONFIG` names a file that does not exist. |
 | Server stops with TLS set | The certificate and key must both be given and loadable. There is no plaintext fallback. |
+| Server stops with status 0 and `Server error` in the log | A listener could not start or failed, often because the address is in use. Free the address or change it. |
+| REST answers `413` | The request body is over 100 MiB. See [Limits](README.md#limits). |
+| A long transfer is cut off | It took longer than the transport's time limit. See [Limits](README.md#limits). |
 | A flag seems ignored | A flag overrides lower layers only when passed on the command line. Check the flag name against `-h`. |
 | Server exits with a missing bucket or account name | The server binaries cannot configure a cloud backend. Embed the server package instead. |
