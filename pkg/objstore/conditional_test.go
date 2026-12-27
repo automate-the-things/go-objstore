@@ -132,6 +132,32 @@ func TestPutIfAbsentRefusedByBackend(t *testing.T) {
 	}
 }
 
+// resettingStore resets the facade during a create, which it then refuses.
+type resettingStore struct{ refusingStore }
+
+func (s resettingStore) PutIfAbsent(ctx context.Context, key string, data io.Reader, md *common.Metadata) error {
+	objstore.Reset()
+	return s.refusingStore.PutIfAbsent(ctx, key, data, md)
+}
+
+// TestPutIfAbsentRefusedAfterReset: the message names the backend that got the
+// create, also when the facade was reset in the meantime.
+func TestPutIfAbsentRefusedAfterReset(t *testing.T) {
+	for _, ref := range []string{"key", "main:key"} {
+		t.Run(ref, func(t *testing.T) {
+			servertest.InitFacade(t, map[string]common.Storage{
+				"main": resettingStore{refusingStore{err: common.ErrNotSupported}},
+			})
+			err := objstore.PutIfAbsent(context.Background(), ref, strings.NewReader("body"), nil)
+			if !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			} else if !strings.Contains(err.Error(), "backend main:") {
+				t.Errorf("err = %v, want the backend's name in it", err)
+			}
+		})
+	}
+}
+
 func TestPutIfAbsentTwoBackendNamesOneDirectory(t *testing.T) {
 	dir := t.TempDir()
 	first, second := servertest.NewLocal(t, dir), servertest.NewLocal(t, dir)

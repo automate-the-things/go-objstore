@@ -273,40 +273,43 @@ func parseKeyReference(keyRef string) (backend, key string) {
 	return "", keyRef
 }
 
-// backendName returns the name of the backend keyRef resolves to, for messages.
-func backendName(keyRef string) string {
-	if backend, _ := parseKeyReference(keyRef); backend != "" {
-		return backend
-	}
-	facade.mu.RLock()
-	defer facade.mu.RUnlock()
-	return facade.defaultBackend
-}
-
 // getStorageForKey determines which storage backend to use for a given key reference
 func getStorageForKey(keyRef string) (common.Storage, string, error) {
-	if !IsInitialized() {
-		return nil, "", ErrNotInitialized
+	storage, _, key, err := resolveKeyReference(keyRef)
+	return storage, key, err
+}
+
+// resolveKeyReference returns the storage a key reference names, the name of
+// that backend and the key. The storage and the name come from one look at the
+// facade, so they belong together also when Reset runs at the same time.
+func resolveKeyReference(keyRef string) (storage common.Storage, name, key string, err error) {
+	initMu.RLock()
+	f := facade
+	initMu.RUnlock()
+	if f == nil {
+		return nil, "", "", ErrNotInitialized
 	}
 
-	backend, key := parseKeyReference(keyRef)
-
-	var storage common.Storage
-	var err error
-
-	if backend == "" {
-		// Use default backend
-		storage, err = DefaultBackend()
-	} else {
-		// Use specified backend
-		storage, err = Backend(backend)
+	name, key = parseKeyReference(keyRef)
+	if name != "" {
+		if err := validation.ValidateBackendName(name); err != nil {
+			return nil, "", "", fmt.Errorf("invalid backend name: %w", err)
+		}
 	}
 
-	if err != nil {
-		return nil, "", err
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	if name == "" {
+		name = f.defaultBackend
 	}
-
-	return storage, key, nil
+	if name == "" {
+		return nil, "", "", ErrNoDefaultBackend
+	}
+	storage, ok := f.backends[name]
+	if !ok {
+		return nil, "", "", fmt.Errorf("%w: %s", ErrBackendNotFound, validation.SanitizeForLog(name))
+	}
+	return storage, name, key, nil
 }
 
 // Simplified API - applications use these functions directly
@@ -381,19 +384,19 @@ func PutIfAbsent(ctx context.Context, keyRef string, data io.Reader, metadata *c
 		}
 	}
 
-	storage, key, err := getStorageForKey(keyRef)
+	storage, name, key, err := resolveKeyReference(keyRef)
 	if err != nil {
 		return err
 	}
 
 	putter, ok := storage.(common.ConditionalPutter)
 	if !ok {
-		return fmt.Errorf("%w: backend %s has no atomic create (put if absent)", common.ErrNotSupported, backendName(keyRef))
+		return fmt.Errorf("%w: backend %s has no atomic create (put if absent)", common.ErrNotSupported, name)
 	}
 
 	err = putter.PutIfAbsent(ctx, key, data, metadata)
 	if errors.Is(err, common.ErrNotSupported) {
-		return fmt.Errorf("backend %s: %w", backendName(keyRef), err)
+		return fmt.Errorf("backend %s: %w", name, err)
 	}
 	return err
 }
