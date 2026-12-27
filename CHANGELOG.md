@@ -32,6 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - encryption: the storage of `common.NewEncryptedStorage` is a `common.ConditionalPutter` only when the storage it wraps is one, also with several wrappers; a create that cannot be served is refused before the body is read or encrypted (#238)
 - **Upgrade:** QUIC: the object and metadata routes check a key as the client sent it, before it is cleaned, so `old:name/../item`, `dir/../item` and `a//b` are refused with 400; before, they were served as `item` and `a/b` (#238)
 - REST: a handler from `rest.NewHandler`, mounted without `NewServer`, logs the warning about a put that is refused because the backend has no atomic create; it had no logger (#238)
+- encryption: an encrypted storage around another one records its key ID and algorithm in fields of its own (`encryption_key_id_2`, `encryption_algorithm_2`, and so on outwards); both layers wrote `encryption_key_id`, so the outer ID was lost and an object with two different key IDs could not be read back. Objects with one layer do not change, and older objects with one key ID in both layers stay readable (#238)
 - REST: a `rest.Handler` made without `rest.NewHandler` answers a put with 501 when its backend has no atomic create and the caller may not overwrite; it panicked because it had no logger (#238)
 - facade: `objstore.PutIfAbsent` names the backend that got the create in its `ErrNotSupported` message; it panicked when `objstore.Reset` ran during the create (#238)
 
