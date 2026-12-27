@@ -22,6 +22,16 @@ module ObjectStore
     class UnixClient
       include JsonRpcHelpers
 
+      # Seconds in each unit of a Go duration string.
+      GO_DURATION_UNITS = {
+        "h" => 3600, "m" => 60, "s" => 1, "ms" => 1/1_000r,
+        "us" => 1/1_000_000r, "µs" => 1/1_000_000r, "μs" => 1/1_000_000r,
+        "ns" => 1/1_000_000_000r
+      }.freeze
+      GO_DURATION_PART = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/
+      GO_DURATION = /\A[+-]?(?:#{GO_DURATION_PART})+\z/
+      private_constant :GO_DURATION_UNITS, :GO_DURATION_PART, :GO_DURATION
+
       attr_reader :host, :port, :use_ssl, :timeout
 
       # Initialize a new Unix socket client.
@@ -342,12 +352,17 @@ module ObjectStore
         policy_obj = policy.is_a?(Models::ReplicationPolicy) ? policy : Models::ReplicationPolicy.new(policy)
         params = {
           id: policy_obj.id,
+          source_backend: policy_obj.source_backend || "",
+          source_settings: policy_obj.source_settings || {},
           source_prefix: policy_obj.source_prefix || "",
           destination_type: policy_obj.destination_backend || "",
           destination: policy_obj.destination_settings || {},
-          schedule: "",
-          enabled: policy_obj.enabled || false
+          enabled: policy_obj.enabled || false,
+          replication_mode: policy_obj.replication_mode || "transparent"
         }
+        # The server parses schedule as a Go duration string.
+        interval = policy_obj.check_interval_seconds.to_i
+        params[:schedule] = "#{interval}s" if interval.positive?
 
         rpc_call("add_replication_policy", params) do |result|
           { success: result.fetch("success", true), message: result["message"] }
@@ -595,6 +610,28 @@ module ObjectStore
           content_encoding: meta["content_encoding"],
           custom: meta["custom"] || {}
         )
+      end
+
+      # Parse a replication policy from the Unix wire form. The interval comes
+      # as a Go duration string in "schedule", and a mode other than "opaque"
+      # reads as "transparent".
+      def parse_replication_policy(data)
+        policy = super
+        policy.source_backend = data["source_backend"].to_s
+        policy.check_interval_seconds = go_duration_seconds(data["schedule"])
+        policy.replication_mode = "transparent" unless policy.replication_mode == "opaque"
+        policy
+      end
+
+      # Whole seconds in a Go duration string such as "300s", "5m0s" or
+      # "1h0m0s". A fraction of a second is dropped. A string that is not a Go
+      # duration gives 0.
+      def go_duration_seconds(value)
+        text = value.to_s
+        return 0 unless GO_DURATION.match?(text)
+
+        total = text.scan(GO_DURATION_PART).sum { |number, unit| number.to_r * GO_DURATION_UNITS.fetch(unit) }
+        (text.start_with?("-") ? -total : total).to_i
       end
     end
   end
