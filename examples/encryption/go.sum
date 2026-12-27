@@ -1,5 +1,5 @@
-github.com/jeremyhahn/go-enclave v0.13.0-alpha h1:cbamjel0Hr4x/lkpyOLGK1bXWcsmmf8cBmIOUDNIMSk=
-github.com/jeremyhahn/go-enclave v0.13.0-alpha/go.mod h1:loMqT+rTHb8Kdqr6VpQL+fzR1wk4lot5LaFMyVA9Ln0=
+github.com/jeremyhahn/go-enclave v0.13.25-alpha h1:Z+uIuWn3lPH/m+iB04IjtGRmZYMz8kz6MMgKgSb6bP0=
+github.com/jeremyhahn/go-enclave v0.13.25-alpha/go.mod h1:FZ5Sm8jlmk2t7Nox147G+6mP3qcYjgxNEATZROy9vPQ=
 golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
 golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 google.golang.org/grpc v1.86.0 h1:6fjQ2dP70r1tBE0hu+9JwTqJQFM4DtwWP/nh21yt97k=

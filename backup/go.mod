@@ -10,7 +10,7 @@ replace (
 )
 
 require (
-	github.com/jeremyhahn/go-enclave v0.13.0-alpha // held: the newest alpha that builds on Go 1.27.4, the minimum of docs/SPEC.md; every later one requires Go 1.27.5 (#334)
+	github.com/jeremyhahn/go-enclave v0.13.25-alpha
 	github.com/jeremyhahn/go-objstore v0.9.2-alpha.0.20261224155100-77503322a2cb // held: the commit of main that the Go client SDK requires; replaced by the in-repo module .. here; the release moves this version
 	github.com/jeremyhahn/go-objstore/api/sdks/go v0.9.0-alpha // held: replaced by the in-repo module ../api/sdks/go; its latest is the current main commit
 	golang.org/x/sys v0.51.0
