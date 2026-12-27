@@ -17,7 +17,7 @@ type LifecyclePolicy struct {
 }
 ```
 
-`AddPolicy`, `RemovePolicy` and `GetPolicies` are part of `common.Storage`. An invalid policy is refused with `ErrInvalidPolicy`.
+`AddPolicy`, `RemovePolicy` and `GetPolicies` are part of `common.Storage`. An invalid policy is refused with `ErrInvalidPolicy`. `local`, `memory` and `azure` refuse a policy that was read from a provider rule that holds more than a policy can state, with `ErrProviderOnlyPolicy`.
 
 ## Who enforces a policy
 
@@ -27,7 +27,7 @@ type LifecyclePolicy struct {
 | `memory` | go-objstore, when policies are applied |
 | `s3` | Amazon S3: the policy is written as a bucket lifecycle rule. `archive` moves the object to the Glacier storage class; `Destination` is ignored. |
 | `gcs` | Google Cloud Storage: the policy is written as a bucket lifecycle rule, matched by prefix and age. The service does not store the policy ID. |
-| `azure` | Azure Storage: the policy is written as a management-policy rule named by its ID. Needs the management client (`subscriptionID`, `resourceGroup`); without it the call fails with `ErrLifecycleNotAvailable`. |
+| `azure` | Azure Storage: the policy is written as a management-policy rule named by its ID. Needs the management client (`subscriptionID`, `resourceGroup`); without it `AddPolicy`, `RemovePolicy`, `GetPolicies` and an apply request fail with `ErrLifecycleNotAvailable`. |
 | `glacier`, `azurearchive` | None: archive destinations hold no policies |
 
 Provider rules work in whole days, with a minimum of one.

@@ -120,7 +120,7 @@ local.AddPolicy(policy)
 // After process restart, the policy will be automatically reloaded
 ```
 
-**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again right before it removes an object, when it already has every other lock it needs, and no policy change is saved until that removal is done. So once a call that removes or changes a policy has returned, no pass removes an object under the old policy. A policy that is added again during a pass, also an equal one, counts as changed, and its objects stay until the next pass. This also holds for a type that embeds `*local.Local` and for the wrapper of `common.NewEncryptedStorage`. Any other wrapper, such as one that keeps the store in a field, hides which add wrote a policy: a pass over it still stops for a policy that was removed or changed, but takes an equal policy that was added again for the same one. A pass waits at most 3 seconds for the policies, and not after its context has ended, because it may hold the store lock at that time. The objects then stay, and the pass ends with an error. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. A policy in the file whose `Prefix` is missing or `null` counts as such an error, because an empty prefix covers the whole store; a rule for the whole store says `"Prefix": ""`. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place until `DeleteBucket` removes the bucket it is in. A reader takes the same lock for the moment of the read, so it never sees a change whose save then fails; a process that may not create the lock file, as in a read-only directory, reads without it to show the policies. No pass deletes or archives by such a read: the scheduled pass logs the error and does nothing, and `ApplyPolicies` returns it at the first object that is due. Other platforms have no such lock.
+**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again right before it removes an object, when it already has every other lock it needs, and no policy change is saved until that removal is done. So once a call that removes or changes a policy has returned, no pass removes an object under the old policy. A policy that is added again during a pass, also an equal one, counts as changed, and its objects stay until the next pass. This also holds for a type that embeds `*local.Local` and for the wrapper of `common.NewEncryptedStorage`. Any other wrapper, such as one that keeps the store in a field, hides which add wrote a policy: a pass over it still stops for a policy that was removed or changed, but takes an equal policy that was added again before the pass looked the policy up for the object as the same one. A pass waits at most 3 seconds for the policies, and not after its context has ended, because it may hold the store lock at that time. The objects then stay, and the pass ends with an error. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. A policy in the file whose `Prefix` is missing or `null` counts as such an error, because an empty prefix covers the whole store; a rule for the whole store says `"Prefix": ""`. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place until `DeleteBucket` removes the bucket it is in. A reader takes the same lock for the moment of the read, so it never sees a change whose save then fails; a process that may not create the lock file, as in a read-only directory, reads without it to show the policies. No pass deletes or archives by such a read: the scheduled pass logs the error and does nothing, and `ApplyPolicies` returns it at the first object that is due. Other platforms have no such lock.
 
 `ApplyPolicies` makes the same check before each action on a local backend, also when the store is wrapped for client-side encryption. On other backends it uses the policies it read at the start of the pass.
 
@@ -270,8 +270,10 @@ The copy goes below the store's own prefix at the destination. Its name is `<arc
 A key has at most 1024 bytes, so a key of more than 997 bytes does not fit behind the prefix. Its copy has the name `<archive ID>/long-key-sha256-<digest>`. The digest is the SHA-256 of the key, in hexadecimal. A key that itself starts with `long-key-sha256-`, in upper or lower case, gets such a name too.
 
 - To find the copy of a known key, compute the digest: `printf %s "$key" | sha256sum`.
-- To find the key of a copy, read its custom metadata. The entry `archived_key_base64` holds the full key in base64. Only copies with a digest in their name have it.
+- To find the key of a copy, read its custom metadata. The entry `archived_key_base64` holds the full key in base64. Only copies with a `long-key-sha256-` name have it.
 - The destination must store metadata and give it back. If it cannot, such an object is not archived and stays. An object that already has another value in an entry of that name stays too.
+
+Some file systems take two keys for one name, for example `logs/A` and `logs/a`. A key with capital letters, characters not in ASCII, a backslash, `~` or `:$`, or with a path part that ends in a dot, a space or a colon, has a directory of its own: `<archive ID>/key-sha256-<digest>/<key>`. A key that starts with `key-sha256-` has one too. The digest is the SHA-256 of the key, in hexadecimal. The key is the rest of the name. Such a key of more than 921 bytes gets the `long-key-sha256-` name.
 
 - The archive ID is made at the store's first archive. It is kept in the file `.tmp-objstore-archive-id` in the store directory. All stores and processes on that directory use it. In a multi-bucket store each bucket has its own.
 - If you copy a store directory and put the copy into service beside the original, first remove this file from the copy. If you do not, both stores archive below the same prefix, and one can replace the copies of the other.
@@ -525,33 +527,43 @@ For advanced use cases, you can create a persistent lifecycle manager with a cus
 
 ### Using StorageFS
 
-The most flexible approach is to use the storagefs abstraction, which works with any storage backend:
+A `storagefs.StorageFS` keeps files on any storage backend, but its `OpenFile` returns another type than `common.FileSystem` asks for. A small type of your own joins the two:
 
 ```go
 import (
+    "os"
+
     "github.com/jeremyhahn/go-objstore/pkg/common"
     "github.com/jeremyhahn/go-objstore/pkg/factory"
     "github.com/jeremyhahn/go-objstore/pkg/storagefs"
 )
 
-// Create storage backend for lifecycle policies (can be S3, GCS, Azure, etc.)
-policyStorage, _ := factory.NewStorage("s3", map[string]string{
-    "region": "us-east-1",
-    "bucket": "my-lifecycle-policies",
-}, common.Credentials{})
+// policyFiles is a common.FileSystem on a storage backend. Remove, Rename and
+// ReplacesInPlace are those of the StorageFS.
+type policyFiles struct{ *storagefs.StorageFS }
 
-// Wrap with storagefs
-fs := storagefs.New(policyStorage)
+func (p policyFiles) OpenFile(name string, flag int, perm os.FileMode) (common.LifecycleFile, error) {
+    file, err := p.StorageFS.OpenFile(name, flag, perm)
+    if err != nil {
+        return nil, err
+    }
+    return file, nil
+}
 
-// Create filesystem adapter for lifecycle manager
-fsAdapter := storagefs.NewLifecycleFileSystem(fs)
-
-// Create persistent lifecycle manager
-lifecycleManager, _ := common.NewPersistentLifecycleManager(fsAdapter, "policies.json")
-
-// Now you can use this manager with any storage backend
-// This allows policies to be stored in S3 while data is stored locally, for example
+func newPolicyManager() (*common.PersistentLifecycleManager, error) {
+    // The backend that keeps the policies (can be S3, GCS, Azure, etc.)
+    policyStorage, err := factory.NewStorage("s3", map[string]string{
+        "region": "us-east-1",
+        "bucket": "my-lifecycle-policies",
+    }, common.Credentials{})
+    if err != nil {
+        return nil, err
+    }
+    return common.NewPersistentLifecycleManager(policyFiles{storagefs.New(policyStorage)}, "policies.json")
+}
 ```
+
+Name the policy file, as here: the `local` backend refuses the default name as an object key.
 
 ### Custom FileSystem Implementation
 
@@ -568,6 +580,10 @@ func (fs *MyCustomFileSystem) OpenFile(name string, flag int, perm os.FileMode) 
 
 func (fs *MyCustomFileSystem) Remove(name string) error {
     // Your custom implementation
+}
+
+func (fs *MyCustomFileSystem) Rename(src, dst string) error {
+    // Your custom implementation: replaces dst with src in one step
 }
 
 // Create lifecycle manager with custom filesystem
