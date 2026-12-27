@@ -274,6 +274,8 @@ end
 
 `obj.metadata` is empty over REST and MCP: call `get_metadata` for the size of an object. gRPC fills it except for `last_modified`, and the Unix socket returns the size, the ETag and the modification time.
 
+This applies to a server with a `local`, `memory` or `s3` backend. The `gcs` and `azure` backends list keys without metadata: over REST, `list` then fails when the page has objects, and over gRPC and the Unix socket only the key is filled.
+
 #### Check Existence
 
 ```ruby
@@ -401,7 +403,7 @@ response = client.get_policies(prefix: "logs/")
 
 The Unix socket client ignores `prefix` and returns every policy. Over MCP, `retention_seconds` comes back in nanoseconds.
 
-Only gRPC returns `destination_type` and `destination_settings`. Over the Unix socket, the server also drops both when it adds a policy: add an `archive` policy over another transport.
+No transport returns `destination_type` or `destination_settings`. Over the Unix socket, the server also drops both when it adds a policy: add an `archive` policy over another transport.
 
 #### Remove Policy
 
@@ -507,7 +509,7 @@ puts "Failed: #{result[:failed]}"
 puts "Bytes: #{result[:bytes_total]}"
 ```
 
-These keys apply to REST, gRPC and MCP. The elapsed time is `result[:duration_ms]`, an integer, over gRPC and `result[:duration]`, a string such as `"2.5s"`, over REST and MCP. `worker_count` defaults to 4. The Unix socket client returns `:objects_synced`, `:objects_failed`, `:bytes_transferred` and `:errors`. The MCP and Unix socket clients do not send `parallel` or `worker_count`.
+These keys apply to REST, gRPC and MCP. The elapsed time is `result[:duration_ms]`, an integer, over gRPC and `result[:duration]`, a string such as `"2.5s"`, over REST and MCP. `worker_count` defaults to 4. The Unix socket client returns `:objects_synced`, `:objects_failed`, `:bytes_transferred` and `:errors`. `parallel` and `worker_count` take effect only over REST: the MCP and Unix socket clients do not send them, and the gRPC server ignores them.
 
 The server binaries run neither lifecycle policies nor replication on a schedule. A sync happens only when triggered.
 
