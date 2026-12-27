@@ -29,8 +29,10 @@ var (
 	// ErrMissingParameter is returned when a required parameter is missing.
 	ErrMissingParameter = errors.New("missing parameter")
 
-	// ErrInvalidParameter is returned when a parameter has an invalid value or type.
-	ErrInvalidParameter = errors.New("invalid parameter")
+	// ErrInvalidParameter is returned when a parameter has an invalid value or
+	// type. It wraps common.ErrInvalidArgument so common.Classify maps it to
+	// CodeInvalidArgument.
+	ErrInvalidParameter = fmt.Errorf("invalid parameter: %w", common.ErrInvalidArgument)
 
 	// ErrInvalidBase64Data is returned when the data parameter is not valid
 	// base64. Object data is base64-encoded on the MCP transport.
