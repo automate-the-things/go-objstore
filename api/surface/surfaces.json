@@ -93,7 +93,8 @@
       "spec": "client SDKs",
       "version_source": {"file": "api/sdks/go/version.go", "constant": "Version"},
       "before_freeze": "Any public symbol may change, with no compatibility or migration code.",
-      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No public symbol is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/go-api.txt"
     },
     {
       "name": "sdk-python",

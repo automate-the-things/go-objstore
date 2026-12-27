@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -68,6 +69,22 @@ func (d APIDiff) String() string {
 		}
 	}
 	return b.String()
+}
+
+// checkGoAPI returns an error that names every difference between the
+// committed list and the current one, and the command that records it.
+func checkGoAPI(committed, current []string) error {
+	d := CompareGoAPI(committed, current)
+	switch {
+	case d.Empty():
+		return nil
+	case d.Incompatible():
+		return fmt.Errorf("the exported Go API has an incompatible change:\n%s"+
+			"undo it or, if it is intended, run `make surface-update` to record it in %s", d, GoAPIFile)
+	default:
+		return fmt.Errorf("the exported Go API has a compatible addition that is not recorded:\n%s"+
+			"run `make surface-update` to record it in %s", d, GoAPIFile)
+	}
 }
 
 // CompareGoAPI compares two Go API lists, each a set of lines.

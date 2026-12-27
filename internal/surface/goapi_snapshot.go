@@ -1,0 +1,470 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"golang.org/x/tools/go/packages"
+)
+
+const (
+	// GoAPIFile is the Go API baseline's path from the repository root.
+	GoAPIFile = "api/surface/go-api.txt"
+
+	modulePath = "github.com/jeremyhahn/go-objstore"
+	protoPath  = modulePath + "/api/proto"
+
+	// goAPITags turns on every storage backend.
+	goAPITags = "local,awss3,gcpstorage,azureblob,glacier,azurearchive"
+
+	// maxLoadErrors is how many errors of a failed load are reported.
+	maxLoadErrors = 10
+)
+
+// goModules are the directories of the modules whose API is listed.
+var goModules = []string{".", "api/sdks/go", "backup"}
+
+// GoAPI returns the exported Go API of the modules under root, one sorted
+// line per symbol, field and method. A value equal to version is written as
+// VERSION, so a release changes no line.
+//
+// The packages are type-checked from source for linux/amd64 without cgo, so
+// the list is the same on every machine, and from the module cache only. The
+// modules are loaded once, as one workspace: they replace each other with the
+// directories of this repository, so they share their dependencies.
+func GoAPI(root, version string) ([]string, error) {
+	pkgs, err := loadPackages(root)
+	if err != nil {
+		return nil, err
+	}
+	s := newSnapshot(version)
+	for _, p := range pkgs {
+		if p.Name != "main" && isPublic(p.PkgPath) {
+			s.addPackage(p.Types)
+		}
+	}
+	return s.sorted(), nil
+}
+
+var goLine = regexp.MustCompile(`(?m)^go \S+$`)
+
+func loadPackages(root string) (_ []*packages.Package, err error) {
+	root, err = filepath.Abs(root)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "go-api-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	workspace, patterns, err := workspaceOf(root)
+	if err != nil {
+		return nil, err
+	}
+	workFile := filepath.Join(dir, "go.work")
+	if err := os.WriteFile(workFile, workspace, 0o600); err != nil {
+		return nil, err
+	}
+	pkgs, err := packages.Load(&packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
+			packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes,
+		Dir: root,
+		Env: append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK="+workFile,
+			"GOPROXY=off", "GOPACKAGESDRIVER=off"),
+		BuildFlags: []string{"-mod=readonly", "-tags=" + goAPITags},
+		ParseFile:  parseDeclarations,
+	}, patterns...)
+	if err != nil {
+		return nil, err
+	}
+	return pkgs, loadErrors(pkgs)
+}
+
+// workspaceOf returns a go.work file with the modules under root, and the
+// patterns that match all their packages.
+func workspaceOf(root string) (workspace []byte, patterns []string, err error) {
+	mod, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil, nil, err
+	}
+	version := goLine.Find(mod)
+	if version == nil {
+		return nil, nil, fmt.Errorf("%s: go.mod has no go line", root)
+	}
+	workspace = append(version, '\n')
+	for _, dir := range goModules {
+		workspace = fmt.Appendf(workspace, "use %q\n", filepath.Join(root, dir))
+		patterns = append(patterns, "./"+path.Join(dir, "..."))
+	}
+	return workspace, patterns, nil
+}
+
+// parseDeclarations parses a file without its function bodies, which are no
+// part of an API and take most of the type checker's time.
+func parseDeclarations(fset *token.FileSet, name string, src []byte) (*ast.File, error) {
+	file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	for _, decl := range file.Decls {
+		if f, ok := decl.(*ast.FuncDecl); ok {
+			f.Body = nil
+		}
+	}
+	return file, nil
+}
+
+// loadErrors returns the errors of the packages and their dependencies. The
+// soft ones are left out: without function bodies, imports are unused.
+func loadErrors(pkgs []*packages.Package) error {
+	if len(pkgs) == 0 {
+		return errors.New("no Go packages")
+	}
+	var errs []error
+	packages.Visit(pkgs, nil, func(p *packages.Package) {
+		for _, e := range p.Errors {
+			if e.Kind != packages.TypeError {
+				errs = append(errs, fmt.Errorf("%s: %w", p.PkgPath, e))
+			}
+		}
+		for _, e := range p.TypeErrors {
+			if !e.Soft {
+				errs = append(errs, fmt.Errorf("%s: %w", p.PkgPath, e))
+			}
+		}
+	})
+	// The packages come dependencies first, so the first errors are the cause
+	// of the rest: one missing module gives thousands.
+	return errors.Join(errs[:min(len(errs), maxLoadErrors)]...)
+}
+
+// isPublic reports whether the package belongs to the API: other modules can
+// import it, and no other guard covers it.
+func isPublic(pkgPath string) bool {
+	return inRepository(pkgPath) && pkgPath != protoPath && !slices.Contains(strings.Split(pkgPath, "/"), "internal")
+}
+
+func inRepository(pkgPath string) bool {
+	return pkgPath == modulePath || strings.HasPrefix(pkgPath, modulePath+"/")
+}
+
+// snapshot collects the lines of a Go API list.
+type snapshot struct {
+	version string
+	lines   map[string]bool
+	// described holds the types whose members are listed.
+	described map[string]bool
+}
+
+func newSnapshot(version string) *snapshot {
+	return &snapshot{version: version, lines: map[string]bool{}, described: map[string]bool{}}
+}
+
+func (s *snapshot) sorted() []string { return slices.Sorted(maps.Keys(s.lines)) }
+
+func (s *snapshot) add(symbol, format string, args ...any) {
+	s.lines[symbol+" "+fmt.Sprintf(format, args...)] = true
+}
+
+func (s *snapshot) addPackage(p *types.Package) {
+	scope := p.Scope()
+	for _, name := range scope.Names() {
+		obj := scope.Lookup(name)
+		if !obj.Exported() {
+			continue
+		}
+		symbol := symbolName(obj)
+		switch obj := obj.(type) {
+		case *types.Const:
+			value := obj.Val().ExactString()
+			if value == strconv.Quote(s.version) {
+				value = "VERSION"
+			}
+			s.add(symbol, "const %s = %s", s.typeText(obj.Type()), value)
+		case *types.Var:
+			s.add(symbol, "var %s", s.typeText(obj.Type()))
+		case *types.Func:
+			s.add(symbol, "%s", s.typeText(obj.Type()))
+		case *types.TypeName:
+			s.addTypeName(obj)
+		}
+	}
+}
+
+func symbolName(obj types.Object) string { return obj.Pkg().Path() + "." + obj.Name() }
+
+func (s *snapshot) addTypeName(obj *types.TypeName) {
+	if alias, ok := obj.Type().(*types.Alias); ok {
+		s.add(symbolName(obj), "alias%s = %s", s.typeParams(alias.TypeParams()), s.typeText(alias.Rhs()))
+		return
+	}
+	if named, ok := obj.Type().(*types.Named); ok {
+		s.addType(named)
+	}
+}
+
+// addType lists a type and its members.
+func (s *snapshot) addType(named *types.Named) {
+	symbol := symbolName(named.Obj())
+	if s.described[symbol] {
+		return
+	}
+	s.described[symbol] = true
+	params := s.typeParams(named.TypeParams())
+	switch u := named.Underlying().(type) {
+	case *types.Interface:
+		s.addInterface(symbol, params, u)
+		return
+	case *types.Struct:
+		s.add(symbol, "struct%s", params)
+		s.addFields(symbol, named, u, map[*types.Struct]bool{})
+	default:
+		s.add(symbol, "type%s %s", params, s.typeText(u))
+	}
+	s.addMethods(symbol, named)
+}
+
+func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
+	if !i.IsMethodSet() {
+		s.add(symbol, "constraint%s %s", params, s.typeText(i))
+		return
+	}
+	// A type outside the package cannot implement an interface that has an
+	// unexported method, so a new method breaks nobody.
+	kind, methodKind := kindInterface, kindInterfaceMethod
+	for m := range i.Methods() {
+		if !m.Exported() {
+			kind, methodKind = "sealed-interface", "sealed-interface-method"
+		}
+	}
+	s.add(symbol, "%s%s", kind, params)
+	for m := range i.Methods() {
+		if m.Exported() {
+			s.add(symbol+"."+m.Name(), "%s %s", methodKind, s.typeText(m.Type()))
+		}
+	}
+}
+
+// addFields lists the exported fields that a selector on named reaches. The
+// fields of an embedded unexported struct count as the outer type's own.
+func (s *snapshot) addFields(symbol string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
+	if seen[u] {
+		return
+	}
+	seen[u] = true
+	for f := range u.Fields() {
+		switch {
+		case f.Exported():
+			if got, _, _ := types.LookupFieldOrMethod(named, true, f.Pkg(), f.Name()); got != f {
+				continue // another field or method hides it
+			}
+			kind := "field"
+			if f.Embedded() {
+				kind = "embedded-field"
+			}
+			s.add(symbol+"."+f.Name(), "%s %s", kind, s.typeText(f.Type()))
+		case f.Embedded():
+			if inner, ok := deref(f.Type()).Underlying().(*types.Struct); ok {
+				s.addFields(symbol, named, inner, seen)
+			}
+		}
+	}
+}
+
+// addMethods lists the exported methods of named. The line of an exported
+// embedded field stands for the methods it brings.
+func (s *snapshot) addMethods(symbol string, named *types.Named) {
+	values := types.NewMethodSet(named)
+	for sel := range types.NewMethodSet(types.NewPointer(named)).Methods() {
+		m := sel.Obj()
+		if !m.Exported() || throughExportedField(named, sel.Index()) {
+			continue
+		}
+		kind := "pointer-method"
+		if values.Lookup(m.Pkg(), m.Name()) != nil {
+			kind = "method"
+		}
+		s.add(symbol+"."+m.Name(), "%s %s", kind, s.typeText(sel.Type()))
+	}
+}
+
+// throughExportedField reports whether the selection of a method, given by
+// its index path, passes an exported embedded field.
+func throughExportedField(t types.Type, index []int) bool {
+	for _, i := range index[:len(index)-1] {
+		f := deref(t).Underlying().(*types.Struct).Field(i)
+		if f.Exported() {
+			return true
+		}
+		t = f.Type()
+	}
+	return false
+}
+
+func deref(t types.Type) types.Type {
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		return p.Elem()
+	}
+	return t
+}
+
+func (s *snapshot) typeParams(list *types.TypeParamList) string {
+	if list.Len() == 0 {
+		return ""
+	}
+	var params []string
+	for p := range list.TypeParams() {
+		params = append(params, p.Obj().Name()+" "+s.typeText(p.Constraint()))
+	}
+	return "[" + strings.Join(params, ", ") + "]"
+}
+
+// typeText writes a type with full import paths. Unlike types.TypeString it
+// leaves out parameter names and resolves aliases, because neither a renamed
+// parameter nor an alias breaks a caller.
+//
+// A type of this repository that is not public itself (unexported, or of an
+// internal package) is listed too once a public symbol uses it.
+func (s *snapshot) typeText(t types.Type) string {
+	switch t := types.Unalias(t).(type) {
+	case *types.Basic:
+		if t.Kind() == types.UnsafePointer {
+			return "unsafe.Pointer"
+		}
+		return types.Typ[t.Kind()].Name() // uint8 for byte, int32 for rune
+	case *types.Pointer:
+		return "*" + s.typeText(t.Elem())
+	case *types.Slice:
+		return "[]" + s.typeText(t.Elem())
+	case *types.Array:
+		return fmt.Sprintf("[%d]%s", t.Len(), s.typeText(t.Elem()))
+	case *types.Map:
+		return "map[" + s.typeText(t.Key()) + "]" + s.typeText(t.Elem())
+	case *types.Chan:
+		return map[types.ChanDir]string{
+			types.SendRecv: "chan ", types.SendOnly: "chan<- ", types.RecvOnly: "<-chan ",
+		}[t.Dir()] + "(" + s.typeText(t.Elem()) + ")"
+	case *types.TypeParam:
+		return t.Obj().Name()
+	case *types.Signature:
+		return "func" + s.typeParams(t.TypeParams()) + s.signatureText(t)
+	case *types.Struct:
+		return s.structText(t)
+	case *types.Interface:
+		return s.interfaceText(t)
+	case *types.Union:
+		var terms []string
+		for term := range t.Terms() {
+			tilde := ""
+			if term.Tilde() {
+				tilde = "~"
+			}
+			terms = append(terms, tilde+s.typeText(term.Type()))
+		}
+		return strings.Join(terms, " | ")
+	case *types.Named:
+		return s.namedText(t)
+	default:
+		return t.String()
+	}
+}
+
+func (s *snapshot) namedText(t *types.Named) string {
+	obj := t.Obj()
+	if obj.Pkg() == nil {
+		return obj.Name() // error, comparable
+	}
+	pkgPath := obj.Pkg().Path()
+	if inRepository(pkgPath) && pkgPath != protoPath && !(isPublic(pkgPath) && obj.Exported()) {
+		s.addType(t.Origin())
+	}
+	var args []string
+	for arg := range t.TypeArgs().Types() {
+		args = append(args, s.typeText(arg))
+	}
+	if len(args) == 0 {
+		return symbolName(obj)
+	}
+	return symbolName(obj) + "[" + strings.Join(args, ", ") + "]"
+}
+
+func (s *snapshot) signatureText(t *types.Signature) string {
+	var params, results []string
+	for v := range t.Params().Variables() {
+		params = append(params, s.typeText(v.Type()))
+	}
+	if t.Variadic() {
+		params[len(params)-1] = "..." + strings.TrimPrefix(params[len(params)-1], "[]")
+	}
+	for v := range t.Results().Variables() {
+		results = append(results, s.typeText(v.Type()))
+	}
+	text := "(" + strings.Join(params, ", ") + ")"
+	switch len(results) {
+	case 0:
+		return text
+	case 1:
+		return text + " " + results[0]
+	default:
+		return text + " (" + strings.Join(results, ", ") + ")"
+	}
+}
+
+func (s *snapshot) structText(t *types.Struct) string {
+	var fields []string
+	for i := range t.NumFields() {
+		f := t.Field(i)
+		text := s.typeText(f.Type())
+		if !f.Embedded() {
+			text = f.Name() + " " + text
+		}
+		if tag := t.Tag(i); tag != "" {
+			text += " " + strconv.Quote(tag)
+		}
+		fields = append(fields, text)
+	}
+	return "struct{" + strings.Join(fields, "; ") + "}"
+}
+
+func (s *snapshot) interfaceText(t *types.Interface) string {
+	if t.Empty() {
+		return "any"
+	}
+	var parts []string
+	for m := range t.Methods() {
+		parts = append(parts, m.Name()+strings.TrimPrefix(s.typeText(m.Type()), "func"))
+	}
+	if !t.IsMethodSet() {
+		for e := range t.EmbeddedTypes() {
+			parts = append(parts, s.typeText(e))
+		}
+	}
+	slices.Sort(parts)
+	return "interface{" + strings.Join(parts, "; ") + "}"
+}
