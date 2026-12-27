@@ -16,12 +16,21 @@ package replication
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
+
+// errChangeLogDamaged marks a complete line of the change log that cannot be
+// read. The line can hold a change that no policy has processed yet, so the
+// log is neither rewritten nor rotated until somebody has repaired it.
+var errChangeLogDamaged = errors.New("change log is damaged")
 
 // ChangeEvent represents a single change in the change log.
 type ChangeEvent struct {
@@ -139,13 +148,22 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	}
 
 	if info.Size() >= cl.maxSize {
-		return cl.rotate()
+		err := cl.rotate()
+		if errors.Is(err, errChangeLogDamaged) {
+			// The event is stored. An error would say that it is not.
+			slog.Warn("The change log is not rotated", "error", err)
+			return nil
+		}
+		return err
 	}
 
 	return nil
 }
 
 // GetUnprocessed returns all events not yet processed by the given policy.
+// A line that cannot be read is an error: the change in it must not be lost
+// without a word. The exception is a last line without a newline, which a
+// crash in the middle of RecordChange leaves: it is logged as a warning.
 // Thread-safe read operation.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
 	cl.mutex.Lock()
@@ -155,41 +173,74 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 		return nil, err
 	}
 
-	// Seek to beginning
-	if _, err := cl.file.Seek(0, 0); err != nil {
-		return nil, fmt.Errorf("failed to seek to start: %w", err)
+	all, fragment, err := cl.readLog()
+	if err != nil {
+		return nil, err
+	}
+	if len(fragment) > 0 {
+		slog.Warn("The last line of the change log is cut off and is not used",
+			"file", cl.filePath, "bytes", len(fragment))
 	}
 
 	var events []ChangeEvent
-	scanner := bufio.NewScanner(cl.file)
-
-	// Increase buffer size for large lines
-	const maxCapacity = 1024 * 1024 // 1MB
-	buf := make([]byte, maxCapacity)
-	scanner.Buffer(buf, maxCapacity)
-
-	for scanner.Scan() {
-		var event ChangeEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			// Log error but continue processing other events
-			continue
-		}
-
-		// Check if this event has been processed by this policy
-		if event.Processed == nil || !event.Processed[policyID] {
+	for _, event := range all {
+		if !event.Processed[policyID] {
 			events = append(events, event)
 		}
 	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error scanning change log: %w", err)
-	}
-
 	return events, nil
 }
 
+// readLog reads all events of the log (must be called with the mutex held).
+// The fragment is the last line when it has no newline and cannot be read. Any
+// other line that cannot be read is an error with the file and the line number.
+// The error leaves out the cause, because the messages of encoding/json quote
+// the content of the line.
+func (cl *JSONLChangeLog) readLog() (events []ChangeEvent, fragment []byte, err error) {
+	if _, err := cl.file.Seek(0, io.SeekStart); err != nil {
+		return nil, nil, fmt.Errorf("failed to seek to start: %w", err)
+	}
+
+	reader := bufio.NewReader(cl.file)
+	for number := 1; ; number++ {
+		line, err := reader.ReadBytes('\n')
+		atEnd := errors.Is(err, io.EOF)
+		if err != nil && !atEnd {
+			return nil, nil, fmt.Errorf("failed to read change log: %w", err)
+		}
+		if len(line) == 0 {
+			return events, nil, nil
+		}
+
+		event, ok := parseLine(line)
+		switch {
+		case ok:
+			events = append(events, event)
+		case atEnd:
+			return events, line, nil
+		default:
+			return nil, nil, fmt.Errorf("%w: %s: line %d cannot be read", errChangeLogDamaged, cl.filePath, number)
+		}
+		if atEnd {
+			return events, nil, nil
+		}
+	}
+}
+
+// parseLine decodes one line of the log. The log is always written as valid
+// UTF-8, and encoding/json would replace a damaged byte in a key without an
+// error, so a line that is not valid UTF-8 is refused.
+func parseLine(line []byte) (event ChangeEvent, ok bool) {
+	if !utf8.Valid(line) || json.Unmarshal(line, &event) != nil {
+		return ChangeEvent{}, false
+	}
+	return event, true
+}
+
 // MarkProcessed marks an event as processed by the given policy.
-// Thread-safe operation that rewrites the entire file.
+// Thread-safe operation that rewrites the entire file. A line that cannot be
+// read is an error and leaves the file as it is. A cut-off last line stays in
+// the file.
 func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -198,46 +249,28 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 		return err
 	}
 
-	// Read all events
-	if _, err := cl.file.Seek(0, 0); err != nil {
-		return fmt.Errorf("failed to seek to start: %w", err)
+	events, fragment, err := cl.readLog()
+	if err != nil {
+		return err
 	}
 
-	var events []ChangeEvent
-	scanner := bufio.NewScanner(cl.file)
-
-	// Increase buffer size for large lines
-	const maxCapacity = 1024 * 1024 // 1MB
-	buf := make([]byte, maxCapacity)
-	scanner.Buffer(buf, maxCapacity)
-
-	for scanner.Scan() {
-		var event ChangeEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			// Preserve invalid lines by re-encoding what we have
+	// Mark the matching events as processed
+	for i := range events {
+		if events[i].Key != key {
 			continue
 		}
-
-		// Mark the matching event as processed
-		if event.Key == key {
-			if event.Processed == nil {
-				event.Processed = make(map[string]bool)
-			}
-			event.Processed[policyID] = true
+		if events[i].Processed == nil {
+			events[i].Processed = make(map[string]bool)
 		}
-
-		events = append(events, event)
-	}
-
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("error scanning change log: %w", err)
+		events[i].Processed[policyID] = true
 	}
 
 	// Rewrite file atomically
-	return cl.rewriteFile(events)
+	return cl.rewriteFile(events, fragment...)
 }
 
-// Rotate rotates the log file.
+// Rotate rotates the log file. A log with a line that cannot be read is not
+// rotated, because the damage would then be out of sight.
 func (cl *JSONLChangeLog) Rotate() error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -247,6 +280,11 @@ func (cl *JSONLChangeLog) Rotate() error {
 // rotate performs the actual rotation (must be called with mutex held).
 func (cl *JSONLChangeLog) rotate() error {
 	if err := cl.ensureFile(); err != nil {
+		return err
+	}
+
+	_, fragment, err := cl.readLog()
+	if err != nil {
 		return err
 	}
 
@@ -271,6 +309,11 @@ func (cl *JSONLChangeLog) rotate() error {
 		return fmt.Errorf("failed to rename file: %w", err)
 	}
 
+	if len(fragment) > 0 {
+		slog.Warn("The last line of the rotated change log is cut off",
+			"file", backupPath, "bytes", len(fragment))
+	}
+
 	// Open new file. On failure cl.file stays nil and the next operation
 	// retries via ensureFile.
 	file, err := os.OpenFile(cl.filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
@@ -283,10 +326,11 @@ func (cl *JSONLChangeLog) rotate() error {
 }
 
 // rewriteFile rewrites the entire file with the given events atomically
-// (must be called with mutex held). It writes to a sibling temp file, fsyncs
+// (must be called with mutex held). The fragment is the cut-off last line that
+// readLog returned; it goes to the end as it is. rewriteFile writes to a sibling temp file, fsyncs
 // it, renames it over the log file, then reopens the log file for appending.
 // A crash between write and rename leaves the original file intact.
-func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent) error {
+func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent, fragment ...byte) error {
 	dir := filepath.Dir(cl.filePath)
 	tmp, err := os.CreateTemp(dir, ".changelog-tmp-*")
 	if err != nil {
@@ -312,6 +356,9 @@ func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent) error {
 		if _, err := tmp.Write(append(data, '\n')); err != nil {
 			return fmt.Errorf("failed to write event: %w", err)
 		}
+	}
+	if _, err := tmp.Write(fragment); err != nil {
+		return fmt.Errorf("failed to write the cut-off last line: %w", err)
 	}
 
 	if err := tmp.Sync(); err != nil {
