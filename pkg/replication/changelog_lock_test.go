@@ -20,6 +20,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -117,6 +119,106 @@ func setRename(t *testing.T, rename func(oldPath, newPath string) error) {
 
 // windowsRename renames like Windows, which refuses it while either file is
 // open. It also refuses it when the log is not locked.
+// lockUsers returns how many hold the lock for key or wait for it.
+func lockUsers(key string) int {
+	changeLogLocksMutex.Lock()
+	defer changeLogLocksMutex.Unlock()
+	if lock, ok := changeLogLocks[key]; ok {
+		return lock.users
+	}
+	return 0
+}
+
+// registeredLocks returns the number of entries for logs in dir.
+func registeredLocks(t *testing.T, dir string) int {
+	t.Helper()
+	prefix, err := absolutePath(filepath.Join(dir, "log"))
+	require.NoError(t, err)
+	changeLogLocksMutex.Lock()
+	defer changeLogLocksMutex.Unlock()
+	count := 0
+	for key := range changeLogLocks {
+		if strings.HasPrefix(key, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
+// The process keeps no lock for a path that nobody uses, also when the lock
+// file cannot be opened. The lock file itself stays.
+func TestLockRegistryForgets(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 5 {
+		path := filepath.Join(dir, fmt.Sprintf("log-%d", i))
+		cl := openLog(t, path, 1<<20)
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+		assert.FileExists(t, path+".lock")
+	}
+	assert.Zero(t, registeredLocks(t, dir))
+
+	blocked := filepath.Join(dir, "log-blocked")
+	require.NoError(t, os.Mkdir(blocked+".lock", 0o700))
+	_, err := lockChangeLog(blocked)
+	require.Error(t, err)
+	assert.Zero(t, registeredLocks(t, dir))
+}
+
+// A waiter keeps the entry when the holder leaves, so somebody who comes later
+// still waits for it.
+func TestLockRegistryKeepsWaiter(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "log")
+	unlockFirst := lockInProcess(key)
+	second := make(chan func())
+	go func() { second <- lockInProcess(key) }()
+	for lockUsers(key) < 2 {
+		runtime.Gosched()
+	}
+	unlockFirst()
+	unlockSecond := <-second
+	assert.Equal(t, 1, lockUsers(key))
+
+	third := make(chan func())
+	go func() { third <- lockInProcess(key) }()
+	for lockUsers(key) < 2 {
+		runtime.Gosched()
+	}
+	select {
+	case <-third:
+		t.Error("two holders at the same time")
+	default:
+	}
+	unlockSecond()
+	(<-third)()
+	assert.Zero(t, lockUsers(key))
+}
+
+// Holders of one path exclude each other while its entry is removed and made
+// again. The race detector sees the counter when they do not. The file lock is
+// left out, because it would hide a fault here.
+func TestLockRegistryExcludes(t *testing.T) {
+	const holders, rounds = 4, 2000
+	key := filepath.Join(t.TempDir(), "log")
+	counter, removed := 0, 0
+	var group sync.WaitGroup
+	for range holders {
+		group.Go(func() {
+			for range rounds {
+				unlock := lockInProcess(key)
+				counter++
+				if lockUsers(key) == 1 {
+					removed++ // nobody waits, so unlock may remove the entry
+				}
+				unlock()
+			}
+		})
+	}
+	group.Wait()
+	assert.Equal(t, holders*rounds, counter)
+	assert.Positive(t, removed)
+	assert.Zero(t, lockUsers(key))
+}
+
 func windowsRename(logPath string) func(oldPath, newPath string) error {
 	return func(oldPath, newPath string) error {
 		descriptors, err := os.ReadDir("/proc/self/fd")
@@ -133,8 +235,7 @@ func windowsRename(logPath string) func(oldPath, newPath string) error {
 		if err != nil {
 			return err
 		}
-		value, ok := changeLogLocks.Load(key)
-		if !ok || value.(*sync.Mutex).TryLock() {
+		if lockUsers(key) == 0 {
 			return fmt.Errorf("%s is not locked", logPath)
 		}
 		return os.Rename(oldPath, newPath)

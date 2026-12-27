@@ -22,8 +22,43 @@ import (
 	"sync"
 )
 
-// changeLogLocks holds one *sync.Mutex for each log path used in this process.
-var changeLogLocks sync.Map
+// pathLock is the lock on one log path inside this process.
+type pathLock struct {
+	mutex sync.Mutex
+	users int // holder and waiters, guarded by changeLogLocksMutex
+}
+
+// changeLogLocks holds the lock of each log path that somebody holds or waits
+// for. The last one to leave removes the entry, so the map does not grow with
+// the number of logs that the process has ever used.
+var (
+	changeLogLocksMutex sync.Mutex
+	changeLogLocks      = map[string]*pathLock{}
+)
+
+// lockInProcess waits until nobody else in this process holds the lock for key
+// and keeps the others out until unlock is called.
+func lockInProcess(key string) (unlock func()) {
+	changeLogLocksMutex.Lock()
+	lock, ok := changeLogLocks[key]
+	if !ok {
+		lock = &pathLock{}
+		changeLogLocks[key] = lock
+	}
+	lock.users++ // counted before the wait, so the entry stays for the waiter
+	changeLogLocksMutex.Unlock()
+
+	lock.mutex.Lock()
+	return func() {
+		changeLogLocksMutex.Lock()
+		defer changeLogLocksMutex.Unlock()
+		lock.mutex.Unlock()
+		lock.users--
+		if lock.users == 0 {
+			delete(changeLogLocks, key)
+		}
+	}
+}
 
 // noFileLocks makes the warning about missing file locks appear once.
 var noFileLocks sync.Once
@@ -37,19 +72,17 @@ func lockChangeLog(path string) (unlock func(), err error) {
 	if err != nil {
 		return nil, err
 	}
-	value, _ := changeLogLocks.LoadOrStore(key, new(sync.Mutex))
-	inProcess := value.(*sync.Mutex) //nolint:forcetypeassert // the map holds nothing else
-	inProcess.Lock()
+	unlockInProcess := lockInProcess(key)
 
 	file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- path from configuration
 	if err != nil {
-		inProcess.Unlock()
+		unlockInProcess()
 		return nil, err
 	}
 	// Closing the file releases the lock on it.
 	unlock = func() {
 		_ = file.Close()
-		inProcess.Unlock()
+		unlockInProcess()
 	}
 
 	err = lockFile(file)
