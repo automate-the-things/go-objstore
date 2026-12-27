@@ -82,6 +82,60 @@ func TestS3_RequestChecksum_ByEndpoint(t *testing.T) {
 	}
 }
 
+// The endpoint that counts is the one the client uses, which the SDK
+// configuration can name as well.
+func TestS3_RequestChecksum_ByConfiguredEndpoint(t *testing.T) {
+	const (
+		supported = aws.RequestChecksumCalculationWhenSupported
+		required  = aws.RequestChecksumCalculationWhenRequired
+		custom    = "https://s3.example.org:9000"
+		awsHost   = "https://s3.us-east-1.amazonaws.com"
+	)
+	tests := []struct {
+		name     string
+		env      map[string]string
+		endpoint string
+		want     aws.RequestChecksumCalculation
+	}{
+		{"custom for S3", map[string]string{"AWS_ENDPOINT_URL_S3": custom}, "", required},
+		{"custom for every service", map[string]string{"AWS_ENDPOINT_URL": custom}, "", required},
+		{"AWS for S3", map[string]string{"AWS_ENDPOINT_URL_S3": awsHost}, "", supported},
+		{"custom that is ignored", map[string]string{"AWS_ENDPOINT_URL_S3": custom, "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS": "true"}, "", supported},
+		{"the setting comes first", map[string]string{"AWS_ENDPOINT_URL_S3": custom}, awsHost, supported},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, name := range []string{"AWS_ENDPOINT_URL", "AWS_ENDPOINT_URL_S3", "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS"} {
+				t.Setenv(name, tt.env[name])
+			}
+			s := checksumBackend(t, tt.endpoint)
+			if got := s.svc.(*s3.Client).Options().RequestChecksumCalculation; got != tt.want {
+				t.Errorf("RequestChecksumCalculation = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// The check of a response is the choice of the SDK configuration, on every
+// endpoint.
+func TestS3_ResponseChecksum_FollowsConfiguration(t *testing.T) {
+	const (
+		supported = aws.ResponseChecksumValidationWhenSupported
+		required  = aws.ResponseChecksumValidationWhenRequired
+	)
+	for _, endpoint := range []string{"", "https://s3.example.org:9000"} {
+		for env, want := range map[string]aws.ResponseChecksumValidation{"": supported, "when_supported": supported, "when_required": required} {
+			t.Run(fmt.Sprintf("%q, %q", endpoint, env), func(t *testing.T) {
+				t.Setenv("AWS_RESPONSE_CHECKSUM_VALIDATION", env)
+				s := checksumBackend(t, endpoint)
+				if got := s.svc.(*s3.Client).Options().ResponseChecksumValidation; got != want {
+					t.Errorf("ResponseChecksumValidation = %v, want %v", got, want)
+				}
+			})
+		}
+	}
+}
+
 // recordingTransport answers every request with 200 and keeps its headers.
 type recordingTransport struct {
 	headers []http.Header

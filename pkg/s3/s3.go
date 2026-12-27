@@ -179,11 +179,15 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 		// Object Lock retention refuses a PutObject without one. Other
 		// S3-compatible endpoints do not all accept the default CRC32
 		// trailers, so they get checksums only where the API requires them.
-		// Multipart parts follow the same setting.
-		if !isAWSEndpoint(endpoint) {
+		// The parts of an automatic multipart upload follow the same setting.
+		// BaseEndpoint also holds an endpoint of the SDK configuration, such
+		// as AWS_ENDPOINT_URL_S3.
+		if !isAWSEndpoint(aws.ToString(o.BaseEndpoint)) {
 			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		}
-		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+		// The check of a response stays as the SDK configuration has it. An
+		// object without a checksum is no reason for a log line on each read.
+		o.DisableLogOutputChecksumValidationSkipped = true
 	})
 	s.region = settings["region"]
 	s.multipartExpiry = expiry
@@ -192,7 +196,7 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 	return nil
 }
 
-// isAWSEndpoint reports whether the endpoint setting names AWS itself: it is
+// isAWSEndpoint reports whether the endpoint of a client is AWS itself: it is
 // empty, or its host is an amazonaws.com or amazonaws.com.cn name.
 func isAWSEndpoint(endpoint string) bool {
 	if endpoint == "" {
