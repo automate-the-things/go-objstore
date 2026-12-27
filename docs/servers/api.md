@@ -48,7 +48,7 @@ QUIC serves the root paths only, without `/api/v1`. Its settings are in [README.
 
 REST `PUT /objects/{key}` takes the object as the raw body, with its `Content-Type`, `Content-Encoding` and `X-Object-Metadata` headers, or as `multipart/form-data` with the data in the field `file` and optional JSON in the field `metadata`.
 
-REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. A `limit` that is negative or not a number answers `400`; one above 1000 counts as 1000. Over QUIC a `max` that is not a number is ignored. MCP lists return keys only, without size or time. `add_policy` over the Unix socket ignores the archive destination. `GET /policies` takes `prefix` on REST and QUIC and returns the policies whose own prefix is exactly that value. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
+REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. A `limit` that is negative or not a number answers `400`; one above 1000 counts as 1000. Over QUIC a `max` that is not a number is ignored. MCP lists return keys only, without size or time. `add_policy` over the Unix socket ignores the archive destination. `GET /policies` takes `prefix` on REST and QUIC and returns the policies whose own prefix is exactly that value. Applying lifecycle policies looks only at the first 1000 objects of the backend on every transport, and skips an object that it cannot delete or archive without an error in the answer. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
 
 ## Status codes
 
@@ -70,8 +70,13 @@ REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second
 Success on REST and QUIC answers `200`, except `201` for an object put, a policy add and a replication policy add, and `204` for an object delete. A REST error body is `{"error", "code", "message"}`; the answer to a request over the rate limit has no `code`.
 
 - REST `GET /objects/{key}` answers `404` for every failure to read the object, also when the backend is unavailable. `GET /metadata/{key}` answers with the code in the table.
-- REST answers `413` to an upload over the [body limit](README.md#limits). QUIC does so only when the request has a `Content-Length` over the limit. A longer QUIC upload without `Content-Length` is stored cut off at `quic.max_body_size`, and the answer is still `201`. Always send `Content-Length` over QUIC.
+- REST and QUIC answer `413` to an upload over the [body limit](README.md#limits) only when the request has a `Content-Length` over the limit. A longer REST upload without `Content-Length` is not stored and answers `500`, or `400` as `multipart/form-data`. A longer QUIC upload without `Content-Length` is stored cut off at `quic.max_body_size`, and the answer is still `201`. Always send `Content-Length` over QUIC.
 - REST answers `429` with the headers `Retry-After`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
+- REST answers `403` to a path or method it does not serve, also without `auth`. QUIC answers `404` or `405`.
+- An MCP tool call with a missing or wrong argument, or an unknown tool name, answers `-32603`, not `-32602`. An invalid key or metadata answers `-32602`.
+- MCP over HTTP refuses a request before JSON-RPC with a plain HTTP status: `401` unauthenticated, `403` permission denied, `429` rate limit exceeded (or `-32029`), `405` for a method other than `POST`. Every JSON-RPC error comes with HTTP `200`. A body over the limit is a JSON-RPC parse error, not `413`.
+- The Unix socket answers `-32001` to a caller that it cannot authenticate, not `-32002`.
+- gRPC `Archive` and `AddPolicy` answer `InvalidArgument` when the server cannot open the archive destination, whatever the cause; REST and QUIC answer `400`. A gRPC `Get` that passes its deadline between two chunks can answer `Canceled`. A `Put` over the receive limit answers `ResourceExhausted`.
 
 ## Streaming and validation
 

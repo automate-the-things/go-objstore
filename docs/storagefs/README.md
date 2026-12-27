@@ -25,16 +25,19 @@ These affect StorageFS on every real backend, unless the entry names one.
 - **Creating a new file fails.** `Create`, and `OpenFile` with `os.O_RDWR|os.O_CREATE`, first read the object. The backends return a wrapped "key not found" error that StorageFS does not recognize, so the call returns that error. `OpenFile` with `os.O_WRONLY|os.O_CREATE|os.O_TRUNC` skips the read.
 - **`RemoveAll` deletes nothing and returns `nil`.** It cannot list keys on any real backend. To delete a tree, list the prefix and delete each key through the storage backend.
 - **Renaming a file fails on Amazon S3.** The `s3` backend needs a reader that can seek, and `Rename` passes it the download stream. The file keeps its old name.
+- **Renaming a path to itself deletes it.** `Rename` copies the object and then deletes the old key, which is the same key. It returns `nil`.
 - **Renaming a directory leaves its files behind.** `Rename` moves only the directory's marker object, so the files keep their old keys.
 - **`Remove` does not refuse a directory that still has files.** It deletes the marker and leaves the files.
-- **A write that keeps old content can lose it.** `OpenFile` with `os.O_WRONLY` and `os.O_APPEND`, or with `os.O_CREATE` but not `os.O_TRUNC`, reads the object first. When that read fails for any reason, the file counts as empty and `Close` overwrites the object.
+- **A write that keeps old content can lose it.** `OpenFile` with `os.O_WRONLY` and `os.O_APPEND`, or with `os.O_CREATE` but not `os.O_TRUNC`, requests the object first. When the backend answers that request with an error, whatever the reason, the file counts as empty and `Close` overwrites the object.
 - **`os.O_WRONLY` alone replaces the file.** Without `os.O_APPEND`, `os.O_CREATE` or `os.O_TRUNC`, the file starts empty, so `Close` stores only what you wrote. It also creates a missing file.
-- **Objects stored directly through the backend have no StorageFS metadata.** `Stat` reports size 0 and the current time for them. `Rename`, `Chmod` and `Chtimes` return the backend's error.
+- **Objects stored directly through the backend have no StorageFS metadata.** `Stat` reports size 0 and the current time for them. `Rename`, `Chmod` and `Chtimes` return the backend's error. When a file that StorageFS wrote is changed or deleted directly, `Stat` keeps reporting the old metadata.
+- **A backend failure looks like a missing file.** `Stat`, `Remove` and `Rename` return `os.ErrNotExist` when the backend cannot answer, for example with wrong credentials or without a connection.
 - **`Remove` can fail after it deletes the file.** This happens on `local`, `memory`, `gcs` and `azure` when the object has no StorageFS metadata.
-- **The root directory does not list its files.** It opens only after `Mkdir(".")`, which fails on `local` once StorageFS has stored metadata. Reading it returns only names that begin with `.`.
+- **The root directory does not list its files.** It opens only after `Mkdir(".")`, which fails on `local` once StorageFS has stored metadata. When it succeeds on `local`, every later `Close` and `Sync` of a written file fails after it stored the content. Reading it returns only names that begin with `.`.
 - **Directory listings stop after the first page.** `Readdir` and `Readdirnames` return at most the first page of the backend's listing, 1000 keys by default. They also leave out files whose name ends in `.dir`. On `azure` they leave out subdirectories.
-- **A directory without a marker does not open.** `Mkdir` and `MkdirAll` create the marker. A prefix that only holds objects is not a directory.
+- **A directory without a marker does not open.** `Mkdir` and `MkdirAll` create the marker. A prefix that only holds objects is not a directory. On `local`, `Stat` reports such a prefix as a file of size 0.
 - **A negative offset or size panics.** This applies to `ReadAt`, `WriteAt` and `Truncate`. `Seek` returns `ErrNegativeOffset`.
+- **`Mkdir` does not notice a file of the same name.** On `local` it fails. On the other backends it succeeds, and the file then opens as a directory, so its content cannot be read through StorageFS until `Remove` deletes the marker.
 - **`os.O_EXCL` is ignored.** An existing file is opened or replaced.
 
 ## Quick Start
@@ -116,7 +119,7 @@ if _, err := file.WriteString("content"); err != nil {
 return file.Close()
 ```
 
-Writes stay in memory until `Close` or `Sync`, which stores the whole file. A failed store is reported only there, so check the error.
+Writes stay in memory until `Close` or `Sync`, which stores the whole file. A failed store is reported only there, so check the error. A failed `Close` still closes the handle, and the content that was not stored is lost. After a failed `Sync` the handle stays open, and you can call `Sync` again.
 
 #### Open a File
 
@@ -219,7 +222,7 @@ fmt.Println(info.IsDir())   // false
 if _, err := fs.Stat("file.txt"); err == nil {
     // file exists
 } else if errors.Is(err, os.ErrNotExist) {
-    // file doesn't exist
+    // file doesn't exist, or the backend could not answer
 }
 ```
 
@@ -277,8 +280,8 @@ defer dir.Close()
 // Read 10 entries at a time
 for {
     entries, err := dir.Readdir(10)
-    if len(entries) == 0 {
-        break
+    if err != nil && err != io.EOF {
+        log.Fatal(err)
     }
 
     // Process entries
@@ -286,11 +289,9 @@ for {
         fmt.Println(entry.Name())
     }
 
+    // io.EOF comes together with the last page
     if err == io.EOF {
         break
-    }
-    if err != nil {
-        log.Fatal(err)
     }
 }
 ```
@@ -411,13 +412,13 @@ All paths are normalized:
 2. **No hard links**: Not supported by object storage
 3. **No symbolic links**: Not supported by object storage
 4. **Permissions**: Stored but not enforced
-5. **Memory**: Opening a file reads the whole object into memory, and a written file stays there until it is closed
+5. **Memory**: Opening a file reads the whole object into memory, except with `os.O_WRONLY` when the old content is not kept, and a written file stays there until it is closed
 6. **No cancellation**: The calls take no `context.Context`
 
 ## Performance Considerations
 
 - `Open` fetches the whole object and its metadata, even when you read a few bytes.
-- `Close` and `Sync` store the whole file and its metadata, even after a small change. Append reads and stores the whole object.
+- `Close` and `Sync` store the whole file and its metadata, even after a small change. A file opened with `os.O_RDWR` is stored again when nothing changed. Append reads and stores the whole object.
 - Reading a directory makes one metadata request for each entry. `Readdir` with a page size repeats the listing for each page.
 
 ## Error Handling
@@ -444,7 +445,7 @@ A `StorageFS` and its files can be used from several goroutines when the storage
 
 ## Complete Example
 
-See [examples/storagefs/main.go](../../examples/storagefs/main.go) for a program that shows most of the calls. It does not run to completion: it passes `basePath`, and the `local` backend reads `path`. Its `MkdirAll`, `Create` and `RemoveAll` calls also meet the [known problems](#known-problems).
+See [examples/storagefs/main.go](../../examples/storagefs/main.go) for a program that shows some of the calls. It does not run to completion: it passes `basePath`, and the `local` backend reads `path`. Its `MkdirAll`, `Create` and `RemoveAll` calls also meet the [known problems](#known-problems).
 
 ## See Also
 

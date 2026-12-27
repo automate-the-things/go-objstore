@@ -15,7 +15,7 @@ Backend types, the build tag that compiles each one in, and how to pass settings
 | `gcs` | Google Cloud Storage | `gcpstorage` | `bucket` | Application Default Credentials |
 | `azure` | Azure Blob Storage | `azureblob` | `accountName`, `containerName` | `Secret` holds the storage account key |
 
-Archive destinations are write-only and cannot serve as a primary backend:
+Archive destinations are write-only. `glacier` and `azurearchive` cannot serve as a primary backend:
 
 | Type | Store | Build tag | Required settings | Credentials |
 |---|---|---|---|---|
@@ -81,7 +81,7 @@ Credentials go in `common.Credentials`, whose `Key` and `Secret` hold protected 
 | `common.ErrPathNotSet`, `common.ErrBucketNotSet`, `common.ErrVaultNotSet` | The required setting of `local`, of `s3` or `gcs`, or of `glacier` is missing |
 | `common.ErrAccountNotSet` | `azure` or `azurearchive` has no `accountName`, `containerName` or `Secret` |
 | `common.ErrInvalidLifecycleManagerType` | `lifecycleManagerType` is not `memory` or `persistent` |
-| `common.ErrInvalidArgument` | `multipartExpiry` is not a positive duration, or the settings hold a credential |
+| `common.ErrInvalidArgument` | `multipartExpiry` is set but is not a positive duration, or the settings hold a credential |
 
 ## Several backends
 

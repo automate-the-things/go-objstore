@@ -82,6 +82,8 @@ The facade passes reserved names on, and the backend refuses them: keys ending i
 
 Keys, prefixes, backend names and metadata are validated before the backend is called; metadata `Custom` values go through `common.ValidateMetadata`. The facade does not check these:
 
+- `InitiateMultipartUpload`: the metadata. The backend checks it, and its error lacks the `invalid metadata` text.
+- `ListWithOptions`: `Delimiter` and `ContinueFrom`.
 - `AddPolicy`: the policy's ID, action and retention. The backend may ([policy validation](../lifecycle/README.md#policy-validation)).
 - `RemovePolicy`: the policy ID.
 - `EnableReplication`: the replication settings.
@@ -102,10 +104,11 @@ Keys, prefixes, backend names and metadata are validated before the backend is c
 | `common.ErrReplicationNotSupported` | `GetReplicationManager` on a backend without replication support, or before `EnableReplication`. |
 | Wrapped validation errors (`invalid key`, `invalid key reference`, `invalid prefix`, `invalid policy prefix`, `invalid backend name`, `invalid metadata`) | Input rejected before the backend is called. They match `common.ErrInvalidArgument`. |
 | `backend does not support setting replication manager` | `EnableReplication` on a backend without replication support. The error has no sentinel. |
+| `failed to create replication manager` (wraps the cause) | `EnableReplication` cannot read or load the policy file. A missing file is not an error. |
 
-Input is validated first, so an invalid key fails with its validation error also before `Initialize`.
+Input is validated first, so an invalid key fails with its validation error also before `Initialize`. The prefixes of `ListWithOptions` and `AddPolicy` are the exception: they are checked after the backend is found.
 
-Backend errors match the sentinels in `pkg/common` with `errors.Is`.
+Match backend errors with `errors.Is` and the sentinels in `pkg/common`. A failure without a sentinel, such as access denied, is the underlying error; the backends differ in some cases ([Error handling](../storage-interface/architecture.md#error-handling)).
 
 ## Configuration
 
@@ -114,12 +117,12 @@ Backend `Settings` keys per type: [Storage backends](../backends/user.md#setting
 
 | Field | Default |
 |---|---|
-| `PolicyFilePath` | `.replication-policies.json` in the working directory |
-| `Interval` | 5 minutes |
+| `PolicyFilePath` | `.replication-policies.json` in the working directory. Give each backend its own file: two managers on one file overwrite each other's policies. |
+| `Interval` | 5 minutes, also for 0. A negative value panics when the sync loop starts. |
 | `Logger`, `AuditLog` | No-op |
 | `CredentialProvider` | None: the default credential chain of each provider |
 | `AllowClientLocalBackends` | `false`: a policy whose source or destination takes a filesystem path, such as `local`, fails with `replication.ErrClientLocalBackend` |
-| `RunInBackground` | `false`: start each sync yourself. When `true`, the sync loop runs until the process ends; `Reset` does not stop it. |
+| `RunInBackground` | `false`: start each sync yourself. When `true`, the sync loop runs until the process ends; `Reset` does not stop it, and neither does a second `EnableReplication` on the backend, which replaces the manager. |
 
 ## Test strategy
 

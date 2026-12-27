@@ -41,7 +41,7 @@ restarts. `LeastUtilizationStrategy` starts again from zero when the number of
 candidates changes.
 
 `pool.LocalOnly(manager)` wraps a manager and refuses a pick that is not on the
-`local` backend.
+`local` backend. The strategy has counted the refused pick.
 
 Match the errors with `errors.As`, as pointers (`*pool.EmptyPoolError`):
 

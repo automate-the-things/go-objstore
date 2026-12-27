@@ -26,7 +26,8 @@ The three layers are:
 
 Precedence is **flags > environment > config file > built-in defaults**. A
 flag overrides the lower layers only when it is given on the command line, so a
-flag's default never masks a value from the environment or the file. `-config`
+flag's default never masks a value from the environment or the file. An empty
+environment variable counts as not set. `-config`
 wins over `OBJSTORE_CONFIG`. The file is optional; when one is named it must
 exist, and unknown keys are rejected at startup, as are invalid values
 (for example a port outside 0-65535, an address that is not `host:port`, a TLS
@@ -42,9 +43,11 @@ at once.
 
 A binary exits with status 2 when the configuration is invalid and with status 1
 when the backend cannot be created. If a gRPC or REST listener, or any listener
-of `objstore-server`, fails after that (for example because the port is in use),
-the server logs the error, stops and exits with status 0. Watch the log, not only
-the exit status.
+of `objstore-server`, cannot start after that (for example because the port is in
+use), the server logs the error, stops and exits with status 0;
+`objstore-quic-server` and `objstore-mcp-server` exit with status 1. A QUIC
+listener that fails after it has started is only logged: the process keeps
+running without QUIC. Watch the log, not only the exit status.
 
 The default ports, socket path, timeouts and size limits are the transport
 packages' own defaults (`restserver.DefaultServerConfig()`, `grpcserver.DefaultServerOptions()`,
@@ -126,8 +129,8 @@ rules.
 
 Rate limiting and audit logging apply to every transport a binary serves,
 standalone or combined, with one audit logger per process. With
-`rate_limit.per_client` every client address has its own limit; on the Unix
-socket the client is the peer's user. `rate_limit.rps` and `rate_limit.burst`
+`rate_limit.per_client` every client address has its own limit on gRPC, REST and
+QUIC; on the Unix socket the client is the peer's user. `rate_limit.rps` and `rate_limit.burst`
 are not checked at startup: a `burst` of 0 refuses every request. Audit records go to
 standard output, or to standard error when `mcp.mode` is `stdio`, where standard
 output carries the JSON-RPC stream.
@@ -147,12 +150,14 @@ REST and QUIC, `InvalidArgument` on gRPC, a tool error on MCP), and a
 replication policy file that already holds one fails to load, with an error
 naming the policy ID. Set `replication.allow_client_local_backends: true` only
 when every client that may add a policy is trusted with the service user's
-filesystem access.
+filesystem access. The policy file is stored under `path`: without a `path`, which
+only a backend other than `local` allows, the server runs without replication.
 
 `objstore-server` applies the QUIC body-size, timeout and stream-limit keys too;
 they have no flag on that binary but are set through the file or environment. A
 QUIC body size or timeout of 0 or less means the default. `quic.max_streams` sets
-the bidirectional and the unidirectional limit.
+the bidirectional and the unidirectional limit; 0 means 100, and a negative value
+allows no streams at all.
 
 The server prefix is `OBJSTORE_`. The `objstore` CLI keeps its own
 `OBJECTSTORE_*` variables; see [the CLI page](../cli/cli.md#configuration-file).
@@ -166,12 +171,15 @@ These limits have no setting unless the table names one.
 | Transport | Largest upload | Time limit |
 |-----------|----------------|------------|
 | gRPC | `Put`: `grpc.max_recv_msg_size`; with `PutStream` that is the limit of one chunk | - |
-| REST | request body 100 MiB, then `413` | 60 s to read a request, 60 s to write the answer |
-| QUIC | `quic.max_body_size`, then `413` | `quic.write_timeout` for a put, `quic.read_timeout` for a get |
+| REST | request body 100 MiB, then `413`; without `Content-Length` a longer body is refused with `500`, or `400` as a multipart form | 60 s to read a request, 60 s to write the answer |
+| QUIC | `quic.max_body_size`, then `413` | `quic.write_timeout` for a put, a delete, a policy apply or a replication trigger, `quic.read_timeout` for a get or a list; an archive and `HEAD /exists/{key}` have no limit |
 | MCP HTTP | request body 100 MiB | 60 s to read a request, 60 s to write the answer |
 | Unix socket | request line 10 MiB, base64 data included; a longer line closes the connection | 30 s to receive a request line; an idle connection is closed after 30 s |
 
-An object that takes longer than the time limit to transfer is cut off. Use gRPC
+An object that takes longer than the time limit to transfer is cut off. Over QUIC
+the backend applies the limit, and the `local` backend does not stop a transfer
+that has started. A QUIC policy apply that reaches the limit skips the remaining objects and
+still answers `200`. Use gRPC
 `PutStream` and `Get` for large objects or slow links. Over QUIC, always send
 `Content-Length`: a longer body without it is stored cut off at the limit, and
 the answer is still `201`.

@@ -46,6 +46,7 @@ Every storage backend implements the whole interface. They differ in these ways:
   with `UpdateMetadata`.
 - `UpdateMetadata` replaces the content type, content encoding and custom
   metadata. A field you leave empty is cleared.
+- `GetMetadata` on `s3` returns the names of custom metadata in lower case.
 - `GetMetadata` on `gcs` returns no ETag and no last-modified time. When the
   request fails for a reason other than a missing object, it returns empty
   metadata and no error.
@@ -56,12 +57,33 @@ Every storage backend implements the whole interface. They differ in these ways:
   implements `io.Seeker`, such as `*bytes.Reader` or `*os.File`. For any
   other reader the request carries the checksum of an empty body, and Amazon S3
   refuses it.
+- `ListWithOptions` finds the next page by the object that `ContinueFrom` names.
+  When that object was deleted in the meantime, `local`, `memory` and `azure`
+  start again at the first object, and `gcs` returns an empty page without a
+  token.
+- With a `Delimiter`, `local` and `memory` return every common prefix on each
+  page. On `local`, `memory` and `gcs` only objects count towards `MaxResults`.
+- When the reader fails during a `Put` on `gcs`, the call returns the error, but
+  the bytes read so far can be stored as the object.
+- `PutWithMetadata` on `local` stores the object before its metadata. When the
+  metadata is refused or cannot be written, the call returns an error and the
+  new object stays.
 - `AddPolicy` on `gcs` does not store the policy ID. `GetPolicies` returns IDs
-  of the form `rule-<index>`; pass one of those to `RemovePolicy`.
+  of the form `rule-<index>`; pass one of those to `RemovePolicy`. The index
+  shifts when a rule is removed, so read the IDs again before each removal. A
+  rule is identified by its prefix and age in days: `AddPolicy` replaces, and
+  `RemovePolicy` removes, every rule that has the same two. With a
+  retention under one day, `AddPolicy` adds a rule and replaces none.
+- `RemovePolicy` with an unknown ID returns an error that matches
+  `common.ErrPolicyNotFound` on `gcs`. The other backends report success.
 - Lifecycle policies on `azure` need the `subscriptionID` and `resourceGroup`
   settings. Without them `AddPolicy` and `RemovePolicy` return
   `ErrLifecycleNotAvailable`, and `GetPolicies` returns an empty list.
   `GetPolicies` also returns an empty list when the request to Azure fails.
+  When `AddPolicy` cannot read the existing rules, it replaces them all with the
+  new one; `RemovePolicy` then removes nothing and reports success. The rules
+  belong to the storage account, so a policy ID replaces or removes the rule of
+  that name for another container too.
 - An archive policy on `s3`, `gcs` or `azure` becomes a lifecycle rule of the
   cloud service that moves objects to its archive storage class or tier. It
   ignores the policy's `Destination`.
@@ -107,7 +129,7 @@ has no call that reads an object back from them.
 ## Key Concepts
 
 ### Object Keys
-All backends use string keys to identify objects. Keys can contain `/` to group objects. The cloud backends and `memory` store keys flat; `local` stores them as directories and files.
+All backends use string keys to identify objects. Keys can contain `/` to group objects. The cloud backends and `memory` store keys flat; `local` stores them as directories and files, so `a` and `a/b` cannot both be objects there.
 
 ### Metadata
 Each object can have associated metadata:
@@ -126,16 +148,22 @@ The cloud backends pass the context to the SDK, so a cancellation or deadline al
 
 ### Error Handling
 Reading an object, or reading or updating its metadata, returns an error that
-matches `common.ErrKeyNotFound` when the object does not exist. Deleting a
+matches `common.ErrKeyNotFound` when the object does not exist. `GetMetadata` on
+`local` and `memory` returns `common.ErrMetadataNotFound` instead. `GetMetadata`
+on `s3` also reports a missing bucket as a missing object, and `Exists` as
+`false`. Deleting a
 missing object does so on `local` and `memory` only: `s3` reports success, and
 `gcs` and `azure` return the SDK error. Other failures, such as access denied, a full disk or a
 network error, are returned as the underlying operating system or SDK error.
-A key that breaks the [key rules](../facade/engineering.md#validation) returns an
+
+Reading, writing or deleting a key that `common.ValidateKey` refuses returns an
 error that matches `common.ErrInvalidArgument`.
+The [key rules](../facade/engineering.md#validation) of the facade are stricter:
+a `common.Storage` that you call directly accepts, for example, a space.
 
 ## Thread Safety
 
-All backend implementations are safe for concurrent use from multiple goroutines. Internal locking protects shared state where necessary.
+All backend implementations are safe for concurrent use from multiple goroutines. Internal locking protects shared state where necessary. `local` and `memory` fill in the size, time and ETag of the `*common.Metadata` you pass, and `memory` keeps that value, so pass a new one to each call.
 
 ## Facade Pattern
 

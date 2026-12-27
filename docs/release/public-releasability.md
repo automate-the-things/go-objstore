@@ -28,10 +28,10 @@ subtest name or a loader error, carries a rule or a matched value.
 CI's `lint` and `image` jobs each write the `RELEASABILITY_PATTERNS` secret to a
 0600 file in the runner's temp directory, copy it read-only into each no-network
 toolchain stage, and remove it at the end of the job; a push to main without the
-secret fails, and a fork pull request runs without rules. The Go test accepts
-any well-formed class (`[a-z][a-z0-9-]{0,31}`), and one outside the four above
-carries general guidance (remove the value or use a documentation value). The
-`lint` job's own check accepts fewer classes (see [The gate](#the-gate)).
+secret fails, and any other run without it, such as a fork pull request, goes
+on without rules. The Go test accepts any well-formed class (`[a-z][a-z0-9-]{0,31}`),
+and one outside the four above carries general guidance (remove the value or use a
+documentation value). The `lint` job's own check accepts fewer classes (see [The gate](#the-gate)).
 
 Not a violation: RFC 1918 literals outside the fleet subnet, which tests use
 as opaque addresses that are never dialed, and the module path
@@ -50,11 +50,11 @@ honour `export-ignore`. The public tree must be produced as an export
 
 ## The gate
 
-`internal/labstrings` is test-only. It scans every published file (`git
-ls-files` minus the export-ignored paths) and reports each offending line with
-its file, line, class and what to use instead (never the matched text). It skips
-a binary file (a NUL byte in the first 8000 bytes), and the test is skipped when
-`git` cannot run. It runs as
+`internal/labstrings` is test-only. It scans the content of every published file
+(`git ls-files` minus the export-ignored paths), not file names, and
+reports each offending line with its file, line, class and what to use instead
+(never the matched text). It skips a binary file (a NUL byte in the first 8000
+bytes), and the test is skipped when `git` cannot run. It runs as
 `TestTheTrackedTreeIsPubliclyReleasable` inside `make test` and, in CI, inside
 `make coverage` in the `image` job. A pull request that changes no code runs it
 alone in the `lint` job. There is no separate target.

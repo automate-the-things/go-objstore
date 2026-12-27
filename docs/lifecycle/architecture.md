@@ -35,6 +35,8 @@ Provider rules count in days, with a minimum of one. `s3` and `gcs` round a rete
 
 For `local` and `memory`, each policy is compared with the objects under its prefix. An object older than `Retention` is deleted, or copied to `Destination`. Archiving copies: the source object stays.
 
+The age counts from the last modification. An apply request takes that time from the object metadata, so changing the metadata of an object starts its age again. On `local`, the background pass and `Process` take it from the data file, which a metadata change does not touch.
+
 No lock covers the step from the age check to the action. An object that is replaced between the two is deleted or copied although it is new. See [One writing process per directory](user.md#one-writing-process-per-directory).
 
 Application happens in three ways:
