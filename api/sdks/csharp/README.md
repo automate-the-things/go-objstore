@@ -17,7 +17,9 @@ C# client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server 
 
 The server turns REST and gRPC on by default. QUIC, MCP and the Unix socket are off until configured. `QuicClient` needs HTTP/3 support in the .NET runtime (`libmsquic` on Linux). `MaxBufferSize` defaults to 64 MiB; a longer stream throws `OperationFailedException`. `PutAsync` does not check it.
 
-`GetStreamAsync` over gRPC, MCP and the Unix socket reads the whole object into memory before it returns. MCP does not return the ETag or the metadata of an object with its data: `PutAsync` returns the key, and `GetAsync` returns `null` as metadata. Use `GetMetadataAsync`.
+`GetStreamAsync` over gRPC, MCP and the Unix socket reads the whole object into memory before it returns. MCP does not return the metadata of an object with its data: `GetAsync` returns `null` as metadata. Use `GetMetadataAsync`, which leaves `LastModified` empty over MCP.
+
+`PutAsync` and `PutStreamAsync` return the ETag over REST. Over gRPC they return it only for an upload with metadata to a `local` or `memory` backend, and an empty string otherwise. Over MCP they return the key, and over QUIC and the Unix socket `null`.
 
 ### Size limits
 
@@ -32,6 +34,10 @@ The server binaries limit the size of one request. A deployment can change two o
 | Unix socket | 10 MiB line | About 7.5 MiB; the data is base64 in JSON |
 
 The Unix socket limit is below the default of `MaxBufferSize`. The server closes the connection on a longer request, and the client throws `OperationFailedException`.
+
+Over QUIC, the server refuses a larger object only when the request has its length. `PutStreamAsync` with a stream that cannot seek sends no length: the server stores the object cut off at `quic.max_body_size`, and the call still succeeds.
+
+The server also limits the time: over REST and MCP it closes the connection when an upload or a download takes more than 60 seconds.
 
 ## Installation
 
@@ -196,7 +202,7 @@ services.AddObjectStoreRestClient(options =>
 | `AddObjectStoreMcpClient` | `BaseUrl`, `Timeout`, `Token`, `TenantId`, `Headers`, `MaxBufferSize` |
 | `AddObjectStoreUnixClient` | `BaseUrl` (the socket path), `MaxBufferSize` |
 
-`Timeout` and `MaxMessageSize` have no default in the SDK: the defaults of `HttpClient` (100 seconds) and of the gRPC channel apply. REST, QUIC and gRPC clients registered this way send no `Token`, `TenantId` or `Headers`. The other options (`Protocol`, `RetryCount`, `RetryDelay`, `UseExponentialBackoff`, `AllowInsecureTls`, `CaCertificatePath`) have no effect. The SDK does not retry a failed request.
+`Timeout` and `MaxMessageSize` have no default in the SDK: the defaults of `HttpClient` (100 seconds) and of the gRPC channel apply. `AddObjectStoreMcpClient` does not work in this version: two constructors of `McpClient` match, so the container throws `InvalidOperationException` when it creates the client. Register an `McpClient` that you create yourself. REST, QUIC and gRPC clients registered this way send no `Token`, `TenantId` or `Headers`. The other options (`Protocol`, `RetryCount`, `RetryDelay`, `UseExponentialBackoff`, `AllowInsecureTls`, `CaCertificatePath`) have no effect. The SDK does not retry a failed request.
 
 ### Streaming
 
@@ -245,7 +251,9 @@ Console.WriteLine($"Applied {policiesCount} policies to {objectsProcessed} objec
 await client.RemovePolicyAsync("delete-old-logs");
 ```
 
-`Action` is `delete` or `archive`. An `archive` policy also needs `DestinationType` and `DestinationSettings`.
+`Action` is `delete` or `archive`. An `archive` policy also needs `DestinationType` and `DestinationSettings`. Add it over REST, gRPC or QUIC: `McpClient` does not send the settings, and `UnixClient` sends no destination, so the server stores a policy that never archives. `GetPoliciesAsync` returns no destination on any transport, and over MCP `RetentionSeconds` holds nanoseconds.
+
+One `ApplyPoliciesAsync` call checks only the first page of the object list, 1000 objects by default, over all prefixes. An object that the server fails to delete or archive is not in the count, and `Success` is still `true`.
 
 ### Replication Policies
 
@@ -282,6 +290,8 @@ Console.WriteLine($"Success: {trigger.Success}, failed objects: {trigger.SyncRes
 var status = await client.GetReplicationStatusAsync("replicate-to-backup");
 Console.WriteLine($"Synced: {status?.TotalObjectsSynced}, Errors: {status?.TotalErrors}");
 ```
+
+Add a policy over REST, gRPC or QUIC. `McpClient` does not send the settings, the prefix or the mode, and `UnixClient` does not send the source backend, the source settings or the mode. `TriggerReplicationAsync` uses `parallel` and `workerCount` only over REST and gRPC.
 
 The server refuses credentials in `SourceSettings` and `DestinationSettings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
 
@@ -329,7 +339,9 @@ var updatedMetadata = new ObjectMetadata
 await client.UpdateMetadataAsync("documents/config.json", updatedMetadata);
 ```
 
-Over the Unix socket, `GetMetadataAsync`, `GetAsync` and `GetStreamAsync` return only the content type, the content encoding and the custom metadata.
+Over the Unix socket, `GetMetadataAsync`, `GetAsync` and `GetStreamAsync` return only the content type, the content encoding and the custom metadata. Over QUIC, custom metadata travels in HTTP headers, so the case of a key is not kept: the server stores `author` as `Author`.
+
+`ListAsync` returns only the keys over MCP, which also ignores `delimiter`. Over QUIC and the Unix socket, `CommonPrefixes` is always empty.
 
 ### Health Checks
 
@@ -415,6 +427,8 @@ Check the return value. Over REST and QUIC an error status does not throw in the
 | `TriggerReplicationAsync` | `Success` is `false` |
 | `HealthAsync` | `HealthStatus.NotServing` |
 
+Over gRPC, `DeleteAsync` also returns `false` for a missing object. Over REST, the server answers 404 to `GetAsync` for every failure to read the object, so `ObjectNotFoundException` can also mean a backend error.
+
 So `null` from `GetMetadataAsync` can mean a missing object, but also a refused request. `ExistsAsync` returns `false` only on 404 and throws on any other error.
 
 ### Exceptions from the libraries below
@@ -440,10 +454,10 @@ Some calls do not wrap the error of the transport library. Catch these too:
 | `make build` | Restore and build |
 | `make test` | Unit tests in Docker |
 | `make integration-test` | Integration tests in Docker against a server container |
-| `make coverage` | Unit tests on the host with a coverage report |
+| `make coverage` | All tests on the host with a coverage report; the integration tests need a running server |
 | `make package` | A NuGet package in `dist/` |
 | `make format`, `make lint` | Format and lint |
-| `make clean` | Removes build output |
+| `make clean` | Removes build output, but not `dist/`, and the Docker containers and volumes of the tests |
 
 ## API Reference
 
