@@ -90,6 +90,9 @@ func statusCode(err error) int {
 
 // CreateBucket creates a bucket in the configured project.
 func (g *GCS) CreateBucket(ctx context.Context, name string) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
 	}
@@ -119,6 +122,9 @@ func (g *GCS) CreateBucket(ctx context.Context, name string) error {
 // holds an object, and an upload in progress holds staged objects, so it
 // counts as content.
 func (g *GCS) DeleteBucket(ctx context.Context, name string) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
 	}
@@ -147,6 +153,9 @@ func bucketError(err error, name string) error {
 
 // ListBuckets returns the buckets of the configured project, sorted by name.
 func (g *GCS) ListBuckets(ctx context.Context) ([]common.BucketInfo, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	if g.project == "" {
 		return nil, common.ErrProjectNotSet
 	}
@@ -176,14 +185,14 @@ func (g *GCS) ListBuckets(ctx context.Context) ([]common.BucketInfo, error) {
 // Bucket returns the Storage bound to the named bucket. It shares this client
 // and its credentials.
 func (g *GCS) Bucket(ctx context.Context, name string) (common.Storage, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	if err := common.ValidateBucketName(name); err != nil {
 		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
-	}
-	if g.client == nil {
-		return nil, common.ErrNotSupported
 	}
 	if _, err := g.client.Bucket(name).Attrs(ctx); err != nil {
 		return nil, bucketError(err, name)
