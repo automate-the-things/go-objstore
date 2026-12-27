@@ -514,6 +514,21 @@ func (h *Handler) Archive(c *gin.Context) {
 	})
 }
 
+// errNullPrefix is the answer to a policy request with a null prefix.
+var errNullPrefix = errors.New("prefix must be a string, not null")
+
+// policyPrefix is the prefix of an add-policy request. encoding/json reads a
+// null into a string as "", which covers every object, so null is refused.
+type policyPrefix string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *policyPrefix) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errNullPrefix
+	}
+	return json.Unmarshal(data, (*string)(p))
+}
+
 // AddPolicy handles adding a new lifecycle policy
 func (h *Handler) AddPolicy(c *gin.Context) {
 	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
@@ -521,7 +536,10 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 		return
 	}
 
-	var req AddPolicyRequest
+	var req struct {
+		AddPolicyRequest
+		Prefix policyPrefix `json:"prefix"` // read in place of the embedded field
+	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		RespondWithError(c, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
@@ -546,7 +564,7 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
 		ID:        req.ID,
-		Prefix:    req.Prefix,
+		Prefix:    string(req.Prefix),
 		Retention: retention,
 		Action:    req.Action,
 	}

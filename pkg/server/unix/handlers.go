@@ -436,14 +436,34 @@ func (h *Handler) handleArchive(ctx context.Context, req *Request) *Response {
 	return h.successResponse(req.ID, map[string]string{fieldStatus: "ok"})
 }
 
+// errNullPrefix is the answer to a policy request with a null prefix.
+var errNullPrefix = errors.New("prefix must be a string, not null")
+
+// policyPrefix is the prefix of an add-policy request. encoding/json reads a
+// null into a string as "", which covers every object, so null is refused.
+type policyPrefix string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (p *policyPrefix) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errNullPrefix
+	}
+	return json.Unmarshal(data, (*string)(p))
+}
+
 // handleAddPolicy handles the add_policy method
 func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 	if err := servererrors.RefusePolicyBucket(req.Params); err != nil {
 		return h.backendErrorResponse(req.ID, err)
 	}
 
-	var params PolicyParams
-	if err := json.Unmarshal(req.Params, &params); err != nil {
+	var params struct {
+		PolicyParams
+		Prefix policyPrefix `json:"prefix"` // read in place of the embedded field
+	}
+	if err := json.Unmarshal(req.Params, &params); errors.Is(err, errNullPrefix) {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, errNullPrefix.Error())
+	} else if err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
 	}
 
@@ -460,7 +480,7 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 
 	policy := common.LifecyclePolicy{
 		ID:        params.ID,
-		Prefix:    params.Prefix,
+		Prefix:    string(params.Prefix),
 		Action:    params.Action,
 		Retention: retention,
 	}
