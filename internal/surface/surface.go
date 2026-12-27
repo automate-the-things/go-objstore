@@ -18,8 +18,12 @@
 // It also guards the exported Go API of the repository's modules: GoAPI lists
 // it, and TestGoAPI compares the list with api/surface/go-api.txt. The list
 // has no internal or main package, no test file, and not the generated code
-// in api/proto, which belongs to the protobuf guard. `make surface-update`
-// records an intended change.
+// in api/proto, which belongs to the protobuf guard.
+//
+// The protobuf guard compares the descriptors in that generated code with
+// api/surface/objstore.protoset: TestProto fails when they differ.
+//
+// `make surface-update` records an intended change in both files.
 package surface
 
 import (
