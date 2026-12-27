@@ -242,6 +242,226 @@ if (result != 0) {
 }
 ```
 
+#### ObjstoreExists
+
+```c
+int ObjstoreExists(int handle, char* key);
+```
+
+Checks whether an object exists.
+
+**Parameters:**
+- `handle` - Storage handle
+- `key` - Object key/path
+
+**Returns:**
+- 1 if the object exists
+- 0 if the object does not exist; this is not an error and no error is set
+- -1 on error
+
+**Example:**
+```c
+int found = ObjstoreExists(handle, "greeting.txt");
+if (found < 0) {
+    char *err = ObjstoreGetLastError();
+    fprintf(stderr, "Exists failed: %s\n", err);
+    ObjstoreFreeString(err);
+} else {
+    printf("%s\n", found ? "exists" : "does not exist");
+}
+```
+
+#### ObjstoreList
+
+```c
+char* ObjstoreList(int handle, char* prefix, char* delimiter, char* continueFrom,
+                   int maxResults, char** nextToken);
+```
+
+Lists objects, one page per call.
+
+**Parameters:**
+- `handle` - Storage handle
+- `prefix` - List only keys that start with this text. `NULL` lists all keys
+- `delimiter` - Group keys that share a prefix up to this text, for example `"/"`. `NULL` does not group
+- `continueFrom` - `NULL` for the first page, then the `*nextToken` of the page before, unchanged
+- `maxResults` - Maximum number of results on a page. 0 is the backend default; a negative value is an error
+- `nextToken` - Receives the token of the next page, or `NULL` on the last page and on error. A `NULL` argument is an error
+
+**Returns:**
+- The page as a JSON string
+- NULL on error
+- **Caller must free two strings**, the page and `*nextToken`, using `ObjstoreFreeString()`
+
+The page has this form:
+
+```json
+{"objects":[{"key":"a.txt","metadata":{"size":13}}],"common_prefixes":["dir/"]}
+```
+
+**Notes:**
+- A common prefix can appear on more than one page
+- A backend can leave out an object's metadata in a listing (Google Cloud Storage does). Use `ObjstoreGetMetadata` to read it
+
+**Example:**
+```c
+char *token = NULL;
+do {
+    char *next = NULL;
+    char *page = ObjstoreList(handle, "logs/", NULL, token, 100, &next);
+    ObjstoreFreeString(token);  /* the token of the page before; NULL is allowed */
+    token = next;
+    if (page == NULL) {
+        char *err = ObjstoreGetLastError();
+        fprintf(stderr, "List failed: %s\n", err);
+        ObjstoreFreeString(err);
+        break;
+    }
+    printf("%s\n", page);
+    ObjstoreFreeString(page);
+} while (token != NULL);
+```
+
+#### ObjstoreGetMetadata
+
+```c
+char* ObjstoreGetMetadata(int handle, char* key);
+```
+
+Returns the metadata of an object.
+
+**Parameters:**
+- `handle` - Storage handle
+- `key` - Object key/path
+
+**Returns:**
+- The metadata as a JSON string with `content_type`, `content_encoding`, `size`, `last_modified`, `etag` and `custom`. Empty optional fields are left out
+- NULL on error, also when the object does not exist
+- **Caller must free the returned string** using `ObjstoreFreeString()`
+
+**Example:**
+```c
+char *metadata = ObjstoreGetMetadata(handle, "report.json");
+if (metadata == NULL) {
+    char *err = ObjstoreGetLastError();
+    fprintf(stderr, "GetMetadata failed: %s\n", err);
+    ObjstoreFreeString(err);
+} else {
+    printf("%s\n", metadata);
+    ObjstoreFreeString(metadata);
+}
+```
+
+#### ObjstoreUpdateMetadata
+
+```c
+int ObjstoreUpdateMetadata(int handle, char* key, char* contentType, char* contentEncoding,
+                           char** customKeys, char** customValues, int customCount);
+```
+
+Replaces the metadata of an object. The content type, the content encoding and
+all custom entries are replaced, not merged: a value you do not pass is removed.
+
+**Parameters:**
+- `handle` - Storage handle
+- `key` - Object key/path
+- `contentType` - Content type. `NULL` means empty
+- `contentEncoding` - Content encoding. `NULL` means empty
+- `customKeys`, `customValues` - Arrays with the names and the values of the custom entries
+- `customCount` - Number of custom entries. `NULL` arrays with 0 pass none; a negative value is an error
+
+**Returns:**
+- 0 on success
+- -1 on error
+
+**Example:**
+```c
+char *names[] = {"author"};
+char *values[] = {"alice"};
+int result = ObjstoreUpdateMetadata(handle, "report.json", "application/json", NULL,
+                                    names, values, 1);
+if (result != 0) {
+    char *err = ObjstoreGetLastError();
+    fprintf(stderr, "UpdateMetadata failed: %s\n", err);
+    ObjstoreFreeString(err);
+}
+```
+
+#### ObjstorePutWithMetadata
+
+```c
+int ObjstorePutWithMetadata(int handle, char* key, char* data, int dataLen,
+                            char* contentType, char* contentEncoding,
+                            char** customKeys, char** customValues, int customCount);
+```
+
+Stores data together with its metadata.
+
+**Parameters:**
+- `handle` - Storage handle
+- `key` - Object key/path
+- `data` - Data to store
+- `dataLen` - Length of data in bytes
+- `contentType`, `contentEncoding`, `customKeys`, `customValues`, `customCount` - as for `ObjstoreUpdateMetadata`
+
+**Returns:**
+- 0 on success
+- -1 on error
+
+**Example:**
+```c
+const char *data = "{}";
+char *names[] = {"author"};
+char *values[] = {"alice"};
+int result = ObjstorePutWithMetadata(handle, "report.json", (char*)data, (int)strlen(data),
+                                     "application/json", NULL, names, values, 1);
+if (result != 0) {
+    char *err = ObjstoreGetLastError();
+    fprintf(stderr, "PutWithMetadata failed: %s\n", err);
+    ObjstoreFreeString(err);
+}
+```
+
+#### ObjstoreArchive
+
+```c
+int ObjstoreArchive(int handle, char* key, char* destinationType,
+                    char** settingsKeys, char** settingsValues, int settingsCount,
+                    char* credKey, int credKeyLen, char* credSecret, int credSecretLen);
+```
+
+Copies an object to an archive destination. The source object stays in place.
+
+**Parameters:**
+- `handle` - Storage handle of the source
+- `key` - Object key/path
+- `destinationType` - `"local"`, `"glacier"` or `"azurearchive"`. The last two are available only when they are built into the library
+- `settingsKeys`, `settingsValues`, `settingsCount` - Settings of the destination, in the form `ObjstoreNewStorage` takes. Never put a credential here
+- `credKey`, `credKeyLen` - Access key of the destination. `NULL` with `0` passes none
+- `credSecret`, `credSecretLen` - Secret key of the destination. `NULL` with `0` passes none. `azurearchive` needs the account key here
+
+**Returns:**
+- 0 on success
+- -1 on error
+
+**Caller's duty:** the library keeps no copy of the credential and cannot reach
+your buffers. Wipe them as soon as the call returns, with `explicit_bzero`
+(POSIX) or `SecureZeroMemory` (Windows), never `memset`. See
+[ObjstoreNewStorageWithCredentials](#objstorenewstoragewithcredentials).
+
+**Example:**
+```c
+char *names[] = {"path"};
+char *values[] = {"/var/archive"};
+int result = ObjstoreArchive(handle, "logs/2025.txt", "local", names, values, 1,
+                             NULL, 0, NULL, 0);
+if (result != 0) {
+    char *err = ObjstoreGetLastError();
+    fprintf(stderr, "Archive failed: %s\n", err);
+    ObjstoreFreeString(err);
+}
+```
+
 ---
 
 ### Error Handling
@@ -283,7 +503,11 @@ void ObjstoreFreeString(char* str);
 Frees a string allocated by the library.
 
 **Parameters:**
-- `str` - String to free (from `ObjstoreVersion()` or `ObjstoreGetLastError()`)
+- `str` - String to free. `NULL` is allowed. These strings are yours to free:
+  - the string from `ObjstoreVersion()`
+  - the string from `ObjstoreGetLastError()`
+  - the page from `ObjstoreList()` and the token in its `*nextToken`
+  - the string from `ObjstoreGetMetadata()`
 
 **Example:**
 ```c
@@ -415,11 +639,15 @@ int main(void) {
 **You allocate:**
 - Buffers for `ObjstoreGet()`
 - Configuration key/value arrays
+- Custom metadata and archive settings arrays, and credential buffers
 
 **You must free:**
 - Strings from `ObjstoreVersion()`
 - Strings from `ObjstoreGetLastError()`
-- Use `ObjstoreFreeString()` for both
+- Pages from `ObjstoreList()`
+- Tokens that `ObjstoreList()` puts in `*nextToken`
+- Strings from `ObjstoreGetMetadata()`
+- Use `ObjstoreFreeString()` for all of them
 
 **Library manages:**
 - Internal storage state
