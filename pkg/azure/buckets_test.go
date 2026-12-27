@@ -236,7 +236,7 @@ func (b *svcBlob) locked(op string, fn func(bk *svcBucket) error) error {
 	return fn(bk)
 }
 
-func (b *svcBlob) UploadFromReader(_ context.Context, r io.Reader, _ azblob.BlobHTTPHeaders, _ map[string]string) error {
+func (b *svcBlob) UploadFromReader(_ context.Context, r io.Reader) error {
 	data, err := io.ReadAll(r)
 	if err != nil {
 		return err
@@ -860,7 +860,7 @@ func TestAzureUnreadableManifest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := a.container.NewBlockBlob(uploadDir(id)+manifestName).UploadFromReader(ctx, strings.NewReader("{"), azblob.BlobHTTPHeaders{}, nil); err != nil {
+	if err := a.container.NewBlockBlob(uploadDir(id)+manifestName).UploadFromReader(ctx, strings.NewReader("{")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.UploadPart(ctx, "obj", id, 1, strings.NewReader("p"), 1); !errors.Is(err, common.ErrUploadNotFound) {
