@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/backup/internal/policyguard"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/prune"
@@ -136,13 +137,14 @@ func (e *env) dial(ctx context.Context, conn *connFlags) (store.PruneStore, func
 }
 
 // guard fails if a lifecycle policy of the server deletes or archives objects
-// of the repository under prefix, or if the policies cannot be listed.
+// of the repository under prefix, or if the policies cannot be listed. The
+// commands call guardConn, which bounds the listing.
 func guard(ctx context.Context, st store.Store, prefix string) error {
-	l, ok := st.(store.PolicyLister)
+	l, ok := st.(policyguard.Lister)
 	if !ok {
 		return errNoPolicies
 	}
-	return store.CheckPolicies(ctx, l, prefix)
+	return policyguard.Check(ctx, l, prefix)
 }
 
 // errNoPolicies means the store cannot say which lifecycle policies apply.
@@ -156,7 +158,7 @@ func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r 
 		return e.fail(name, err)
 	}
 	if o.guarded {
-		if err := guard(ctx, st, o.repo.repo); err != nil {
+		if err := guardConn(ctx, st, &o.conn, o.repo.repo); err != nil {
 			return e.fail(name, errors.Join(err, s.close()))
 		}
 	}
@@ -555,7 +557,7 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 	if err != nil {
 		return e.fail(name, err)
 	}
-	if err := guard(ctx, st, rf.repo); err != nil {
+	if err := guardConn(ctx, st, &conn, rf.repo); err != nil {
 		return e.fail(name, errors.Join(err, s.close()))
 	}
 	pr, err := prune.Open(ctx, st, rf.repo, s.provider)

@@ -14,6 +14,7 @@ import (
 	enclave "github.com/jeremyhahn/go-enclave"
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+	"github.com/jeremyhahn/go-objstore/backup/internal/policyguard"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/keyseam"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
@@ -21,6 +22,13 @@ import (
 // opener connects to an objstore server with cfg and returns the store and a
 // function that closes the connection.
 type opener func(ctx context.Context, cfg *objstore.ClientConfig) (store.PruneStore, func() error, error)
+
+// sdkStore is a store over the SDK that can also list the server's lifecycle
+// policies, for guard.
+type sdkStore struct {
+	*store.SDK
+	*policyguard.SDKLister
+}
 
 // openSDK connects through the go-objstore Go client SDK.
 func openSDK(_ context.Context, cfg *objstore.ClientConfig) (store.PruneStore, func() error, error) {
@@ -32,7 +40,7 @@ func openSDK(_ context.Context, cfg *objstore.ClientConfig) (store.PruneStore, f
 	if err != nil {
 		return nil, nil, errors.Join(err, c.Close())
 	}
-	return st, c.Close, nil
+	return sdkStore{st, policyguard.NewSDKLister(c)}, c.Close, nil
 }
 
 // maxMessage is the largest gRPC message the CLI sends or receives, and so the

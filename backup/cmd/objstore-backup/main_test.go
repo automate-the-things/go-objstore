@@ -15,6 +15,7 @@ import (
 	"time"
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+	"github.com/jeremyhahn/go-objstore/backup/internal/policyguard"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
@@ -27,19 +28,19 @@ type policyStore struct {
 	*store.Memory
 
 	mu       sync.Mutex
-	policies []store.Policy
+	policies []policyguard.Policy
 	err      error
 	silent   bool // a listing gets no answer; set before any command runs
 }
 
 // setPolicies makes Policies return policies, or fail if err is not nil.
-func (s *policyStore) setPolicies(err error, policies ...store.Policy) {
+func (s *policyStore) setPolicies(err error, policies ...policyguard.Policy) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.policies, s.err = policies, err
 }
 
-func (s *policyStore) Policies(ctx context.Context) ([]store.Policy, error) {
+func (s *policyStore) Policies(ctx context.Context) ([]policyguard.Policy, error) {
 	if s.silent {
 		select {
 		case <-ctx.Done():
@@ -439,14 +440,14 @@ func TestPolicyGuard(t *testing.T) {
 			}
 		}
 	}
-	h.st.setPolicies(nil, store.Policy{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete})
+	h.st.setPolicies(nil, policyguard.Policy{ID: "expire", Prefix: "hosts/a/", Action: policyguard.ActionDelete})
 	refused("delete", `policy "expire" (action delete, prefix "hosts/a/")`)
-	h.st.setPolicies(nil, store.Policy{ID: "cold", Prefix: "hosts/a/packs/", Action: store.ActionArchive})
+	h.st.setPolicies(nil, policyguard.Policy{ID: "cold", Prefix: "hosts/a/packs/", Action: policyguard.ActionArchive})
 	refused("archive", `policy "cold" (action archive, prefix "hosts/a/packs/")`)
 	h.st.setPolicies(errors.New("permission denied"))
 	refused("listing fails", "lifecycle policies of the server could not be read")
 
-	h.st.setPolicies(nil, store.Policy{ID: "logs", Prefix: "logs/", Action: store.ActionDelete})
+	h.st.setPolicies(nil, policyguard.Policy{ID: "logs", Prefix: "logs/", Action: policyguard.ActionDelete})
 	for _, args := range commands {
 		h.must(exitOK, args...)
 	}
@@ -457,6 +458,50 @@ func TestPolicyGuard(t *testing.T) {
 	// A store that cannot list policies is refused too.
 	if err := guard(context.Background(), struct{ store.Store }{h.st}, "hosts/a"); !errors.Is(err, errNoPolicies) {
 		t.Errorf("a store without policies = %v", err)
+	}
+}
+
+// TestPolicyTimeoutFlags has a server that never answers a policy listing: the
+// standalone commands give up after the timeout of their own connection.
+func TestPolicyTimeoutFlags(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.must(exitOK, h.repo("init")...)
+	h.st.silent = true
+	for _, args := range [][]string{
+		h.repo("verify", "--timeout", "20ms"),
+		h.pruner("prune", "--keep-last", "1", "--prune-timeout", "20ms"),
+	} {
+		code, out, errOut := h.run("", args...)
+		if code != exitFailure || out != "" || !strings.Contains(errOut, context.DeadlineExceeded.Error()) {
+			t.Errorf("%s = %d, stdout %q, stderr %q, want a timeout", args[0], code, out, errOut)
+		}
+	}
+}
+
+// TestPolicyGuardTrailingSlashes names the repository with more slashes at its
+// end than it is stored under: the guarded commands take what init and backup
+// take, and check the policies on the prefix in use.
+func TestPolicyGuardTrailingSlashes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	conn := []string{"--repo", "hosts/a//", "--passphrase-file", h.pass}
+	backup := append([]string{"--address", "backup.example:9000"}, conn...)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	h.must(exitOK, append([]string{"init"}, backup...)...)
+	h.must(exitOK, append([]string{"backup", src}, backup...)...)
+	commands := [][]string{
+		append([]string{"verify"}, backup...),
+		append([]string{"prune", "--keep-last", "1", "--prune-address", "prune.example:9000"}, conn...),
+	}
+	for _, args := range commands {
+		h.must(exitOK, args...)
+	}
+	h.st.setPolicies(nil, policyguard.Policy{ID: "expire", Prefix: "hosts/a/packs/", Action: policyguard.ActionDelete})
+	for _, args := range commands {
+		if code, _, errOut := h.run("", args...); code != exitFailure || !strings.Contains(errOut, `policy "expire"`) {
+			t.Errorf("%s under a policy = %d, stderr %q", args[0], code, errOut)
+		}
 	}
 }
 

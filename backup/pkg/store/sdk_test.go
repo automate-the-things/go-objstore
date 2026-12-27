@@ -3,71 +3,16 @@ package store
 import (
 	"context"
 	"errors"
-	"net"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
-	"time"
 
-	"google.golang.org/grpc"
-
-	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 )
-
-// silentServer takes a policy listing and never answers it.
-type silentServer struct {
-	objstorepb.UnimplementedObjectStoreServer
-}
-
-func (silentServer) GetPolicies(ctx context.Context, _ *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
-func TestSDKPoliciesTimeout(t *testing.T) {
-	t.Parallel()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gs := grpc.NewServer()
-	objstorepb.RegisterObjectStoreServer(gs, silentServer{})
-	go func() { _ = gs.Serve(l) }()
-	t.Cleanup(gs.Stop)
-	c, err := objstore.NewClient(&objstore.ClientConfig{Protocol: objstore.ProtocolGRPC, Address: l.Addr().String()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.Close() })
-
-	const short, limit = 100 * time.Millisecond, 10 * time.Second
-	list := func(what string, ctx context.Context, own time.Duration) {
-		t.Helper()
-		s, err := NewSDK(c)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.policyTimeout != defaultPolicyTimeout {
-			t.Errorf("a new SDK lists policies with timeout %v", s.policyTimeout)
-		}
-		s.policyTimeout = own
-		began := time.Now()
-		err = CheckPolicies(ctx, s, "backup")
-		assertStoreError(t, err, ErrBackend)
-		if took := time.Since(began); took > limit {
-			t.Errorf("%s: the listing ended after %v", what, took)
-		}
-	}
-
-	// The cancel only ends the test if the listing sets no deadline.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	defer time.AfterFunc(limit+time.Second, cancel).Stop()
-	list("no deadline", ctx, short)
-
-	ctx, cancel = context.WithTimeout(context.Background(), short)
-	defer cancel()
-	list("the caller's deadline", ctx, time.Hour)
-}
 
 // pagedClient answers each List with the next of its pages.
 type pagedClient struct {
@@ -103,5 +48,70 @@ func TestSDKListStuck(t *testing.T) {
 		if names != nil || !errors.Is(err, ErrBackend) || !errors.Is(err, errListStuck) {
 			t.Errorf("%s: List = %q, %v, want errListStuck", name, names, err)
 		}
+	}
+}
+
+// TestExportedNames keeps the package to its storage seam: a helper of the
+// commands belongs in an internal package.
+func TestExportedNames(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	add := func(recv string, id *ast.Ident) {
+		if id.IsExported() {
+			got = append(got, recv+id.Name)
+		}
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(token.NewFileSet(), name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			switch d := d.(type) {
+			case *ast.FuncDecl:
+				recv := ""
+				if d.Recv != nil {
+					typ := d.Recv.List[0].Type
+					if p, ok := typ.(*ast.StarExpr); ok {
+						typ = p.X
+					}
+					recv = typ.(*ast.Ident).Name + "."
+				}
+				if recv == "" || ast.IsExported(recv) {
+					add(recv, d.Name)
+				}
+			case *ast.GenDecl:
+				for _, spec := range d.Specs {
+					switch spec := spec.(type) {
+					case *ast.TypeSpec:
+						add("", spec.Name)
+					case *ast.ValueSpec:
+						for _, id := range spec.Names {
+							add("", id)
+						}
+					}
+				}
+			}
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"ErrBackend", "ErrExists", "ErrInvalidName", "ErrNotFound",
+		"Error", "Error.Error", "Error.Unwrap",
+		"Memory", "Memory.Delete", "Memory.Each", "Memory.Exists", "Memory.Get", "Memory.List", "Memory.Put",
+		"Memory.Remove", "Memory.Replace",
+		"NewMemory", "NewSDK", "PruneStore",
+		"SDK", "SDK.Exists", "SDK.Get", "SDK.List", "SDK.Put", "SDK.Remove",
+		"Store",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("exported names\n%q\nwant\n%q", got, want)
 	}
 }
