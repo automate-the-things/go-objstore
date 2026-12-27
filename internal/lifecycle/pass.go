@@ -102,8 +102,8 @@ type Result struct {
 // are applied, and Apply returns Result.NotApplied as its error.
 //
 // Any other error stops the pass: that of a listing or of a policy lookup, a
-// listing that does not advance (ErrListingStalled), and an action that answers
-// common.ErrUnavailable.
+// listing that does not advance (ErrListingStalled), an action that answers
+// common.ErrUnavailable, and the end of ctx, also during the last action.
 func Apply(ctx context.Context, storage common.Storage, rules Rules, opts Options) (Result, error) {
 	now := time.Now()
 	p := &pass{storage: storage, opts: opts, ended: make(map[string]bool)}
@@ -284,6 +284,10 @@ func (p *pass) act(ctx context.Context, actions []action) error {
 			warnNotApplied(ctx, a.policy.ID, err)
 			p.ended[a.policy.ID] = true
 			p.leftOut = append(p.leftOut, a.policy.ID)
+		case ctx.Err() != nil:
+			// The action was cut short. No later look at ctx follows the last
+			// action of the last page.
+			return fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, a.key, ctx.Err())
 		case p.opts.OnError != nil:
 			p.opts.OnError(a.key, policy.Action, err)
 		}
