@@ -5,7 +5,7 @@
 
 ## Requirements
 
-- A stable Rust toolchain with edition 2021 support. The crate declares no minimum version.
+- Rust 1.85 or later, with a C compiler. The crate itself uses edition 2021 and declares no minimum version, but dependencies use edition 2024. The repository has no `Cargo.lock`, so a new release of a dependency can need a later toolchain.
 - `protoc`, for example from the `protobuf-compiler` package. `build.rs` generates the gRPC client from `api/proto/objstore.proto`, or from `/proto/objstore.proto` if that file exists.
 - Docker with Compose, only for `make test` and `make integration-test`.
 
@@ -27,11 +27,11 @@ cargo build
 
 ## Run an example
 
-Start a server from the repository root, with REST on 8080 and gRPC on 50051:
+Start a server from the repository root, with REST on 8080 and gRPC on 50051. `grpc_client` adds a replication policy with local paths, which the server refuses without the last flag:
 
 ```bash
 make build-server
-./bin/objstore-server --path /tmp/objstore
+./bin/objstore-server --path /tmp/objstore -replication-allow-client-local-backends
 ```
 
 Then, in `api/sdks/rust`:
@@ -49,4 +49,4 @@ cargo run --example grpc_client
 |---|---|
 | Build fails with `protoc` not found | `protoc` is not on the `PATH` |
 | QUIC connection times out | The QUIC listener is off, or UDP 4433 is blocked |
-| QUIC certificate error | The server certificate is not signed by a system root. See [QUIC certificates](README.md#quic-certificates) |
+| QUIC certificate error | The server certificate is not signed by a system root, or it does not cover the server name given to the client (`localhost` in `quic_client`). See [QUIC certificates](README.md#quic-certificates) |

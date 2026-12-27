@@ -5,7 +5,7 @@
 
 ## Purpose
 
-go-objstore is the multi-backend object storage library of the portfolio: one `Storage` interface over local disk, memory, AWS S3, Google Cloud Storage, Azure Blob and the Glacier and Azure Archive tiers.
+go-objstore is the multi-backend object storage library of the portfolio: one `Storage` interface over local disk, memory, AWS S3, Google Cloud Storage and Azure Blob, with the Glacier and Azure Archive tiers as archive destinations.
 It is a foundational library. go-xkms, go-quicbaas and go-qrdb consume it for persistent object storage.
 It also ships servers (gRPC, REST, QUIC, Unix socket, MCP), a CLI, a C library and client SDKs over the same interface.
 Its one first-party dependency is go-enclave, the locked-memory primitive.
@@ -17,7 +17,7 @@ Its one first-party dependency is go-enclave, the locked-memory primitive.
 - Owns the per-object catalog record and the lifecycle and replication policies; the embedder supplies where records are kept.
 - Holds credentials and keys in go-enclave locked, zeroized memory; never logs them or stores them in object metadata.
 - Takes no portfolio dependency other than go-enclave.
-- Never reaches a provider outside the common `Storage` interface; every provider satisfies it completely.
+- Never reaches a provider outside the common `Storage` interface; every provider satisfies it completely, except the archive-only `glacier` and `azurearchive`, which are archive destinations and do not implement it.
 - Never supports MinIO; an S3-compatible endpoint is reached through the `s3` provider's `endpoint` option.
 - Never edits another repository; work needed elsewhere is an issue on that repository.
 
@@ -26,7 +26,7 @@ Its one first-party dependency is go-enclave, the locked-memory primitive.
 | Feature | Status | Requirements | Detail |
 |---|---|---|---|
 | storage-interface | in progress | One `Storage` interface covers configuration, basic, context-aware, metadata, lifecycle and archival operations. Every provider implements all of it with the same behaviour and typed errors. An optional capability reads a byte range of an object, natively on every provider, with its value in the capability descriptor; the encryption wrapper refuses it for an object that is not sealed in parts. | [docs/storage-interface](storage-interface/architecture.md) Issues: #329, #382. |
-| local-provider | shipped | Stores objects on the local filesystem. Listing tolerates concurrent writes and deletes, and an absent directory lists as empty. | [docs/backends](backends/README.md) |
+| local-provider | in progress | Stores objects on the local filesystem. Listing tolerates concurrent writes and deletes, and an absent directory lists as empty. | [docs/backends](backends/README.md) |
 | cloud-providers | in progress | `s3`, `gcs` and `azure` providers use their SDK credential chains, or a credential passed through the `Storage.Configure` credential handle. `s3` reaches any S3-compatible endpoint through its `endpoint` option. | [docs/backends](backends/README.md) Issues: #223, #428. |
 | archive-providers | shipped | `glacier` and `azurearchive` serve as archive destinations only, never as primary storage. | [docs/backends](backends/README.md) |
 | facade | shipped | The `objstore` package is the single entry point. It validates input once, routes `backend:key` references and builds providers through the factory. | [docs/facade](facade/architecture.md) |
