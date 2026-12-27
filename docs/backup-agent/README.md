@@ -123,11 +123,14 @@ Every command except `prune`, `service` and `help` takes these flags:
 different credentials for the two connections, and give only the prune identity
 the right to delete; the backup identity does not need it.
 
-The server binaries in this repository authenticate network clients by client
-certificate and do not accept bearer tokens. Use `--tls`, `--ca-file`,
-`--cert-file` and `--key-file` with them. `--token-file` and `--tenant` are for
+The server binaries in this repository do not accept bearer tokens. With the
+`auth` section set in the server's configuration, they authenticate network
+clients by client certificate: use `--tls`, `--ca-file`, `--cert-file` and
+`--key-file` with them. Without that section they serve every client
+unauthenticated, and the two identities have the same rights. `--token-file` and `--tenant` are for
 a server or proxy that reads those headers. Over the Unix socket the identity
-is the operating system user, and no certificate or token applies.
+is the operating system user (read on Linux only; elsewhere a server with `auth`
+set refuses socket clients), and no certificate or token applies.
 [Server Authentication](../configuration/auth.md) shows matching roles for a
 backup and a prune identity.
 
@@ -145,7 +148,9 @@ server limits than a pack does. A pack holds up to
 the binary has no setting for the pack size. The gRPC receive limit of the
 server (`grpc.max_recv_msg_size`, 32 MiB by default) must stay above the
 largest of these objects. The
-REST, QUIC and MCP servers take request bodies of up to 100 MiB by default.
+REST, QUIC and MCP servers take request bodies of up to 100 MiB; for MCP that
+includes the base64 encoding, so an object of about 75 MiB. Only the QUIC limit
+has a setting in the server binaries, `quic.max_body_size`.
 The Unix socket server reads at most 10 MiB per request, base64 encoding
 included, so a full pack does not fit: do not use `--protocol unix` for a
 backup that can fill a pack or write a manifest or index of that size.
@@ -188,7 +193,8 @@ Objects are written once under `config`, `keys/`, `packs/`, `index/`,
 of their content. Host names, paths and times are only inside encrypted objects.
 
 - **Chunking.** FastCDC splits each file into content-defined chunks of 512 KiB
-  to 8 MiB, 1 MiB on average (a smaller file is one chunk), so an
+  to 8 MiB, with 1 MiB as the target size. The last chunk of a file can be
+  smaller, a smaller file is one chunk, and an empty file has none. An
   edit inside a large file uploads only the changed chunks.
 - **Chunk identity.** A chunk ID is the HMAC-SHA-256 of the chunk under a
   repository secret. Chunks the index already holds are not uploaded again,
@@ -218,7 +224,8 @@ The agent holds its secrets in
   that call returns.
 - The passphrase is held until the key provider closes.
 
-Some working copies stay in ordinary memory; see
+Some working copies, a bearer token and the TLS client key stay in ordinary
+memory; see
 [Residual plain-memory boundaries](../protected-memory/architecture.md#residual-plain-memory-boundaries).
 
 `keyseam.Provider` (`backup/pkg/keyseam`) is the Go interface for a key
@@ -274,7 +281,7 @@ they are not repacked.
 
 ## Service
 
-`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits; it does not read the passphrase or connect to a server. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, and closes the repository. If all of that succeeded, it prunes, reading the passphrase again and opening the repository as the prune identity. The data key is destroyed at each close; nothing secret is held between runs. A source that fails does not stop the ones after it, but the run then counts as failed. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses a pack that reached the server only if it builds the same pack again), closes the repository and exits 0.
+`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits; it does not read the passphrase or connect to a server. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, and closes the repository. If all of that succeeded, it prunes, reading the passphrase again and opening the repository as the prune identity. The data key and the passphrase are destroyed at each close. A source that fails does not stop the ones after it, but the run then counts as failed. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses a pack that reached the server only if it builds the same pack again), closes the repository and exits 0.
 
 ### Configuration file
 
@@ -339,14 +346,16 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.github.jeremyhahn.obj
 
 ### Windows (service control manager)
 
-The binary runs as a Windows service through `golang.org/x/sys/windows/svc` when the service control manager starts it, and in the foreground otherwise. It has no install subcommand: install it with `sc.exe`, from an elevated PowerShell. It runs as LocalSystem, which can read every source. Set `log_file` (for example `C:\\ProgramData\\objstore-backup\\service.log` in the JSON) and lock the directory down to SYSTEM and Administrators, so the configuration, passphrase and token files pass the ACL check:
+The binary runs as a Windows service through `golang.org/x/sys/windows/svc` when the service control manager starts it, and in the foreground otherwise. It has no install subcommand: install it from an elevated PowerShell with the steps below, which take `objstore-backup.exe`, `config.json` and `passphrase` from the current directory. It runs as LocalSystem, which can read every source. Set `log_file` (for example `C:\\ProgramData\\objstore-backup\\service.log` in the JSON) and lock the directory down to SYSTEM and Administrators, so the configuration, passphrase and token files pass the ACL check:
 
 ```
+New-Item -ItemType Directory "C:\Program Files\objstore-backup"
+Copy-Item objstore-backup.exe "C:\Program Files\objstore-backup\"
 New-Item -ItemType Directory C:\ProgramData\objstore-backup
 icacls C:\ProgramData\objstore-backup /inheritance:r /grant:r "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
 Copy-Item config.json, passphrase C:\ProgramData\objstore-backup\
-sc.exe create objstore-backup start= delayed-auto binPath= "\"C:\Program Files\objstore-backup\objstore-backup.exe\" service --config C:\ProgramData\objstore-backup\config.json"
-sc.exe description objstore-backup "objstore-backup scheduled backup agent"
+New-Service -Name objstore-backup -Description "objstore-backup scheduled backup agent" -BinaryPathName '"C:\Program Files\objstore-backup\objstore-backup.exe" service --config C:\ProgramData\objstore-backup\config.json'
+sc.exe config objstore-backup start= delayed-auto
 sc.exe failure objstore-backup reset= 86400 actions= restart/30000/restart/30000/restart/30000
 sc.exe start objstore-backup
 ```
@@ -355,25 +364,25 @@ To remove it: `sc.exe stop objstore-backup`, then `sc.exe delete objstore-backup
 
 ## Source snapshots
 
-A backup of a live file system can catch a file halfway through a write, or two files out of step. With `source_snapshot` in the service configuration, or `--snapshot <method>` on `backup`, each run snapshots every volume that holds a source, once per volume, reads the sources inside the snapshots, and removes them when the run ends: on success, on failure, on cancellation and when a panic unwinds the run. The result is crash consistent: what the volume would hold had the power failed at that instant. The snapshots record the original source paths, so a restore is the same as one of a backup without a snapshot. Code: `backup/pkg/srcsnap` (`Snapshotter.Create` and `Sweep`, `Set.Path` and `Close`), with `backup.Options.ReadFrom` pointing the walk into the snapshot.
+A backup of a live file system can catch a file halfway through a write, or two files out of step. With `source_snapshot` in the service configuration, or `--snapshot <method>` on `backup`, each run snapshots every volume that holds a source, once per volume, reads the sources inside the snapshots, and removes them when the run ends: on success, on failure, on cancellation and when a panic unwinds the run. The removal has at most 2 minutes, and the shipped systemd unit and launchd plist kill the service 60 seconds after a stop request; what is left then stays until a later sweep (see Names). The result is crash consistent: what the volume would hold had the power failed at that instant. The snapshots record the original source paths, so a restore is the same as one of a backup without a snapshot. Code: `backup/pkg/srcsnap` (`Snapshotter.Create` and `Sweep`, `Set.Path` and `Close`), with `backup.Options.ReadFrom` pointing the walk into the snapshot.
 
 | Method | Tool | What it does | Privileges |
 |---|---|---|---|
 | `lvm` | `lvs`, `lvcreate`, `mount`, `umount`, `lvremove` | `lvcreate --snapshot` of the source's logical volume, sized by `lvm.size` (`--snapshot-lvm-size`; a size such as `4G`, or 1 to 100 percent of `ORIGIN`, `FREE` or `VG` such as `10%ORIGIN`, the default), mounted read-only (`nouuid` for XFS) under the snapshot directory; cleanup unmounts and runs `lvremove`. A snapshot that fills its copy-on-write space becomes invalid and the run fails. | root (`CAP_SYS_ADMIN`) |
 | `btrfs` | `btrfs` | A read-only `btrfs subvolume snapshot -r` of the subvolume that holds the source, made beside it or in `btrfs.dir` (`--snapshot-btrfs-dir`), which must be on the same file system; cleanup runs `btrfs subvolume delete`. When the subvolume is the mount point itself, as with btrfs at `/home` on another root file system, the default is a private `.objstore-backup-snapshots` directory at the top of that mount, which the run creates and removes when empty, the sweep covers, and the backup never reads. Nested subvolumes and other mounts below a source are not part of the snapshot. | root |
 | `zfs` | `zfs` | `zfs snapshot` of the source's dataset, read through its `.zfs/snapshot/<name>` directory; cleanup runs `zfs destroy`. A source under a bind mount of a directory in a dataset is refused before any snapshot is made: the bind mount has no `.zfs`; name the source under the dataset's own mount point. | root, or `zfs allow` of snapshot, destroy and mount |
-| `apfs` | `tmutil`, `mount_apfs`, `umount` | `tmutil localsnapshot`, then `mount_apfs -s` of that snapshot read-only under the snapshot directory; cleanup unmounts and runs `tmutil deletelocalsnapshots`. macOS only. | root, and Full Disk Access |
+| `apfs` | `tmutil`, `mount_apfs`, `umount` | `tmutil localsnapshot`, which snapshots every local APFS volume, not only those with a source, then `mount_apfs -s` of that snapshot read-only under the snapshot directory; cleanup unmounts and runs `tmutil deletelocalsnapshots`. macOS only. | root, and Full Disk Access |
 | `vss` | Windows PowerShell | The `Win32_ShadowCopy` CIM class: `Create` with the `ClientAccessible` context, then reading through the shadow copy's `\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopyN\` device; cleanup removes the shadow copy. Windows only; Microsoft documents this class for Windows Server, not for client editions. | Administrator or LocalSystem |
 | `auto` | as picked | Picks per volume by file system: btrfs, zfs, apfs, NTFS or ReFS to VSS, and ext2/3/4 or XFS to LVM when the device is a device-mapper device. Any other file system is an error, handled by the failure policy. | as picked |
 
 The default, `none`, reads the live sources.
 
 - **Tools.** Each tool is resolved once, by absolute path, from the system's tool directories (never `$PATH`), and run with an argument vector, never through a shell.
-- **Names.** Every LVM, btrfs and ZFS snapshot, mount point and record is named `objstore-backup-` and 16 random hex digits, checked before it is used. The system chooses the names of APFS and VSS snapshots, so the agent writes a record for each and removes only recorded ones. At service start and before each run, leftovers of an interrupted run that carry the prefix or have a record are removed and logged; no other snapshot is touched.
-- **Snapshot directory.** `dir` (`--snapshot-dir`) holds the mount points, the records of APFS and VSS snapshots, and a lock. Default `/run/objstore-backup` on Linux, `/var/run/objstore-backup` on macOS and `%ProgramData%\objstore-backup\snapshots` on Windows. It must be private: on Linux and macOS, a directory owned by the agent's user that group and others cannot write; on Windows, one owned by SYSTEM, Administrators or the agent's user whose DACL grants no one else write, delete, permission or ownership change, and so must every record in it. A missing directory is made so on Windows, with a protected DACL; one that is not is refused before anything in it is read.
+- **Names.** Every LVM, btrfs and ZFS snapshot, mount point and record is named `objstore-backup-` and 16 random hex digits, checked before it is used. The system chooses the names of APFS and VSS snapshots, so the agent writes a record for each and removes only recorded ones. At service start and before each run, leftovers of an interrupted run that carry the prefix or have a record are removed and logged; no other snapshot is touched. This sweep covers only the configured method (with `auto`, the methods picked for the current sources), the records and mount points in the configured `dir`, and the btrfs snapshot directories of the current sources. After a change of `method`, `dir`, `btrfs.dir` or `sources`, look for older leftovers by hand.
+- **Snapshot directory.** `dir` (`--snapshot-dir`) holds the mount points, the records of APFS and VSS snapshots, and a lock. Default `/run/objstore-backup` on Linux, `/var/run/objstore-backup` on macOS and `%ProgramData%\objstore-backup\snapshots` on Windows. It must be private: on Linux and macOS, a directory owned by the agent's user that group and others cannot write; on Windows, one owned by SYSTEM, Administrators or the agent's user whose DACL exists and grants no one else write, delete, permission or ownership change (entries for CREATOR OWNER and OWNER RIGHTS are allowed), and so must every record and the lock file in it. A missing directory is made private: with mode 0700 on Linux and macOS, with a protected DACL on Windows. One that is not private is refused before anything in it is read.
 - **Host lock.** Every run also takes a host lock, in the default snapshot directory whatever `dir` is (on Windows, under the system's ProgramData folder), so it must exist or be creatable, private, for the agent's user even when `dir` is elsewhere. The ZFS and LVM sweeps remove prefixed snapshots anywhere on the host, and the btrfs one those in its snapshot directory, the hidden one included; the host lock keeps any sweep from running beside a live run, whatever directories the two use. One snapshotting run at a time per host: a second does not wait; its snapshot fails as busy, and the failure policy applies.
 - **Failure policy.** `on_failure` (`--snapshot-on-failure`) is `fail`, the default: a run whose snapshot cannot be made backs nothing up and fails. `fallback` logs a warning and backs all the live sources up instead, also when only one volume failed. Cancellation is never a fallback.
-- **No fsfreeze.** There is no `fsfreeze` mode. Freezing a mounted file system blocks every writer on it for the whole backup, which can take hours, and a process that dies while it holds the freeze leaves the file system frozen until an operator thaws it; freezing the root file system can hang the host that would thaw it. A snapshot needs a consistent point only for an instant: LVM suspends the file system for that instant itself, btrfs, ZFS and APFS snapshots are atomic without one, and VSS coordinates with writers.
+- **No fsfreeze.** There is no `fsfreeze` mode. Freezing a mounted file system blocks every writer on it for the whole backup, which can take hours, and a process that dies while it holds the freeze leaves the file system frozen until an operator thaws it; freezing the root file system can hang the host that would thaw it. A snapshot needs a consistent point only for an instant: LVM suspends the file system for that instant itself, btrfs, ZFS and APFS snapshots are atomic without one, and VSS holds writes to the volume while it makes the shadow copy. The agent's `ClientAccessible` shadow copies do not involve the applications' VSS writers, so a database is crash consistent, not application consistent.
 - **systemd.** The shipped unit runs with `CAP_DAC_READ_SEARCH` only, which cannot make snapshots. To use them, add a drop-in (`systemctl edit objstore-backup`) that runs the service as root, or keeps the user and adds `CAP_SYS_ADMIN` to `AmbientCapabilities` and `CapabilityBoundingSet`, and that sets `PrivateDevices=no` (LVM needs `/dev/mapper`), an empty `SystemCallFilter=` to clear the unit's filter (the tools mount and make privileged calls), `ReadWritePaths=` for the btrfs snapshot directory (`ProtectSystem=strict` leaves it read-only), and `RuntimeDirectory=objstore-backup` with `RuntimeDirectoryMode=0700` for the snapshot directory.
 
 ## Standards
