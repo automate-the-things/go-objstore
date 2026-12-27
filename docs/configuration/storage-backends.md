@@ -79,8 +79,16 @@ made between that read and the end of the completion is lost. Do not change the
 tags, annotations or encryption of an object while its metadata is updated.
 
 ### Checksums
-On AWS the SDK default applies, which adds a CRC32 to a single PUT; on any
-other `endpoint` a request carries a checksum only where the API requires one.
+On AWS the SDK default applies, which adds a CRC32 to a single PUT and to every
+part of a multipart upload; on any other `endpoint` a request carries a checksum
+only where the API requires one. A part whose body can seek is also signed with
+its SHA-256, on every endpoint. A part whose body cannot seek is sent unsigned
+and only over https, on AWS with the CRC32 after the body.
+
+A multipart upload on AWS is created with a CRC32 of the full object. An upload
+that an older version started has no checksum algorithm, and S3 may refuse the
+parts that this version sends for it: complete or abort such uploads before you
+update.
 
 ### Credentials
 Static credentials are given as the `Key` and `Secret` handles of

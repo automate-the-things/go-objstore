@@ -18,9 +18,13 @@ package s3
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"maps"
 	"net/http"
@@ -148,51 +152,93 @@ var errUnsignedPlain = fmt.Errorf("%w: a part body that cannot be seeked is sent
 // reading it twice, and a streamed part body cannot be read twice without
 // buffering the part in memory or spooling its plaintext to disk. The header
 // is still covered by the request signature; what is given up is the payload
-// hash, so integrity in transit rests on TLS alone. Over plain http nothing
-// would vouch for the payload, so the request is refused there.
+// hash, so integrity in transit rests on TLS and, where the checksum policy of
+// the endpoint asks for one, on the CRC32 that the SDK sends in a trailer. Over
+// plain http nothing would vouch for the payload, so the request is refused
+// there.
 func unsignedPayload(o *s3.Options) {
 	o.APIOptions = append(o.APIOptions,
 		v4.SwapComputePayloadSHA256ForUnsignedPayloadMiddleware,
 		func(stack *middleware.Stack) error {
-			return stack.Finalize.Add(middleware.FinalizeMiddlewareFunc("objstoreUnsignedNeedsHTTPS",
+			// The scheme is known once the endpoint is resolved, and the
+			// checksum step of the SDK that follows fails over http.
+			return stack.Finalize.Insert(middleware.FinalizeMiddlewareFunc("objstoreUnsignedNeedsHTTPS",
 				func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
 					if req, ok := in.Request.(*smithyhttp.Request); ok && req.URL.Scheme != "https" {
 						return middleware.FinalizeOutput{}, middleware.Metadata{}, errUnsignedPlain
 					}
 					return next.HandleFinalize(ctx, in)
-				}), middleware.After)
+				}), endpointStep, middleware.After)
 		})
 }
 
+// endpointStep is the ID of the SDK middleware that resolves the endpoint. A
+// step inserted after it runs before the SDK computes a checksum and the
+// payload hash, and before the request is signed.
+const endpointStep = "ResolveEndpointV2"
+
 // signedPayload sends the request with the SHA-256 of its body in
-// X-Amz-Content-Sha256, over https as well. UploadPart otherwise hashes the
-// body over plain http only and sends UNSIGNED-PAYLOAD over https. The body is
-// read twice, once to hash it and once to send it, so it must be seekable.
+// X-Amz-Content-Sha256, over https as well, and with the CRC32 of the body in a
+// signed header where the checksum policy of the endpoint asks for one. The SDK
+// has no way to send both over https: there it puts the checksum in a trailer
+// and leaves the payload unsigned. The body is read twice, once for both sums
+// and once to send it, so it must be seekable.
 func signedPayload(o *s3.Options) {
+	sums := sendsChecksum(*o)
 	o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
-		// The SDK's dynamic middleware has the same ID, so the swap finds it.
-		_, err := stack.Finalize.Swap((&v4.ComputePayloadSHA256{}).ID(), &v4.ComputePayloadSHA256{})
-		return err
+		return stack.Finalize.Insert(middleware.FinalizeMiddlewareFunc("objstoreSignedPayload",
+			func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
+				req, ok := in.Request.(*smithyhttp.Request)
+				if !ok {
+					return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("s3: unexpected request type %T", in.Request)
+				}
+				hash, crc := sha256.New(), crc32.NewIEEE()
+				if stream := req.GetStream(); stream != nil {
+					var w io.Writer = hash
+					if sums {
+						w = io.MultiWriter(hash, crc)
+					}
+					if _, err := io.Copy(w, stream); err != nil {
+						return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("s3: hash the part: %w", err)
+					}
+					if err := req.RewindStream(); err != nil {
+						return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("s3: rewind the part: %w", err)
+					}
+				}
+				// The SDK keeps a hash and a checksum that are already there.
+				if sums {
+					req.Header.Set("X-Amz-Checksum-Crc32", base64.StdEncoding.EncodeToString(crc.Sum(nil)))
+				}
+				return next.HandleFinalize(v4.SetPayloadHash(ctx, hex.EncodeToString(hash.Sum(nil))), in)
+			}), endpointStep, middleware.After)
 	})
 }
 
-// noContentMD5 stops the SDK from adding a body checksum it is not required
-// to send (v1 hashed a seekable body with MD5, v2 adds a CRC32 by default),
-// which means reading the body once more. It leaves the part without a
-// checksum of its own, so it goes with signedPayload, which covers the bytes
-// with the payload hash in the signature, or, for a streamed part, with
-// unsignedPayload, which leaves them to TLS. MD5 is not available under FIPS
-// 140-only.
-func noContentMD5(o *s3.Options) {
-	o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
-	o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+// sendsChecksum reports whether the checksum policy of the client is to send
+// one with every request that can carry it. configureClient sets the policy:
+// the SDK default on AWS, and only where the API requires one elsewhere.
+func sendsChecksum(o s3.Options) bool {
+	return o.RequestChecksumCalculation == aws.RequestChecksumCalculationWhenSupported
+}
+
+// nameChecksum names on create the checksum that the parts of the upload carry
+// under the policy of the endpoint: S3 wants the algorithm of a part to match the
+// one of its upload. The type is the checksum of the full object, because the
+// other one needs the checksum of every part in the completion, and
+// common.CompletedPart does not hold it.
+func (s *S3) nameChecksum(create *s3.CreateMultipartUploadInput) {
+	client, ok := s.svc.(interface{ Options() s3.Options })
+	if ok && sendsChecksum(client.Options()) {
+		create.ChecksumAlgorithm = types.ChecksumAlgorithmCrc32
+		create.ChecksumType = types.ChecksumTypeFullObject
+	}
 }
 
 // partBody returns the reader to send for a part, the sizedReader that
 // reports how it failed, and the request options the body needs. A seekable
 // caller reader is sent as a rewindable view of the part, with its hash in the
 // signature; any other reader is streamed with an unsigned payload, over https
-// only.
+// only. Both keep the checksum policy of the endpoint.
 func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []func(*s3.Options), error) {
 	if rs, ok := data.(io.ReadSeeker); ok {
 		start, end, ok, err := seekExtent(rs)
@@ -206,11 +252,11 @@ func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []func(*s3.O
 				return nil, nil, nil, errPartSize
 			}
 			body := &sizedSeeker{sizedReader: sizedReader{r: rs, size: size}, rs: rs, start: start}
-			return body, &body.sizedReader, []func(*s3.Options){noContentMD5, signedPayload}, nil
+			return body, &body.sizedReader, []func(*s3.Options){signedPayload}, nil
 		}
 	}
 	body := &sizedReader{r: data, size: size}
-	return body, body, []func(*s3.Options){noContentMD5, unsignedPayload}, nil
+	return body, body, []func(*s3.Options){unsignedPayload}, nil
 }
 
 // seekExtent reports the current offset of rs and the offset of its end, and
@@ -416,14 +462,16 @@ type uploadPartFunc func(body io.ReadSeeker, size int64) error
 // it. Any failure after the upload is created, an error of parts included,
 // aborts it, bounded by the abort timeout.
 func (s *S3) uploadParts(ctx context.Context, in *s3.PutObjectInput, parts func(upload uploadPartFunc) error) error {
-	out, err := s.svc.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
+	create := &s3.CreateMultipartUploadInput{
 		Bucket:          in.Bucket,
 		Key:             in.Key,
 		ContentType:     in.ContentType,
 		ContentEncoding: in.ContentEncoding,
 		Metadata:        in.Metadata,
 		StorageClass:    in.StorageClass,
-	})
+	}
+	s.nameChecksum(create)
+	out, err := s.svc.CreateMultipartUpload(ctx, create)
 	if err != nil {
 		return objectError(err, aws.ToString(in.Key))
 	}
@@ -451,14 +499,14 @@ func (s *S3) uploadParts(ctx context.Context, in *s3.PutObjectInput, parts func(
 			PartNumber:    aws.Int32(n),
 			ContentLength: aws.Int64(size),
 			Body:          body,
-		}, noContentMD5, signedPayload)
+		}, signedPayload)
 		if err != nil {
 			if errors.Is(err, errPartSize) {
 				return errPartSize
 			}
 			return uploadError(err, aws.ToString(id))
 		}
-		completed = append(completed, types.CompletedPart{ETag: up.ETag, PartNumber: aws.Int32(n)})
+		completed = append(completed, types.CompletedPart{ETag: up.ETag, PartNumber: aws.Int32(n), ChecksumCRC32: up.ChecksumCRC32})
 		return nil
 	})
 	if err != nil {
@@ -833,6 +881,7 @@ func (s *S3) InitiateMultipartUpload(ctx context.Context, key string, metadata *
 			input.Metadata = maps.Clone(metadata.Custom)
 		}
 	}
+	s.nameChecksum(input)
 	out, err := s.svc.CreateMultipartUpload(ctx, input)
 	if err != nil {
 		return "", bucketError(err, s.bucket)
