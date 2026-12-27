@@ -834,36 +834,47 @@ func TestConformanceUpgradeRelease(t *testing.T) {
 // internal/surface fetch the whole history. Under the freeze the guards read
 // the merge base with the main branch and fail without it.
 func TestConformanceGuardHistory(t *testing.T) {
-	workflow, err := os.ReadFile(filepath.Join(conformanceRoot(t), ".github", "workflows", "ci.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, jobs, ok := strings.Cut(string(workflow), "\njobs:\n")
-	if !ok {
-		t.Fatal("ci.yml has no jobs")
-	}
-	// test-fips runs coverage too.
-	runsGuards := regexp.MustCompile(`(?m)^ +run: .*\bmake (?:coverage|test-fips)\b`)
+	// test-fips runs coverage too, and RELEASABILITY_TEST names TestUpgradeData.
+	runsGuards := regexp.MustCompile(`(?m)^ +run: .*(?:\bmake (?:coverage|test-fips)\b|\$RELEASABILITY_TEST\b)`)
 	checkout := regexp.MustCompile(`(?m)^      - uses: actions/checkout@.*\n(?:        .*\n)*`)
 	fullHistory := regexp.MustCompile(`(?m)^          fetch-depth: 0(?: +#.*)?$`)
-	headers := regexp.MustCompile(`(?m)^  ([a-z][a-z0-9-]*):\n`).FindAllStringSubmatchIndex(jobs, -1)
-	var names []string
-	for i, h := range headers {
-		end := len(jobs)
-		if i+1 < len(headers) {
-			end = headers[i+1][0]
+	header := regexp.MustCompile(`(?m)^  ([a-z][a-z0-9-]*):\n`)
+	for file, want := range map[string][]string{
+		"ci.yml":      {"lint", "image", "fips"},
+		"nightly.yml": {"fips"},
+	} {
+		workflow, err := os.ReadFile(filepath.Join(conformanceRoot(t), ".github", "workflows", file))
+		if err != nil {
+			t.Fatal(err)
 		}
-		name, job := jobs[h[2]:h[3]], jobs[h[1]:end]
-		if !runsGuards.MatchString(job) {
-			continue
+		env, jobs, ok := strings.Cut(string(workflow), "\njobs:\n")
+		if !ok {
+			t.Fatalf("%s has no jobs", file)
 		}
-		names = append(names, name)
-		if step := checkout.FindString(job); !fullHistory.MatchString(step) {
-			t.Errorf("job %s runs the guards without `fetch-depth: 0`:\n%s", name, step)
+		// A pull request that changes documents only skips make coverage.
+		docsOnly := regexp.MustCompile(`(?m)^  RELEASABILITY_TEST: .*\bTestUpgradeData\b`)
+		if file == "ci.yml" && !docsOnly.MatchString(env) {
+			t.Errorf("RELEASABILITY_TEST in %s does not run TestUpgradeData", file)
 		}
-	}
-	if want := []string{"image", "fips"}; !slices.Equal(names, want) {
-		t.Errorf("the jobs that run the guards are %q, want %q", names, want)
+		headers := header.FindAllStringSubmatchIndex(jobs, -1)
+		var names []string
+		for i, h := range headers {
+			end := len(jobs)
+			if i+1 < len(headers) {
+				end = headers[i+1][0]
+			}
+			name, job := jobs[h[2]:h[3]], jobs[h[1]:end]
+			if !runsGuards.MatchString(job) {
+				continue
+			}
+			names = append(names, name)
+			if step := checkout.FindString(job); !fullHistory.MatchString(step) {
+				t.Errorf("job %s in %s runs the guards without `fetch-depth: 0`:\n%s", name, file, step)
+			}
+		}
+		if !slices.Equal(names, want) {
+			t.Errorf("the jobs in %s that run the guards are %q, want %q", file, names, want)
+		}
 	}
 }
 

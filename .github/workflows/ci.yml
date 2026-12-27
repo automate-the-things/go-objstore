@@ -1576,10 +1576,10 @@ env:
   # host, device, address or account; the internal names are checked by the
   # `Releasability (private patterns)` step from the private pattern file.
   # CUSTOMIZE (go-objstore): the tracked-tree scan, and the public-surface
-  # checks that read documents and the list of baselines. TestUpgradeData stays
-  # out: under the freeze it reads the tags and origin/main, and the lint job
-  # checks out one commit.
-  RELEASABILITY_TEST: "./internal/labstrings ./internal/surface -run '^(TestTheTrackedTreeIsPubliclyReleasable|TestSurfacesListed|TestSDKsListed|TestBaselineFiles)$'"
+  # checks that read documents, the list of baselines and the release data.
+  # Under the freeze TestUpgradeData reads the tags and origin/main, so the
+  # lint job checks out the whole history.
+  RELEASABILITY_TEST: "./internal/labstrings ./internal/surface -run '^(TestTheTrackedTreeIsPubliclyReleasable|TestSurfacesListed|TestSDKsListed|TestBaselineFiles|TestUpgradeData)$'"
   # v1.78 (DS-11247): the `go test` arguments of the repository's template
   # harness wrappers, the Go tests that run testdata/*-tests.py with python3:
   # the package and a -run pattern (for example
@@ -3258,6 +3258,8 @@ jobs:
       packages: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0   # CUSTOMIZE (go-objstore): TestUpgradeData in RELEASABILITY_TEST reads the release tags and origin/main
 
       # v1.21.1: mask the forge credentials before any other step (as above).
       - name: Mask the forge credentials
