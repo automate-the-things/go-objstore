@@ -281,6 +281,53 @@ func TestSDK(t *testing.T) {
 	}
 }
 
+// pagedClient answers each List with the page of the token it is given.
+type pagedClient struct {
+	*fakeClient
+	pages map[string]*objstore.ListResult
+}
+
+func (c *pagedClient) List(_ context.Context, opts *objstore.ListOptions) (*objstore.ListResult, error) {
+	return c.pages[opts.ContinueFrom], nil
+}
+
+// TestSDKListTruncated lists from a server that says more names follow and gives
+// no token that leads to them. The names read so far are not the whole answer.
+func TestSDKListTruncated(t *testing.T) {
+	page := func(key, next string, truncated bool) *objstore.ListResult {
+		return &objstore.ListResult{Objects: []*objstore.ObjectInfo{{Key: key}}, NextToken: next, Truncated: truncated}
+	}
+	for name, tc := range map[string]struct {
+		pages map[string]*objstore.ListResult
+		want  []string
+	}{
+		"no token":            {pages: map[string]*objstore.ListResult{"": page("a", "", true)}},
+		"no token, page two":  {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "", true)}},
+		"same token":          {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "1", true)}},
+		"tokens in a circle":  {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "2", true), "2": page("c", "1", true)}},
+		"complete":            {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "", false)}, want: []string{"a", "b"}},
+		"token after the end": {pages: map[string]*objstore.ListResult{"": page("a", "1", true), "1": page("b", "1", false)}, want: []string{"a", "b"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := NewSDK(&pagedClient{fakeClient: newFakeClient(), pages: tc.pages})
+			if err != nil {
+				t.Fatalf("NewSDK: %v", err)
+			}
+			names, err := s.List(context.Background(), "")
+			if tc.want != nil {
+				if err != nil || !slices.Equal(names, tc.want) {
+					t.Fatalf("List = %v, %v; want %v", names, err, tc.want)
+				}
+				return
+			}
+			assertStoreError(t, err, ErrBackend)
+			if names != nil {
+				t.Fatalf("List = %v with an error", names)
+			}
+		})
+	}
+}
+
 // conflictClient answers every Put with the SDK's 409 sentinel.
 type conflictClient struct{ *fakeClient }
 
