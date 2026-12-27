@@ -159,11 +159,25 @@ func unsignedPayload(o *s3.Options) {
 		})
 }
 
+// signedPayload sends the request with the SHA-256 of its body in
+// X-Amz-Content-Sha256, over https as well. UploadPart otherwise hashes the
+// body over plain http only and sends UNSIGNED-PAYLOAD over https. The body is
+// read twice, once to hash it and once to send it, so it must be seekable.
+func signedPayload(o *s3.Options) {
+	o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+		// The SDK's dynamic middleware has the same ID, so the swap finds it.
+		_, err := stack.Finalize.Swap((&v4.ComputePayloadSHA256{}).ID(), &v4.ComputePayloadSHA256{})
+		return err
+	})
+}
+
 // noContentMD5 stops the SDK from adding a body checksum it is not required
 // to send (v1 hashed a seekable body with MD5, v2 adds a CRC32 by default),
-// which means reading the body once more. The part is already covered by the
-// signature's payload hash (or, for a streamed part, by TLS), and MD5 is not
-// available under FIPS 140-only.
+// which means reading the body once more. It leaves the part without a
+// checksum of its own, so it goes with signedPayload, which covers the bytes
+// with the payload hash in the signature, or, for a streamed part, with
+// unsignedPayload, which leaves them to TLS. MD5 is not available under FIPS
+// 140-only.
 func noContentMD5(o *s3.Options) {
 	o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 	o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
@@ -171,8 +185,9 @@ func noContentMD5(o *s3.Options) {
 
 // partBody returns the reader to send for a part, the sizedReader that
 // reports how it failed, and the request options the body needs. A seekable
-// caller reader is sent as a rewindable view of the part; any other reader is
-// streamed with an unsigned payload.
+// caller reader is sent as a rewindable view of the part, with its hash in the
+// signature; any other reader is streamed with an unsigned payload, over https
+// only.
 func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []func(*s3.Options), error) {
 	if rs, ok := data.(io.ReadSeeker); ok {
 		start, end, ok, err := seekExtent(rs)
@@ -186,7 +201,7 @@ func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []func(*s3.O
 				return nil, nil, nil, errPartSize
 			}
 			body := &sizedSeeker{sizedReader: sizedReader{r: rs, size: size}, rs: rs, start: start}
-			return body, &body.sizedReader, []func(*s3.Options){noContentMD5}, nil
+			return body, &body.sizedReader, []func(*s3.Options){noContentMD5, signedPayload}, nil
 		}
 	}
 	body := &sizedReader{r: data, size: size}
@@ -407,7 +422,7 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, rs io.Read
 			PartNumber:    aws.Int32(n),
 			ContentLength: aws.Int64(length),
 			Body:          body,
-		}, noContentMD5)
+		}, noContentMD5, signedPayload)
 		if err != nil {
 			if errors.Is(err, errPartSize) {
 				return fail(errPartSize)
