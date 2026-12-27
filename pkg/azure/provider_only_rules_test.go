@@ -20,8 +20,10 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/lifecycletest"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
@@ -104,6 +106,22 @@ func TestAzure_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 				t.Errorf("rules = %s, want them unchanged: %s", now, before)
 			}
 		})
+	}
+}
+
+// TestAzure_AddPolicy_RefusesProviderOnlyPolicy: a policy that another store
+// gave for a rule it does not state in full makes no rule here, also when the
+// account has none of its name.
+func TestAzure_AddPolicy_RefusesProviderOnlyPolicy(t *testing.T) {
+	client := &mockManagementPoliciesClient{}
+	store := &Azure{containerName: "box", mgmtClient: client}
+	policy := common.LifecyclePolicy{ID: "tagged", Retention: 24 * time.Hour, Action: actionDelete}
+	providerrule.Mark(&policy)
+	if err := store.AddPolicy(policy); !errors.Is(err, common.ErrProviderOnlyPolicy) {
+		t.Errorf("AddPolicy = %v, want ErrProviderOnlyPolicy", err)
+	}
+	if client.policy != nil {
+		t.Errorf("the account has the management policy %s, want none", asJSON(t, client.policy))
 	}
 }
 
