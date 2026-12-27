@@ -509,51 +509,45 @@ func less(a, b seal.ID) bool {
 	return bytes.Compare(a[:], b[:]) < 0
 }
 
-// TestTwoRepairsThenPrune has two backups each find and mark a damaged pack at
-// the same moment, so that neither mark names the pack of the other. The merged
-// index names the good copy of both.
-func TestTwoRepairsThenPrune(t *testing.T) {
+// TestTwoMarksThenPrune has two marks that each name a damaged pack, neither the
+// pack of the other. Two backups store the chunks again, and the merged index
+// names the good copy of both.
+func TestTwoMarksThenPrune(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	bothOrders(t, 3, func() []bool {
+	bothOrders(t, 2, func() []bool {
 		fx := newFixture(t)
 		a, b := map[string][]byte{"a": fileA}, map[string][]byte{"b": fileB}
 		oldA, packsA := fx.stopped(t, "h1", a)
 		oldB, packsB := fx.stopped(t, "h2", b)
-		fx.damage(t, packsA[:1])
-		fx.damage(t, packsB[:1])
-		at := t0.Add(time.Hour)
+		for _, packs := range [][]seal.ID{packsA[:1], packsB[:1]} {
+			fx.damage(t, packs)
+			if err := fx.r.MarkDamaged(ctx, t0, packs); err != nil {
+				t.Fatalf("MarkDamaged: %v", err)
+			}
+		}
 		repair := func(host string, files map[string][]byte) *backup.Result {
-			res, err := backup.Run(ctx, fx.r, fx.tree(t, host, files), backup.Options{Host: host, Now: func() time.Time { return at }})
+			res, err := backup.Run(ctx, fx.r, fx.tree(t, host, files),
+				backup.Options{Host: host, Now: func() time.Time { return t0.Add(time.Hour) }})
 			if err != nil {
 				t.Fatalf("backup.Run: %v", err)
 			}
 			return res
 		}
-		var resB *backup.Result
-		var markB []seal.ID
-		fx.hook.on = "/marks/"
-		fx.hook.before = func() {
-			resB = repair("h2", b)
-			markB, _ = fx.r.ListMarks(ctx)
-		}
-		resA := repair("h1", a)
-		marks, err := fx.r.ListMarks(ctx)
-		if err != nil || len(marks) != 2 || len(markB) != 1 {
-			t.Fatalf("marks %v, %v; want two", marks, err)
-		}
+		resA, resB := repair("h1", a), repair("h2", b)
 		fx.pruneAll(t, func() {
 			fx.restored(t, resA.Snapshot, a)
 			fx.restored(t, resB.Snapshot, b)
 		})
 		fx.verify(t, false)
-		return []bool{marks[0] == markB[0], less(oldA, resA.Index), less(oldB, resB.Index)}
+		return []bool{less(oldA, resA.Index), less(oldB, resB.Index)}
 	})
 }
 
-// TestRepairDuringPrune repairs a damaged pack after a prune run has listed the
-// marks and before it lists the indexes.
-func TestRepairDuringPrune(t *testing.T) {
+// TestBackupAfterMarksRead has a backup store the chunks of a marked, damaged
+// pack again after a prune run has listed the marks and before it lists the
+// indexes.
+func TestBackupAfterMarksRead(t *testing.T) {
 	t.Parallel()
 	bothOrders(t, 1, func() []bool {
 		fx := newFixture(t)
@@ -561,6 +555,9 @@ func TestRepairDuringPrune(t *testing.T) {
 		fx.backup(t, t0, map[string][]byte{"c": fileC})
 		old, packs := fx.stopped(t, "h1", a)
 		fx.damage(t, packs[:1])
+		if err := fx.r.MarkDamaged(context.Background(), t0, packs[:1]); err != nil {
+			t.Fatalf("MarkDamaged: %v", err)
+		}
 		var res *backup.Result
 		fx.st.fail = func(op, name string) error {
 			if res == nil && op == "list" && strings.Contains(name, "/snapshots") {

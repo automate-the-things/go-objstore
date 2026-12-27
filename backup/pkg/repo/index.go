@@ -101,9 +101,9 @@ func (ix *Index) Len() int {
 
 // LoadIndex reads every index object and merges them. When two objects list
 // the same chunk, a pack that no mark names wins over one that a mark names,
-// and then the first object in name order wins. A backup marks a pack it finds
-// damaged and stores the chunks again, so the lookup leads to the good copy.
-// Copies lists the others, for a damaged pack that no mark names yet.
+// and then the first object in name order wins. A backup stores the chunks of a
+// marked pack again, so the lookup leads to the new copy. Copies lists the
+// others, for a damaged pack that no mark names.
 //
 // The marks are read before the indexes. A prune run removes a mark only after
 // it has replaced the indexes, so a mark that is gone is not needed. A mark

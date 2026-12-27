@@ -67,7 +67,6 @@ func TestLoadIndexPrefersUnmarked(t *testing.T) {
 	fr.st = &faulty{Store: st, fail: failOn("list", "/marks/")}
 	_, err = fr.LoadIndex(ctx)
 	assertRepoError(t, err, ErrStorage)
-	assertRepoError(t, fr.MarkDamaged(ctx, at, nil), ErrStorage)
 }
 
 // TestIndexCopies merges entries for one chunk. Copies lists each once, those in
@@ -108,51 +107,32 @@ func TestIndexCopies(t *testing.T) {
 	}
 }
 
-// TestMarkDamaged checks that the new mark also names the packs of the older
-// marks, with the times the newest of them gives, and is dated after them all,
-// whatever the clock says. Prune does not rely on that date: it reads every mark.
+// TestMarkDamaged checks that the new mark names the damaged packs only, each
+// with the time of the call. A pack that a prune mark names is not repeated:
+// prune can take that mark away in the meantime, and the copy would bring back
+// a grace period that is over.
 func TestMarkDamaged(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
-	r, _ := newRepo(t)
-	old, kept, bad := seal.ID{3}, seal.ID{2}, seal.ID{1}
-	for _, m := range []*Mark{
-		{Time: at.Add(-time.Hour), Packs: []Marked{{Pack: old, Since: at.Add(-3 * time.Hour)}}},
-		{Time: at, Packs: []Marked{{Pack: kept, Since: at.Add(-2 * time.Hour)}}},
-	} {
-		if _, err := r.WriteMark(ctx, m); err != nil {
-			t.Fatalf("WriteMark: %v", err)
-		}
+	r, st := newRepo(t)
+	unused, bad := seal.ID{2}, seal.ID{1}
+	old, err := r.WriteMark(ctx, &Mark{Time: at, Packs: []Marked{
+		{Pack: bad, Since: at.Add(-2 * time.Hour)}, {Pack: unused, Since: at.Add(-2 * time.Hour)},
+	}})
+	if err != nil {
+		t.Fatalf("WriteMark: %v", err)
 	}
-	if err := r.MarkDamaged(ctx, at.Add(-time.Minute), []seal.ID{bad}); err != nil {
+	if err := r.MarkDamaged(ctx, at, []seal.ID{bad}); err != nil {
 		t.Fatalf("MarkDamaged: %v", err)
 	}
+	st.Delete(r.Layout().Name(KindMark, old))
 	ids, err := r.ListMarks(ctx)
-	if err != nil || len(ids) != 3 {
-		t.Fatalf("ListMarks = %v, %v; want 3", ids, err)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("ListMarks = %v, %v; want one", ids, err)
 	}
-	var newest Mark
-	for _, id := range ids {
-		m, err := r.ReadMark(ctx, id)
-		if err != nil {
-			t.Fatalf("ReadMark: %v", err)
-		}
-		if m.Time.After(newest.Time) {
-			newest = *m
-		}
-	}
-	if !newest.Time.After(at) || len(newest.Packs) != 3 {
-		t.Fatalf("newest mark %+v, want one after %v with 3 packs", newest, at)
-	}
-	for i, want := range []Marked{
-		{Pack: bad, Since: newest.Time},
-		{Pack: kept, Since: at.Add(-2 * time.Hour)},
-		// The newest mark did not name it, so its grace period starts again.
-		{Pack: old, Since: newest.Time},
-	} {
-		if got := newest.Packs[i]; got.Pack != want.Pack || !got.Since.Equal(want.Since) {
-			t.Fatalf("pack %d is %+v, want %+v", i, got, want)
-		}
+	m, err := r.ReadMark(ctx, ids[0])
+	if err != nil || !m.Time.Equal(at) || len(m.Packs) != 1 || m.Packs[0].Pack != bad || !m.Packs[0].Since.Equal(at) {
+		t.Fatalf("ReadMark = %+v, %v; want pack %s since %v only", m, err, bad, at)
 	}
 }
 

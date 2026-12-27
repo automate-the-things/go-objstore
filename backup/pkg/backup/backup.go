@@ -6,9 +6,13 @@
 // Regular files, directories and symlinks are backed up; symlinks are
 // recorded, not followed. Anything else, such as sockets, pipes and devices,
 // is skipped and counted. The manifest is written last, so a run that fails
-// part way leaves packs and perhaps an index object, but no snapshot. The
-// next run checks what it left and reuses it, or marks a damaged pack and
-// stores its chunks again.
+// part way leaves packs and perhaps an index object, but no snapshot.
+//
+// A run refers to a stored chunk only after it has read the chunk's pack and
+// opened every chunk in it. A pack that is missing or damaged ends the run with
+// an error that matches repo.ErrCorrupt, without a snapshot, unless a prune run
+// has marked the pack: then the run stores the chunks again. A run never writes
+// a mark.
 package backup
 
 import (
@@ -83,9 +87,6 @@ type run struct {
 	packer *repo.Packer
 	snap   repo.Snapshot
 	stats  Stats
-	now    func() time.Time
-	// marked counts the damaged packs the run has marked.
-	marked int
 }
 
 // Run backs up the tree under root into r and returns the manifest's ID.
@@ -134,7 +135,6 @@ func Run(ctx context.Context, r *repo.Repository, root string, opts Options) (*R
 		r:      r,
 		index:  index,
 		packer: r.NewPacker(),
-		now:    now,
 		snap:   repo.Snapshot{Time: now().UTC(), Host: host, Root: abs},
 	}
 	// The run neither reuses nor rewrites a pack that a mark names.
@@ -258,9 +258,8 @@ func (b *run) file(ctx context.Context, path string, node *repo.Node) (err error
 }
 
 // stored reports whether the snapshot can refer to the chunk without storing
-// it again. A pack found missing or damaged is marked at once, so that the
-// lookups of a restore and of the next runs prefer the copy this run stores,
-// even if this run stops before its snapshot.
+// it again. It fails when the pack that has to hold the chunk is missing or
+// damaged.
 func (b *run) stored(ctx context.Context, path string, id seal.ID) (bool, error) {
 	if b.packer.Has(id) {
 		return true, nil
@@ -269,15 +268,9 @@ func (b *run) stored(ctx context.Context, path string, id seal.ID) (bool, error)
 	if !ok {
 		return false, nil
 	}
-	reusable, err := b.packer.Reusable(ctx, b.index, e)
+	reusable, err := b.packer.Reusable(ctx, e)
 	if err != nil {
 		return false, checkError(ctx, "check stored pack", path, err)
-	}
-	if damaged := b.packer.Damaged(); len(damaged) > b.marked {
-		if err := b.r.MarkDamaged(ctx, b.now(), damaged); err != nil {
-			return false, checkError(ctx, "mark damaged pack", path, err)
-		}
-		b.marked = len(damaged)
 	}
 	return reusable, nil
 }

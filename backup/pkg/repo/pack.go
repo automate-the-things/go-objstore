@@ -2,12 +2,11 @@ package repo
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"errors"
-	"maps"
 	"slices"
-	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
@@ -81,18 +80,13 @@ type Packer struct {
 	reused  int
 	avoid   map[seal.ID]bool
 
-	// sound holds the packs a finished snapshot refers to, and those checked by
-	// Reusable. unread lists the snapshots not looked at yet, once listed is set.
-	sound  map[seal.ID]bool
-	unread []seal.ID
-	listed bool
-	// damaged lists the packs Reusable refused as missing or damaged.
-	damaged []seal.ID
+	// sound holds the trailer entries of the packs Reusable has checked.
+	sound map[seal.ID][]Entry
 }
 
 // NewPacker returns a Packer that writes packs to r.
 func (r *Repository) NewPacker() *Packer {
-	return &Packer{r: r, held: map[seal.ID]bool{}, sound: map[seal.ID]bool{}}
+	return &Packer{r: r, held: map[seal.ID]bool{}, sound: map[seal.ID][]Entry{}}
 }
 
 // Avoid makes the Packer never write a pack under, or reuse, any ID in packs.
@@ -101,140 +95,39 @@ func (p *Packer) Avoid(packs map[seal.ID]bool) {
 	p.avoid = packs
 }
 
-// Reusable reports whether a run can refer to the chunk at e, found in ix,
-// without storing it again. A run that stopped after it wrote its index leaves
-// packs that ix lists but no snapshot refers to, and nothing has relied on them
-// yet. So a pack is taken as it is when ix places a chunk of a stored snapshot in
-// it. Any other pack is read once and every chunk in it opened.
+// Reusable reports whether a run can refer to the chunk at e, an entry of the
+// index, without storing it again. It is false for a pack given to Avoid.
 //
-// A pack that is missing or damaged is avoided from then on, as one given to
-// Avoid, and its chunks are not reusable. Damaged lists it, and the caller has
-// to pass it to MarkDamaged, because the stored index keeps naming it. An error
-// is one that says nothing about the pack: the store or the keys failed, or ctx
-// is done.
-func (p *Packer) Reusable(ctx context.Context, ix *Index, e Entry) (bool, error) {
+// Neither the index nor a snapshot proves that the pack is still stored and
+// good. So the first call for a pack reads it and opens every chunk in it, and
+// each call checks that the pack's trailer has the same entry: two packs with the
+// same ID can place their chunks differently. It fails with ErrCorrupt when the
+// pack is missing or damaged or has no such entry. Any other error says nothing
+// about the pack: the store or the keys failed, or ctx is done.
+func (p *Packer) Reusable(ctx context.Context, e Entry) (bool, error) {
 	if p.avoid[e.Pack] {
 		return false, nil
 	}
-	referred, err := p.referred(ctx, ix, e.Pack)
-	if referred || err != nil {
-		return referred, err
-	}
-	pack, err := p.r.LoadPack(ctx, e.Pack)
-	if err == nil {
-		err = pack.check(ctx)
-	}
-	switch {
-	case err == nil:
-		p.sound[e.Pack] = true
-		return true, nil
-	case errors.Is(err, ErrCorrupt):
-		// The caller of Avoid keeps its own map.
-		avoid := maps.Clone(p.avoid)
-		if avoid == nil {
-			avoid = map[seal.ID]bool{}
-		}
-		avoid[e.Pack] = true
-		p.avoid = avoid
-		p.damaged = append(p.damaged, e.Pack)
-		return false, nil
-	default:
-		return false, err
-	}
-}
-
-// Damaged returns the packs Reusable found missing or damaged, in the order it
-// found them.
-func (p *Packer) Damaged() []seal.ID {
-	return slices.Clone(p.damaged)
-}
-
-// MarkDamaged writes a mark that names packs, so that LoadIndex prefers any
-// other copy of their chunks and no later run reuses them. The indexes that
-// name the packs stay: a backup cannot remove or replace an object.
-//
-// The new mark also names every pack that a stored mark names, with the time the
-// newest one gives it, and is dated after all of them even when the clocks of the
-// hosts differ. A pack without such a time gets the time of the new mark. Prune
-// reads every mark and takes for each pack the latest time any of them gives it,
-// so that can only delay its removal.
-func (r *Repository) MarkDamaged(ctx context.Context, at time.Time, packs []seal.ID) error {
-	ids, err := r.ListMarks(ctx)
-	if err != nil {
-		return err
-	}
-	named := make(map[seal.ID]bool)
-	for _, id := range packs {
-		named[id] = true
-	}
-	var newest Mark
-	for _, id := range ids {
-		m, err := r.ReadMark(ctx, id)
-		if errors.Is(err, store.ErrNotFound) {
-			// A prune run removed it since it was listed.
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		for _, k := range m.Packs {
-			named[k.Pack] = true
-		}
-		if m.Time.After(newest.Time) {
-			newest = *m
-		}
-	}
-	at = at.UTC()
-	if !at.After(newest.Time) {
-		at = newest.Time.Add(time.Nanosecond)
-	}
-	since := make(map[seal.ID]time.Time, len(newest.Packs))
-	for _, k := range newest.Packs {
-		since[k.Pack] = k.Since
-	}
-	m := &Mark{Time: at, Packs: make([]Marked, 0, len(named))}
-	for id := range named {
-		t, ok := since[id]
-		if !ok {
-			t = at
-		}
-		m.Packs = append(m.Packs, Marked{Pack: id, Since: t})
-	}
-	slices.SortFunc(m.Packs, func(a, b Marked) int { return bytes.Compare(a.Pack[:], b.Pack[:]) })
-	_, err = r.WriteMark(ctx, m)
-	return err
-}
-
-// referred reports whether pack is known to be sound, and reads the snapshots
-// not looked at yet until one refers to it.
-func (p *Packer) referred(ctx context.Context, ix *Index, pack seal.ID) (bool, error) {
-	if !p.listed && !p.sound[pack] {
-		ids, err := p.r.ListSnapshots(ctx)
+	entries, ok := p.sound[e.Pack]
+	if !ok {
+		pack, err := p.r.LoadPack(ctx, e.Pack)
 		if err != nil {
 			return false, err
 		}
-		p.unread, p.listed = ids, true
-	}
-	for !p.sound[pack] && len(p.unread) > 0 {
-		snap, err := p.r.ReadSnapshot(ctx, p.unread[0])
-		switch {
-		case errors.Is(err, store.ErrNotFound):
-			// Deleted since it was listed.
-		case err != nil:
+		if err := pack.check(ctx); err != nil {
 			return false, err
-		default:
-			for i := range snap.Nodes {
-				n := &snap.Nodes[i]
-				for _, id := range n.Chunks {
-					if e, ok := ix.Lookup(id); ok {
-						p.sound[e.Pack] = true
-					}
-				}
-			}
 		}
-		p.unread = p.unread[1:]
+		entries = pack.Entries
+		p.sound[e.Pack] = entries
 	}
-	return p.sound[pack], nil
+	// The entries of a trailer are in the order of their offsets.
+	i, ok := slices.BinarySearchFunc(entries, e.Offset, func(t Entry, offset uint64) int {
+		return cmp.Compare(t.Offset, offset)
+	})
+	if !ok || entries[i] != e {
+		return false, newError("check index entry", p.r.layout.Name(KindPack, e.Pack), ErrCorrupt, nil)
+	}
+	return true, nil
 }
 
 // Has reports whether the packer already holds the chunk, written or pending.
