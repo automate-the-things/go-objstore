@@ -524,9 +524,9 @@ conformance-test:
 	@echo "$(GREEN)✓ Conformance suite complete$(RESET)"
 
 .PHONY: upgrade-data
-## upgrade-data: Record the data directory a release writes, for the upgrade test (usage: make upgrade-data FROM=<tag or commit>)
+## upgrade-data: Record the data directory a release writes, for the upgrade test (usage: make upgrade-data FROM=<release tag, or a commit with exactly one release tag>)
 upgrade-data:
-	@test -n "$$FROM" || { echo "$(RED)✗ FROM is missing (usage: make upgrade-data FROM=<tag or commit>)$(RESET)"; exit 1; }
+	@test -n "$$FROM" || { echo "$(RED)✗ FROM is missing (usage: make upgrade-data FROM=<release tag, or a commit with exactly one release tag>)$(RESET)"; exit 1; }
 	cd api/sdks/go && go test -tags conformance -run '^TestConformanceUpgrade$$' -count=1 -timeout 600s -v . -args -upgrade-from="$$FROM"
 
 .PHONY: sdk-smoke
