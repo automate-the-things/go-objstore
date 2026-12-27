@@ -18,19 +18,13 @@ package azure
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 )
-
-// sendBack is a policy as a client returns it: the ProviderOnly mark is on no
-// wire message.
-func sendBack(p common.LifecyclePolicy) common.LifecyclePolicy {
-	p.ProviderOnly = false
-	return p
-}
 
 func asJSON(t *testing.T, v any) string {
 	t.Helper()
@@ -85,14 +79,14 @@ func TestAzure_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 			}}
 			store := &Azure{containerName: "box", mgmtClient: client}
 			before := asJSON(t, client.policy.Properties.Policy.Rules)
-			policies, err := store.GetPolicies()
+			policies, providerOnly, err := store.LifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(policies) != 1 || policies[0].ProviderOnly != tt.providerOnly {
-				t.Fatalf("policies = %+v, want one with ProviderOnly = %v", policies, tt.providerOnly)
+			if len(policies) != 1 || slices.Contains(providerOnly, "r") != tt.providerOnly {
+				t.Fatalf("policies = %+v, provider only %q, want one policy, provider only: %v", policies, providerOnly, tt.providerOnly)
 			}
-			err = store.AddPolicy(sendBack(policies[0]))
+			err = store.AddPolicy(policies[0])
 			if !tt.providerOnly {
 				if err != nil {
 					t.Fatalf("AddPolicy error = %v, want the rule replaced", err)
@@ -109,5 +103,31 @@ func TestAzure_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 				t.Errorf("rules = %s, want them unchanged: %s", now, before)
 			}
 		})
+	}
+}
+
+// TestAzure_LifecycleRules_NamesUnlistedRules: an enabled rule of the container
+// that no policy can stand for is named as one only Azure can apply. A disabled
+// rule and one of another container are not.
+func TestAzure_LifecycleRules_NamesUnlistedRules(t *testing.T) {
+	block, days, off := "blockBlob", float32(7), false
+	rule := func(name, prefix string, enabled *bool) *armstorage.ManagementPolicyRule {
+		return &armstorage.ManagementPolicyRule{
+			Name: &name, Enabled: enabled,
+			Definition: &armstorage.ManagementPolicyDefinition{
+				Filters: &armstorage.ManagementPolicyFilter{BlobTypes: []*string{&block}, PrefixMatch: []*string{&prefix}},
+				Actions: &armstorage.ManagementPolicyAction{Snapshot: &armstorage.ManagementPolicySnapShot{
+					Delete: &armstorage.DateAfterCreation{DaysAfterCreationGreaterThan: &days}}},
+			},
+		}
+	}
+	store := &Azure{containerName: "box", mgmtClient: &mockManagementPoliciesClient{policy: &armstorage.ManagementPolicy{
+		Properties: &armstorage.ManagementPolicyProperties{Policy: &armstorage.ManagementPolicySchema{
+			Rules: []*armstorage.ManagementPolicyRule{rule("snapshots", "box/logs/", nil), rule("off", "box/logs/", &off), rule("other", "crate/logs/", nil)},
+		}},
+	}}}
+	policies, providerOnly, err := store.LifecycleRules()
+	if want := []string{"snapshots"}; err != nil || len(policies) != 0 || !slices.Equal(providerOnly, want) {
+		t.Errorf("LifecycleRules = %+v, %q, %v, want no policy and %q", policies, providerOnly, err, want)
 	}
 }

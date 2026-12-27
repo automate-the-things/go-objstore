@@ -18,19 +18,13 @@ package gcs
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"cloud.google.com/go/storage"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
-
-// sendBack is a policy as a client returns it: the ProviderOnly mark is on no
-// wire message.
-func sendBack(p common.LifecyclePolicy) common.LifecyclePolicy {
-	p.ProviderOnly = false
-	return p
-}
 
 func asJSON(t *testing.T, v any) string {
 	t.Helper()
@@ -68,14 +62,14 @@ func TestGCS_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 			attrs := &storage.BucketAttrs{Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{tt.rule}}}
 			store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: attrs}}}
 			before := asJSON(t, attrs.Lifecycle.Rules)
-			policies, err := store.GetPolicies()
+			policies, providerOnly, err := store.LifecycleRules()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(policies) != 1 || policies[0].ProviderOnly != tt.providerOnly {
-				t.Fatalf("policies = %+v, want one with ProviderOnly = %v", policies, tt.providerOnly)
+			if len(policies) != 1 || slices.Contains(providerOnly, "rule-0") != tt.providerOnly {
+				t.Fatalf("policies = %+v, provider only %q, want one policy, provider only: %v", policies, providerOnly, tt.providerOnly)
 			}
-			err = store.AddPolicy(sendBack(policies[0]))
+			err = store.AddPolicy(policies[0])
 			if !tt.providerOnly {
 				if err != nil {
 					t.Fatalf("AddPolicy error = %v, want the rule replaced", err)
@@ -88,7 +82,7 @@ func TestGCS_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 			if !errors.Is(err, common.ErrProviderOnlyPolicy) {
 				t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
 			}
-			moved, renamed := sendBack(policies[0]), sendBack(policies[0])
+			moved, renamed := policies[0], policies[0]
 			moved.Prefix, renamed.ID = "", "mine"
 			for _, p := range []common.LifecyclePolicy{moved, renamed} {
 				if err := store.AddPolicy(p); !errors.Is(err, common.ErrProviderOnlyPolicy) {
@@ -99,5 +93,19 @@ func TestGCS_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 				t.Errorf("rules = %s, want them unchanged: %s", after, before)
 			}
 		})
+	}
+}
+
+// TestGCS_LifecycleRules_NamesUnlistedRules: a rule that no policy can stand
+// for is named as one only GCS can apply.
+func TestGCS_LifecycleRules_NamesUnlistedRules(t *testing.T) {
+	attrs := &storage.BucketAttrs{Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{
+		{Action: storage.LifecycleAction{Type: storage.DeleteAction}, Condition: storage.LifecycleCondition{AgeInDays: 30, MatchesPrefix: []string{"logs/"}}},
+		{Action: storage.LifecycleAction{Type: storage.AbortIncompleteMPUAction}, Condition: storage.LifecycleCondition{AgeInDays: 7}},
+	}}}
+	store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: attrs}}}
+	policies, providerOnly, err := store.LifecycleRules()
+	if want := []string{"rule-1"}; err != nil || len(policies) != 1 || !slices.Equal(providerOnly, want) {
+		t.Errorf("LifecycleRules = %+v, %q, %v, want one policy and %q", policies, providerOnly, err, want)
 	}
 }

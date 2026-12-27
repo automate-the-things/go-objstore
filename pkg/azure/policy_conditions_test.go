@@ -17,7 +17,6 @@ package azure
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -117,19 +116,13 @@ func TestAzure_GetPolicies_ConditionsStayWithProvider(t *testing.T) {
 				t.Errorf("prefix, retention = %q, %v, want %q, %v",
 					policies[0].Prefix, policies[0].Retention, tt.prefix, tt.retention)
 			}
-			if got := len(common.EnforceablePolicies(context.Background(), policies)) == 1; got != tt.enforceable {
+			held, providerOnly, err := a.LifecycleRules()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(common.EnforceablePolicies(context.Background(), held)) == 1 && len(providerOnly) == 0; got != tt.enforceable {
 				t.Errorf("enforceable = %v, want %v: %+v", got, tt.enforceable, policies)
 			}
 		})
-	}
-}
-
-// TestAzure_AddPolicy_RefusesProviderOnly: a policy that does not state its
-// rule in full is not written back, where it would match more objects.
-func TestAzure_AddPolicy_RefusesProviderOnly(t *testing.T) {
-	store := &Azure{containerName: "box", mgmtClient: &mockManagementPoliciesClient{policy: &armstorage.ManagementPolicy{}}}
-	err := store.AddPolicy(common.LifecyclePolicy{ID: "r", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete", ProviderOnly: true})
-	if !errors.Is(err, common.ErrProviderOnlyPolicy) {
-		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
 	}
 }
