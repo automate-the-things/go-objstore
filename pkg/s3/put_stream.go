@@ -27,9 +27,15 @@ import (
 )
 
 const (
-	// streamPartSize is the part size for a body of unknown length. One part
-	// is held in memory, and common.MaxParts of them are about 156 GiB.
+	// streamPartSize is the size of the first parts of a body of unknown length.
 	streamPartSize = int64(16 << 20)
+	// streamMaxPartSize is the largest part such a body grows to. One part is
+	// held in memory, so it bounds the memory of an upload. It also sets the
+	// largest body, about 2.9 TiB: parts of common.MaxPartSize, which reach
+	// maxObjectSize, would each need 5 GiB of memory.
+	streamMaxPartSize = int64(512 << 20)
+	// streamGrowEvery is the number of parts after which the size doubles.
+	streamGrowEvery = 1000
 	// streamBufferSize is the first size of the part buffer. It doubles as
 	// data arrives, so a small body does not cost a whole part of memory.
 	streamBufferSize = 64 << 10
@@ -38,16 +44,49 @@ const (
 	maxEmptyReads = 100
 )
 
+// partSchedule gives the size of each part of a body whose length is not known.
+type partSchedule struct {
+	first   int64 // size of the first part
+	largest int64 // the size stops to grow here
+	every   int   // the size doubles after this many parts
+	count   int   // the most parts of one upload
+}
+
+// streamSchedule is the schedule of putStream for this backend. A configured
+// part size over streamMaxPartSize is used for every part.
+func (s *S3) streamSchedule() partSchedule {
+	first := streamPartSize
+	if s.partSize > 0 {
+		first = min(max(s.partSize, int64(common.MinPartSize)), int64(common.MaxPartSize))
+	}
+	return partSchedule{first: first, largest: max(first, streamMaxPartSize), every: streamGrowEvery, count: common.MaxParts}
+}
+
+// size is the size of part n, counted from 1.
+func (p partSchedule) size(n int) int64 {
+	size := p.first
+	for grown := (n - 1) / p.every; grown > 0 && size < p.largest; grown-- {
+		size *= 2
+	}
+	return min(size, p.largest)
+}
+
+// total is the size of the largest body the schedule can hold.
+func (p partSchedule) total() int64 {
+	var sum int64
+	for n := 1; n <= p.count; n++ {
+		sum += p.size(n)
+	}
+	return sum
+}
+
 // putStream stores a body whose length is not known. A body that fits in one
 // part is sent through send as a single PutObject; a longer one goes as a
-// multipart upload of at most maxParts parts, with one part in memory at a
+// multipart upload with the parts of schedule, with one part in memory at a
 // time. Only io.EOF ends the object: any other error of data is returned and
-// nothing is stored. A body with more than maxParts parts is errObjectTooLarge.
-func (s *S3) putStream(ctx context.Context, in *s3.PutObjectInput, data io.Reader, maxParts int, send func(*s3.PutObjectInput) error) error {
-	partSize := streamPartSize
-	if s.partSize > 0 {
-		partSize = max(s.partSize, int64(common.MinPartSize))
-	}
+// nothing is stored. A body that the schedule cannot hold is errObjectTooLarge.
+func (s *S3) putStream(ctx context.Context, in *s3.PutObjectInput, data io.Reader, schedule partSchedule, send func(*s3.PutObjectInput) error) error {
+	partSize := schedule.size(1)
 	// The buffer takes one byte more than a part: that byte tells whether the
 	// part is the last one, and is the first byte of the next part if not.
 	buf, eof, err := fillPart(ctx, data, nil, partSize+1)
@@ -62,8 +101,8 @@ func (s *S3) putStream(ctx context.Context, in *s3.PutObjectInput, data io.Reade
 		for n := 1; ; n++ {
 			length := min(int64(len(buf)), partSize)
 			more := int64(len(buf)) > partSize
-			if more && n >= maxParts {
-				return fmt.Errorf("%w: a body of unknown size is limited to %d parts of %d bytes", errObjectTooLarge, maxParts, partSize)
+			if more && n >= schedule.count {
+				return fmt.Errorf("%w: a body of unknown size is limited to %d bytes in %d parts", errObjectTooLarge, schedule.total(), schedule.count)
 			}
 			if err := upload(bytes.NewReader(buf[:length]), length); err != nil {
 				return err
@@ -73,6 +112,7 @@ func (s *S3) putStream(ctx context.Context, in *s3.PutObjectInput, data io.Reade
 			}
 			buf[0] = buf[partSize]
 			buf = buf[:1]
+			partSize = schedule.size(n + 1)
 			if eof {
 				continue
 			}

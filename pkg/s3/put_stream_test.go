@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"slices"
 	"testing"
 	"testing/iotest"
 
@@ -298,7 +299,9 @@ func TestS3_PutStream_PartLimit(t *testing.T) {
 	put := func(size int) (*classRecorder, error) {
 		s, r := newStreamStore()
 		in := &s3.PutObjectInput{Bucket: aws.String("bucket-one"), Key: aws.String("k")}
-		return r, s.putStream(context.Background(), in, onlyReader{bytes.NewReader(patterned(size))}, 2, func(*s3.PutObjectInput) error {
+		schedule := s.streamSchedule()
+		schedule.count = 2
+		return r, s.putStream(context.Background(), in, onlyReader{bytes.NewReader(patterned(size))}, schedule, func(*s3.PutObjectInput) error {
 			return errors.New("sent as a single PutObject")
 		})
 	}
@@ -317,6 +320,76 @@ func TestS3_PutStream_PartLimit(t *testing.T) {
 }
 
 // A reader that has a Seek method but cannot seek is streamed as well.
+// The parts of a stream grow, so that 10,000 of them hold far more than the
+// first size would allow, and stop at the bound on the memory of an upload.
+func TestS3_StreamSchedule(t *testing.T) {
+	const mib = int64(1 << 20)
+	for _, tt := range []struct {
+		name           string
+		partSize       int64
+		first, largest int64
+		total          int64
+	}{
+		// 1000 parts of each of 16, 32, 64, 128 and 256 MiB, then 5000 of 512.
+		{"default", 0, 16 * mib, 512 * mib, 3056000 * mib},
+		{"under the S3 minimum", 1, 5 * mib, 512 * mib, 2171000 * mib},
+		{"over the bound", 600 * mib, 600 * mib, 600 * mib, 6000000 * mib},
+		{"over the S3 maximum", common.MaxPartSize + 1, common.MaxPartSize, common.MaxPartSize, maxObjectSize},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := (&S3{partSize: tt.partSize}).streamSchedule()
+			if p.count != common.MaxParts {
+				t.Errorf("parts = %d, want %d", p.count, common.MaxParts)
+			}
+			var sum, last int64
+			for n := 1; n <= p.count; n++ {
+				size := p.size(n)
+				if size < common.MinPartSize || size > common.MaxPartSize || size < last {
+					t.Fatalf("part %d has %d bytes after a part of %d", n, size, last)
+				}
+				sum, last = sum+size, size
+			}
+			if p.size(1) != tt.first || last != tt.largest {
+				t.Errorf("parts from %d to %d bytes, want %d to %d", p.size(1), last, tt.first, tt.largest)
+			}
+			if sum != tt.total || p.total() != tt.total {
+				t.Errorf("sum = %d, total = %d, want %d", sum, p.total(), tt.total)
+			}
+		})
+	}
+}
+
+// partSizes records the size of each part sent.
+type partSizes struct {
+	*classRecorder
+	sizes []int64
+}
+
+func (r *partSizes) UploadPart(ctx context.Context, in *s3.UploadPartInput, o ...func(*s3.Options)) (*s3.UploadPartOutput, error) {
+	r.sizes = append(r.sizes, aws.ToInt64(in.ContentLength))
+	return r.classRecorder.UploadPart(ctx, in, o...)
+}
+
+// Parts of different sizes still make up the body that was read.
+func TestS3_PutStream_GrowingParts(t *testing.T) {
+	const part = common.MinPartSize
+	s, rec := newStreamStore()
+	r := &partSizes{classRecorder: rec}
+	s.svc = r
+	data := patterned(5*part + 1)
+	in := &s3.PutObjectInput{Bucket: aws.String("bucket-one"), Key: aws.String("k")}
+	schedule := partSchedule{first: part, largest: 2 * part, every: 1, count: 4}
+	if err := s.putStream(context.Background(), in, onlyReader{bytes.NewReader(data)}, schedule, nil); err != nil {
+		t.Fatalf("putStream: %v", err)
+	}
+	if want := []int64{part, 2 * part, 2 * part, 1}; !slices.Equal(r.sizes, want) {
+		t.Errorf("part sizes = %v, want %v", r.sizes, want)
+	}
+	if !bytes.Equal(r.object("k"), data) {
+		t.Errorf("stored %d bytes, want the %d written", len(r.object("k")), len(data))
+	}
+}
+
 func TestS3_PutStream_BrokenSeeker(t *testing.T) {
 	s, r := newStreamStore()
 	pr, pw := io.Pipe()

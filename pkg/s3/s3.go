@@ -179,7 +179,7 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 		// Object Lock retention refuses a PutObject without one. Other
 		// S3-compatible endpoints do not all accept the default CRC32
 		// trailers, so they get checksums only where the API requires them.
-		// Multipart parts turn the checksum off per call.
+		// Multipart parts follow the same setting.
 		if !isAWSEndpoint(endpoint) {
 			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		}
@@ -251,7 +251,7 @@ func (s *S3) put(ctx context.Context, input *s3.PutObjectInput, data io.Reader, 
 	if data == nil {
 		return send(input)
 	}
-	return s.putStream(ctx, input, data, common.MaxParts, send)
+	return s.putStream(ctx, input, data, s.streamSchedule(), send)
 }
 
 // parseStorageClasses reads the storage_class and transition_storage_class
