@@ -25,9 +25,9 @@ import (
 var (
 	ErrInvalidPolicy         = ErrPolicyNil // Alias for backward compatibility
 	ErrLifecycleNotSupported = ErrInvalidLifecycleManagerType
-	// ErrProviderOnlyPolicy is returned by AddPolicy for the ID of a rule that
-	// a policy does not state in full: the new rule would lose the rest of it
-	// and match more objects.
+	// ErrProviderOnlyPolicy is returned by AddPolicy for a policy, or the ID of
+	// a rule, that a policy does not state in full: the new rule would lose the
+	// rest of it and match more objects.
 	ErrProviderOnlyPolicy = fmt.Errorf("%w: only the storage provider can apply this lifecycle policy", ErrInvalidArgument)
 )
 
@@ -77,8 +77,13 @@ func (p *LifecyclePolicy) ValidateRetention() error {
 }
 
 // ValidateWritable returns the error AddPolicy gives for a policy no backend
-// may store, which is that of ValidateRetention.
+// may store: ErrProviderOnlyPolicy for one that does not state its rule in full,
+// since the stored policy would match more objects than the rule does, and else
+// that of ValidateRetention.
 func (p *LifecyclePolicy) ValidateWritable() error {
+	if p.providerOnly {
+		return fmt.Errorf("%w: %q", ErrProviderOnlyPolicy, p.ID)
+	}
 	return p.ValidateRetention()
 }
 
@@ -119,13 +124,14 @@ func PoliciesToEnforce(manager LifecycleManager) ([]LifecyclePolicy, error) {
 }
 
 // EnforceablePolicies returns the policies an expiry pass may apply. AddPolicy
-// refuses a policy without a positive retention, but a policy file written
-// earlier or by hand can still hold one: it is left out, and an error with its
-// ID is logged.
+// refuses a policy that ValidateWritable gives an error for, but a policy file
+// written earlier or by hand can still hold one without a positive retention,
+// and a store returns the policies only its provider can apply. Those are left
+// out, and an error with the ID is logged.
 func EnforceablePolicies(ctx context.Context, policies []LifecyclePolicy) []LifecyclePolicy {
 	valid := make([]LifecyclePolicy, 0, len(policies))
 	for i := range policies {
-		if err := policies[i].ValidateRetention(); err != nil {
+		if err := policies[i].ValidateWritable(); err != nil {
 			slog.ErrorContext(ctx, "Lifecycle policy skipped",
 				slog.String("policy_id", policies[i].ID), slog.Any("error", err))
 			continue
@@ -146,7 +152,9 @@ func (e *encryptedStorage) ruleReader() providerrule.Reader[LifecyclePolicy] {
 // LifecycleManager is the interface for managing lifecycle policies.
 type LifecycleManager interface {
 	// AddPolicy adds a new lifecycle policy. A policy whose retention is not
-	// greater than zero is refused with ErrInvalidRetention.
+	// greater than zero is refused with ErrInvalidRetention, and one that
+	// GetPolicies returned for a rule it does not state in full with
+	// ErrProviderOnlyPolicy.
 	AddPolicy(policy LifecyclePolicy) error
 	// RemovePolicy removes a lifecycle policy.
 	RemovePolicy(id string) error

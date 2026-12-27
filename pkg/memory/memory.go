@@ -452,6 +452,9 @@ func (m *Memory) Archive(key string, destination common.Archiver) error {
 
 // AddPolicy adds a new lifecycle policy.
 func (m *Memory) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
 	return m.lifecycleManager.AddPolicy(policy)
 }
 
