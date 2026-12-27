@@ -9,6 +9,10 @@ import (
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 )
 
+// errPartialList is the cause when a listing says that it is truncated and gives
+// no new token to continue from.
+var errPartialList = errors.New("truncated listing without a new continuation token")
+
 // SDK is a Store backed by a go-objstore server through the Go client SDK,
 // over any protocol the SDK speaks.
 //
@@ -73,11 +77,14 @@ func (s *SDK) Get(ctx context.Context, name string) ([]byte, error) {
 	return data, nil
 }
 
-// List returns the names that begin with prefix, sorted, reading every page.
+// List returns the names that begin with prefix, sorted, reading every page. A
+// page that says more names follow, without a token that leads to new ones,
+// fails with ErrBackend: a caller must never take a part of the names for all.
 func (s *SDK) List(ctx context.Context, prefix string) ([]string, error) {
 	const op = "list"
 	var names []string
 	opts := &objstore.ListOptions{Prefix: prefix}
+	seen := map[string]bool{"": true}
 	for {
 		res, err := s.c.List(ctx, opts)
 		if err != nil {
@@ -91,9 +98,13 @@ func (s *SDK) List(ctx context.Context, prefix string) ([]string, error) {
 				names = append(names, o.Key)
 			}
 		}
-		if !res.Truncated || res.NextToken == "" || res.NextToken == opts.ContinueFrom {
+		if !res.Truncated {
 			break
 		}
+		if seen[res.NextToken] {
+			return nil, newError(op, prefix, ErrBackend, errPartialList)
+		}
+		seen[res.NextToken] = true
 		opts = &objstore.ListOptions{Prefix: prefix, ContinueFrom: res.NextToken}
 	}
 	sort.Strings(names)
