@@ -284,12 +284,13 @@ func (h *Handler) abortUpload(req *request) error {
 }
 
 type listUploadsBody struct {
-	XMLName     xml.Name       `xml:"ListMultipartUploadsResult"`
-	Xmlns       string         `xml:"xmlns,attr"`
-	Bucket      string         `xml:"Bucket"`
-	Prefix      string         `xml:"Prefix"`
-	IsTruncated bool           `xml:"IsTruncated"`
-	Uploads     []listedUpload `xml:"Upload"`
+	XMLName      xml.Name       `xml:"ListMultipartUploadsResult"`
+	Xmlns        string         `xml:"xmlns,attr"`
+	Bucket       string         `xml:"Bucket"`
+	Prefix       string         `xml:"Prefix"`
+	EncodingType string         `xml:"EncodingType,omitempty"`
+	IsTruncated  bool           `xml:"IsTruncated"`
+	Uploads      []listedUpload `xml:"Upload"`
 }
 
 type listedUpload struct {
@@ -302,7 +303,7 @@ type listedUpload struct {
 // served. The listing has no pages: common.MultipartUploader returns all
 // uploads at once.
 func checkUploadsQuery(query url.Values) error {
-	if query.Has("encoding-type") || query.Has("max-uploads") {
+	if query.Has("max-uploads") {
 		return errNotImplemented
 	}
 	for _, name := range []string{"delimiter", "key-marker", "upload-id-marker"} {
@@ -320,14 +321,23 @@ func (h *Handler) listUploads(req *request) error {
 	if err := checkUploadsQuery(query); err != nil {
 		return err
 	}
-	body := listUploadsBody{Xmlns: s3Namespace, Bucket: req.bucket, Prefix: query.Get("prefix")}
+	encoding, err := parseEncoding(query)
+	if err != nil {
+		return err
+	}
+	name := func(s string) string { return s }
+	if encoding != "" {
+		name = encodeURL
+	}
+	prefix := query.Get("prefix")
+	body := listUploadsBody{Xmlns: s3Namespace, Bucket: req.bucket, Prefix: name(prefix), EncodingType: encoding}
 	return h.withUploader(req, func(_ common.Storage, uploader common.MultipartUploader) error {
-		uploads, err := uploader.ListMultipartUploads(req.r.Context(), body.Prefix)
+		uploads, err := uploader.ListMultipartUploads(req.r.Context(), prefix)
 		if err != nil {
 			return err
 		}
 		for _, info := range uploads {
-			upload := listedUpload{Key: info.Key, UploadID: info.UploadID}
+			upload := listedUpload{Key: name(info.Key), UploadID: info.UploadID}
 			if !info.Initiated.IsZero() {
 				upload.Initiated = formatTime(info.Initiated)
 			}
