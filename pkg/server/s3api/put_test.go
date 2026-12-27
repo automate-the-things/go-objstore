@@ -227,3 +227,76 @@ func TestPutStores(t *testing.T) {
 		})
 	}
 }
+
+// brokenBody gives its data and then calls end for the error that follows.
+type brokenBody struct {
+	data io.Reader
+	end  func() error
+}
+
+func (b *brokenBody) Read(p []byte) (int, error) {
+	n, err := b.data.Read(p)
+	if errors.Is(err, io.EOF) {
+		err = b.end()
+	}
+	return n, err
+}
+
+func TestBodyFailurePublishesNothing(t *testing.T) {
+	const body = "abcdef"
+	const crc = "x-amz-checksum-crc32"
+	for name, tc := range map[string]struct {
+		send func(t *testing.T, srv *testServer, path string) response
+		code string // empty when the client is no longer there to read it
+	}{
+		"wrong checksum": {func(t *testing.T, srv *testServer, path string) response {
+			return srv.do(t, "PUT", path, body, crc, "AAAAAA==")
+		}, "BadDigest"},
+		"wrong checksum in the trailer": {func(t *testing.T, srv *testServer, path string) response {
+			return srv.putChunked(t, path, body, crc, "AAAAAA==")
+		}, "BadDigest"},
+		"wrong payload digest": {func(t *testing.T, srv *testServer, path string) response {
+			return srv.putDirect(t.Context(), t, path, putDigest("abcdeg"), strings.NewReader(body), int64(len(body)))
+		}, "XAmzContentSHA256Mismatch"},
+		"short body": {func(t *testing.T, srv *testServer, path string) response {
+			return srv.putDirect(t.Context(), t, path, putUnsigned, strings.NewReader("abc"), int64(len(body)))
+		}, "IncompleteBody"},
+		"broken connection": {func(t *testing.T, srv *testServer, path string) response {
+			sent := &brokenBody{strings.NewReader("abc"), func() error { return errors.New("connection reset") }}
+			return srv.putDirect(t.Context(), t, path, putUnsigned, sent, int64(len(body)))
+		}, ""},
+		"canceled request": {func(t *testing.T, srv *testServer, path string) response {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// All bytes can still be read, but the request ends halfway.
+			sent := &brokenBody{strings.NewReader("abc"), func() error { cancel(); return io.EOF }}
+			return srv.putDirect(ctx, t, path, putUnsigned, io.MultiReader(sent, strings.NewReader("def")), int64(len(body)))
+		}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			eachManager(t, func(t *testing.T, m common.BucketManager) {
+				openBucket(t, m)
+				srv := putServer(t, m)
+				srv.do(t, "PUT", "/bucket/dir/old", "old content").wantStatus(t, 200)
+				before := srv.putWantObject(t, "/bucket/dir/old", "old content")
+
+				for _, path := range []string{"/bucket/dir/new", "/bucket/dir/old"} {
+					got := tc.send(t, srv, path)
+					if tc.code != "" {
+						got.wantError(t, 400, tc.code)
+					} else if got.status < 400 {
+						t.Errorf("PUT %s = %d, want a failure", path, got.status)
+					}
+				}
+				srv.do(t, "GET", "/bucket/dir/new", "").wantError(t, 404, "NoSuchKey")
+				after := srv.putWantObject(t, "/bucket/dir/old", "old content")
+				if after.header.Get("ETag") != before.header.Get("ETag") {
+					t.Errorf("ETag changed from %q to %q", before.header.Get("ETag"), after.header.Get("ETag"))
+				}
+				if got := listPage(t, srv.do(t, "GET", "/bucket?list-type=2", "")); got.entries() != "dir/old" {
+					t.Errorf("the bucket lists %q", got.entries())
+				}
+			})
+		})
+	}
+}
