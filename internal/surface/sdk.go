@@ -160,6 +160,7 @@ const (
 	keywordPublic    = "public"
 	// keywordInterface is the word in the source; kindInterface is the kind in the surface.
 	keywordInterface = "interface"
+	keywordEnum      = "enum"
 )
 
 type sdkToken struct {
@@ -1197,7 +1198,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 		case "mod":
 			r.next()
 			c.module(r, prefix, public)
-		case "struct", "enum", "trait":
+		case "struct", keywordEnum, "trait":
 			r.next()
 			if !public {
 				r.skip()
@@ -1327,13 +1328,13 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	// fields are all public, unless the type is non_exhaustive. A new variant
 	// or field then stops it from compiling.
 	members := r.split(body, ",")
-	exhaustive := !a.nonExhaustive && (item == "enum" || item == "struct" && allPublicFields(members, tuple))
+	exhaustive := !a.nonExhaustive && (item == keywordEnum || item == "struct" && allPublicFields(members, tuple))
 	if exhaustive {
 		c.add(symbol, "exhaustive", "")
 	}
 	for i, member := range members {
 		c.attributes(member)
-		if item == "enum" {
+		if item == keywordEnum {
 			variant := member.name("a variant")
 			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), rustVariant(member))
 			continue
@@ -1604,7 +1605,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		for !in.done() {
 			lines = append(lines, typescriptMember(in, kind == keywordInterface)...)
 		}
-	case "enum":
+	case keywordEnum:
 		name = r.name("an enum")
 		lines = append(lines, sdkLine{"", kind, ""})
 		for _, value := range r.split(r.group("an enum"), ",") {
@@ -1806,7 +1807,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 // typeItem reads a type when there is one at the start of r.
 func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
 	kind := r.peek()
-	if !slices.Contains([]string{"class", "struct", keywordInterface, "enum", "record", "delegate"}, kind) {
+	if !slices.Contains([]string{"class", "struct", keywordInterface, keywordEnum, "record", "delegate"}, kind) {
 		return false
 	}
 	if !public {
@@ -1840,7 +1841,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 		r.fail("a type")
 	}
 	body := r.group("a type")
-	if strings.HasSuffix(kind, "enum") {
+	if strings.HasSuffix(kind, keywordEnum) {
 		for i, value := range r.split(body, ",") {
 			csharpHead(value)
 			label := value.name("a value")

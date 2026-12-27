@@ -171,8 +171,8 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 func (r *openAPIReader) parameters(operation string, list yaml.Node) {
 	var nodes []yaml.Node
 	r.decode(operation, list, &nodes)
-	for _, node := range nodes {
-		o := r.object(operation, node, "name", "in", "required", "description", "schema", "example")
+	for i := range nodes {
+		o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
 		at := operation + "." + r.text(operation, o["in"]) + ":" + r.text(operation, o["name"])
 		schema := r.schema(at, o["schema"])
 		r.add(at, requiredIf(r.flag(at, o["required"]), "parameter"), r.describe(at, schema))
@@ -182,14 +182,14 @@ func (r *openAPIReader) parameters(operation string, list yaml.Node) {
 func (r *openAPIReader) responses(operation string, node yaml.Node) {
 	var responses openAPIObject
 	r.decode(operation, node, &responses)
-	for code, response := range responses {
+	for code := range responses {
 		at := operation + ".responses." + code
-		o := r.object(at, response, "description", "headers", "content")
+		o := r.object(at, responses[code], "description", "headers", "content")
 		r.add(at, "response", "")
 		var headers openAPIObject
 		r.decode(at, o["headers"], &headers)
-		for name, header := range headers {
-			h := r.object(at, header, "schema", "description", "required", "example")
+		for name := range headers {
+			h := r.object(at, headers[name], "schema", "description", "required", "example")
 			symbol := at + ".header:" + name
 			r.add(symbol, "header", r.describe(symbol, r.schema(symbol, h["schema"])))
 		}
@@ -200,9 +200,9 @@ func (r *openAPIReader) responses(operation string, node yaml.Node) {
 func (r *openAPIReader) content(at string, node yaml.Node, request bool) {
 	var media openAPIObject
 	r.decode(at, node, &media)
-	for name, m := range media {
+	for name := range media {
 		symbol := at + "." + strings.ReplaceAll(name, ".", "_")
-		o := r.object(symbol, m, "schema", "example", "examples", "encoding")
+		o := r.object(symbol, media[name], "schema", "example", "examples", "encoding")
 		r.add(symbol, "media", "")
 		if schema, ok := o["schema"]; ok {
 			r.walk(symbol+".schema", "schema", schema, request, nil)
@@ -275,10 +275,10 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 	r.decode(symbol, schema["properties"], &properties)
 	var required []string
 	r.decode(symbol, schema["required"], &required)
-	for name, property := range properties {
+	for name := range properties {
 		child := symbol + "." + name
 		isRequired := slices.Contains(required, name)
-		r.walk(child, requiredIf(request && isRequired, "property"), property, request, seen)
+		r.walk(child, requiredIf(request && isRequired, "property"), properties[name], request, seen)
 		if !request && isRequired {
 			r.add(child, "present", "")
 		}
