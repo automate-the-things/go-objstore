@@ -1,0 +1,66 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+// The functions in this file are the Go half of the exported object calls.
+// They take no C types, because a Go test cannot use cgo. Each one records its
+// failure for ObjstoreGetLastError and clears the last error on success.
+
+// openStorage returns the storage behind handle. The registry holds any, so
+// the assertion is checked: a panic here would kill the host process.
+func openStorage(handle int) (common.Storage, error) {
+	registered, err := getStorage(handle)
+	if err != nil {
+		return nil, err
+	}
+	storage, ok := registered.(common.Storage)
+	if !ok {
+		return nil, fmt.Errorf("%w: storage handle %d has no object calls", common.ErrNotSupported, handle)
+	}
+	return storage, nil
+}
+
+// status records err for ObjstoreGetLastError and returns the code that a C
+// caller sees: 0 for nil, -1 for an error.
+func status(err error) int32 {
+	setLastError(err)
+	if err != nil {
+		return -1
+	}
+	return 0
+}
+
+// objectExists returns 1 when key exists, 0 when it does not and -1 on failure.
+func objectExists(handle int, key string) int32 {
+	storage, err := openStorage(handle)
+	if err != nil {
+		return status(err)
+	}
+	exists, err := storage.Exists(context.Background(), key)
+	if err != nil {
+		return status(err)
+	}
+	setLastError(nil)
+	if exists {
+		return 1
+	}
+	return 0
+}

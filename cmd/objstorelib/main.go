@@ -428,6 +428,14 @@ func ObjstoreDelete(handle C.int, key *C.char) C.int {
 	return 0
 }
 
+// ObjstoreExists returns 1 when the object exists, 0 when it does not, and -1
+// on failure. ObjstoreGetLastError then gives the reason.
+//
+//export ObjstoreExists
+func ObjstoreExists(handle C.int, key *C.char) C.int {
+	return C.int(objectExists(int(handle), C.GoString(key)))
+}
+
 //export ObjstoreClose
 func ObjstoreClose(handle C.int) {
 	unregisterStorage(int(handle))
