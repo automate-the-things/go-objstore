@@ -14,7 +14,11 @@
 package s3api
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/xml"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -24,12 +28,46 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/server"
 )
 
+// listTokenEncoding is strict, so that a token has one form only.
+var listTokenEncoding = base64.RawURLEncoding.Strict()
+
+// listScope identifies the listing a token belongs to. It is a digest because
+// the prefix and the token of a store can each be as long as a key, and
+// together they would not fit in server.MaxContinueTokenLength.
+func listScope(bucket, prefix, delimiter string) []byte {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%q %q %q", bucket, prefix, delimiter))
+	return sum[:]
+}
+
+// wrapListToken makes the token a client gets from that of a store.
+func wrapListToken(scope []byte, token string) string {
+	return listTokenEncoding.EncodeToString(append(bytes.Clone(scope), token...))
+}
+
+// unwrapListToken returns the store's token. It refuses one that was made for
+// another listing.
+func unwrapListToken(scope []byte, token string) (string, error) {
+	if len(token) > server.MaxContinueTokenLength {
+		return "", errInvalidArgument
+	}
+	data, err := listTokenEncoding.DecodeString(token)
+	if err != nil {
+		return "", errInvalidArgument
+	}
+	inner, ok := bytes.CutPrefix(data, scope)
+	if !ok || len(inner) == 0 {
+		return "", errInvalidArgument
+	}
+	return string(inner), nil
+}
+
 // listQuery is what a ListObjectsV2 request asks for.
 type listQuery struct {
 	prefix     string
 	delimiter  string
 	maxKeys    int
-	token      string // as the client sent it
+	scope      []byte
+	token      string // of the store
 	fetchOwner bool
 }
 
@@ -64,7 +102,7 @@ type listPrefix struct {
 // parseListQuery reads the parameters of ListObjectsV2. One that is not served
 // is refused, since ignoring it would give the client another listing than it
 // asked for.
-func parseListQuery(query url.Values) (*listQuery, error) {
+func parseListQuery(bucket string, query url.Values) (*listQuery, error) {
 	switch {
 	case !query.Has("list-type"):
 		return nil, errNotImplemented // version 1
@@ -80,7 +118,14 @@ func parseListQuery(query url.Values) (*listQuery, error) {
 		prefix:    query.Get("prefix"),
 		delimiter: query.Get("delimiter"),
 		maxKeys:   server.MaxListLimit,
-		token:     query.Get("continuation-token"),
+	}
+	q.scope = listScope(bucket, q.prefix, q.delimiter)
+	if query.Has("continuation-token") {
+		token, err := unwrapListToken(q.scope, query.Get("continuation-token"))
+		if err != nil {
+			return nil, err
+		}
+		q.token = token
 	}
 	if query.Has("max-keys") {
 		n, err := strconv.ParseUint(query.Get("max-keys"), 10, 31)
@@ -101,13 +146,14 @@ func parseListQuery(query url.Values) (*listQuery, error) {
 
 // listObjects serves ListObjectsV2.
 func (h *Handler) listObjects(req *request) error {
-	q, err := parseListQuery(req.r.URL.Query())
+	query := req.r.URL.Query()
+	q, err := parseListQuery(req.bucket, query)
 	if err != nil {
 		return err
 	}
 	body := listBody{
 		Xmlns: s3Namespace, Name: req.bucket, Prefix: q.prefix, Delimiter: q.delimiter,
-		MaxKeys: q.maxKeys, Token: q.token,
+		MaxKeys: q.maxKeys, Token: query.Get("continuation-token"),
 	}
 	err = h.withStore(req, func(store common.Storage) error {
 		if q.maxKeys == 0 {
@@ -162,7 +208,7 @@ func (b *listBody) add(page *common.ListResult, q *listQuery, req *request) erro
 	b.KeyCount = len(b.Contents) + len(b.CommonPrefixes)
 	b.IsTruncated = page.Truncated
 	if page.Truncated {
-		b.NextToken = page.NextToken
+		b.NextToken = wrapListToken(q.scope, page.NextToken)
 	}
 	return nil
 }
