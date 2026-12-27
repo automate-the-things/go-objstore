@@ -563,15 +563,26 @@ async fn test_remove_policy(
     Ok(())
 }
 
+// A pass applies every stored policy, also those of the other protocols. The
+// apply tests run one after the other, so that no pass takes the marker of another.
+static APPLY_POLICIES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn test_apply_policies(
     client: ObjectStoreClient,
     protocol: Protocol,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let _pass = APPLY_POLICIES.lock().await;
     let id = format!("integ-{}-apply-pol", protocol.name());
+    let prefix = format!("integration/apply-policies/{}/", protocol.name());
+    let marker = format!("{}marker.txt", prefix);
+
+    client
+        .put(&marker, data("apply-policies marker"), None)
+        .await?;
     client
         .add_policy(LifecyclePolicy {
             id: id.clone(),
-            prefix: "integration/apply-policies/".to_string(),
+            prefix,
             retention_seconds: 1,
             action: "delete".to_string(),
             destination_type: None,
@@ -579,27 +590,35 @@ async fn test_apply_policies(
         })
         .await?;
 
-    let obj_key = "integration/apply-policies/marker.txt";
-    client
-        .put(obj_key, data("apply-policies marker"), None)
-        .await?;
+    // The marker is due once it is older than the retention of one second.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
 
-    let (processed, deleted) = client.apply_policies().await?;
-    // processed and deleted are counts — they must be non-negative integers.
-    // i32 is signed in the SDK type; assert the invariant explicitly.
+    let applied = client.apply_policies().await;
+    let found = client.exists(&marker).await;
+
+    // Clean up before the checks, so a failure leaves no policy behind.
+    client.remove_policy(&id).await?;
+    client.delete(&marker).await.ok();
+
+    let (policies, processed) = applied?;
     assert!(
-        processed >= 0,
-        "applyPolicies: processed count must be >= 0, got {}",
+        policies >= 1,
+        "applyPolicies on {}: policies count must be >= 1, got {}",
+        protocol.name(),
+        policies
+    );
+    assert!(
+        processed >= 1,
+        "applyPolicies on {}: processed objects must be >= 1, got {}",
+        protocol.name(),
         processed
     );
     assert!(
-        deleted >= 0,
-        "applyPolicies: deleted count must be >= 0, got {}",
-        deleted
+        !found?,
+        "applyPolicies on {}: '{}' must be gone after the pass",
+        protocol.name(),
+        marker
     );
-
-    client.remove_policy(&id).await?;
-    client.delete(obj_key).await.ok();
     Ok(())
 }
 
