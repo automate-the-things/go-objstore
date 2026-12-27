@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -519,7 +520,13 @@ func (a *Azure) RemovePolicy(id string) error {
 	return err
 }
 
-// GetPolicies returns all lifecycle policies by fetching Azure Blob lifecycle management rules.
+// GetPolicies returns the lifecycle policies of the container by fetching the
+// Azure Blob lifecycle management rules of its account.
+//
+// A rule with several prefixes gives one policy for each prefix that covers
+// objects of the container, all with the ID of the rule. RemovePolicy with that
+// ID removes the whole rule, for other containers too. The prefix is empty if
+// the rule covers the whole container.
 func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Check if management client is available
 	if a.mgmtClient == nil {
@@ -545,7 +552,7 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	}
 
 	// Convert Azure management policy rules to common.LifecyclePolicy
-	// Only include rules that match our container
+	// Only include rules that cover objects of our container
 	containerPrefix := a.containerName + "/"
 	policies := make([]common.LifecyclePolicy, 0)
 
@@ -558,14 +565,20 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 			ID: *rule.Name,
 		}
 
-		// Extract prefix from filters
-		if rule.Definition.Filters != nil && rule.Definition.Filters.PrefixMatch != nil && len(rule.Definition.Filters.PrefixMatch) > 0 {
-			prefix := *rule.Definition.Filters.PrefixMatch[0]
-			// Only include rules for our container
-			if len(prefix) >= len(containerPrefix) && prefix[:len(containerPrefix)] == containerPrefix {
-				policy.Prefix = prefix[len(containerPrefix):]
-			} else {
-				continue // Skip rules for other containers
+		// An Azure prefix starts with the container name, and may end within it.
+		// Without a prefix the rule covers every container.
+		prefixes := []string{""}
+		if rule.Definition.Filters != nil && len(rule.Definition.Filters.PrefixMatch) > 0 {
+			prefixes = prefixes[:0]
+			for _, match := range rule.Definition.Filters.PrefixMatch {
+				if match == nil {
+					return nil, fmt.Errorf("%w: rule %q has a prefix without a value", ErrUnreadableRule, *rule.Name)
+				}
+				if prefix, ok := strings.CutPrefix(*match, containerPrefix); ok {
+					prefixes = append(prefixes, prefix)
+				} else if strings.HasPrefix(containerPrefix, *match) {
+					prefixes = append(prefixes, "")
+				}
 			}
 		}
 
@@ -585,7 +598,10 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 			continue
 		}
 
-		policies = append(policies, policy)
+		for _, prefix := range prefixes {
+			policy.Prefix = prefix
+			policies = append(policies, policy)
+		}
 	}
 
 	return policies, nil
