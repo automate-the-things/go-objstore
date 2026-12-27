@@ -166,7 +166,17 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 A local `archive` policy needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The policy file does not hold the destination, so a later `policy apply` skips the policy without an error and copies nothing. Use [`objstore archive`](#archive) to copy objects.
 
-`<retention-days>` is a whole number, 1 or more. Neither local mode nor a server checks the arguments: with 0 or a negative number the next `policy apply` acts on every object under the prefix, and a policy with an unknown action is stored and does nothing. Text after the number is ignored, so `1.9` and `1w` both mean one day.
+`<retention-days>` is a whole number, 1 or more. The CLI does not check the number or the action. What is refused depends on where the policy goes:
+
+| `policy add` | 0 days | Negative days | Unknown action |
+|---|---|---|---|
+| Local mode, `grpc` | accepted | accepted | accepted |
+| `quic` | accepted | refused with `400` | refused with `400` |
+| `rest` | accepted | accepted, because the CLI does not send the retention: stored as 0 | accepted |
+
+The table holds for the `local` and `memory` backends. There, an accepted retention of 0 or less makes the next `policy apply` act on every object under the prefix, and an accepted policy with an unknown action does nothing. The `s3`, `gcs` and `azure` backends refuse an unknown action themselves and raise a retention below one day to one day.
+
+Text after the number is ignored, so `1.9` and `1w` both mean one day.
 
 With `--server`, `policy add` with the `archive` action fails, because the CLI does not send a destination. Send the policy with the REST API ([Lifecycle](../lifecycle/user.md#policy-fields)).
 
@@ -195,15 +205,15 @@ A server refuses a policy with a `local` source or destination unless `replicati
 `trigger` without an ID runs every enabled policy. The server binaries do not replicate in the background: a policy runs when it is triggered, whatever its interval.
 
 ```bash
-objstore --server 127.0.0.1:50051 --server-protocol grpc replication add to-dr s3 s3 \
-  --source-bucket data --source-region us-east-1 --dest-bucket data-dr --dest-region us-west-2
+objstore --server 127.0.0.1:50051 --server-protocol grpc replication add to-dr s3 gcs \
+  --source-bucket data --source-region us-east-1 --dest-bucket data-dr
 objstore --server 127.0.0.1:50051 --server-protocol grpc replication list
 objstore --server 127.0.0.1:50051 --server-protocol grpc replication trigger to-dr
 objstore --server 127.0.0.1:50051 --server-protocol grpc replication status to-dr
 objstore --server 127.0.0.1:50051 --server-protocol grpc replication remove to-dr
 ```
 
-A policy between two local directories, from start to end, is in [First policy](../replication/README.md#first-policy).
+An `s3` destination works only with a `local` source ([Policy fields](../replication/README.md#policy-fields)). A policy between two local directories, from start to end, is in [First policy](../replication/README.md#first-policy).
 
 ### health, config
 

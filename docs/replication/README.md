@@ -64,6 +64,8 @@ To run policies on a schedule with the server binaries, trigger them from a sche
 | `replication_mode` | `transparent` (default) or `opaque` ([Encryption](#encryption)). |
 | `encryption` | Optional ([Encryption](#encryption)). |
 
+**An `s3` destination needs a `local` source.** The `s3` backend can upload only from a reader that can seek, and a sync passes it the reader of the source. The readers of `s3`, `gcs` and `azure` cannot seek, so Amazon S3 refuses the copies and the objects count as failed. This includes a policy from `s3` to `s3`; use the replication of the storage service for that. In a Go application, an [encryption](#encryption) layer replaces the reader of a `local` source, and the new reader must be able to seek too.
+
 The servers use the default credential chain of the provider for `s3` and `gcs`. The `azure` backend has no such chain: it needs a storage account key, and the servers have no way to supply one, so a sync of a policy that names `azure` fails on them. Replication from or to Azure needs a Go program that embeds the library and sets a `replication.CredentialProvider`, which supplies credentials per policy and side.
 
 ## Change detection
@@ -121,8 +123,8 @@ curl -X POST http://127.0.0.1:8080/api/v1/replication/policies \
     "source_backend": "s3",
     "source_settings": {"bucket": "data", "region": "us-east-1"},
     "source_prefix": "reports/",
-    "destination_backend": "s3",
-    "destination_settings": {"bucket": "data-dr", "region": "us-west-2"},
+    "destination_backend": "gcs",
+    "destination_settings": {"bucket": "data-dr"},
     "check_interval_seconds": 3600,
     "enabled": true
   }'
