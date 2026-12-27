@@ -1080,6 +1080,13 @@ func (l *Local) ListWithContext(ctx context.Context, prefix string) ([]string, e
 }
 
 // ListWithOptions returns a paginated list of objects with full metadata.
+//
+// Every page reads the names in the directory it resumes in again and sorts
+// them. Paging through N objects that are all in one directory therefore reads
+// N names for each page, which grows with the square of N; larger pages, or
+// keys spread over directories, keep it low. Without a delimiter the metadata of
+// an object is read once, for the page that shows it; with one, every page reads
+// the whole listing.
 func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	if opts == nil {
 		opts = &common.ListOptions{}
@@ -1121,10 +1128,10 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 	}
 
 	// Without a delimiter the walk resumes after the continuation key and
-	// stops as soon as the page is full, so paging through N objects visits
-	// and reads each about once instead of the whole tree per page. With a
-	// delimiter, CommonPrefixes covers the whole listing, so the walk still
-	// sees every key and the page is sliced from it below.
+	// stops as soon as the page is full, so a page does not read the
+	// directories or the metadata before it. With a delimiter,
+	// CommonPrefixes covers the whole listing, so the walk still sees every
+	// key and the page is sliced from it below.
 	paged := opts.Delimiter == ""
 	after := ""
 	if paged {
@@ -1645,9 +1652,9 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // when after is empty). The walk visits keys in walk order (see
 // compareWalkOrder); a directory whose whole subtree comes before after is
 // skipped without being read, and so is every object up to and including
-// after, so resuming a paged listing costs the page, not the keys before
-// it. A key that was deleted since it was handed out still resumes at the
-// first key after it.
+// after. The directory that holds after is read and sorted whole each time, so
+// resuming in a flat directory costs the names of all keys in it. A key that
+// was deleted since it was handed out still resumes at the first key after it.
 func (l *Local) walkObjectsAfter(ctx context.Context, root *os.Root, after string, fn func(name string, d fs.DirEntry) error) error {
 	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		l.walkVisits.Add(1)
