@@ -310,7 +310,7 @@ No lifecycle rule applies to a backup repository. Its retention is the prune of 
 
 ### Provider rules a manual pass does not apply
 
-S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule, with `ProviderOnly` set, and the provider goes on applying it. `ApplyPolicies` and `objstore policy apply` do not apply it, and log a warning with its ID. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full. `AddPolicy` refuses a `ProviderOnly` policy with `common.ErrProviderOnlyPolicy`, because the stored rule would match more objects.
+S3, GCS and Azure rules can hold conditions that a `LifecyclePolicy` cannot: object tags, object size, a second prefix, a suffix, a storage class, a version state, a blob type, a fixed date. `GetPolicies` still lists such a rule when it has an action a policy can name, and the provider goes on applying it. `ApplyPolicies` does not apply it: it applies the other policies and returns `common.ErrNotSupported` with the IDs of the rules it left to the provider, those `GetPolicies` cannot list included. An Azure rule without a prefix covers every container of the account and is left to Azure too. A pass applies only a rule that one prefix and one age describe in full. `AddPolicy` refuses a policy with the ID of such a rule with `common.ErrProviderOnlyPolicy`, because the new rule would match more objects.
 
 ## Managing Policies
 

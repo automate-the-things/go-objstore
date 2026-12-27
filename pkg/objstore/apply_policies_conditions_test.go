@@ -15,6 +15,7 @@ package objstore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,9 +27,20 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
+// ruleHolder is a policyRecorder whose provider holds rules of its own.
+type ruleHolder struct {
+	*policyRecorder
+	providerOnly []string
+}
+
+func (h *ruleHolder) LifecycleRules() ([]common.LifecyclePolicy, []string, error) {
+	return h.policies, h.providerOnly, nil
+}
+
 // TestApplyPolicies_LeavesProviderOnlyRules checks that a manual pass touches
-// no object for a rule only the provider can apply, still lists the rule, and
-// applies the plain policy beside it.
+// no object for a rule only the provider can apply, answers not supported with
+// its ID, still lists it, and applies the plain policy beside it. The answer is
+// the same through the encrypting wrapper and without a plain policy.
 func TestApplyPolicies_LeavesProviderOnlyRules(t *testing.T) {
 	store := initPolicyRecorder(t)
 	for _, key := range []string{"keep/a", "logs/a"} {
@@ -38,15 +50,36 @@ func TestApplyPolicies_LeavesProviderOnlyRules(t *testing.T) {
 	}
 	archiver := &recordingArchiver{}
 	store.policies = []common.LifecyclePolicy{
-		{ID: "tagged", Retention: 1, Action: "delete", ProviderOnly: true},
-		{ID: "tagged-archive", Retention: 1, Action: "archive", Destination: archiver, ProviderOnly: true},
+		{ID: "tagged", Retention: 1, Action: "delete"},
+		{ID: "tagged-archive", Retention: 1, Action: "archive", Destination: archiver},
 		{ID: "plain", Prefix: "logs/", Retention: 1, Action: "delete"},
 	}
 	time.Sleep(time.Millisecond)
-
-	if _, err := ApplyPolicies(context.Background(), "", nil); err != nil {
-		t.Fatal(err)
+	holder := &ruleHolder{policyRecorder: store, providerOnly: []string{"tagged", "tagged-archive", "unlisted"}}
+	initMem := func(backend common.Storage) {
+		t.Helper()
+		Reset()
+		if err := Initialize(&FacadeConfig{Backends: map[string]common.Storage{"mem": backend}, DefaultBackend: "mem"}); err != nil {
+			t.Fatal(err)
+		}
 	}
+	wantRefused := func(processed int) {
+		t.Helper()
+		result, err := ApplyPolicies(context.Background(), "", nil)
+		if !errors.Is(err, common.ErrNotSupported) {
+			t.Fatalf("ApplyPolicies error = %v, want ErrNotSupported", err)
+		}
+		for _, id := range holder.providerOnly {
+			if !strings.Contains(err.Error(), `"`+id+`"`) {
+				t.Errorf("error %q does not name %q", err, id)
+			}
+		}
+		if result == nil || result.ObjectsProcessed != processed {
+			t.Errorf("result = %+v, want %d objects processed", result, processed)
+		}
+	}
+	initMem(holder)
+	wantRefused(1)
 
 	for key, want := range map[string]bool{"keep/a": true, "logs/a": false} {
 		got, err := store.Exists(context.Background(), key)
@@ -63,6 +96,11 @@ func TestApplyPolicies_LeavesProviderOnlyRules(t *testing.T) {
 	if got, err := GetPolicies(""); err != nil || len(got) != 3 {
 		t.Errorf("GetPolicies = %+v, %v, want every rule listed", got, err)
 	}
+
+	store.policies = store.policies[:2]
+	wantRefused(0)
+	initMem(common.NewEncryptedStorage(holder, stubEncrypterFactory{}))
+	wantRefused(0)
 }
 
 // listedHook calls listed once the listing has finished: between the start of
