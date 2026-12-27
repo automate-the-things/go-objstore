@@ -190,6 +190,8 @@ The MCP and Unix clients drop some request fields without an error:
 
 Neither client returns common prefixes from `list` or an `etag` from `put`.
 
+The gRPC client sends `parallel` and `workerCount`, but the server ignores them: they take effect only over REST.
+
 ## Size limits
 
 The server limits the size of one request:
@@ -335,6 +337,8 @@ if (response.truncated && response.nextToken) {
 ```
 
 Over MCP, `list` returns keys only, so `obj.metadata` is `undefined`. Over REST, `list` returns no content type and no content encoding, and `size` is `undefined` for an empty object.
+
+The `gcs` and `azure` backends list keys without metadata: over REST, `list` then fails when the page has objects, and over gRPC and the Unix socket only the key is filled.
 
 #### Exists
 
@@ -499,6 +503,8 @@ console.log(`Deleted: ${response.result?.deleted}`);
 console.log(`Failed: ${response.result?.failed}`);
 console.log(`Duration: ${response.result?.durationMs}ms`);
 ```
+
+`parallel` and `workerCount` take effect only over REST.
 
 `durationMs` is set over gRPC only. It is `undefined` over REST and `0` over MCP and the Unix socket.
 
