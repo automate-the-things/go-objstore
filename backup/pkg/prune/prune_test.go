@@ -51,13 +51,15 @@ func passphrase(t *testing.T) keyseam.Provider {
 }
 
 // pruning is the privileged store prune runs with. It fails the failAt-th
-// Remove, and any call fail rejects. policies are its server's.
+// Remove, and any call fail rejects. policies are its server's. List leaves out
+// the names in hide.
 type pruning struct {
 	*store.Memory
 	policies []*objstore.LifecyclePolicy
 	removes  int
 	failAt   int
 	fail     func(op, name string) error
+	hide     map[string]bool
 }
 
 func (s *pruning) check(op, name string) error {
@@ -85,7 +87,8 @@ func (s *pruning) List(ctx context.Context, p string) ([]string, error) {
 	if err := s.check("list", p); err != nil {
 		return nil, err
 	}
-	return s.Memory.List(ctx, p)
+	names, err := s.Memory.List(ctx, p)
+	return slices.DeleteFunc(names, func(name string) bool { return s.hide[name] }), err
 }
 
 func (s *pruning) Put(ctx context.Context, name string, data []byte) error {
@@ -1175,6 +1178,86 @@ func TestPackNotListedYet(t *testing.T) {
 	}
 	fx.pruneAll(t, func() { fx.restored(t, id, a) })
 	fx.verify(t, false)
+}
+
+// TestGoodCopyNotListedDuringBackup prunes while a backup has written the good
+// copy of a chunk and its index but not its snapshot, and the store neither lists
+// nor returns the pack yet. The other copy is damaged. The index has to keep both
+// until the pack can be read, because the snapshot stored next needs it.
+func TestGoodCopyNotListedDuringBackup(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	bothOrders(t, 1, func() []bool {
+		fx := newFixture(t)
+		other := fx.backup(t, t0, map[string][]byte{"c": fileC})
+		old, bad := fx.stopped(t, "h1", a)
+		fx.damage(t, bad)
+		// The mark makes the backup store the chunks again.
+		fx.markPacks(t, t0, bad)
+		fx.hook.on = "/snapshots/"
+		fx.hook.before = func() {
+			good := map[seal.ID]bool{}
+			ids, err := fx.r.ListPacks(context.Background())
+			if err != nil {
+				t.Fatalf("ListPacks: %v", err)
+			}
+			kept := fx.packsOf(t, fx.chunksOf(t, other))
+			for _, id := range ids {
+				if id != bad[0] && !kept[id] {
+					good[id] = true
+				}
+			}
+			if len(good) != 1 {
+				t.Fatalf("%d packs written by the backup, want 1", len(good))
+			}
+			held := fx.lose(t, good)
+			// The damaged pack is within its grace period in both runs.
+			for _, at := range []time.Time{t0.Add(time.Hour), t0.Add(2 * time.Hour)} {
+				fx.run(t, Policy{Last: 1}, at)
+			}
+			for name, data := range held {
+				if err := fx.mem.Put(context.Background(), name, data); err != nil {
+					t.Fatalf("Put: %v", err)
+				}
+			}
+		}
+		res, err := backup.Run(context.Background(), fx.r, fx.tree(t, "h1", a),
+			backup.Options{Host: "h1", Now: func() time.Time { return t0.Add(3 * time.Hour) }})
+		if err != nil {
+			t.Fatalf("backup.Run: %v", err)
+		}
+		fx.restored(t, res.Snapshot, a)
+		fx.pruneAll(t, func() { fx.restored(t, res.Snapshot, a) })
+		fx.verify(t, false)
+		if ids, err := fx.r.ListIndexes(context.Background()); err != nil || len(ids) != 1 {
+			t.Fatalf("%d indexes left, %v; want 1", len(ids), err)
+		}
+		return []bool{less(old, res.Index)}
+	})
+}
+
+// TestGoodCopyNeverListed is TestGoodCopyNotListedDuringBackup with a backup that
+// never finishes and a pack that never comes. The missing copy goes when it has
+// been marked for the grace period, so prune does not keep it for ever.
+func TestGoodCopyNeverListed(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	fx := newFixture(t)
+	fx.backup(t, t0, map[string][]byte{"c": fileC})
+	_, _, bad, gone := fx.twoCopies(t, small)
+	fx.damage(t, bad)
+	fx.lose(t, map[seal.ID]bool{gone[0]: true})
+	fx.run(t, Policy{Last: 1}, mark)
+	fx.run(t, Policy{Last: 1}, mark.Add(time.Hour))
+	if ids, err := fx.r.ListIndexes(context.Background()); err != nil || len(ids) != 2 {
+		t.Fatalf("%d indexes within grace, %v; want one for each copy", len(ids), err)
+	}
+	fx.pruneAll(t, func() {})
+	fx.verify(t, false)
+	if ids, err := fx.r.ListIndexes(context.Background()); err != nil || len(ids) != 1 {
+		t.Fatalf("%d indexes left, %v; want 1", len(ids), err)
+	}
 }
 
 func TestOnlyCopyDamaged(t *testing.T) {
