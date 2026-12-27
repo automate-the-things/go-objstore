@@ -13,6 +13,8 @@ The binaries take one backend setting, `path`, so they serve the `local` and `me
 
 Lifecycle and replication policies run only when a client asks (`policy apply`, `replication trigger`); the binaries run neither on a schedule. Call them from a timer.
 
+One `policy apply` request to a server looks only at the first 1000 objects of the backend. Objects after those are reached only when enough earlier ones have been removed. An object that cannot be deleted or archived is skipped, and the answer still reports success; compare its count of processed objects with what you expect.
+
 ## First run
 
 ```bash
@@ -60,7 +62,7 @@ objstore-server -config /etc/objstore/objstore.yaml
 
 [`packaging/systemd/objstore-server.service`](../../packaging/systemd/objstore-server.service) runs the server as the unprivileged `objstore` user with a read-only file system except its storage root. Its header lists the install commands. The configuration template is [`configs/objstore-server.yaml.example`](../../configs/objstore-server.yaml.example). Keep `path` inside the unit's `ReadWritePaths=`. The unit sets `OBJSTORE_UNIX_SOCKET`, which overrides `unix.socket` in the file.
 
-The unit restarts the server only after a failure exit status. When a listener fails, for example because its port is in use, the server logs the error and exits with status 0, so systemd does not restart it. Check the log and start the unit again.
+The unit restarts the server only after a failure exit status. When a listener cannot start, for example because its port is in use, the server logs the error and exits with status 0, so systemd does not restart it. Check the log and start the unit again.
 
 ## Container
 
