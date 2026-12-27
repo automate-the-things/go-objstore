@@ -33,6 +33,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/middleware"
 )
 
 // partRecord is what an UploadPart request looked like on the wire.
@@ -263,5 +264,38 @@ func TestS3_UploadPart_StreamedBodyRefusedOverPlainHTTP(t *testing.T) {
 	}
 	if n := len(srv.requests()); n != 0 {
 		t.Errorf("%d requests reached the server", n)
+	}
+}
+
+func TestSignedPayload_UnexpectedRequestType(t *testing.T) {
+	opts := s3.Options{}
+	signedPayload(&opts)
+
+	stack := middleware.NewStack("test", func() interface{} { return "not an HTTP request" })
+	resolve := middleware.FinalizeMiddlewareFunc(endpointStep,
+		func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
+			return next.HandleFinalize(ctx, in)
+		})
+	if err := stack.Finalize.Add(resolve, middleware.After); err != nil {
+		t.Fatalf("add the endpoint step: %v", err)
+	}
+	for _, option := range opts.APIOptions {
+		if err := option(stack); err != nil {
+			t.Fatalf("apply the option: %v", err)
+		}
+	}
+	sent := false
+	handler := middleware.DecorateHandler(middleware.HandlerFunc(
+		func(context.Context, interface{}) (interface{}, middleware.Metadata, error) {
+			sent = true
+			return nil, middleware.Metadata{}, nil
+		}), stack)
+
+	_, _, err := handler.Handle(context.Background(), struct{}{})
+	if !errors.Is(err, errUnexpectedRequest) {
+		t.Fatalf("err = %v, want errUnexpectedRequest", err)
+	}
+	if sent {
+		t.Fatal("the request was sent")
 	}
 }

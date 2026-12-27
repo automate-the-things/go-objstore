@@ -48,6 +48,10 @@ import (
 // number of bytes.
 var errPartSize = fmt.Errorf("%w: part is not the declared size", common.ErrInvalidArgument)
 
+// errUnexpectedRequest is returned when the signing step is handed a request
+// that is not an HTTP request.
+var errUnexpectedRequest = errors.New("s3: unexpected request type")
+
 // sizedReader yields exactly size bytes of r and fails if r holds fewer or
 // more, so a part is never sent with a length that differs from its body. It
 // remembers why it failed, because the SDK wraps the errors of a body.
@@ -190,7 +194,7 @@ func signedPayload(o *s3.Options) {
 			func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
 				req, ok := in.Request.(*smithyhttp.Request)
 				if !ok {
-					return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("s3: unexpected request type %T", in.Request)
+					return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("%w: %T", errUnexpectedRequest, in.Request)
 				}
 				hash, crc := sha256.New(), crc32.NewIEEE()
 				if stream := req.GetStream(); stream != nil {
