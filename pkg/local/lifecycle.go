@@ -229,7 +229,7 @@ func (l *Local) logUnknownAge(key string, err error) {
 // same when the store's archive ID cannot be read or made.
 //
 // An archive policy without a destination, or with one that cannot be read
-// back, or whose destination is this store, is left out of the pass with one
+// back, or whose destination is in this store, is left out of the pass with one
 // warning and its objects stay. Without a destination there is nowhere to copy
 // them. Without the read back they could never be removed, so every pass would
 // copy them again.
@@ -505,9 +505,10 @@ func (e *noReadBackError) Error() string {
 }
 func (e *noReadBackError) Unwrap() error { return common.ErrNotSupported }
 
-// errArchiveToSelf reports an archive destination that is the store itself. The
-// copy would stay in the store and come due again there.
-var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itself", common.ErrNotSupported)
+// errArchiveToSelf reports an archive destination that is the store itself or a
+// directory in it. The policies of the store would find the copy there: it would
+// be archived again, or deleted when it is the only one.
+var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itself or a directory in it", common.ErrNotSupported)
 
 // storageWrapper is a storage that hands every object on to another one, such as
 // that of common.NewEncryptedStorage.
@@ -516,7 +517,8 @@ type storageWrapper interface {
 }
 
 // checkArchiveToSelf returns errArchiveToSelf when destination is this store,
-// or another Local on the same directory, also below wrappers.
+// or another Local on the same directory or on one below it, also below
+// wrappers.
 func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 	for {
 		wrapper, ok := destination.(storageWrapper)
@@ -552,7 +554,43 @@ func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 	if os.SameFile(ownDir, theirDir) {
 		return errArchiveToSelf
 	}
+	inside, err := other.IsStoreInside(ownDir)
+	if err != nil {
+		return err
+	}
+	if inside {
+		return errArchiveToSelf
+	}
 	return nil
+}
+
+// IsStoreInside reports whether the directory that holds the objects of this
+// store is somewhere below the directory that dir describes. It is false for
+// that directory itself, which IsStoreDirectory reports. Links in the path of
+// the store are followed first, so the answer is about the place of the objects
+// and not about the name the store was opened by.
+func (l *Local) IsStoreInside(dir fs.FileInfo) (bool, error) {
+	if l.GetPath() == "" {
+		return false, nil
+	}
+	path, err := filepath.Abs(l.GetPath())
+	if err != nil {
+		return false, err
+	}
+	if path, err = filepath.EvalSymlinks(path); err != nil {
+		return false, err
+	}
+	for parent := filepath.Dir(path); parent != path; parent = filepath.Dir(path) {
+		path = parent
+		above, err := os.Stat(path)
+		if err != nil {
+			return false, err
+		}
+		if os.SameFile(above, dir) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // archiveReadBackOf returns the read side of destination for an archive that

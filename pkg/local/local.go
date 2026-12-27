@@ -1275,7 +1275,8 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 // past storeLockWait the error wraps common.ErrUnavailable and nothing is
 // copied. A platform without the lock, and a process that may only read the
 // store, copy without it. A destination that is this store, or another Local on
-// its directory, is refused with an error that wraps common.ErrNotSupported.
+// its directory or on one below it, is refused with an error that wraps
+// common.ErrNotSupported.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
