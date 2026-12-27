@@ -18,6 +18,7 @@ package s3
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
 	"crypto/md5"
 	"encoding/base64"
 	"encoding/binary"
@@ -45,7 +46,7 @@ func checksumBackend(t *testing.T, endpoint string) *S3 {
 		settings["forcePathStyle"] = "true"
 	}
 	s := New().(*S3)
-	creds := common.Credentials{Key: credHandle(t, "AKIAEXAMPLE"), Secret: credHandle(t, "secret")}
+	creds := common.Credentials{Key: credHandle(t, "AKIAEXAMPLE"), Secret: credHandle(t, "example-secret-access-key")}
 	if err := s.Configure(settings, creds); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
@@ -377,8 +378,10 @@ func TestS3_ExplicitMultipart_Checksum(t *testing.T) {
 			for i, p := range payloads {
 				checkSignedPart(t, sent.parts[i], p, false)
 				// A bucket with an Object Lock retention wants one of the two.
-				sum, want := md5.Sum(p), ""
-				if tt.sum {
+				// FIPS 140 mode has no MD5.
+				want := ""
+				if tt.sum && !fips140.Enabled() {
+					sum := md5.Sum(p)
 					want = base64.StdEncoding.EncodeToString(sum[:])
 				}
 				if got := sent.parts[i].header.Get("Content-Md5"); got != want {
