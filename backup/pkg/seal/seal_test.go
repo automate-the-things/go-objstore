@@ -317,8 +317,8 @@ func TestDestroyedKeys(t *testing.T) {
 	assertTyped(t, err, ErrKeysDestroyed)
 }
 
-// TestCloseDropsCodec checks that the buffers that held plaintext do not
-// outlive the keys, and that a late call gets an error.
+// TestCloseDropsCodec checks that the encoder and the decoder do not outlive the
+// keys, and that a late call gets an error.
 func TestCloseDropsCodec(t *testing.T) {
 	k, err := DeriveKeys(newDataKey(t, 9))
 	if err != nil {
