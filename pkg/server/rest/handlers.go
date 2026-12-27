@@ -190,14 +190,14 @@ func (h *Handler) GetObject(c *gin.Context) {
 	// Get metadata first to set headers
 	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
 	if err != nil {
-		RespondWithError(c, http.StatusNotFound, common.SanitizeErrorMessage(err))
+		RespondWithBackendError(c, err)
 		return
 	}
 
 	// Get the object using facade
 	reader, err := objstore.GetWithContext(c.Request.Context(), h.keyRef(key))
 	if err != nil {
-		RespondWithError(c, http.StatusNotFound, common.SanitizeErrorMessage(err))
+		RespondWithBackendError(c, err)
 		return
 	}
 	defer func() { _ = reader.Close() }()
