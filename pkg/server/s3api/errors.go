@@ -37,17 +37,27 @@ func (e *apiError) Error() string { return e.code + ": " + e.message }
 
 var (
 	errAccessDenied = &apiError{"AccessDenied", http.StatusForbidden, "Access denied."}
-	errInternal     = &apiError{"InternalError", http.StatusInternalServerError,
+	errBadDigest    = &apiError{"BadDigest", http.StatusBadRequest,
+		"The checksum of the request does not match the body."}
+	errInternal = &apiError{"InternalError", http.StatusInternalServerError,
 		"The server encountered an internal error."}
+	errEntityTooLarge = &apiError{"EntityTooLarge", http.StatusBadRequest,
+		"The object is larger than the maximum size, or than its stated length."}
 	errInvalidArgument = &apiError{"InvalidArgument", http.StatusBadRequest, "A request argument is not valid."}
+	errInvalidChecksum = &apiError{"InvalidRequest", http.StatusBadRequest,
+		"The checksum of the request is missing or not valid, or there is more than one."}
 	errInvalidLocation = &apiError{"InvalidLocationConstraint", http.StatusBadRequest,
 		"The location constraint is not the region of this server."}
 	errInvalidRange = &apiError{"InvalidRange", http.StatusRequestedRangeNotSatisfiable,
 		"The requested range is outside the object."}
 	errMalformedXML = &apiError{"MalformedXML", http.StatusBadRequest,
 		"The XML in the request is not well formed or not of the expected form."}
+	errMetadataTooLarge = &apiError{"MetadataTooLarge", http.StatusBadRequest,
+		"The metadata headers are larger than the maximum size."}
 	errMethodNotAllowed = &apiError{"MethodNotAllowed", http.StatusMethodNotAllowed,
 		"The method is not allowed on this resource."}
+	errMissingContentLength = &apiError{"MissingContentLength", http.StatusLengthRequired,
+		"The length of the body is not stated."}
 	errNotImplemented = &apiError{"NotImplemented", http.StatusNotImplemented,
 		"The request needs a function that this server does not implement."}
 	errPreconditionFailed = &apiError{"PreconditionFailed", http.StatusPreconditionFailed,
