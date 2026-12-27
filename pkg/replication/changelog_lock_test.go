@@ -129,7 +129,11 @@ func windowsRename(logPath string) func(oldPath, newPath string) error {
 				return fmt.Errorf("%s is open", target)
 			}
 		}
-		value, ok := changeLogLocks.Load(lockKey(logPath))
+		key, err := absolutePath(logPath)
+		if err != nil {
+			return err
+		}
+		value, ok := changeLogLocks.Load(key)
 		if !ok || value.(*sync.Mutex).TryLock() {
 			return fmt.Errorf("%s is not locked", logPath)
 		}
@@ -276,15 +280,72 @@ func TestChangeLogSymlink(t *testing.T) {
 
 // All spellings of a path share the lock inside the process, which is the only
 // one on a platform without file locks.
-func TestLockKey(t *testing.T) {
-	dir := t.TempDir()
-	want := lockKey(filepath.Join(dir, "log"))
+func TestAbsolutePath(t *testing.T) {
+	resolve := func(path string) string {
+		t.Helper()
+		resolved, err := absolutePath(path)
+		require.NoError(t, err)
+		return resolved
+	}
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "dir")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	want := resolve(filepath.Join(dir, "log"))
 	t.Chdir(dir)
-	assert.Equal(t, want, lockKey("log"))
+	assert.Equal(t, want, resolve("log"))
 
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Skipf("no symbolic links: %v", err)
 	}
-	assert.Equal(t, want, lockKey(filepath.Join(link, "log")))
+	assert.Equal(t, want, resolve(filepath.Join(link, "log")))
+}
+
+// A change log opened with a relative path keeps its file, its backups and the
+// files beside it when the working directory changes.
+func TestChangeLogRelativePath(t *testing.T) {
+	for _, closeIdle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closeIdle=%t", closeIdle), func(t *testing.T) {
+			captureLog(t)
+			dir, elsewhere := t.TempDir(), t.TempDir()
+			path := filepath.Join(dir, "changes.jsonl")
+			require.NoError(t, os.WriteFile(path, []byte(lineA+"\n"+cutLine), 0o600))
+
+			t.Chdir(dir)
+			cl, err := newJSONLChangeLog("changes.jsonl", 1<<20, closeIdle)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			t.Chdir(elsewhere)
+
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
+			assert.Equal(t, []string{"a", "b"}, unprocessedKeys(t, openLog(t, path, 1<<20)))
+			assertContent(t, path+".partial", cutLine+"\n")
+			require.NoError(t, cl.MarkProcessed("a", "p"))
+			require.NoError(t, cl.Rotate())
+			assert.Equal(t, []string{"a", "b"}, storedKeys(t, path))
+
+			assert.FileExists(t, path+".lock")
+			strays, err := os.ReadDir(elsewhere)
+			require.NoError(t, err)
+			assert.Empty(t, strays)
+		})
+	}
+}
+
+// A relative path through a symbolic link names the file that the system finds
+// there, also when ".." follows the link.
+func TestChangeLogRelativePathThroughLink(t *testing.T) {
+	_, path := openLogWith(t, lineA+"\n", 1<<20)
+	dir := filepath.Join(filepath.Dir(path), "dir")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	t.Chdir(t.TempDir())
+	if err := os.Symlink(dir, "link"); err != nil {
+		t.Skipf("no symbolic links: %v", err)
+	}
+	separator := string(filepath.Separator)
+	relative := "link" + separator + ".." + separator + "changes.jsonl"
+	if _, err := os.Stat(relative); err != nil {
+		t.Skipf("the system does not follow the link first: %v", err)
+	}
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, openLog(t, relative, 1<<20)))
 }
