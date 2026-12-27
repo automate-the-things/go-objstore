@@ -85,7 +85,7 @@
       "kind": "c-header",
       "spec": "C library's header",
       "version_source": {"file": "VERSION"},
-      "note": "The header is not committed: `make lib` generates it from the exports in cmd/objstorelib/main.go.",
+      "note": "The header is not committed: `make lib` generates it from the exports in cmd/objstorelib/main.go. ObjstoreVersion returns the release version.",
       "before_freeze": "Any exported function or type may change, with no compatibility or migration code.",
       "after_freeze": "No exported function or type is removed or changed within a major version. New ones may be added.",
       "baseline": "api/surface/c-header.txt"
