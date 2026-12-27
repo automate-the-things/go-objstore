@@ -50,6 +50,24 @@ RSpec.describe ObjectStore::Clients::UnixClient do
     { result: result }
   end
 
+  # Capture the raw request line while serving a success response.
+  # Returns [thread, socket_path, queue-with-captured-line].
+  def with_capturing_server(result)
+    path = tmp_socket_path
+    server = UNIXServer.new(path)
+    captured = Queue.new
+    t = Thread.new do
+      conn = server.accept
+      line = conn.readline
+      captured << line
+      id = JSON.parse(line)["id"]
+      conn.write({ jsonrpc: "2.0", id: id, result: result }.to_json + "\n")
+      conn.close
+      server.close
+    end
+    [t, path, captured]
+  end
+
   describe "#put" do
     it "unix_put_success returns a PutResponse" do
       t, path = with_fake_server(ok_response(success: true, message: "stored"))
@@ -811,25 +829,102 @@ RSpec.describe ObjectStore::Clients::UnixClient do
     end
   end
 
-  describe "retention round-trip" do
-    # Capture the raw request line while serving a success response.
-    # Returns [thread, socket_path, queue-with-captured-line].
-    def with_capturing_server(result)
-      path = tmp_socket_path
-      server = UNIXServer.new(path)
-      captured = Queue.new
-      t = Thread.new do
-        conn = server.accept
-        line = conn.readline
-        captured << line
-        id = JSON.parse(line)["id"]
-        conn.write({ jsonrpc: "2.0", id: id, result: result }.to_json + "\n")
-        conn.close
-        server.close
-      end
-      [t, path, captured]
+  describe "replication policy round-trip" do
+    # The parameters add_replication_policy puts on the wire.
+    def sent_params(attrs)
+      t, path, captured = with_capturing_server(status: "ok")
+      described_class.new(socket_path: path)
+                     .add_replication_policy(ObjectStore::Models::ReplicationPolicy.new(attrs))
+      t.join
+      JSON.parse(captured.pop)["params"]
     end
 
+    # One wire policy read through both get calls.
+    def read_policies(wire)
+      t, path = with_fake_server(ok_response(wire))
+      one = described_class.new(socket_path: path).get_replication_policy("r1")[:policy]
+      t.join
+      t, path = with_fake_server(ok_response([wire]))
+      all = described_class.new(socket_path: path).get_replication_policies[:policies]
+      t.join
+      expect(all.length).to eq(1)
+      [one, all.first]
+    end
+
+    it "sends every field of an opaque policy" do
+      params = sent_params(
+        id: "r1", source_backend: "s3", source_settings: { "bucket" => "src" }, source_prefix: "data/",
+        destination_backend: "gcs", destination_settings: { "bucket" => "dst" },
+        check_interval_seconds: 300, enabled: true, replication_mode: "opaque"
+      )
+
+      expect(params).to eq(
+        "id" => "r1",
+        "source_backend" => "s3",
+        "source_settings" => { "bucket" => "src" },
+        "source_prefix" => "data/",
+        "destination_type" => "gcs",
+        "destination" => { "bucket" => "dst" },
+        "schedule" => "300s",
+        "enabled" => true,
+        "replication_mode" => "opaque"
+      )
+    end
+
+    it "sends transparent for a default policy" do
+      params = sent_params(id: "r1", source_backend: "local", destination_backend: "s3")
+
+      expect(params["replication_mode"]).to eq("transparent")
+      expect(params["source_backend"]).to eq("local")
+      expect(params["source_settings"]).to eq({})
+    end
+
+    it "sends no schedule without an interval" do
+      params = sent_params(id: "r1", source_backend: "local", check_interval_seconds: 0)
+
+      expect(params).not_to have_key("schedule")
+    end
+
+    it "reads every field in both get calls" do
+      wire = {
+        id: "r1", source_backend: "s3", source_settings: { bucket: "src" }, source_prefix: "data/",
+        destination_type: "gcs", destination: { bucket: "dst" }, schedule: "5m0s",
+        enabled: true, replication_mode: "opaque"
+      }
+
+      expect(read_policies(wire)).to all(
+        have_attributes(
+          id: "r1", source_backend: "s3", source_settings: { "bucket" => "src" }, source_prefix: "data/",
+          destination_backend: "gcs", destination_settings: { "bucket" => "dst" },
+          check_interval_seconds: 300, enabled: true, replication_mode: "opaque"
+        )
+      )
+    end
+
+    it "keeps the source empty and the mode transparent when the server sends neither" do
+      expect(read_policies(id: "r1", destination_type: "gcs")).to all(
+        have_attributes(source_backend: "", source_settings: {}, destination_backend: "gcs",
+                        replication_mode: "transparent")
+      )
+    end
+
+    it "reads an unknown mode as transparent" do
+      expect(read_policies(id: "r1", replication_mode: "other"))
+        .to all(have_attributes(replication_mode: "transparent"))
+    end
+
+    {
+      "300s" => 300, "5m0s" => 300, "1h0m0s" => 3600, "1h1m1.5s" => 3661,
+      "500ms" => 0, "0s" => 0, "" => 0, "daily" => 0
+    }.each do |schedule, seconds|
+      it "reads the schedule #{schedule.inspect} as #{seconds} seconds" do
+        expect(read_policies(id: "r1", schedule: schedule))
+          .to all(have_attributes(check_interval_seconds: seconds))
+      end
+    end
+  end
+
+  describe "retention round-trip" do
     it "unix_add_policy_sends_exact_retention_seconds" do
       t, path, captured = with_capturing_server(success: true)
       client = described_class.new(socket_path: path)
