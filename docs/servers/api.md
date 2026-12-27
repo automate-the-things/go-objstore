@@ -48,7 +48,7 @@ QUIC serves the root paths only, without `/api/v1`. Its settings are in [README.
 
 REST `PUT /objects/{key}` takes the object as the raw body, with its `Content-Type`, `Content-Encoding` and `X-Object-Metadata` headers, or as `multipart/form-data` with the data in the field `file` and optional JSON in the field `metadata`.
 
-REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. A `limit` that is negative or not a number answers `400`; one above 1000 counts as 1000. Over QUIC a `max` that is not a number is ignored. MCP lists return keys only, without size or time. `add_policy` over the Unix socket ignores the archive destination. `GET /policies` takes `prefix` on REST and QUIC and returns the policies whose own prefix is exactly that value. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
+REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second name for `limit`. A `limit` that is negative or not a number answers `400`; one above 1000 counts as 1000. Over QUIC a `max` that is not a number is ignored. MCP lists return keys only, without size or time. `add_policy` over the Unix socket ignores the archive destination. `GET /policies` takes `prefix` on REST and QUIC and returns the policies whose own prefix is exactly that value. Applying lifecycle policies looks only at the first 1000 objects of the backend on every transport, and skips an object that it cannot delete or archive without an error in the answer. `POST /replication/trigger` runs every policy, or the one that `policy_id` selects.
 
 ## Status codes
 
