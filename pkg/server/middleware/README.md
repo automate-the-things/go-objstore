@@ -13,7 +13,7 @@ Package `middleware` holds the request handling that the servers in `pkg/server/
 |---|---|---|
 | `RequestsPerSecond` | 100 | Requests allowed per second |
 | `Burst` | 200 | Largest burst; 0 refuses every request |
-| `PerIP` | `false` | `true` gives each client address its own limit, `false` is one limit for all clients |
+| `PerIP` | `false` | `true` gives each client its own limit on REST, gRPC, QUIC and the Unix socket, `false` is one limit for all clients |
 
 The defaults are `DefaultRateLimitConfig()`. A configuration you build yourself is used as it is: a field left at 0 is 0, not the default.
 
@@ -32,11 +32,11 @@ A refused request gets:
 | Transport | Answer |
 |---|---|
 | REST | `429`, JSON body `{"error", "message"}` |
-| QUIC, MCP over HTTP | `429`, plain text body |
+| QUIC, MCP over HTTP | `429`, plain text body; MCP can also answer HTTP `200` with JSON-RPC error `-32029` |
 | gRPC | `ResourceExhausted` |
 | Unix socket, MCP over stdio | JSON-RPC error `-32029`, `rate limit exceeded` |
 
-The HTTP answers carry `Retry-After: 1`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
+The `429` answers carry `Retry-After: 1`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
 
 ## Request IDs (`requestid.go`, `http.go`)
 
