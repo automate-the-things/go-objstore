@@ -18,8 +18,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -68,7 +70,11 @@ func trustedBaseline(root, file string) (content []byte, commit string, err erro
 // commit, passes: before the freeze the guards need no history. Under the
 // freeze they do, so a workflow that runs them has it by then.
 func checkNotReopened(root, version string, freeze Freeze) error {
-	if _, err := git(root, "rev-parse", "--verify", "--quiet", trustedRef+"^{commit}"); err != nil {
+	ref, err := hasTrustedRef(root)
+	if err != nil {
+		return fmt.Errorf("%s has %w", versionFile, err)
+	}
+	if !ref {
 		return nil
 	}
 	content, commit, err := trustedBaseline(root, versionFile)
@@ -88,6 +94,52 @@ func checkNotReopened(root, version string, freeze Freeze) error {
 			"an incompatible change needs version %s", version, errReopened, commit, trusted, was.Next)
 	}
 	return nil
+}
+
+// hasTrustedRef reports whether root can be compared with the main branch. It
+// is false without an error only where that is expected: a tree that is no
+// repository, such as a source archive, and outside CI a repository without
+// the branch. Every other failure to read it is an error.
+func hasTrustedRef(root string) (bool, error) {
+	repository, err := findRepository(root)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errNoTrustedBase, err)
+	}
+	if !repository {
+		return false, nil
+	}
+	_, err = git(root, "rev-parse", "--verify", "--quiet", trustedRef+"^{commit}")
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	// --quiet exits with 1 and no message for a ref that does not exist.
+	if errors.As(err, &exit) && exit.ExitCode() == 1 && os.Getenv("CI") == "" {
+		return false, nil
+	}
+	return false, fmt.Errorf("%w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+}
+
+// findRepository reports whether root or a directory above it has a .git entry.
+func findRepository(root string) (bool, error) {
+	dir, err := filepath.Abs(root)
+	if err != nil {
+		return false, fmt.Errorf("resolve %s: %w", root, err)
+	}
+	for {
+		_, err := os.Lstat(filepath.Join(dir, ".git"))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, fmt.Errorf("look for a repository at %s: %w", dir, err)
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false, nil
+		}
+		dir = parent
+	}
 }
 
 // git runs a git command that only reads, in the repository that has root.

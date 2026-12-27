@@ -184,6 +184,7 @@ func TestFrozenMajorIsNotReopened(t *testing.T) {
 // TestTrustedBaselineWithoutHistory proves that a frozen guard never passes
 // because it cannot see the main branch.
 func TestTrustedBaselineWithoutHistory(t *testing.T) {
+	t.Setenv("CI", "")
 	const run = "m/p.Run func()\n"
 	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
 	for _, tc := range []struct {
@@ -231,4 +232,33 @@ func TestTrustedBaselineWithoutHistory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRollbackGuardFailsClosed proves that the check for a reopened major
+// version does not pass because git failed, nor in CI because the main branch
+// is missing.
+func TestRollbackGuardFailsClosed(t *testing.T) {
+	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
+	newTree := func(t *testing.T) string {
+		t.Helper()
+		return guardTree(t, "1.0.0-alpha", GoAPIFile, []byte("m/p.Run func()\n"))
+	}
+
+	t.Run("unreadable repository", func(t *testing.T) {
+		t.Setenv("CI", "")
+		root := newTree(t)
+		if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(root, ".git"), "not a repository\n")
+		wantErr(t, guard.Run(root, false), errNoTrustedBase.Error())
+	})
+	t.Run("no main branch in CI", func(t *testing.T) {
+		t.Setenv("CI", "true")
+		root := newTree(t)
+		if _, err := git(root, "update-ref", "-d", trustedRef); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, guard.Run(root, false), "git fetch origin")
+	})
 }
