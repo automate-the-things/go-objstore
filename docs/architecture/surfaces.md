@@ -37,15 +37,17 @@ The library writes no ciphertext format of its own for an encrypted object: the 
 - Nothing is removed and nothing changes in an incompatible way. Additions are allowed.
 - A method added to an exported Go interface counts as incompatible, because `Storage` is implemented outside this module.
 - Data written by an earlier release of the same major version stays readable.
-- A deprecation period is stated in the release notes.
+- A deprecated name stays until the next major version.
 - The upgrade from the previous release is tested in CI.
 
-The freeze is the platform's version 1 release-candidate freeze. Two points are not decided yet:
+The `VERSION` file marks the freeze. No other value is committed.
 
-- what marks the freeze in this repository, and who sets it;
-- how long the deprecation period is.
-
-They are open questions 1 and 2 of [the plan](../plans/325.md).
+| Version | Incompatible change |
+|---|---|
+| With `-alpha`, before the first release of its major version: `0.9.1-alpha`, `1.0.0-alpha`, `2.0.0-alpha` | Allowed |
+| Without `-alpha`: `1.0.0-beta`, `1.0.0-rc.1`, `1.0.0` | Refused |
+| With `-alpha`, after a release of its major version: `1.0.1-alpha`, `1.1.0-alpha` | Refused, because nothing is removed inside a major version |
+| Not a semantic version | Every guard fails |
 
 ## Entry fields
 
@@ -73,9 +75,22 @@ To change the release version, edit `VERSION` and run `make version-sync`. `make
 
 ## Baselines
 
-A baseline is a committed record of a surface that a guard compares the code with. `baseline` in the list names where each one goes. No baseline and no guard exists yet; later slices of the plan add them.
+A baseline is a committed record of a surface. A guard, which is a Go test that runs with the unit tests, compares the code with it and fails on any difference.
 
-The plan sets how a baseline is updated:
+| Surface | Baseline in `api/surface` | Test |
+|---|---|---|
+| Exported Go API | `go-api.txt` | `TestGoAPI` in `internal/surface` |
+| gRPC contract | `objstore.protoset` | `TestProto` in `internal/surface` |
+| MCP tools: names, arguments, types, allowed values | `mcp-tools.txt` | `TestMCPTools` in `internal/surface` |
+| C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
+| `objstore` command: commands, arguments, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
 
-- Before the freeze, an incompatible change is made by updating the baseline in the same pull request, so the change shows in review. The Make target `surface-update`, which the plan adds with the first guard, rewrites the baselines.
-- After the freeze, the target refuses an incompatible update within a major version.
+`baseline` in the list names the baseline of the other surfaces that have one.
+
+Run `make surface-update` to record a change, and commit the baselines in the same pull request, so the change shows in review. Under the freeze the target records additions only. It refuses an incompatible change, and also a baseline that is missing or damaged, because it cannot compare it.
+
+The guards do not see:
+
+- the output of the `objstore` command, and values that a flag accepts;
+- the results of the MCP tools;
+- a baseline edited by hand: only review stops that.
