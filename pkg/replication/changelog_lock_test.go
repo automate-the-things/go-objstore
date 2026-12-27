@@ -20,6 +20,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 
@@ -117,6 +119,106 @@ func setRename(t *testing.T, rename func(oldPath, newPath string) error) {
 
 // windowsRename renames like Windows, which refuses it while either file is
 // open. It also refuses it when the log is not locked.
+// lockUsers returns how many hold the lock for key or wait for it.
+func lockUsers(key string) int {
+	changeLogLocksMutex.Lock()
+	defer changeLogLocksMutex.Unlock()
+	if lock, ok := changeLogLocks[key]; ok {
+		return lock.users
+	}
+	return 0
+}
+
+// registeredLocks returns the number of entries for logs in dir.
+func registeredLocks(t *testing.T, dir string) int {
+	t.Helper()
+	prefix, err := absolutePath(filepath.Join(dir, "log"))
+	require.NoError(t, err)
+	changeLogLocksMutex.Lock()
+	defer changeLogLocksMutex.Unlock()
+	count := 0
+	for key := range changeLogLocks {
+		if strings.HasPrefix(key, prefix) {
+			count++
+		}
+	}
+	return count
+}
+
+// The process keeps no lock for a path that nobody uses, also when the lock
+// file cannot be opened. The lock file itself stays.
+func TestLockRegistryForgets(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 5 {
+		path := filepath.Join(dir, fmt.Sprintf("log-%d", i))
+		cl := openLog(t, path, 1<<20)
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+		assert.FileExists(t, path+".lock")
+	}
+	assert.Zero(t, registeredLocks(t, dir))
+
+	blocked := filepath.Join(dir, "log-blocked")
+	require.NoError(t, os.Mkdir(blocked+".lock", 0o700))
+	_, err := lockChangeLog(blocked)
+	require.Error(t, err)
+	assert.Zero(t, registeredLocks(t, dir))
+}
+
+// A waiter keeps the entry when the holder leaves, so somebody who comes later
+// still waits for it.
+func TestLockRegistryKeepsWaiter(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "log")
+	unlockFirst := lockInProcess(key)
+	second := make(chan func())
+	go func() { second <- lockInProcess(key) }()
+	for lockUsers(key) < 2 {
+		runtime.Gosched()
+	}
+	unlockFirst()
+	unlockSecond := <-second
+	assert.Equal(t, 1, lockUsers(key))
+
+	third := make(chan func())
+	go func() { third <- lockInProcess(key) }()
+	for lockUsers(key) < 2 {
+		runtime.Gosched()
+	}
+	select {
+	case <-third:
+		t.Error("two holders at the same time")
+	default:
+	}
+	unlockSecond()
+	(<-third)()
+	assert.Zero(t, lockUsers(key))
+}
+
+// Holders of one path exclude each other while its entry is removed and made
+// again. The race detector sees the counter when they do not. The file lock is
+// left out, because it would hide a fault here.
+func TestLockRegistryExcludes(t *testing.T) {
+	const holders, rounds = 4, 2000
+	key := filepath.Join(t.TempDir(), "log")
+	counter, removed := 0, 0
+	var group sync.WaitGroup
+	for range holders {
+		group.Go(func() {
+			for range rounds {
+				unlock := lockInProcess(key)
+				counter++
+				if lockUsers(key) == 1 {
+					removed++ // nobody waits, so unlock may remove the entry
+				}
+				unlock()
+			}
+		})
+	}
+	group.Wait()
+	assert.Equal(t, holders*rounds, counter)
+	assert.Positive(t, removed)
+	assert.Zero(t, lockUsers(key))
+}
+
 func windowsRename(logPath string) func(oldPath, newPath string) error {
 	return func(oldPath, newPath string) error {
 		descriptors, err := os.ReadDir("/proc/self/fd")
@@ -129,8 +231,11 @@ func windowsRename(logPath string) func(oldPath, newPath string) error {
 				return fmt.Errorf("%s is open", target)
 			}
 		}
-		value, ok := changeLogLocks.Load(lockKey(logPath))
-		if !ok || value.(*sync.Mutex).TryLock() {
+		key, err := absolutePath(logPath)
+		if err != nil {
+			return err
+		}
+		if lockUsers(key) == 0 {
 			return fmt.Errorf("%s is not locked", logPath)
 		}
 		return os.Rename(oldPath, newPath)
@@ -276,15 +381,72 @@ func TestChangeLogSymlink(t *testing.T) {
 
 // All spellings of a path share the lock inside the process, which is the only
 // one on a platform without file locks.
-func TestLockKey(t *testing.T) {
-	dir := t.TempDir()
-	want := lockKey(filepath.Join(dir, "log"))
+func TestAbsolutePath(t *testing.T) {
+	resolve := func(path string) string {
+		t.Helper()
+		resolved, err := absolutePath(path)
+		require.NoError(t, err)
+		return resolved
+	}
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "dir")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	want := resolve(filepath.Join(dir, "log"))
 	t.Chdir(dir)
-	assert.Equal(t, want, lockKey("log"))
+	assert.Equal(t, want, resolve("log"))
 
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(dir, link); err != nil {
 		t.Skipf("no symbolic links: %v", err)
 	}
-	assert.Equal(t, want, lockKey(filepath.Join(link, "log")))
+	assert.Equal(t, want, resolve(filepath.Join(link, "log")))
+}
+
+// A change log opened with a relative path keeps its file, its backups and the
+// files beside it when the working directory changes.
+func TestChangeLogRelativePath(t *testing.T) {
+	for _, closeIdle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closeIdle=%t", closeIdle), func(t *testing.T) {
+			captureLog(t)
+			dir, elsewhere := t.TempDir(), t.TempDir()
+			path := filepath.Join(dir, "changes.jsonl")
+			require.NoError(t, os.WriteFile(path, []byte(lineA+"\n"+cutLine), 0o600))
+
+			t.Chdir(dir)
+			cl, err := newJSONLChangeLog("changes.jsonl", 1<<20, closeIdle)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			t.Chdir(elsewhere)
+
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
+			assert.Equal(t, []string{"a", "b"}, unprocessedKeys(t, openLog(t, path, 1<<20)))
+			assertContent(t, path+".partial", cutLine+"\n")
+			require.NoError(t, cl.MarkProcessed("a", "p"))
+			require.NoError(t, cl.Rotate())
+			assert.Equal(t, []string{"a", "b"}, storedKeys(t, path))
+
+			assert.FileExists(t, path+".lock")
+			strays, err := os.ReadDir(elsewhere)
+			require.NoError(t, err)
+			assert.Empty(t, strays)
+		})
+	}
+}
+
+// A relative path through a symbolic link names the file that the system finds
+// there, also when ".." follows the link.
+func TestChangeLogRelativePathThroughLink(t *testing.T) {
+	_, path := openLogWith(t, lineA+"\n", 1<<20)
+	dir := filepath.Join(filepath.Dir(path), "dir")
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	t.Chdir(t.TempDir())
+	if err := os.Symlink(dir, "link"); err != nil {
+		t.Skipf("no symbolic links: %v", err)
+	}
+	separator := string(filepath.Separator)
+	relative := "link" + separator + ".." + separator + "changes.jsonl"
+	if _, err := os.Stat(relative); err != nil {
+		t.Skipf("the system does not follow the link first: %v", err)
+	}
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, openLog(t, relative, 1<<20)))
 }

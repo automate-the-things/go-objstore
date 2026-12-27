@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -50,6 +51,39 @@ func assertContent(t *testing.T, path, want string) {
 	got, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, want, string(got))
+}
+
+// allocatedBy returns the number of bytes that call allocates in total, no
+// matter when the garbage collector runs.
+func allocatedBy(call func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	call()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// The check before a rotation reads one line at a time, so its memory depends
+// on the longest line and not on the size of the log. The lines are long because
+// of a field that this version does not know and so does not decode.
+func TestRotateMemory(t *testing.T) {
+	const lineSize, lines = 256 << 10, 64
+	line := strings.TrimSuffix(lineA, "}") + `,"later":"` + strings.Repeat("x", lineSize) + `"}` + "\n"
+	for name, end := range map[string]string{"whole": "", "cut off": cutLine} {
+		t.Run(name, func(t *testing.T) {
+			captureLog(t)
+			cl, path := openLogWith(t, strings.Repeat(line, lines)+end, 1<<30)
+			allocated := allocatedBy(func() { require.NoError(t, cl.Rotate()) })
+			assert.Less(t, allocated, uint64(lines*lineSize/4))
+
+			backups, err := filepath.Glob(path + ".[0-9]*")
+			require.NoError(t, err)
+			require.Len(t, backups, 1)
+			info, err := os.Stat(backups[0])
+			require.NoError(t, err)
+			assert.Equal(t, int64(lines*len(line)+len(end)), info.Size())
+		})
+	}
 }
 
 // captureLog collects what the default logger writes during the test.
