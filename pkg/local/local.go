@@ -1190,9 +1190,9 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 //
 // The archive lock is held until the destination has returned, so the copy
 // cannot end after a later archive of the key. When another archive keeps it
-// past storeLockWait the error wraps common.ErrUnavailable; then, and when the
-// lock file cannot be opened, nothing is copied. A platform without the lock
-// copies without it.
+// past storeLockWait the error wraps common.ErrUnavailable and nothing is
+// copied. A platform without the lock, and a process that may only read the
+// store, copy without it.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -1205,7 +1205,7 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 	switch {
 	case err == nil:
 		defer release()
-	case !errors.Is(err, common.ErrNotSupported):
+	case !lockCannotBeHad(err):
 		return err
 	}
 	file, metadata, err := l.openToArchive(ctx, key)
@@ -1230,6 +1230,14 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 	return destination.Put(key, reader)
 }
 
+// lockCannotBeHad reports whether err, from taking a lock of the store, says
+// that this process can never have it: the platform has no such lock, or the
+// store is read-only for the process. A copy that leaves the store as it is
+// goes on without the lock then.
+func lockCannotBeHad(err error) bool {
+	return errors.Is(err, common.ErrNotSupported) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
 // openToArchive opens the data file of key and returns the metadata its copy
 // is archived with. Both are taken under the key's lock and the exclusive store
 // lock, so no write lands in between and lends its key ID to other data. A
@@ -1240,8 +1248,7 @@ func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *commo
 	switch {
 	case err == nil:
 		defer release()
-	case errors.Is(err, common.ErrNotSupported), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
-	default:
+	case !lockCannotBeHad(err):
 		return nil, nil, err
 	}
 
