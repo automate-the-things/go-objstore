@@ -20,6 +20,9 @@ int main(void) {
     char *keys[] = {"path"};
     char *values[] = {"/tmp/mydata"};
     int h = ObjstoreNewStorage("local", keys, values, 1);
+    if (h < 0) {
+        return 1;
+    }
 
     // Store data
     ObjstorePut(h, "file.txt", "data", 4);
@@ -127,6 +130,7 @@ if (ObjstorePut(h, key, data, len) != 0) {
 ```
 
 ### Safe Get with Size Check
+`strstr` needs `#include <string.h>`. The message is `buffer too small: need N bytes, have M`.
 ```c
 char buf[4096];
 int n = ObjstoreGet(h, key, buf, sizeof(buf));
@@ -164,6 +168,7 @@ make run        # Full test suite
 ## Troubleshooting
 
 ### Library not found
+For a program linked with `-lobjstore`:
 ```bash
 export LD_LIBRARY_PATH=/path/to/go-objstore/bin:$LD_LIBRARY_PATH
 ```

@@ -40,11 +40,13 @@ This compiles `test_objstore.c` and `simple_example.c` and links them against th
 make run
 ```
 
-Or manually:
+Or manually, from this directory. The Makefile links the library as `../../bin/libobjstore.so`, so the programs do not start from another one:
 
 ```bash
-LD_LIBRARY_PATH=../../bin:$LD_LIBRARY_PATH ./test_objstore
+./test_objstore
 ```
+
+`make example` runs the shorter `simple_example`. The programs write below `/tmp`.
 
 ## API Reference
 
@@ -77,10 +79,10 @@ int ObjstoreNewStorage(
 );
 ```
 
-Creates a new storage backend. Returns a handle (>= 0) on success, or -1 on error.
+Creates a new storage backend. Returns a handle (>= 1) on success, or -1 on error.
 
 Parameters:
-- `backendType`: Type of backend ("local", "memory", "s3", "gcs", "azure")
+- `backendType`: Type of backend ("local", "memory", "s3", "gcs", "azure"). A backend that the library was built without fails with `unknown backend type`
 - `settingsKeys`: Array of setting key strings
 - `settingsValues`: Array of setting value strings
 - `settingsCount`: Number of settings in the arrays
@@ -137,7 +139,7 @@ Parameters:
 - `buffer`: Buffer to store retrieved data
 - `bufferSize`: Size of the buffer
 
-Note: If the buffer is too small, the function returns -1 and sets an error.
+Note: If the buffer is too small, the function returns -1 and the error `buffer too small: need N bytes, have M`. The buffer is never NUL-terminated.
 
 #### Delete Data
 
@@ -176,7 +178,6 @@ Frees a string returned by objstore functions (e.g., from `ObjstoreVersion()` or
 
 Settings:
 - `path`: Base directory path for storage (required)
-- `runLifecycle`: "true" to apply lifecycle policies in the background (optional)
 
 Example:
 ```c
@@ -188,9 +189,10 @@ int handle = ObjstoreNewStorage("local", keys, values, 1);
 ### Amazon S3
 
 Settings:
-- `region`: AWS region (required)
+- `region`: AWS region (required unless the AWS environment sets it)
 - `bucket`: S3 bucket name (required)
 - `endpoint`: Custom endpoint URL (optional, for S3-compatible services)
+- `forcePathStyle`: "true" for path-style requests (optional, default off, read only with `endpoint`)
 - Credentials: a credential key in the arrays is rejected. Pass the access key and secret key to `ObjstoreNewStorageWithCredentials`. Without them, S3 uses the AWS credentials chain
 
 ### Google Cloud Storage
@@ -205,6 +207,7 @@ Credentials come from Google Application Default Credentials.
 Settings:
 - `accountName`: Azure storage account name (required)
 - `containerName`: Blob container name (required)
+- `endpoint`: Blob endpoint (optional, default `https://<accountName>.blob.core.windows.net`)
 - Account key: required. Pass it as the secret of `ObjstoreNewStorageWithCredentials`; a credential key in the arrays is rejected
 
 ## Error Handling Pattern
@@ -278,17 +281,19 @@ To verify there are no memory leaks:
 make valgrind
 ```
 
-This runs the test program under valgrind with full leak checking enabled.
+This runs the test program under valgrind with full leak checking enabled. It needs `valgrind` on the `PATH`.
 
 ## Troubleshooting
 
 ### Library Not Found
 
-If you get "error while loading shared libraries", ensure `LD_LIBRARY_PATH` is set:
+If a program of this directory reports "error while loading shared libraries", build the library with `make lib` and start the program from this directory.
+
+For your own program, linked with `-lobjstore`, set `LD_LIBRARY_PATH`:
 
 ```bash
 export LD_LIBRARY_PATH=/path/to/go-objstore/bin:$LD_LIBRARY_PATH
-./test_objstore
+./myapp
 ```
 
 ### Compilation Errors
@@ -303,8 +308,8 @@ make
 
 ### Runtime Errors
 
-Check error messages using `ObjstoreGetLastError()` - they provide detailed information about what went wrong.
+Check error messages using `ObjstoreGetLastError()` - it returns the message of the last failed call. The [API reference](../../docs/c-client/README.md#objstoregetlasterror) lists the messages.
 
 ## License
 
-Same as go-objstore project.
+AGPL-3.0 or a commercial license. See [LICENSE](../../LICENSE) and [LICENSE-COMMERCIAL.md](../../LICENSE-COMMERCIAL.md).
