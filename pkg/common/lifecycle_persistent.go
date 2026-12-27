@@ -42,6 +42,9 @@ var (
 	ErrNoTruncate = errors.New("file does not support Truncate")
 	// ErrNoSync is returned when file doesn't support Sync
 	ErrNoSync = errors.New("file does not support Sync")
+
+	// errPolicyNoPrefix reports a stored policy without a prefix.
+	errPolicyNoPrefix = errors.New("the policy has no prefix, or a null one; the empty string covers the whole store")
 )
 
 // FileSystem defines the minimal interface needed for persistent lifecycle storage.
@@ -108,7 +111,7 @@ func (p *persistedPolicy) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if stored.Prefix == nil {
-		return fmt.Errorf("policy %q has no prefix, or a null one; the empty string covers the whole store", p.ID)
+		return fmt.Errorf("policy %q: %w", p.ID, errPolicyNoPrefix)
 	}
 	p.Prefix = *stored.Prefix
 	return nil
