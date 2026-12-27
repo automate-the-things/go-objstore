@@ -1,6 +1,6 @@
 # Facade: Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How applications consume go-objstore: as a Go library, through the `objstore` CLI, or through a server binary. The contract is in [engineering.md](engineering.md).
@@ -31,7 +31,7 @@ The facade is a process-wide singleton guarded by a mutex; `Initialize` runs onc
 | Chosen | Rejected | Reason |
 |---|---|---|
 | Facade over named backends with `backend:key` references | Callers hold backends and route themselves | One place validates input and routes; applications stay backend-agnostic. |
-| Validation in the facade | Validation in each backend | A backend cannot be reached with an unchecked key through the facade. |
+| Validation in the facade | Validation only in the backends | One rule for keys, prefixes and backend names, applied before a backend is called. Each backend also checks the key itself. A `common.Storage` from `Backend` or `DefaultBackend` skips the facade's checks. |
 | Factory remains public | Facade only | Embedders such as servers and tests need a bare `common.Storage`. |
 
 ## Trust boundaries
