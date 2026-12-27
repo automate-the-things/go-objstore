@@ -341,6 +341,71 @@ func TestArchive_DestinationIsTheStore(t *testing.T) {
 	})
 }
 
+// TestArchive_DestinationInsideTheStore: the policies and listings of a store
+// cover every directory in it, so a copy there would be archived again or
+// deleted. No archive goes there, and the object stays.
+func TestArchive_DestinationInsideTheStore(t *testing.T) {
+	const key = "logs/a"
+	for name, tc := range map[string]struct {
+		source, destination string
+		link, encrypted     bool
+		refused             bool
+	}{
+		"directory in the store":              {source: "store", destination: "store/archive", refused: true},
+		"deeper directory":                    {source: "store", destination: "store/a/b/c", refused: true},
+		"through a link from outside":         {source: "store", destination: "store/archive", link: true, refused: true},
+		"encrypted, directory in the store":   {source: "store", destination: "store/archive", encrypted: true, refused: true},
+		"beside the store, name starts alike": {source: "store", destination: "store-archive"},
+		"directory above the store":           {source: "all/store", destination: "all"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, filepath.FromSlash(tc.destination))
+			if err := os.MkdirAll(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if tc.link {
+				link := filepath.Join(t.TempDir(), "link")
+				if err := os.Symlink(path, link); err != nil {
+					t.Fatal(err)
+				}
+				path = link
+			}
+			l, inner := openStores(t, filepath.Join(dir, filepath.FromSlash(tc.source)), 1)[0], openStores(t, path, 1)[0]
+			var destination common.Storage = inner
+			if tc.encrypted {
+				destination = common.NewEncryptedStorage(inner, rotatedFactory("first"))
+			}
+			putOldObject(t, l, key)
+
+			if tc.refused {
+				if err := l.Archive(key, destination); !errors.Is(err, errArchiveToSelf) {
+					t.Errorf("Archive() = %v, want errArchiveToSelf", err)
+				}
+				if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); !errors.Is(err, errArchiveToSelf) {
+					t.Errorf("ArchiveIfUnmodified() = %v, want errArchiveToSelf", err)
+				}
+			}
+			policy := archivePolicy(destination)
+			policy.Prefix = ""
+			mustAddPolicy(t, l, policy)
+			l.processLifecycle(t.Context())
+
+			requireSource(t, l, key, tc.refused)
+			copies, err := inner.List("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.refused && len(copies) != 0 {
+				t.Errorf("the destination holds %v, want nothing", copies)
+			}
+			if !tc.refused {
+				wantPlain(t, destination, passCopyName(t, l, key), "old")
+			}
+		})
+	}
+}
+
 func TestLifecycle_ArchiveCopyHoldsNoLock(t *testing.T) {
 	tests := map[string]func(*archiveStore, *gate){
 		"in the copy": func(a *archiveStore, g *gate) {
