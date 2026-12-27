@@ -15,6 +15,7 @@ package metamerge
 
 import (
 	"context"
+	"reflect"
 	"testing"
 )
 
@@ -56,4 +57,20 @@ func TestFor_OtherTypes(t *testing.T) {
 	if _, ok := For[string](&store{}); ok {
 		t.Error("got an operation for another type of metadata")
 	}
+}
+
+// An entry that is stored under the wrong type gives no operation, and no panic.
+func TestFor_EntryOfAnotherType(t *testing.T) {
+	type misfiled struct{}
+	entry, ok := updates.Load(reflect.TypeFor[*store]())
+	if !ok {
+		t.Fatal("no entry for a registered type")
+	}
+	for name, e := range map[string]any{"another store": entry, "not a function": "entry"} {
+		updates.Store(reflect.TypeFor[misfiled](), e)
+		if update, ok := For[metadata](misfiled{}); ok || update != nil {
+			t.Errorf("%s: got an operation", name)
+		}
+	}
+	updates.Delete(reflect.TypeFor[misfiled]())
 }
