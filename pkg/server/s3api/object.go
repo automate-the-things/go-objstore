@@ -285,7 +285,7 @@ func (h *Handler) abort(req *request, err error) {
 	h.logger.Error(req.r.Context(), "s3api: send object",
 		adapters.Field{Key: "bucket", Value: req.bucket},
 		adapters.Field{Key: "key", Value: req.key},
-		adapters.Field{Key: "error", Value: err.Error()})
+		errorField(err))
 	h.auditRead(req, err)
 	panic(http.ErrAbortHandler)
 }

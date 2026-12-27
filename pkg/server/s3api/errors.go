@@ -166,6 +166,10 @@ type errorBody struct {
 	RequestID string   `xml:"RequestId"`
 }
 
+func errorField(err error) adapters.Field {
+	return adapters.Field{Key: "error", Value: err.Error()}
+}
+
 // writeError answers a request that failed before anything was written.
 func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	api := toAPIError(r, err)
@@ -174,7 +178,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 			adapters.Field{Key: "method", Value: r.Method},
 			adapters.Field{Key: "path", Value: r.URL.Path},
 			adapters.Field{Key: "request_id", Value: middleware.GetRequestIDFromContext(r.Context())},
-			adapters.Field{Key: "error", Value: err.Error()})
+			errorField(err))
 	}
 	if r.Method == http.MethodHead {
 		w.WriteHeader(api.status)
@@ -191,7 +195,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 func (h *Handler) writeXML(w http.ResponseWriter, r *http.Request, status int, body any) {
 	data, err := xml.Marshal(body)
 	if err != nil {
-		h.logger.Error(r.Context(), "s3api: encode response", adapters.Field{Key: "error", Value: err.Error()})
+		h.logger.Error(r.Context(), "s3api: encode response", errorField(err))
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}

@@ -337,6 +337,6 @@ func (h *Handler) auditCall(req *request, event auditlog.EventType, status int, 
 func (h *Handler) Close() {
 	if err := h.stores.close(); err != nil {
 		h.logger.Warn(context.Background(), "s3api: close bucket stores",
-			adapters.Field{Key: "error", Value: err.Error()})
+			errorField(err))
 	}
 }

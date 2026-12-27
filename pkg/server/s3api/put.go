@@ -159,7 +159,7 @@ func (h *Handler) storedMetadata(ctx context.Context, store common.Storage, req 
 		h.logger.Warn(ctx, "s3api: read the metadata of a stored object",
 			adapters.Field{Key: "bucket", Value: req.bucket},
 			adapters.Field{Key: "key", Value: req.key},
-			adapters.Field{Key: "error", Value: err.Error()})
+			errorField(err))
 		return nil
 	}
 	return md

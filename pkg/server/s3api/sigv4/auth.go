@@ -37,14 +37,14 @@ const (
 	headerHost          = "host"
 	headerDate          = "x-amz-date"
 	headerPayload       = "x-amz-content-sha256"
-	headerToken         = "x-amz-security-token"
+	headerToken         = "x-amz-security-token" // #nosec G101 -- the name of a header, not a secret
 	amzPrefix           = "x-amz-"
 )
 
 // The names of the presigned query, in lower case.
 const (
 	queryAlgorithm     = "x-amz-algorithm"
-	queryCredential    = "x-amz-credential"
+	queryCredential    = "x-amz-credential" // #nosec G101 -- the name of a parameter, not a secret
 	queryDate          = "x-amz-date"
 	queryExpires       = "x-amz-expires"
 	querySignedHeaders = "x-amz-signedheaders"
