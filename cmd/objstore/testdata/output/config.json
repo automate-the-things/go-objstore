@@ -1,0 +1,5 @@
+{
+  "backend": "local",
+  "backend_path": "storage",
+  "output_format": "json"
+}

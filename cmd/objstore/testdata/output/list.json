@@ -1,0 +1,15 @@
+{
+  "count": 2,
+  "objects": [
+    {
+      "key": "reports/2025.txt",
+      "size": 10,
+      "last_modified": "2026-01-02T03:04:05Z"
+    },
+    {
+      "key": "reports/2026.txt",
+      "size": 2048,
+      "last_modified": "2026-01-02T03:04:05Z"
+    }
+  ]
+}
