@@ -16,6 +16,7 @@ package objstore
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -30,11 +31,16 @@ import (
 	"time"
 )
 
-// upgradeDir holds one data directory for each release, named by its version.
+// upgradeDir holds one data directory for each release, named by its tag without
+// the leading v. The file <directory>.commit beside it names the tag and the
+// commit whose server wrote the data.
 const upgradeDir = "api/surface/upgrade"
 
 var upgradeFrom = flag.String("upgrade-from", "",
-	"write the data directory of this release tag or commit with its own server, and do not test it")
+	"write the data directory of this release tag, or of the one release tag on this commit, "+
+		"with its own server, and do not test it")
+
+var errNoReleaseTag = errors.New("the revision is not a release tag and does not have exactly one")
 
 // conformanceEnv holds the shared server process and per-protocol clients.
 type conformanceEnv struct {
@@ -373,6 +379,9 @@ func TestConformanceUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	releases = slices.DeleteFunc(releases, func(path string) bool {
+		return strings.HasSuffix(path, ".commit")
+	})
 	if len(releases) == 0 {
 		// Before the freeze only. From then on TestUpgradeData in
 		// internal/surface fails when the previous release has none.
@@ -381,6 +390,9 @@ func TestConformanceUpgrade(t *testing.T) {
 	binPath := buildServer(t, root)
 	for _, release := range releases {
 		t.Run(filepath.Base(release), func(t *testing.T) {
+			if _, err := os.Stat(release + ".commit"); err != nil {
+				t.Errorf("the commit that wrote the data is not recorded: %v", err)
+			}
 			storageDir := t.TempDir()
 			if err := os.CopyFS(storageDir, os.DirFS(release)); err != nil {
 				t.Fatal(err)
@@ -484,11 +496,122 @@ func checkUpgradeObject(t *testing.T, p string, client Client, o upgradeObject) 
 	}
 }
 
+// upgradeRelease is a release that writes an upgrade data directory.
+type upgradeRelease struct {
+	tag    string
+	commit string
+}
+
+// dir returns the name of the data directory of the release. The VERSION file
+// cannot name it: more than one release has the same value there.
+func (r upgradeRelease) dir() string { return strings.TrimPrefix(r.tag, "v") }
+
+// findUpgradeRelease resolves rev, a release tag or a commit that has one, in
+// the repository at root.
+func findUpgradeRelease(root, rev string) (upgradeRelease, error) {
+	git := func(args ...string) (string, error) {
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).Output()
+		if err != nil {
+			return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	commit, err := git("rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	if err != nil {
+		return upgradeRelease{}, err
+	}
+	// The nested modules have tags of their own, such as backup/v0.9.0-alpha.
+	out, err := git("tag", "--list", "--points-at", commit, "v[0-9]*")
+	if err != nil {
+		return upgradeRelease{}, err
+	}
+	tags := strings.Fields(out)
+	if slices.Contains(tags, rev) {
+		return upgradeRelease{tag: rev, commit: commit}, nil
+	}
+	if len(tags) != 1 {
+		return upgradeRelease{}, fmt.Errorf("%s: %w: %q", rev, errNoReleaseTag, tags)
+	}
+	return upgradeRelease{tag: tags[0], commit: commit}, nil
+}
+
+// TestConformanceUpgradeRelease checks that releases with the same VERSION
+// value get a data directory each, named by the tag.
+func TestConformanceUpgradeRelease(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	for _, who := range []string{"AUTHOR", "COMMITTER"} {
+		t.Setenv("GIT_"+who+"_NAME", "test")
+		t.Setenv("GIT_"+who+"_EMAIL", "test@example.invalid")
+	}
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %q: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet")
+	if err := os.WriteFile(filepath.Join(root, "VERSION"), []byte("0.9.0-alpha\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "VERSION")
+	commits := map[string]string{}
+	for _, name := range []string{"v0.9.0-alpha", "v0.9.1-alpha", "v0.9.2-alpha", "untagged"} {
+		git("commit", "--quiet", "--allow-empty", "--message", name)
+		commits[name] = git("rev-parse", "HEAD")
+		if name != "untagged" {
+			git("tag", "--annotate", "--message", name, name)
+			git("tag", "backup/"+name)
+		}
+	}
+
+	for rev, want := range map[string]upgradeRelease{
+		"v0.9.0-alpha":          {"v0.9.0-alpha", commits["v0.9.0-alpha"]},
+		"v0.9.1-alpha":          {"v0.9.1-alpha", commits["v0.9.1-alpha"]},
+		"v0.9.2-alpha":          {"v0.9.2-alpha", commits["v0.9.2-alpha"]},
+		commits["v0.9.1-alpha"]: {"v0.9.1-alpha", commits["v0.9.1-alpha"]},
+	} {
+		got, err := findUpgradeRelease(root, rev)
+		if err != nil || got != want {
+			t.Errorf("%s: %+v, %v; want %+v", rev, got, err, want)
+		}
+		if dir := got.dir(); dir != strings.TrimPrefix(want.tag, "v") {
+			t.Errorf("%s: data directory %s", rev, dir)
+		}
+	}
+
+	if got, err := findUpgradeRelease(root, "HEAD"); !errors.Is(err, errNoReleaseTag) {
+		t.Errorf("a commit without a tag: %+v, %v", got, err)
+	}
+	git("tag", "v0.9.3-alpha", "v0.9.2-alpha^{commit}")
+	if got, err := findUpgradeRelease(root, commits["v0.9.2-alpha"]); !errors.Is(err, errNoReleaseTag) {
+		t.Errorf("a commit with two tags: %+v, %v", got, err)
+	}
+	if got, err := findUpgradeRelease(root, "v0.9.3-alpha"); err != nil || got.dir() != "0.9.3-alpha" {
+		t.Errorf("a tag on a commit with two: %+v, %v", got, err)
+	}
+	if got, err := findUpgradeRelease(root, "v9.9.9"); err == nil {
+		t.Errorf("a tag that does not exist: %+v", got)
+	}
+}
+
 // writeUpgradeData builds the server of a release from its source in git and
 // lets it write the release's data directory. A directory that exists is left
 // alone: it is the record of what the release wrote.
 func writeUpgradeData(t *testing.T, root, rev string) {
 	t.Helper()
+	release, err := findUpgradeRelease(root, rev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(root, upgradeDir, release.dir())
+	if _, err := os.Stat(dest); !os.IsNotExist(err) {
+		t.Fatalf("%s exists or cannot be read: %v", dest, err)
+	}
+
 	src := t.TempDir()
 	archive := filepath.Join(src, "source.tar")
 	tree := filepath.Join(src, "tree")
@@ -496,20 +619,12 @@ func writeUpgradeData(t *testing.T, root, rev string) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"git", "-C", root, "archive", "--format=tar", "--output=" + archive, "--end-of-options", rev},
+		{"git", "-C", root, "archive", "--format=tar", "--output=" + archive, "--end-of-options", release.commit},
 		{"tar", "-xf", archive, "-C", tree},
 	} {
 		if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v\n%s", args[0], err, out)
 		}
-	}
-	version, err := os.ReadFile(filepath.Join(tree, "VERSION"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dest := filepath.Join(root, upgradeDir, strings.TrimSpace(string(version)))
-	if _, err := os.Stat(dest); !os.IsNotExist(err) {
-		t.Fatalf("%s exists or cannot be read: %v", dest, err)
 	}
 
 	storageDir := t.TempDir()
@@ -531,5 +646,9 @@ func writeUpgradeData(t *testing.T, root, rev string) {
 	if err := os.CopyFS(dest, os.DirFS(storageDir)); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("written by %s: %s", rev, dest)
+	record := release.tag + " " + release.commit + "\n"
+	if err := os.WriteFile(dest+".commit", []byte(record), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("written by %s: %s", strings.TrimSpace(record), dest)
 }
