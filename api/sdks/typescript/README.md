@@ -146,8 +146,9 @@ await mcp.put({ key: 'hello.txt', data: Buffer.from('Hello MCP!') });
 ### Unix Domain Socket Client
 
 The Unix client speaks newline-delimited JSON-RPC 2.0 over a Unix domain socket.
-Authentication is handled server-side via peer credentials;
-no credential is sent by the client. The client keeps one persistent connection
+The client sends no credential. When the `auth` section of the server
+configuration is set, the server authenticates the peer credential of the
+socket; without it, the server does not authenticate. The client keeps one persistent connection
 open, serializes requests over it, and reconnects after the server closes an
 idle connection. `socketPath` is required.
 
@@ -173,7 +174,7 @@ await unix.put({ key: 'hello.txt', data: Buffer.from('Hello Unix!') });
 | gRPC | `GrpcClient` | `grpc` | `token`, `tenantId`, `headers` (gRPC metadata) |
 | QUIC/HTTP3 | `QuicClient` | `quic` | `MISSING` (see above) |
 | MCP HTTP | `McpClient` | `mcp` | `token`, `tenantId`, `headers` |
-| Unix socket | `UnixClient` | `unix` | server-side peercred only |
+| Unix socket | `UnixClient` | `unix` | none; the server reads the peer credential |
 
 `timeout` is in milliseconds and defaults to 30000 on REST, MCP and Unix. The gRPC config has no timeout.
 
@@ -196,7 +197,7 @@ The server limits the size of one request:
 | Transport | Limit | Largest object |
 |---|---|---|
 | REST | 100 MiB body | 100 MiB |
-| gRPC | 32 MiB message | just under 32 MiB |
+| gRPC | 32 MiB message by default; the server setting `grpc.max_recv_msg_size` changes it | just under the limit |
 | MCP | 100 MiB body, base64 data | about 75 MiB |
 | Unix socket | 10 MiB line, base64 data | about 7.5 MiB |
 
@@ -229,9 +230,13 @@ await client.putStream('large-file.bin', Readable.from(chunks()));
 ## App-layer Auth
 
 The REST, MCP and gRPC clients accept optional `token`, `tenantId` and `headers`
-fields. The server binaries do not read bearer tokens: they authenticate a
-client certificate, or the peer credential on the Unix socket. A token is
-useful behind a proxy, or with a server that embeds its own authenticator.
+fields. The server binaries do not read bearer tokens. When the `auth` section of
+the server configuration is set, they authenticate a client certificate, or the
+peer credential on the Unix socket; without it, they serve every client without
+authentication. A token is useful behind a proxy, or with a server that embeds
+its own authenticator. The REST and MCP clients have no option for a client
+certificate, so they reach a server with `auth` only through a proxy that
+presents one.
 For gRPC with a client certificate, pass `credentials` (a grpc-js
 `ChannelCredentials`) together with `secure: true`.
 
@@ -277,7 +282,8 @@ console.log('ETag:', response.etag);
 ```
 
 - `data` is a `Buffer`. Only `contentType`, `contentEncoding` and `custom` are written; the server sets the size, time and ETag.
-- Over REST, an object without `contentType` is stored as `application/json`. `putStream` always stores `application/octet-stream`.
+- Over gRPC, `response.etag` is empty when the request has no `metadata`.
+- Over REST, an object without `contentType` is stored as `application/json`. `putStream` takes no metadata: over REST the object is stored as `application/octet-stream`, and over gRPC the client sends no content type.
 - Set `contentEncoding: 'gzip'` only when `data` is compressed. The REST client decompresses such an object on `get`, and fails when the data is not gzip.
 
 #### Get
@@ -310,7 +316,7 @@ const response = await client.list({
   prefix: 'documents/',
   delimiter: '/',
   maxResults: 100,
-  continueFrom: 'pagination-token',
+  continueFrom: 'pagination-token', // nextToken of the previous page; leave out for the first page
 });
 
 for (const obj of response.objects) {
@@ -321,12 +327,14 @@ for (const obj of response.objects) {
 if (response.truncated && response.nextToken) {
   const nextPage = await client.list({
     prefix: 'documents/',
+    delimiter: '/',
+    maxResults: 100,
     continueFrom: response.nextToken,
   });
 }
 ```
 
-Over MCP, `list` returns keys only, so `obj.metadata` is `undefined`.
+Over MCP, `list` returns keys only, so `obj.metadata` is `undefined`. Over REST, `list` returns no content type and no content encoding, and `size` is `undefined` for an empty object.
 
 #### Exists
 
@@ -352,7 +360,7 @@ console.log('Size:', response.metadata?.size);
 console.log('Custom Metadata:', response.metadata?.custom);
 ```
 
-The Unix socket returns only `contentType`, `contentEncoding` and `custom`.
+REST returns no `contentEncoding`, and `size` is `undefined` for an empty object. The Unix socket returns only `contentType`, `contentEncoding` and `custom`.
 
 #### Update Metadata
 
@@ -415,7 +423,7 @@ for (const policy of response.policies) {
 }
 ```
 
-Over gRPC, `retentionSeconds` is a string at run time, although its type is `number`. Convert it with `Number()` before you calculate with it.
+Over gRPC, `retentionSeconds` is a string at run time, although its type is `number`. Convert it with `Number()` before you calculate with it. Over MCP, it is in nanoseconds; divide it by 1e9. No transport returns the destination of an archive policy.
 
 #### Apply Policies
 
@@ -425,7 +433,9 @@ console.log(`Applied ${response.policiesCount} policies`);
 console.log(`Processed ${response.objectsProcessed} objects`);
 ```
 
-The server binaries do not apply policies on a schedule. Call `applyPolicies`.
+The server binaries do not apply policies on a schedule. Call `applyPolicies`. One call checks only the first list page of the storage, up to 1000 objects.
+
+On `s3`, `gcs` and `azure` storage, `addPolicy` writes a lifecycle rule to the provider, which applies it without that call. The rule counts in days, one at least, and an archive rule moves the object to the archive class of the provider, not to `destinationType`.
 
 ### Replication Policies
 
@@ -469,9 +479,11 @@ await client.addReplicationPolicy({
 
 The server refuses credentials in `sourceSettings` and `destinationSettings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
 
+The server binaries have no key provider: they store `encryption`, but `triggerReplication` copies the objects without encrypting them. Over REST and MCP, the server also drops `defaultKey`.
+
 The server stores `checkIntervalSeconds` but its binaries do not run replication on that interval; call `triggerReplication`.
 
-List, read and remove policies with `getReplicationPolicies({})`, `getReplicationPolicy({ id })` and `removeReplicationPolicy({ id })`. Over gRPC, `replicationMode` in the answer is the string `TRANSPARENT` or `OPAQUE`, not a `ReplicationMode` value. The Unix socket returns only `id`, `sourcePrefix`, `destinationBackend`, `destinationSettings` and `enabled`; the other fields are empty.
+List, read and remove policies with `getReplicationPolicies({})`, `getReplicationPolicy({ id })` and `removeReplicationPolicy({ id })`. Over gRPC, `replicationMode` in the answer is the string `TRANSPARENT` or `OPAQUE`, not a `ReplicationMode` value. The Unix socket returns only `id`, `sourcePrefix`, `destinationBackend`, `destinationSettings` and `enabled`; the other fields are empty, except `replicationMode`, which is always `TRANSPARENT`. MCP does not return `encryption`.
 
 #### Trigger Replication
 
@@ -578,7 +590,9 @@ The error class depends on the transport:
 | gRPC | `ConnectionError` for every failed call; read `statusCode`: 404 not found, 401 not authenticated, 403 not permitted, 503 server not available, 408 deadline exceeded, 500 for every other status |
 | QUIC | A plain `Error` |
 
-The gRPC, MCP and Unix clients also check a request before they send it, and throw `ValidationError` for one that is not valid, such as an empty key.
+The gRPC, MCP and Unix clients also check a request before they send it, and throw `ValidationError` for one that is not valid, such as an empty key. They do not check `getPolicies`, `triggerReplication` or the gRPC `getStream`.
+
+Over REST, `get` throws `ObjectNotFoundError` for every failure to read the object, also when the storage is not available.
 
 The `ObjectStoreClient` constructor throws a plain `Error` when the section for the selected `protocol` is missing.
 

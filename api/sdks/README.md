@@ -73,8 +73,9 @@ On REST and QUIC, content type and content encoding use the standard HTTP header
 
 | Transport | Largest request |
 |---|---|
-| REST, QUIC, MCP | 100 MiB body |
-| gRPC | 32 MiB message by default |
+| REST, MCP | 100 MiB body |
+| QUIC | 100 MiB body by default; the server setting `quic.max_body_size` changes it |
+| gRPC | 32 MiB message by default; the server setting `grpc.max_recv_msg_size` changes it |
 | Unix socket | 10 MiB line |
 
 MCP and the Unix socket carry object data as base64, so the largest object is about a quarter smaller than the limit. REST returns 100 objects per list page by default and 1000 at most.
