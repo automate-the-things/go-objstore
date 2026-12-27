@@ -2,6 +2,7 @@ package seal
 
 import (
 	"errors"
+	"math"
 	"sync"
 
 	"github.com/klauspost/compress/zstd"
@@ -12,9 +13,17 @@ import (
 // repository can have (chunker.MaxMax).
 const MaxDecompressed = 256 << 20
 
-// maxUnsized is the largest plaintext whose frame does not record its content
-// size: the encoder leaves the size out of the header below 256 bytes.
-const maxUnsized = 255
+// maxWindow is the largest window a frame may state (RFC 8878, section
+// 3.1.1.1.2), or the largest an int holds. The window needs no memory of its
+// own here, because a frame is decoded into the buffer that is returned.
+const maxWindow = min(1<<41+7<<38, math.MaxInt)
+
+// A zstd block is at least minBlock bytes and holds at most maxBlock bytes of
+// plaintext.
+const (
+	minBlock = 4
+	maxBlock = 128 << 10
+)
 
 var errNotFrame = errors.New("payload does not start with a zstd data frame")
 
@@ -37,11 +46,13 @@ type decoder struct {
 }
 
 // newDecoder returns a decoder that refuses to decompress past limit bytes. It
-// writes only into the capacity of the buffer it is given, because the
-// library's own memory limit starts again with each frame of a payload.
+// writes only into the capacity of the buffer it is given, and decodeZstd keeps
+// that capacity within limit. The library's own memory limit is no bound for
+// this: it starts again with each frame, and it refuses a frame that states a
+// larger window however little the frame holds.
 func newDecoder(limit uint64) (*decoder, error) {
 	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
-		zstd.WithDecoderMaxMemory(limit), zstd.WithDecodeAllCapLimit(true))
+		zstd.WithDecoderMaxMemory(maxWindow), zstd.WithDecoderMaxWindow(maxWindow), zstd.WithDecodeAllCapLimit(true))
 	if err != nil {
 		return nil, err
 	}
@@ -89,11 +100,16 @@ func encodeZstd(op string, enc *zstd.Encoder, limit int, plaintext []byte) ([]by
 	return enc.EncodeAll(plaintext, nil), nil
 }
 
-// decodeZstd decompresses payload with dec, whose limit bounds the output. The
-// writer makes one frame of each plaintext, an empty one too, so the first
-// frame's header gives the room for the whole payload: more output than that,
-// from this frame or from others after it, is refused. It returns no bytes with
-// an error: the decoder's partial output is dropped.
+// decodeZstd decompresses payload with dec, whose limit bounds the output of
+// all the payload's frames together. The writer makes one frame of each
+// plaintext, but any other run of frames that starts with a data frame is
+// decoded too, with or without content sizes.
+//
+// The room for the output starts at the first frame's content size, or at the
+// payload's length when the frame has none, and doubles until the output fits.
+// It never passes what the payload's blocks can hold, so a small payload does
+// not claim the whole limit. decodeZstd returns no bytes with an error: the
+// decoder's partial output is dropped.
 func decodeZstd(op string, dec *decoder, payload []byte) ([]byte, error) {
 	var h zstd.Header
 	if err := h.Decode(payload); err != nil {
@@ -102,21 +118,30 @@ func decodeZstd(op string, dec *decoder, payload []byte) ([]byte, error) {
 	if h.Skippable {
 		return nil, newError(op, ErrMalformed, errNotFrame)
 	}
-	size := uint64(maxUnsized)
-	if h.HasFCS {
-		size = h.FrameContentSize
-	}
-	if size > dec.limit {
+	if h.HasFCS && h.FrameContentSize > dec.limit {
 		return nil, newError(op, ErrTooLarge, nil)
 	}
-	plaintext, err := dec.DecodeAll(payload, make([]byte, 0, size))
-	switch {
-	case err == nil:
-		return plaintext, nil
-	case errors.Is(err, zstd.ErrDecoderSizeExceeded), errors.Is(err, zstd.ErrWindowSizeExceeded):
-		return nil, newError(op, ErrTooLarge, err)
-	default:
-		return nil, newError(op, ErrMalformed, err)
+	length := uint64(len(payload))
+	most := min(dec.limit, (length/minBlock+1)*maxBlock)
+	room := length
+	if h.HasFCS {
+		room = h.FrameContentSize
+	}
+	for {
+		room = min(room, most)
+		plaintext, err := dec.DecodeAll(payload, make([]byte, 0, room))
+		switch {
+		case err == nil:
+			return plaintext, nil
+		case !errors.Is(err, zstd.ErrDecoderSizeExceeded):
+			return nil, newError(op, ErrMalformed, err)
+		case room == dec.limit:
+			return nil, newError(op, ErrTooLarge, err)
+		case room == most:
+			// A frame states more than its blocks can hold.
+			return nil, newError(op, ErrMalformed, err)
+		}
+		room = 2*room + length
 	}
 }
 
