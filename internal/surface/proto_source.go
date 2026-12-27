@@ -41,8 +41,34 @@ const (
 )
 
 // CheckProtoSource reports a .proto file that changed since its checksum was
-// recorded. ProtoGuard reads only the generated code, so it does not see that.
+// recorded, and one that does not have the contract of the generated code.
+// ProtoGuard reads only the generated code, so it sees neither. The check needs
+// no protoc: a checksum committed without new generated code does not pass.
 func CheckProtoSource(root string) error {
+	if err := checkProtoSum(root); err != nil {
+		return err
+	}
+	generated, err := ProtoSet()
+	if err != nil {
+		return err
+	}
+	source, err := readProto(root)
+	if err != nil {
+		return err
+	}
+	return checkGenerated(source, generated)
+}
+
+// checkGenerated compares the contract of the .proto file with the generated
+// code. The set has each file after the files it imports.
+func checkGenerated(source *descriptorpb.FileDescriptorProto, generated *descriptorpb.FileDescriptorSet) error {
+	if !proto.Equal(source, generated.GetFile()[len(generated.GetFile())-1]) {
+		return fmt.Errorf("%s: %w: run `%s`", ProtoSourceFile, errNotGenerated, generateProto)
+	}
+	return nil
+}
+
+func checkProtoSum(root string) error {
 	sum, err := protoSum(root)
 	if err != nil {
 		return err
@@ -78,9 +104,8 @@ func recordProtoSource(root string, compile func() (*descriptorpb.FileDescriptor
 	if err != nil {
 		return fmt.Errorf("%s: %w", ProtoSourceFile, err)
 	}
-	// The set has each file after the files it imports.
-	if !proto.Equal(source, generated.GetFile()[len(generated.GetFile())-1]) {
-		return fmt.Errorf("%s: %w: run `%s`", ProtoSourceFile, errNotGenerated, generateProto)
+	if err := checkGenerated(source, generated); err != nil {
+		return err
 	}
 	sum, err := protoSum(root)
 	if err != nil {
@@ -92,7 +117,7 @@ func recordProtoSource(root string, compile func() (*descriptorpb.FileDescriptor
 // isRecorded reports whether the source and the generated code are both as
 // they were at the last update.
 func isRecorded(root string, generated *descriptorpb.FileDescriptorSet) (bool, error) {
-	err := CheckProtoSource(root)
+	err := checkProtoSum(root)
 	if errors.Is(err, errProtoSource) || errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
