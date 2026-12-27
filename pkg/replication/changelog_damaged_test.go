@@ -135,7 +135,7 @@ func TestRotateCutLastLine(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n"+cutLine, 1<<20)
 
 	require.NoError(t, cl.Rotate())
-	backups, err := filepath.Glob(path + ".*")
+	backups, err := filepath.Glob(path + ".[0-9]*")
 	require.NoError(t, err)
 	require.Len(t, backups, 1)
 	assertContent(t, backups[0], lineA+"\n"+cutLine)

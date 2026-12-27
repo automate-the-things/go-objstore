@@ -63,7 +63,14 @@ type ChangeLog interface {
 
 // JSONLChangeLog implements ChangeLog using JSON Lines format.
 // Each line in the file is a JSON-encoded ChangeEvent.
-// Thread-safe with mutex protection and atomic writes.
+//
+// Any number of change logs can be open on the same path. Each operation holds
+// a lock from its first look at the file to its last write, so no operation
+// undoes what another one has stored. The lock covers all change logs in this
+// process. On Unix systems with flock and on Windows it also covers other
+// processes, by a lock on the file <log>.lock, which stays in place. On other
+// platforms, and on a file system that has no file locks, other processes are
+// not covered: only one process may then use the log.
 type JSONLChangeLog struct {
 	file     *os.File
 	filePath string
@@ -78,6 +85,17 @@ func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) 
 	file, err := os.OpenFile(filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- filePath from configuration, not user input
 	if err != nil {
 		return nil, fmt.Errorf("failed to open change log file: %w", err)
+	}
+
+	// A rewrite or a rotation renames the file. Through a symbolic link that
+	// would replace the link and leave the log in two files, so the log works
+	// on the file that the link names.
+	if info, err := os.Lstat(filePath); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		target, err := filepath.EvalSymlinks(filePath)
+		if err != nil {
+			return nil, errors.Join(fmt.Errorf("failed to resolve change log file: %w", err), file.Close())
+		}
+		filePath = target
 	}
 
 	return &JSONLChangeLog{
@@ -105,15 +123,55 @@ func (cl *JSONLChangeLog) ensureFile() error {
 	return nil
 }
 
-// RecordChange records a new change event to the log.
-// Thread-safe and performs atomic writes with sync.
+// lockLog takes the lock that all writers of the log share and makes sure that
+// the open file is the one at the path of the log: another writer can have
+// renamed it before the lock was taken. Nothing that was read from the file
+// before lockLog is valid after it. Must be called with the mutex held.
+func (cl *JSONLChangeLog) lockLog() (unlock func(), err error) {
+	if err := cl.ensureFile(); err != nil {
+		return nil, err
+	}
+	unlock, err = lockChangeLog(cl.filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to lock change log: %w", err)
+	}
+	if err := cl.refreshFile(); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+// refreshFile opens the log file again when the path of the log no longer
+// names the open file.
+func (cl *JSONLChangeLog) refreshFile() error {
+	opened, err := cl.file.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat file: %w", err)
+	}
+	current, err := os.Stat(cl.filePath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to stat file: %w", err)
+	}
+	if err == nil && os.SameFile(opened, current) {
+		return nil
+	}
+	_ = cl.file.Close()
+	cl.file = nil
+	return cl.ensureFile()
+}
+
+// RecordChange records a new change event to the log and syncs it to disk.
+// Safe for concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
-	if err := cl.ensureFile(); err != nil {
+	unlock, err := cl.lockLog()
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	// Initialize Processed map if nil
 	if event.Processed == nil {
@@ -166,7 +224,7 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 }
 
 // endLastLine makes sure that the next event starts on a new line (must be
-// called with the mutex held). After a crash or a failed write the last line
+// called with the log locked). After a crash or a failed write the last line
 // can lack its newline. A whole event gets the newline. A fragment would turn
 // into a damaged line that stops the replication, so it moves to the file
 // <log>.partial, where it can still be looked at.
@@ -226,14 +284,16 @@ func appendLine(path string, line []byte) error {
 // A line that cannot be read is an error: the change in it must not be lost
 // without a word. The exception is a last line without a newline, which a
 // crash in the middle of RecordChange leaves: it is logged as a warning.
-// Thread-safe read operation.
+// Safe for concurrent use.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
-	if err := cl.ensureFile(); err != nil {
+	unlock, err := cl.lockLog()
+	if err != nil {
 		return nil, err
 	}
+	defer unlock()
 
 	all, fragment, err := cl.readLog()
 	if err != nil {
@@ -253,7 +313,7 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 	return events, nil
 }
 
-// readLog reads all events of the log (must be called with the mutex held).
+// readLog reads all events of the log (must be called with the log locked).
 // The fragment is the last line when it has no newline and cannot be read. Any
 // other line that cannot be read is an error with the file and the line number.
 // The error leaves out the cause, because the messages of encoding/json quote
@@ -300,16 +360,18 @@ func parseLine(line []byte) (event ChangeEvent, ok bool) {
 }
 
 // MarkProcessed marks an event as processed by the given policy.
-// Thread-safe operation that rewrites the entire file. A line that cannot be
+// Safe for concurrent use. It rewrites the entire file. A line that cannot be
 // read is an error and leaves the file as it is. A cut-off last line stays in
 // the file.
 func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
-	if err := cl.ensureFile(); err != nil {
+	unlock, err := cl.lockLog()
+	if err != nil {
 		return err
 	}
+	defer unlock()
 
 	events, fragment, err := cl.readLog()
 	if err != nil {
@@ -336,10 +398,16 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 func (cl *JSONLChangeLog) Rotate() error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
+
+	unlock, err := cl.lockLog()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return cl.rotate()
 }
 
-// rotate performs the actual rotation (must be called with mutex held).
+// rotate performs the actual rotation (must be called with the log locked).
 func (cl *JSONLChangeLog) rotate() error {
 	if err := cl.ensureFile(); err != nil {
 		return err
@@ -356,8 +424,7 @@ func (cl *JSONLChangeLog) rotate() error {
 	}
 	cl.file = nil
 
-	// Create backup filename with timestamp
-	backupPath := fmt.Sprintf("%s.%d", cl.filePath, time.Now().Unix())
+	backupPath := cl.freeBackupPath()
 
 	// Rename current file to backup
 	if err := os.Rename(cl.filePath, backupPath); err != nil {
@@ -387,8 +454,22 @@ func (cl *JSONLChangeLog) rotate() error {
 	return nil
 }
 
+// freeBackupPath returns the name for the next backup: the path of the log with
+// the time in seconds, and a number when a backup from the same second exists.
+// The rename would replace that backup and lose the changes in it.
+func (cl *JSONLChangeLog) freeBackupPath() string {
+	first := fmt.Sprintf("%s.%d", cl.filePath, time.Now().Unix())
+	path := first
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(path); err != nil {
+			return path
+		}
+		path = fmt.Sprintf("%s.%d", first, n)
+	}
+}
+
 // rewriteFile rewrites the entire file with the given events atomically
-// (must be called with mutex held). The fragment is the cut-off last line that
+// (must be called with the log locked). The fragment is the cut-off last line that
 // readLog returned; it goes to the end as it is. rewriteFile writes to a sibling temp file, fsyncs
 // it, renames it over the log file, then reopens the log file for appending.
 // A crash between write and rename leaves the original file intact.
