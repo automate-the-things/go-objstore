@@ -1,6 +1,6 @@
 # Servers
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Five servers (gRPC, REST, QUIC, MCP and a Unix socket) give other processes
@@ -31,13 +31,20 @@ wins over `OBJSTORE_CONFIG`. The file is optional; when one is named it must
 exist, and unknown keys are rejected at startup, as are invalid values
 (for example a port outside 0-65535, an address that is not `host:port`, a TLS
 certificate without its key or a key without its certificate, a gRPC message
-limit outside 1048576-2147483647 bytes, or an MCP mode
-other than `stdio`/`http`). A configured TLS key pair that cannot be loaded
+limit outside 1048576-2147483647 bytes, an MCP mode
+other than `stdio`/`http`, or the `local` backend without a `path`). A configured TLS key pair that cannot be loaded
 stops the server; a transport never falls back to plaintext.
 
 `rest.host` may be an IPv6 literal without brackets (`::1`); the listener
-address is joined as `[::1]:8080`. An unreadable file or an unknown key is
-reported first; after that, all invalid values are reported at once.
+address is joined as `[::1]:8080`. An unreadable file, an unknown key or a value
+of the wrong type is reported first; after that, all invalid values are reported
+at once.
+
+A binary exits with status 2 when the configuration is invalid and with status 1
+when the backend cannot be created. If a gRPC or REST listener, or any listener
+of `objstore-server`, fails after that (for example because the port is in use),
+the server logs the error, stops and exits with status 0. Watch the log, not only
+the exit status.
 
 The default ports, socket path, timeouts and size limits are the transport
 packages' own defaults (`restserver.DefaultServerConfig()`, `grpcserver.DefaultServerOptions()`,
@@ -118,7 +125,10 @@ warning that it serves unauthenticated. See
 rules.
 
 Rate limiting and audit logging apply to every transport a binary serves,
-standalone or combined, with one audit logger per process. Audit records go to
+standalone or combined, with one audit logger per process. With
+`rate_limit.per_client` every client address has its own limit; on the Unix
+socket the client is the peer's user. `rate_limit.rps` and `rate_limit.burst`
+are not checked at startup: a `burst` of 0 refuses every request. Audit records go to
 standard output, or to standard error when `mcp.mode` is `stdio`, where standard
 output carries the JSON-RPC stream.
 
@@ -139,12 +149,31 @@ when every client that may add a policy is trusted with the service user's
 filesystem access.
 
 `objstore-server` applies the QUIC body-size, timeout and stream-limit keys too;
-they have no flag on that binary but are set through the file or environment.
+they have no flag on that binary but are set through the file or environment. A
+QUIC body size or timeout of 0 or less means the default. `quic.max_streams` sets
+the bidirectional and the unidirectional limit.
 
 The server prefix is `OBJSTORE_`. The `objstore` CLI keeps its own
 `OBJECTSTORE_*` variables; see [the CLI page](../cli/cli.md#configuration-file).
 
 Flags may be written with one or two dashes.
+
+## Limits
+
+These limits have no setting unless the table names one.
+
+| Transport | Largest upload | Time limit |
+|-----------|----------------|------------|
+| gRPC | `Put`: `grpc.max_recv_msg_size`; with `PutStream` that is the limit of one chunk | - |
+| REST | request body 100 MiB, then `413` | 60 s to read a request, 60 s to write the answer |
+| QUIC | `quic.max_body_size`, then `413` | `quic.write_timeout` for a put, `quic.read_timeout` for a get |
+| MCP HTTP | request body 100 MiB | 60 s to read a request, 60 s to write the answer |
+| Unix socket | request line 10 MiB, base64 data included; a longer line closes the connection | 30 s to receive a request line; an idle connection is closed after 30 s |
+
+An object that takes longer than the time limit to transfer is cut off. Use gRPC
+`PutStream` and `Get` for large objects or slow links. Over QUIC, always send
+`Content-Length`: a longer body without it is stored cut off at the limit, and
+the answer is still `201`.
 
 ## Transports
 
@@ -182,7 +211,7 @@ objstore-quic-server -addr 0.0.0.0:4433 -path /var/lib/objstore \
   -tlscert /etc/objstore/tls/server.crt -tlskey /etc/objstore/tls/server.key
 ```
 
-QUIC listens on UDP and requires TLS 1.3. With neither a key pair nor the self-signed option, `objstore-quic-server` exits, and `objstore-server` logs a warning and runs without QUIC. The self-signed certificate is generated in memory, for testing only.
+QUIC listens on UDP and requires TLS 1.3. With neither a key pair nor the self-signed option, `objstore-quic-server` exits, and `objstore-server` logs a warning and runs without QUIC. The self-signed certificate is generated in memory, for testing only; without `auth` it is used even when a key pair is set.
 
 ### MCP
 
