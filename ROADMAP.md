@@ -5,7 +5,7 @@
 
 ## Mission
 
-go-objstore is the portfolio's multi-backend object storage library: one interface over local disk, memory, S3, GCS, Azure Blob and archive tiers.
+go-objstore is the portfolio's multi-backend object storage library: one interface over local disk, memory, S3, GCS and Azure Blob, with Glacier and Azure Archive as archive destinations.
 go-xkms, go-quicbaas and go-qrdb consume it.
 Its only first-party dependency is go-enclave.
 
@@ -15,19 +15,19 @@ Its only first-party dependency is go-enclave.
 
 ## Complete
 
-- **local-provider** — listing tolerates concurrent writes and deletes — [#130](../../issues/130) — done
 - **archive-providers** — Glacier and Azure Archive as archive destinations — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **facade** — single validated entry point — [v0.4.0-alpha](../../releases/tag/v0.4.0-alpha) — done
 - **servers** — one viper-based configuration layer for every server binary — [#96](../../issues/96) — done
-- **provider-buckets** — create, list and delete buckets on every provider, for go-quicbaas — [#151](../../issues/151) — done
-- **provider-multipart** — initiate, upload part, complete and abort on every provider, for go-quicbaas — [#151](../../issues/151) — done
+- **provider-buckets** — create, list and delete buckets on every provider except the archive-only ones, for go-quicbaas — [#151](../../issues/151) — done
+- **provider-multipart** — initiate, upload part, complete and abort on every provider except the archive-only ones, for go-quicbaas — [#151](../../issues/151) — done
 - **configure-credential-handle** — `Storage.Configure` takes the go-enclave protected credential handle, also for server archive destinations, the C library and replication targets — [#78](../../issues/78) — done
 
 ## Now
 
+- **local-provider** — one listing call tolerates concurrent writes and deletes; a paged listing starts again at the first object when the object its token names was deleted between two pages — open
 - **lifecycle** — the server binaries run a pass only when a caller asks for it, over the first listing page, and keep the policies in memory — [#224](../../issues/224), [#248](../../issues/248) — open
-- **replication** — the server binaries sync a policy only when it is triggered; change is detected by ETag, size and modification time — [#222](../../issues/222) — open
-- **encryption** — the `Encrypter` and `EncrypterFactory` interfaces are available; the open work is in the issue — [#243](../../issues/243) — open
+- **replication** — the server binaries sync a policy only when it is triggered; change is detected by ETag, size and modification time, and a repeat sync from `gcs` or `azure` fails because their listings carry none of them — [#222](../../issues/222) — open
+- **encryption** — the `Encrypter` and `EncrypterFactory` interfaces are available; no AES-GCM implementation ships, so the caller supplies the cipher — [#243](../../issues/243) — open
 - **backup-agent** — the key commands and the go-xkms key provider are not available — [#221](../../issues/221) — open
 - **cli** — `objstore` has no command that updates metadata — [#380](../../issues/380) — open
 - **storagefs** — a directory read returns at most one listing page, and on `azure` it leaves out subdirectories — [#380](../../issues/380), [#399](../../issues/399), [#400](../../issues/400) — open

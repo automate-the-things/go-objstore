@@ -94,9 +94,9 @@ config.Authorizer = authorizer       // adapters.Authorizer
 server, err := restserver.NewServer(nil, config)
 ```
 
-`Mode` is required: its zero value is `TLSModeDisabled`, which serves plaintext. `MinVersion`, `MaxVersion` and `CipherSuites` set the accepted protocol versions and ciphers; `adapters.NewTLSConfig()` starts from TLS 1.2 or later.
+`Mode` is required: its zero value is `TLSModeDisabled`, which serves plaintext. `MinVersion`, `MaxVersion` and `CipherSuites` set the accepted protocol versions and ciphers; the server raises a lower `MinVersion` to TLS 1.2. For `TLSModeMutual` also set `ClientCAFile` and `ClientAuth: tls.RequireAndVerifyClientCert`: the zero `ClientAuth` asks for no client certificate. `adapters.NewTLSConfig()` sets that `ClientAuth` and TLS 1.2, but leaves `Mode` disabled.
 
-`EnableRateLimit` and `RateLimitConfig` turn on rate limiting. `EnableAudit` and `AuditLogger` control audit logging. The gRPC server takes the same limits through `grpcserver.WithRateLimit`.
+`EnableRateLimit` and `RateLimitConfig` turn on rate limiting. `EnableAudit` and `AuditLogger` control audit logging. With `EnableAudit` false, the default `AuditLogger` still records authentication and authorization; set `AuditLogger` to `nil` to stop that too. The gRPC server takes the same limits through `grpcserver.WithRateLimit`.
 
 The handlers serve the initialized `pkg/objstore` facade, so the storage argument may be `nil`.
 
@@ -111,7 +111,7 @@ The handlers serve the initialized `pkg/objstore` facade, so the storage argumen
 | Path MTU discovery | On |
 | 0-RTT, datagrams | Off |
 
-These are `quicserver.DefaultOptions()` (`pkg/server/quic`). Embedders change them on `quicserver.Options` and call `quicserver.New`.
+These are `quicserver.DefaultOptions()` (`pkg/server/quic`). Embedders change them on `quicserver.Options` and call `quicserver.New`. Start from the defaults and set `TLSConfig` or `AdapterTLSConfig`: without TLS `New` returns an error. Set `IdleTimeout`, `MaxBiStreams`, `MaxUniStreams` and `EnableDatagrams` on `Options`; they replace the same settings in `QUICConfig`.
 
 ### MCP
 
@@ -137,7 +137,7 @@ The HTTP timeouts are fixed: 10s for the request header, 60s to read, 60s to wri
 | Constructor | Behavior |
 |---|---|
 | `NewBearerTokenAuthenticator(validate)` | Passes the bearer token to your function |
-| `NewMTLSAuthenticator(extract, roots)` | Passes the client certificate to your function; with nil `roots`, only the TLS layer verifies the chain. It refuses calls through `AuthenticateGRPC` |
+| `NewMTLSAuthenticator(extract, roots)` | Passes the client certificate to your function. `roots` applies to gRPC only, so make the TLS layer verify the chain (`TLSModeMutual`) on every transport. `AuthenticateGRPC` always refuses; the gRPC server then uses `AuthenticateMTLS` on a TLS connection |
 | `NewCompositeAuthenticator(authenticators...)` | Tries each in order; the first that accepts wins |
 | `NewRBACAuthorizer(roles)` | Maps each role to its actions: `read`, `write`, `delete`, `list`, `admin`, or `*` for all |
 
