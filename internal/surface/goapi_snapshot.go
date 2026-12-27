@@ -60,7 +60,7 @@ var releaseTargets = []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "li
 // cgo, so the list is the same on every machine. A dependency that is not in
 // the module cache is downloaded as in any build, and go.sum fixes its content.
 func GoAPI(root, version string) ([]string, error) {
-	files := &parsedFiles{fset: token.NewFileSet()}
+	files := &parsedFiles{fset: token.NewFileSet(), byName: map[string]func() (*ast.File, error){}}
 	lists := make([][]string, len(releaseTargets))
 	errs := make([]error, len(releaseTargets))
 	var wg sync.WaitGroup
@@ -149,15 +149,29 @@ func loadPackages(dir, target string, files *parsedFiles) ([]*packages.Package, 
 // parsedFiles holds each source file once for all targets and modules, which
 // share most of them. The type checker only reads a parsed file.
 type parsedFiles struct {
-	fset   *token.FileSet
-	byName sync.Map // file name to func() (*ast.File, error)
+	fset *token.FileSet
+
+	mu     sync.Mutex // guards byName, and is not held while a file is parsed
+	byName map[string]func() (*ast.File, error)
 }
 
 func (p *parsedFiles) parse(_ *token.FileSet, name string, src []byte) (*ast.File, error) {
-	parse, _ := p.byName.LoadOrStore(name, sync.OnceValues(func() (*ast.File, error) {
-		return parseDeclarations(p.fset, name, src)
-	}))
-	return parse.(func() (*ast.File, error))()
+	return p.parseOnce(name, src)()
+}
+
+// parseOnce returns the function that parses the file on its first call and
+// returns the same result on each later one.
+func (p *parsedFiles) parseOnce(name string, src []byte) func() (*ast.File, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	parse, ok := p.byName[name]
+	if !ok {
+		parse = sync.OnceValues(func() (*ast.File, error) {
+			return parseDeclarations(p.fset, name, src)
+		})
+		p.byName[name] = parse
+	}
+	return parse
 }
 
 // parseDeclarations parses a file without its function bodies, which are no
