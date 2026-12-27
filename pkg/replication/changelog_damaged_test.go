@@ -271,6 +271,56 @@ func TestRecordChangeAfterMissingNewline(t *testing.T) {
 	assert.NoFileExists(t, path+".partial")
 }
 
+// Only the last line is read when its newline is missing, however large the log
+// is and wherever the line starts.
+func TestRecordChangeMissingNewlineMemory(t *testing.T) {
+	log := strings.Repeat(lineA+"\n", (2<<20)/len(lineA))
+	for name, last := range map[string]string{"whole": lineB, "cut": cutLine} {
+		t.Run(name, func(t *testing.T) {
+			captureLog(t)
+			cl, path := openLogWith(t, log+last, 1<<30)
+
+			var err error
+			allocated := allocatedBy(func() { err = cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}) })
+			require.NoError(t, err)
+			assert.Less(t, allocated, uint64(1<<19))
+
+			keys := unprocessedKeys(t, cl)
+			assert.Equal(t, "new", keys[len(keys)-1])
+			if name == "cut" {
+				assert.Equal(t, "a", keys[len(keys)-2])
+				assertContent(t, path+".partial", cutLine+"\n")
+				return
+			}
+			assert.Equal(t, "b", keys[len(keys)-2])
+			assert.NoFileExists(t, path+".partial")
+		})
+	}
+}
+
+// The last line is found whole when it is longer than one read from the end of
+// the file, and when it starts exactly where such a read does.
+func TestRecordChangeLongLastLine(t *testing.T) {
+	for _, size := range []int{lastLineRead - 1, lastLineRead, lastLineRead + 1, 2 * lastLineRead, 3*lastLineRead + 7} {
+		for _, before := range []string{"", lineA + "\n"} {
+			captureLog(t)
+			cut := `{"key":"` + strings.Repeat("k", size-len(`{"key":"`))
+			cl, path := openLogWith(t, before+cut, 1<<30)
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+			assertContent(t, path+".partial", cut+"\n")
+
+			key := strings.Repeat("k", size-len(lineB)+1)
+			whole := strings.Replace(lineB, `"b"`, `"`+key+`"`, 1)
+			require.Len(t, whole, size)
+			cl, path = openLogWith(t, before+whole, 1<<30)
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+			keys := unprocessedKeys(t, cl)
+			assert.Equal(t, []string{key, "new"}, keys[len(keys)-2:])
+			assert.NoFileExists(t, path+".partial")
+		}
+	}
+}
+
 // When the fragment cannot be saved, nothing is written and nothing is lost.
 func TestRecordChangeFragmentNotSaved(t *testing.T) {
 	content := lineA + "\n" + cutLine

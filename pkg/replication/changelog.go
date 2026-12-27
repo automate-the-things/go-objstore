@@ -317,12 +317,14 @@ func (cl *JSONLChangeLog) endLastLine() error {
 		return nil
 	}
 
-	data, err := io.ReadAll(io.NewSectionReader(cl.file, 0, size))
+	start, err := cl.lastLineStart(size)
 	if err != nil {
 		return fmt.Errorf("failed to read the last line: %w", err)
 	}
-	start := bytes.LastIndexByte(data, '\n') + 1
-	fragment := data[start:]
+	fragment := make([]byte, size-start)
+	if _, err := cl.file.ReadAt(fragment, start); err != nil {
+		return fmt.Errorf("failed to read the last line: %w", err)
+	}
 	if _, ok := parseLine(fragment); ok {
 		if _, err := cl.file.Write([]byte{'\n'}); err != nil {
 			return fmt.Errorf("failed to end the last line: %w", err)
@@ -336,12 +338,33 @@ func (cl *JSONLChangeLog) endLastLine() error {
 	}
 	// Windows does not truncate through a handle that is open for appending.
 	// os.Truncate uses one of its own.
-	if err := os.Truncate(cl.filePath, int64(start)); err != nil {
+	if err := os.Truncate(cl.filePath, start); err != nil {
 		return fmt.Errorf("failed to remove the cut-off last line: %w", err)
 	}
 	slog.Warn("The last line of the change log was cut off and is moved to another file",
 		"file", cl.filePath, "moved_to", partialPath, "bytes", len(fragment))
 	return nil
+}
+
+// lastLineRead is how much lastLineStart reads at once.
+const lastLineRead = 4096
+
+// lastLineStart returns where the last line of the log starts. The log has size
+// bytes and no newline at its end. It is read from the end, because a log can
+// be large.
+func (cl *JSONLChangeLog) lastLineStart(size int64) (int64, error) {
+	buffer := make([]byte, lastLineRead)
+	for end := size; end > 0; {
+		part := buffer[:min(end, lastLineRead)]
+		end -= int64(len(part))
+		if _, err := cl.file.ReadAt(part, end); err != nil {
+			return 0, err
+		}
+		if i := bytes.LastIndexByte(part, '\n'); i >= 0 {
+			return end + int64(i) + 1, nil
+		}
+	}
+	return 0, nil
 }
 
 // appendLine adds a line to the end of a file and syncs it to disk.
