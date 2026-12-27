@@ -21,8 +21,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -31,8 +29,6 @@ const (
 	// version. TestConformanceUpgrade in api/sdks/go serves each of them with
 	// the current server.
 	UpgradeDir = "api/surface/upgrade"
-
-	changelogFile = "CHANGELOG.md"
 
 	// restoreSubject starts the subject of the commit that the release target
 	// makes after the tags: it puts the in-repo replaces back into the go.mod
@@ -50,15 +46,21 @@ var storedDirs = []string{
 	"backup/pkg/repo/testdata/golden",
 }
 
-var releaseHeading = regexp.MustCompile(`(?m)^## \[(\d[^\]\n]*)\]`)
+// errMissingTags refuses to take an incomplete list of releases for a complete
+// one.
+var errMissingTags = errors.New("the release tags are incomplete")
 
-// CheckUpgradeData reports a missing data directory of the previous release.
-// It is required once the current version is frozen, if both have the same
-// major version, whether the previous release was frozen or not. The previous release is the first one in the changelog that is
-// not the current version, or the current version itself once that is released
-// and the tree has moved on from the release commit, which released reports.
-func CheckUpgradeData(fsys fs.FS, released func(version string) (bool, error)) error {
-	version, err := Source{File: versionFile}.Read(fsys)
+// fetchTags says how to get the tags that releaseTags reads.
+const fetchTags = "run `git fetch --tags`, with `--unshallow` in a shallow clone (`fetch-depth: 0` in a workflow)"
+
+// CheckUpgradeData reports a missing data directory of the previous release in
+// the repository at root. It is required once the current version is frozen, if
+// both have the same major version, whether the previous release was frozen or
+// not. The previous release is the latest one of the major version that HEAD
+// contains. While HEAD is still the release of the current version, it is the
+// one before that.
+func CheckUpgradeData(root string) error {
+	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
 		return err
 	}
@@ -69,55 +71,91 @@ func CheckUpgradeData(fsys fs.FS, released func(version string) (bool, error)) e
 	if !current.Frozen {
 		return nil
 	}
-	changelog, err := fs.ReadFile(fsys, changelogFile)
+	release, err := previousRelease(root, version, current)
 	if err != nil {
-		return err
+		return fmt.Errorf("find the release before version %s: %w", version, err)
 	}
-	for _, m := range releaseHeading.FindAllSubmatch(changelog, -1) {
-		release := string(m[1])
+	if release == "" {
+		return nil
+	}
+	dir := path.Join(UpgradeDir, release)
+	if entries, err := os.ReadDir(filepath.Join(root, dir)); err != nil || len(entries) == 0 {
+		return fmt.Errorf("version %s must read the data of release %s, and %s %w: "+
+			"run `make upgrade-data FROM=v%s` and commit it", version, release, dir, errNoUpgradeData, release)
+	}
+	return nil
+}
+
+// previousRelease returns the latest release of the major version of version
+// that HEAD contains and is not the release of version itself. It is empty for
+// the first release of a major version.
+func previousRelease(root, version string, current Freeze) (string, error) {
+	releases, err := releaseTags(root)
+	if err != nil {
+		return "", err
+	}
+	for _, release := range releases {
+		freeze, err := FreezeAt(release)
+		if err != nil {
+			return "", err
+		}
+		if freeze.next != current.next {
+			continue
+		}
 		if release == version {
-			after, err := released(version)
+			after, err := developmentAfter(root, version)
 			if err != nil {
-				return fmt.Errorf("has version %s been released: %w", version, err)
+				return "", err
 			}
 			if !after {
 				continue
 			}
 		}
-		previous, err := FreezeAt(release)
-		if err != nil {
-			return fmt.Errorf("%s: %w", changelogFile, err)
-		}
-		if previous.Next != current.Next {
-			return nil
-		}
-		dir := path.Join(UpgradeDir, release)
-		if entries, err := fs.ReadDir(fsys, dir); err != nil || len(entries) == 0 {
-			return fmt.Errorf("version %s must read the data of release %s, and %s %w: "+
-				"run `make upgrade-data FROM=<tag of %s>` and commit it", version, release, dir, errNoUpgradeData, release)
-		}
-		return nil
+		return release, nil
 	}
-	return nil
+	// 1.0.1 and 1.1.0 follow a release of version 1.
+	m := semver.FindStringSubmatch(version)
+	if current.next > 1 && (m[2] != "0" || m[3] != "0") {
+		return "", fmt.Errorf("%w: no earlier release of major version %s: %s", errMissingTags, m[1], fetchTags)
+	}
+	return "", nil
 }
 
-// ReleasedBefore reports whether the tag of version exists and the tree of the
-// repository at root holds development after the release. The release target
-// pushes the tagged commit and the restore commit together, so HEAD at either
-// of them is still the release. A repository without any tag cannot answer,
-// which is an error.
-func ReleasedBefore(root, version string) (bool, error) {
-	tags, err := git(root, "tag", "--list")
+// releaseTags returns the versions of the release tags of the root module that
+// HEAD contains, the latest first. The tag of another module has the directory
+// of the module before the version. No tag at all is an error, and so is a
+// shallow clone, which does not show what HEAD contains.
+func releaseTags(root string) ([]string, error) {
+	shallow, err := git(root, "rev-parse", "--is-shallow-repository")
 	if err != nil {
-		return false, fmt.Errorf("list the release tags: %w", err)
+		return nil, fmt.Errorf("list the release tags: %w", err)
 	}
-	if len(tags) == 0 {
-		return false, fmt.Errorf("%w: run `git fetch --tags` (`fetch-depth: 0` in a workflow)", errNoTags)
+	if strings.TrimSpace(string(shallow)) != "false" {
+		return nil, fmt.Errorf("%w in a shallow clone: %s", errMissingTags, fetchTags)
 	}
+	// The suffix sorts 1.0.0-rc.1 before 1.0.0.
+	tags, err := git(root, "-c", "versionsort.suffix=-", "tag", "--list", "--merged", "HEAD", "--sort=-version:refname")
+	if err != nil {
+		return nil, fmt.Errorf("list the release tags: %w", err)
+	}
+	var releases []string
+	for tag := range strings.FieldsSeq(string(tags)) {
+		if release, ok := strings.CutPrefix(tag, "v"); ok && semver.MatchString(release) {
+			releases = append(releases, release)
+		}
+	}
+	if len(releases) == 0 {
+		return nil, fmt.Errorf("%w that HEAD contains: %s", errNoTags, fetchTags)
+	}
+	return releases, nil
+}
+
+// developmentAfter reports whether HEAD, which contains the tag of version,
+// holds development after that release. The release target pushes the tagged
+// commit and the restore commit together, so HEAD at either of them is still
+// the release.
+func developmentAfter(root, version string) (bool, error) {
 	tag := "v" + version
-	if !slices.Contains(strings.Fields(string(tags)), tag) {
-		return false, nil
-	}
 	commits, err := git(root, "rev-parse", "refs/tags/"+tag+"^{commit}", "HEAD")
 	if err != nil {
 		return false, fmt.Errorf("compare HEAD with %s: %w", tag, err)

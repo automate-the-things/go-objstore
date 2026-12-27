@@ -20,14 +20,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 )
 
 // TestUpgradeData fails when the upgrade test has no data of the previous
 // release, although the freeze requires it.
 func TestUpgradeData(t *testing.T) {
-	released := func(version string) (bool, error) { return ReleasedBefore("../..", version) }
-	if err := CheckUpgradeData(os.DirFS("../.."), released); err != nil {
+	if err := CheckUpgradeData("../.."); err != nil {
 		t.Error(err)
 	}
 	if err := CheckUpgradeUnchanged("../.."); err != nil {
@@ -35,36 +33,60 @@ func TestUpgradeData(t *testing.T) {
 	}
 }
 
+// release commits the tree at root and gives the commit a tag.
+func release(t *testing.T, root, tag string) {
+	t.Helper()
+	commitAll(t, root, false)
+	if _, err := git(root, "tag", tag); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestCheckUpgradeData makes a repository with one commit for each tag. Its
+// change log names other releases, which decide nothing.
 func TestCheckUpgradeData(t *testing.T) {
-	const unreleased = "# Changelog\n\n## [Unreleased]\n\n"
-	file := func(text string) *fstest.MapFile { return &fstest.MapFile{Data: []byte(text)} }
+	const changelog = "# Changelog\n\n```\n## [9.9.9]\n```\n\n## [0.1.0]\n"
+	const noTag, incomplete = "the repository has no release tag", "the release tags are incomplete"
 	for _, tc := range []struct {
-		name, version, changelog, data string
-		// want is the text of the error. Empty means there is none.
-		want string
+		name, version string
+		tags          []string
+		// data is the release that has a data directory, and want the text of
+		// the error. Empty means there is none.
+		data, want string
 	}{
-		{"alpha", "0.9.0-alpha", "## [0.9.0-alpha] - d\n## [0.8.0-alpha] - d\n", "", ""},
-		{"first frozen version, no data", "1.0.0-rc.1", "## [1.0.0-rc.1] - d\n## [1.0.0-alpha] - d\n", "", "release 1.0.0-alpha"},
-		{"first frozen version, data", "1.0.0-rc.1", "## [1.0.0-rc.1] - d\n## [1.0.0-alpha] - d\n", "1.0.0-alpha", ""},
-		{"alpha after an alpha", "1.0.0-alpha.2", "## [1.0.0-alpha] - d\n", "", ""},
-		{"frozen, no data", "1.0.0", "## [1.0.0] - d\n## [1.0.0-rc.1] - d\n", "", "release 1.0.0-rc.1"},
-		{"frozen, data of another release", "1.1.0", "## [1.1.0] - d\n## [1.0.1] - d\n## [1.0.0] - d\n", "1.0.0", "release 1.0.1"},
-		{"frozen, data", "1.1.0", "## [1.1.0] - d\n## [1.0.1] - d\n", "1.0.1", ""},
-		{"alpha after a release", "1.1.0-alpha", "## [1.0.0] - d\n", "", "release 1.0.0"},
-		{"version has no heading yet", "1.0.1", "## [1.0.0] - d\n", "", "release 1.0.0"},
-		{"released, no data of the version", "1.0.0", "## [1.0.0] - d\n## [1.0.0-rc.1] - d\n", "1.0.0-rc.1", "release 1.0.0,"},
-		{"released, data of the version", "1.0.0", "## [1.0.0] - d\n", "1.0.0", ""},
-		{"next major", "2.0.0", "## [2.0.0] - d\n## [1.4.0] - d\n", "", ""},
-		{"no earlier release", "1.0.0", "", "", ""},
-		{"malformed heading", "1.0.1", "## [1.0] - d\n", "", changelogFile},
-		{"malformed version", "1.0", "", "", versionFile},
+		{"alpha", "0.9.0-alpha", nil, "", ""},
+		{"alpha after an alpha", "1.0.0-alpha.2", []string{"v1.0.0-alpha"}, "", ""},
+		{"first frozen version, no data", "1.0.0-rc.1", []string{"v1.0.0-alpha"}, "", "release 1.0.0-alpha"},
+		{"first frozen version, data", "1.0.0-rc.1", []string{"v1.0.0-alpha"}, "1.0.0-alpha", ""},
+		{"frozen, no data", "1.0.0", []string{"v1.0.0-rc.1"}, "", "release 1.0.0-rc.1"},
+		{"frozen, data of another release", "1.1.0", []string{"v1.0.0", "v1.0.1"}, "1.0.0", "release 1.0.1"},
+		{"frozen, data", "1.1.0", []string{"v1.0.0", "v1.0.1"}, "1.0.1", ""},
+		{"alpha after a release", "1.1.0-alpha", []string{"v1.0.0"}, "", "release 1.0.0"},
+		{"release after its candidates", "1.0.1", []string{"v1.0.0-rc.1", "v1.0.0"}, "1.0.0-rc.1", "release 1.0.0,"},
+		{"tenth candidate", "1.0.0", []string{"v1.0.0-rc.10", "v1.0.0-rc.9"}, "1.0.0-rc.9", "release 1.0.0-rc.10,"},
+		{"released, no data of the version", "1.0.0", []string{"v1.0.0-rc.1", "v1.0.0"}, "1.0.0-rc.1", "release 1.0.0,"},
+		{"released, data of the version", "1.0.0", []string{"v1.0.0"}, "1.0.0", ""},
+		{"next major", "2.0.0", []string{"v1.4.0"}, "", ""},
+		{"next major released too", "1.4.1", []string{"v1.4.0", "v2.0.0-alpha"}, "", "release 1.4.0"},
+		{"tags of other modules", "1.1.0", []string{"v1.0.0", "backup/v1.0.5", "api/sdks/go/v1.0.6", "pre-v1.0.7"}, "", "release 1.0.0,"},
+		{"tags of other modules only", "1.0.0", []string{"backup/v1.0.0-rc.1", "v1", "vendor/v1.0.0"}, "", noTag},
+		{"no tags", "1.0.0", nil, "", noTag},
+		{"no tag of the major version", "1.0.1", []string{"v0.9.2-alpha"}, "", incomplete},
+		{"first version of the major", "1.0.0", []string{"v0.9.2-alpha"}, "", ""},
+		{"malformed version", "1.0", nil, "", versionFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fsys := fstest.MapFS{versionFile: file(tc.version + "\n"), changelogFile: file(unreleased + tc.changelog)}
-			if tc.data != "" {
-				fsys[UpgradeDir+"/"+tc.data+"/upgrade/empty"] = file("")
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "CHANGELOG.md"), changelog)
+			writeFile(t, filepath.Join(root, versionFile), tc.version+"\n")
+			for _, tag := range tc.tags {
+				release(t, root, tag)
 			}
-			err := CheckUpgradeData(fsys, func(string) (bool, error) { return strings.HasPrefix(tc.name, "released"), nil })
+			if tc.data != "" {
+				writeFile(t, filepath.Join(root, UpgradeDir, tc.data, "object"), "old")
+			}
+			commitAll(t, root, false)
+			err := CheckUpgradeData(root)
 			if tc.want != "" {
 				wantErr(t, err, tc.want)
 			} else if err != nil {
@@ -72,37 +94,46 @@ func TestCheckUpgradeData(t *testing.T) {
 			}
 		})
 	}
-	wantErr(t, CheckUpgradeData(fstest.MapFS{versionFile: file("1.0.0")}, nil), changelogFile)
-	wantErr(t, CheckUpgradeData(fstest.MapFS{}, nil), versionFile)
-	fsys := fstest.MapFS{versionFile: file("1.0.0"), changelogFile: file("## [1.0.0] - d\n")}
-	wantErr(t, CheckUpgradeData(fsys, func(string) (bool, error) { return false, errNoTags }), errNoTags.Error())
+	wantErr(t, CheckUpgradeData(t.TempDir()), versionFile)
 }
 
-func TestReleasedBefore(t *testing.T) {
-	root := guardTree(t, "1.0.0", GoAPIFile, []byte("m/p.Run func()\n"))
-	_, err := ReleasedBefore(root, "1.0.0")
-	wantErr(t, err, errNoTags.Error())
-	run := func(args ...string) {
-		t.Helper()
-		if _, err := git(root, args...); err != nil {
-			t.Fatal(err)
-		}
+// TestUpgradeDataHistory proves that the check does not pass because the clone
+// lacks history, and that it leaves out a release that HEAD does not contain.
+func TestUpgradeDataHistory(t *testing.T) {
+	root := guardTree(t, "1.1.0", GoAPIFile, nil)
+	writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0", "object"), "old")
+	release(t, root, "v1.0.0")
+	commitAll(t, root, true)
+	if err := CheckUpgradeData(root); err != nil {
+		t.Fatal(err)
 	}
-	released := func(version string, want bool) {
-		t.Helper()
-		got, err := ReleasedBefore(root, version)
-		if err != nil || got != want {
-			t.Errorf("ReleasedBefore(%s) = %v, %v, want %v", version, got, err, want)
-		}
+
+	clone := filepath.Join(t.TempDir(), "clone")
+	if _, err := git(root, "clone", "--quiet", "--depth=1", "file://"+root, clone); err != nil {
+		t.Fatal(err)
 	}
-	run("tag", "v1.0.0")
-	released("1.0.0", false) // the release commit
-	released("1.0.1", false)
-	writeFile(t, filepath.Join(root, "later"), "")
-	commitAll(t, root, false)
-	released("1.0.0", true)
-	_, err = ReleasedBefore(filepath.Join(root, "no-such-directory"), "1.0.0")
-	wantErr(t, err, "list the release tags")
+	wantErr(t, CheckUpgradeData(clone), "fetch-depth: 0")
+	if _, err := git(clone, "fetch", "--quiet", "--depth=1", "--tags", "origin"); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, CheckUpgradeData(clone), "in a shallow clone")
+
+	if _, err := git(root, "checkout", "--quiet", "-b", "other"); err != nil {
+		t.Fatal(err)
+	}
+	release(t, root, "v1.0.1")
+	wantErr(t, CheckUpgradeData(root), "release 1.0.1,")
+	if _, err := git(root, "checkout", "--quiet", "-"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckUpgradeData(root); err != nil {
+		t.Errorf("a release on another branch: %v", err)
+	}
+
+	if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	wantErr(t, CheckUpgradeData(root), "list the release tags")
 }
 
 // TestReleaseRestoreCommit follows the release target: the tagged commit has no
@@ -133,8 +164,8 @@ func TestReleaseRestoreCommit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			writeFile(t, filepath.Join(root, changelogFile), "## [1.0.0] - d\n## [1.0.0-rc.1] - d\n")
 			writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
+			release(t, root, "v1.0.0-rc.1")
 			commit("backup/go.mod", dropped, "chore(release): v1.0.0")
 			if _, err := git(root, "tag", "v1.0.0"); err != nil {
 				t.Fatal(err)
@@ -143,11 +174,11 @@ func TestReleaseRestoreCommit(t *testing.T) {
 			if tc.again {
 				commit("backup/go.mod", dropped, subject)
 			}
-			got, err := ReleasedBefore(root, "1.0.0")
+			got, err := developmentAfter(root, "1.0.0")
 			if err != nil || got != tc.want {
-				t.Errorf("ReleasedBefore = %v, %v, want %v", got, err, tc.want)
+				t.Errorf("developmentAfter = %v, %v, want %v", got, err, tc.want)
 			}
-			err = CheckUpgradeData(os.DirFS(root), func(version string) (bool, error) { return ReleasedBefore(root, version) })
+			err = CheckUpgradeData(root)
 			if tc.want {
 				wantErr(t, err, "release 1.0.0,")
 			} else if err != nil {
