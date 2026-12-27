@@ -28,10 +28,6 @@ const (
 // repository's objects.
 var ErrConflict = errors.New("store: lifecycle policy conflict")
 
-// errPrefixNotClean is the cause of a store.ErrInvalidName for a repository
-// prefix that a server could store under another name.
-var errPrefixNotClean = errors.New("the repository prefix is not in its clean form")
-
 // Policy is a lifecycle policy of a server.
 type Policy struct {
 	// ID names the policy on the server.
@@ -110,17 +106,13 @@ func (c conflicts) Error() string { return strings.Join(c, ", ") }
 // are still kept. If the policies cannot be listed it fails too.
 //
 // The policies are checked against the prefix the repository's layout uses,
-// which has no more than one slash at its end. A repoPrefix with a leading
-// slash or with an empty, "." or ".." element inside fails with
-// store.ErrInvalidName: a server may store its objects under the clean form,
-// where a policy on them would not be seen.
+// which has no more than one slash at its end. A server may store a name as it
+// is written or in its clean form, with no leading slash and no empty, "." or
+// ".." element, and the listing does not say which. So the prefix as written
+// and its clean form are both checked, and a policy on either is a conflict.
 func Check(ctx context.Context, l Lister, repoPrefix string) error {
 	const op = "check policies"
 	root := repo.NewLayout(repoPrefix).Prefix()
-	if cleanPrefix(root) != root {
-		return &store.Error{Op: op, Name: repoPrefix, Err: store.ErrInvalidName,
-			Cause: fmt.Errorf("%w, use %q", errPrefixNotClean, cleanPrefix(repoPrefix))}
-	}
 	policies, err := l.Policies(ctx)
 	if err != nil {
 		return fmt.Errorf("the lifecycle policies of the server could not be read: %w", err)
@@ -130,7 +122,7 @@ func Check(ctx context.Context, l Lister, repoPrefix string) error {
 		if p.Action != ActionDelete && p.Action != ActionArchive {
 			continue
 		}
-		if overlap(root, p.Prefix) || overlap(root, cleanPrefix(p.Prefix)) {
+		if covers(p.Prefix, root) {
 			found = append(found, fmt.Sprintf("policy %q (action %s, prefix %q)", p.ID, p.Action, p.Prefix))
 		}
 	}
@@ -138,6 +130,17 @@ func Check(ctx context.Context, l Lister, repoPrefix string) error {
 		return nil
 	}
 	return &store.Error{Op: op, Name: cmp.Or(root, "/"), Err: ErrConflict, Cause: found}
+}
+
+// covers reports whether a policy on prefix can select objects under root, with
+// each taken as it is written and in its clean form.
+func covers(prefix, root string) bool {
+	for _, r := range []string{root, cleanPrefix(root)} {
+		if overlap(r, prefix) || overlap(r, cleanPrefix(prefix)) {
+			return true
+		}
+	}
+	return false
 }
 
 // overlap reports whether one of two prefixes selects names the other selects.

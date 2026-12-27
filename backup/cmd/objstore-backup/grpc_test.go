@@ -247,6 +247,48 @@ func TestGRPCPolicies(t *testing.T) {
 	}
 }
 
+// TestGRPCUncleanRepository runs the guarded commands on a repository whose
+// prefix a server could store under another name. This server keeps it as it
+// is written, so the commands must read it there.
+func TestGRPCUncleanRepository(t *testing.T) {
+	t.Parallel()
+	srv, addr := serveGRPC(t)
+	h := newHarness(t)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	cfg := h.file("service.json", fmt.Sprintf(`{
+  "connection": {"address": %q}, "repo": "hosts/./a", "passphrase_file": %q, "sources": [%q],
+  "schedule": {"every": "1h"}
+}`, addr, h.pass, src), 0o600)
+	repo := []string{"--repo", "hosts/./a", "--passphrase-file", h.pass}
+	run := func(want int, args ...string) string {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		e := &env{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, open: openSDK}
+		if code := runWith(context.Background(), e, args); code != want {
+			t.Errorf("%s = %d, want %d: %s", args[0], code, want, stderr.String())
+		}
+		return stderr.String()
+	}
+	guarded := func(want int) string {
+		t.Helper()
+		return run(want, "service", "--config", cfg, "--check") +
+			run(want, append([]string{"verify", "--address", addr}, repo...)...) +
+			run(want, append([]string{"prune", "--prune-address", addr, "--keep-last", "1"}, repo...)...)
+	}
+	run(exitOK, append([]string{"init", "--address", addr}, repo...)...)
+	run(exitOK, append([]string{"backup", "--address", addr, src}, repo...)...)
+	guarded(exitOK)
+	for _, name := range srv.names() {
+		if !strings.HasPrefix(name, "hosts/./a/") {
+			t.Errorf("object %q is not under the prefix as it is written", name)
+		}
+	}
+	srv.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire", Prefix: "hosts/a/", Action: "delete"})
+	if out := guarded(exitFailure); strings.Count(out, `policy "expire" (action delete`) != 3 {
+		t.Errorf("want three commands to name the policy: %s", out)
+	}
+}
+
 // TestGRPCVerifyStuckListing has a server that cannot finish listing the
 // snapshots: the scheduled verify must fail, and not report the part it saw.
 func TestGRPCVerifyStuckListing(t *testing.T) {
