@@ -486,9 +486,12 @@ func (a *Azure) RemovePolicy(id string) error {
 
 	// Get existing management policy
 	existing, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
-	if err != nil {
+	if isPolicyNotFound(err) {
 		// If policy doesn't exist, nothing to remove
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read management policy: %w", err)
 	}
 
 	if existing.ManagementPolicy.Properties == nil || existing.ManagementPolicy.Properties.Policy == nil || existing.ManagementPolicy.Properties.Policy.Rules == nil {
