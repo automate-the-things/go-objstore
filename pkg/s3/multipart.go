@@ -21,7 +21,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/url"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
@@ -449,6 +451,12 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, rs io.Read
 // object is copied part by part with UploadPartCopy.
 const maxCopyObjectSize = int64(5) << 30
 
+// Codes of a store that does not implement object annotations.
+const (
+	codeNotImplemented   = "NotImplemented"
+	codeMethodNotAllowed = "MethodNotAllowed"
+)
+
 // errNoSourceETag is the error for a multipart copy of an object whose ETag is
 // not known: a write in the meantime could not be detected.
 var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the source object")
@@ -462,6 +470,12 @@ var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the sourc
 // sent and errNoSourceETag is returned. Any failure after the upload is
 // created, a refused completion (412 or 409) included, aborts it, bounded by
 // the abort timeout.
+//
+// The object's tags are read first and carried by the upload. An upload cannot
+// carry annotations, so an object that has any is refused with an error that
+// wraps common.ErrNotSupported. A failure to read either stops the copy before
+// the upload is created. A tag or annotation change does not change the ETag,
+// so one made while the copy runs is not detected and is lost.
 func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int64, etag *string) error {
 	key := aws.ToString(in.Key)
 	if aws.ToString(etag) == "" {
@@ -471,6 +485,13 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 	if err != nil {
 		return err
 	}
+	tagging, err := s.objectTagging(ctx, in.Bucket, in.Key)
+	if err != nil {
+		return err
+	}
+	if err := s.refuseAnnotations(ctx, in.Bucket, in.Key); err != nil {
+		return err
+	}
 	out, err := s.svc.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{
 		Bucket:          in.Bucket,
 		Key:             in.Key,
@@ -478,6 +499,7 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 		ContentEncoding: in.ContentEncoding,
 		Metadata:        in.Metadata,
 		StorageClass:    in.StorageClass,
+		Tagging:         tagging,
 	})
 	if err != nil {
 		return objectError(err, key)
@@ -525,6 +547,54 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 		return fail(uploadError(err, aws.ToString(id)))
 	}
 	return nil
+}
+
+// objectTagging returns the tags of an object in the URL query form that
+// CreateMultipartUpload takes, or nil when it has none.
+func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, error) {
+	out, err := s.svc.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key})
+	if err != nil {
+		return nil, fmt.Errorf("s3: read the object tags: %w", objectError(err, aws.ToString(key)))
+	}
+	if out == nil || len(out.TagSet) == 0 {
+		return nil, nil
+	}
+	tags := make(url.Values, len(out.TagSet))
+	for _, tag := range out.TagSet {
+		tags.Set(aws.ToString(tag.Key), aws.ToString(tag.Value))
+	}
+	// Encode writes a space as "+" and a literal plus as %2B; %20 is a space
+	// to every decoder.
+	return aws.String(strings.ReplaceAll(tags.Encode(), "+", "%20")), nil
+}
+
+// refuseAnnotations returns an error that wraps common.ErrNotSupported when the
+// object has annotations, which a multipart copy would drop. A store that does
+// not implement annotations has none.
+func (s *S3) refuseAnnotations(ctx context.Context, bucket, key *string) error {
+	in := &s3.ListObjectAnnotationsInput{Bucket: bucket, Key: key}
+	for {
+		out, err := s.svc.ListObjectAnnotations(ctx, in)
+		switch awsCode(err) {
+		case codeNotImplemented, codeMethodNotAllowed:
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("s3: list the object annotations: %w", objectError(err, aws.ToString(key)))
+		}
+		if out == nil {
+			return nil
+		}
+		if len(out.Annotations) > 0 {
+			return fmt.Errorf("%w: %s has annotations and is over 5 GiB, and a multipart copy cannot keep them",
+				common.ErrNotSupported, aws.ToString(key))
+		}
+		// A page may be empty and still name a next one.
+		if aws.ToString(out.NextContinuationToken) == "" {
+			return nil
+		}
+		in.ContinuationToken = out.NextContinuationToken
+	}
 }
 
 func (s *S3) expiry() time.Duration {
