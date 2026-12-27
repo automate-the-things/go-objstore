@@ -276,6 +276,24 @@ func TestDecompressMemory(t *testing.T) {
 	text := repeatedText(64 << 10)
 	// A header that states 200 MiB before one raw block of one byte.
 	liar := append(binary.LittleEndian.AppendUint32([]byte{0x28, 0xb5, 0x2f, 0xfd, 0xa0}, 200<<20), 9, 0, 0, 'x')
+	// Frames of 16 KiB that state 255 MiB, just below the limit: they have the
+	// length, or the number of blocks, that such a content can need.
+	stated := func(blocks ...[]byte) []byte {
+		head := binary.LittleEndian.AppendUint32([]byte{0x28, 0xb5, 0x2f, 0xfd, 0xa0}, 255<<20)
+		return append(head, bytes.Join(blocks, nil)...)
+	}
+	const long = 16 << 10
+	block := func(kind, last int, data []byte) []byte {
+		v := len(data)<<3 | kind<<1 | last
+		return append([]byte{byte(v), byte(v >> 8), byte(v >> 16)}, data...)
+	}
+	const raw, compressed = 0, 2
+	oneBlock := stated(block(raw, 1, make([]byte, long)))
+	// Compressed blocks without a literal and without a sequence.
+	empty := bytes.Repeat(block(compressed, 0, []byte{0, 0}), long/5)
+	emptyBlocks := stated(empty, block(raw, 1, nil))
+	// A sequence is announced, but its bits are missing.
+	badBlocks := stated(bytes.Repeat(block(compressed, 0, []byte{0, 1, 0}), long/6), block(raw, 1, nil))
 	for name, tc := range map[string]struct {
 		payload []byte
 		want    int
@@ -284,6 +302,11 @@ func TestDecompressMemory(t *testing.T) {
 		"no content size":                 {streamedFrame(t, text), len(text), nil},
 		"false content size":              {liar, 0, ErrMalformed},
 		"false content size, second":      {append(frame(t, text), liar...), 0, ErrMalformed},
+		"false size, one long block":      {oneBlock, 0, ErrMalformed},
+		"false size, second frame":        {append(frame(t, text), oneBlock...), 0, ErrMalformed},
+		"false size, empty blocks":        {emptyBlocks, 0, ErrMalformed},
+		"false size, bad blocks":          {badBlocks, 0, ErrMalformed},
+		"false size, cut frame":           {stated(empty), 0, ErrMalformed},
 		"small frames, no size":           {bytes.Repeat(streamedFrame(t, text[:100]), 100), 100 * 100, nil},
 		"small frames after an empty one": {append(frame(t, nil), frame(t, text)...), len(text), nil},
 	} {
@@ -299,6 +322,42 @@ func TestDecompressMemory(t *testing.T) {
 				t.Fatalf("%d bytes allocated for a payload of %d, want at most %d", used, len(tc.payload), most)
 			}
 		})
+	}
+}
+
+// TestDecompressHighRatio opens frames whose content is far longer than they
+// are, and refuses the same frames with another content size.
+func TestDecompressHighRatio(t *testing.T) {
+	dec := testCodec(t).dec
+	text := repeatedText(20 << 20)
+	// The first is a single segment, and the second states a window.
+	short, long := frame(t, text[:5<<20]), frame(t, text)
+	for name, tc := range map[string]struct{ payload, want []byte }{
+		"single segment": {short, text[:5<<20]},
+		"with a window":  {long, text},
+		"two frames":     {slices.Concat(short, long), slices.Concat(text[:5<<20], text)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := decodeZstd("open", dec, tc.payload)
+			if err != nil || !bytes.Equal(got, tc.want) {
+				t.Fatalf("got %d bytes, error %v; want the %d bytes written", len(got), err, len(tc.want))
+			}
+		})
+	}
+	for name, payload := range map[string][]byte{"single segment": short, "with a window": long} {
+		var h zstd.Header
+		if err := h.Decode(payload); err != nil || len(payload) > int(h.FrameContentSize/256) || h.SingleSegment != (name == "single segment") {
+			t.Fatalf("%s: %d bytes with header %+v, %v", name, len(payload), h, err)
+		}
+		for _, size := range []uint64{h.FrameContentSize - 1, h.FrameContentSize + 1, 2 * h.FrameContentSize, 2 << 20} {
+			liar := bytes.Clone(payload)
+			binary.LittleEndian.PutUint32(liar[h.HeaderSize-4:], uint32(size))
+			got, err := decodeZstd("open", dec, liar)
+			assertTyped(t, err, ErrMalformed)
+			if got != nil {
+				t.Fatalf("%s: %d bytes returned with the error", name, len(got))
+			}
+		}
 	}
 }
 
