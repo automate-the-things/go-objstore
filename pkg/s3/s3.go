@@ -368,12 +368,8 @@ func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
 		}
 
 		policy := common.LifecyclePolicy{
-			ID: *rule.ID,
-		}
-
-		// Extract prefix from filter
-		if rule.Filter != nil && rule.Filter.Prefix != nil {
-			policy.Prefix = *rule.Filter.Prefix
+			ID:     *rule.ID,
+			Prefix: rulePrefix(rule),
 		}
 
 		// Determine action and retention based on rule configuration
@@ -393,6 +389,24 @@ func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
 	}
 
 	return policies, nil
+}
+
+// rulePrefix returns the prefix of a rule from its filter, from the And part
+// of the filter, or from the older field of the rule itself. The And part
+// counts only if it has no condition besides the prefix.
+func rulePrefix(rule *s3.LifecycleRule) string {
+	filter := rule.Filter
+	switch {
+	case filter == nil:
+		return aws.StringValue(rule.Prefix)
+	case filter.Prefix != nil:
+		return *filter.Prefix
+	case filter.And != nil && len(filter.And.Tags) == 0 &&
+		filter.And.ObjectSizeGreaterThan == nil && filter.And.ObjectSizeLessThan == nil:
+		return aws.StringValue(filter.And.Prefix)
+	default:
+		return ""
+	}
 }
 
 // isNoSuchLifecycleConfiguration checks if the error indicates no lifecycle configuration exists.
