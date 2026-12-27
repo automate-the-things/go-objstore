@@ -64,7 +64,7 @@ Returns the string `go-objstore v0.1.0`. It does not follow the release version.
 char* ObjstoreGetLastError(void);
 ```
 
-Returns the last error message as a string, or NULL if no error occurred. The returned string must be freed using `ObjstoreFreeString()`.
+Returns the error message of the most recent call, or NULL if that call succeeded: a success clears the message. The returned string must be freed using `ObjstoreFreeString()`.
 
 ### Storage Operations
 
@@ -122,7 +122,7 @@ Stores data in the storage backend. Returns 0 on success, -1 on error.
 Parameters:
 - `handle`: Storage handle from ObjstoreNewStorage
 - `key`: Object key/path
-- `data`: Binary data to store
+- `data`: Binary data to store. `NULL` is valid only with a `dataLen` of 0; with a larger length the process aborts
 - `dataLen`: Length of data in bytes
 
 #### Get Data
@@ -136,7 +136,7 @@ Retrieves data from the storage backend. Returns the number of bytes read on suc
 Parameters:
 - `handle`: Storage handle
 - `key`: Object key/path
-- `buffer`: Buffer to store retrieved data
+- `buffer`: Buffer to store retrieved data. `NULL` is valid only with a `bufferSize` of 0
 - `bufferSize`: Size of the buffer
 
 Note: If the buffer is too small, the function returns -1 and the error `buffer too small: need N bytes, have M`. The buffer is never NUL-terminated.
@@ -147,7 +147,7 @@ Note: If the buffer is too small, the function returns -1 and the error `buffer 
 int ObjstoreDelete(int handle, char* key);
 ```
 
-Deletes an object from the storage backend. Returns 0 on success, -1 on error.
+Deletes an object from the storage backend. Returns 0 on success, -1 on error. A missing key is an error, except on `s3`, which reports success.
 
 Parameters:
 - `handle`: Storage handle
@@ -189,7 +189,7 @@ int handle = ObjstoreNewStorage("local", keys, values, 1);
 ### Amazon S3
 
 Settings:
-- `region`: AWS region (required unless the AWS environment sets it)
+- `region`: AWS region (required unless `AWS_REGION` is set)
 - `bucket`: S3 bucket name (required)
 - `endpoint`: Custom endpoint URL (optional, for S3-compatible services)
 - `forcePathStyle`: "true" for path-style requests (optional, default off, read only with `endpoint`)
@@ -281,7 +281,7 @@ To verify there are no memory leaks:
 make valgrind
 ```
 
-This runs the test program under valgrind with full leak checking enabled. It needs `valgrind` on the `PATH`.
+This runs the test program under valgrind with full leak checking enabled. It needs `valgrind` on the `PATH`. A leak does not make the target fail: read the leak summary in the output.
 
 ## Troubleshooting
 
@@ -308,7 +308,7 @@ make
 
 ### Runtime Errors
 
-Check error messages using `ObjstoreGetLastError()` - it returns the message of the last failed call. The [API reference](../../docs/c-client/README.md#objstoregetlasterror) lists the messages.
+Check error messages using `ObjstoreGetLastError()` - it returns the message of the most recent call, so read it before the next call. The [API reference](../../docs/c-client/README.md#objstoregetlasterror) lists the common messages.
 
 ## License
 
