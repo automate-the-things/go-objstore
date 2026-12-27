@@ -120,7 +120,7 @@ local.AddPolicy(policy)
 // After process restart, the policy will be automatically reloaded
 ```
 
-**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again before each delete or archive, so a policy removed during a long pass stops acting. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place. A reader takes the same lock for the moment of the read, so it never sees a change whose save then fails; a process that may not create the lock file, as in a read-only directory, reads without it. Other platforms have no such lock.
+**Changes by another process**: the policy file is the only copy of the policies. The manager reads it on every call, so a running server follows a policy that the CLI or another server adds, changes or removes, without a restart. A pass looks the policy up again before each delete or archive, so a policy removed during a long pass stops acting. Without a policy file there are no policies; with one that cannot be read or parsed every call returns an error, and a pass logs the error and acts on no object. On Unix, two processes that change the file at the same moment take turns through a lock on `.tmp-<policy file name>.lock` beside it; that name is reserved, and the file stays in place until `DeleteBucket` removes the bucket it is in. A reader takes the same lock for the moment of the read, so it never sees a change whose save then fails; a process that may not create the lock file, as in a read-only directory, reads without it to show the policies. No pass deletes or archives by such a read: the scheduled pass logs the error and does nothing, and `ApplyPolicies` returns it at the first object that is due. Other platforms have no such lock.
 
 `ApplyPolicies` makes the same check before each action on a local backend. On other backends, and on a store wrapped for client-side encryption, it uses the policies it read at the start of the pass.
 
@@ -282,27 +282,27 @@ What follows from this:
 - The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - An object of the client-side encryption has the ID of its key in its metadata. A destination that cannot store metadata and give it back would lose that ID. A pass does not copy such an object to it, and the object stays. The other objects of the policy are archived. The scheduled pass logs one warning for each such policy.
 - The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
-- The destination must not be the store itself.
+- The destination must not be the store itself. A pass and a direct `Archive` refuse a destination that is the same store or another `local` store on the same directory, and the objects stay. The scheduled pass leaves the policy out and logs one warning. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
 - The destination holds one copy for a key of a store below its prefix: the last revision archived.
 
-A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock it copies without it.
+A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock, or when the process may only read the store directory, it copies without it.
 
 ### Several processes on one directory
 
-Several processes, such as servers and the CLI, may use one `local` directory. A store lock keeps a pass in one process from deleting an object that another process has just replaced. A second lock, the archive lock, lets one archive run at a time. This needs:
+Several processes, such as servers and the CLI, may use one `local` directory. A store lock keeps a pass in one process from deleting an object that another process has just replaced. A second lock, the archive lock, lets one archive run at a time. An object is a data file and a metadata file, and the publication locks order the writers of one object: a put, a multipart upload, a metadata update and a delete each change both files before the next one starts. So the metadata always belongs to the data beside it. This needs:
 
-- a release with both locks in every process;
+- a release with all these locks in every process;
 - the same user for every process, because only the owner can open the lock files;
 - one host, or a file system that carries `flock` locks between hosts.
 
-The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The archive ID file, `.tmp-objstore-archive-id`, is beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
+The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The publication lock files are `.tmp-objstore-publish-00.lock` to `.tmp-objstore-publish-15.lock`. A hash of the key selects one of them, so writers of different keys seldom wait for each other. The archive ID file, `.tmp-objstore-archive-id`, is beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
 
-A put or a pass waits up to ten seconds for the store lock. After that a put fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
+A put, a metadata update, a delete or a pass waits up to ten seconds for the store lock, and the first three as long again for the publication lock. After that such a call fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
 
 An archive waits up to ten seconds for the archive lock. After that `ApplyPolicies` stops with `common.ErrUnavailable`. The scheduled pass logs one error, archives nothing more in that pass and goes on with the `delete` policies. The next pass tries again.
 
-The locks exist on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Puts work there without the lock.
+The locks exist on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Puts, metadata updates and deletes work there without the locks. Two processes that write one key there at the same moment can leave the data of one beside the metadata of the other, so use one process for each directory.
 
 ### Backup repositories
 

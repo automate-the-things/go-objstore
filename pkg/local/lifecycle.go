@@ -227,9 +227,10 @@ func (l *Local) logUnknownAge(key string, err error) {
 // same when the store's archive ID cannot be read or made.
 //
 // An archive policy without a destination, or with one that cannot be read
-// back, is left out of the pass with one warning and its objects stay. Without
-// a destination there is nowhere to copy them. Without the read back they could
-// never be removed, so every pass would copy them again.
+// back, or whose destination is this store, is left out of the pass with one
+// warning and its objects stay. Without a destination there is nowhere to copy
+// them. Without the read back they could never be removed, so every pass would
+// copy them again.
 //
 // An encrypted object is not copied to a destination that cannot keep the ID of
 // its key. The pass logs that once for a policy, at the first such object, and
@@ -245,7 +246,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 	if err != nil {
 		return
 	}
-	policies, err := manager.GetPolicies()
+	policies, err := common.PoliciesToEnforce(manager)
 	if err != nil {
 		l.logLifecycle(slog.LevelError, "lifecycle: reading policies failed", err)
 		return
@@ -259,7 +260,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 			err := errNoArchiveDestination
 			if policy.Destination != nil {
-				_, err = readBackOf(policy.Destination)
+				_, err = l.archiveReadBackOf(policy.Destination)
 			}
 			if err != nil {
 				l.logNoReadBack(policy.ID, err)
@@ -321,7 +322,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			l.logLifecycle(slog.LevelError, "lifecycle: expired objects kept, the store lock was not obtained", unlocked.err,
 				adapters.Field{Key: fieldKey, Value: unlocked.key})
 			return
-		case errors.As(err, &noReadBack), errors.Is(err, errNoArchiveDestination):
+		case errors.As(err, &noReadBack), errors.Is(err, errNoArchiveDestination), errors.Is(err, errArchiveToSelf):
 			// The policy got this destination, or lost its own, after the
 			// pass began.
 			l.logNoReadBack(policy.ID, err)
@@ -412,7 +413,8 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 	var noReadBack *noReadBackError
 	var unreadable *sidecarError
 	switch {
-	case errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchivePrefix), errors.Is(err, errArchiveMetadata):
+	case errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchiveToSelf),
+		errors.Is(err, errArchivePrefix), errors.Is(err, errArchiveMetadata):
 		return err
 	case errors.As(err, &unreadable):
 		l.logUnknownAge(key, err)
@@ -444,6 +446,53 @@ func (e *noReadBackError) Error() string {
 		common.ErrNotSupported, e.destination)
 }
 func (e *noReadBackError) Unwrap() error { return common.ErrNotSupported }
+
+// errArchiveToSelf reports an archive destination that is the store itself. The
+// copy would stay in the store and come due again there.
+var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itself", common.ErrNotSupported)
+
+// checkArchiveToSelf returns errArchiveToSelf when destination is this store,
+// or another Local on the same directory.
+func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
+	other, ok := destination.(*Local)
+	if !ok {
+		return nil
+	}
+	if other == l {
+		return errArchiveToSelf
+	}
+	own, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	theirs, err := other.fsRoot()
+	if err != nil {
+		// Without a directory it is not this store; the copy to it fails.
+		return nil
+	}
+	ownDir, err := own.Stat(".")
+	if err != nil {
+		return err
+	}
+	theirDir, err := theirs.Stat(".")
+	if err != nil {
+		return err
+	}
+	if os.SameFile(ownDir, theirDir) {
+		return errArchiveToSelf
+	}
+	return nil
+}
+
+// archiveReadBackOf returns the read side of destination for an archive that
+// removes the source. The error is a noReadBackError or errArchiveToSelf when
+// no object may be archived to destination.
+func (l *Local) archiveReadBackOf(destination common.Archiver) (archiveReadBack, error) {
+	if err := l.checkArchiveToSelf(destination); err != nil {
+		return nil, err
+	}
+	return readBackOf(destination)
+}
 
 // readBackOf returns the read side of destination, or a noReadBackError.
 func readBackOf(destination common.Archiver) (archiveReadBack, error) {
@@ -500,7 +549,7 @@ func archivedMetadata(metadata *common.Metadata) *common.Metadata {
 var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destination", common.ErrNotSupported)
 
 // logNoReadBack reports an archive policy the pass leaves out, because it has
-// no destination or one that cannot be read back.
+// no destination, one that cannot be read back, or the store itself.
 func (l *Local) logNoReadBack(policyID string, err error) {
 	l.logLifecycle(slog.LevelWarn, "lifecycle: archive policy left out, its objects stay in the store", err,
 		adapters.Field{Key: "policy_id", Value: policyID})
@@ -550,8 +599,8 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // only objects without an encryption key ID, since that ID is needed to
 // decrypt the copy. It returns an error that wraps common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
-// destination cannot be read back or the platform has no store lock; nothing
-// is copied then. After any error the object stays.
+// destination cannot be read back or is this store, or the platform has no
+// store lock; nothing is copied then. After any error the object stays.
 //
 // While the destination works only the archive lock is held, which keeps other
 // archives of the store waiting and nothing else. When another archive keeps
@@ -657,7 +706,7 @@ func (l *Local) makeArchiveID(root *os.Root) (string, error) {
 // publish by rename, so the open file is the judged revision whatever is
 // written to key meanwhile.
 func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Time, destination common.Archiver) error {
-	readBack, err := readBackOf(destination)
+	readBack, err := l.archiveReadBackOf(destination)
 	if err != nil {
 		return err
 	}

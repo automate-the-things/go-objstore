@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -113,9 +114,10 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 }
 
 // DeleteBucket removes an empty bucket. A bucket that holds objects or
-// uploads in progress is not empty. One whose store lock or archive lock is
-// held, because an object is being published, expired or archived, is in use:
-// the error wraps common.ErrUnavailable.
+// uploads in progress, or for which lifecycle policies were saved, is not empty.
+// One whose store lock, archive lock or policy file lock is held, because an
+// object is being published, expired or archived or the policies are being read
+// or saved, is in use: the error wraps common.ErrUnavailable.
 func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	if err := common.ValidateBucketName(name); err != nil {
 		return err
@@ -138,9 +140,15 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	// uploads are gone, are left behind empty. Only those go: os.Remove
 	// refuses a directory that still holds an object, a sidecar or an upload.
 	removeEmptyDirs(dir, name)
-	if err := removeStoreLock(dir, name); err != nil {
+	policyLocks, err := b.policyLocks()
+	if err != nil {
 		return err
 	}
+	if err := removeStoreLock(dir, name, policyLocks); err != nil {
+		return err
+	}
+	// The lock file of a policy file with a name of its own had a directory.
+	removeEmptyDirs(dir, name)
 	if err := dir.Remove(name); err != nil {
 		if entries, rerr := fs.ReadDir(dir.FS(), name); rerr == nil && len(entries) > 0 {
 			return fmt.Errorf("%w: %s", common.ErrBucketNotEmpty, name)
@@ -148,6 +156,21 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 		return err
 	}
 	return nil
+}
+
+// policyLocks returns the names, in a bucket, of the lock files the policy
+// managers of its stores leave there: the one of the default policy file, and
+// the one of the file these settings name.
+func (b *Buckets) policyLocks() ([]string, error) {
+	names := []string{common.PolicyLockName(common.LifecyclePolicyFile)}
+	policyFile, err := common.PolicyFileName(b.settings["lifecyclePolicyFile"])
+	if err != nil {
+		return nil, err
+	}
+	if name := common.PolicyLockName(policyFile); !slices.Contains(names, name) {
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 // removeEmptyDirs removes the directories below dir that hold nothing, deepest

@@ -163,7 +163,7 @@ func newBackend(
 		}
 	}
 
-	storage, err := factory.NewStorage(backendType, withoutLifecycle(settings), creds)
+	storage, err := factory.NewStorage(backendType, withoutLifecycleWorker(settings), creds)
 	if destroyErr := destroyCredentials(creds); destroyErr != nil && err == nil {
 		err = destroyErr
 	}
@@ -173,14 +173,14 @@ func newBackend(
 	return storage, nil
 }
 
-// withoutLifecycle returns a copy of settings without the lifecycle settings.
-// A replication backend only copies objects: with runLifecycle it would start
-// a worker that nobody stops. The policy keeps its own map unchanged.
-func withoutLifecycle(settings map[string]string) map[string]string {
+// withoutLifecycleWorker returns a copy of settings that starts no scheduled
+// lifecycle pass: a replication backend only copies objects, and nobody would
+// stop that worker. The other lifecycle settings stay, so the backend still
+// refuses to open beside a policy file at its former place. The policy keeps
+// its own map unchanged.
+func withoutLifecycleWorker(settings map[string]string) map[string]string {
 	settings = maps.Clone(settings)
-	for _, name := range []string{"runLifecycle", "lifecycleManagerType", "lifecycleInterval", "lifecyclePolicyFile"} {
-		delete(settings, name)
-	}
+	delete(settings, "runLifecycle")
 	return settings
 }
 
