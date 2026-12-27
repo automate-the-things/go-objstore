@@ -25,15 +25,22 @@ import (
 // CommandFile is the command baseline's path from the repository root.
 const CommandFile = "api/surface/command.txt"
 
+// maxArguments is the largest number of positional arguments that is listed
+// by itself. It is more than any command takes.
+const maxArguments = 8
+
 // Commands returns the command tree under root, one sorted line per command,
-// alias, positional argument and flag:
+// alias, positional argument, accepted number of arguments and flag:
 //
 //	objstore/get command
+//	objstore/get accepts 1 arguments
 //	objstore/get.1 required-argument <key>
 //	objstore/get.--metadata flag bool = "false"
 //
 // A flag is listed at the command that defines it, and a persistent flag has
-// its own kind. Hidden and deprecated entries are listed too: scripts can use
+// its own kind. The positional arguments come from the usage text, and the
+// accepted numbers from the command's validator, which is what refuses a call.
+// Hidden and deprecated entries are listed too: scripts can use
 // them. The help flag, which cobra adds to every command, is not.
 func Commands(root *cobra.Command) []string {
 	// cobra adds these when the command runs.
@@ -45,6 +52,16 @@ func Commands(root *cobra.Command) []string {
 	return slices.Compact(lines)
 }
 
+// acceptsArguments reports whether the command runs with n positional
+// arguments.
+func acceptsArguments(cmd *cobra.Command, n int) bool {
+	argument := "x"
+	if len(cmd.ValidArgs) > 0 {
+		argument, _, _ = strings.Cut(cmd.ValidArgs[0], "\t") // a description follows
+	}
+	return cmd.ValidateArgs(slices.Repeat([]string{argument}, n)) == nil
+}
+
 func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 	name := parent + cmd.Name()
 	add := func(format string, args ...any) {
@@ -53,6 +70,14 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 	add(" command")
 	if cmd.Runnable() {
 		add(" runs")
+		for n := range maxArguments + 1 {
+			if acceptsArguments(cmd, n) {
+				add(" accepts %d arguments", n)
+			}
+		}
+		if acceptsArguments(cmd, maxArguments+1) {
+			add(" accepts more arguments")
+		}
 	}
 	for _, alias := range cmd.Aliases {
 		add(" alias %s", alias)

@@ -86,7 +86,7 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | Source of the gRPC contract, `api/proto/objstore.proto` | `objstore.proto.sha256` | `TestProto` in `internal/surface` |
 | MCP tools: names, arguments, types, allowed values | `mcp-tools.txt` | `TestMCPTools` in `internal/surface` |
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
-| `objstore` command: commands, arguments, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
+| `objstore` command: commands, arguments and how many each command accepts, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
 
 `TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. After an intended change, write them again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. This also works under the freeze, so review must refuse an incompatible change of these files.
 
@@ -98,7 +98,7 @@ Under the freeze a guard also compares the code with the baseline at the merge b
 
 Before the freeze a guard reads only `VERSION` at that merge base, to refuse a change that moves a frozen version back to an alpha. A tree without `origin/main`, such as a source archive or a clone of one commit, skips this check.
 
-After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test.
+After a change of `api/proto/objstore.proto`, run `scripts/generate-proto.sh` and then `make surface-update`. The target uses `protoc` to check that the generated code has the contract of the source, and records the source's checksum. A source with another checksum fails the test. The test also fails when the generated server (`objstore_grpc.pb.go`) does not register exactly the RPCs, with their stream modes, that the generated contract (`objstore.pb.go`) has.
 
 A struct that `==` accepts has a second line, `comparable`. An unexported field that ends this is an incompatible change. A struct whose fields are all exported has the line `field-order`, because another package can write it without field names: two fields of the same type that change places would exchange their values with no error. Under the freeze the fields keep their order. A new field can go anywhere, because a literal without field names then stops compiling. In `api/proto` a method added to a generated interface is an addition, because every new RPC adds one.
 
