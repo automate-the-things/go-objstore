@@ -48,16 +48,18 @@ var refusedPutHeaders = []string{
 
 // servedPutHeaders are the headers with the prefix of S3 that a put
 // understands. Any other one is refused, since ignoring it would store the
-// object in a way the client did not ask for.
+// object in a way the client did not ask for. Metadata and checksums have
+// checks of their own.
 var servedPutHeaders = []string{
 	"X-Amz-Content-Sha256", "X-Amz-Date", "X-Amz-Decoded-Content-Length", "X-Amz-User-Agent",
-	storageClassHeader,
+	storageClassHeader, checksumAlgorithmHeader, trailerHeader,
 }
 
 func checkPutHeaders(header http.Header) error {
 	for name, values := range header {
 		if slices.Contains(refusedPutHeaders, name) || strings.HasPrefix(name, amzPrefix) &&
-			!strings.HasPrefix(name, metaPrefix) && !slices.Contains(servedPutHeaders, name) {
+			!strings.HasPrefix(name, metaPrefix) && !strings.HasPrefix(name, checksumPrefix) &&
+			!slices.Contains(servedPutHeaders, name) {
 			return errNotImplemented
 		}
 		if name == storageClassHeader && slices.ContainsFunc(values, func(v string) bool { return v != storageClass }) {
@@ -121,6 +123,10 @@ func (h *Handler) putObject(req *request) error {
 	if err != nil {
 		return err
 	}
+	sum, err := parseChecksum(req)
+	if err != nil {
+		return err
+	}
 	switch {
 	case req.length < 0:
 		return errMissingContentLength
@@ -129,7 +135,7 @@ func (h *Handler) putObject(req *request) error {
 	}
 	return h.withStore(req, func(store common.Storage) error {
 		ctx := req.r.Context()
-		body := &putBody{src: &contextReader{ctx, req.body}, left: req.length}
+		body := &putBody{src: &contextReader{ctx, req.body}, left: req.length, sum: sum}
 		err := store.PutWithMetadata(ctx, req.key, body, md)
 		if body.err != nil && !errors.Is(body.err, io.EOF) {
 			// The cause, whatever the store made of it.
@@ -143,6 +149,9 @@ func (h *Handler) putObject(req *request) error {
 		}
 		if etag := h.putETag(ctx, store, req, md); etag != "" {
 			req.w.Header().Set("ETag", `"`+etag+`"`)
+		}
+		if sum != nil {
+			req.w.Header().Set(sum.name, sum.value())
 		}
 		req.w.WriteHeader(http.StatusOK)
 		return nil
@@ -173,8 +182,9 @@ func (h *Handler) putETag(ctx context.Context, store common.Storage, req *reques
 // a store that stops at the stated length still sees the failure.
 type putBody struct {
 	src  io.Reader
-	left int64 // bytes of the stated length not read yet
-	err  error // how the body ended
+	left int64     // bytes of the stated length not read yet
+	sum  *checksum // nil when the request states none
+	err  error     // how the body ended
 }
 
 // Read implements io.Reader.
@@ -187,6 +197,9 @@ func (b *putBody) Read(p []byte) (int, error) {
 	}
 	n, err := b.src.Read(p)
 	b.left -= int64(n)
+	if b.sum != nil {
+		b.sum.sum.Write(p[:n])
+	}
 	for b.left == 0 && err == nil {
 		// Only the end of the payload tells whether it is verified.
 		var extra [1]byte
@@ -199,6 +212,10 @@ func (b *putBody) Read(p []byte) (int, error) {
 		err = errEntityTooLarge
 	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF) && b.left > 0:
 		err = sigv4.ErrIncompleteBody
+	case errors.Is(err, io.EOF) && b.sum != nil:
+		if bad := b.sum.verify(); bad != nil {
+			err = bad
+		}
 	}
 	b.err = err
 	if err != nil && !errors.Is(err, io.EOF) {
