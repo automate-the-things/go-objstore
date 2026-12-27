@@ -21,6 +21,8 @@ import (
 	"maps"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-objstore/internal/metamerge"
 )
 
 // Test error variables
@@ -905,6 +907,45 @@ func TestEncryptedStorage_UpdateMetadata_MissingObject(t *testing.T) {
 	err := storage.UpdateMetadata(context.Background(), "missing", &Metadata{ContentType: "text/plain"})
 	if !errors.Is(err, errTestNotFound) {
 		t.Errorf("UpdateMetadata on missing object: err = %v, want %v", err, errTestNotFound)
+	}
+}
+
+// mergingStorage merges metadata in one operation and has no separate update.
+type mergingStorage struct {
+	*mockUnderlyingStorage
+	merges int
+}
+
+func (m *mergingStorage) UpdateMetadata(context.Context, string, *Metadata) error {
+	return errors.New("the update is not one operation")
+}
+
+func (m *mergingStorage) merge(_ context.Context, key string, merge func(*Metadata) *Metadata) error {
+	m.merges++
+	m.metadata[key] = merge(m.metadata[key])
+	return nil
+}
+
+// A backend that merges metadata itself gets one operation, which keeps the key
+// ID of the stored metadata. One that only embeds it is read and updated.
+func TestEncryptedStorage_UpdateMetadata_MergingBackend(t *testing.T) {
+	metamerge.Register(func(m *mergingStorage) metamerge.Update[Metadata] { return m.merge })
+	ctx := context.Background()
+	merging := &mergingStorage{mockUnderlyingStorage: newMockUnderlyingStorage()}
+	embedding := struct{ *mergingStorage }{merging}
+	if err := NewEncryptedStorage(merging, newKeyedFactory("keyA")).Put("obj", strings.NewReader("secret")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	update := &Metadata{Custom: map[string]string{"owner": "alice", "encryption_key_id": "forged"}}
+	if err := NewEncryptedStorage(merging, newKeyedFactory("keyB")).UpdateMetadata(ctx, "obj", update); err != nil {
+		t.Fatalf("UpdateMetadata: %v", err)
+	}
+	want := map[string]string{"owner": "alice", "encryption_key_id": "keyA", "encryption_algorithm": "test-keyed"}
+	if got := merging.metadata["obj"].Custom; !maps.Equal(got, want) || merging.merges != 1 {
+		t.Errorf("custom metadata = %v after %d merges, want %v after one", got, merging.merges, want)
+	}
+	if err := NewEncryptedStorage(embedding, newKeyedFactory("keyB")).UpdateMetadata(ctx, "obj", update); err == nil || merging.merges != 1 {
+		t.Errorf("embedding backend: err = %v, merges = %d, want its own update", err, merging.merges)
 	}
 }
 
