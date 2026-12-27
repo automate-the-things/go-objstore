@@ -92,6 +92,8 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 
 After an intended change of the routes, run `make surface-update`. `TestOpenAPIMatchesRoutes` compares the served operations with the OpenAPI document, in both directions.
 
+`TestOpenAPI` in `internal/surface` records what the document promises inside those operations in `openapi.txt`: every parameter, request body, response, response header and schema property with its type, `enum` values and limits. Under the freeze it refuses a removed or changed line, a new parameter, body or request property that is required, and a response property that is no longer always there. Any change of an `enum` counts as incompatible. A schema keyword that the reader does not know fails the test.
+
 `TestCommandOutput` in `cmd/objstore` compares the JSON and the table output of the commands `list`, `exists`, `get` to a file, `get --metadata`, `policy list`, `config` and `health` with the files in `cmd/objstore/testdata/output`. In JSON a new field is an addition, and a field that is gone or has another value is an incompatible change. In a table a new line is an addition, and every other change is incompatible. After an intended change, write the files again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. The freeze applies to them as to every baseline.
 
 `baseline` in the list names the baseline of the other surfaces that have one.

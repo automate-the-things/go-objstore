@@ -1,0 +1,286 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package surface
+
+import (
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"slices"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// OpenAPIFile is the baseline of the OpenAPI schemas, from the repository root.
+const OpenAPIFile = "api/surface/openapi.txt"
+
+// openAPIDocument is the OpenAPI document, from the repository root.
+const openAPIDocument = "api/openapi/objstore.yaml"
+
+const schemaRef = "#/components/schemas/"
+
+var errOpenAPIForm = errors.New("the OpenAPI document has a form the guard does not know")
+
+// openAPIObject is a mapping of the document whose keys are all known.
+type openAPIObject map[string]yaml.Node
+
+// openAPIReader collects the lines of the baseline. The first form it does not
+// know stops it.
+type openAPIReader struct {
+	schemas map[string]yaml.Node
+	lines   []string
+	err     error
+}
+
+// OpenAPIGuard compares the parameters, request bodies and responses of the
+// OpenAPI document of the repository at root with OpenAPIFile. The routes have
+// their own guard, RESTGuard.
+func OpenAPIGuard(root string) (Guard, error) {
+	data, err := fs.ReadFile(os.DirFS(root), openAPIDocument)
+	if err != nil {
+		return Guard{}, fmt.Errorf("%s: %w", openAPIDocument, err)
+	}
+	lines, err := openAPILines(data)
+	if err != nil {
+		return Guard{}, fmt.Errorf("%s: %w", openAPIDocument, err)
+	}
+	return LineGuard("OpenAPI document", OpenAPIFile, lines), nil
+}
+
+// openAPILines lists what a client sends and reads, one line each:
+//
+//	/objects.get operation
+//	/objects.get.query:prefix parameter string
+//	/objects.get.responses.200.application/json.schema.objects property array
+//
+// A kind that starts with "required-" is what a client must send. In a response
+// a property that is always there has a second line, "present", so a property
+// that can be absent from then on is a removed line.
+func openAPILines(data []byte) ([]string, error) {
+	var doc struct {
+		Paths      map[string]openAPIObject `yaml:"paths"`
+		Components struct {
+			Schemas map[string]yaml.Node `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("%w: %w", errOpenAPIForm, err)
+	}
+	r := &openAPIReader{schemas: doc.Components.Schemas}
+	for path, item := range doc.Paths {
+		r.path(path, item)
+	}
+	if r.err == nil && len(r.lines) == 0 {
+		r.fail("it documents no operation")
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	slices.Sort(r.lines)
+	return slices.Compact(r.lines), nil
+}
+
+func (r *openAPIReader) fail(format string, args ...any) {
+	if r.err == nil {
+		r.err = fmt.Errorf("%w: %s", errOpenAPIForm, fmt.Sprintf(format, args...))
+	}
+}
+
+func (r *openAPIReader) add(symbol, kind, detail string) {
+	line := symbol + " " + kind
+	if detail != "" {
+		line += " " + detail
+	}
+	r.lines = append(r.lines, line)
+}
+
+func (r *openAPIReader) decode(at string, node yaml.Node, into any) {
+	if node.IsZero() {
+		return
+	}
+	if err := node.Decode(into); err != nil {
+		r.fail("%s: %v", at, err)
+	}
+}
+
+// object reads a mapping and refuses a key that is not in known.
+func (r *openAPIReader) object(at string, node yaml.Node, known ...string) openAPIObject {
+	var o openAPIObject
+	r.decode(at, node, &o)
+	r.check(at, o, known...)
+	return o
+}
+
+func (r *openAPIReader) check(at string, o openAPIObject, known ...string) {
+	for key := range o {
+		if !slices.Contains(known, key) {
+			r.fail("%s has the key %q", at, key)
+		}
+	}
+}
+
+func (r *openAPIReader) text(at string, node yaml.Node) string {
+	var s string
+	r.decode(at, node, &s)
+	return s
+}
+
+func (r *openAPIReader) flag(at string, node yaml.Node) bool {
+	var b bool
+	r.decode(at, node, &b)
+	return b
+}
+
+func (r *openAPIReader) path(path string, item openAPIObject) {
+	methods := []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+	r.check(path, item, append(methods, "parameters", "servers", "summary", "description")...)
+	for _, method := range methods {
+		node, ok := item[method]
+		if !ok {
+			continue
+		}
+		symbol := path + "." + method
+		op := r.object(symbol, node, "summary", "description", "operationId", "tags", "servers",
+			"parameters", "requestBody", "responses")
+		r.add(symbol, "operation", "")
+		r.parameters(symbol, item["parameters"])
+		r.parameters(symbol, op["parameters"])
+		if body, ok := op["requestBody"]; ok {
+			at := symbol + ".request"
+			o := r.object(at, body, "required", "description", "content")
+			r.add(at, requiredIf(r.flag(at, o["required"]), "body"), "")
+			r.content(at, o["content"], true)
+		}
+		r.responses(symbol, op["responses"])
+	}
+}
+
+func (r *openAPIReader) parameters(operation string, list yaml.Node) {
+	var nodes []yaml.Node
+	r.decode(operation, list, &nodes)
+	for _, node := range nodes {
+		o := r.object(operation, node, "name", "in", "required", "description", "schema", "example")
+		at := operation + "." + r.text(operation, o["in"]) + ":" + r.text(operation, o["name"])
+		schema := r.schema(at, o["schema"])
+		r.add(at, requiredIf(r.flag(at, o["required"]), "parameter"), r.describe(at, schema))
+	}
+}
+
+func (r *openAPIReader) responses(operation string, node yaml.Node) {
+	var responses openAPIObject
+	r.decode(operation, node, &responses)
+	for code, response := range responses {
+		at := operation + ".responses." + code
+		o := r.object(at, response, "description", "headers", "content")
+		r.add(at, "response", "")
+		var headers openAPIObject
+		r.decode(at, o["headers"], &headers)
+		for name, header := range headers {
+			h := r.object(at, header, "schema", "description", "required", "example")
+			symbol := at + ".header:" + name
+			r.add(symbol, "header", r.describe(symbol, r.schema(symbol, h["schema"])))
+		}
+		r.content(at, o["content"], false)
+	}
+}
+
+func (r *openAPIReader) content(at string, node yaml.Node, request bool) {
+	var media openAPIObject
+	r.decode(at, node, &media)
+	for name, m := range media {
+		symbol := at + "." + strings.ReplaceAll(name, ".", "_")
+		o := r.object(symbol, m, "schema", "example", "examples", "encoding")
+		r.add(symbol, "media", "")
+		if schema, ok := o["schema"]; ok {
+			r.walk(symbol+".schema", "schema", schema, request, nil)
+		}
+	}
+}
+
+// schema returns the keys of a schema.
+func (r *openAPIReader) schema(at string, node yaml.Node) openAPIObject {
+	return r.object(at, node, "$ref", "type", "format", "description", "properties", "required", "items",
+		"additionalProperties", "enum", "default", "example", "maximum", "minimum")
+}
+
+// describe writes what limits the values of a schema.
+func (r *openAPIReader) describe(at string, schema openAPIObject) string {
+	kind := r.text(at, schema["type"])
+	if kind == "" {
+		kind = "any"
+		if _, ok := schema["properties"]; ok {
+			kind = "object"
+		}
+	}
+	if format := r.text(at, schema["format"]); format != "" {
+		kind += ":" + format
+	}
+	var values []string
+	r.decode(at, schema["enum"], &values)
+	if len(values) > 0 {
+		slices.Sort(values)
+		kind += " enum=" + strings.Join(values, "|")
+	}
+	for _, limit := range []string{"maximum", "minimum"} {
+		if node, ok := schema[limit]; ok {
+			kind += " " + limit + "=" + node.Value
+		}
+	}
+	return kind
+}
+
+// walk adds the line of the schema at symbol and those of what is in it. A
+// referenced schema is written out at every place that uses it.
+func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, seen []string) {
+	schema := r.schema(symbol, node)
+	if ref, ok := schema["$ref"]; ok {
+		name, found := strings.CutPrefix(ref.Value, schemaRef)
+		target, known := r.schemas[name]
+		switch {
+		case !found || !known || len(schema) != 1:
+			r.fail("%s refers to %q", symbol, ref.Value)
+		case slices.Contains(seen, name):
+			r.add(symbol, kind, "recursive "+name)
+		default:
+			r.walk(symbol, kind, target, request, append(slices.Clone(seen), name))
+		}
+		return
+	}
+	detail := r.describe(symbol, schema)
+	extra, hasExtra := schema["additionalProperties"]
+	if hasExtra && extra.Kind == yaml.ScalarNode {
+		detail += " additionalProperties=" + extra.Value
+	}
+	r.add(symbol, kind, detail)
+	if items, ok := schema["items"]; ok {
+		r.walk(symbol+".[]", "items", items, request, seen)
+	}
+	if hasExtra && extra.Kind != yaml.ScalarNode {
+		r.walk(symbol+".{}", "values", extra, request, seen)
+	}
+	var properties openAPIObject
+	r.decode(symbol, schema["properties"], &properties)
+	var required []string
+	r.decode(symbol, schema["required"], &required)
+	for name, property := range properties {
+		child := symbol + "." + name
+		isRequired := slices.Contains(required, name)
+		r.walk(child, requiredIf(request && isRequired, "property"), property, request, seen)
+		if !request && isRequired {
+			r.add(child, "present", "")
+		}
+	}
+}
