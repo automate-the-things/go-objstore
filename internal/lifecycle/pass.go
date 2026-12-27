@@ -348,6 +348,27 @@ func AuthorizedBy(ctx context.Context) *Held {
 	return policy
 }
 
+// lookedUp returns the policy that a CurrentPolicy call gave, with the revision
+// it was found at. Without one the revision is empty, and a store that has a
+// revision for each policy then removes nothing by it.
+func lookedUp(ctx context.Context, policy *common.LifecyclePolicy) (Held, error) {
+	acting := Held{Policy: *policy}
+	holder := policyrev.Of[common.LifecyclePolicy](policy)
+	if holder == nil {
+		return acting, nil
+	}
+	found, err := holder.Held(ctx)
+	if err != nil {
+		return Held{}, err
+	}
+	for i := range found {
+		if SameRule(&found[i].Policy, policy) {
+			acting.Revision = found[i].Revision
+		}
+	}
+	return acting, nil
+}
+
 // current looks the policy of a pass up again, and returns the context to act
 // for it in. A policy removed or changed since the pass began is not held. One
 // still held acts with its current destination.
@@ -357,10 +378,14 @@ func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ c
 		return withAuthorization(ctx, &current), current.Policy, held, err
 	}
 	// A wrapper that hides the store from policyrev.Of comes here. An equal
-	// policy added again counts as the same one then.
+	// policy added again before this lookup counts as the same one then.
 	if reader, ok := p.storage.(currentPolicyReader); ok {
 		current, held, err := reader.CurrentPolicy(policy)
-		return ctx, current, held, err
+		if err != nil || !held {
+			return ctx, current, false, err
+		}
+		acting, err := lookedUp(ctx, &current)
+		return withAuthorization(ctx, &acting), current, err == nil, err
 	}
 	return ctx, *policy, true, nil
 }
