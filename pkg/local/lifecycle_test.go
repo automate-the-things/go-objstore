@@ -160,8 +160,12 @@ func TestLifecycle_Process_Archive(t *testing.T) {
 
 	memManager.Process(ll)
 
-	if len(ma.keys) != 1 || ma.keys[0] != key {
-		t.Fatalf("expected archived key %s, got %v", key, ma.keys)
+	name, err := ll.archiveName(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ma.keys) != 1 || ma.keys[0] != name {
+		t.Fatalf("expected archived key %s, got %v", name, ma.keys)
 	}
 }
 

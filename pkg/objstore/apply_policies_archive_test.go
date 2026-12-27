@@ -121,7 +121,8 @@ func TestApplyPolicies_ArchiveCopiesListedRevisionOnly(t *testing.T) {
 	if !replaced || result.ObjectsProcessed != 1 {
 		t.Errorf("replaced = %v, ObjectsProcessed = %d, want true and 1", replaced, result.ObjectsProcessed)
 	}
-	if len(archiver.stored) != 1 || string(archiver.stored["logs/b"]) != "logs/b" {
+	if len(archiver.keys) != 1 || archivedKeys(archiver.keys)[0] != "logs/b" ||
+		string(archiver.stored[archiver.keys[0]]) != "logs/b" {
 		t.Errorf("the destination holds %q, want logs/b only", archiver.stored)
 	}
 	wantStored(t, server, map[string]bool{"logs/a": true, "logs/b": false})
@@ -311,8 +312,12 @@ func TestApplyPolicies_EncryptedLocalArchives(t *testing.T) {
 	if result.ObjectsProcessed != len(keys) {
 		t.Errorf("ObjectsProcessed = %d, want %d", result.ObjectsProcessed, len(keys))
 	}
+	copies := make(map[string]string, len(keys))
+	for i, key := range archivedKeys(archiver.keys) {
+		copies[key] = archiver.keys[i]
+	}
 	for _, key := range keys {
-		r, err := archiver.GetWithContext(t.Context(), key)
+		r, err := archiver.GetWithContext(t.Context(), copies[key])
 		if err != nil {
 			t.Fatalf("%s was not archived: %v", key, err)
 		}
@@ -323,7 +328,7 @@ func TestApplyPolicies_EncryptedLocalArchives(t *testing.T) {
 		if !bytes.Equal(got, direct.stored[key]) || string(got) == key {
 			t.Errorf("archived %q for %s, want the stored bytes %q", got, key, direct.stored[key])
 		}
-		sent, copied := archiver.metadata[key], direct.metadata[key]
+		sent, copied := archiver.metadata[copies[key]], direct.metadata[key]
 		if sent == nil || !reflect.DeepEqual(copied, sent) {
 			t.Errorf("direct copy of %s got metadata %+v, want %+v", key, copied, sent)
 		}
