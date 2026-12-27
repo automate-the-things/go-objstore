@@ -319,6 +319,23 @@ func TestBaselineFiles(t *testing.T) {
 	})
 }
 
+// TestStoredFormBaselines fails when a stored form names no directory of
+// objects that an earlier version wrote. The golden tests read all of them.
+func TestStoredFormBaselines(t *testing.T) {
+	for _, s := range mustLoad(t).Surfaces {
+		if s.Kind != "stored-form" {
+			continue
+		}
+		if s.Baseline == "" {
+			t.Errorf("surface %q has no baseline", s.Name)
+			continue
+		}
+		if entries, err := fs.ReadDir(repoRoot(), s.Baseline); err != nil || len(entries) == 0 {
+			t.Errorf("surface %q: baseline %s has %d entries, %v", s.Name, s.Baseline, len(entries), err)
+		}
+	}
+}
+
 func TestSurfaceVersions(t *testing.T) {
 	version := mustVersion(t)
 	if err := CheckVersions(mustLoad(t), repoRoot(), version); err != nil {
