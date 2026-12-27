@@ -203,10 +203,11 @@ func TestArchive_AtRestEntriesAreTheDestinations(t *testing.T) {
 }
 
 // TestArchive_DestinationWithoutMetadataCalls: such a destination would lose
-// the custom metadata of an object, the key ID of an encrypted one among it, so
-// nothing is copied to it. It still takes an object without custom metadata.
+// the metadata of an object, the key ID of an encrypted one and the content
+// headers among it, so nothing is copied to it. It still takes an object without
+// any.
 func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
-	const encrypted, tagged, plain = "logs/a", "logs/b", "logs/c"
+	const encrypted, tagged, typed, encoded, plain = "logs/a", "logs/b", "logs/c", "logs/d", "logs/e"
 	noCalls, noReturn := &archiveStore{}, &putWithoutMetadataBack{}
 	for name, tc := range map[string]struct {
 		destination common.Archiver
@@ -219,9 +220,11 @@ func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
 			l := openStores(t, t.TempDir(), 1)[0]
 			putOldWith(t, common.NewEncryptedStorage(l, rotatedFactory("first")), l, encrypted, nil)
 			putOldWith(t, l, l, tagged, &common.Metadata{Custom: map[string]string{"owner": "ops"}})
-			putOldWith(t, l, l, plain, &common.Metadata{ContentType: "text/plain"})
+			putOldWith(t, l, l, typed, &common.Metadata{ContentType: "text/plain"})
+			putOldWith(t, l, l, encoded, &common.Metadata{ContentEncoding: "gzip"})
+			putOldWith(t, l, l, plain, nil)
 
-			for _, key := range []string{encrypted, tagged} {
+			for _, key := range []string{encrypted, tagged, typed, encoded} {
 				err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), tc.destination)
 				if !errors.Is(err, errArchiveMetadata) || errors.Is(err, errArchiveNotVerified) || errors.Is(err, common.ErrNotSupported) {
 					t.Errorf("ArchiveIfUnmodified(%s) = %v, want errArchiveMetadata only", key, err)
