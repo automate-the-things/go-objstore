@@ -38,19 +38,19 @@ type Report struct {
 // Verify checks a repository without writing files. It opens every index,
 // every pack the indexes name and every chunk in them, checking each chunk's
 // ID; then it opens the selected manifests and checks every file's chunks
-// and digest. Faults in the data are collected in the report, and Verify
+// and digest. When packs hold copies of a chunk, a file is checked with the copy
+// a restore reads. Faults in the data are collected in the report, and Verify
 // then returns an error joining them; a failure to reach the repository, or
 // a canceled context, stops it at once.
 func Verify(ctx context.Context, r *repo.Repository, opts VerifyOptions) (*Report, error) {
 	v := &verifier{
-		ctx:    ctx,
-		r:      r,
-		rep:    &Report{},
-		chunks: map[seal.ID]repo.Entry{},
-		cache:  map[seal.ID]*repo.Pack{},
+		ctx:   ctx,
+		r:     r,
+		rep:   &Report{},
+		cache: map[seal.ID]*repo.Pack{},
 
 		badPack:  map[seal.ID]bool{},
-		badChunk: map[seal.ID]bool{},
+		badChunk: map[held]bool{},
 	}
 	if err := v.run(opts); err != nil {
 		return v.rep, err
@@ -71,16 +71,20 @@ type indexed struct {
 	index seal.ID
 }
 
+// held is the copy of a chunk that one pack holds.
+type held struct{ pack, chunk seal.ID }
+
 type verifier struct {
-	ctx    context.Context
-	r      *repo.Repository
-	rep    *Report
-	chunks map[seal.ID]repo.Entry
-	cache  map[seal.ID]*repo.Pack
-	order  []seal.ID
+	ctx context.Context
+	r   *repo.Repository
+	rep *Report
+	// index is what LoadIndex returns, without the indexes that do not open.
+	index repo.Index
+	cache map[seal.ID]*repo.Pack
+	order []seal.ID
 	// badPack and badChunk hold what has already been reported.
 	badPack  map[seal.ID]bool
-	badChunk map[seal.ID]bool
+	badChunk map[held]bool
 	// unread is set when an index could not be read, so a pack it names
 	// cannot be told from an orphan.
 	unread bool
@@ -158,6 +162,10 @@ func (v *verifier) stop(e *Error) error {
 }
 
 func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
+	marked, err := v.r.MarkedPacks(v.ctx)
+	if err != nil {
+		return nil, v.stop(fromRepo("read marks", err))
+	}
 	ids, err := v.r.ListIndexes(v.ctx)
 	if err != nil {
 		return nil, v.stop(fromRepo("list indexes", err))
@@ -173,10 +181,8 @@ func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
 			continue
 		}
 		v.rep.Indexes++
+		v.index.Merge(entries, marked)
 		for _, e := range entries {
-			if _, dup := v.chunks[e.Chunk]; !dup {
-				v.chunks[e.Chunk] = e
-			}
 			byPack[e.Pack] = append(byPack[e.Pack], indexed{entry: e, index: id})
 		}
 	}
@@ -195,12 +201,12 @@ func (v *verifier) pack(id seal.ID, refs []indexed) error {
 		return v.note(fromRepo("verify pack", err))
 	}
 	v.rep.Packs++
-	held := make(map[seal.ID]repo.Entry, len(p.Entries))
+	trailer := make(map[seal.ID]repo.Entry, len(p.Entries))
 	for _, e := range p.Entries {
-		held[e.Chunk] = e
+		trailer[e.Chunk] = e
 	}
 	for _, ref := range refs {
-		if held[ref.entry.Chunk] != ref.entry {
+		if trailer[ref.entry.Chunk] != ref.entry {
 			e := newError("verify index", v.r.Layout().Name(repo.KindIndex, ref.index), "", ErrCorrupt, errMismatch)
 			e.Chunk = ref.entry.Chunk.String()
 			if err := v.note(e); err != nil {
@@ -211,7 +217,7 @@ func (v *verifier) pack(id seal.ID, refs []indexed) error {
 	for _, e := range p.Entries {
 		v.rep.Chunks++
 		if _, err := p.Chunk(e); err != nil {
-			v.badChunk[e.Chunk] = true
+			v.badChunk[held{e.Pack, e.Chunk}] = true
 			fe := fromRepo("verify chunk", err)
 			fe.Chunk = e.Chunk.String()
 			if err := v.note(fe); err != nil {
@@ -259,7 +265,7 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 	var size int64
 	complete := true
 	for _, c := range n.Chunks {
-		e, ok := v.chunks[c]
+		e, ok := v.index.Lookup(c)
 		if !ok {
 			ue := newError(op, snap, "", ErrUnindexed, nil)
 			ue.Chunk = c.String()
@@ -269,7 +275,7 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 			complete = false
 			continue
 		}
-		if v.badPack[e.Pack] || v.badChunk[c] {
+		if v.badPack[e.Pack] || v.badChunk[held{e.Pack, c}] {
 			// Already reported against the pack or the chunk.
 			complete = false
 			continue

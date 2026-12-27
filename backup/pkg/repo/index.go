@@ -31,9 +31,23 @@ const (
 	indexEntrySizeV1 = 2*seal.IDSize + 8 + 4
 )
 
-// Index maps chunk IDs to their entries.
+// Index maps chunk IDs to their entries. The zero Index is empty.
 type Index struct {
 	m map[seal.ID]Entry
+}
+
+// Merge adds the entries of one index object. For a chunk the index already
+// has, a pack that is not in marked wins over one that is, and otherwise the
+// entry added first stays.
+func (ix *Index) Merge(entries []Entry, marked map[seal.ID]bool) {
+	if ix.m == nil {
+		ix.m = make(map[seal.ID]Entry, len(entries))
+	}
+	for _, e := range entries {
+		if cur, dup := ix.m[e.Chunk]; !dup || marked[cur.Pack] && !marked[e.Pack] {
+			ix.m[e.Chunk] = e
+		}
+	}
 }
 
 // Lookup returns the entry for the chunk, if the index has it.
@@ -57,12 +71,35 @@ func (ix *Index) Len() int {
 // that does not open is passed over too: it only ranks copies, every chunk is
 // authenticated when it is read, and a restore must not fail for it.
 func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
-	marks, err := r.ListMarks(ctx)
+	marked, err := r.MarkedPacks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := r.listIDs(ctx, "read index", KindIndex)
+	if err != nil {
+		return nil, err
+	}
+	ix := &Index{}
+	for _, id := range ids {
+		entries, err := r.ReadIndex(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		ix.Merge(entries, marked)
+	}
+	return ix, nil
+}
+
+// MarkedPacks returns every pack named by a mark that opens, to rank the copies
+// of a chunk with Merge. Read it before the indexes, as LoadIndex does. A run
+// that writes or removes packs needs Condemned, which passes over no mark.
+func (r *Repository) MarkedPacks(ctx context.Context) (map[seal.ID]bool, error) {
+	ids, err := r.ListMarks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	marked := map[seal.ID]bool{}
-	for _, id := range marks {
+	for _, id := range ids {
 		m, err := r.ReadMark(ctx, id)
 		if errors.Is(err, ErrCorrupt) {
 			continue
@@ -74,23 +111,7 @@ func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
 			marked[k.Pack] = true
 		}
 	}
-	ids, err := r.listIDs(ctx, "read index", KindIndex)
-	if err != nil {
-		return nil, err
-	}
-	ix := &Index{m: map[seal.ID]Entry{}}
-	for _, id := range ids {
-		entries, err := r.ReadIndex(ctx, id)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range entries {
-			if cur, dup := ix.m[e.Chunk]; !dup || marked[cur.Pack] && !marked[e.Pack] {
-				ix.m[e.Chunk] = e
-			}
-		}
-	}
-	return ix, nil
+	return marked, nil
 }
 
 // ListIndexes returns the IDs of every index object, in name order.

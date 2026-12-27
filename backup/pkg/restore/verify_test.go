@@ -1,10 +1,12 @@
 package restore
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/backup"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
@@ -77,6 +79,81 @@ func TestVerifyIndexMismatch(t *testing.T) {
 	}
 }
 
+// TestVerifyAfterRepair damages or removes a pack and backs up again, which
+// stores its chunks in a new pack. Verify reports the bad pack and still checks
+// the size and digest of every file, with the good copies.
+func TestVerifyAfterRepair(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		change func(fx *fixture, pack string)
+		want   error
+	}{
+		"damaged": {func(fx *fixture, pack string) {
+			data, _ := fx.mem.Get(ctx, pack)
+			bad := bytes.Clone(data)
+			bad[0] ^= 1
+			fx.mem.Replace(pack, bad)
+		}, ErrCorrupt},
+		"missing": {func(fx *fixture, pack string) { fx.mem.Delete(pack) }, ErrMissing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The order of the two index IDs is random, and both are tried.
+			seen := map[bool]bool{}
+			for range 32 {
+				fx := newFixture(t)
+				old, err := fx.r.ListIndexes(ctx)
+				if err != nil || len(old) != 1 {
+					t.Fatalf("ListIndexes = %v, %v", old, err)
+				}
+				entries, err := fx.r.ReadIndex(ctx, old[0])
+				if err != nil {
+					t.Fatalf("ReadIndex: %v", err)
+				}
+				pack := entries[0].Pack
+				object := fx.r.Layout().Name(repo.KindPack, pack)
+				tc.change(fx, object)
+				if err := fx.r.MarkDamaged(ctx, time.Now(), []seal.ID{pack}); err != nil {
+					t.Fatalf("MarkDamaged: %v", err)
+				}
+				res, err := backup.Run(ctx, fx.r, fx.src, backup.Options{Host: "h"})
+				if err != nil || res.Stats.ChunksNew == 0 {
+					t.Fatalf("backup.Run = %+v, %v", res, err)
+				}
+				rep, err := Verify(ctx, fx.r, VerifyOptions{})
+				if !errors.Is(err, tc.want) || len(rep.Problems) != 1 || !hasProblem(rep, tc.want, object) {
+					t.Fatalf("Verify = %v, want only the bad pack", err)
+				}
+				if rep.Files != 8 || rep.Bytes != 2*(64<<10+16) {
+					t.Fatalf("checked %d bytes of %d files, want all of them", rep.Bytes, rep.Files)
+				}
+
+				// A file whose recorded digest is wrong is found too.
+				snap, err := fx.r.ReadSnapshot(ctx, res.Snapshot)
+				if err != nil {
+					t.Fatalf("ReadSnapshot: %v", err)
+				}
+				for i := range snap.Nodes {
+					if snap.Nodes[i].Type == repo.NodeFile {
+						snap.Nodes[i].SHA256 = strings.Repeat("0", 64)
+					}
+				}
+				wrong, err := fx.r.WriteSnapshot(ctx, snap)
+				if err != nil {
+					t.Fatalf("WriteSnapshot: %v", err)
+				}
+				rep, err = Verify(ctx, fx.r, VerifyOptions{Snapshots: []seal.ID{wrong}})
+				if !errors.Is(err, errDigest) || len(rep.Problems) != 5 {
+					t.Fatalf("Verify = %v, want the bad pack and four digests", err)
+				}
+				if seen[bytes.Compare(old[0][:], res.Index[:]) < 0] = true; len(seen) == 2 {
+					return
+				}
+			}
+			t.Fatal("saw the indexes in one order only")
+		})
+	}
+}
+
 func TestVerifyErrors(t *testing.T) {
 	ctx := context.Background()
 	fx := newFixture(t)
@@ -89,6 +166,7 @@ func TestVerifyErrors(t *testing.T) {
 	packs, _ := fx.mem.List(ctx, prefix+"/packs/")
 	var gets int
 	for name, fail := range map[string]func(string, string) error{
+		"list marks":     failOn("list", "/marks/"),
 		"list indexes":   failOn("list", "/index/"),
 		"list packs":     failOn("list", "/packs/"),
 		"read index":     failOn("get", "/index/"),
