@@ -742,10 +742,7 @@ func TestParseEncryptionConfig(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := encryptionConfigArg(map[string]any{"backend": tt.input}, "backend")
-			if err != nil {
-				t.Fatal(err)
-			}
+			result := parseEncryptionConfig(tt.input)
 
 			if result.Enabled != tt.expected.Enabled {
 				t.Errorf("expected Enabled %v, got %v", tt.expected.Enabled, result.Enabled)
