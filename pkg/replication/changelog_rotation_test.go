@@ -231,8 +231,6 @@ func TestRewriteFile_ReopenFailureRecovers(t *testing.T) {
 	require.Len(t, events, 2)
 }
 
-// isBackup tells whether the file is a rotated changes.jsonl, and not the log
-// itself or its lock file.
 // inBothModes runs the test with a log that stays open between operations and
 // with one that is closed after each of them, as on Windows.
 func inBothModes(t *testing.T, test func(t *testing.T, closeIdle bool)) {
@@ -262,6 +260,8 @@ func breakFile(t *testing.T, cl *JSONLChangeLog) {
 	require.NoError(t, cl.file.Close())
 }
 
+// isBackup tells whether the file is a rotated changes.jsonl, and not the log
+// itself or its lock file.
 func isBackup(name string) bool {
 	ok, err := filepath.Match("changes.jsonl.[0-9]*", name)
 	return err == nil && ok

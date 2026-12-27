@@ -35,23 +35,24 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestEnsureFile_ReopenFails(t *testing.T) {
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "changes.jsonl")
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		dir := t.TempDir()
+		cl, err := newJSONLChangeLog(filepath.Join(dir, "changes.jsonl"), 1024*1024, closeIdle)
+		require.NoError(t, err)
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
+		// Close the file without marking the log closed, and corrupt the
+		// filePath so the reopen attempt inside ensureFile fails.
+		cl.mutex.Lock()
+		cl.closeFile()
+		cl.filePath = filepath.Join(dir, "missing", "changes.jsonl")
+		err = cl.ensureFile()
+		cl.mutex.Unlock()
+		require.ErrorContains(t, err, "failed to reopen change log file")
 
-	// Force file to nil without marking closed, and corrupt the filePath so
-	// the reopen attempt inside ensureFile fails.
-	cl.mutex.Lock()
-	_ = cl.file.Close()
-	cl.file = nil
-	cl.filePath = "/nonexistent/dir/that/does/not/exist/changes.jsonl"
-	cl.mutex.Unlock()
-
-	err = cl.RecordChange(ChangeEvent{Key: "k", Operation: "put"})
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to reopen change log file")
+		// A log that closes its file after each operation takes the lock
+		// first, so the message is another one.
+		assert.Error(t, cl.RecordChange(ChangeEvent{Key: "k", Operation: "put"}))
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -495,47 +496,27 @@ func TestSyncPolicyParallel_NotFound(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestMarkProcessed_InitializesProcessedMap(t *testing.T) {
-	dir := t.TempDir()
-	cl, err := NewJSONLChangeLog(filepath.Join(dir, "c.jsonl"), 1024*1024)
-	require.NoError(t, err)
-	defer cl.Close()
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		logPath := filepath.Join(t.TempDir(), "c.jsonl")
+		cl, err := newJSONLChangeLog(logPath, 1024*1024, closeIdle)
+		require.NoError(t, err)
+		defer cl.Close()
 
-	// Write a raw event with Processed == nil by using an already-initialized
-	// event without the Processed field so MarkProcessed must initialize it.
-	err = cl.RecordChange(ChangeEvent{
-		Key:       "file.txt",
-		Operation: "put",
-		Timestamp: time.Now(),
-		// Processed is nil
+		err = cl.RecordChange(ChangeEvent{
+			Key:       "file.txt",
+			Operation: "put",
+			Timestamp: time.Now(),
+		})
+		require.NoError(t, err)
+
+		// RecordChange always writes a "processed" map, so write a line
+		// without one directly.
+		appendRaw(t, logPath, `{"key":"raw.txt","operation":"put","timestamp":"2025-01-01T00:00:00Z","processed":null}`+"\n")
+
+		// MarkProcessed on raw.txt must initialize the Processed map.
+		require.NoError(t, cl.MarkProcessed("raw.txt", "p"))
+
+		// Only raw.txt is now marked.
+		assert.Equal(t, []string{"file.txt"}, unprocessedKeys(t, cl))
 	})
-	require.NoError(t, err)
-
-	// Force the file content to have a null "processed" map so the
-	// event.Processed == nil branch inside MarkProcessed fires.
-	// The existing RecordChange already sets Processed to {}, but we can
-	// write a raw line directly.
-	cl.mutex.Lock()
-	// Seek to end and append a raw event with null processed.
-	rawLine := []byte(`{"key":"raw.txt","operation":"put","timestamp":"2025-01-01T00:00:00Z","processed":null}` + "\n")
-	_, writeErr := cl.file.Write(rawLine)
-	syncErr := cl.file.Sync()
-	cl.mutex.Unlock()
-	require.NoError(t, writeErr)
-	require.NoError(t, syncErr)
-
-	// MarkProcessed on raw.txt must initialize the Processed map.
-	err = cl.MarkProcessed("raw.txt", "policy1")
-	require.NoError(t, err)
-
-	// Verify raw.txt is now marked.
-	unprocessed, err := cl.GetUnprocessed("policy1")
-	require.NoError(t, err)
-	found := false
-	for _, e := range unprocessed {
-		if e.Key == "raw.txt" {
-			found = true
-			break
-		}
-	}
-	assert.False(t, found, "raw.txt should be marked processed")
 }
