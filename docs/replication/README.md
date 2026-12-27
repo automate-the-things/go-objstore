@@ -64,7 +64,7 @@ To run policies on a schedule with the server binaries, trigger them from a sche
 | `replication_mode` | `transparent` (default) or `opaque` ([Encryption](#encryption)). |
 | `encryption` | Optional ([Encryption](#encryption)). |
 
-The servers use the default credential chain of each provider. A Go application can supply credentials per policy and side with a `replication.CredentialProvider`.
+The servers use the default credential chain of the provider for `s3` and `gcs`. The `azure` backend has no such chain: it needs a storage account key, and the servers have no way to supply one, so a sync of a policy that names `azure` fails on them. Replication from or to Azure needs a Go program that embeds the library and sets a `replication.CredentialProvider`, which supplies credentials per policy and side.
 
 ## Change detection
 
