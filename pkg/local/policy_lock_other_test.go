@@ -50,12 +50,8 @@ func TestLocal_DeleteIfUnmodifiedOnThisPlatform(t *testing.T) {
 	if err := l.Put("a", bytes.NewBufferString("x")); err != nil {
 		t.Fatal(err)
 	}
-	seen, err := l.ObservedMetadata(t.Context(), "a")
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	if err := l.DeleteIfUnmodified(t.Context(), "a", seen.LastModified); !errors.Is(err, common.ErrNotSupported) {
+	if err := l.DeleteIfUnmodified(t.Context(), "a", ageOf(t, l, "a")); !errors.Is(err, common.ErrNotSupported) {
 		t.Errorf("DeleteIfUnmodified() = %v, want ErrNotSupported", err)
 	}
 	wantContent(t, l, "a", "x")

@@ -42,10 +42,7 @@ func TestLifecycle_NoStoreLockDeletesNothing(t *testing.T) {
 	l := openStores(t, t.TempDir(), 1)[0]
 	putOldObject(t, l, "logs/a")
 	putOldObject(t, l, "logs/b")
-	listed, err := l.ObservedMetadata(t.Context(), "logs/a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listed := ageOf(t, l, "logs/a")
 	second := expirePolicy
 	second.ID = "expire-logs-again"
 	destination := &archiveStore{}
@@ -61,10 +58,10 @@ func TestLifecycle_NoStoreLockDeletesNothing(t *testing.T) {
 	if len(logged.keys) != 1 {
 		t.Errorf("logged keys = %v, want one line for the pass", logged.keys)
 	}
-	if err := l.DeleteIfUnmodified(t.Context(), "logs/a", listed.LastModified); !errors.Is(err, common.ErrNotSupported) {
+	if err := l.DeleteIfUnmodified(t.Context(), "logs/a", listed); !errors.Is(err, common.ErrNotSupported) {
 		t.Errorf("DeleteIfUnmodified() = %v, want ErrNotSupported", err)
 	}
-	if err := l.ArchiveIfUnmodified(t.Context(), "logs/a", listed.LastModified, destination); !errors.Is(err, common.ErrNotSupported) {
+	if err := l.ArchiveIfUnmodified(t.Context(), "logs/a", listed, destination); !errors.Is(err, common.ErrNotSupported) {
 		t.Errorf("ArchiveIfUnmodified() = %v, want ErrNotSupported", err)
 	}
 	if len(destination.puts) != 0 {

@@ -58,6 +58,23 @@ func withoutFileLock(t *testing.T) {
 	lockArchiveFile = func(*Local, context.Context) (func(), error) { return nil, noLock }
 }
 
+// ageOf returns the LastModified that a listing gives key, as a lifecycle pass
+// reads it.
+func ageOf(t *testing.T, l *Local, key string) time.Time {
+	t.Helper()
+	page, err := l.ListWithOptions(t.Context(), &common.ListOptions{Prefix: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, object := range page.Objects {
+		if object.Key == key {
+			return object.Metadata.LastModified
+		}
+	}
+	t.Fatalf("the listing does not show %s", key)
+	return time.Time{}
+}
+
 // TestLocal_DeleteIfUnmodifiedWithoutLock keeps the object: without the lock
 // nobody can tell whether another process is replacing it.
 func TestLocal_DeleteIfUnmodifiedWithoutLock(t *testing.T) {
@@ -67,12 +84,8 @@ func TestLocal_DeleteIfUnmodifiedWithoutLock(t *testing.T) {
 	if err := l.Put("a", bytes.NewBufferString("x")); err != nil {
 		t.Fatal(err)
 	}
-	seen, err := l.ObservedMetadata(t.Context(), "a")
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	if err := l.DeleteIfUnmodified(t.Context(), "a", seen.LastModified); !errors.Is(err, common.ErrNotSupported) {
+	if err := l.DeleteIfUnmodified(t.Context(), "a", ageOf(t, l, "a")); !errors.Is(err, common.ErrNotSupported) {
 		t.Errorf("DeleteIfUnmodified() = %v, want ErrNotSupported", err)
 	}
 	wantContent(t, l, "a", "x")

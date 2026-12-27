@@ -264,11 +264,7 @@ func TestArchiveLock_OnlyArchivesWait(t *testing.T) {
 	for name, remove := range map[string]func(ctx context.Context, key string) error{
 		"DeleteWithContext": a.DeleteWithContext,
 		"DeleteIfUnmodified": func(ctx context.Context, key string) error {
-			md, err := a.ObservedMetadata(ctx, key)
-			if err != nil {
-				return err
-			}
-			return a.DeleteIfUnmodified(ctx, key, md.LastModified)
+			return a.DeleteIfUnmodified(ctx, key, ageOf(t, a, key))
 		},
 	} {
 		key := "removed/" + name

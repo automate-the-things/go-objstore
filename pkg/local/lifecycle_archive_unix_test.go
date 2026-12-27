@@ -154,16 +154,6 @@ func mustAddPolicy(t *testing.T, l *Local, policy common.LifecyclePolicy) {
 	}
 }
 
-// ageOf returns the LastModified the store gives key.
-func ageOf(t *testing.T, l *Local, key string) time.Time {
-	t.Helper()
-	md, err := l.ObservedMetadata(t.Context(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return md.LastModified
-}
-
 // requireSource checks that key and its sidecar are both there, or both gone.
 func requireSource(t *testing.T, l *Local, key string, want bool) {
 	t.Helper()
