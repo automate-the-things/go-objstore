@@ -32,7 +32,7 @@ objstore get docs/hello.txt
 | Flag | Default | Meaning |
 |---|---|---|
 | `--config` | none | Configuration file. Without it, `.objstore.yaml` is searched in `$HOME`, then the current directory. |
-| `--server` | none | Server address. Set, every verb goes to the server and the backend is the server's. |
+| `--server` | none | Server address: a URL with its scheme for `rest` and `quic`, `host:port` without a scheme for `grpc`. Set, every verb except `config` goes to the server and the backend is the server's. |
 | `--server-protocol` | `rest` | `rest` (also `http`, `https`), `grpc` or `quic` (also `http3`). |
 | `--backend` | `local` | `local`, `s3` or `gcs`. |
 | `--backend-path` | `./storage` | Root directory of `local`. A leading `~` is the home directory. |
@@ -119,7 +119,7 @@ objstore get reports/2026/report.pdf --metadata -o json
 
 ### list
 
-The prefix is positional; an omitted prefix lists every key. The verb reads one page and does not report that more follow: up to 1000 objects from the `local` backend, 100 through a REST server. Narrow the prefix, or page with the library or an SDK, for more.
+The prefix is positional; an omitted prefix lists every key. The verb reads one page and does not report that more follow: up to 1000 objects from the `local` backend, also through a gRPC or QUIC server, and 100 through a REST server. Narrow the prefix, or page with the library or an SDK, for more.
 
 Over `rest`, `list` shows size 0 and no modification time, and `get --metadata` shows no modification time, no content encoding and no custom metadata. Over `quic`, `get --metadata` shows no modification time and no custom metadata. Use local mode or `--server-protocol grpc` for these values.
 
@@ -144,7 +144,7 @@ Copies an object to an archive destination. Locally, `local` with `--destination
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--destination-path` | none | Directory of a `local` destination. Without any `--destination-*` flag the verb uses the source backend's own settings, so a `local` archive stays in the source directory. |
+| `--destination-path` | none | Directory of a `local` destination. Without any `--destination-*` flag the verb uses the `--backend-*` settings, so a `local` archive of a `local` object overwrites the object with itself and removes its metadata. |
 | `--destination-bucket`, `--destination-region`, `--destination-url` | none | Sent as `bucket`, `region` and `endpoint`. |
 | `--destination-key`, `--destination-secret` | none | Sent as credentials for a destination that takes a key; refused in local mode. |
 
@@ -152,19 +152,21 @@ Copies an object to an archive destination. Locally, `local` with `--destination
 objstore archive reports/2025.pdf local --destination-path /srv/archive
 ```
 
-No flag sets the Glacier vault or the Azure account and container, so `glacier` and `azurearchive` fail in local mode. A server refuses a `local` destination unless `archive.allow_client_local_destinations` is on.
+The copy in a `local` destination has the content only, not the content type, content encoding or custom metadata.
+
+No flag sets the Glacier vault or the Azure account and container, so `glacier` and `azurearchive` fail in local mode and through a server. A server refuses a `local` destination unless `archive.allow_client_local_destinations` is on.
 
 ### policy
 
-`action` is `delete` or `archive`. Policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. For cloud backends the provider applies them, and `policy apply` fails when the bucket has a policy.
+`action` is `delete` or `archive`. In local mode, policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. The server binaries do not read or write that file: they keep policies in memory, and a restart loses them. For cloud backends the provider applies them, and `policy apply` in local mode fails when the bucket has a policy.
 
 **With a server, add policies over `grpc` or `quic`, not `rest`.** Over `rest` the CLI does not send the retention, so the server stores a retention of zero and the next `policy apply` acts on every object under the prefix. Check the retention with `policy list` before `policy apply`.
 
-`policy apply` examines only the first 1000 objects of the store, across all prefixes. It prints the error of a single object to standard error, continues, and still exits 0.
+`policy apply` examines only the first 1000 objects of the store, across all prefixes. When the action fails for a single object, it continues and still exits 0. Local mode prints the error to standard error; with `--server` the CLI does not show it.
 
 A local `archive` policy needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The policy file does not hold the destination, so a later `policy apply` skips the policy without an error and copies nothing. Use [`objstore archive`](#archive) to copy objects.
 
-`<retention-days>` is a whole number, 1 or more. Local mode does not check the arguments: with 0 or a negative number the next `policy apply` acts on every object under the prefix, and a policy with an unknown action is stored and does nothing.
+`<retention-days>` is a whole number, 1 or more. Neither local mode nor a server checks the arguments: with 0 or a negative number the next `policy apply` acts on every object under the prefix, and a policy with an unknown action is stored and does nothing. Text after the number is ignored, so `1.9` and `1w` both mean one day.
 
 With `--server`, `policy add` with the `archive` action fails, because the CLI does not send a destination. Send the policy with the REST API ([Lifecycle](../lifecycle/user.md#policy-fields)).
 
@@ -187,6 +189,8 @@ objstore policy remove cleanup-logs
 | `--backend-key`, `--source-dek`, `--dest-dek` | none | Key IDs for the policy's encryption block. They do not turn on encryption: see [Encryption](../replication/README.md#encryption). |
 
 Use `--server-protocol grpc` for these verbs. Over gRPC the CLI does not send `--mode` or the key flags: the server uses `transparent`, and `list` and `get` show an empty mode. Over `rest`, `add`, `list` and `status` fail. Over `quic`, `list` and `status` fail, and `add` stores a wrong interval. Over both, `trigger` runs but prints zero counts, and `get` shows a wrong interval. Send other fields with the REST API ([Replication](../replication/README.md#rest)).
+
+A server refuses a policy with a `local` source or destination unless `replication.allow_client_local_backends` is on.
 
 `trigger` without an ID runs every enabled policy. The server binaries do not replicate in the background: a policy runs when it is triggered, whatever its interval.
 
