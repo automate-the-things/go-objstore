@@ -23,6 +23,7 @@ import (
 	"io"
 	"math"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -780,7 +781,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 		return "", fmt.Errorf("%w: retention_seconds must be a number", ErrInvalidParameter)
 	}
 
-	retention, err := common.RetentionFromSeconds(retentionSeconds)
+	retention, err := lifecycle.RetentionFromSeconds(retentionSeconds)
 	if err != nil {
 		// RetentionFromSeconds only refuses with common.ErrInvalidRetention,
 		// which ErrRetentionMustNotBeNegative wraps.

@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -335,7 +336,7 @@ func (ctx *CommandContext) AddPolicyCommand(id, prefix, retentionDays, action st
 	if err != nil {
 		return fmt.Errorf("invalid retention-days: %w", err)
 	}
-	retention, err := common.RetentionFromDays(days)
+	retention, err := lifecycle.RetentionFromDays(days)
 	if err != nil {
 		return fmt.Errorf("invalid retention-days %q: %w", retentionDays, err)
 	}

@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -443,7 +444,7 @@ func rulePolicy(i int, rule *storage.LifecycleRule) (common.LifecyclePolicy, boo
 	// left to GCS.
 	rest := rule.Condition
 	var err error
-	policy.Retention, err = common.RetentionFromDays(rest.AgeInDays)
+	policy.Retention, err = lifecycle.RetentionFromDays(rest.AgeInDays)
 	policy.ProviderOnly = err != nil || len(rest.MatchesPrefix) > 1
 	rest.MatchesPrefix, rest.AgeInDays = nil, 0
 	if !reflect.ValueOf(rest).IsZero() {
