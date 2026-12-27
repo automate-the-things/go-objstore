@@ -1,6 +1,6 @@
 # Filesystem Watcher
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 `replication.FSNotifyWatcher` (`pkg/replication/watcher.go`) reports file changes under a directory tree. It is a building block for embedding applications: the replication manager, the servers and the CLI do not use it ([Replication](README.md)).
@@ -21,7 +21,7 @@ type FileSystemEvent struct {
 }
 ```
 
-`NewFSNotifyWatcher(config FSNotifyWatcherConfig) (*FSNotifyWatcher, error)` creates one:
+`NewFSNotifyWatcher(config FSNotifyWatcherConfig) (*FSNotifyWatcher, error)` creates one. A config without fields is valid:
 
 | Field | Zero value means | Purpose |
 |---|---|---|
@@ -54,15 +54,17 @@ for event := range watcher.Events() {
 
 ## Behavior
 
-- `Watch` covers the directory and everything below it, including directories created later. A new directory is itself reported as a `put`.
+- `Watch` covers the directory and everything below it, including directories created later. It also accepts the path of one file. It can be called for more than one path. A new directory is itself reported as a `put`.
 - Create and write events are `put`. Remove and rename events are `delete`. A file renamed inside the tree is reported as a `delete` of the old name and a `put` of the new one. Permission changes are ignored.
-- Names that start with `.` or end in `.metadata.json`, `~` or `.tmp` are ignored.
-- `Stop` closes the event channel. `Watch` after `Stop` returns a `*WatcherError` that wraps `ErrWatcherStopped`. Calling `Stop` again does nothing and returns `nil`.
+- Names that start with `.` or end in `.metadata.json`, `~` or `.tmp` are ignored. Only the last element of the path is checked: a hidden directory that exists when `Watch` is called is watched, and its files are reported.
+- `Watch` returns a `*WatcherError` when the path cannot be watched, for example because it does not exist. The cause is available to `errors.Is` and `errors.As`.
+- `Stop` closes the event channel, which ends the loop in the example. `Watch` after `Stop` returns a `*WatcherError` that wraps `ErrWatcherStopped`. Calling `Stop` again does nothing and returns `nil`.
 
 ## Limits
 
 - **A write can go unreported.** The first write to a path is reported at once, and later writes within `DebounceDelay` are dropped with no closing event. Deletes are never dropped this way.
-- **Some directories are not watched.** A directory created later whose name starts with `.` is not watched. Neither is a directory that is deleted and created again at the same path.
+- **Some directories are not watched.** A directory created later whose name starts with `.` is not watched. Neither is a directory that is deleted and created again at the same path, even if `Watch` is called for it again. `Watch` does not look below symbolic links.
+- **Some errors are only logged.** If a subdirectory cannot be watched, `Watch` still returns `nil`. Errors from the operating system while the watcher runs, such as a queue overflow, are not returned either. Set `Logger` to see them.
 - **Files written to a new directory can go unreported** until the watcher has added the directory.
 - **A full channel drops events**, with a logged warning. Read the channel without blocking, or raise `EventBuffer`.
 - **Changes made while the watcher is not running are not reported.**
@@ -70,4 +72,4 @@ for event := range watcher.Events() {
 
 Because of these limits, run a periodic sync as well as the watcher.
 
-On Linux each directory uses one inotify watch. Raise `fs.inotify.max_user_watches` for a large tree.
+On Linux each directory uses one inotify watch. When the limit is reached, further subdirectories are not watched and a warning is logged. Raise `fs.inotify.max_user_watches` for a large tree.
