@@ -14,7 +14,9 @@
 package cli
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,5 +90,32 @@ func TestApplyPoliciesCommand_ChangedPolicyEnds(t *testing.T) {
 	}
 	if got, want := store.keys(), []string{"a/1", "a/2"}; !slices.Equal(got, want) {
 		t.Errorf("objects left: %q, want %q", got, want)
+	}
+}
+
+// providerRuleStore is a store whose provider holds every rule in a form no
+// policy states, as an S3 bucket with noncurrent-version expirations only.
+type providerRuleStore struct{ *pagedStore }
+
+func (providerRuleStore) LifecycleRules() ([]common.LifecyclePolicy, []string, error) {
+	return nil, []string{"old-versions"}, nil
+}
+
+// TestApplyPoliciesCommand_ProviderOnlyRules: a store whose rules all belong to
+// the provider is not one without rules. The command fails and names them.
+func TestApplyPoliciesCommand_ProviderOnlyRules(t *testing.T) {
+	for backend, want := range map[string]error{
+		"s3":         ErrPolicyManagedByProvider,
+		BackendLocal: common.ErrNotSupported,
+	} {
+		store := newPagedStore(t, "a/1")
+		cmd := &CommandContext{Storage: providerRuleStore{store}, Config: &Config{Backend: backend}}
+		err := cmd.ApplyPoliciesCommand()
+		if !errors.Is(err, want) || !strings.Contains(err.Error(), "old-versions") {
+			t.Errorf("%s: error = %v, want %v naming the rule", backend, err, want)
+		}
+		if got := store.keys(); !slices.Equal(got, []string{"a/1"}) {
+			t.Errorf("%s: objects left: %q, want a/1", backend, got)
+		}
 	}
 }
