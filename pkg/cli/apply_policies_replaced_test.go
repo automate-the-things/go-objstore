@@ -30,7 +30,7 @@ import (
 )
 
 // replacedStore is a local store beside which another store works: listed runs
-// after a listing and checked after the pass has looked at an object again.
+// after a listing and checked just before the pass deletes an object.
 type replacedStore struct {
 	*local.Local
 	listed  func()
@@ -45,12 +45,11 @@ func (r *replacedStore) ListWithOptions(ctx context.Context, opts *common.ListOp
 	return page, err
 }
 
-func (r *replacedStore) ObservedMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	md, err := r.Local.ObservedMetadata(ctx, key)
+func (r *replacedStore) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
 	if r.checked != nil {
 		r.checked(key)
 	}
-	return md, err
+	return r.Local.DeleteIfUnmodified(ctx, key, lastModified)
 }
 
 // printedBy runs apply and returns what it printed on stderr, and its error.
@@ -167,7 +166,7 @@ func TestApplyLocalPolicies_NoConditionalDelete(t *testing.T) {
 		"delete and archive": {[]common.LifecyclePolicy{expire, keepCopy}, `["expire" "keep-copy"]`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err := printedBy(t, func() error { return ctx.applyLocalPolicies(tt.policies) })
+			out, err := printedBy(t, func() error { return ctx.applyPolicies(tt.policies) })
 			if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), tt.named) {
 				t.Errorf("error = %v, want ErrNotSupported naming %s", err, tt.named)
 			}
@@ -223,7 +222,6 @@ func TestApplyPoliciesCommand_LocalArchiveNeedsReadBack(t *testing.T) {
 	}
 }
 
-// answeringArchiver is a storage whose conditional archive always answers err.
 // TestApplyPoliciesCommand_LocalArchiveWithoutDestination: the policy file does
 // not keep a destination, so a store opened again leaves the archive policy out
 // and names it, also when none of its objects is due. The other policy is
@@ -276,18 +274,7 @@ func TestApplyPoliciesCommand_LocalArchiveWithoutDestination(t *testing.T) {
 	}
 }
 
-// TestActIfUnmodified_ArchiveWithoutDestination: the action itself answers
-// common.ErrNotSupported and does not reach the storage.
-func TestActIfUnmodified_ArchiveWithoutDestination(t *testing.T) {
-	store := &answeringArchiver{metadataStorage: newMetadataStorage()}
-	ctx := &CommandContext{Storage: store, Config: &Config{Backend: BackendLocal}}
-	err := ctx.actIfUnmodified(context.Background(), &common.LifecyclePolicy{ID: "p", Action: "archive"},
-		&common.ObjectInfo{Key: "a", Metadata: &common.Metadata{}})
-	if !errors.Is(err, common.ErrNotSupported) || store.calls != 0 {
-		t.Errorf("error = %v after %d archive calls, want ErrNotSupported after none", err, store.calls)
-	}
-}
-
+// answeringArchiver is a storage whose conditional archive always answers err.
 type answeringArchiver struct {
 	*metadataStorage
 	err   error
@@ -322,7 +309,7 @@ func TestApplyLocalPolicies_ArchiveAnswers(t *testing.T) {
 			}
 			ctx := &CommandContext{Storage: store, Config: &Config{Backend: BackendLocal}}
 			out, err := printedBy(t, func() error {
-				return ctx.applyLocalPolicies([]common.LifecyclePolicy{
+				return ctx.applyPolicies([]common.LifecyclePolicy{
 					{ID: "keep-copy", Prefix: "data/", Retention: time.Hour, Action: "archive", Destination: &mockArchiver{}},
 					{ID: "expire", Prefix: "logs/", Retention: time.Hour, Action: "delete"},
 				})

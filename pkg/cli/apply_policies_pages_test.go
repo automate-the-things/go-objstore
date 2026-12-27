@@ -156,7 +156,7 @@ func TestApplyLocalPolicies_TwoPoliciesOverPages(t *testing.T) {
 	store := newPagedStore(t, "a/1.log", "a/2.log", "a/3.log", "b/1", "b/2", "b/3", "c/1", "a/4.new")
 	store.metadata["a/4.new"].LastModified = time.Now()
 	out, err := printedBy(t, func() error {
-		return store.command().applyLocalPolicies([]common.LifecyclePolicy{
+		return store.command().applyPolicies([]common.LifecyclePolicy{
 			archivePolicy("keep-copy", "b/"), deletePolicy("expire", "a/"),
 		})
 	})
@@ -195,7 +195,7 @@ func TestApplyLocalPolicies_ListingStalled(t *testing.T) {
 				}
 				return nil
 			}
-			err := store.command().applyLocalPolicies([]common.LifecyclePolicy{deletePolicy("expire", "")})
+			err := store.command().applyPolicies([]common.LifecyclePolicy{deletePolicy("expire", "")})
 			if !errors.Is(err, objstore.ErrListingStalled) {
 				t.Errorf("error = %v, want ErrListingStalled", err)
 			}
@@ -216,7 +216,7 @@ func TestApplyLocalPolicies_EndedOnFirstPage(t *testing.T) {
 	lowerPageSize(t, 2)
 	store := newPagedStore(t, "a", "b", "c", "d", "e")
 	store.archiveErr = common.ErrNotSupported
-	err := store.command().applyLocalPolicies([]common.LifecyclePolicy{
+	err := store.command().applyPolicies([]common.LifecyclePolicy{
 		archivePolicy("keep-copy", ""), deletePolicy("expire", ""),
 	})
 	if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), `["keep-copy"]`) {
@@ -243,7 +243,7 @@ func TestApplyLocalPolicies_LaterPageFails(t *testing.T) {
 		}
 		return nil
 	}
-	err := store.command().applyLocalPolicies([]common.LifecyclePolicy{
+	err := store.command().applyPolicies([]common.LifecyclePolicy{
 		archivePolicy("keep-copy", ""), deletePolicy("expire", ""),
 	})
 	if !errors.Is(err, listErr) || !strings.Contains(err.Error(), `["keep-copy"]`) {
@@ -278,7 +278,7 @@ func TestApplyLocalPolicies_RemovedPolicyStaysRemoved(t *testing.T) {
 		removed:    "removed",
 	}
 	ctx := &CommandContext{Storage: store, Config: &Config{Backend: BackendLocal}}
-	if err := ctx.applyLocalPolicies([]common.LifecyclePolicy{
+	if err := ctx.applyPolicies([]common.LifecyclePolicy{
 		deletePolicy("removed", "a/"), deletePolicy("expire", "b/"),
 	}); err != nil {
 		t.Fatal(err)

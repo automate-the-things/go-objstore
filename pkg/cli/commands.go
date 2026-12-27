@@ -19,15 +19,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strconv"
-	"strings"
-	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
-	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -435,12 +432,12 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 	}
 
 	// Get all policies
-	policies, err := ctx.Storage.GetPolicies()
+	rules, err := lifecycle.ReadRules(ctx.Storage)
 	if err != nil {
 		return err
 	}
 
-	if len(policies) == 0 {
+	if len(rules.Policies) == 0 {
 		return nil // No policies to apply
 	}
 
@@ -448,7 +445,7 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 	switch ctx.Config.Backend {
 	case BackendLocal:
 		// For local backend, we can apply policies directly
-		return ctx.applyLocalPolicies(policies)
+		return ctx.applyLocalPolicies(rules)
 	default:
 		// For cloud backends, policies are managed by the cloud provider
 		return fmt.Errorf("%w: %s", ErrPolicyManagedByProvider, ctx.Config.Backend)
@@ -459,224 +456,25 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 // lower it.
 var localPoliciesPageSize = 1000
 
-// applyLocalPolicies applies lifecycle policies to local storage. It deletes
-// and archives only the revision it listed, so an object a server replaces
-// meanwhile stays. A policy whose action the storage cannot do that way, for
-// want of common.ConditionalDeleter or common.ConditionalArchiver, is left out
-// before the listing. So is an archive policy without a destination, which the
-// policy file does not keep. A policy whose action answers
-// common.ErrNotSupported, such as an archive to a destination that cannot be
-// read back, ends there. The error names all of them and wraps
-// common.ErrNotSupported. An action that answers common.ErrUnavailable, or a
-// policy that cannot be looked up again, stops the pass, which returns that
-// error.
-//
-// The pass goes through every page of the listing and acts on the objects of a
-// page before it lists the next one. Only the object a continuation token names
-// waits until the next page is read, since a backend may look that key up to
-// resume. A policy that ended or was removed stays so on later pages. A listing
-// that does not advance returns objstore.ErrListingStalled, and the page that
-// shows it is not acted on.
-func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
-	ctxBg := context.Background()
-
-	_, deletes := ctx.Storage.(common.ConditionalDeleter)
-	_, archives := ctx.Storage.(common.ConditionalArchiver)
-	var applicable []common.LifecyclePolicy
-	var leftOut []string
-	for _, policy := range common.EnforceablePolicies(ctxBg, policies) {
-		if (policy.Action == "delete" && !deletes) ||
-			(policy.Action == "archive" && (!archives || policy.Destination == nil)) {
-			leftOut = append(leftOut, policy.ID)
-			continue
-		}
-		applicable = append(applicable, policy)
-	}
-	if len(applicable) == 0 {
-		return ctx.leftOutError(leftOut)
-	}
-
-	var held []*common.ObjectInfo // the object the last continuation token names
-	opts := &common.ListOptions{MaxResults: localPoliciesPageSize}
-	tokens := make(map[string]bool)
-	for {
-		page, err := ctx.Storage.ListWithOptions(ctxBg, opts)
-		if err != nil {
-			return errors.Join(err, ctx.leftOutError(leftOut))
-		}
-		// A truncated page that does not advance would loop forever or, if the
-		// pass stopped there without an error, leave the rest unseen.
-		if page.Truncated && (page.NextToken == "" || tokens[page.NextToken]) {
-			return errors.Join(fmt.Errorf("%w: listing backend %q reported a truncated page without a new continuation token",
-				objstore.ErrListingStalled, ctx.Config.Backend), ctx.leftOutError(leftOut))
-		}
-		objects := slices.Concat(held, page.Objects)
-		held = nil
-		if page.Truncated {
-			// A backend that resumes by looking up the token's key would
-			// start again from the first object if that key were gone.
-			cut := len(objects)
-			for cut > 0 && objects[cut-1].Key == page.NextToken {
-				cut--
-			}
-			objects, held = objects[:cut], slices.Clone(objects[cut:])
-		}
-
-		// A policy that ended or was removed is not in the next page's list.
-		var active []common.LifecyclePolicy
-		for _, policy := range applicable {
-			stays, err := ctx.applyLocalPolicy(ctxBg, &policy, objects)
-			switch {
-			case err == nil:
-				if stays {
-					active = append(active, policy)
-				}
-			case errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable):
-				leftOut = append(leftOut, policy.ID)
-			default:
-				return errors.Join(err, ctx.leftOutError(leftOut))
-			}
-		}
-		applicable = active
-		if !page.Truncated || len(applicable) == 0 {
-			return ctx.leftOutError(leftOut)
-		}
-		tokens[page.NextToken] = true
-		opts = &common.ListOptions{MaxResults: localPoliciesPageSize, ContinueFrom: page.NextToken}
-	}
-}
-
-// applyLocalPolicy applies one policy to the objects of a page. Before each
-// action it looks the policy up again: one that was removed ends there, which
-// the result false reports, and one that was changed acts as it is now, for
-// which policy is updated. An action that fails is printed and the next
-// object follows, but three errors end the policy and are returned:
-// common.ErrNotSupported, which every other object would get too, and
-// common.ErrUnavailable and that of a failed lookup, after which the whole pass
-// stops.
-func (ctx *CommandContext) applyLocalPolicy(c context.Context, policy *common.LifecyclePolicy, objects []*common.ObjectInfo) (bool, error) {
-	for _, obj := range objects {
-		if !policyDue(policy, obj) || !ctx.ageConfirmed(c, obj) {
-			continue
-		}
-		current, held, err := ctx.currentPolicy(c, policy)
-		if err != nil {
-			return false, fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", policy.ID, err)
-		}
-		if !held {
-			return false, nil
-		}
-		*policy = current
-		if !policyDue(policy, obj) {
-			continue
-		}
-
-		err = ctx.actIfUnmodified(c, policy, obj)
-		switch {
-		case err == nil, errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
-			// Done, or replaced or removed since the listing
-		case errors.Is(err, common.ErrUnavailable):
-			return false, fmt.Errorf("lifecycle pass stopped at %s of %q: %w", policy.Action, obj.Key, err)
-		case errors.Is(err, common.ErrNotSupported):
-			return false, err
-		default:
-			// Log error but continue with other objects
+// applyLocalPolicies applies lifecycle rules to local storage by the pass the
+// servers run. An action that fails is printed and the next object follows. The
+// error names the policies that were not applied, also when the pass stopped.
+func (ctx *CommandContext) applyLocalPolicies(rules lifecycle.Rules) error {
+	result, err := lifecycle.Apply(context.Background(), ctx.Storage, rules, lifecycle.Options{
+		Backend:  ctx.Config.Backend,
+		PageSize: localPoliciesPageSize,
+		OnError: func(key, action string, err error) {
 			verb := "deleting"
-			if policy.Action == "archive" {
+			if action == "archive" {
 				verb = "archiving"
 			}
-			fmt.Fprintf(os.Stderr, "Error %s %s: %v\n", verb, obj.Key, err)
-		}
-	}
-	return true, nil
-}
-
-// policyDue reports whether obj matches the policy's prefix and is older than
-// its retention. An object listed without metadata has no known age.
-func policyDue(policy *common.LifecyclePolicy, obj *common.ObjectInfo) bool {
-	return obj.Metadata != nil && strings.HasPrefix(obj.Key, policy.Prefix) &&
-		time.Since(obj.Metadata.LastModified) > policy.Retention
-}
-
-// currentPolicy returns the policy with the ID of policy as the storage holds
-// it now, and false when there is none that a pass may apply. A storage that
-// cannot look a policy up again gives policy itself.
-func (ctx *CommandContext) currentPolicy(c context.Context, policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error) {
-	reader, ok := ctx.Storage.(interface {
-		CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error)
+			fmt.Fprintf(os.Stderr, "Error %s %s: %v\n", verb, key, err)
+		},
 	})
-	if !ok {
-		return *policy, true, nil
+	if err != nil && !errors.Is(err, result.NotApplied) {
+		return errors.Join(err, result.NotApplied)
 	}
-	current, held, err := reader.CurrentPolicy(policy)
-	if err != nil || held {
-		return current, held, err
-	}
-	// CurrentPolicy answers false for a changed policy as for a removed one.
-	policies, err := ctx.Storage.GetPolicies()
-	if err != nil {
-		return common.LifecyclePolicy{}, false, err
-	}
-	for i := range policies {
-		if policies[i].ID != policy.ID {
-			continue
-		}
-		if enforceable := common.EnforceablePolicies(c, policies[i:i+1]); len(enforceable) == 1 {
-			return enforceable[0], true, nil
-		}
-	}
-	return common.LifecyclePolicy{}, false, nil
-}
-
-// actIfUnmodified deletes or archives obj only while it is the revision
-// listed. An archive policy without a destination gets common.ErrNotSupported.
-func (ctx *CommandContext) actIfUnmodified(c context.Context, policy *common.LifecyclePolicy, obj *common.ObjectInfo) error {
-	switch policy.Action {
-	case "delete":
-		deleter, ok := ctx.Storage.(common.ConditionalDeleter)
-		if !ok {
-			return common.ErrNotSupported
-		}
-		return deleter.DeleteIfUnmodified(c, obj.Key, obj.Metadata.LastModified)
-	case "archive":
-		archiver, ok := ctx.Storage.(common.ConditionalArchiver)
-		if !ok || policy.Destination == nil {
-			return common.ErrNotSupported
-		}
-		return archiver.ArchiveIfUnmodified(c, obj.Key, obj.Metadata.LastModified, policy.Destination)
-	}
-	return nil
-}
-
-// leftOutError names the policies a pass did not apply. It is nil when there
-// are none, and otherwise wraps common.ErrNotSupported.
-func (ctx *CommandContext) leftOutError(policyIDs []string) error {
-	if len(policyIDs) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%w: backend %q cannot delete, or archive with a verified copy, only the revision listed, or an archive has no destination, so these lifecycle policies were not applied: %q",
-		common.ErrNotSupported, ctx.Config.Backend, policyIDs)
-}
-
-// ageConfirmed reports whether obj still has the age the listing showed. Local
-// storage lists an object with an unreadable metadata sidecar by its file's
-// modification time, which is not its age: such an object is left alone.
-func (ctx *CommandContext) ageConfirmed(c context.Context, obj *common.ObjectInfo) bool {
-	store, ok := ctx.Storage.(interface {
-		ObservedMetadata(ctx context.Context, key string) (*common.Metadata, error)
-	})
-	if !ok {
-		return true
-	}
-	current, err := store.ObservedMetadata(c, obj.Key)
-	if errors.Is(err, common.ErrKeyNotFound) {
-		return false // Deleted by an earlier policy
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Skipping %s, its age is unknown: %v\n", obj.Key, err)
-		return false
-	}
-	return current.LastModified.Equal(obj.Metadata.LastModified)
+	return err
 }
 
 // GetMetadataCommand retrieves metadata for an object.

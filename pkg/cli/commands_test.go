@@ -151,7 +151,7 @@ func (m *mockStorage) ListWithOptions(ctx context.Context, opts *common.ListOpti
 				Key: key,
 				Metadata: &common.Metadata{
 					Size:         int64(len(content)),
-					LastModified: time.Now(),
+					LastModified: time.Now().Add(-time.Minute),
 				},
 			})
 		}
