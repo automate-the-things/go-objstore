@@ -47,7 +47,9 @@ type Stats struct {
 // Each pack the snapshot uses is fetched once. When a pack is missing or
 // damaged, or a chunk in it does not open, the other packs the index gives for
 // its chunks are read, and Restore fails only when no copy of a chunk opens. A
-// pack that was already done is then fetched again. Verify reports the damage;
+// pack that was already done is then fetched again. When the indexes give
+// different sizes for a chunk, Restore first opens its copies to find the right
+// one, and fetches their packs once more for that. Verify reports the damage;
 // Restore does not. Any other failure, such as an unreachable store, ends the
 // restore at once. File content is written to
 // temporary names in the target and moved to its final name only once every
@@ -132,7 +134,7 @@ type writer struct {
 	temps   []string
 	created []string
 	ix      *repo.Index
-	// byPack holds the chunks still to write, and order their packs in the
+	// byPack holds the chunks still to read, and order their packs in the
 	// order they are read.
 	byPack map[seal.ID][]placement
 	order  []seal.ID
@@ -168,14 +170,10 @@ func (w *writer) run() error {
 	if err := w.makeTemps(); err != nil {
 		return err
 	}
-	for len(w.order) > 0 {
-		id := w.order[0]
-		places := w.byPack[id]
-		w.order = w.order[1:]
-		delete(w.byPack, id)
-		if err := w.fill(id, places); err != nil {
-			return err
-		}
+	if err := w.eachPack(func(p *repo.Pack, places []placement) error {
+		return w.writeChunks(p.Chunk, places)
+	}); err != nil {
+		return err
 	}
 	for i, n := range w.plan.files {
 		if err := w.check(n, w.temps[i]); err != nil {
@@ -208,10 +206,17 @@ func (w *writer) vacant(n *repo.Node) error {
 // the order the packs are first needed.
 func (w *writer) place() error {
 	w.byPack = map[seal.ID][]placement{}
+	sized, err := w.settle()
+	if err != nil {
+		return err
+	}
 	for i, n := range w.plan.files {
 		var off int64
 		for _, c := range n.Chunks {
-			e, ok := w.ix.Lookup(c)
+			e, ok := sized[c]
+			if !ok {
+				e, ok = w.ix.Lookup(c)
+			}
 			if !ok {
 				err := newError("locate chunk", w.snap, n.Path, ErrUnindexed, nil)
 				err.Chunk = c.String()
@@ -227,7 +232,47 @@ func (w *writer) place() error {
 	return nil
 }
 
-// enqueue adds pc to the chunks to write from its pack.
+// settle returns, for each chunk whose copies disagree on its plain size, the
+// first copy that opens. The offsets in a file depend on that size, and only a
+// chunk that opens proves it. All copies that open have the same size, because
+// the chunk ID authenticates the content. It reads no pack when the copies
+// agree.
+func (w *writer) settle() (map[seal.ID]repo.Entry, error) {
+	seen := map[seal.ID]bool{}
+	for _, n := range w.plan.files {
+		for _, c := range n.Chunks {
+			copies := w.ix.Copies(c)
+			if seen[c] || !slices.ContainsFunc(copies, func(e repo.Entry) bool { return e.Plain != copies[0].Plain }) {
+				continue
+			}
+			seen[c] = true
+			w.enqueue(placement{entry: copies[0]})
+		}
+	}
+	sized := make(map[seal.ID]repo.Entry, len(seen))
+	err := w.eachPack(func(p *repo.Pack, places []placement) error {
+		for _, pc := range places {
+			if _, err := p.Chunk(pc.entry); err != nil {
+				if err := w.retry([]placement{pc}, chunkError(pc.entry, err)); err != nil {
+					return err
+				}
+				continue
+			}
+			sized[pc.entry.Chunk] = pc.entry
+		}
+		return nil
+	})
+	return sized, err
+}
+
+// chunkError is the failure err to read the chunk of e.
+func chunkError(e repo.Entry, err error) *Error {
+	ce := fromRepo("read chunk", err)
+	ce.Chunk = e.Chunk.String()
+	return ce
+}
+
+// enqueue adds pc to the chunks to read from its pack.
 func (w *writer) enqueue(pc placement) {
 	id := pc.entry.Pack
 	if _, queued := w.byPack[id]; !queued {
@@ -298,9 +343,24 @@ func (w *writer) makeTemps() error {
 // chunks of a pack.
 const maxOpenFiles = 16
 
-// fill fetches one pack and writes each of its chunks where the files need
-// them.
-func (w *writer) fill(id seal.ID, places []placement) error {
+// eachPack empties the queue: it fetches each queued pack in turn and calls use
+// with the chunks queued for it. The chunks of a pack that cannot be read, and
+// those use queues again, are read from another pack.
+func (w *writer) eachPack(use func(*repo.Pack, []placement) error) error {
+	for len(w.order) > 0 {
+		id := w.order[0]
+		places := w.byPack[id]
+		w.order = w.order[1:]
+		delete(w.byPack, id)
+		if err := w.fill(id, places, use); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// fill fetches one pack and calls use with places, the chunks to read from it.
+func (w *writer) fill(id seal.ID, places []placement, use func(*repo.Pack, []placement) error) error {
 	if err := w.ctx.Err(); err != nil {
 		return newError("read pack", "", "", ErrCanceled, err)
 	}
@@ -308,7 +368,7 @@ func (w *writer) fill(id seal.ID, places []placement) error {
 	if err != nil {
 		return w.retry(places, fromRepo("read pack", err))
 	}
-	return w.writeChunks(p.Chunk, places)
+	return use(p, places)
 }
 
 // writeChunks writes the chunks of one pack at places, which it reorders. A
@@ -348,9 +408,7 @@ type openFiles struct {
 func (o *openFiles) writeChunk(decode func(repo.Entry) ([]byte, error), places []placement) error {
 	data, err := decode(places[0].entry)
 	if err != nil {
-		e := fromRepo("read chunk", err)
-		e.Chunk = places[0].entry.Chunk.String()
-		return o.w.retry(places, e)
+		return o.w.retry(places, chunkError(places[0].entry, err))
 	}
 	for _, pc := range places {
 		f, err := o.get(pc.file)

@@ -523,6 +523,145 @@ func TestOtherCopyStoreError(t *testing.T) {
 	empty(t, dst)
 }
 
+// wrongSizes stores an index that gives the wrong plain size, off by delta(i, n),
+// for each chunk of large.bin, the i-th of n, and that a lookup prefers to the
+// index with the right ones. A delta of zero leaves the chunk out.
+func (fx *fixture) wrongSizes(t *testing.T, delta func(i, n int) int) {
+	t.Helper()
+	ctx := context.Background()
+	ids, err := fx.r.ListIndexes(ctx)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("ListIndexes = %v, %v", ids, err)
+	}
+	ix, err := fx.r.LoadIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	snap, err := fx.r.ReadSnapshot(ctx, fx.id)
+	if err != nil {
+		t.Fatalf("ReadSnapshot: %v", err)
+	}
+	var wrong []repo.Entry
+	for _, n := range snap.Nodes {
+		if n.Path != "a/b/large.bin" {
+			continue
+		}
+		for i, c := range n.Chunks {
+			if d := delta(i, len(n.Chunks)); d != 0 {
+				e, _ := ix.Lookup(c)
+				e.Plain = uint32(int(e.Plain) + d)
+				wrong = append(wrong, e)
+			}
+		}
+	}
+	good, err := fx.r.ReadIndex(ctx, ids[0])
+	if err != nil {
+		t.Fatalf("ReadIndex: %v", err)
+	}
+	fx.mem.Delete(fx.r.Layout().Name(repo.KindIndex, ids[0]))
+	// The index whose name sorts first is preferred. The pad, an entry for a
+	// chunk no file uses, changes the names until that is the wrong one.
+	for i := range 64 {
+		pad := repo.Entry{Chunk: seal.ID{1, byte(i)}, Pack: good[0].Pack}
+		var names [2]seal.ID
+		for k, entries := range [][]repo.Entry{wrong, good} {
+			if names[k], err = fx.r.WriteIndex(ctx, append(slices.Clone(entries), pad)); err != nil {
+				t.Fatalf("WriteIndex: %v", err)
+			}
+		}
+		if bytes.Compare(names[0][:], names[1][:]) < 0 {
+			return
+		}
+		for _, id := range names {
+			fx.mem.Delete(fx.r.Layout().Name(repo.KindIndex, id))
+		}
+	}
+	t.Fatal("the good index always sorts first")
+}
+
+// TestWrongPlainSize gives Restore an index with wrong plain sizes, which a
+// lookup prefers to the good one. Restore takes the sizes from the copies that
+// open, and reads a pack at most once more for each index that names it.
+func TestWrongPlainSize(t *testing.T) {
+	ctx := context.Background()
+	for name, delta := range map[string]func(i, n int) int{
+		"first chunk": func(i, _ int) int {
+			if i == 0 {
+				return 1
+			}
+			return 0
+		},
+		"every chunk": func(int, int) int { return 1 },
+		"sum is right": func(i, n int) int {
+			switch i {
+			case 0:
+				return 1
+			case n - 1:
+				return -1
+			}
+			return 0
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newFixture(t)
+			fx.wrongSizes(t, delta)
+			gets := map[string]int{}
+			fx.st.fail = func(op, name string) error {
+				if gets[name]++; op == "get" && strings.Contains(name, "/packs/") && gets[name] > 3 {
+					t.Errorf("%s is fetched %d times", name, gets[name])
+				}
+				return nil
+			}
+			dst := t.TempDir()
+			if _, err := Restore(ctx, fx.r, fx.id, dst, Options{}); err != nil {
+				t.Fatalf("Restore: %v", err)
+			}
+			sameTree(t, fx.src, dst)
+		})
+	}
+}
+
+// TestWrongPlainSizeErrors checks a restore that cannot settle the size of a
+// chunk: no copy opens, the store fails, or the context ends.
+func TestWrongPlainSizeErrors(t *testing.T) {
+	fx := newFixture(t)
+	fx.wrongSizes(t, func(int, int) int { return 1 })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	packs, _ := fx.mem.List(ctx, prefix+"/packs/")
+	dst := t.TempDir()
+
+	fx.st.fail = failOn("get", "/packs/")
+	_, err := Restore(ctx, fx.r, fx.id, dst, Options{})
+	assertError(t, err, ErrRepository, errDown)
+	empty(t, dst)
+
+	fx.st.fail = func(op, name string) error {
+		if op == "get" && strings.Contains(name, "/packs/") {
+			cancel()
+		}
+		return nil
+	}
+	_, err = Restore(ctx, fx.r, fx.id, dst, Options{})
+	assertError(t, err, ErrCanceled)
+	empty(t, dst)
+	fx.st.fail = nil
+
+	for _, damage := range []func(pack string){
+		func(pack string) { fx.flip(pack, 0) },
+		func(pack string) { fx.flip(pack, -1) },
+	} {
+		for _, pack := range packs {
+			damage(pack)
+		}
+		_, err = Restore(context.Background(), fx.r, fx.id, dst, Options{})
+		if e := assertError(t, err, ErrCorrupt); !slices.Contains(packs, e.Object) {
+			t.Fatalf("error %v names no pack", err)
+		}
+		empty(t, dst)
+	}
+}
+
 func TestMissing(t *testing.T) {
 	ctx := context.Background()
 	fx := newFixture(t)

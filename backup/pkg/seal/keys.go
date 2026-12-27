@@ -146,9 +146,12 @@ func derive(dataKey enclave.ByteAccess, label string) (enclave.ByteAccess, error
 
 // Close waits for running calls of Seal and Open, destroys every subkey and
 // drops the encoder and the decoder. The plaintext in their buffers is freed, not
-// overwritten, and the zstd library can hold up to 1 KiB of decoded bytes per
-// scratch buffer until the second garbage collection after that. Later calls
-// return nil; every other method fails with ErrKeysDestroyed.
+// overwritten. The zstd library can also hold up to 1 KiB of decoded bytes in
+// each scratch buffer of a pool that all decoders of the process share. A buffer
+// is freed by the second garbage collection after its last use, which can be a
+// use by another decoder that overwrites only a part of it. So there is no fixed
+// time after Close by which all plaintext is gone. Later calls return nil; every
+// other method fails with ErrKeysDestroyed.
 func (k *Keys) Close() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()

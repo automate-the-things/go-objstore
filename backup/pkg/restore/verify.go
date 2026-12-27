@@ -10,6 +10,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
 // packCacheSize is how many opened packs Verify keeps while it checks files.
@@ -31,13 +32,13 @@ type Report struct {
 	Files int
 	Bytes int64
 	// Problems lists every fault found, in the order found: a corrupt
-	// object, a missing pack, a chunk no index maps, a pack no index names.
+	// object, such as a mark that does not open, a missing pack, a chunk no index maps, a pack no index names.
 	Problems []*Error
 }
 
-// Verify checks a repository without writing files. It opens every index,
-// every pack the indexes name and every chunk in them, checking each chunk's
-// ID; then it opens the selected manifests and checks every file's chunks
+// Verify checks a repository without writing files. It opens every mark, every
+// index, every pack the indexes name and every chunk in them, checking each
+// chunk's ID; then it opens the selected manifests and checks every file's chunks
 // and digest. When packs hold copies of a chunk, a file is checked with the copy
 // a restore reads: the first that opens. A copy that does not open is reported
 // also when another one does. Faults in the data are collected in the report, and Verify
@@ -162,10 +163,38 @@ func (v *verifier) stop(e *Error) error {
 	return e
 }
 
-func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
-	marked, err := v.r.MarkedPacks(v.ctx)
+// marks returns every pack named by a mark that opens, as MarkedPacks does, and
+// reports each mark that does not: a restore passes over it, but it stops the
+// next backup and prune. A mark that is gone since the listing is no fault,
+// because a prune run removes the marks it has replaced.
+func (v *verifier) marks() (map[seal.ID]bool, error) {
+	ids, err := v.r.ListMarks(v.ctx)
 	if err != nil {
-		return nil, v.stop(fromRepo("read marks", err))
+		return nil, v.stop(fromRepo("list marks", err))
+	}
+	marked := map[seal.ID]bool{}
+	for _, id := range ids {
+		m, err := v.r.ReadMark(v.ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			if err := v.note(fromRepo("verify mark", err)); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		for _, k := range m.Packs {
+			marked[k.Pack] = true
+		}
+	}
+	return marked, nil
+}
+
+func (v *verifier) indexes() (map[seal.ID][]indexed, error) {
+	marked, err := v.marks()
+	if err != nil {
+		return nil, err
 	}
 	ids, err := v.r.ListIndexes(v.ctx)
 	if err != nil {
