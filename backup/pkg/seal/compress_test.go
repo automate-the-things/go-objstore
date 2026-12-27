@@ -12,7 +12,7 @@ import (
 // testLimit is the decoder limit of the size bound tests.
 const testLimit = 1 << 20
 
-func testDecoder(t testing.TB) *zstd.Decoder {
+func testDecoder(t testing.TB) *decoder {
 	t.Helper()
 	dec, err := newDecoder(testLimit)
 	if err != nil {
@@ -122,10 +122,18 @@ func TestDecompressBound(t *testing.T) {
 	dec := testDecoder(t)
 	zeros := make([]byte, 2*testLimit)
 	part := frame(t, zeros[:768<<10])
+	unsized := streamedFrame(t, zeros[:maxUnsized])
+	var h zstd.Header
+	if err := h.Decode(unsized); err != nil || h.HasFCS {
+		t.Fatalf("header %+v, %v; want no content size", h, err)
+	}
 	for name, payload := range map[string][]byte{
-		"content size":    frame(t, zeros),
-		"no content size": streamedFrame(t, zeros),
-		"two frames":      append(bytes.Clone(part), part...),
+		"content size":                        frame(t, zeros),
+		"no content size":                     streamedFrame(t, zeros),
+		"two frames":                          append(bytes.Clone(part), part...),
+		"frames without a content size":       bytes.Repeat(streamedFrame(t, zeros[:768<<10]), 3),
+		"small frames without a content size": bytes.Repeat(unsized, 3),
+		"after an empty frame":                append(frame(t, nil), unsized...),
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := decodeZstd("open", dec, payload)
@@ -137,10 +145,10 @@ func TestDecompressBound(t *testing.T) {
 	}
 
 	t.Run("at the limit", func(t *testing.T) {
-		for _, payload := range [][]byte{frame(t, zeros[:testLimit]), streamedFrame(t, zeros[:testLimit])} {
+		for want, payload := range map[int][]byte{testLimit: frame(t, zeros[:testLimit]), maxUnsized: unsized} {
 			got, err := decodeZstd("open", dec, payload)
-			if err != nil || len(got) != testLimit {
-				t.Fatalf("got %d bytes, error %v; want %d bytes", len(got), err, testLimit)
+			if err != nil || len(got) != want {
+				t.Fatalf("got %d bytes, error %v; want %d bytes", len(got), err, want)
 			}
 		}
 	})
@@ -161,6 +169,22 @@ func TestDecompressBound(t *testing.T) {
 	})
 }
 
+// TestZstdWriterSizes opens what the writer makes at the sizes where its frame
+// header changes form.
+func TestZstdWriterSizes(t *testing.T) {
+	for _, n := range []int{0, 1, 255, 256, 1024, 1025, 64<<10 + 256, 9 << 20} {
+		plain := repeatedText(n)
+		payload, err := compress("seal", CompressionZstd, plain)
+		if err != nil {
+			t.Fatalf("compress %d bytes: %v", n, err)
+		}
+		got, err := decompress("open", CompressionZstd, payload)
+		if err != nil || !bytes.Equal(got, plain) {
+			t.Fatalf("decompress %d bytes: got %d, %v", n, len(got), err)
+		}
+	}
+}
+
 func TestZstdDamagedPayload(t *testing.T) {
 	whole := frame(t, repeatedText(4<<10))
 	random := make([]byte, 4<<10)
@@ -168,8 +192,9 @@ func TestZstdDamagedPayload(t *testing.T) {
 	for i := range random {
 		random[i] = byte(rng.Uint32())
 	}
-	damaged := [][]byte{random}
-	for n := 1; n < len(whole); n++ {
+	skippable := []byte{0x50, 0x2a, 0x4d, 0x18, 1, 0, 0, 0, 0}
+	damaged := [][]byte{random, skippable}
+	for n := 0; n < len(whole); n++ {
 		damaged = append(damaged, whole[:n])
 	}
 	for _, payload := range damaged {
