@@ -153,11 +153,11 @@ func (p *Packer) Damaged() []seal.ID {
 // other copy of their chunks and no later run reuses them. The indexes that
 // name the packs stay: a backup cannot remove or replace an object.
 //
-// Prune takes the times from the newest mark alone. So the new mark also names
-// every pack that a stored mark names, with the time the newest one gives it,
-// and is dated after all of them even when the clocks of the hosts differ. A
-// pack without such a time gets the time of the new mark, which can only delay
-// its removal.
+// The new mark also names every pack that a stored mark names, with the time the
+// newest one gives it, and is dated after all of them even when the clocks of the
+// hosts differ. A pack without such a time gets the time of the new mark. Prune
+// reads every mark and takes for each pack the latest time any of them gives it,
+// so that can only delay its removal.
 func (r *Repository) MarkDamaged(ctx context.Context, at time.Time, packs []seal.ID) error {
 	ids, err := r.ListMarks(ctx)
 	if err != nil {
