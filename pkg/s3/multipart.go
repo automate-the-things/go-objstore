@@ -273,8 +273,9 @@ const (
 	// DefaultPartSize is the smallest part an automatic multipart Put uses;
 	// larger objects get larger parts so they fit in common.MaxParts.
 	DefaultPartSize = int64(64 << 20)
-	// MaxObjectSize is the largest object S3 stores: 5 TiB.
-	MaxObjectSize = int64(5 << 40)
+	// MaxObjectSize is the largest object a multipart upload can hold:
+	// common.MaxParts parts of common.MaxPartSize bytes, about 48.8 TiB.
+	MaxObjectSize = int64(common.MaxParts) * int64(common.MaxPartSize)
 	// DefaultAbortTimeout bounds the abort that cleans up a failed automatic
 	// multipart Put. The abort runs detached from the caller's context, so it
 	// still runs after a cancel, and the client sets no request timeout of
@@ -292,7 +293,8 @@ func (s *S3) threshold() int64 {
 // autoPartSize picks the part size for an automatic multipart upload of size
 // bytes: at least floor (DefaultPartSize when floor is zero, never under
 // common.MinPartSize), raised to a whole MiB that keeps the part count within
-// common.MaxParts. An object over MaxObjectSize is ErrObjectTooLarge.
+// common.MaxParts. An object over MaxObjectSize, which would need more than
+// common.MaxParts parts of common.MaxPartSize, is ErrObjectTooLarge.
 func autoPartSize(size, floor int64) (int64, error) {
 	if size > MaxObjectSize {
 		return 0, fmt.Errorf("%w: %d bytes, maximum is %d", ErrObjectTooLarge, size, MaxObjectSize)
