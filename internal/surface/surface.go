@@ -22,7 +22,8 @@
 //     internal and main packages and test files;
 //   - ProtoGuard: the descriptors in the generated code in api/proto, with
 //     CheckProtoSource for the .proto file it was generated from;
-//   - MCPGuard: the tools of the MCP server with their input schemas;
+//   - MCPGuard: the tools of the MCP server with their input schemas and the
+//     fields of their results;
 //   - CHeaderGuard: the header of the C library;
 //   - LineGuard with Commands: the command tree of objstore. Its test is in
 //     cmd/objstore, because no other package can import a main package.
