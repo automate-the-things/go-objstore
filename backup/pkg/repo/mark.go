@@ -18,8 +18,8 @@ type Marked struct {
 
 // Mark is a record of packs no backup may reuse. A prune run writes one that
 // names the packs it found unreferenced, and those a mark named before that are
-// in use and damaged. MarkDamaged writes one for damaged packs only. A mark does
-// not say which of the two a pack is. A backup writes none.
+// in use and damaged. A mark does not say which of the two a pack is. A backup
+// writes none.
 //
 // A backup reads every mark before it loads the index and neither reuses a
 // marked pack nor writes a pack under a marked name, so a pack that stays
@@ -40,23 +40,6 @@ func (r *Repository) WriteMark(ctx context.Context, m *Mark) (seal.ID, error) {
 		return seal.ID{}, newError(op, "", ErrCorrupt, err)
 	}
 	return r.putSealed(ctx, op, KindMark, plain)
-}
-
-// MarkDamaged writes a mark that names packs, which the caller found missing or
-// damaged, so that LoadIndex prefers any other copy of their chunks and no later
-// backup reuses them.
-//
-// The mark repeats nothing from the stored marks. A prune run can clear one of
-// those at any time, and a copy of its grace period would let a later run remove
-// a pack that a backup has begun to use again.
-func (r *Repository) MarkDamaged(ctx context.Context, at time.Time, packs []seal.ID) error {
-	at = at.UTC()
-	m := &Mark{Time: at, Packs: make([]Marked, 0, len(packs))}
-	for _, id := range packs {
-		m.Packs = append(m.Packs, Marked{Pack: id, Since: at})
-	}
-	_, err := r.WriteMark(ctx, m)
-	return err
 }
 
 // ReadMark loads and opens the mark id.

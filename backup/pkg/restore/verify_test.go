@@ -112,9 +112,7 @@ func TestVerifyAfterRepair(t *testing.T) {
 				pack := entries[0].Pack
 				object := fx.r.Layout().Name(repo.KindPack, pack)
 				tc.change(fx, object)
-				if err := fx.r.MarkDamaged(ctx, time.Now(), []seal.ID{pack}); err != nil {
-					t.Fatalf("MarkDamaged: %v", err)
-				}
+				fx.markPacks(t, time.Now(), []seal.ID{pack})
 				res, err := backup.Run(ctx, fx.r, fx.src, backup.Options{Host: "h"})
 				if err != nil || res.Stats.ChunksNew == 0 {
 					t.Fatalf("backup.Run = %+v, %v", res, err)
@@ -161,9 +159,7 @@ func TestVerifyUnreadableMark(t *testing.T) {
 	ctx := context.Background()
 	fx := newFixture(t)
 	for i := range 3 {
-		if err := fx.r.MarkDamaged(ctx, time.Now(), []seal.ID{{byte(i + 1)}}); err != nil {
-			t.Fatalf("MarkDamaged: %v", err)
-		}
+		fx.markPacks(t, time.Now(), []seal.ID{{byte(i + 1)}})
 	}
 	marks, _ := fx.mem.List(ctx, prefix+"/marks/")
 	if len(marks) != 3 {
@@ -199,9 +195,7 @@ func TestVerifyUnreadableMark(t *testing.T) {
 func TestVerifyMarkErrors(t *testing.T) {
 	ctx := context.Background()
 	fx := newFixture(t)
-	if err := fx.r.MarkDamaged(ctx, time.Now(), []seal.ID{{1}}); err != nil {
-		t.Fatalf("MarkDamaged: %v", err)
-	}
+	fx.markPacks(t, time.Now(), []seal.ID{{1}})
 	fx.st.fail = failOn("get", "/marks/")
 	rep, err := Verify(ctx, fx.r, VerifyOptions{})
 	assertError(t, err, ErrRepository, errDown)

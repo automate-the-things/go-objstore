@@ -45,8 +45,8 @@ func TestLoadIndexPrefersUnmarked(t *testing.T) {
 		}
 	}
 	want("no mark", first)
-	if err := r.MarkDamaged(ctx, at, []seal.ID{first}); err != nil {
-		t.Fatalf("MarkDamaged: %v", err)
+	if _, err := r.WriteMark(ctx, &Mark{Time: at, Packs: []Marked{{Pack: first, Since: at}}}); err != nil {
+		t.Fatalf("WriteMark: %v", err)
 	}
 	want("first marked", second)
 
@@ -58,8 +58,8 @@ func TestLoadIndexPrefersUnmarked(t *testing.T) {
 	want("unreadable mark", second)
 	st.Delete(r.Layout().Name(KindMark, bad))
 
-	if err := r.MarkDamaged(ctx, at, []seal.ID{second}); err != nil {
-		t.Fatalf("MarkDamaged: %v", err)
+	if _, err := r.WriteMark(ctx, &Mark{Time: at, Packs: []Marked{{Pack: second, Since: at}}}); err != nil {
+		t.Fatalf("WriteMark: %v", err)
 	}
 	want("both marked", first)
 
@@ -107,11 +107,10 @@ func TestIndexCopies(t *testing.T) {
 	}
 }
 
-// TestMarkDamaged checks that the new mark names the damaged packs only, each
-// with the time of the call. A pack that a prune mark names is not repeated:
-// prune can take that mark away in the meantime, and the copy would bring back
-// a grace period that is over.
-func TestMarkDamaged(t *testing.T) {
+// TestWriteMarkAddsNothing checks that a new mark names only the packs it is
+// given, each with the time it is given, also when a stored mark names more and
+// gives an earlier time. A copy would bring back a grace period that is over.
+func TestWriteMarkAddsNothing(t *testing.T) {
 	ctx := context.Background()
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	r, st := newRepo(t)
@@ -122,8 +121,8 @@ func TestMarkDamaged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WriteMark: %v", err)
 	}
-	if err := r.MarkDamaged(ctx, at, []seal.ID{bad}); err != nil {
-		t.Fatalf("MarkDamaged: %v", err)
+	if _, err := r.WriteMark(ctx, &Mark{Time: at, Packs: []Marked{{Pack: bad, Since: at}}}); err != nil {
+		t.Fatalf("WriteMark: %v", err)
 	}
 	st.Delete(r.Layout().Name(KindMark, old))
 	ids, err := r.ListMarks(ctx)
