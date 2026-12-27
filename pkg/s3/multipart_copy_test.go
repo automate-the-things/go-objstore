@@ -105,3 +105,17 @@ func TestS3_CopyMultipart_NoETagStartsNothing(t *testing.T) {
 		})
 	}
 }
+
+// A source over the maximum is refused before an upload is created.
+func TestS3_CopyMultipart_TooLargeStartsNothing(t *testing.T) {
+	f := &selfCopyFake{}
+	st := &S3{svc: f, bucket: "bucket-one"}
+	in := &s3.CopyObjectInput{Bucket: aws.String("bucket-one"), Key: aws.String("big"), CopySource: aws.String("bucket-one/big")}
+	err := st.copyMultipart(context.Background(), in, MaxObjectSize+1, aws.String(`"read"`))
+	if !errors.Is(err, ErrObjectTooLarge) || !errors.Is(err, common.ErrInvalidArgument) {
+		t.Errorf("err = %v, want ErrObjectTooLarge", err)
+	}
+	if f.creates != 0 || f.complete != nil || len(f.aborted) != 0 {
+		t.Errorf("creates = %d, completed = %v, aborted = %v, want no upload", f.creates, f.complete != nil, f.aborted)
+	}
+}
