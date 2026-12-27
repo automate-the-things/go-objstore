@@ -14,11 +14,10 @@
 package storagefs_test
 
 import (
-	"errors"
-	"os"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/policyfs"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 	"github.com/jeremyhahn/go-objstore/pkg/storagefs"
@@ -33,13 +32,13 @@ func newLocalStorageFS(t *testing.T) *storagefs.StorageFS {
 	return storagefs.New(store)
 }
 
-// TestNewLifecycleFileSystem_PolicyRoundTrip builds the policy manager over a
-// StorageFS as the documentation shows. The local store refuses the staging
-// names, so the save works only when ReplacesInPlace is forwarded.
-func TestNewLifecycleFileSystem_PolicyRoundTrip(t *testing.T) {
+// TestStorageFS_KeepsLifecyclePolicies builds the policy manager over a
+// StorageFS. The local store refuses the staging names, so the save works only
+// when ReplacesInPlace is forwarded.
+func TestStorageFS_KeepsLifecyclePolicies(t *testing.T) {
 	fs := newLocalStorageFS(t)
 
-	manager, err := common.NewPersistentLifecycleManager(storagefs.NewLifecycleFileSystem(fs), "policies.json")
+	manager, err := common.NewPersistentLifecycleManager(policyfs.New(fs), "policies.json")
 	if err != nil {
 		t.Fatalf("NewPersistentLifecycleManager: %v", err)
 	}
@@ -48,7 +47,7 @@ func TestNewLifecycleFileSystem_PolicyRoundTrip(t *testing.T) {
 		t.Fatalf("AddPolicy: %v", err)
 	}
 
-	second, err := common.NewPersistentLifecycleManager(storagefs.NewLifecycleFileSystem(fs), "policies.json")
+	second, err := common.NewPersistentLifecycleManager(policyfs.New(fs), "policies.json")
 	if err != nil {
 		t.Fatalf("second NewPersistentLifecycleManager: %v", err)
 	}
@@ -59,30 +58,5 @@ func TestNewLifecycleFileSystem_PolicyRoundTrip(t *testing.T) {
 	if len(policies) != 1 || policies[0].ID != policy.ID || policies[0].Prefix != policy.Prefix ||
 		policies[0].Retention != policy.Retention || policies[0].Action != policy.Action {
 		t.Fatalf("policies of the second manager = %+v, want only %+v", policies, policy)
-	}
-}
-
-func TestNewLifecycleFileSystem_ForwardsReplacesInPlace(t *testing.T) {
-	adapter := storagefs.NewLifecycleFileSystem(newLocalStorageFS(t))
-	if ifs, ok := adapter.(common.InPlaceFileSystem); !ok || !ifs.ReplacesInPlace() {
-		t.Fatal("the adapter does not declare ReplacesInPlace")
-	}
-}
-
-// TestNewLifecycleFileSystem_OpenError: a failed open returns a nil file, not
-// an interface that holds a nil one.
-func TestNewLifecycleFileSystem_OpenError(t *testing.T) {
-	f, err := storagefs.NewLifecycleFileSystem(newLocalStorageFS(t)).OpenFile("missing.json", os.O_RDONLY, 0)
-	if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("OpenFile error = %v, want os.ErrNotExist", err)
-	}
-	if f != nil {
-		t.Fatalf("OpenFile file = %v, want nil", f)
-	}
-}
-
-func TestNewLifecycleFileSystem_Nil(t *testing.T) {
-	if _, err := common.NewPersistentLifecycleManager(storagefs.NewLifecycleFileSystem(nil), ""); !errors.Is(err, common.ErrFileSystemNil) {
-		t.Fatalf("manager over a nil StorageFS: error = %v, want ErrFileSystemNil", err)
 	}
 }

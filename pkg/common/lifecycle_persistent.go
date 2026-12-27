@@ -133,17 +133,10 @@ type persistedPolicies struct {
 // It uses the provided FileSystem to save and load policies from the specified file.
 // If policyFile is empty, it defaults to ".lifecycle-policies.json".
 //
-// To use with storagefs.StorageFS, wrap it using
-// storagefs.NewLifecycleFileSystem:
-//
-//	storage, err := factory.NewStorage("local", settings, common.Credentials{})
-//	...
-//	fs := storagefs.New(storage)
-//	adapter := storagefs.NewLifecycleFileSystem(fs)
-//	manager, err := common.NewPersistentLifecycleManager(adapter, "policies.json")
-//
-// Name the policy file there: the default name is one the local store reserves
-// and refuses as an object key.
+// To keep the file on a storage backend, implement FileSystem over it. Such a
+// FileSystem is an InPlaceFileSystem too when a written file replaces the old
+// one whole, as it does in an object store. Name the policy file there: the
+// default name is one the local store reserves and refuses as an object key.
 //
 // With the default name, a file whose name differs from it in letter case only
 // is an error that wraps ErrInvalidArgument: an earlier release may have kept
@@ -260,9 +253,7 @@ func (a *fileSystemAdapter) Rename(src, dst string) error {
 }
 
 // NewFileSystemAdapter creates a FileSystem adapter from any object that has
-// OpenFile, Remove, and Rename methods, where OpenFile returns its file as any. A
-// storagefs.StorageFS has another OpenFile; use storagefs.NewLifecycleFileSystem
-// for it.
+// OpenFile, Remove, and Rename methods, where OpenFile returns its file as any.
 func NewFileSystemAdapter(fs interface {
 	OpenFile(name string, flag int, perm os.FileMode) (any, error)
 	Remove(name string) error
