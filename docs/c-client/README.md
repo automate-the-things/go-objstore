@@ -330,7 +330,9 @@ int h = ObjstoreNewStorage("local", keys, values, 1);
 **Configuration:**
 - `path` - Directory path for local storage (required). It is created when it does not exist
 
-The backend writes one log line for each operation to standard error. The `runLifecycle` setting has no effect here, because the C API cannot add a policy.
+The backend writes one log line for each operation to standard error.
+
+Leave the `runLifecycle` setting off, which is the default. The C API cannot add a policy, but with the default `memory` lifecycle manager `true` still starts a background worker. Every hour it removes the multipart uploads under `path` that are past their expiry. `ObjstoreClose()` does not stop the worker: it runs until the process ends.
 
 ### Memory
 
