@@ -31,6 +31,9 @@ import (
 var lifecyclePasses = map[string]func(t *testing.T, l *Local){
 	"scheduled pass": func(t *testing.T, l *Local) { l.processLifecycle(t.Context()) },
 	"manual pass":    func(t *testing.T, l *Local) { manualPass(t, l) },
+	"manual pass over the encrypted store": func(t *testing.T, l *Local) {
+		manualPass(t, common.NewEncryptedStorage(l, rotatedFactory("first")))
+	},
 }
 
 // manualPass runs the pass that the servers and the CLI run on storage.
