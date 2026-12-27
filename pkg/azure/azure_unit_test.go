@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
 )
@@ -38,7 +40,7 @@ var (
 	errTestDeleteFailed   = errors.New("delete failed")
 	errTestGetFailed      = errors.New("get failed")
 	errTestPutFailed      = errors.New("put failed")
-	errTestPolicyNotFound = errors.New("policy not found")
+	errTestPolicyNotFound = &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "ManagementPolicyNotFound"}
 )
 
 type memBlob struct {
