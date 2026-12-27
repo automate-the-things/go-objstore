@@ -209,6 +209,14 @@ func (c *QUICClient) Exists(ctx context.Context, key string) (bool, error) {
 	return resp.StatusCode == http.StatusOK, nil
 }
 
+// quicListResponse is the listing answer of the QUIC server.
+type quicListResponse struct {
+	Objects   []*common.ObjectInfo `json:"objects"`
+	Prefixes  []string             `json:"prefixes"`
+	NextToken string               `json:"next_token"`
+	Truncated bool                 `json:"truncated"`
+}
+
 // List lists objects with optional filters
 func (c *QUICClient) List(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	urlStr := fmt.Sprintf("%s/objects", c.baseURL)
@@ -223,10 +231,10 @@ func (c *QUICClient) List(ctx context.Context, opts *common.ListOptions) (*commo
 			params.Set("delimiter", opts.Delimiter)
 		}
 		if opts.MaxResults > 0 {
-			params.Set("max_results", strconv.Itoa(opts.MaxResults))
+			params.Set("max", strconv.Itoa(opts.MaxResults))
 		}
 		if opts.ContinueFrom != "" {
-			params.Set("continue_from", opts.ContinueFrom)
+			params.Set("continue", opts.ContinueFrom)
 		}
 	}
 
@@ -253,12 +261,17 @@ func (c *QUICClient) List(ctx context.Context, opts *common.ListOptions) (*commo
 		return nil, fmt.Errorf("%w %d", ErrServerError, resp.StatusCode)
 	}
 
-	var result common.ListResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	var page quicListResponse
+	if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
 		return nil, err
 	}
 
-	return &result, nil
+	return &common.ListResult{
+		Objects:        page.Objects,
+		CommonPrefixes: page.Prefixes,
+		NextToken:      page.NextToken,
+		Truncated:      page.Truncated,
+	}, nil
 }
 
 // GetMetadata retrieves object metadata
