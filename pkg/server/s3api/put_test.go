@@ -19,6 +19,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -29,6 +30,7 @@ import (
 	signer "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server"
 )
 
 const (
@@ -141,6 +143,33 @@ func TestPutIfNoneMatchIsRefused(t *testing.T) {
 }
 
 // putStore does with a put what the test sets.
+func TestPutMetadata(t *testing.T) {
+	eachManager(t, func(t *testing.T, m common.BucketManager) {
+		store := openBucket(t, m)
+		srv := putServer(t, m)
+		srv.do(t, "PUT", "/bucket/key", "x", "Content-Type", "text/plain", "Content-Encoding", "aws-chunked, gzip",
+			"x-amz-meta-Color", "blue", "x-amz-meta-two", "a", "x-amz-meta-two", "b").wantStatus(t, 200)
+		md, err := store.GetMetadata(t.Context(), "key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if md.ContentType != "text/plain" || md.ContentEncoding != "gzip" ||
+			!maps.Equal(md.Custom, map[string]string{"color": "blue", "two": "a,b"}) {
+			t.Errorf("stored metadata = %+v", md)
+		}
+
+		for _, name := range markerFields {
+			for _, spelling := range []string{name, strings.ToUpper(name)} {
+				srv.do(t, "PUT", "/bucket/refused", "x", "x-amz-meta-"+spelling, "v").wantError(t, 400, "InvalidArgument")
+			}
+		}
+		srv.do(t, "PUT", "/bucket/refused", "x", "x-amz-meta-bad", "\xff").wantError(t, 400, "InvalidArgument")
+		srv.putDirect(t.Context(), t, "/bucket/refused", putDigest("x"), strings.NewReader("x"), 1,
+			"x-amz-meta-long", strings.Repeat("v", server.MaxMetadataSize)).wantError(t, 400, "MetadataTooLarge")
+		srv.do(t, "GET", "/bucket/refused", "").wantError(t, 404, "NoSuchKey")
+	})
+}
+
 type putStore struct {
 	common.Storage
 	put func(body io.Reader) error

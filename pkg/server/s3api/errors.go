@@ -48,6 +48,8 @@ var (
 		"The requested range is outside the object."}
 	errMalformedXML = &apiError{"MalformedXML", http.StatusBadRequest,
 		"The XML in the request is not well formed or not of the expected form."}
+	errMetadataTooLarge = &apiError{"MetadataTooLarge", http.StatusBadRequest,
+		"The metadata headers are larger than the maximum size."}
 	errMethodNotAllowed = &apiError{"MethodNotAllowed", http.StatusMethodNotAllowed,
 		"The method is not allowed on this resource."}
 	errMissingContentLength = &apiError{"MissingContentLength", http.StatusLengthRequired,
