@@ -51,6 +51,12 @@ func goldenSnapshot(ids []seal.ID) *Snapshot {
 	}
 }
 
+// goldenMark is the golden prune mark, which names the given pack.
+func goldenMark(pack seal.ID) *Mark {
+	when := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	return &Mark{Version: 1, Time: when.Add(time.Hour), Packs: []Marked{{Pack: pack, Since: when}}}
+}
+
 // writeGoldenObjects writes the golden repository into dir, one file for each
 // stored object. scripts/golden-objects.sh calls it with the code of a release.
 func writeGoldenObjects(t *testing.T, dir string) {
@@ -83,6 +89,9 @@ func writeGoldenObjects(t *testing.T, dir string) {
 	}
 	if _, err := r.WriteSnapshot(ctx, goldenSnapshot(ids)); err != nil {
 		t.Fatalf("WriteSnapshot: %v", err)
+	}
+	if _, err := r.WriteMark(ctx, goldenMark(p.Entries()[0].Pack)); err != nil {
+		t.Fatalf("WriteMark: %v", err)
 	}
 
 	st.Each(func(name string, data []byte) {
@@ -182,6 +191,18 @@ func TestGoldenObjects(t *testing.T) {
 			}
 			if want := goldenSnapshot(ids); !reflect.DeepEqual(got, want) {
 				t.Fatalf("snapshot = %+v, want %+v", got, want)
+			}
+
+			marks, err := r.ListMarks(ctx)
+			if err != nil || len(marks) != 1 {
+				t.Fatalf("ListMarks = %v, %v; want one", marks, err)
+			}
+			mark, err := r.ReadMark(ctx, marks[0])
+			if err != nil {
+				t.Fatalf("ReadMark: %v", err)
+			}
+			if want := goldenMark(goldenEntries(t, r)[0].Pack); !reflect.DeepEqual(mark, want) {
+				t.Fatalf("mark = %+v, want %+v", mark, want)
 			}
 		})
 	}
