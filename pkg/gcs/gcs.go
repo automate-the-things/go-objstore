@@ -316,14 +316,15 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if attrs.Lifecycle.Rules != nil {
 		for i := range attrs.Lifecycle.Rules {
 			rule := &attrs.Lifecycle.Rules[i]
-			current, whole, known := rulePolicy(i, rule)
+			_, whole, known := rulePolicy(i, rule)
 			// Skip rules with the same name/condition prefix (our policy ID goes in condition)
 			same := rulePrefix(rule) == policy.Prefix &&
 				rule.Condition.AgeInDays == days
 			// A policy that comes back with the ID or the condition of a rule
 			// it does not state in full would replace that rule or stand
-			// beside it, without the rule's other conditions.
-			if known && !whole && (same || current.ID == policy.ID) {
+			// beside it, without the rule's other conditions. A rule whose
+			// action no policy can name is known by its ID alone.
+			if !whole && (ruleID(i) == policy.ID || same && known) {
 				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
 			}
 			if same && known && len(rule.Condition.MatchesPrefix) > 0 {
