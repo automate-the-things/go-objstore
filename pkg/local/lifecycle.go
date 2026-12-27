@@ -232,9 +232,9 @@ func (l *Local) logUnknownAge(key string, err error) {
 // them. Without the read back they could never be removed, so every pass would
 // copy them again.
 //
-// An encrypted object is not copied to a destination that cannot keep the ID of
-// its key. The pass logs that once for a policy, at the first such object, and
-// archives the policy's other objects.
+// An object with custom metadata, such as the key ID of an encrypted one, is not
+// copied to a destination that cannot keep it. The pass logs that once for a
+// policy, at the first such object, and archives the policy's other objects.
 func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleManager) {
 	// Uploads past their expiry are dropped on the same schedule as the
 	// retention policies.
@@ -294,7 +294,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 			if !metadataWarned {
 				metadataWarned = true
-				l.logLifecycle(slog.LevelWarn, "lifecycle: encrypted objects of the policy not archived, they stay in the store", err,
+				l.logLifecycle(slog.LevelWarn, "lifecycle: objects with custom metadata not archived for the policy, they stay in the store", err,
 					adapters.Field{Key: fieldKey, Value: key}, adapters.Field{Key: "policy_id", Value: policy.ID})
 			}
 			return nil
@@ -559,11 +559,11 @@ func (l *Local) logNoReadBack(policyID string, err error) {
 // The source stays.
 var errArchiveNotVerified = errors.New("archived copy not verified")
 
-// errArchiveMetadata reports an encrypted object that was not copied, because
-// the destination cannot store the ID of its key and give it back. It is the
-// answer for this object only: the destination takes objects without a key ID.
-// The source stays.
-var errArchiveMetadata = errors.New("archive destination cannot keep the encryption key ID")
+// errArchiveMetadata reports an object that was not copied, because the
+// destination cannot store its custom metadata and give it back. It is the
+// answer for this object only: the destination takes objects without custom
+// metadata. The source stays.
+var errArchiveMetadata = errors.New("archive destination cannot keep the custom metadata")
 
 // errArchiveCopyFailed reports a destination that took no copy, for a reason
 // copyError does not wrap. The source stays.
@@ -595,9 +595,10 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // equals lastModified: it copies the object with its metadata to the store's
 // own prefix at the destination, <archive ID>/<key>, reads the copy back, and
 // removes the object only when both have the same SHA-256 and the destination
-// still has the custom metadata. A destination that stores no metadata takes
-// only objects without an encryption key ID, since that ID is needed to
-// decrypt the copy. It returns an error that wraps common.ErrObjectChanged when the object was replaced or updated since,
+// still has the custom metadata. A destination that cannot store metadata and
+// give it back takes only objects without custom metadata, since the source is
+// the last place that has it. It returns an error that wraps
+// common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
 // destination cannot be read back or is this store, or the platform has no
 // store lock; nothing is copied then. After any error the object stays.
@@ -801,7 +802,7 @@ func (keptOpen) Close() error { return nil }
 func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
-	if metadata.Custom[encryptionKeyID] != "" && (!writes || !reads) {
+	if len(metadata.Custom) > 0 && (!writes || !reads) {
 		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
 			errArchiveMetadata, key, destination)
 	}

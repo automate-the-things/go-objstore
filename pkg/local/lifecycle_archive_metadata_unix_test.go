@@ -203,10 +203,10 @@ func TestArchive_AtRestEntriesAreTheDestinations(t *testing.T) {
 }
 
 // TestArchive_DestinationWithoutMetadataCalls: such a destination would lose
-// the key ID of an encrypted object, so nothing is copied to it. It still takes
-// an object without one.
+// the custom metadata of an object, the key ID of an encrypted one among it, so
+// nothing is copied to it. It still takes an object without custom metadata.
 func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
-	const encrypted, plain = "logs/a", "logs/b"
+	const encrypted, tagged, plain = "logs/a", "logs/b", "logs/c"
 	noCalls, noReturn := &archiveStore{}, &putWithoutMetadataBack{}
 	for name, tc := range map[string]struct {
 		destination common.Archiver
@@ -218,13 +218,16 @@ func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			l := openStores(t, t.TempDir(), 1)[0]
 			putOldWith(t, common.NewEncryptedStorage(l, rotatedFactory("first")), l, encrypted, nil)
-			putOldWith(t, l, l, plain, &common.Metadata{Custom: map[string]string{"owner": "ops"}})
+			putOldWith(t, l, l, tagged, &common.Metadata{Custom: map[string]string{"owner": "ops"}})
+			putOldWith(t, l, l, plain, &common.Metadata{ContentType: "text/plain"})
 
-			err := l.ArchiveIfUnmodified(t.Context(), encrypted, ageOf(t, l, encrypted), tc.destination)
-			if !errors.Is(err, errArchiveMetadata) || errors.Is(err, errArchiveNotVerified) || errors.Is(err, common.ErrNotSupported) {
-				t.Errorf("ArchiveIfUnmodified(encrypted) = %v, want errArchiveMetadata only", err)
+			for _, key := range []string{encrypted, tagged} {
+				err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), tc.destination)
+				if !errors.Is(err, errArchiveMetadata) || errors.Is(err, errArchiveNotVerified) || errors.Is(err, common.ErrNotSupported) {
+					t.Errorf("ArchiveIfUnmodified(%s) = %v, want errArchiveMetadata only", key, err)
+				}
+				requireSource(t, l, key, true)
 			}
-			requireSource(t, l, encrypted, true)
 			if len(tc.stored.puts) != 0 {
 				t.Errorf("Put for %v, want no copy", tc.stored.puts)
 			}
@@ -240,28 +243,25 @@ func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
 	}
 }
 
-// TestLifecycle_ArchiveKeepsEncryptedSourceUnlessKeyIDIsKept: a pass leaves the
-// encrypted objects of a policy whose destination would lose their key ID, says
+// TestLifecycle_ArchiveKeepsSourceUnlessMetadataIsKept: a pass leaves the
+// objects with custom metadata of a policy whose destination would lose it, says
 // so once, and archives the policy's other object.
-func TestLifecycle_ArchiveKeepsEncryptedSourceUnlessKeyIDIsKept(t *testing.T) {
-	// The plain object comes last: the encrypted ones do not end the walk.
-	encrypted, plain := []string{"logs/a", "logs/b"}, "logs/c"
+func TestLifecycle_ArchiveKeepsSourceUnlessMetadataIsKept(t *testing.T) {
+	// The plain object comes last: the others do not end the walk.
+	const tagged, encrypted, plain = "logs/a", "logs/b", "logs/c"
 	l := openStores(t, t.TempDir(), 1)[0]
 	recorder := newPassRecorder()
 	l.SetLogger(recorder)
-	wrapped := common.NewEncryptedStorage(l, rotatedFactory("first"))
-	for _, key := range encrypted {
-		putOldWith(t, wrapped, l, key, nil)
-	}
+	putOldWith(t, l, l, tagged, &common.Metadata{Custom: map[string]string{"owner": "ops"}})
+	putOldWith(t, common.NewEncryptedStorage(l, rotatedFactory("first")), l, encrypted, nil)
 	putOldObject(t, l, plain)
 	destination := &archiveStore{}
 	mustAddPolicy(t, l, archivePolicy(destination))
 
 	l.processLifecycle(t.Context())
 
-	for _, key := range encrypted {
-		requireSource(t, l, key, true)
-	}
+	requireSource(t, l, tagged, true)
+	requireSource(t, l, encrypted, true)
 	requireSource(t, l, plain, false)
 	copyName := passCopyName(t, l, plain)
 	if len(destination.puts) != 1 || destination.puts[0] != copyName || destination.bodies[copyName] != "old" {
@@ -273,8 +273,8 @@ func TestLifecycle_ArchiveKeepsEncryptedSourceUnlessKeyIDIsKept(t *testing.T) {
 	if len(recorder.warnings) != 1 {
 		t.Fatalf("warnings logged: %v, want one for the policy", recorder.warnings)
 	}
-	if got := recorder.warnings[0]; got["policy_id"] != "archive-logs" || got[fieldKey] != encrypted[0] {
-		t.Errorf("warning %v, want the policy and its first encrypted object", got)
+	if got := recorder.warnings[0]; got["policy_id"] != "archive-logs" || got[fieldKey] != tagged {
+		t.Errorf("warning %v, want the policy and its first object with custom metadata", got)
 	}
 
 	// The next pass says it again.
