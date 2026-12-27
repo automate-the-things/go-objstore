@@ -43,6 +43,9 @@ func TestMemory_ProviderOnlyPolicy(t *testing.T) {
 	}
 
 	lm := NewLifecycleManager()
+	if err := lm.AddPolicy(marked); !errors.Is(err, common.ErrProviderOnlyPolicy) || len(lm.policies) != 0 {
+		t.Errorf("AddPolicy of the manager = %v with %d policies, want ErrProviderOnlyPolicy and none", err, len(lm.policies))
+	}
 	lm.policies[marked.ID] = marked
 	time.Sleep(time.Millisecond)
 	lm.Process(m)

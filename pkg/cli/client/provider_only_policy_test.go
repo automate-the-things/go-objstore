@@ -22,6 +22,7 @@ import (
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -36,9 +37,10 @@ func (s *countingPolicyServer) AddPolicy(context.Context, *objstorepb.AddPolicyR
 	return &objstorepb.AddPolicyResponse{}, nil
 }
 
-// TestClients_AddPolicy_RefusesNoRetention: no client sends a policy without a
-// retention. The same policy with one reaches the server.
-func TestClients_AddPolicy_RefusesNoRetention(t *testing.T) {
+// TestClients_AddPolicy_RefusesUnwritablePolicy: no client sends a policy
+// without a retention, nor one that does not state its rule in full, since the
+// mark is not part of the request. The plain policy reaches the server.
+func TestClients_AddPolicy_RefusesUnwritablePolicy(t *testing.T) {
 	for name, open := range map[string]func(t *testing.T, requests *atomic.Int32) Client{
 		"rest": func(t *testing.T, requests *atomic.Int32) Client {
 			srv := newMockServer(func(http.ResponseWriter, *http.Request) { requests.Add(1) })
@@ -63,10 +65,15 @@ func TestClients_AddPolicy_RefusesNoRetention(t *testing.T) {
 			if err := c.AddPolicy(context.Background(), policy); !errors.Is(err, common.ErrInvalidRetention) {
 				t.Errorf("AddPolicy = %v, want ErrInvalidRetention", err)
 			}
+			policy.Retention = time.Hour
+			marked := policy
+			providerrule.Mark(&marked)
+			if err := c.AddPolicy(context.Background(), marked); !errors.Is(err, common.ErrProviderOnlyPolicy) {
+				t.Errorf("AddPolicy of a marked policy = %v, want ErrProviderOnlyPolicy", err)
+			}
 			if got := requests.Load(); got != 0 {
 				t.Errorf("%d requests sent, want none", got)
 			}
-			policy.Retention = time.Hour
 			if err := c.AddPolicy(context.Background(), policy); err != nil {
 				t.Errorf("AddPolicy with a retention: %v", err)
 			}
