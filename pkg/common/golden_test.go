@@ -24,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -187,6 +188,33 @@ func TestGoldenObjects(t *testing.T) {
 				if got := md.Custom[field]; got != want {
 					t.Errorf("custom field %s = %q, want %q", field, got, want)
 				}
+			}
+		})
+	}
+}
+
+// TestGoldenRelease checks that each README beside golden files names the
+// release tag and the commit that wrote them, and that the changelog has a
+// section for that release.
+func TestGoldenRelease(t *testing.T) {
+	const root = "../.."
+	changelog, err := os.ReadFile(filepath.Join(root, "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origin := regexp.MustCompile("^# Golden [a-z ]+, written by v(\\S+)\n\n[^`]+`v(\\S+)`, commit\n`[0-9a-f]{40}`\\.\n")
+	for _, pkg := range []string{"pkg/common", "pkg/replication", "backup/pkg/repo"} {
+		t.Run(pkg, func(t *testing.T) {
+			readme, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(pkg), "testdata", "golden", "README.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := origin.FindSubmatch(readme)
+			if m == nil || !bytes.Equal(m[1], m[2]) {
+				t.Fatal("the README does not name one release tag and its commit")
+			}
+			if heading := fmt.Sprintf("\n## [%s] - ", m[1]); !bytes.Contains(changelog, []byte(heading)) {
+				t.Errorf("CHANGELOG.md has no section for release %s", m[1])
 			}
 		})
 	}

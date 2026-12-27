@@ -1,7 +1,7 @@
-# Golden encrypted object, written by commit 52954b27a5e8 (no release tag)
+# Golden encrypted object, written by v0.9.2-alpha
 
-The clone that made these files had no release tag, so they come from commit
-`52954b27a5e8eea78fc1eca251656803e5f4372f`, version 0.9.0-alpha.
+These files come from the code of the release tag `v0.9.2-alpha`, commit
+`aed613658de595633b85780dbeb62fa07b27d142`.
 
 `store/` is the directory of a local store. It holds one object that was
 written through `EncryptedStorage` over a local store with at-rest encryption,
@@ -15,6 +15,6 @@ nothing.
 to make the test pass: a failure means that stored objects can no longer be
 read.
 
-`scripts/golden-objects.sh <tag or commit>` writes the files again in a
+`scripts/golden-objects.sh v0.9.2-alpha` writes the files again in a
 temporary directory; the files of this directory are in its `pkg/common`. The
 body is the same each time. The time and the ETag in the metadata are not.
