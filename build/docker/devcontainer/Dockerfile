@@ -81,8 +81,10 @@ FROM ${GO_IMAGE} AS tools
 ENV GOTOOLCHAIN=local \
     CGO_ENABLED=0
 
-# Build-time only: install-tools.sh downloads with curl, unpacks with tar/xz
-# and trusts what it fetched only through the SHA-256s in tool-pins.sh.
+# Build-time only: install-tools.sh builds the Go tools, gosec and trivy among
+# them, from source that the Go checksum database verifies. It downloads
+# shellcheck alone with curl, unpacks it with tar/xz and trusts it only through
+# the SHA-256s in tool-pins.sh.
 RUN apk add --no-cache curl tar xz
 
 WORKDIR /build
