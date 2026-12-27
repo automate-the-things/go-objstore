@@ -16,6 +16,7 @@ package common
 import (
 	"context"
 	"io"
+	"io/fs"
 	"strings"
 )
 
@@ -125,6 +126,24 @@ type currentPolicyReader interface {
 // uses it to see that a destination is the archived store itself.
 func (e *encryptedStorage) UnwrapStorage() Storage {
 	return e.underlying
+}
+
+// storeDirectory is a storage that can tell whether its objects are in a
+// directory.
+type storeDirectory interface {
+	IsStoreDirectory(dir fs.FileInfo) (bool, error)
+}
+
+// IsStoreDirectory reports whether the encrypted objects are in the directory
+// that dir describes. It asks the wrapped storage and does not hand that storage
+// out, because its holder could write plaintext to it or read the ciphertext.
+// The answer is false for a storage that has no directory.
+func (e *encryptedStorage) IsStoreDirectory(dir fs.FileInfo) (bool, error) {
+	store, ok := e.underlying.(storeDirectory)
+	if !ok {
+		return false, nil
+	}
+	return store.IsStoreDirectory(dir)
 }
 
 // Configure passes the settings and the credential handles through to the
