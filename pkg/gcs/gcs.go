@@ -18,6 +18,7 @@ package gcs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
 )
 
 // Constants
@@ -127,30 +129,49 @@ type GCS struct {
 
 var gcsNewClient = func(ctx context.Context) (*storage.Client, error) { return storage.NewClient(ctx) }
 
+// errNotServiceAccount refuses a credential that is not a service account key.
+var errNotServiceAccount = fmt.Errorf("%w: gcs: the credential is not the JSON of a service account key", common.ErrInvalidArgument)
+
+// gcsNewClientWithKey creates a client from the JSON of a service account key.
+// Any other type of credential is an error: its configuration can name
+// addresses that the SDK would call. The type is checked here because the SDK
+// takes the type it is told only as a hint and accepts a user credential.
+var gcsNewClientWithKey = func(ctx context.Context, key []byte) (*storage.Client, error) {
+	var file struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(key, &file); err != nil || file.Type != string(option.ServiceAccount) {
+		return nil, errNotServiceAccount
+	}
+	return storage.NewClient(ctx, option.WithAuthCredentialsJSON(option.ServiceAccount, key))
+}
+
 // New creates a new GCS storage backend.
 func New() common.Storage {
 	return &GCS{}
 }
 
-// Configure sets up the backend with the necessary settings. The client uses
-// Google application default credentials, so creds is not read; a credential
-// entry in settings is an error.
-func (g *GCS) Configure(settings map[string]string, _ common.Credentials) error {
+// Configure sets up the backend with the necessary settings. creds.Secret is
+// the JSON of a service account key; without it the client uses Google
+// application default credentials. creds.Key is not used, but a handle that is
+// set and cannot be read is an error, and so is a credential entry in settings.
+func (g *GCS) Configure(settings map[string]string, creds common.Credentials) error {
 	g.bucket = settings["bucket"]
 	if g.bucket == "" {
 		return common.ErrBucketNotSet
 	}
-	return g.configureClient(settings)
+	return g.configureClient(settings, creds)
 }
 
 // NewManager returns a GCS that manages buckets of a project and is bound to
-// no bucket of its own. The project setting is required.
-func NewManager(settings map[string]string) (*GCS, error) {
+// no bucket of its own. The project setting is required, and creds is used as
+// in Configure.
+func NewManager(settings map[string]string, creds common.Credentials) (*GCS, error) {
 	if settings["project"] == "" {
 		return nil, common.ErrProjectNotSet
 	}
 	g := &GCS{}
-	if err := g.configureClient(settings); err != nil {
+	if err := g.configureClient(settings, creds); err != nil {
 		return nil, err
 	}
 	return g, nil
@@ -158,7 +179,7 @@ func NewManager(settings map[string]string) (*GCS, error) {
 
 // configureClient reads the settings that do not name a bucket and creates the
 // client.
-func (g *GCS) configureClient(settings map[string]string) error {
+func (g *GCS) configureClient(settings map[string]string, creds common.Credentials) error {
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
@@ -176,7 +197,16 @@ func (g *GCS) configureClient(settings map[string]string) error {
 		return nil
 	}
 	ctx := context.Background()
-	client, err := gcsNewClient(ctx)
+	var client *storage.Client
+	err = creds.Open(func(_, secret []byte) error {
+		var clientErr error
+		if secret == nil {
+			client, clientErr = gcsNewClient(ctx)
+		} else {
+			client, clientErr = gcsNewClientWithKey(ctx, secret)
+		}
+		return clientErr
+	})
 	if err != nil {
 		return err
 	}
