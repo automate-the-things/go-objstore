@@ -20,7 +20,10 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/prototext"
+	"google.golang.org/protobuf/reflect/protodesc"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
@@ -68,6 +71,46 @@ func TestProtoCheck(t *testing.T) {
 	t.Run("damaged file", func(t *testing.T) {
 		wantErr(t, checkProtoAt(t, []byte("damaged"), one), ProtoFile)
 	})
+}
+
+// TestProtoRegistered changes the contract and leaves the generated server as
+// it is, as when only one of the two generated files is written again.
+func TestProtoRegistered(t *testing.T) {
+	const rpcs = `method { name: "Get" input_type: ".p.A" output_type: ".p.A" }
+      method { name: "Watch" input_type: ".p.A" output_type: ".p.A" server_streaming: true }`
+	services := func(text string) protoreflect.ServiceDescriptors {
+		t.Helper()
+		set := parseProtoSet(t, `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } `+text+` }`)
+		file, err := protodesc.NewFile(set.GetFile()[0], nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file.Services()
+	}
+	service := func(methods string) string { return `service { name: "S" ` + methods + ` }` }
+	server := map[string]grpc.ServiceInfo{"p.S": {Methods: []grpc.MethodInfo{
+		{Name: "Get"}, {Name: "Watch", IsServerStream: true},
+	}}}
+	for _, tc := range []struct{ name, contract, want string }{
+		{"same", service(rpcs), ""},
+		{"an RPC added", service(rpcs + ` method { name: "Put" input_type: ".p.A" output_type: ".p.A" }`), `only in the contract: ["p.S.Put(request) returns (response)"]`},
+		{"an RPC removed", service(strings.Split(rpcs, "\n")[0]), `only on the server: ["p.S.Watch(request) returns (stream response)"]`},
+		{"now a client stream", service(strings.Replace(rpcs, `".p.A" }`, `".p.A" client_streaming: true }`, 1)), "p.S.Get(stream request)"},
+		{"no longer a server stream", service(strings.Replace(rpcs, "server_streaming: true", "", 1)), "p.S.Watch(request) returns (response)"},
+		{"a service added", service(rpcs) + ` service { name: "T" method { name: "Get" input_type: ".p.A" output_type: ".p.A" } }`, "p.T.Get"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkRegistered(server, services(tc.contract))
+			if tc.want == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, tc.want)
+			wantErr(t, err, generateProto)
+		})
+	}
 }
 
 // checkProtoAt runs the guard for the contract current in a tree with the

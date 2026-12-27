@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 
+	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -64,8 +65,14 @@ func marshalProto(set *descriptorpb.FileDescriptorSet) ([]byte, error) {
 	return proto.MarshalOptions{Deterministic: true}.Marshal(set)
 }
 
-// ProtoGuard compares the contract in the generated code with ProtoFile.
+// ProtoGuard compares the contract in the generated code with ProtoFile. The
+// generated server must have every RPC of it.
 func ProtoGuard() (Guard, error) {
+	server := grpc.NewServer()
+	objstorepb.RegisterObjectStoreServer(server, objstorepb.UnimplementedObjectStoreServer{})
+	if err := checkRegistered(server.GetServiceInfo(), objstorepb.File_objstore_proto.Services()); err != nil {
+		return Guard{}, err
+	}
 	set, err := ProtoSet()
 	if err != nil {
 		return Guard{}, err
@@ -88,6 +95,40 @@ func protoGuard(current *descriptorpb.FileDescriptorSet) (Guard, error) {
 			return CompareProto(old, current)
 		},
 	}, nil
+}
+
+// checkRegistered compares the services of a .proto file with the ones that a
+// server registered. The two come from two generated files, objstore.pb.go and
+// objstore_grpc.pb.go, and an RPC in the first alone is one that clients can
+// see and the server answers with Unimplemented.
+func checkRegistered(registered map[string]grpc.ServiceInfo, services protoreflect.ServiceDescriptors) error {
+	var want, got []string
+	for i := range services.Len() {
+		service := services.Get(i)
+		for j := range service.Methods().Len() {
+			m := service.Methods().Get(j)
+			want = append(want, rpcText(string(service.FullName()), string(m.Name()), m.IsStreamingClient(), m.IsStreamingServer()))
+		}
+	}
+	for name, info := range registered {
+		for _, m := range info.Methods {
+			got = append(got, rpcText(name, m.Name, m.IsClientStream, m.IsServerStream))
+		}
+	}
+	missing := slices.DeleteFunc(slices.Clone(want), func(rpc string) bool { return slices.Contains(got, rpc) })
+	extra := slices.DeleteFunc(slices.Clone(got), func(rpc string) bool { return slices.Contains(want, rpc) })
+	if len(missing)+len(extra) == 0 {
+		return nil
+	}
+	slices.Sort(missing)
+	slices.Sort(extra)
+	return fmt.Errorf("%w: only in the contract: %q, only on the server: %q; run %s",
+		errNotRegistered, missing, extra, generateProto)
+}
+
+func rpcText(service, method string, clientStream, serverStream bool) string {
+	stream := map[bool]string{true: "stream ", false: ""}
+	return fmt.Sprintf("%s.%s(%srequest) returns (%sresponse)", service, method, stream[clientStream], stream[serverStream])
 }
 
 // ProtoDiff is the difference between two sets of .proto files. Each line
