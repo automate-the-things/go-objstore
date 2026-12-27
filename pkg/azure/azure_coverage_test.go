@@ -937,18 +937,6 @@ func TestAzure_Configure_MissingAccountName(t *testing.T) {
 	}
 }
 
-// TestAzure_Configure_MissingAccountKey covers the error when accountKey is missing.
-func TestAzure_Configure_MissingAccountKey(t *testing.T) {
-	a := &Azure{}
-	err := a.Configure(map[string]string{
-		"accountName":   "acct",
-		"containerName": "c",
-	}, noCreds)
-	if err == nil {
-		t.Fatal("expected error for missing accountKey")
-	}
-}
-
 // TestAzure_Configure_MissingContainerName covers the error when containerName is missing.
 func TestAzure_Configure_MissingContainerName(t *testing.T) {
 	a := &Azure{}

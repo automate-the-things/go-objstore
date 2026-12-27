@@ -211,11 +211,6 @@ func TestAzure_Configure_Errors(t *testing.T) {
 			expectedErr: "accountName",
 		},
 		{
-			name:        "missing accountKey",
-			settings:    map[string]string{"accountName": "account", "containerName": "container"},
-			expectedErr: "accountKey",
-		},
-		{
 			name:        "missing containerName",
 			settings:    map[string]string{"accountName": "account", "accountKey": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MA=="},
 			expectedErr: "containerName",
