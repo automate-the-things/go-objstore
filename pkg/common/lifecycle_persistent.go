@@ -415,14 +415,90 @@ func (lm *PersistentLifecycleManager) policies(enforce bool) ([]LifecyclePolicy,
 		return nil, err
 	}
 	policies := make([]LifecyclePolicy, len(stored))
-	for i := range stored {
-		policies[i] = stored[i].LifecyclePolicy
-		own, ok := lm.registered[policies[i].ID]
-		if ok && stored[i].Revision != "" && stored[i].Revision == own.revision {
-			policies[i].Destination = own.destination
-		}
+	for i, held := range lm.withDestinations(stored) {
+		policies[i] = held.Policy
 	}
 	return policies, nil
+}
+
+// withDestinations returns the stored policies with their revisions, and with
+// the destinations registered here for those revisions.
+// Must be called with mutex locked.
+func (lm *PersistentLifecycleManager) withDestinations(stored []persistedPolicy) []HeldPolicy {
+	policies := make([]HeldPolicy, len(stored))
+	for i := range stored {
+		policies[i] = HeldPolicy{Policy: stored[i].LifecyclePolicy, Revision: stored[i].Revision}
+		own, ok := lm.registered[stored[i].ID]
+		if ok && stored[i].Revision != "" && stored[i].Revision == own.revision {
+			policies[i].Policy.Destination = own.destination
+		}
+	}
+	return policies
+}
+
+// HeldPolicy is a policy as a lifecycle manager holds it.
+type HeldPolicy struct {
+	Policy LifecyclePolicy
+	// Revision names the AddPolicy call that wrote the policy. Another add
+	// has another revision, also that of an equal policy. It is empty for a
+	// policy that a file of an earlier release holds.
+	Revision string
+}
+
+// SameRule reports whether h acts on the same objects at the same age in the
+// same way as policy. The destinations are not compared.
+func (h *HeldPolicy) SameRule(policy *LifecyclePolicy) bool {
+	return h.Policy.sameRule(policy)
+}
+
+// AllHeld reports whether every one of want is among held, as the same rule at
+// the same revision.
+func AllHeld(held, want []HeldPolicy) bool {
+	for i := range want {
+		if !slices.ContainsFunc(held, func(h HeldPolicy) bool {
+			return h.Revision == want[i].Revision && h.SameRule(&want[i].Policy)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// HeldPolicies returns what EnforcedPolicies does, with the revisions.
+func (lm *PersistentLifecycleManager) HeldPolicies() ([]HeldPolicy, error) {
+	lm.mutex.RLock()
+	defer lm.mutex.RUnlock()
+
+	stored, err := lm.settled(true)
+	if err != nil {
+		return nil, err
+	}
+	return lm.withDestinations(stored), nil
+}
+
+// WhilePoliciesHeld calls act if the policy file still holds every one of want,
+// and reports whether it did. No policy changes until act has returned: a call
+// of AddPolicy or RemovePolicy waits, here and, on a PolicyLockFileSystem, in
+// every other process. So act must not call this manager. An error means that
+// the policies could not be read under the lock, and act was not called.
+func (lm *PersistentLifecycleManager) WhilePoliciesHeld(want []HeldPolicy, act func()) (held bool, err error) {
+	lm.mutex.RLock()
+	defer lm.mutex.RUnlock()
+
+	unlock, err := lm.lockPolicyFile()
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	stored, err := lm.committed()
+	if err != nil {
+		return false, err
+	}
+	if !AllHeld(lm.withDestinations(stored), want) {
+		return false, nil
+	}
+	act()
+	return true, nil
 }
 
 // change saves what edit makes of the committed policies. On a
@@ -707,9 +783,9 @@ type replacesInPlace interface {
 }
 
 // PolicyLockFileSystem is a FileSystem whose policy file several processes may
-// change. The manager holds the lock while it reads the file, and while it
-// reads, changes and saves it; on any other FileSystem only changes made through one manager are
-// safe from each other.
+// change. The manager holds the lock while it reads the file, while it reads,
+// changes and saves it, and for the whole of WhilePoliciesHeld; on any other
+// FileSystem only changes made through one manager are safe from each other.
 type PolicyLockFileSystem interface {
 	FileSystem
 	// LockPolicyFile takes the exclusive lock on the file name, creating it

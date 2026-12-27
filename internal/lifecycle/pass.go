@@ -91,9 +91,11 @@ type Result struct {
 // backend may look that key up to resume. Every age is judged against the time
 // the pass began, and an action applies only to the revision listed.
 //
-// A policy that was removed or changed since the pass began acts no more. A
-// policy without a positive retention is skipped and logged, and so is an
-// object the listing gives no modification time for.
+// A policy that was removed or changed since the pass began acts no more, also
+// when that happens during its action: a storage that can tell the revision of a
+// policy (the local backend) then keeps the object. A policy without a positive
+// retention is skipped and logged, and so is an object the listing gives no
+// modification time for.
 //
 // A policy is left out when only the provider can apply its rule, when storage
 // lacks the capability its action needs (common.ConditionalDeleter or
@@ -246,9 +248,57 @@ type currentPolicyReader interface {
 	CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error)
 }
 
+// heldPolicyReader is a storage whose CurrentPolicy can tell the revision of the
+// policy too. It finds the revision in the context of a conditional delete or
+// archive (AuthorizedBy), and removes the object only while it holds that one.
+type heldPolicyReader interface {
+	HeldPolicy(policy *common.LifecyclePolicy) (common.HeldPolicy, bool, error)
+}
+
+var (
+	// ErrPolicyChanged is the answer of a storage that did not remove an
+	// object, because the policy that authorized it was removed or changed.
+	ErrPolicyChanged = errors.New("lifecycle policy removed or changed")
+	// ErrPolicyUnread is its answer when it cannot tell, because its policies
+	// cannot be read.
+	ErrPolicyUnread = errors.New("the lifecycle policies cannot be read")
+)
+
+// authorizationKey is the context key of the policy a pass acts for.
+type authorizationKey struct{}
+
+// withAuthorization returns a context that names the policy the conditional
+// delete or archive called with it is for. The two interfaces have no parameter
+// for it, and a wrapper of a storage passes a context on unchanged.
+func withAuthorization(ctx context.Context, policy *common.HeldPolicy) context.Context {
+	return context.WithValue(ctx, authorizationKey{}, policy)
+}
+
+// AuthorizedBy returns the policy, at the revision the pass read, that a
+// conditional delete or archive called with ctx is for. It is nil for a call
+// that no pass made.
+func AuthorizedBy(ctx context.Context) *common.HeldPolicy {
+	policy, _ := ctx.Value(authorizationKey{}).(*common.HeldPolicy)
+	return policy
+}
+
+// current looks the policy of a pass up again, and returns the context to act
+// for it in. A policy removed or changed since the pass began is not held. One
+// still held acts with its current destination.
+func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ context.Context, _ common.LifecyclePolicy, held bool, err error) {
+	switch reader := p.storage.(type) {
+	case heldPolicyReader:
+		current, held, err := reader.HeldPolicy(policy)
+		return withAuthorization(ctx, &current), current.Policy, held, err
+	case currentPolicyReader:
+		current, held, err := reader.CurrentPolicy(policy)
+		return ctx, current, held, err
+	}
+	return ctx, *policy, true, nil
+}
+
 // act carries out actions. The error it returns stops the pass.
 func (p *pass) act(ctx context.Context, actions []action) error {
-	reader, rereads := p.storage.(currentPolicyReader)
 	for i := range actions {
 		a := &actions[i]
 		if err := ctx.Err(); err != nil {
@@ -257,24 +307,24 @@ func (p *pass) act(ctx context.Context, actions []action) error {
 		if p.ended[a.policy.ID] {
 			continue
 		}
-		// A policy removed or changed since the pass began acts no more. One
-		// still held acts with its current destination.
-		policy := *a.policy
-		if rereads {
-			current, held, err := reader.CurrentPolicy(a.policy)
-			if err != nil {
-				return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
-			}
-			if !held {
-				p.ended[a.policy.ID] = true
-				continue
-			}
-			policy = current
+		actCtx, policy, held, err := p.current(ctx, a.policy)
+		if err != nil {
+			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
 		}
-		err := p.actOn(ctx, a, &policy)
+		if !held {
+			p.ended[a.policy.ID] = true
+			continue
+		}
+		err = p.actOn(actCtx, a, &policy)
 		switch {
 		case err == nil:
 			p.processed++
+		case errors.Is(err, ErrPolicyChanged):
+			slog.WarnContext(ctx, "Lifecycle policy ended, its object stays",
+				slog.String("policy_id", a.policy.ID), slog.String("error", err.Error()))
+			p.ended[a.policy.ID] = true
+		case errors.Is(err, ErrPolicyUnread):
+			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
 		case errors.Is(err, errNoAction), errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
 			// An object replaced or removed since the listing is not acted
 			// on and is not a failure.
