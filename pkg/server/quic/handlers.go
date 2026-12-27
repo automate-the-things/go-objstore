@@ -105,6 +105,20 @@ func (h *Handler) keyRef(key string) (string, error) {
 	return keyref.Ref(h.backend, key)
 }
 
+// objectKey returns the key that a request names with raw, the decoded text
+// after the route prefix. It checks the key as the client sent it and then
+// cleans it: the other order would turn a refused key such as "old:name/../item"
+// into an accepted one.
+func (h *Handler) objectKey(raw string) (string, error) {
+	if _, err := h.keyRef(raw); err != nil {
+		return "", err
+	}
+	if err := common.ValidateKey(raw); err != nil {
+		return "", err
+	}
+	return path.Clean(raw), nil
+}
+
 // setCORSHeaders applies CORS response headers based on the handler's allowed
 // origins configuration.
 //
@@ -216,7 +230,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	)
 
 	// Authorize the request after successful authentication.
-	action, resource := deriveActionResource(r)
+	action, resource, err := h.deriveActionResource(r)
+	if err != nil {
+		reqLogger.Warn(ctx, "QUIC request with an invalid key refused",
+			adapters.Field{Key: fieldError, Value: err.Error()},
+			adapters.Field{Key: fieldPath, Value: r.URL.Path},
+			adapters.Field{Key: fieldMethod, Value: r.Method},
+		)
+		writeBackendError(ctx, w, err)
+		return
+	}
 	if err := h.authorizer.Authorize(ctx, principal, action, resource); err != nil {
 		reqLogger.Warn(ctx, "QUIC authorization denied",
 			adapters.Field{Key: fieldError, Value: err.Error()},
@@ -230,14 +253,15 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// rw (declared at the top of ServeHTTP) wraps w and captures the status
 	// code for logging and metrics.
 
-	// Route based on path
+	// Route based on path. The object and metadata routes use the key that was
+	// authorized.
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/metadata/"):
-		h.handleGetMetadata(rw, r)
+		h.handleGetMetadata(rw, r, resource)
 	case strings.HasPrefix(r.URL.Path, "/exists/"):
 		h.handleExistsHead(rw, r)
 	case strings.HasPrefix(r.URL.Path, "/objects/"):
-		h.handleObject(rw, r)
+		h.handleObject(rw, r, resource)
 	case r.URL.Path == "/objects":
 		h.handleList(rw, r)
 	case r.URL.Path == "/archive":
@@ -325,18 +349,9 @@ func (h *Handler) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleObject handles requests for individual objects.
-func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request) {
-	// Extract key from path
-	key := strings.TrimPrefix(r.URL.Path, "/objects/")
-	if key == "" {
-		http.Error(w, "invalid key", http.StatusBadRequest)
-		return
-	}
-
-	// Decode URL-encoded key
-	key = path.Clean(key)
-
+// handleObject handles requests for individual objects. key comes from
+// objectKey.
+func (h *Handler) handleObject(w http.ResponseWriter, r *http.Request, key string) {
 	// Check for exists query parameter
 	if r.Method == http.MethodGet && r.URL.Query().Get("exists") != "" {
 		h.handleExists(w, r, key)
@@ -613,16 +628,15 @@ func (h *Handler) handleExistsHead(w http.ResponseWriter, r *http.Request) {
 
 // handleGetMetadata handles GET /metadata/<key> requests, returning object
 // metadata as a JSON body. This mirrors the REST GET /metadata/*key route,
-// keeping the existing HEAD /objects/<key> behavior unchanged.
-func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request) {
+// keeping the existing HEAD /objects/<key> behavior unchanged. key comes from
+// objectKey.
+func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request, key string) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	key := strings.TrimPrefix(r.URL.Path, "/metadata/")
-	key = path.Clean(key)
-	if key == "" || key == "." {
+	if key == "." {
 		http.Error(w, "key is required", http.StatusBadRequest)
 		return
 	}
@@ -1143,41 +1157,48 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 
 // deriveActionResource maps an HTTP/3 request to a (action, resource) pair using
 // the route taxonomy. Object operations use the object key as the resource;
-// management operations use the resource category constants.
-func deriveActionResource(r *http.Request) (action, resource string) {
+// management operations use the resource category constants. The error is that
+// of objectKey for a key the server does not take.
+func (h *Handler) deriveActionResource(r *http.Request) (action, resource string, err error) {
 	urlPath := r.URL.Path
 	method := r.Method
 
 	switch {
 	case strings.HasPrefix(urlPath, "/metadata/"):
-		key := path.Clean(strings.TrimPrefix(urlPath, "/metadata/"))
-		return adapters.ActionRead, key
+		key, err := h.objectKey(strings.TrimPrefix(urlPath, "/metadata/"))
+		if err != nil {
+			return "", "", err
+		}
+		return adapters.ActionRead, key, nil
 	case strings.HasPrefix(urlPath, "/replication"):
-		return adapters.ActionAdmin, adapters.ResourceReplication
+		return adapters.ActionAdmin, adapters.ResourceReplication, nil
 	case strings.HasPrefix(urlPath, "/policies"):
-		return adapters.ActionAdmin, adapters.ResourcePolicy
+		return adapters.ActionAdmin, adapters.ResourcePolicy, nil
 	case urlPath == "/archive":
-		return adapters.ActionAdmin, adapters.ResourcePolicy
+		return adapters.ActionAdmin, adapters.ResourcePolicy, nil
 	case urlPath == "/objects":
-		return adapters.ActionList, ""
+		return adapters.ActionList, "", nil
 	case strings.HasPrefix(urlPath, "/objects/"):
-		key := path.Clean(strings.TrimPrefix(urlPath, "/objects/"))
+		key, err := h.objectKey(strings.TrimPrefix(urlPath, "/objects/"))
+		if err != nil {
+			return "", "", err
+		}
 		// exists check is a GET with the exists query parameter.
 		if method == http.MethodGet && r.URL.Query().Get("exists") != "" {
-			return adapters.ActionRead, key
+			return adapters.ActionRead, key, nil
 		}
 		switch method {
 		case http.MethodPut:
-			return adapters.ActionWrite, key
+			return adapters.ActionWrite, key, nil
 		case http.MethodPatch:
-			return adapters.ActionWrite, key
+			return adapters.ActionWrite, key, nil
 		case http.MethodDelete:
-			return adapters.ActionDelete, key
+			return adapters.ActionDelete, key, nil
 		default:
-			return adapters.ActionRead, key
+			return adapters.ActionRead, key, nil
 		}
 	default:
-		return adapters.ActionRead, urlPath
+		return adapters.ActionRead, urlPath, nil
 	}
 }
 

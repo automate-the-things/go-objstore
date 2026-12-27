@@ -40,8 +40,8 @@ func (a keepKeyAuthorizer) Authorize(_ context.Context, _ *adapters.Principal, a
 
 // TestQUICPut_KeySpelling: a caller that may not overwrite a key cannot replace
 // its object under another spelling of the key. The handler
-// cleans the path before it authorizes and stores, so each one is the taken key
-// and gets 409. Any other refusal is good too: the stored bytes must stay.
+// cleans the key before it authorizes and stores, so a spelling it takes is the
+// taken key and gets 409. Any other refusal is good too: the stored bytes must stay.
 func TestQUICPut_KeySpelling(t *testing.T) {
 	store := servertest.NewLocal(t, t.TempDir())
 	servertest.InitFacade(t, map[string]common.Storage{"main": store})
@@ -155,6 +155,68 @@ func TestApplyPolicies_KeyWithColon(t *testing.T) {
 	conditionaltest.RequireObject(t, store, "a/b", "original", servertest.ContentType)
 	apply("a/b")
 	conditionaltest.RequireAbsent(t, store, "a/b")
+}
+
+// resourceRecorder allows every action and records the resources.
+type resourceRecorder struct{ resources []string }
+
+func (a *resourceRecorder) Authorize(_ context.Context, _ *adapters.Principal, _, resource string) error {
+	a.resources = append(a.resources, resource)
+	return nil
+}
+
+// TestObjectKey_CheckedAsSent: the server checks the key the client sent, not
+// the cleaned one. A refused key reaches neither the authorizer nor the store,
+// whose methods all panic here.
+func TestObjectKey_CheckedAsSent(t *testing.T) {
+	servertest.InitFacade(t, map[string]common.Storage{"main": struct{ common.Storage }{}})
+	for _, backend := range []string{"", "main"} {
+		authz := &resourceRecorder{}
+		handler, err := NewHandler(backend, 1024*1024, 30*time.Second, 30*time.Second, adapters.NewNoOpLogger(), readerAuthenticator{}, authz, nil)
+		if err != nil {
+			t.Fatalf("NewHandler: %v", err)
+		}
+		for _, key := range []string{"old:name/../item", "old:name/%2e%2e/item", "dir/../item", "../item", "a//b"} {
+			for _, tt := range []struct{ method, path string }{
+				{http.MethodPut, "/objects/" + key},
+				{http.MethodGet, "/objects/" + key},
+				{http.MethodGet, "/objects/" + key + "?exists=1"},
+				{http.MethodHead, "/objects/" + key},
+				{http.MethodPatch, "/objects/" + key},
+				{http.MethodDelete, "/objects/" + key},
+				{http.MethodGet, "/metadata/" + key},
+			} {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}")))
+				if w.Code != http.StatusBadRequest {
+					t.Errorf("backend %q: %s %s = %d, want 400", backend, tt.method, tt.path, w.Code)
+				}
+			}
+		}
+		if len(authz.resources) != 0 {
+			t.Errorf("backend %q: refused keys were authorized as %q", backend, authz.resources)
+		}
+	}
+}
+
+// TestObjectKey_AuthorizedKeyIsUsed: a key that is not in its cleaned form is
+// authorized and used in the cleaned form.
+func TestObjectKey_AuthorizedKeyIsUsed(t *testing.T) {
+	store := servertest.NewLocal(t, t.TempDir())
+	servertest.InitFacade(t, map[string]common.Storage{"main": store})
+	authz := &resourceRecorder{}
+	if got := newQUICPut(t, "", authz)("a/./b", strings.NewReader("body")); got != servertest.Stored {
+		t.Fatalf("put = %q, want %q", got, servertest.Stored)
+	}
+	conditionaltest.RequireObject(t, store, "a/b", "body", servertest.ContentType)
+	for _, resource := range authz.resources {
+		if resource != "a/b" {
+			t.Errorf("authorized resource = %q, want %q", resource, "a/b")
+		}
+	}
+	if len(authz.resources) == 0 {
+		t.Error("the put was not authorized")
+	}
 }
 
 // newQUICSend returns a call that sends one request to a server without a
