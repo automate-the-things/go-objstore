@@ -34,14 +34,26 @@ import (
 // host has the memory for it.
 const largeEnv = "OBJSTORE_IT_LARGE"
 
-// patternReader is size bytes of a repeating, offset-dependent pattern,
-// produced on demand: it is seekable, so the S3 backend can sign and retry
-// each part, and nothing but the current read buffer is held in memory.
+// patternBlock is the size of a block of the pattern.
+const patternBlock = 4 << 10
+
+// patternReader is the bytes of the pattern from off to size, produced on
+// demand: it is seekable, so the S3 backend can sign and retry each part, and
+// nothing but the current read buffer is held in memory.
 type patternReader struct {
 	size, off int64
 }
 
-func patternByte(off int64) byte { return byte(off*31 + off>>20) }
+// patternByte is the byte of the pattern at off. Each block starts with its
+// 64-bit index, so no two blocks are the same and a read from a wrong offset
+// shows.
+func patternByte(off int64) byte {
+	index, pos := off/patternBlock, off%patternBlock
+	if pos < 8 {
+		return byte(index >> (8 * (7 - pos)))
+	}
+	return byte(off*31 + off>>20)
+}
 
 func (p *patternReader) Read(b []byte) (int, error) {
 	if p.off >= p.size {
@@ -70,6 +82,26 @@ func (p *patternReader) Seek(offset int64, whence int) (int64, error) {
 	}
 	p.off = target
 	return target, nil
+}
+
+// TestPatternBlocksDiffer checks that the pattern can show a source offset that
+// wraps at 32 bits: every block of the 6 GiB object differs from the blocks 2 GiB
+// and 4 GiB before it.
+func TestPatternBlocksDiffer(t *testing.T) {
+	block := func(off int64) []byte {
+		b := make([]byte, patternBlock)
+		if _, err := io.ReadFull(&patternReader{off: off, size: off + patternBlock}, b); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for off := int64(4) << 30; off < 6<<30; off += 64 << 20 {
+		for _, back := range []int64{2 << 30, 4 << 30} {
+			if bytes.Equal(block(off), block(off-back)) {
+				t.Fatalf("the block at %d is the same as the one at %d", off, off-back)
+			}
+		}
+	}
 }
 
 // TestS3_LargeObject_6GiB puts a 6 GiB object, over the 5 GiB single-PUT
