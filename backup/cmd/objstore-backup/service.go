@@ -207,6 +207,7 @@ func (e *env) pruneOnce(ctx context.Context, cfg *serviceConfig, log *slog.Logge
 	}
 	log.Info("prune finished", "kept", len(rep.Kept), "forgotten", len(rep.Forgotten),
 		"marked_packs", rep.Marked, "removed_packs", len(rep.Removed), "removed_bytes", rep.RemovedBytes,
-		"partial_packs", rep.Partial, "unused_bytes", rep.UnusedBytes, "duration", time.Since(began))
+		"partial_packs", rep.Partial, "unused_bytes", rep.UnusedBytes,
+		"missing_packs", len(rep.Missing), "dropped_entries", rep.Dropped, "duration", time.Since(began))
 	return nil
 }
