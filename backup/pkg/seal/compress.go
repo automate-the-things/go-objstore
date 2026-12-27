@@ -84,7 +84,18 @@ func decodeZstd(op string, dec *zstd.Decoder, payload []byte) ([]byte, error) {
 	}
 }
 
+// algorithmError is the cause of ErrUnsupportedCompression. It names the
+// algorithm that was refused.
+type algorithmError struct {
+	algorithm Compression
+}
+
+// Error returns the algorithm's name.
+func (e algorithmError) Error() string {
+	return e.algorithm.String()
+}
+
 // unsupported reports the algorithm c by name.
 func unsupported(op string, c Compression) error {
-	return newError(op, ErrUnsupportedCompression, errors.New(c.String()))
+	return newError(op, ErrUnsupportedCompression, algorithmError{algorithm: c})
 }
