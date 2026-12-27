@@ -128,6 +128,23 @@ func (c *storeCache) forget(key storeKey, e *storeEntry) {
 	}
 }
 
+// opened returns the entry of key if its store is open. It waits for one that
+// is being opened.
+func (c *storeCache) opened(key storeKey) *storeEntry {
+	c.mu.Lock()
+	e := c.entries[key]
+	c.mu.Unlock()
+	if e == nil {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.store == nil {
+		return nil
+	}
+	return e
+}
+
 // drop removes and closes the store of key. It waits for one that is being
 // opened, so no store opened before a bucket was deleted stays behind.
 func (c *storeCache) drop(key storeKey) error {
@@ -203,7 +220,11 @@ func (h *Handler) withStore(req *request, fn func(common.Storage) error) error {
 }
 
 func (h *Handler) dropStore(ctx context.Context, key storeKey) {
-	if err := h.stores.drop(key); err != nil {
+	h.logClose(ctx, key, h.stores.drop(key))
+}
+
+func (h *Handler) logClose(ctx context.Context, key storeKey, err error) {
+	if err != nil {
 		h.logger.Warn(ctx, "s3api: close bucket store",
 			adapters.Field{Key: "bucket", Value: key.bucket},
 			adapters.Field{Key: "error", Value: err.Error()})
@@ -252,12 +273,18 @@ func (h *Handler) createBucket(req *request) error {
 	if err != nil {
 		return err
 	}
+	// A store that is open before the bucket is created belongs to an earlier
+	// bucket of this name, which was deleted elsewhere. One that another request
+	// opens once the bucket is there stays.
+	key := storeKey{m, req.bucket}
+	stale := h.stores.opened(key)
 	if err := m.CreateBucket(req.r.Context(), req.bucket); err != nil {
 		return err
 	}
-	// A store still cached belongs to an earlier bucket of this name, which
-	// was deleted elsewhere.
-	h.dropStore(req.r.Context(), storeKey{m, req.bucket})
+	if stale != nil {
+		h.stores.forget(key, stale)
+		h.logClose(req.r.Context(), key, stale.close())
+	}
 	req.w.Header().Set("Location", "/"+req.bucket)
 	req.w.Header().Set("Content-Length", "0")
 	req.w.WriteHeader(http.StatusOK)

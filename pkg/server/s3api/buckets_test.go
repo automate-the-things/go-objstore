@@ -263,6 +263,47 @@ func TestStoreOpenedDuringDeleteIsDropped(t *testing.T) {
 	}
 }
 
+// createdManager calls created once a bucket is there, before CreateBucket
+// returns.
+type createdManager struct {
+	*countingManager
+	created func(name string)
+}
+
+func (m *createdManager) CreateBucket(ctx context.Context, name string) error {
+	err := m.countingManager.CreateBucket(ctx, name)
+	if err == nil && m.created != nil {
+		m.created(name)
+	}
+	return err
+}
+
+// A request that opens a new bucket before its creation is answered keeps the
+// store, and with it the uploads it began.
+func TestStoreOpenedDuringCreateIsKept(t *testing.T) {
+	m := &createdManager{countingManager: &countingManager{BucketManager: localManager(t)}}
+	srv := newServer(t, m, nil)
+	m.created = func(name string) {
+		if _, err := srv.handler.stores.get(t.Context(), storeKey{m, name}); err != nil {
+			t.Errorf("open the new bucket: %v", err)
+		}
+	}
+	srv.do(t, "PUT", "/bucket", "").wantStatus(t, 200)
+	m.want(t, 1, 0)
+	srv.do(t, "HEAD", "/bucket", "").wantStatus(t, 200)
+	m.want(t, 1, 0)
+
+	// The store of a bucket that was deleted elsewhere is replaced.
+	if err := m.DeleteBucket(t.Context(), "bucket"); err != nil {
+		t.Fatal(err)
+	}
+	m.created = nil
+	srv.do(t, "PUT", "/bucket", "").wantStatus(t, 200)
+	m.want(t, 1, 1)
+	srv.do(t, "HEAD", "/bucket", "").wantStatus(t, 200)
+	m.want(t, 2, 1)
+}
+
 // valueManager is a manager that cannot be a map key.
 type valueManager struct {
 	common.BucketManager
