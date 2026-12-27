@@ -903,19 +903,8 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 		return "", err
 	}
 
-	// Each failure is logged in full. The client gets their number and a safe
-	// text for the first one.
-	failed, firstError := 0, ""
-	logFailure := servererrors.PolicyErrorLogger(ctx, e.logger)
 	// The facade pages through the whole listing.
-	applied, err := objstore.ApplyPolicies(ctx, e.backend, func(key, action string, err error) {
-		logFailure(key, action, err)
-		if failed == 0 {
-			_, text := servererrors.HTTPStatus(err)
-			firstError = fmt.Sprintf("%s %q: %s", action, key, text)
-		}
-		failed++
-	})
+	applied, err := objstore.ApplyPolicies(ctx, e.backend, servererrors.PolicyErrorLogger(ctx, e.logger))
 	// A pass that left policies out returns a result next to its error. The text
 	// of that error is the facade's own: the backend label and the policy IDs.
 	// Any other error, also one that stopped the pass, keeps the generic text.
@@ -942,12 +931,6 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 		fieldMessage:        "lifecycle policies applied successfully",
 		"policies_count":    applied.PoliciesCount,
 		"objects_processed": applied.ObjectsProcessed,
-		"objects_failed":    failed,
-	}
-	if failed > 0 {
-		result[fieldSuccess] = false
-		result[fieldMessage] = "lifecycle policies applied, but some objects failed"
-		result["first_error"] = firstError
 	}
 
 	jsonResult, _ := json.MarshalIndent(result, "", "  ")
