@@ -18,6 +18,7 @@ package gcs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"maps"
 	"mime"
@@ -27,6 +28,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -160,5 +162,35 @@ func TestGCS_PutWithMetadata_RefusesBadName(t *testing.T) {
 	}
 	if fake.attrs != nil {
 		t.Error("a refused put wrote the object")
+	}
+}
+
+// TestGCS_Put_FailedReadPublishesNothing: when the data ends with an error, the
+// put returns that error and the object that was there stays.
+func TestGCS_Put_FailedReadPublishesNothing(t *testing.T) {
+	errRead := errors.New("read failed")
+	for name, put := range map[string]func(g *GCS, data io.Reader) error{
+		"Put": func(g *GCS, data io.Reader) error { return g.Put("key", data) },
+		"PutWithMetadata": func(g *GCS, data io.Reader) error {
+			return g.PutWithMetadata(context.Background(), "key", data, &common.Metadata{ContentType: "text/csv"})
+		},
+	} {
+		for _, sent := range []string{"", "part"} {
+			t.Run(name+"/"+sent, func(t *testing.T) {
+				g, fake := newObjectStore(t)
+				if err := g.Put("key", strings.NewReader("complete")); err != nil {
+					t.Fatal(err)
+				}
+				err := put(g, io.MultiReader(strings.NewReader(sent), iotest.ErrReader(errRead)))
+				if !errors.Is(err, errRead) {
+					t.Errorf("error = %v, want %v", err, errRead)
+				}
+				fake.mu.Lock()
+				defer fake.mu.Unlock()
+				if string(fake.data) != "complete" {
+					t.Errorf("stored data = %q, want the earlier object", fake.data)
+				}
+			})
+		}
 	}
 }
