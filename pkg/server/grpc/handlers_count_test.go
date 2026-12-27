@@ -16,8 +16,16 @@ package grpc
 import (
 	"errors"
 	"math"
+	"strconv"
 	"testing"
 )
+
+// overInt32 returns the first int above the int32 range, and false where int has
+// 32 bits. The sum is made at run time: as a constant it would not compile there.
+func overInt32() (int, bool) {
+	over := int64(math.MaxInt32) + 1
+	return int(over), strconv.IntSize > 32
+}
 
 func TestPoliciesCountToInt32(t *testing.T) {
 	tests := []struct {
@@ -30,7 +38,14 @@ func TestPoliciesCountToInt32(t *testing.T) {
 		{name: "in range", in: 7, want: 7},
 		{name: "max int32", in: math.MaxInt32, want: math.MaxInt32},
 		{name: "negative", in: -1, wantErr: true},
-		{name: "over range", in: math.MaxInt32 + 1, wantErr: true},
+	}
+	if over, ok := overInt32(); ok {
+		tests = append(tests, struct {
+			name    string
+			in      int
+			want    int32
+			wantErr bool
+		}{name: "over range", in: over, wantErr: true})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -61,7 +76,13 @@ func TestClampToInt32(t *testing.T) {
 		{name: "zero", in: 0, want: 0},
 		{name: "in range", in: 42, want: 42},
 		{name: "max int32", in: math.MaxInt32, want: math.MaxInt32},
-		{name: "over range", in: math.MaxInt32 + 1, want: math.MaxInt32},
+	}
+	if over, ok := overInt32(); ok {
+		tests = append(tests, struct {
+			name string
+			in   int
+			want int32
+		}{name: "over range", in: over, want: math.MaxInt32})
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
