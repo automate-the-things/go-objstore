@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Multi-stage build for go-objstore
 # Stage 1: Build the application
-FROM golang:1.27.5-alpine AS builder
+# Both FROM digests are the multi-architecture index digests, read from the registry on 2026-12-25.
+FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
 
 # Install build dependencies
 RUN apk add --no-cache git ca-certificates make
@@ -57,18 +58,17 @@ RUN if [ "$BUILD_BACKENDS" = "local" ]; then \
     fi
 
 # Stage 2: Create minimal runtime image
-# Pinned to a minor tag, not :latest. An unpinned base makes the image's
+# Pinned by digest, not by tag alone. An unpinned base makes the image's
 # security posture depend on the day it was built: the same Dockerfile
 # produced an image with 15 CRITICAL/HIGH OpenSSL CVEs (libcrypto3 3.5.5-r0)
-# and, days later, a clean one (3.5.7-r0). 3.24 still receives patch updates,
-# so this pins the line without freezing out fixes.
-FROM alpine:3.24
+# and, days later, a clean one (3.5.7-r0). The digest also stops the patch
+# updates of the 3.24 tag: raise it to get them.
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 # Install runtime dependencies, and upgrade the OpenSSL libraries to pull the
-# published patch for the base image's libcrypto3/libssl3. This realizes the
-# 3.24 pin note above ("still receives patch updates … without freezing out
-# fixes"): the base layer shipped 3.5.7-r0, one patch behind the fix for
-# CVE-2026-14456 (OpenSSL DoS, HIGH), which is published as 3.5.8-r0.
+# published patch for the base image's libcrypto3/libssl3, which the pinned
+# base does not get by itself: a base layer shipped 3.5.7-r0, one patch behind
+# the fix for CVE-2026-14456 (OpenSSL DoS, HIGH), published as 3.5.8-r0.
 # busybox and busybox-binsh are upgraded for CVE-2026-140044 (HIGH), fixed in
 # 1.37.0-r32, and with ssl_client for CVE-2026-124747 (HIGH), fixed in
 # 1.37.0-r35.

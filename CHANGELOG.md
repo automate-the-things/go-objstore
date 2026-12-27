@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Security
 
+- release: the CLI and server images, and the root `Dockerfile`, pull their Go and Alpine base images by digest, so a tag changed on the registry cannot change a release (#132, #293)
 - build: the toolchain image builds trivy v0.77.0 from source with Go 1.27.5, and builds trivy and gosec against `golang.org/x/net` v0.65.0, for CVE-2026-97044; the released trivy binary carries vulnerabilities that are fixed upstream (#293)
 - server: gRPC, REST, QUIC, MCP and the Unix socket refuse a client-supplied `local` archiver destination (archive calls and lifecycle policies) by default; `archive.allow_client_local_destinations` (`OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS`, `-allow-client-local-archive`) turns it back on (#236)
 - **Upgrade:** archive: clients and lifecycle policies that archive to a `local` destination now get an invalid-argument error until the server sets `archive.allow_client_local_destinations: true` (or `OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS=true`, or `-allow-client-local-archive`) (#236)

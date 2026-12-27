@@ -388,7 +388,8 @@ jobs:
       run: |
         cat > Dockerfile.cli << 'EOF'
         # Multi-stage build for go-objstore CLI
-        FROM golang:1.27.5-alpine AS builder
+        # Both FROM digests are the multi-architecture index digests, read from the registry on 2026-12-25.
+        FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
         RUN apk add --no-cache git ca-certificates make
         WORKDIR /build
         COPY go.mod go.sum ./
@@ -398,7 +399,7 @@ jobs:
 
         # The root Dockerfile, Dockerfile.cli and Dockerfile.server must keep the
         # same runtime base and the same package upgrade.
-        FROM alpine:3.24
+        FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
         RUN apk add --no-cache ca-certificates tzdata \
             && apk upgrade --no-cache libcrypto3 libssl3 busybox busybox-binsh ssl_client
         RUN adduser -D -u 1000 appuser
@@ -495,7 +496,8 @@ jobs:
       run: |
         cat > Dockerfile.server << 'EOF'
         # Multi-stage build for go-objstore server (all protocols)
-        FROM golang:1.27.5-alpine AS builder
+        # Both FROM digests are the multi-architecture index digests, read from the registry on 2026-12-25.
+        FROM golang:1.27.5-alpine3.24@sha256:73ccbb50bd7aee45389a12248d61e76f144a841429551fd6208201b535b09868 AS builder
         RUN apk add --no-cache git ca-certificates make
         WORKDIR /build
         COPY go.mod go.sum ./
@@ -505,7 +507,7 @@ jobs:
 
         # The root Dockerfile, Dockerfile.cli and Dockerfile.server must keep the
         # same runtime base and the same package upgrade.
-        FROM alpine:3.24
+        FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
         RUN apk add --no-cache ca-certificates tzdata \
             && apk upgrade --no-cache libcrypto3 libssl3 busybox busybox-binsh ssl_client
         RUN adduser -D -u 1000 appuser
