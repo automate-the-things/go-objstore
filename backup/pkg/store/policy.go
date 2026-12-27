@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 )
 
@@ -38,23 +39,32 @@ type PolicyLister interface {
 	Policies(ctx context.Context) ([]Policy, error)
 }
 
-// CheckPolicies fails with ErrPolicyConflict, naming each policy, if a policy
-// l lists deletes or archives objects of the repository under repoPrefix. New
-// backups use packs older ones wrote, so removing objects by age destroys
-// backups that are still kept. If the policies cannot be listed it fails too.
 // conflicts is the cause of an ErrPolicyConflict: every policy in conflict.
 type conflicts []string
 
 // Error names the policies.
 func (c conflicts) Error() string { return strings.Join(c, ", ") }
 
+// CheckPolicies fails with ErrPolicyConflict, naming each policy, if a policy
+// l lists deletes or archives objects of the repository under repoPrefix. New
+// backups use packs older ones wrote, so removing objects by age destroys
+// backups that are still kept. If the policies cannot be listed it fails too.
+//
+// A repoPrefix with a leading slash or with an empty, "." or ".." element
+// fails with ErrInvalidName: a server may store its objects under the clean
+// form, where a policy on them would not be seen.
 func CheckPolicies(ctx context.Context, l PolicyLister, repoPrefix string) error {
+	const op = "check policies"
+	if clean := cleanPrefix(repoPrefix); clean != repoPrefix {
+		return newError(op, repoPrefix, ErrInvalidName,
+			fmt.Errorf("the repository prefix is not in its clean form, use %q", clean))
+	}
 	policies, err := l.Policies(ctx)
 	if err != nil {
 		return fmt.Errorf("the lifecycle policies of the server could not be read: %w", err)
 	}
-	root := strings.TrimRight(repoPrefix, "/")
-	if root != "" {
+	root := repoPrefix
+	if root != "" && !strings.HasSuffix(root, "/") {
 		root += "/"
 	}
 	var found conflicts
@@ -62,12 +72,28 @@ func CheckPolicies(ctx context.Context, l PolicyLister, repoPrefix string) error
 		if p.Action != ActionDelete && p.Action != ActionArchive {
 			continue
 		}
-		if strings.HasPrefix(root, p.Prefix) || strings.HasPrefix(p.Prefix, root) {
+		if overlap(root, p.Prefix) || overlap(root, cleanPrefix(p.Prefix)) {
 			found = append(found, fmt.Sprintf("policy %q (action %s, prefix %q)", p.ID, p.Action, p.Prefix))
 		}
 	}
 	if len(found) == 0 {
 		return nil
 	}
-	return newError("check policies", cmp.Or(root, "/"), ErrPolicyConflict, found)
+	return newError(op, cmp.Or(root, "/"), ErrPolicyConflict, found)
+}
+
+// overlap reports whether one of two prefixes selects names the other selects.
+func overlap(a, b string) bool {
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
+
+// cleanPrefix returns the form of an object name prefix a file system gives
+// it: no leading slash and no empty, "." or ".." elements. One slash at the
+// end stays, because it is part of what a prefix selects.
+func cleanPrefix(prefix string) string {
+	clean := strings.TrimPrefix(path.Clean("/"+prefix), "/")
+	if clean != "" && strings.HasSuffix(prefix, "/") {
+		clean += "/"
+	}
+	return clean
 }
