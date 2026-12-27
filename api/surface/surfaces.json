@@ -70,7 +70,8 @@
       "spec": "OpenAPI document",
       "version_source": {"file": "api/openapi/objstore.yaml", "pattern": "^  version: ([^ \\n]+)$"},
       "before_freeze": "Any path or schema may change, with no compatibility or migration code.",
-      "after_freeze": "No path, parameter or schema field is removed or changed within a major version. New ones may be added."
+      "after_freeze": "No path, parameter or schema field is removed or changed within a major version. New ones may be added.",
+      "baseline": "api/surface/openapi.txt"
     },
     {
       "name": "objstore-command",
