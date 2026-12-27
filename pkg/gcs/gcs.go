@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -373,10 +374,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 
 // RemovePolicy removes a lifecycle policy by updating GCS bucket lifecycle rules.
 // GCS lifecycle rules carry no identifiers, so the id must follow the
-// "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
-// identified rule's translated condition (prefix + age, the same condition
-// AddPolicy writes) determines which rule(s) are removed. An id that does not
-// resolve to an existing rule yields an error wrapping common.ErrPolicyNotFound.
+// "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. Only the
+// rule with that index is removed. An id that does not resolve to an existing
+// rule yields an error wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
@@ -402,20 +402,9 @@ func (g *GCS) RemovePolicy(id string) error {
 		return fmt.Errorf("%w: %s", common.ErrPolicyNotFound, id)
 	}
 
-	// Remove every rule matching the resolved rule's condition (prefix + age),
-	// mirroring the condition AddPolicy uses to translate a policy into a rule.
-	target := &attrs.Lifecycle.Rules[index]
-	prefix := rulePrefix(target)
-	age := target.Condition.AgeInDays
-
-	rules := make([]storage.LifecycleRule, 0, len(attrs.Lifecycle.Rules))
-	for i := range attrs.Lifecycle.Rules {
-		rule := &attrs.Lifecycle.Rules[i]
-		if rulePrefix(rule) == prefix && rule.Condition.AgeInDays == age {
-			continue
-		}
-		rules = append(rules, *rule)
-	}
+	// Another rule can have the same prefix and age, such as the cleanup of
+	// unfinished uploads. Only the rule the id names goes.
+	rules := slices.Delete(slices.Clone(attrs.Lifecycle.Rules), index, index+1)
 
 	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
 		Lifecycle: &storage.Lifecycle{

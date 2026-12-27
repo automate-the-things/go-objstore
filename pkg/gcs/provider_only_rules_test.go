@@ -97,6 +97,31 @@ func TestGCS_AddPolicy_KeepsProviderOnlyRule(t *testing.T) {
 	}
 }
 
+// TestGCS_RemovePolicy_KeepsRuleWithSameCondition: removing an added policy
+// leaves the provider's own rule for the same prefix and age as it was.
+func TestGCS_RemovePolicy_KeepsRuleWithSameCondition(t *testing.T) {
+	attrs := &storage.BucketAttrs{Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{{
+		Action:    storage.LifecycleAction{Type: storage.AbortIncompleteMPUAction},
+		Condition: storage.LifecycleCondition{AgeInDays: 7, MatchesPrefix: []string{"logs/"}},
+	}}}}
+	store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: attrs}}}
+	before := asJSON(t, attrs.Lifecycle.Rules)
+	err := store.AddPolicy(common.LifecyclePolicy{ID: "mine", Prefix: "logs/", Retention: 7 * 24 * time.Hour, Action: "delete"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policies, err := store.GetPolicies()
+	if err != nil || len(policies) != 1 {
+		t.Fatalf("GetPolicies = %+v, %v, want the added policy", policies, err)
+	}
+	if err := store.RemovePolicy(policies[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if after := asJSON(t, attrs.Lifecycle.Rules); after != before {
+		t.Errorf("rules = %s, want the provider rule alone: %s", after, before)
+	}
+}
+
 // TestGCS_LifecycleRules_NamesUnlistedRules: a rule that no policy can stand
 // for is named as one only GCS can apply.
 func TestGCS_LifecycleRules_NamesUnlistedRules(t *testing.T) {
