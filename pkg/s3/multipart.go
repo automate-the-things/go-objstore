@@ -29,6 +29,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -767,13 +768,22 @@ func encryptionOf(head *s3.HeadObjectOutput, key, kind string) (sseSettings, err
 // that is read. A page holds at most 1000 annotations of under 4 KiB each.
 const maxSubresourceSize = 4 << 20
 
+// Root elements of the subresource answers that are read. The API reference
+// names the annotation list ListObjectAnnotationsOutput; the lists of S3 are
+// otherwise named with Result, so both are known.
+const (
+	taggingRoot           = "Tagging"
+	annotationsRoot       = "ListObjectAnnotationsOutput"
+	annotationsResultRoot = "ListObjectAnnotationsResult"
+)
+
 // knownXML refuses a successful answer that is not an XML document whose root
-// starts with root, and any answer over maxSubresourceSize, with an error that
+// is one of roots, and any answer over maxSubresourceSize, with an error that
 // wraps common.ErrNotSupported. An endpoint that ignores the query of a
 // subresource answers with the object itself. The SDK reads that as an empty
 // list, because it does not look at the root and takes a body without any
 // element for an empty one.
-func knownXML(root string) func(*s3.Options) {
+func knownXML(roots ...string) func(*s3.Options) {
 	return func(o *s3.Options) {
 		o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
 			// After puts it next to the transport, before the SDK decodes.
@@ -792,8 +802,8 @@ func knownXML(root string) func(*s3.Options) {
 						return out, md, err
 					case len(body) > maxSubresourceSize:
 						return out, md, fmt.Errorf("%w: the endpoint answers with more than %d bytes", common.ErrNotSupported, maxSubresourceSize)
-					case resp.StatusCode/100 == 2 && !hasRoot(body, root):
-						return out, md, fmt.Errorf("%w: the endpoint does not answer with a %s document", common.ErrNotSupported, root)
+					case resp.StatusCode/100 == 2 && !hasRoot(body, roots):
+						return out, md, fmt.Errorf("%w: the endpoint does not answer with a %s document", common.ErrNotSupported, roots[0])
 					}
 					return out, md, nil
 				}), middleware.After)
@@ -801,9 +811,9 @@ func knownXML(root string) func(*s3.Options) {
 	}
 }
 
-// hasRoot reports whether body is XML that starts with an element whose name
-// starts with root.
-func hasRoot(body []byte, root string) bool {
+// hasRoot reports whether body is XML whose root element has one of the names in
+// roots. The whole name counts: an error document can start with the same words.
+func hasRoot(body []byte, roots []string) bool {
 	dec := xml.NewDecoder(bytes.NewReader(body))
 	for {
 		tok, err := dec.Token()
@@ -812,7 +822,7 @@ func hasRoot(body []byte, root string) bool {
 		}
 		switch tok := tok.(type) {
 		case xml.StartElement:
-			return strings.HasPrefix(tok.Name.Local, root)
+			return slices.Contains(roots, tok.Name.Local)
 		case xml.CharData:
 			if len(bytes.TrimSpace(tok)) > 0 {
 				return false
@@ -824,7 +834,7 @@ func hasRoot(body []byte, root string) bool {
 // objectTagging returns the tags of an object in the URL query form that
 // CreateMultipartUpload takes, or nil when it has none.
 func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, error) {
-	out, err := s.svc.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key}, knownXML("Tagging"))
+	out, err := s.svc.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key}, knownXML(taggingRoot))
 	if err != nil {
 		return nil, fmt.Errorf("s3: read the object tags: %w", objectError(err, aws.ToString(key)))
 	}
@@ -846,7 +856,7 @@ func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, e
 func (s *S3) hasAnnotations(ctx context.Context, bucket, key *string) (bool, error) {
 	in := &s3.ListObjectAnnotationsInput{Bucket: bucket, Key: key}
 	for {
-		out, err := s.svc.ListObjectAnnotations(ctx, in, knownXML("ListObjectAnnotations"))
+		out, err := s.svc.ListObjectAnnotations(ctx, in, knownXML(annotationsRoot, annotationsResultRoot))
 		switch awsCode(err) {
 		case codeNotImplemented, codeMethodNotAllowed:
 			return false, nil
