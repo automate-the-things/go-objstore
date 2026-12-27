@@ -34,6 +34,8 @@ type Freeze struct {
 	Frozen bool
 	// Next is the first version after it that does.
 	Next string
+
+	next int // the major version of Next
 }
 
 // FreezeAt returns the freeze state of version. A version without the
@@ -50,9 +52,10 @@ func FreezeAt(version string) (Freeze, error) {
 	if err != nil {
 		return Freeze{}, fmt.Errorf("version %q: %w", version, err)
 	}
+	next := major + 1
 	alpha := slices.Contains(strings.Split(m[4], "."), "alpha")
 	insideMajor := major > 0 && (m[2] != "0" || m[3] != "0")
-	return Freeze{Frozen: !alpha || insideMajor, Next: fmt.Sprintf("%d.0.0-alpha", major+1)}, nil
+	return Freeze{Frozen: !alpha || insideMajor, Next: fmt.Sprintf("%d.0.0-alpha", next), next: next}, nil
 }
 
 // Difference is what changed between a baseline and the current surface.
@@ -80,7 +83,8 @@ type Guard struct {
 // Run records the current surface in the repository at root when update is
 // set, and otherwise compares it with the committed baseline. Under the freeze
 // both compare it also with the baseline of the main branch, so a change that
-// edits the code and the baseline together is still refused.
+// edits the code and the baseline together is still refused. A version that
+// ends the freeze of a major version on the main branch is refused too.
 func (g Guard) Run(root string, update bool) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -89,6 +93,11 @@ func (g Guard) Run(root string, update bool) error {
 	freeze, err := FreezeAt(version)
 	if err != nil {
 		return fmt.Errorf("%s: %w", versionFile, err)
+	}
+	if !freeze.Frozen {
+		if err := checkNotReopened(root, version, freeze); err != nil {
+			return err
+		}
 	}
 	if update {
 		return g.record(root, version, freeze)

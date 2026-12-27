@@ -20,6 +20,7 @@ import "errors"
 var (
 	errNotSemver       = errors.New("is not a semantic version")
 	errIncompatible    = errors.New("has an incompatible change")
+	errReopened        = errors.New("reopens a frozen major version")
 	errUnrecorded      = errors.New("has a compatible addition that is not recorded")
 	errUnendedLine     = errors.New("the last line has no end")
 	errMalformedLine   = errors.New("names no symbol and kind")
