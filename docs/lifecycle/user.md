@@ -1,6 +1,6 @@
 # Lifecycle Policy Configuration
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Delete or archive old objects by prefix and age. How each backend enforces a policy: [Lifecycle Management Architecture](architecture.md).
@@ -13,9 +13,16 @@ Delete or archive old objects by prefix and age. How each backend enforces a pol
 | Key prefix | `<prefix>` | `prefix` | `Prefix` |
 | Age | `<retention-days>` | `retention_seconds` | `Retention` |
 | Action, `delete` or `archive` | `<action>` | `action` | `Action` |
-| Archive destination | `archive-vault-name` setting | `destination_type`, `destination_settings` | `Destination` |
+| Archive destination | `archive-vault-name` setting | `destination_type`, `destination_settings`; not available over Unix | `Destination` |
 
-`archive` copies the object to the destination and leaves the source in place. `destination_type` is `glacier`, `azurearchive` or `local`. A server refuses `local` unless it runs with `-allow-client-local-archive`.
+`archive` copies the object to the destination and leaves the source in place. `destination_type` is `glacier`, `azurearchive` or `local`. A server refuses `local` unless it runs with `-allow-client-local-archive`, and a type that is not compiled into it.
+
+Over a Unix socket:
+
+- `after_days` can replace `retention_seconds`. A positive `retention_seconds` wins.
+- An `archive` policy is accepted without a destination, and `apply_policies` skips it without an error.
+
+The MCP tool `objstore_get_policies` returns the age in nanoseconds in the field `retention_seconds`.
 
 ## CLI
 
@@ -27,8 +34,9 @@ objstore policy remove cleanup-old-logs
 ```
 
 - With the `local` backend, policies are kept in `.lifecycle-policies.json` in the storage path.
-- `policy apply` with a cloud backend returns an error: the provider applies the policy.
-- A local `archive` policy needs a CLI built with the `glacier` tag and the `archive-vault-name` setting. The destination is not saved with the policy, so a later `policy apply` skips it without an error. Use `objstore archive` instead ([CLI](../cli/cli.md#archive)).
+- `policy apply` with a cloud backend returns an error when the bucket has a policy: the provider applies it.
+- A local `archive` policy needs a CLI built with the `glacier` tag and the `archive-vault-name` setting. `archive-region` is the region of the vault; without it the backend region is used. The destination is not saved with the policy, so a later `policy apply` skips it without an error. Use `objstore archive` instead ([CLI](../cli/cli.md#archive)).
+- `<retention-days>` is a whole number. The CLI does not refuse `0`: the next `policy apply` then acts on every object under the prefix.
 - Add `--server` to manage a running server's policies.
 - **To add a policy to a server, also set `--server-protocol grpc` or `quic`.** Over `rest`, the default, the CLI does not send the age. The server stores zero, and the next `policy apply` acts on every object under the prefix ([CLI](../cli/cli.md#policy)).
 - The CLI cannot add an `archive` policy to a server: it does not send a destination.
@@ -45,11 +53,22 @@ curl -X POST http://localhost:8080/api/v1/policies/apply
 curl -X DELETE http://localhost:8080/api/v1/policies/cleanup-logs
 ```
 
+Adding a policy returns `201`. A missing `id` or `action`, a negative `retention_seconds`, or an `archive` policy without a usable destination returns `400`. A missing `retention_seconds` counts as zero: the next apply acts on every object under the prefix.
+
+The reply to an apply request holds `policies_count` and `objects_processed`. An object that failed is not counted, and the status is still `200`.
+
 A server binary keeps lifecycle policies in memory. Add them again after a restart.
+
+The server binaries pass only the storage path to the backend, so they run on `local` or `memory`. A server that your application embeds can use a cloud backend. Over every transport except Unix it also asks for `destination_type` on an `archive` policy, although the provider does not use it.
 
 ## One writing process per directory
 
-With the `local` backend, let only one process write to a storage directory, and configure that directory only once in it. The lock that protects an object while a policy acts on it is held inside one backend instance. If another process, or a second backend on the same directory, replaces an object at the moment its policy acts, the new object can be deleted or archived.
+With the `local` backend, let only one process write to a storage directory, and configure that directory only once in it:
+
+- The policy file is read when the backend is configured and written as a whole after each change. If two processes change policies, the last one to write wins and the change of the other is lost.
+- The lock that keeps a new object's directory from being removed as empty belongs to one backend instance. A write from another process can fail.
+
+One process does not remove every risk. Applying a policy checks the age of an object and acts on it in a later step, without a lock between the two. An object that is replaced in that time is deleted or archived although it is new. Do not write to existing keys under a policy's prefix while the policy is applied.
 
 While a server runs on the directory, send every write and every `policy apply` to that server with `--server`. Do not run the CLI on the directory with `--backend-path`.
 
@@ -82,6 +101,6 @@ Settings of the `local` backend:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `lifecycleManagerType` | `memory` | `memory` or `persistent` |
-| `lifecyclePolicyFile` | `.lifecycle-policies.json` | Policy file of the persistent manager |
+| `lifecycleManagerType` | `memory` | `memory` or `persistent`; any other value fails with `ErrInvalidLifecycleManagerType` |
+| `lifecyclePolicyFile` | `.lifecycle-policies.json` | Policy file of the persistent manager, below the storage path. The name cannot be used as an object key. |
 | `runLifecycle` | not set | `true` applies policies every hour; `memory` manager only |
