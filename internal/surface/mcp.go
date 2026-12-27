@@ -75,6 +75,10 @@ const (
 	mcpEmpty  = "empty"  // the same without a lifecycle policy
 )
 
+// mcpMainResult is the baseline's name for the answer of a tool, or for the
+// usual one when the tool builds its answer in two places.
+const mcpMainResult = "result"
+
 // mcpCall is one fixed call of a tool.
 type mcpCall struct {
 	tool, arguments string
@@ -86,26 +90,26 @@ type mcpCall struct {
 // mcpCalls holds the calls whose answers are recorded. The arguments are
 // written out, so they do not follow a rename in the server.
 var mcpCalls = []mcpCall{
-	{"objstore_put", `{"key":"reports/2026.txt","data":"YW5udWFsIHJlcG9ydA=="}`, "result", mcpFilled},
-	{"objstore_get", `{"key":"reports/2026.txt"}`, "result", mcpFilled},
-	{"objstore_delete", `{"key":"reports/2026.txt"}`, "result", mcpFilled},
-	{"objstore_list", `{"prefix":"reports/"}`, "result", mcpFilled},
-	{"objstore_exists", `{"key":"reports/2026.txt"}`, "result", mcpFilled},
-	{"objstore_get_metadata", `{"key":"reports/2026.txt"}`, "result", mcpFilled},
-	{"objstore_update_metadata", `{"key":"reports/2026.txt","metadata":{"content_type":"text/plain"}}`, "result", mcpFilled},
-	{"objstore_health", `{}`, "result", mcpFilled},
-	{"objstore_archive", `{"key":"reports/2026.txt","destination_type":"wire-destination"}`, "result", mcpFilled},
-	{"objstore_add_policy", `{"id":"expire-reports","action":"delete","retention_seconds":90}`, "result", mcpFilled},
-	{"objstore_remove_policy", `{"id":"expire-reports"}`, "result", mcpFilled},
-	{"objstore_get_policies", `{}`, "result", mcpFilled},
-	{"objstore_apply_policies", `{}`, "result", mcpFilled},
+	{"objstore_put", `{"key":"reports/2026.txt","data":"YW5udWFsIHJlcG9ydA=="}`, mcpMainResult, mcpFilled},
+	{"objstore_get", `{"key":"reports/2026.txt"}`, mcpMainResult, mcpFilled},
+	{"objstore_delete", `{"key":"reports/2026.txt"}`, mcpMainResult, mcpFilled},
+	{"objstore_list", `{"prefix":"reports/"}`, mcpMainResult, mcpFilled},
+	{"objstore_exists", `{"key":"reports/2026.txt"}`, mcpMainResult, mcpFilled},
+	{"objstore_get_metadata", `{"key":"reports/2026.txt"}`, mcpMainResult, mcpFilled},
+	{"objstore_update_metadata", `{"key":"reports/2026.txt","metadata":{"content_type":"text/plain"}}`, mcpMainResult, mcpFilled},
+	{"objstore_health", `{}`, mcpMainResult, mcpFilled},
+	{"objstore_archive", `{"key":"reports/2026.txt","destination_type":"wire-destination"}`, mcpMainResult, mcpFilled},
+	{"objstore_add_policy", `{"id":"expire-reports","action":"delete","retention_seconds":90}`, mcpMainResult, mcpFilled},
+	{"objstore_remove_policy", `{"id":"expire-reports"}`, mcpMainResult, mcpFilled},
+	{"objstore_get_policies", `{}`, mcpMainResult, mcpFilled},
+	{"objstore_apply_policies", `{}`, mcpMainResult, mcpFilled},
 	{"objstore_apply_policies", `{}`, "result-without-policies", mcpEmpty},
-	{"objstore_add_replication_policy", `{"id":"copy-reports","source_backend":"local","destination_backend":"s3","check_interval":300}`, "result", mcpFilled},
-	{"objstore_remove_replication_policy", `{"id":"copy-reports"}`, "result", mcpFilled},
-	{"objstore_list_replication_policies", `{}`, "result", mcpFilled},
-	{"objstore_get_replication_policy", `{"id":"copy-reports"}`, "result", mcpFilled},
-	{"objstore_trigger_replication", `{"policy_id":"copy-reports"}`, "result", mcpFilled},
-	{"objstore_get_replication_status", `{"policy_id":"copy-reports"}`, "result", mcpFilled},
+	{"objstore_add_replication_policy", `{"id":"copy-reports","source_backend":"local","destination_backend":"s3","check_interval":300}`, mcpMainResult, mcpFilled},
+	{"objstore_remove_replication_policy", `{"id":"copy-reports"}`, mcpMainResult, mcpFilled},
+	{"objstore_list_replication_policies", `{}`, mcpMainResult, mcpFilled},
+	{"objstore_get_replication_policy", `{"id":"copy-reports"}`, mcpMainResult, mcpFilled},
+	{"objstore_trigger_replication", `{"policy_id":"copy-reports"}`, mcpMainResult, mcpFilled},
+	{"objstore_get_replication_status", `{"policy_id":"copy-reports"}`, mcpMainResult, mcpFilled},
 }
 
 // askTool makes a call and returns the text of the answer.
