@@ -63,6 +63,7 @@ func OpenAPIGuard(root string) (Guard, error) {
 // openAPILines lists what a client sends and reads, one line each:
 //
 //	/objects.get operation
+//	/objects.get operation-id listObjects
 //	/objects.get.query:prefix parameter string
 //	/objects.get.responses.200.application/json.schema.objects property array
 //
@@ -156,6 +157,10 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 		op := r.object(symbol, node, "summary", "description", "operationId", "tags", "servers",
 			"parameters", "requestBody", "responses")
 		r.add(symbol, "operation", "")
+		if id := r.text(symbol, op["operationId"]); id != "" {
+			// A generated client names its method after it.
+			r.add(symbol, "operation-id", id)
+		}
 		r.parameters(symbol, item["parameters"])
 		r.parameters(symbol, op["parameters"])
 		if body, ok := op["requestBody"]; ok {
