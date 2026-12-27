@@ -21,6 +21,7 @@ import (
 	"context"
 	"io"
 	"math"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -172,10 +173,14 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 			o.BaseEndpoint = aws.String(endpoint)
 			o.UsePathStyle = pathStyle
 		}
-		// Checksums only where the API requires them, as with the v1 SDK:
-		// S3-compatible endpoints do not all accept the v2 default CRC32
-		// trailers.
-		o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		// AWS keeps the SDK default, a CRC on every write: a bucket with an
+		// Object Lock retention refuses a PutObject without one. Other
+		// S3-compatible endpoints do not all accept the default CRC32
+		// trailers, so they get checksums only where the API requires them.
+		// Multipart parts turn the checksum off per call.
+		if !isAWSEndpoint(endpoint) {
+			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		}
 		o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
 	})
 	s.region = settings["region"]
@@ -183,6 +188,25 @@ func (s *S3) configureClient(settings map[string]string, creds common.Credential
 	s.storageClass = storageClass
 	s.transitionClass = transitionClass
 	return nil
+}
+
+// isAWSEndpoint reports whether the endpoint setting names AWS itself: it is
+// empty, or its host is an amazonaws.com or amazonaws.com.cn name.
+func isAWSEndpoint(endpoint string) bool {
+	if endpoint == "" {
+		return true
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	for _, domain := range []string{"amazonaws.com", "amazonaws.com.cn"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
 }
 
 // Put stores an object in the backend.
