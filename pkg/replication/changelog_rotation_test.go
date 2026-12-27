@@ -444,7 +444,7 @@ func TestMarkProcessed_SeekError(t *testing.T) {
 	assert.Contains(t, err.Error(), "seek")
 }
 
-// Test MarkProcessed with scanner error
+// Test MarkProcessed with a line that cannot be read
 func TestMarkProcessed_ScannerError(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
@@ -459,9 +459,12 @@ func TestMarkProcessed_ScannerError(t *testing.T) {
 	require.NoError(t, err)
 	cl.file.Sync()
 
-	// Try to mark processed - should skip invalid line and continue
+	// The line may hold a change, so it must stay in the file
 	err = cl.MarkProcessed("test", "policy1")
+	require.ErrorContains(t, err, logPath+": line 1 ")
+	data, err := os.ReadFile(logPath)
 	require.NoError(t, err)
+	assert.Equal(t, "invalid json line\n", string(data))
 }
 
 // Test MarkProcessed rewrite succeeds
@@ -523,7 +526,7 @@ func TestGetUnprocessed_SeekError(t *testing.T) {
 	assert.Contains(t, err.Error(), "seek")
 }
 
-// Test GetUnprocessed with invalid JSON (should skip and continue)
+// Test GetUnprocessed with invalid JSON (must not hide the lost change)
 func TestGetUnprocessed_InvalidJSON(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
@@ -547,17 +550,10 @@ func TestGetUnprocessed_InvalidJSON(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "valid2", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Get unprocessed - should skip invalid line and return valid events
 	events, err := cl.GetUnprocessed("policy1")
-	require.NoError(t, err)
-	assert.Len(t, events, 2)
-
-	keys := make(map[string]bool)
-	for _, e := range events {
-		keys[e.Key] = true
-	}
-	assert.True(t, keys["valid1"])
-	assert.True(t, keys["valid2"])
+	require.ErrorContains(t, err, logPath+": line 2 ")
+	assert.NotContains(t, err.Error(), "invalid json here")
+	assert.Nil(t, events)
 }
 
 // Test RecordChange with marshal error (should not happen with valid data, but test error path)

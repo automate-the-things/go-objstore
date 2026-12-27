@@ -18,7 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -111,29 +111,19 @@ func TestGoldenObjects(t *testing.T) {
 	}
 }
 
-// TestGoldenObjectsDamaged damages one line of the golden changelog. The
-// damaged record must never come back as a valid one. GetUnprocessed skips the
-// line without an error today, so the change is lost and nobody sees it. That
-// is a defect and not a contract: an error for the damaged line passes here.
+// TestGoldenObjectsDamaged damages one line of the golden changelog. A damaged
+// complete line is an error. A last line that a crash cut off is not: the other
+// records come back.
 func TestGoldenObjectsDamaged(t *testing.T) {
-	events := goldenEvents()
-	for name, tc := range map[string]struct {
-		edit  func([]byte) []byte
-		whole []ChangeEvent
-	}{
-		"first line": {func(b []byte) []byte { b[0] = '#'; return b }, events[1:]},
-		"cut end":    {func(b []byte) []byte { return b[:len(b)-10] }, events[:1]},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got, err := openGoldenLog(t, copyGoldenLog(t, tc.edit)).GetUnprocessed("other-policy")
-			if err != nil {
-				return // the damage is reported
-			}
-			for _, event := range got {
-				if !slices.ContainsFunc(tc.whole, func(e ChangeEvent) bool { return reflect.DeepEqual(e, event) }) {
-					t.Errorf("GetUnprocessed returned %+v from a damaged log without an error", event)
-				}
-			}
-		})
-	}
+	t.Run("first line", func(t *testing.T) {
+		path := copyGoldenLog(t, func(b []byte) []byte { b[0] = '#'; return b })
+		got, err := openGoldenLog(t, path).GetUnprocessed("other-policy")
+		if err == nil || !strings.Contains(err.Error(), path+": line 1 ") {
+			t.Errorf("GetUnprocessed = %+v, %v, want an error that names the file and line 1", got, err)
+		}
+	})
+	t.Run("cut end", func(t *testing.T) {
+		path := copyGoldenLog(t, func(b []byte) []byte { return b[:len(b)-10] })
+		assertUnprocessed(t, openGoldenLog(t, path), "other-policy", goldenEvents()[:1])
+	})
 }
