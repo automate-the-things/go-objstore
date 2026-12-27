@@ -168,6 +168,54 @@ func TestNestedLocal_OldStoreOperations(t *testing.T) {
 	}
 }
 
+// One old directory goes through every operation. The memory store also has an
+// old directory below it, which a file store could never hold.
+func TestNestedLocal_OldStoreLifecycle(t *testing.T) {
+	tests := []struct {
+		name    string
+		store   common.Storage
+		dirs    []string
+		renamed []string
+	}{
+		{"local", newRenameStore(t), []string{"docs"},
+			[]string{"new/.dir", ".meta/new/.dir"}},
+		{"memory", memory.New(), []string{"docs", "docs/examples"},
+			[]string{"new/.dir", "new/examples/.dir", ".meta/new/.dir", ".meta/new/examples"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sfs := storagefs.New(tt.store)
+			putOldDirs(t, tt.store, tt.dirs...)
+			for _, dir := range tt.dirs {
+				assertOldDir(t, sfs, dir)
+			}
+
+			if err := sfs.Chmod("docs", 0711); err != nil {
+				t.Fatalf("Chmod: %v", err)
+			}
+			if err := sfs.Rename("docs", "new"); err != nil {
+				t.Fatalf("Rename: %v", err)
+			}
+			assertKeys(t, tt.store, slices.Clone(tt.renamed)...)
+			info, err := sfs.Stat("new")
+			if err != nil {
+				t.Fatalf("Stat(new): %v", err)
+			}
+			if info.Name() != "new" || info.Mode() != os.ModeDir|0711 {
+				t.Errorf("Stat(new) = %q %v, want new with mode 0711", info.Name(), info.Mode())
+			}
+			if len(tt.dirs) > 1 {
+				assertOldDir(t, sfs, "new/examples")
+			}
+
+			if err := sfs.RemoveAll("new"); err != nil {
+				t.Fatalf("RemoveAll: %v", err)
+			}
+			assertKeys(t, tt.store)
+		})
+	}
+}
+
 func TestNestedLocal_ChmodAndChtimesKeepOneKey(t *testing.T) {
 	store := newRenameStore(t)
 	sfs := storagefs.New(store)
