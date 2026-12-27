@@ -34,6 +34,7 @@ Its only first-party dependency is go-enclave.
 - **sdks** — client SDKs in six languages; the QUIC client of the Python, Ruby and TypeScript SDKs does not reach the server's QUIC listener — open
 - **protected-memory** — [#386](../../issues/386) — open
 - **docs-match-main** — the SPEC statuses, feature folders, README, API and SDK reference and operator guides describe what main does today — [#351](../../issues/351) — open
+- **release-readiness** — the published tree names nothing internal, and CI keeps it so — [#113](../../issues/113) — open
 
 ## Next
 
