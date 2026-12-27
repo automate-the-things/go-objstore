@@ -616,8 +616,8 @@ func typeText(tokens []sdkToken) string {
 // Python.
 
 // pythonAPI lists every module of the package without a leading underscore,
-// and the names the package itself exports. The generated code in proto is
-// covered by the guard of the gRPC contract.
+// and the names the package itself exports, and what the generated code in
+// proto offers.
 func pythonAPI(fsys fs.FS) []string {
 	var lines []string
 	for _, file := range sdkFiles(fsys, "objstore", ".py", "objstore/proto") {
@@ -633,7 +633,7 @@ func pythonAPI(fsys fs.FS) []string {
 		}
 		lines = append(lines, p.out...)
 	}
-	return lines
+	return append(lines, pythonStubs(fsys)...)
 }
 
 type pythonScope int
@@ -945,7 +945,8 @@ type rubyBlock struct {
 	method bool
 }
 
-// rubyAPI lists the library without its generated code in proto. The source
+// rubyAPI lists the library and what its generated code in proto offers. The
+// source
 // is read by its indentation: a declaration ends at the "end" below its first
 // letter, and a class has its members two spaces deeper.
 func rubyAPI(fsys fs.FS) []string {
@@ -953,7 +954,7 @@ func rubyAPI(fsys fs.FS) []string {
 	for _, file := range sdkFiles(fsys, "lib", ".rb", "lib/objstore/proto") {
 		lines = append(lines, rubyFile(file, sdkRead(fsys, file))...)
 	}
-	return lines
+	return append(lines, rubyStubs(fsys)...)
 }
 
 func rubyFile(file, src string) []string {
