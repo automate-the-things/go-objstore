@@ -59,6 +59,14 @@ type mockS3Client struct {
 	lifecycleConfig                       *types.BucketLifecycleConfiguration
 }
 
+func (m *mockS3Client) GetObjectTagging(context.Context, *s3.GetObjectTaggingInput, ...func(*s3.Options)) (*s3.GetObjectTaggingOutput, error) {
+	return &s3.GetObjectTaggingOutput{}, nil
+}
+
+func (m *mockS3Client) ListObjectAnnotations(context.Context, *s3.ListObjectAnnotationsInput, ...func(*s3.Options)) (*s3.ListObjectAnnotationsOutput, error) {
+	return &s3.ListObjectAnnotationsOutput{}, nil
+}
+
 func (m *mockS3Client) HeadBucket(_ context.Context, _ *s3.HeadBucketInput, _ ...func(*s3.Options)) (*s3.HeadBucketOutput, error) {
 	if m.headBucketError != nil {
 		return nil, m.headBucketError
