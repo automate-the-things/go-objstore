@@ -16,6 +16,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/restore"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/srcsnap"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
 const serviceHelp = `Usage: objstore-backup service --config <file> [--check]
@@ -88,7 +89,7 @@ func (e *env) checkServers(ctx context.Context, cfg *serviceConfig) error {
 		if err != nil {
 			return fmt.Errorf("%s connection: %w", what, err)
 		}
-		if err := errors.Join(guard(ctx, st, cfg.repo.repo), closer()); err != nil {
+		if err := errors.Join(guardConn(ctx, st, conn, cfg.repo.repo), closer()); err != nil {
 			return fmt.Errorf("%s connection: %w", what, err)
 		}
 		return nil
@@ -98,6 +99,17 @@ func (e *env) checkServers(ctx context.Context, cfg *serviceConfig) error {
 		err = errors.Join(err, check("prune", &cfg.prune.conn))
 	}
 	return err
+}
+
+// guardConn is guard with the request timeout of conn, if one is set: the
+// SDK's gRPC client does not apply it to the policy listing.
+func guardConn(ctx context.Context, st store.Store, conn *connFlags, repoPrefix string) error {
+	if conn.timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, conn.timeout)
+		defer cancel()
+	}
+	return guard(ctx, st, repoPrefix)
 }
 
 // logWriter is where the service logs: the log file if one is set, which
@@ -268,7 +280,7 @@ func (e *env) pruneOnce(ctx context.Context, cfg *serviceConfig, log *slog.Logge
 	if err != nil {
 		return err
 	}
-	if err := guard(ctx, st, cfg.repo.repo); err != nil {
+	if err := guardConn(ctx, st, &cfg.prune.conn, cfg.repo.repo); err != nil {
 		return errors.Join(err, s.close())
 	}
 	pr, err := prune.Open(ctx, st, cfg.repo.repo, s.provider)
@@ -325,7 +337,7 @@ func (e *env) verifyAll(ctx context.Context, cfg *serviceConfig) (*restore.Repor
 	if err != nil {
 		return nil, err
 	}
-	if err := guard(ctx, st, cfg.repo.repo); err != nil {
+	if err := guardConn(ctx, st, &cfg.conn, cfg.repo.repo); err != nil {
 		return nil, errors.Join(err, s.close())
 	}
 	r, err := repo.Open(ctx, st, cfg.repo.repo, s.provider)
