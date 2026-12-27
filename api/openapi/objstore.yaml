@@ -33,6 +33,10 @@ tags:
 
 paths:
   /health:
+    # Served at the server root only, not under /api/v1.
+    servers:
+      - url: http://localhost:8080
+        description: Local development server
     get:
       tags:
         - health
@@ -48,6 +52,10 @@ paths:
                 $ref: '#/components/schemas/HealthResponse'
 
   /metrics:
+    # Served at the server root only, not under /api/v1.
+    servers:
+      - url: http://localhost:8080
+        description: Local development server
     get:
       tags:
         - health
