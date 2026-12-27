@@ -152,6 +152,7 @@ const (
 // Keywords of the SDK languages that the readers match in more than one place.
 const (
 	keywordPrivate = "private"
+	keywordStatic  = "static"
 )
 
 type sdkToken struct {
@@ -1166,7 +1167,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 		case "impl":
 			r.next()
 			c.impl(r, a.test)
-		case "use", "type", "static":
+		case "use", "type", keywordStatic:
 			r.next()
 			c.simple(r, prefix, item, public)
 		case "mod":
@@ -1588,12 +1589,12 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
-		"public", keywordPrivate, "protected", "static", "abstract", "async", "readonly", "get", "set", "override", "declare",
+		"public", keywordPrivate, "protected", keywordStatic, "abstract", "async", "readonly", "get", "set", "override", "declare",
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
 	prefix := ""
-	for _, m := range []string{"protected", "static", "abstract", "readonly"} {
+	for _, m := range []string{"protected", keywordStatic, "abstract", "readonly"} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
@@ -1713,7 +1714,7 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 }
 
 var csharpModifiers = []string{
-	"public", keywordPrivate, "protected", "internal", "static", "abstract", "sealed", "virtual", "override",
+	"public", keywordPrivate, "protected", "internal", keywordStatic, "abstract", "sealed", "virtual", "override",
 	"async", "readonly", "const", "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
@@ -1774,7 +1775,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	if r.peek() == "<" {
 		name += "<" + strings.ReplaceAll(typeText(r.group("a type")), " ", "") + ">"
 	}
-	for _, m := range []string{"sealed", "abstract", "static"} {
+	for _, m := range []string{"sealed", "abstract", keywordStatic} {
 		if modifiers[m] {
 			kind = m + "-" + kind
 		}
@@ -1822,7 +1823,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	if modifiers["protected"] {
 		prefix = "protected-"
 	}
-	for _, m := range []string{"static", "abstract", "const", "readonly"} {
+	for _, m := range []string{keywordStatic, "abstract", "const", "readonly"} {
 		if modifiers[m] {
 			prefix += m + "-"
 		}
