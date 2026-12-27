@@ -17,7 +17,7 @@ type LifecyclePolicy struct {
 }
 ```
 
-`AddPolicy`, `RemovePolicy` and `GetPolicies` are part of `common.Storage`. An invalid policy is refused with `ErrInvalidPolicy`. `local`, `memory` and `azure` refuse a policy that was read from a provider rule that holds more than a policy can state, with `ErrProviderOnlyPolicy`.
+`AddPolicy`, `RemovePolicy` and `GetPolicies` are part of `common.Storage`. An invalid policy is refused with `ErrInvalidPolicy`. `local`, `memory`, `azure`, `s3` and `gcs` refuse a policy that was read from a provider rule that holds more than a policy can state, with `ErrProviderOnlyPolicy`.
 
 ## Who enforces a policy
 
