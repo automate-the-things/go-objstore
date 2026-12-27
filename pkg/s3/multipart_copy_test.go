@@ -87,8 +87,8 @@ func TestS3_CopyMultipart_RefusedCompleteAborts(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			refused := awsErr(code)
 			f := &selfCopyFake{etag: aws.String(`"read"`), completeErr: refused}
-			if err := f.update(); !errors.Is(err, refused) {
-				t.Errorf("err = %v, want %v", err, refused)
+			if err := f.update(); !errors.Is(err, refused) || !errors.Is(err, ErrObjectChanged) {
+				t.Errorf("err = %v, want ErrObjectChanged and %v", err, refused)
 			}
 			if len(f.aborted) != 1 || f.aborted[0] != "copy-1" {
 				t.Errorf("aborted = %v, want one abort of copy-1", f.aborted)
@@ -185,6 +185,71 @@ func TestS3_CopyMultipart_UnknownEncryptionStartsNothing(t *testing.T) {
 			}
 			if f.creates != 0 || f.complete != nil {
 				t.Errorf("creates = %d, completed = %v, want no upload", f.creates, f.complete != nil)
+			}
+		})
+	}
+}
+
+// racedFake changes the object while its parts are copied.
+type racedFake struct {
+	*taggedFake
+	race func(*taggedFake) // runs with the first part copy
+}
+
+func (f *racedFake) UploadPartCopy(ctx context.Context, in *s3.UploadPartCopyInput, opts ...func(*s3.Options)) (*s3.UploadPartCopyOutput, error) {
+	if len(f.parts) == 0 {
+		f.race(f.taggedFake)
+	}
+	return f.taggedFake.UploadPartCopy(ctx, in, opts...)
+}
+
+func (f *racedFake) update() error {
+	st := &S3{svc: f, bucket: "test-bucket"}
+	return st.UpdateMetadata(context.Background(), "key", &common.Metadata{ContentType: "text/plain"})
+}
+
+// A change of tags, annotations or encryption does not change the ETag, so they
+// are read again before the completion, and a change aborts the upload.
+func TestS3_CopyMultipart_ChangedMeanwhile(t *testing.T) {
+	denied := awsErr("AccessDenied")
+	tag := func(k, v string) types.Tag { return types.Tag{Key: aws.String(k), Value: aws.String(v)} }
+	for _, tt := range []struct {
+		name string
+		race func(*taggedFake)
+		want error
+	}{
+		{"tag value", func(f *taggedFake) { f.tags = []types.Tag{tag("a", "2"), tag("b", "1")} }, ErrObjectChanged},
+		{"tag added", func(f *taggedFake) { f.tags = append(f.tags, tag("c", "1")) }, ErrObjectChanged},
+		{"tags removed", func(f *taggedFake) { f.tags = nil }, ErrObjectChanged},
+		{"annotation added", func(f *taggedFake) {
+			f.annotations = []*s3.ListObjectAnnotationsOutput{{}, {Annotations: make([]types.AnnotationEntry, 1)}}
+		}, ErrObjectChanged},
+		{"encryption changed", func(f *taggedFake) {
+			f.headObjectOutput.ServerSideEncryption = types.ServerSideEncryptionAwsKms
+			f.headObjectOutput.SSEKMSKeyId = aws.String("key-2")
+		}, ErrObjectChanged},
+		{"tags not readable", func(f *taggedFake) { f.tagErr = denied }, denied},
+		{"annotations not readable", func(f *taggedFake) { f.annotationErr = denied }, denied},
+		{"tags in another order", func(f *taggedFake) { f.tags = []types.Tag{tag("b", "1"), tag("a", "1")} }, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &racedFake{taggedFake: newTaggedFake(), race: tt.race}
+			f.tags = []types.Tag{tag("a", "1"), tag("b", "1")}
+			err := f.update()
+			if !errors.Is(err, tt.want) {
+				t.Errorf("err = %v, want %v", err, tt.want)
+			}
+			if tt.want == nil {
+				if f.complete == nil || len(f.aborts) != 0 {
+					t.Errorf("completed = %v, aborts = %d, want a completed copy", f.complete != nil, len(f.aborts))
+				}
+				return
+			}
+			if f.complete != nil {
+				t.Error("the upload was completed")
+			}
+			if len(f.aborts) != 1 || aws.ToString(f.aborts[0].UploadId) != "up-1" {
+				t.Errorf("aborts = %+v, want one abort of up-1", f.aborts)
 			}
 		})
 	}
