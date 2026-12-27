@@ -15,6 +15,7 @@ package replication
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -130,6 +131,10 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 		return fmt.Errorf("failed to marshal event: %w", err)
 	}
 
+	if err := cl.endLastLine(); err != nil {
+		return fmt.Errorf("failed to write event: %w", err)
+	}
+
 	// Write to file with newline
 	_, err = cl.file.Write(append(data, '\n'))
 	if err != nil {
@@ -158,6 +163,63 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	}
 
 	return nil
+}
+
+// endLastLine makes sure that the next event starts on a new line (must be
+// called with the mutex held). After a crash or a failed write the last line
+// can lack its newline. A whole event gets the newline. A fragment would turn
+// into a damaged line that stops the replication, so it moves to the file
+// <log>.partial, where it can still be looked at.
+func (cl *JSONLChangeLog) endLastLine() error {
+	info, err := cl.file.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat file: %w", err)
+	}
+	size := info.Size()
+	if size == 0 {
+		return nil
+	}
+	last := make([]byte, 1)
+	if _, err := cl.file.ReadAt(last, size-1); err != nil {
+		return fmt.Errorf("failed to read the last line: %w", err)
+	}
+	if last[0] == '\n' {
+		return nil
+	}
+
+	data, err := io.ReadAll(io.NewSectionReader(cl.file, 0, size))
+	if err != nil {
+		return fmt.Errorf("failed to read the last line: %w", err)
+	}
+	start := bytes.LastIndexByte(data, '\n') + 1
+	fragment := data[start:]
+	if _, ok := parseLine(fragment); ok {
+		if _, err := cl.file.Write([]byte{'\n'}); err != nil {
+			return fmt.Errorf("failed to end the last line: %w", err)
+		}
+		return nil
+	}
+
+	partialPath := cl.filePath + ".partial"
+	if err := appendLine(partialPath, fragment); err != nil {
+		return fmt.Errorf("failed to save the cut-off last line: %w", err)
+	}
+	if err := cl.file.Truncate(int64(start)); err != nil {
+		return fmt.Errorf("failed to remove the cut-off last line: %w", err)
+	}
+	slog.Warn("The last line of the change log was cut off and is moved to another file",
+		"file", cl.filePath, "moved_to", partialPath, "bytes", len(fragment))
+	return nil
+}
+
+// appendLine adds a line to the end of a file and syncs it to disk.
+func appendLine(path string, line []byte) error {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600) // #nosec G304 -- path from configuration
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(append(bytes.Clone(line), '\n'))
+	return errors.Join(err, file.Sync(), file.Close())
 }
 
 // GetUnprocessed returns all events not yet processed by the given policy.

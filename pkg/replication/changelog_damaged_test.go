@@ -15,11 +15,13 @@ package replication
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -138,4 +140,77 @@ func TestRotateCutLastLine(t *testing.T) {
 	require.Len(t, backups, 1)
 	assertContent(t, backups[0], lineA+"\n"+cutLine)
 	assert.Contains(t, logged.String(), backups[0])
+}
+
+// The next change must not be written onto a cut-off last line. The fragment
+// moves to another file, and each later one is added there.
+func TestRecordChangeAfterCutLastLine(t *testing.T) {
+	logged := captureLog(t)
+	cl, path := openLogWith(t, lineA+"\n"+cutLine, 1<<20)
+
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
+	assertContent(t, path+".partial", cutLine+"\n")
+	assert.Contains(t, logged.String(), path+".partial")
+	assert.NotContains(t, logged.String(), "secret-key")
+
+	// A write that fails in a running process leaves the same.
+	_, err := cl.file.WriteString("{")
+	require.NoError(t, err)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "newer", Operation: "put"}))
+	assert.Equal(t, []string{"a", "new", "newer"}, unprocessedKeys(t, cl))
+	assertContent(t, path+".partial", cutLine+"\n{\n")
+}
+
+// A log that holds nothing but a fragment goes on as an empty one.
+func TestRecordChangeOnlyCutLine(t *testing.T) {
+	cl, _ := openLogWith(t, cutLine, 1<<20)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	assert.Equal(t, []string{"new"}, unprocessedKeys(t, cl))
+}
+
+// A last line that lacks only its newline is a whole change and is kept.
+func TestRecordChangeAfterMissingNewline(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n"+lineB, 1<<20)
+
+	assert.Equal(t, []string{"a", "b"}, unprocessedKeys(t, cl))
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	assert.Equal(t, []string{"a", "b", "new"}, unprocessedKeys(t, cl))
+	assert.NoFileExists(t, path+".partial")
+}
+
+// When the fragment cannot be saved, nothing is written and nothing is lost.
+func TestRecordChangeFragmentNotSaved(t *testing.T) {
+	content := lineA + "\n" + cutLine
+	cl, path := openLogWith(t, content, 1<<20)
+	require.NoError(t, os.Mkdir(path+".partial", 0o700))
+
+	require.Error(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	assertContent(t, path, content)
+}
+
+// A sync that meets a damaged line reports it. It copies nothing and marks
+// nothing as processed.
+func TestSyncIncrementalDamagedLog(t *testing.T) {
+	content := lineA + "\ndamaged\n" + lineB + "\n"
+	cl, path := openLogWith(t, content, 1<<20)
+	source, dest := newExtendedMockStorage(), newExtendedMockStorage()
+	for _, key := range []string{"a", "b"} {
+		source.data[key] = []byte("data")
+		source.objects[key] = &common.Metadata{Size: 4, ETag: "etag"}
+	}
+	syncer := &Syncer{
+		policy:   common.ReplicationPolicy{ID: "p"},
+		source:   source,
+		dest:     dest,
+		logger:   &mockLogger{},
+		auditLog: &mockAuditLogger{},
+		metrics:  NewReplicationMetrics(),
+	}
+
+	result, err := syncer.SyncIncremental(context.Background(), cl)
+	require.ErrorContains(t, err, path+": line 2 ")
+	assert.Nil(t, result)
+	assert.Empty(t, dest.data)
+	assertContent(t, path, content)
 }
