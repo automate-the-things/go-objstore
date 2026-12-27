@@ -87,9 +87,6 @@ func TestUnreadableSidecar_IsNotActedOn(t *testing.T) {
 					t.Errorf("DeleteIfUnmodified(%v) = nil, want an error", seen)
 				}
 			}
-			if md, err := l.ObservedMetadata(ctx, "logs/b"); err == nil {
-				t.Errorf("ObservedMetadata = %+v, want an error", md)
-			}
 
 			page, err := l.ListWithOptions(ctx, &common.ListOptions{})
 			if err != nil || len(page.Objects) != 3 {

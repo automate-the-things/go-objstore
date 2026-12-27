@@ -922,44 +922,6 @@ func (l *Local) checkRevision(key string, lastModified time.Time) error {
 	return nil
 }
 
-// ObservedMetadata returns key's metadata as a listing reports it: the
-// sidecar when there is one, otherwise the file's size and modification
-// time. Lifecycle passes that decide from a listing use it to recheck an
-// object before acting, which GetMetadata cannot do for an object written
-// without a sidecar. It returns ErrKeyNotFound when the object is gone.
-func (l *Local) ObservedMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	if err := l.validateKey(key); err != nil {
-		return nil, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	root, err := l.fsRoot()
-	if err != nil {
-		return nil, err
-	}
-	info, err := root.Stat(rootName(key))
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
-		}
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
-	}
-	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
-		return root.Stat(rootName(key))
-	})
-	if err != nil {
-		return nil, err
-	}
-	if current == nil {
-		return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
-	}
-	return current, nil
-}
-
 // deleteLocked removes key, its metadata sidecar and the marker of an unfinished
 // write. The caller holds the
 // key's lock, and either the exclusive store lock or what lockToPublish takes.
@@ -1657,8 +1619,7 @@ func fileMetadata(info fs.FileInfo) *common.Metadata {
 // listedMetadata is objectMetadata for a listing. One unreadable sidecar does
 // not fail the listing: the object is shown as its data file describes it, and
 // a warning names it. That time is not the object's age, so whoever deletes
-// from a listing rechecks with ObservedMetadata or DeleteIfUnmodified, which
-// refuse such an object.
+// from a listing goes through DeleteIfUnmodified, which refuses such an object.
 func (l *Local) listedMetadata(key string, stat func() (fs.FileInfo, error)) (*common.Metadata, error) {
 	metadata, err := l.objectMetadata(key, stat)
 	var unreadable *sidecarError

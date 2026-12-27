@@ -79,12 +79,6 @@ type replacedLocal struct {
 	replace func(key string)
 }
 
-func (r *replacedLocal) ObservedMetadata(ctx context.Context, key string) (*common.Metadata, error) {
-	md, err := r.Local.ObservedMetadata(ctx, key)
-	r.replace(key)
-	return md, err
-}
-
 func (r *replacedLocal) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
 	md, err := r.Local.GetMetadata(ctx, key)
 	r.replace(key)

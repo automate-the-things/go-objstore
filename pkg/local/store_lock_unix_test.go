@@ -809,14 +809,11 @@ func TestDeleteIfUnmodified_SecondStorePutSurvives(t *testing.T) {
 	stores := openStores(t, t.TempDir(), 2)
 	a, b := stores[0], stores[1]
 	putOldObject(t, a, "logs/a")
-	listed, err := a.ObservedMetadata(t.Context(), "logs/a")
-	if err != nil {
-		t.Fatal(err)
-	}
+	listed := ageOf(t, a, "logs/a")
 
 	setStoreLockWait(t, 20*time.Millisecond)
 	release := mustLockStore(t, b, false)
-	if err := a.DeleteIfUnmodified(t.Context(), "logs/a", listed.LastModified); !errors.Is(err, common.ErrUnavailable) {
+	if err := a.DeleteIfUnmodified(t.Context(), "logs/a", listed); !errors.Is(err, common.ErrUnavailable) {
 		t.Errorf("DeleteIfUnmodified beside a publisher = %v, want ErrUnavailable", err)
 	}
 	release()
@@ -824,7 +821,7 @@ func TestDeleteIfUnmodified_SecondStorePutSurvives(t *testing.T) {
 	if err := b.PutWithMetadata(t.Context(), "logs/a", strings.NewReader("new"), &common.Metadata{ContentType: newContentType}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.DeleteIfUnmodified(t.Context(), "logs/a", listed.LastModified); !errors.Is(err, common.ErrObjectChanged) {
+	if err := a.DeleteIfUnmodified(t.Context(), "logs/a", listed); !errors.Is(err, common.ErrObjectChanged) {
 		t.Errorf("DeleteIfUnmodified(old revision) = %v, want ErrObjectChanged", err)
 	}
 	wantNewObject(t, a, "logs/a")
