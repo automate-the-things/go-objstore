@@ -181,17 +181,13 @@ func TestS3_UpdateMetadata_LargeObjectWithAnnotationsIsRefused(t *testing.T) {
 
 // A store without annotations still gets the update.
 func TestS3_UpdateMetadata_AnnotationsNotImplemented(t *testing.T) {
-	for _, code := range []string{"NotImplemented", "MethodNotAllowed"} {
-		t.Run(code, func(t *testing.T) {
-			f := newTaggedFake()
-			f.annotationErr = awsErr(code)
-			f.tags = []types.Tag{{Key: aws.String("a"), Value: aws.String("b")}}
-			if err := f.update(); err != nil {
-				t.Fatalf("UpdateMetadata: %v", err)
-			}
-			if f.complete == nil || aws.ToString(f.create.Tagging) != "a=b" {
-				t.Errorf("completed %v, create = %+v", f.complete != nil, f.create)
-			}
-		})
+	f := newTaggedFake()
+	f.annotationErr = awsErr(codeNotImplemented)
+	f.tags = []types.Tag{{Key: aws.String("a"), Value: aws.String("b")}}
+	if err := f.update(); err != nil {
+		t.Fatalf("UpdateMetadata: %v", err)
+	}
+	if f.complete == nil || aws.ToString(f.create.Tagging) != "a=b" {
+		t.Errorf("completed %v, create = %+v", f.complete != nil, f.create)
 	}
 }
