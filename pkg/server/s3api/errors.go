@@ -35,6 +35,10 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.code + ": " + e.message }
 
+// codeInvalidRequest is the S3 code of a request that breaks a rule which has
+// no code of its own.
+const codeInvalidRequest = "InvalidRequest"
+
 var (
 	errAccessDenied = &apiError{"AccessDenied", http.StatusForbidden, "Access denied."}
 	errBadDigest    = &apiError{"BadDigest", http.StatusBadRequest,
@@ -44,7 +48,7 @@ var (
 	errEntityTooLarge = &apiError{"EntityTooLarge", http.StatusBadRequest,
 		"The object is larger than the maximum size, or than its stated length."}
 	errInvalidArgument = &apiError{"InvalidArgument", http.StatusBadRequest, "A request argument is not valid."}
-	errInvalidChecksum = &apiError{"InvalidRequest", http.StatusBadRequest,
+	errInvalidChecksum = &apiError{codeInvalidRequest, http.StatusBadRequest,
 		"The checksum of the request is missing or not valid, or there is more than one."}
 	errInvalidLocation = &apiError{"InvalidLocationConstraint", http.StatusBadRequest,
 		"The location constraint is not the region of this server."}
@@ -67,7 +71,7 @@ var (
 		"The Authorization header is malformed, or its scope is not valid for this server."}
 	errMalformedQueryAuth = &apiError{"AuthorizationQueryParametersError", http.StatusBadRequest,
 		"The authentication query parameters are malformed, or their scope is not valid for this server."}
-	errInsecurePayload = &apiError{"InvalidRequest", http.StatusBadRequest,
+	errInsecurePayload = &apiError{codeInvalidRequest, http.StatusBadRequest,
 		"An unsigned payload is only accepted over TLS."}
 )
 
@@ -94,7 +98,7 @@ var errorTable = []struct {
 		"The access key ID does not exist."}},
 	{sigv4.ErrSignatureMismatch, &apiError{"SignatureDoesNotMatch", http.StatusForbidden,
 		"The calculated signature does not match the signature of the request."}},
-	{sigv4.ErrInvalidPayloadMode, &apiError{"InvalidRequest", http.StatusBadRequest,
+	{sigv4.ErrInvalidPayloadMode, &apiError{codeInvalidRequest, http.StatusBadRequest,
 		"The x-amz-content-sha256 header is missing or not valid."}},
 	{sigv4.ErrInsecurePayload, errInsecurePayload},
 	{sigv4.ErrPayloadMismatch, &apiError{"XAmzContentSHA256Mismatch", http.StatusBadRequest,
@@ -103,7 +107,7 @@ var errorTable = []struct {
 		"The body is shorter than the stated length."}},
 	{sigv4.ErrMissingDecodedLength, &apiError{"MissingContentLength", http.StatusLengthRequired,
 		"The x-amz-decoded-content-length header is missing or not valid."}},
-	{sigv4.ErrMalformedChunk, &apiError{"InvalidRequest", http.StatusBadRequest,
+	{sigv4.ErrMalformedChunk, &apiError{codeInvalidRequest, http.StatusBadRequest,
 		"The chunked body is malformed."}},
 	{sigv4.ErrMalformedTrailer, &apiError{"MalformedTrailerError", http.StatusBadRequest,
 		"The trailer is malformed or differs from the declared one."}},
@@ -140,7 +144,7 @@ var errNoSuchKey = &apiError{"NoSuchKey", http.StatusNotFound, "The key does not
 // errWeakChecksum refuses a digest that is never accepted. name is fixed text,
 // not what the request holds.
 func errWeakChecksum(name string) *apiError {
-	return &apiError{"InvalidRequest", http.StatusBadRequest,
+	return &apiError{codeInvalidRequest, http.StatusBadRequest,
 		name + " is not accepted. The accepted checksum algorithms are CRC32, CRC32C, CRC64NVME and SHA256."}
 }
 
