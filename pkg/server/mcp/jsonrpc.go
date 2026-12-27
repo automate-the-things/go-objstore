@@ -62,6 +62,7 @@ const (
 	fieldSourceBackend       = "source_backend"
 	fieldDestinationBackend  = "destination_backend"
 	fieldDestinationSettings = "destination_settings"
+	fieldDestinationType     = "destination_type"
 )
 
 // JSONRPCRequest, JSONRPCResponse, and JSONRPCError are the JSON-RPC 2.0
@@ -270,6 +271,11 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 		var leftOut *policiesLeftOutError
 		if errors.As(err, &leftOut) {
 			message = leftOut.Error()
+		}
+		// The text of a refused argument is this package's own and names only
+		// the argument.
+		if errors.Is(err, ErrInvalidParameter) {
+			message = err.Error()
 		}
 		return nil, &jsonrpc2.Error{
 			Code:    int64(code),
