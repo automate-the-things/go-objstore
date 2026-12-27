@@ -19,8 +19,10 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -28,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
@@ -368,6 +371,13 @@ func (a *Azure) Archive(key string, destination common.Archiver) error {
 	return destination.Put(key, rc)
 }
 
+// isPolicyNotFound reports whether err says that the storage account has no
+// management policy.
+func isPolicyNotFound(err error) bool {
+	var respErr *azcore.ResponseError
+	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound
+}
+
 // AddPolicy adds a new lifecycle policy by configuring Azure Blob lifecycle management.
 func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
@@ -389,6 +399,10 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 
 	// Get existing management policy
 	existing, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
+	if err != nil && !isPolicyNotFound(err) {
+		// The write below replaces every rule, so it needs the current ones.
+		return fmt.Errorf("read management policy: %w", err)
+	}
 
 	var rules []*armstorage.ManagementPolicyRule
 	if err == nil && existing.ManagementPolicy.Properties != nil && existing.ManagementPolicy.Properties.Policy != nil && existing.ManagementPolicy.Properties.Policy.Rules != nil {
