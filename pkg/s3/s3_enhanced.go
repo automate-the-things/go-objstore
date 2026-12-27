@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/metamerge"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -100,7 +101,11 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 	if err != nil {
 		return nil, objectError(err, key)
 	}
+	return metadataOf(result), nil
+}
 
+// metadataOf returns the metadata that a HEAD answer describes.
+func metadataOf(result *s3.HeadObjectOutput) *common.Metadata {
 	metadata := &common.Metadata{
 		Size:         aws.ToInt64(result.ContentLength),
 		LastModified: aws.ToTime(result.LastModified),
@@ -125,7 +130,7 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 		}
 	}
 
-	return metadata, nil
+	return metadata
 }
 
 // UpdateMetadata updates the metadata for an existing object. A missing key
@@ -141,20 +146,27 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 // ErrObjectChanged. An endpoint that does not name the ETag of the object cannot
 // give that guarantee, and the update fails.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
-	return s.updateMetadata(ctx, key, nil, metadata)
+	return s.updateMetadata(ctx, key, func(*common.Metadata) *common.Metadata { return metadata })
 }
 
-// UpdateMetadataIfMatch is UpdateMetadata for the object that has etag, as
-// GetMetadata reports it. Another object under the key is kept, and the update
-// returns ErrObjectChanged.
-func (s *S3) UpdateMetadataIfMatch(ctx context.Context, key, etag string, metadata *common.Metadata) error {
-	return s.updateMetadata(ctx, key, &etag, metadata)
+func init() {
+	metamerge.Register(func(s *S3) metamerge.Update[common.Metadata] { return s.mergeMetadata })
 }
 
-// updateMetadata copies the object onto itself with metadata. With an etag it
-// does so only for the object that has it. One client and one bucket serve the
-// whole update, from the first read to the last write.
-func (s *S3) updateMetadata(ctx context.Context, key string, etag *string, metadata *common.Metadata) error {
+// mergeMetadata is UpdateMetadata with the metadata that merge returns for the
+// stored one. The encrypted storage uses it, see package metamerge.
+func (s *S3) mergeMetadata(ctx context.Context, key string, merge func(stored *common.Metadata) *common.Metadata) error {
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
+	return s.updateMetadata(ctx, key, merge)
+}
+
+// updateMetadata copies the object onto itself with the metadata that merge
+// returns for the stored one. One client and one bucket serve the whole update,
+// from the first read to the last write, and all of it is for the object of that
+// read.
+func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *common.Metadata) *common.Metadata) error {
 	s = s.snapshot()
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -176,12 +188,9 @@ func (s *S3) updateMetadata(ctx context.Context, key string, etag *string, metad
 	if aws.ToString(head.ETag) == "" {
 		return fmt.Errorf("%w: %s", errNoSourceETag, key)
 	}
-	if etag != nil && *etag != *head.ETag {
-		return fmt.Errorf("%w: %s has another ETag now", ErrObjectChanged, key)
-	}
 	input.StorageClass = head.StorageClass
 
-	if metadata != nil {
+	if metadata := merge(metadataOf(head)); metadata != nil {
 		if metadata.ContentType != "" {
 			input.ContentType = aws.String(metadata.ContentType)
 		}

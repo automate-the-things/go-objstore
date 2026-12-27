@@ -209,6 +209,27 @@ func TestS3_UpdateMetadata_MissingBucket(t *testing.T) {
 	}
 }
 
+// The encrypted storage tells a missing bucket from a missing key as well, and
+// refuses an invalid key before any request.
+func TestS3_EncryptedUpdateMetadata_NotFound(t *testing.T) {
+	ctx, missing := context.Background(), sdkFailure(codeNotFound, http.StatusNotFound)
+	for name, metadata := range map[string]*common.Metadata{"nil": nil, "metadata": {ContentType: "text/plain"}} {
+		t.Run(name, func(t *testing.T) {
+			mock := &mockS3Client{headObjectError: missing, headBucketError: missing}
+			st := common.NewEncryptedStorage(&S3{svc: mock, bucket: "b"}, keyFactory("key"))
+			if err := st.UpdateMetadata(ctx, "k", metadata); !errors.Is(err, common.ErrBucketNotFound) || errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("missing bucket: err = %v, want only ErrBucketNotFound", err)
+			}
+			mock.headBucketError = nil
+			assertKeyNotFound(t, st.UpdateMetadata(ctx, "k", metadata))
+			mock.headObjectError = nil
+			if err := st.UpdateMetadata(ctx, "../k", metadata); err == nil || mock.copyObjectInput != nil {
+				t.Errorf("invalid key: err = %v, copied = %v, want an error and no copy", err, mock.copyObjectInput != nil)
+			}
+		})
+	}
+}
+
 // A 404 for the object says nothing about the key until the bucket is known to
 // exist, so a bucket lookup that fails is the error of the update.
 func TestS3_UpdateMetadata_BucketLookupFails(t *testing.T) {
