@@ -15,12 +15,16 @@ package replication
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 )
 
 // ChangeEvent represents a single change in the change log.
@@ -31,6 +35,10 @@ type ChangeEvent struct {
 	ETag      string          `json:"etag,omitempty"`
 	Size      int64           `json:"size,omitempty"`
 	Processed map[string]bool `json:"processed"` // policyID -> processed
+
+	// raw is set only for a damaged change log line, one that does not decode,
+	// and holds its exact bytes. Such an entry never leaves the change log.
+	raw []byte
 }
 
 // ChangeLog is the interface for tracking object changes.
@@ -60,7 +68,11 @@ type JSONLChangeLog struct {
 	mutex    sync.Mutex
 	maxSize  int64
 	closed   bool
+	logger   adapters.Logger // nil: damaged lines are kept but not reported
 }
+
+// maxLineSize is the longest change log line that can be read.
+const maxLineSize = 1024 * 1024 // 1MB
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
 // maxSize is the maximum file size before rotation is triggered.
@@ -75,6 +87,14 @@ func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) 
 		filePath: filePath,
 		maxSize:  maxSize,
 	}, nil
+}
+
+// SetLogger sets the logger that damaged lines are reported to. Without one,
+// damaged lines are still kept in the file but nothing is reported.
+func (cl *JSONLChangeLog) SetLogger(logger adapters.Logger) {
+	cl.mutex.Lock()
+	defer cl.mutex.Unlock()
+	cl.logger = logger
 }
 
 // ensureFile lazily (re)opens the log file when a prior rotation or rewrite
@@ -146,11 +166,58 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 }
 
 // GetUnprocessed returns all events not yet processed by the given policy.
-// Thread-safe read operation.
+// A damaged line is reported to the logger and does not stop the other events
+// from being returned. Thread-safe read operation.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
+	lines, err := cl.readLines()
+	if err != nil {
+		return nil, err
+	}
+
+	var events []ChangeEvent
+	for _, event := range lines {
+		if event.raw == nil && !event.Processed[policyID] {
+			events = append(events, event)
+		}
+	}
+
+	return events, nil
+}
+
+// MarkProcessed marks an event as processed by the given policy.
+// A damaged line is reported to the logger and stays in the file unchanged.
+// Thread-safe operation that rewrites the entire file.
+func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
+	cl.mutex.Lock()
+	defer cl.mutex.Unlock()
+
+	// A read error must not lead to a rewrite: the lines after it would be lost.
+	lines, err := cl.readLines()
+	if err != nil {
+		return err
+	}
+
+	for i := range lines {
+		event := &lines[i]
+		if event.raw != nil || event.Key != key {
+			continue
+		}
+		if event.Processed == nil {
+			event.Processed = make(map[string]bool)
+		}
+		event.Processed[policyID] = true
+	}
+
+	// Rewrite file atomically
+	return cl.rewriteFile(lines)
+}
+
+// readLines reads the whole log file, one entry per line, and reports each
+// damaged line to the logger (must be called with mutex held).
+func (cl *JSONLChangeLog) readLines() ([]ChangeEvent, error) {
 	if err := cl.ensureFile(); err != nil {
 		return nil, err
 	}
@@ -160,81 +227,49 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 		return nil, fmt.Errorf("failed to seek to start: %w", err)
 	}
 
-	var events []ChangeEvent
+	var lines []ChangeEvent
 	scanner := bufio.NewScanner(cl.file)
-
-	// Increase buffer size for large lines
-	const maxCapacity = 1024 * 1024 // 1MB
-	buf := make([]byte, maxCapacity)
-	scanner.Buffer(buf, maxCapacity)
+	scanner.Buffer(make([]byte, maxLineSize), maxLineSize)
+	scanner.Split(splitLines)
 
 	for scanner.Scan() {
 		var event ChangeEvent
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			// Log error but continue processing other events
-			continue
+			// The non-nil prefix keeps raw set for an empty line too.
+			event = ChangeEvent{raw: append([]byte{}, scanner.Bytes()...)}
+			cl.reportDamagedLine(len(lines) + 1)
 		}
-
-		// Check if this event has been processed by this policy
-		if event.Processed == nil || !event.Processed[policyID] {
-			events = append(events, event)
-		}
+		lines = append(lines, event)
 	}
 
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("error scanning change log: %w", err)
 	}
 
-	return events, nil
+	return lines, nil
 }
 
-// MarkProcessed marks an event as processed by the given policy.
-// Thread-safe operation that rewrites the entire file.
-func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
-	cl.mutex.Lock()
-	defer cl.mutex.Unlock()
-
-	if err := cl.ensureFile(); err != nil {
-		return err
+// reportDamagedLine logs the 1-based number of a line that does not decode.
+// The decode error is left out because it can quote the content of the line.
+func (cl *JSONLChangeLog) reportDamagedLine(number int) {
+	if cl.logger == nil {
+		return
 	}
+	cl.logger.Warn(context.Background(), "Damaged change log line kept, its change is not replicated",
+		adapters.Field{Key: fieldPath, Value: cl.filePath},
+		adapters.Field{Key: "line", Value: number})
+}
 
-	// Read all events
-	if _, err := cl.file.Seek(0, 0); err != nil {
-		return fmt.Errorf("failed to seek to start: %w", err)
+// splitLines is bufio.ScanLines without the removal of a trailing carriage
+// return, so that a damaged line can be written back byte for byte.
+func splitLines(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	if i := bytes.IndexByte(data, '\n'); i >= 0 {
+		return i + 1, data[:i], nil
 	}
-
-	var events []ChangeEvent
-	scanner := bufio.NewScanner(cl.file)
-
-	// Increase buffer size for large lines
-	const maxCapacity = 1024 * 1024 // 1MB
-	buf := make([]byte, maxCapacity)
-	scanner.Buffer(buf, maxCapacity)
-
-	for scanner.Scan() {
-		var event ChangeEvent
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
-			// Preserve invalid lines by re-encoding what we have
-			continue
-		}
-
-		// Mark the matching event as processed
-		if event.Key == key {
-			if event.Processed == nil {
-				event.Processed = make(map[string]bool)
-			}
-			event.Processed[policyID] = true
-		}
-
-		events = append(events, event)
+	if atEOF && len(data) > 0 {
+		return len(data), data, nil
 	}
-
-	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("error scanning change log: %w", err)
-	}
-
-	// Rewrite file atomically
-	return cl.rewriteFile(events)
+	return 0, nil, nil
 }
 
 // Rotate rotates the log file.
@@ -282,7 +317,8 @@ func (cl *JSONLChangeLog) rotate() error {
 	return nil
 }
 
-// rewriteFile rewrites the entire file with the given events atomically
+// rewriteFile rewrites the entire file with the given events atomically, a
+// damaged line with its original bytes
 // (must be called with mutex held). It writes to a sibling temp file, fsyncs
 // it, renames it over the log file, then reopens the log file for appending.
 // A crash between write and rename leaves the original file intact.
@@ -305,9 +341,12 @@ func (cl *JSONLChangeLog) rewriteFile(events []ChangeEvent) error {
 
 	// Write all events to the temp file.
 	for _, event := range events {
-		data, err := json.Marshal(event)
-		if err != nil {
-			return fmt.Errorf("failed to marshal event: %w", err)
+		data := event.raw
+		if data == nil {
+			var err error
+			if data, err = json.Marshal(event); err != nil {
+				return fmt.Errorf("failed to marshal event: %w", err)
+			}
 		}
 		if _, err := tmp.Write(append(data, '\n')); err != nil {
 			return fmt.Errorf("failed to write event: %w", err)
