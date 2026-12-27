@@ -290,19 +290,19 @@ A direct `Archive` call is different: it only copies. It does not read the copy 
 
 ### Several processes on one directory
 
-Several processes, such as servers and the CLI, may use one `local` directory. A store lock keeps a pass in one process from deleting an object that another process has just replaced. A second lock, the archive lock, lets one archive run at a time. This needs:
+Several processes, such as servers and the CLI, may use one `local` directory. A store lock keeps a pass in one process from deleting an object that another process has just replaced. A second lock, the archive lock, lets one archive run at a time. An object is a data file and a metadata file, and the publication locks order the writers of one object: a put, a multipart upload, a metadata update and a delete each change both files before the next one starts. So the metadata always belongs to the data beside it. This needs:
 
-- a release with both locks in every process;
+- a release with all these locks in every process;
 - the same user for every process, because only the owner can open the lock files;
 - one host, or a file system that carries `flock` locks between hosts.
 
-The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The archive ID file, `.tmp-objstore-archive-id`, is beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
+The store lock file is `.tmp-objstore.lock` and the archive lock file is `.tmp-objstore-archive.lock`, both in the root of the store. The publication lock files are `.tmp-objstore-publish-00.lock` to `.tmp-objstore-publish-15.lock`. A hash of the key selects one of them, so writers of different keys seldom wait for each other. The archive ID file, `.tmp-objstore-archive-id`, is beside them. The names are reserved, so no object can have them. Do not remove the lock files while the store is in use.
 
-A put or a pass waits up to ten seconds for the store lock. After that a put fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
+A put, a metadata update, a delete or a pass waits up to ten seconds for the store lock, and the first three as long again for the publication lock. After that such a call fails with `common.ErrUnavailable`. `ApplyPolicies` stops and returns its counts with that error. The scheduled pass logs an error and ends, and the next pass starts over.
 
 An archive waits up to ten seconds for the archive lock. After that `ApplyPolicies` stops with `common.ErrUnavailable`. The scheduled pass logs one error, archives nothing more in that pass and goes on with the `delete` policies. The next pass tries again.
 
-The locks exist on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Puts work there without the lock.
+The locks exist on Linux, macOS, FreeBSD, NetBSD, OpenBSD and DragonFly BSD. On other platforms, such as Windows, a pass deletes and archives nothing. Puts, metadata updates and deletes work there without the locks. Two processes that write one key there at the same moment can leave the data of one beside the metadata of the other, so use one process for each directory.
 
 ### Backup repositories
 

@@ -17,6 +17,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -26,6 +28,23 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
+// The locks of a store, in the order every call takes them. A call may skip
+// one, but never takes one that stands above a lock it holds:
+//
+//  1. the archive lock (lockArchive): one archive at a time;
+//  2. the key's lock (Local.keyMu): the writers of a key in this Local;
+//  3. the store lock (lockStore): shared to publish or delete an object,
+//     exclusive to judge an object and act on it;
+//  4. a publication lock (lockToPublish): the writers of a key in every process
+//     and every Local on the directory;
+//  5. Local.pruneMu: creating and pruning directories in this Local.
+//
+// 1, 3 and 4 are files in the store's root. Who has the store lock exclusively
+// needs no publication lock, since every holder of one has the store lock
+// shared. The lock of the policy file is taken by the policy manager for one
+// read or save, with none of 3 to 5 held. Only removeStoreLock takes it after
+// the store lock, and it waits for no lock.
+
 // storeLockRetry is the time between two attempts to take the store lock.
 const storeLockRetry = 2 * time.Millisecond
 
@@ -33,13 +52,34 @@ const storeLockRetry = 2 * time.Millisecond
 // archive under way in the store.
 const archiveLockName = common.TempFilePrefix + "objstore-archive.lock"
 
-// storeLockWait bounds the wait for the store lock, and for the archive lock.
+// publishLocks is the number of publication lock files. A key uses the one its
+// hash selects, so the writers of two keys seldom meet, and then wait for no
+// more than the two renames of the other. Every process on a directory must
+// use the same number and the same hash.
+const publishLocks = 16
+
+// publishLockName returns the name of publication lock file n in the store's
+// root.
+func publishLockName(n uint32) string {
+	return fmt.Sprintf("%sobjstore-publish-%02d.lock", common.TempFilePrefix, n)
+}
+
+// publishLockOf returns the name of the publication lock file of key. Keys that
+// share a lock in keyLocks share it here.
+func publishLockOf(key string) string {
+	hash := fnv.New32a()
+	_, _ = io.WriteString(hash, lockName(key))
+	return publishLockName(hash.Sum32() % publishLocks)
+}
+
+// storeLockWait bounds the wait for each of the locks in the store's root.
 // Tests shorten it.
 var storeLockWait = 10 * time.Second
 
 // What a wait for a lock answers when it has lasted storeLockWait.
 var (
 	errStoreLockBusy = fmt.Errorf("%w: the store lock is held by another operation", common.ErrUnavailable)
+	errPublishBusy   = fmt.Errorf("%w: the object's publication lock is held by another operation", common.ErrUnavailable)
 	errArchiveBusy   = fmt.Errorf("%w: another archive of the store is under way", common.ErrUnavailable)
 )
 
@@ -150,25 +190,44 @@ func isNamedFile(root *os.Root, name string, file *os.File) (bool, error) {
 	return os.SameFile(held, named), nil
 }
 
-// lockStoreToPublish takes the store lock shared, for a writer about to
-// rename staged files into place. Where the platform has no lock, writers
-// publish without it: nothing is expired there.
-func (l *Local) lockStoreToPublish(ctx context.Context) (release func(), err error) {
-	release, err = lockStoreFile(l, ctx, false)
+// lockToPublish takes the store lock shared and then the publication lock of
+// key, for a writer about to rename staged files into place or to delete an
+// object. An object is two files, so without the second lock two writers of one
+// key in different Locals could leave the data of one beside the sidecar of the
+// other. The caller holds the key's lock and stages nothing under these.
+//
+// Where the platform has no lock, writers go on without both: nothing is
+// expired there, and only the writers in one Local are ordered.
+func (l *Local) lockToPublish(ctx context.Context, key string) (release func(), err error) {
+	releaseStore, err := lockStoreFile(l, ctx, false)
 	if errors.Is(err, common.ErrNotSupported) {
 		return func() {}, nil
 	}
-	return release, err
+	if err != nil {
+		return nil, err
+	}
+	releaseKey, err := l.lockRootFile(ctx, publishLockOf(key), true, errPublishBusy)
+	if err != nil {
+		releaseStore()
+		return nil, err
+	}
+	return func() {
+		releaseKey()
+		releaseStore()
+	}, nil
 }
 
-// removeStoreLock removes the archive ID file and then the two lock files of
-// the store in dir, a directory below root, so the directory can be removed. It does so with the exclusive
-// lock of each held, the archive lock's taken first, and does not wait for
-// them: a lock someone holds means the store is in use, none of the files is
-// removed, and the error wraps common.ErrUnavailable. A store that waited for
-// a removed file notices, and locks the file that has the name by then.
+// removeStoreLock removes the files the store in dir, a directory below root,
+// keeps for itself, so the directory can be removed: the archive ID file, the
+// publication lock files, and the archive lock and store lock files. It holds
+// the exclusive lock of the last two, the archive lock's taken first, and does
+// not wait for them: a lock someone holds means the store is in use, none of
+// the files is removed, and the error wraps common.ErrUnavailable. A store that
+// waited for a removed file notices, and locks the file that has the name by
+// then. The publication locks have no holder then, and go before the store
+// lock file does.
 //
-// A directory that holds anything else keeps all three files: it cannot be
+// A directory that holds anything else keeps all of them: it cannot be
 // removed, and the store in it goes on archiving under the prefix it has.
 func removeStoreLock(root *os.Root, dir string) error {
 	var names []string
@@ -190,17 +249,23 @@ func removeStoreLock(root *os.Root, dir string) error {
 		names = append(names, name)
 		releases = append(releases, release)
 	}
+	unlocked := []string{archiveIDName}
+	for n := range uint32(publishLocks) {
+		unlocked = append(unlocked, publishLockName(n))
+	}
 	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
 	if err != nil {
 		return err
 	}
 	if slices.ContainsFunc(entries, func(e fs.DirEntry) bool {
-		return !slices.Contains([]string{archiveIDName, archiveLockName, common.StoreLockName}, e.Name())
+		return !slices.Contains(unlocked, e.Name()) && !slices.Contains(names, filepath.Join(dir, e.Name()))
 	}) {
 		return nil
 	}
-	if err := root.Remove(filepath.Join(dir, archiveIDName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+	for _, name := range unlocked {
+		if err := root.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	for _, name := range names {
 		if err := root.Remove(name); err != nil {

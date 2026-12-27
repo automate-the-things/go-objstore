@@ -146,6 +146,14 @@ func TestStoreLock_NameIsReserved(t *testing.T) {
 			return mustLockStore(t, l, true)
 		}},
 		{archiveLockName, mustLockArchive},
+		{publishLockOf("logs/a"), func(t *testing.T, l *Local) func() {
+			t.Helper()
+			release, err := l.lockToPublish(t.Context(), "logs/a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return release
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -231,12 +239,21 @@ func wantNewObject(t *testing.T, l *Local, key string) {
 
 const newContentType = "text/new"
 
+// storeFiles returns the names of the files a store keeps in its root.
+func storeFiles() []string {
+	names := []string{common.StoreLockName, archiveLockName, archiveIDName}
+	for n := range uint32(publishLocks) {
+		names = append(names, publishLockName(n))
+	}
+	return names
+}
+
 // requireNoTempFiles checks that no write left a temporary file below dir.
 func requireNoTempFiles(t *testing.T, dir string) {
 	t.Helper()
 	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err == nil && strings.HasPrefix(d.Name(), tmpFilePrefix) &&
-			!slices.Contains([]string{common.StoreLockName, archiveLockName, archiveIDName}, d.Name()) {
+			!slices.Contains(storeFiles(), d.Name()) {
 			t.Errorf("temporary file left: %s", path)
 		}
 		return err
