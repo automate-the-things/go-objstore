@@ -1280,7 +1280,8 @@ version-check:
 ## surface-update: Record the current public surfaces as the baselines in api/surface
 surface-update:
 	@echo "$(CYAN)$(BOLD)→ Recording the public surfaces in api/surface...$(RESET)"
-	$(GO) test -count=1 -run '^(TestGoAPI|TestProto|TestMCPTools|TestCHeader)$$' ./internal/surface -update
+	$(GO) test -count=1 -run '^(TestGoAPI|TestProto|TestMCPTools|TestCHeader|TestSDKs)$$' ./internal/surface -update
+	$(GO) test -count=1 -run '^TestRESTSurface$$' ./pkg/server/rest -update
 	$(GO) test -count=1 -run '^TestCommandSurface$$' ./cmd/objstore -update
 	@echo "$(GREEN)✓ Baselines written$(RESET)"
 
