@@ -16,6 +16,7 @@ package surface
 import (
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -279,6 +280,42 @@ func TestCheckUpgradeUnchanged(t *testing.T) {
 			} else if err != nil {
 				t.Error(err)
 			}
+		})
+	}
+}
+
+// TestCheckUpgradeUnchangedLinks puts a link to equal data in place of the
+// recorded data, or of a directory above or below it.
+func TestCheckUpgradeUnchangedLinks(t *testing.T) {
+	release := UpgradeDir + "/1.0.0"
+	for _, linked := range []string{
+		path.Dir(UpgradeDir), UpgradeDir, release, release + "/upgrade", release + "/upgrade/object", release + ".commit",
+		storedDirs[0], storedDirs[1] + "/store", storedDirs[2] + "/store/object",
+	} {
+		t.Run(linked, func(t *testing.T) {
+			root := guardTree(t, "1.0.0", GoAPIFile, nil)
+			files := []string{release + "/upgrade/object", release + ".commit"}
+			for _, dir := range storedDirs {
+				files = append(files, dir+"/store/object")
+			}
+			for _, file := range files {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, file)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(root, file), "old")
+			}
+			commitAll(t, root, true)
+			if err := CheckUpgradeUnchanged(root); err != nil {
+				t.Fatalf("without a link: %v", err)
+			}
+			data := filepath.Join(t.TempDir(), "data")
+			if err := os.Rename(filepath.Join(root, linked), data); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(data, filepath.Join(root, linked)); err != nil {
+				t.Fatal(err)
+			}
+			wantErr(t, CheckUpgradeUnchanged(root), linked+" is a link")
 		})
 	}
 }
