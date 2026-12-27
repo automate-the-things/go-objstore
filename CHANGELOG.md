@@ -36,7 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - server: gRPC, REST, QUIC, MCP and the Unix socket refuse a client-supplied `local` archiver destination (archive calls and lifecycle policies) by default; `archive.allow_client_local_destinations` (`OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS`, `-allow-client-local-archive`) turns it back on (#236)
 - **Upgrade:** archive: clients and lifecycle policies that archive to a `local` destination now get an invalid-argument error until the server sets `archive.allow_client_local_destinations: true` (or `OBJSTORE_ARCHIVE_ALLOW_CLIENT_LOCAL_DESTINATIONS=true`, or `-allow-client-local-archive`) (#236)
 
-## [0.9.2-alpha] - 2026-11-11
+## [0.9.2-alpha] - 2026-12-07
 
 The `VERSION` file of this tag still says 0.9.0-alpha.
 
@@ -58,7 +58,7 @@ The `VERSION` file of this tag still says 0.9.0-alpha.
 
 - local: every file operation stays inside the storage root, so a symlink that leads out of it is neither read nor written through; keys that name a metadata sidecar, a temporary file or a policy file are refused on every backend (#217, #218)
 
-## [0.9.1-alpha] - 2026-10-27
+## [0.9.1-alpha] - 2026-11-07
 
 The tag is on the release commit of 0.9.0-alpha. It contains what the section 0.9.0-alpha lists and nothing more.
 
