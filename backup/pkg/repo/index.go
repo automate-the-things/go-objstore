@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"slices"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
@@ -47,8 +48,32 @@ func (ix *Index) Len() int {
 }
 
 // LoadIndex reads every index object and merges them. When two objects list
-// the same chunk, the first in name order wins; both locations hold it.
+// the same chunk, a pack that no mark names wins over one that a mark names,
+// and then the first object in name order wins. A backup marks a pack it finds
+// damaged and stores the chunks again, so the lookup leads to the good copy.
+//
+// The marks are read before the indexes. A prune run removes a mark only after
+// it has replaced the indexes, so a mark that is gone is not needed. A mark
+// that does not open is passed over too: it only ranks copies, every chunk is
+// authenticated when it is read, and a restore must not fail for it.
 func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
+	marks, err := r.ListMarks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	marked := map[seal.ID]bool{}
+	for _, id := range marks {
+		m, err := r.ReadMark(ctx, id)
+		if errors.Is(err, ErrCorrupt) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range m.Packs {
+			marked[k.Pack] = true
+		}
+	}
 	ids, err := r.listIDs(ctx, "read index", KindIndex)
 	if err != nil {
 		return nil, err
@@ -60,7 +85,7 @@ func (r *Repository) LoadIndex(ctx context.Context) (*Index, error) {
 			return nil, err
 		}
 		for _, e := range entries {
-			if _, dup := ix.m[e.Chunk]; !dup {
+			if cur, dup := ix.m[e.Chunk]; !dup || marked[cur.Pack] && !marked[e.Pack] {
 				ix.m[e.Chunk] = e
 			}
 		}
