@@ -338,7 +338,7 @@ func TestRequestSizeLimitMiddlewareExactLimit(t *testing.T) {
 	}
 }
 
-// Test RequestSizeLimitMiddleware with DELETE method (should not check)
+// Test RequestSizeLimitMiddleware with a DELETE without a body
 func TestRequestSizeLimitMiddlewareDELETE(t *testing.T) {
 	router := gin.New()
 	router.Use(RequestSizeLimitMiddleware(100))

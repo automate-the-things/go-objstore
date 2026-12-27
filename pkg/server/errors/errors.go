@@ -36,15 +36,23 @@ import (
 // is dropped would put the rule on the objects of another store.
 var ErrPolicyNamesBucket = fmt.Errorf("%w: a lifecycle policy request cannot name a bucket", common.ErrInvalidArgument)
 
+// ErrPolicyRequestMalformed refuses a lifecycle policy request whose body is
+// not one JSON object.
+var ErrPolicyRequestMalformed = fmt.Errorf("%w: the body of a lifecycle policy request must be one JSON object", common.ErrInvalidArgument)
+
 // RefusePolicyBucket returns ErrPolicyNamesBucket when the JSON object of a
-// lifecycle policy request names a bucket. A null or empty name names none, and
-// a body that is no JSON object is left to the caller.
+// lifecycle policy request names a bucket. A null or empty name names none. An
+// empty body is accepted, and any other body that cannot be decoded in full is
+// refused with ErrPolicyRequestMalformed.
 func RefusePolicyBucket(body []byte) error {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return nil
+	}
 	var request struct {
 		Bucket any `json:"bucket"`
 	}
 	if err := json.Unmarshal(body, &request); err != nil {
-		return nil
+		return ErrPolicyRequestMalformed
 	}
 	return RefusePolicyBucketName(request.Bucket)
 }
@@ -58,8 +66,9 @@ func RefusePolicyBucketName(bucket any) error {
 }
 
 // RefusePolicyBucketRequest is RefusePolicyBucket for an HTTP request, which can
-// name the bucket in its query or, unless it is a GET, in its body. The body
-// can be read again afterwards.
+// name the bucket in its query or, unless it is a GET, in its body. It reads the
+// whole body, which the caller has bounded with http.MaxBytesReader; a body over
+// that limit gives an *http.MaxBytesError. An accepted body can be read again.
 func RefusePolicyBucketRequest(r *http.Request) error {
 	if err := RefusePolicyBucketName(r.URL.Query().Get("bucket")); err != nil {
 		return err
@@ -67,16 +76,14 @@ func RefusePolicyBucketRequest(r *http.Request) error {
 	if r.Method == http.MethodGet || r.Body == nil {
 		return nil
 	}
-	var read bytes.Buffer
-	var body json.RawMessage
-	err := json.NewDecoder(io.TeeReader(r.Body, &read)).Decode(&body)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrPolicyRequestMalformed, err)
+	}
 	r.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(&read, r.Body), r.Body}
-	if err != nil {
-		return nil // the caller reports a body it cannot read
-	}
+	}{bytes.NewReader(body), r.Body}
 	return RefusePolicyBucket(body)
 }
 
@@ -84,7 +91,7 @@ func RefusePolicyBucketRequest(r *http.Request) error {
 // argument. The fixed text of the policy refusals is given in full, so the
 // caller learns what to change; it holds no detail of the server.
 func invalidArgumentMessage(err error) string {
-	for _, known := range []error{ErrPolicyNamesBucket, common.ErrProviderOnlyPolicy} {
+	for _, known := range []error{ErrPolicyNamesBucket, ErrPolicyRequestMalformed, common.ErrProviderOnlyPolicy} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
@@ -97,6 +104,10 @@ func invalidArgumentMessage(err error) string {
 func HTTPStatus(err error) (int, string) {
 	if err == nil {
 		return http.StatusOK, ""
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge, "request body too large"
 	}
 	switch common.Classify(err) {
 	case common.CodeNotFound:
