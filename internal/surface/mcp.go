@@ -67,7 +67,7 @@ func MCPTools(tools []mcp.Tool) ([]string, error) {
 			return nil, fmt.Errorf("tool %s: input schema: %w", tool.Name, err)
 		}
 		if input.Type != "object" {
-			return nil, fmt.Errorf("tool %s: the input schema has type %q, want object", tool.Name, input.Type)
+			return nil, fmt.Errorf("tool %s: the input schema has type %q, %w", tool.Name, input.Type, errToolSchema)
 		}
 		lines = append(lines, tool.Name+" tool")
 		if lines, err = addArguments(lines, tool.Name, input); err != nil {
@@ -77,7 +77,7 @@ func MCPTools(tools []mcp.Tool) ([]string, error) {
 	slices.Sort(lines)
 	for i, line := range lines[:max(len(lines)-1, 0)] {
 		if symbolOf(line) == symbolOf(lines[i+1]) {
-			return nil, fmt.Errorf("%s is listed twice", symbolOf(line))
+			return nil, fmt.Errorf("%s %w", symbolOf(line), errListedTwice)
 		}
 	}
 	return lines, nil
@@ -86,13 +86,13 @@ func MCPTools(tools []mcp.Tool) ([]string, error) {
 func addArguments(lines []string, parent string, object schema) ([]string, error) {
 	for _, name := range object.Required {
 		if _, ok := object.Properties[name]; !ok {
-			return nil, fmt.Errorf("%s: required argument %q has no schema", parent, name)
+			return nil, fmt.Errorf("%s: required argument %q %w", parent, name, errNoArgument)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(object.Properties)) {
 		argument, symbol := object.Properties[name], parent+"."+name
 		if argument.Type == "" {
-			return nil, fmt.Errorf("%s: the argument has no type", symbol)
+			return nil, fmt.Errorf("%s: %w", symbol, errArgumentType)
 		}
 		kind := "argument"
 		if slices.Contains(object.Required, name) {

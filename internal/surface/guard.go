@@ -14,7 +14,6 @@
 package surface
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,7 +43,7 @@ type Freeze struct {
 func FreezeAt(version string) (Freeze, error) {
 	m := semver.FindStringSubmatch(version)
 	if m == nil {
-		return Freeze{}, fmt.Errorf("%q is not a semantic version", version)
+		return Freeze{}, fmt.Errorf("%q %w", version, errNotSemver)
 	}
 	major, err := strconv.Atoi(m[1])
 	if err != nil {
@@ -104,11 +103,12 @@ func (g Guard) check(root, version string, freeze Freeze) error {
 	case d.Incompatible() && freeze.Frozen:
 		return g.refusal(d, version, freeze)
 	case d.Incompatible():
-		return fmt.Errorf("the %s has an incompatible change:\n%s"+
-			"undo it or, if it is intended, run `make surface-update` to record it in %s", g.What, d, g.File)
+		return fmt.Errorf("the %s %w:\n%s"+
+			"undo it or, if it is intended, run `make surface-update` to record it in %s",
+			g.What, errIncompatible, d, g.File)
 	default:
-		return fmt.Errorf("the %s has a compatible addition that is not recorded:\n%s"+
-			"run `make surface-update` to record it in %s", g.What, d, g.File)
+		return fmt.Errorf("the %s %w:\n%s"+
+			"run `make surface-update` to record it in %s", g.What, errUnrecorded, d, g.File)
 	}
 }
 
@@ -128,8 +128,9 @@ func (g Guard) record(root, version string, freeze Freeze) error {
 }
 
 func (g Guard) refusal(d Difference, version string, freeze Freeze) error {
-	return fmt.Errorf("the %s has an incompatible change, and version %s is frozen:\n%s"+
-		"undo it: %s can record it only from version %s on", g.What, version, d, g.File, freeze.Next)
+	return fmt.Errorf("the %s %w, and version %s is frozen:\n%s"+
+		"undo it: %s can record it only from version %s on",
+		g.What, errIncompatible, version, d, g.File, freeze.Next)
 }
 
 func (g Guard) compare(root string) (Difference, error) {
@@ -162,12 +163,12 @@ func LineGuard(what, file string, lines []string) Guard {
 func parseLines(text string) ([]string, error) {
 	body, ended := strings.CutSuffix(text, "\n")
 	if !ended {
-		return nil, errors.New("the last line has no end")
+		return nil, errUnendedLine
 	}
 	lines := strings.Split(body, "\n")
 	for i, line := range lines {
 		if symbolOf(line) == "" || kindOf(line) == "" {
-			return nil, fmt.Errorf("line %d names no symbol and kind", i+1)
+			return nil, fmt.Errorf("line %d %w", i+1, errMalformedLine)
 		}
 	}
 	return lines, nil
