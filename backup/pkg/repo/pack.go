@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/jeremyhahn/go-objstore/backup/internal/conv"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/internal/index"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
@@ -60,13 +61,7 @@ func trailerAD(pack seal.ID) []byte {
 
 // Entry locates a chunk: the pack holding it, the offset and length of its
 // sealed blob in the pack, and the size of the chunk once opened.
-type Entry struct {
-	Chunk  seal.ID
-	Pack   seal.ID
-	Offset uint64
-	Length uint32
-	Plain  uint32
-}
+type Entry = index.Entry
 
 // Packer groups chunks into packs of about the repository's pack size and
 // writes each pack once. It is not safe for concurrent use.

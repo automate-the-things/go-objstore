@@ -3,6 +3,7 @@ package repo
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
@@ -59,9 +60,28 @@ func (r *Repository) ReadMark(ctx context.Context, id seal.ID) (*Mark, error) {
 	return &m, nil
 }
 
-// ListMarks returns the IDs of every mark, in name order.
+// ListMarks returns the IDs of every mark, in name order. When objects under
+// marks/ do not have a mark's name, it returns the IDs of the others and an error
+// that joins one ErrMalformedName *Error for each such object. Code that writes
+// or removes objects must stop at that error. Code that only reads can go on with
+// the IDs.
 func (r *Repository) ListMarks(ctx context.Context) ([]seal.ID, error) {
-	return r.listIDs(ctx, "list marks", KindMark)
+	dir := r.layout.Dir(KindMark)
+	names, err := r.st.List(ctx, dir)
+	if err != nil {
+		return nil, fromStore("list marks", dir, err)
+	}
+	ids := make([]seal.ID, 0, len(names))
+	var malformed []error
+	for _, name := range names {
+		id, err := r.layout.Parse(KindMark, name)
+		if err != nil {
+			malformed = append(malformed, err)
+			continue
+		}
+		ids = append(ids, id)
+	}
+	return ids, errors.Join(malformed...)
 }
 
 // Condemned returns every pack that any mark names.
