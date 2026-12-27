@@ -19,8 +19,10 @@ package azure
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -28,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
@@ -72,11 +75,19 @@ type blobWrapper struct{ azblob.BlockBlobURL }
 const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
+
+	// codeNoPolicy is the management API's error code for an account that has
+	// no management policy.
+	codeNoPolicy = "ManagementPolicyNotFound"
 )
 
 // Error variables
 var (
 	ErrLifecycleNotAvailable = fmt.Errorf("lifecycle management not available: subscriptionID and resourceGroup required in configuration")
+
+	// ErrUnreadableRule is returned when the management policy has a rule that
+	// lacks a part the API requires, so what it covers is not known.
+	ErrUnreadableRule = errors.New("unreadable lifecycle rule")
 )
 
 // Function variables to enable unit testing without real network I/O.
@@ -512,7 +523,7 @@ func (a *Azure) RemovePolicy(id string) error {
 func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Check if management client is available
 	if a.mgmtClient == nil {
-		return []common.LifecyclePolicy{}, nil
+		return nil, ErrLifecycleNotAvailable
 	}
 
 	a.policiesMutex.RLock()
@@ -523,8 +534,10 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	// Get management policy
 	result, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)
 	if err != nil {
-		// If no policy exists, return empty list
-		return []common.LifecyclePolicy{}, nil
+		if isNoManagementPolicy(err) {
+			return []common.LifecyclePolicy{}, nil
+		}
+		return nil, fmt.Errorf("get management policy: %w", err)
 	}
 
 	if result.ManagementPolicy.Properties == nil || result.ManagementPolicy.Properties.Policy == nil || result.ManagementPolicy.Properties.Policy.Rules == nil {
@@ -536,9 +549,9 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	containerPrefix := a.containerName + "/"
 	policies := make([]common.LifecyclePolicy, 0)
 
-	for _, rule := range result.ManagementPolicy.Properties.Policy.Rules {
-		if rule.Name == nil || rule.Definition == nil {
-			continue
+	for i, rule := range result.ManagementPolicy.Properties.Policy.Rules {
+		if rule == nil || rule.Name == nil || rule.Definition == nil {
+			return nil, fmt.Errorf("%w: rule %d has no name or no definition", ErrUnreadableRule, i)
 		}
 
 		policy := common.LifecyclePolicy{
@@ -576,6 +589,13 @@ func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
 	}
 
 	return policies, nil
+}
+
+// isNoManagementPolicy reports whether err says that the account has no
+// management policy. A 404 for a missing account or resource group does not.
+func isNoManagementPolicy(err error) bool {
+	var respErr *azcore.ResponseError
+	return errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound && respErr.ErrorCode == codeNoPolicy
 }
 
 // GetReplicationManager returns the replication manager for this backend.

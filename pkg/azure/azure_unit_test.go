@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -27,18 +28,21 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
 	"github.com/Azure/azure-storage-blob-go/azblob"
 )
 
 // Test error variables
 var (
-	errTestUploadFailed   = errors.New("upload failed")
-	errTestReadFailed     = errors.New("read failed")
-	errTestDeleteFailed   = errors.New("delete failed")
-	errTestGetFailed      = errors.New("get failed")
-	errTestPutFailed      = errors.New("put failed")
-	errTestPolicyNotFound = errors.New("policy not found")
+	errTestUploadFailed = errors.New("upload failed")
+	errTestReadFailed   = errors.New("read failed")
+	errTestDeleteFailed = errors.New("delete failed")
+	errTestGetFailed    = errors.New("get failed")
+	errTestPutFailed    = errors.New("put failed")
+
+	// errTestPolicyNotFound is the API's answer for an account without a policy.
+	errTestPolicyNotFound = &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: codeNoPolicy}
 )
 
 type memBlob struct {
@@ -951,11 +955,28 @@ func TestAzure_RemovePolicy_MultipleRules(t *testing.T) {
 func TestAzure_GetPolicies_NoManagementClient(t *testing.T) {
 	a := New().(*Azure)
 	policies, err := a.GetPolicies()
-	if err != nil {
-		t.Fatalf("expected no error, got %v", err)
+	if !errors.Is(err, ErrLifecycleNotAvailable) {
+		t.Fatalf("GetPolicies() = %v, %v, want ErrLifecycleNotAvailable", policies, err)
 	}
-	if len(policies) != 0 {
-		t.Fatalf("expected 0 policies when no management client, got %d", len(policies))
+}
+
+// TestAzure_GetPolicies_LookupFailed has lookups that do not tell whether a
+// policy exists. Each is an error, never an empty list.
+func TestAzure_GetPolicies_LookupFailed(t *testing.T) {
+	for name, getErr := range map[string]error{
+		"permission denied":      &azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "AuthorizationFailed"},
+		"missing account":        &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "ResourceNotFound"},
+		"missing resource group": &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "ResourceGroupNotFound"},
+		"404 without a code":     &azcore.ResponseError{StatusCode: http.StatusNotFound},
+		"network":                errTestGetFailed,
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := &Azure{mgmtClient: &mockManagementPoliciesClient{getErr: getErr}, containerName: "testcontainer"}
+			policies, err := a.GetPolicies()
+			if !errors.Is(err, getErr) {
+				t.Fatalf("GetPolicies() = %v, %v, want the error of the lookup", policies, err)
+			}
+		})
 	}
 }
 
