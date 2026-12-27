@@ -50,8 +50,20 @@ automatically: parts are read from the body one at a time, at least 64 MiB
 each and larger when needed to keep the object within 10 000 parts (a 6 GiB
 object goes as 96 parts of 64 MiB). The limit is 10 000 parts of 5 GiB, about
 48.8 TiB; a larger body is refused with an error that wraps
-`common.ErrInvalidArgument`. If any part fails the upload is aborted. A body that
-cannot seek has no known size and is always sent as a single PUT.
+`common.ErrInvalidArgument`. If any part fails the upload is aborted.
+
+A body that cannot seek (a pipe, a network stream) has no known size. It is sent
+in parts of 16 MiB with one part in memory at a time, up to 10 000 parts, about
+156 GiB; a body that fits in one part goes as a single PUT. A longer body is
+refused with the same error, and an error from the reader stores nothing.
+
+`UpdateMetadata` on an object over 5 GiB copies it onto itself with a multipart
+upload. The object keeps its tags. An upload cannot carry annotations, so an
+object that has any is refused with an error that wraps `common.ErrNotSupported`.
+The caller needs permission to read and write object tags (`s3:GetObjectTagging`,
+`s3:PutObjectTagging`) and to list annotations; without it the update fails and
+the object stays as it is. A tag or annotation changed while the copy runs is
+lost.
 
 ### Checksums
 On AWS the SDK default applies, which adds a CRC32 to a single PUT; on any
