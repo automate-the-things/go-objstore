@@ -16,11 +16,38 @@ package main
 import (
 	"errors"
 	"math"
+	"os"
 	"strings"
 	"testing"
+	"unsafe"
+
+	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
-// The //export functions themselves cannot be called from here: `go test`
+// TestObjstoreVersion checks that the library reports the version that the
+// build sets from the VERSION file, as every other program does.
+func TestObjstoreVersion(t *testing.T) {
+	file, err := os.ReadFile("../../VERSION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	linked := version.Version
+	t.Cleanup(func() { version.Version = linked })
+	version.Version = strings.TrimSpace(string(file))
+
+	want := "go-objstore v" + version.Version
+	str := ObjstoreVersion()
+	defer ObjstoreFreeString(str)
+	// The C string ends with a NUL. Compare byte by byte and stop at the first
+	// difference, so a shorter string is never read past its end.
+	for i, w := range []byte(want + "\x00") {
+		if got := *(*byte)(unsafe.Add(unsafe.Pointer(str), i)); got != w {
+			t.Fatalf("ObjstoreVersion: byte %d is %q, want %q of %q", i, got, w, want)
+		}
+	}
+}
+
+// An //export function that takes C values cannot be called from here: `go test`
 // rejects cgo in test files outright ("use of cgo in test ... not supported"),
 // so nothing in a _test.go file can name C.int or *C.char. That is why the
 // length guard is a plain-Go function taking plain-Go types — it is the whole
