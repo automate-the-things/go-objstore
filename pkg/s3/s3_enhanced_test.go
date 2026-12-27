@@ -426,6 +426,70 @@ func TestS3_UpdateMetadata_HeadError(t *testing.T) {
 
 // partCopyFake records the multipart self-copy UpdateMetadata sends for an
 // object over the 5 GiB CopyObject limit.
+// The copy names the encryption the object has: without it S3 applies the
+// default of the bucket, which may be another key.
+func TestS3_UpdateMetadata_KeepsEncryption(t *testing.T) {
+	const key = "arn:aws:kms:us-east-1:111122223333:key/customer"
+	for _, tt := range []struct {
+		name      string
+		alg       types.ServerSideEncryption
+		key       *string
+		bucketKey *bool
+		wantKey   *bool
+	}{
+		{"none", "", nil, nil, nil},
+		{"S3 key", types.ServerSideEncryptionAes256, nil, nil, nil},
+		{"KMS key with bucket key", types.ServerSideEncryptionAwsKms, aws.String(key), aws.Bool(true), aws.Bool(true)},
+		// Said in the request, or the default of the bucket applies.
+		{"KMS key without bucket key", types.ServerSideEncryptionAwsKms, aws.String(key), nil, aws.Bool(false)},
+		{"two layers", types.ServerSideEncryptionAwsKmsDsse, aws.String(key), nil, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := &mockS3Client{
+				headObjectOutput: &s3.HeadObjectOutput{ServerSideEncryption: tt.alg, SSEKMSKeyId: tt.key, BucketKeyEnabled: tt.bucketKey},
+				copyObjectOutput: &s3.CopyObjectOutput{},
+			}
+			s := &S3{svc: mock, bucket: "test-bucket"}
+			if err := s.UpdateMetadata(context.Background(), "key", nil); err != nil {
+				t.Fatalf("UpdateMetadata: %v", err)
+			}
+			in := mock.copyObjectInput
+			if in == nil {
+				t.Fatal("the object was not copied")
+			}
+			if in.ServerSideEncryption != tt.alg || aws.ToString(in.SSEKMSKeyId) != aws.ToString(tt.key) {
+				t.Errorf("encryption = %q with key %q, want %q with %q", in.ServerSideEncryption, aws.ToString(in.SSEKMSKeyId), tt.alg, aws.ToString(tt.key))
+			}
+			got := in.BucketKeyEnabled
+			if (got == nil) != (tt.wantKey == nil) || aws.ToBool(got) != aws.ToBool(tt.wantKey) {
+				t.Errorf("BucketKeyEnabled = %v, want %v", got, tt.wantKey)
+			}
+		})
+	}
+}
+
+// Encryption that the copy cannot repeat refuses the update, and nothing is
+// written.
+func TestS3_UpdateMetadata_UnknownEncryptionCopiesNothing(t *testing.T) {
+	for name, head := range map[string]*s3.HeadObjectOutput{
+		"customer key":     {SSECustomerAlgorithm: aws.String("AES256")},
+		"KMS without key":  {ServerSideEncryption: types.ServerSideEncryptionAwsKms},
+		"DSSE without key": {ServerSideEncryption: types.ServerSideEncryptionAwsKmsDsse},
+		"other algorithm":  {ServerSideEncryption: "aws:other"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := &mockS3Client{headObjectOutput: head, copyObjectOutput: &s3.CopyObjectOutput{}}
+			s := &S3{svc: mock, bucket: "test-bucket"}
+			if err := s.UpdateMetadata(context.Background(), "key", nil); !errors.Is(err, common.ErrNotSupported) {
+				t.Errorf("err = %v, want ErrNotSupported", err)
+			}
+			if mock.copyObjectInput != nil {
+				t.Error("copy sent for an object whose encryption it cannot keep")
+			}
+		})
+	}
+}
+
 type partCopyFake struct {
 	*mockS3Client
 	create   *s3.CreateMultipartUploadInput

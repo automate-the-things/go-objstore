@@ -127,7 +127,9 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 
 // UpdateMetadata updates the metadata for an existing object. A missing key
 // returns an error that wraps common.ErrKeyNotFound, a missing bucket one that
-// wraps common.ErrBucketNotFound.
+// wraps common.ErrBucketNotFound. The object keeps its storage class and its
+// encryption; encryption that cannot be repeated is refused with an error that
+// wraps common.ErrNotSupported.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
@@ -168,27 +170,61 @@ func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Me
 		if size := aws.ToInt64(head.ContentLength); size > maxCopyObjectSize {
 			return s.copyMultipart(ctx, input, size, head.ETag)
 		}
+		if err := copyEncryption(input, head); err != nil {
+			return err
+		}
 	}
 
 	_, err = s.svc.CopyObject(ctx, input)
 	return objectError(err, key)
 }
 
+// copyEncryption sets on in the server-side encryption that head reports for the
+// object: algorithm, KMS key and bucket key. A copy that leaves them out gets the
+// default of the bucket, which may be another key. Encryption that the copy
+// cannot repeat is an error that wraps common.ErrNotSupported. S3 does not report
+// a KMS encryption context, so a context of the caller's own is not kept.
+func copyEncryption(in *s3.CopyObjectInput, head *s3.HeadObjectOutput) error {
+	key := aws.ToString(in.Key)
+	if aws.ToString(head.SSECustomerAlgorithm) != "" {
+		return fmt.Errorf("%w: %s is encrypted with a key of the customer, which a copy needs", common.ErrNotSupported, key)
+	}
+	switch alg := head.ServerSideEncryption; alg {
+	case "", types.ServerSideEncryptionAes256:
+	case types.ServerSideEncryptionAwsKms, types.ServerSideEncryptionAwsKmsDsse:
+		if aws.ToString(head.SSEKMSKeyId) == "" {
+			return fmt.Errorf("%w: %s has %s encryption and the endpoint does not name its key", common.ErrNotSupported, key, alg)
+		}
+		in.SSEKMSKeyId = head.SSEKMSKeyId
+		// S3 reports a bucket key only when there is one. Dual-layer
+		// encryption has none.
+		if alg == types.ServerSideEncryptionAwsKms {
+			in.BucketKeyEnabled = aws.Bool(aws.ToBool(head.BucketKeyEnabled))
+		}
+	default:
+		return fmt.Errorf("%w: %s has %s encryption, which a copy cannot keep", common.ErrNotSupported, key, alg)
+	}
+	in.ServerSideEncryption = head.ServerSideEncryption
+	return nil
+}
+
 // missingObjectError tells a missing bucket from a missing key, which the 404
-// of a HEAD request on an object does not. When err is common.ErrKeyNotFound
-// and the bucket does not exist it returns an error that wraps
-// common.ErrBucketNotFound; otherwise, and when the bucket cannot be looked
-// up, it returns err.
+// of a HEAD request on an object does not. When err is common.ErrKeyNotFound it
+// looks the bucket up and returns err only if the bucket exists. A missing bucket
+// is an error that wraps common.ErrBucketNotFound, and a lookup that fails in
+// another way is returned wrapped, as neither of the two.
 func (s *S3) missingObjectError(ctx context.Context, err error) error {
 	if !errors.Is(err, common.ErrKeyNotFound) {
 		return err
 	}
 	_, berr := s.svc.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(s.bucket)})
-	switch awsCode(berr) {
-	case codeNotFound, codeNoSuchBucket:
+	switch {
+	case berr == nil:
+		return err
+	case awsCode(berr) == codeNoSuchBucket, isObjectNotFound(berr):
 		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, s.bucket, berr)
 	}
-	return err
+	return fmt.Errorf("s3: look up bucket %s: %w", s.bucket, berr)
 }
 
 // DeleteWithContext removes an object from the backend with context support.

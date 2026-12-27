@@ -184,7 +184,7 @@ func TestS3_NoSuchBucket_IsBucketNotFound(t *testing.T) {
 // The HEAD on the object answers the same 404 for a missing bucket, so
 // UpdateMetadata looks the bucket up.
 func TestS3_UpdateMetadata_MissingBucket(t *testing.T) {
-	for _, code := range []string{codeNotFound, codeNoSuchBucket} {
+	for _, code := range []string{codeNotFound, codeNoSuchBucket, ""} {
 		t.Run(code, func(t *testing.T) {
 			noBucket := sdkFailure(code, http.StatusNotFound)
 			mock := &mockS3Client{
@@ -209,17 +209,39 @@ func TestS3_UpdateMetadata_MissingBucket(t *testing.T) {
 	}
 }
 
-// A caller that may not look the bucket up still gets the key error.
-func TestS3_UpdateMetadata_HeadBucketDenied(t *testing.T) {
-	s := &S3{svc: &mockS3Client{
-		headObjectError: sdkFailure(codeNotFound, http.StatusNotFound),
-		headBucketError: sdkFailure("Forbidden", http.StatusForbidden),
-	}, bucket: "b"}
-	err := s.UpdateMetadata(context.Background(), "k", nil)
-	assertKeyNotFound(t, err)
-	if errors.Is(err, common.ErrBucketNotFound) {
-		t.Errorf("err = %v, want only ErrKeyNotFound", err)
+// A 404 for the object says nothing about the key until the bucket is known to
+// exist, so a bucket lookup that fails is the error of the update.
+func TestS3_UpdateMetadata_BucketLookupFails(t *testing.T) {
+	for name, failure := range map[string]error{
+		"denied":   sdkFailure("Forbidden", http.StatusForbidden),
+		"canceled": &smithy.CanceledError{Err: context.Canceled},
+		"timeout":  context.DeadlineExceeded,
+		"server":   sdkFailure("InternalError", http.StatusInternalServerError),
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := &mockS3Client{
+				headObjectError: sdkFailure(codeNotFound, http.StatusNotFound),
+				headBucketError: failure,
+			}
+			s := &S3{svc: mock, bucket: "b"}
+			err := s.UpdateMetadata(context.Background(), "k", nil)
+			if !errors.Is(err, failure) {
+				t.Errorf("err = %v, want the failure of the bucket lookup", err)
+			}
+			if errors.Is(err, common.ErrKeyNotFound) || errors.Is(err, common.ErrBucketNotFound) {
+				t.Errorf("err = %v, want neither a missing key nor a missing bucket", err)
+			}
+			if mock.copyObjectInput != nil {
+				t.Error("copy sent after a failed lookup")
+			}
+		})
 	}
+}
+
+// A bucket that exists makes the 404 of the object a missing key.
+func TestS3_UpdateMetadata_MissingKeyInBucket(t *testing.T) {
+	s := &S3{svc: &mockS3Client{headObjectError: sdkFailure("", http.StatusNotFound)}, bucket: "b"}
+	assertKeyNotFound(t, s.UpdateMetadata(context.Background(), "k", nil))
 }
 
 func TestS3_OtherCoded404_IsNotKeyNotFound(t *testing.T) {
