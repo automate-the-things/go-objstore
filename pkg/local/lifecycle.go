@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -1163,6 +1164,117 @@ type keptOpen struct{ *os.File }
 // Close implements io.Closer.
 func (keptOpen) Close() error { return nil }
 
+// errBodySeek reports a seek in the body of a copy to a place from which its
+// SHA-256 cannot go on.
+var errBodySeek = errors.New("the body of an archive copy can only be read again from its start")
+
+// copyBody is the content of a revision for a destination to read. Its sum has
+// the SHA-256 of what was read since the start.
+type copyBody interface {
+	io.Reader
+	// readRest reads what the destination left, so that the sum has all of it.
+	readRest() error
+}
+
+// streamedBody is a copyBody that can be read once.
+type streamedBody struct {
+	contextReader
+	sum hash.Hash
+}
+
+// Read implements io.Reader.
+func (b *streamedBody) Read(p []byte) (int, error) {
+	n, err := b.contextReader.Read(p)
+	b.sum.Write(p[:n])
+	return n, err
+}
+
+func (b *streamedBody) readRest() error {
+	_, err := io.Copy(io.Discard, b)
+	return err
+}
+
+// rewindableBody is a copyBody that can also be read again from the start, for
+// a destination that reads the content to sign it before it sends it. The
+// source is always at offset read, the end of what the sum has.
+type rewindableBody struct {
+	streamedBody
+	source io.Seeker
+	size   int64
+	read   int64
+	// atEnd is set after a seek to the end, which only tells the size: nothing
+	// can be read there, and the source stays where it is.
+	atEnd bool
+}
+
+// newCopyBody returns the body that reads r, which nothing was read from, until
+// ctx ends. It is an io.Seeker when r is one.
+func newCopyBody(ctx context.Context, r io.Reader, sum hash.Hash) (copyBody, error) {
+	streamed := streamedBody{contextReader: contextReader{ctx: ctx, r: r}, sum: sum}
+	source, ok := r.(io.Seeker)
+	if !ok {
+		return &streamed, nil
+	}
+	size, err := source.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return &rewindableBody{streamedBody: streamed, source: source, size: size}, nil
+}
+
+// Read implements io.Reader.
+func (b *rewindableBody) Read(p []byte) (int, error) {
+	if b.atEnd {
+		return 0, io.EOF
+	}
+	n, err := b.streamedBody.Read(p)
+	b.read += int64(n)
+	return n, err
+}
+
+// Seek implements io.Seeker for the start, where the sum starts again, for the
+// end, and for the place the last read ended at. An error of a read stays, as
+// contextReader tells.
+func (b *rewindableBody) Seek(offset int64, whence int) (int64, error) {
+	if b.err != nil && b.err != io.EOF {
+		return 0, b.err
+	}
+	target := offset
+	switch {
+	case whence == io.SeekEnd, whence == io.SeekCurrent && b.atEnd:
+		target += b.size
+	case whence == io.SeekCurrent:
+		target += b.read
+	case whence != io.SeekStart:
+		return 0, fmt.Errorf("%w: whence %d", errBodySeek, whence)
+	}
+	switch target {
+	case b.read:
+		b.atEnd = false
+	case 0:
+		if _, err := b.source.Seek(0, io.SeekStart); err != nil {
+			b.err = err
+			return 0, err
+		}
+		b.sum.Reset()
+		b.read, b.err, b.atEnd = 0, nil, false
+	case b.size:
+		b.atEnd = true
+	default:
+		return 0, fmt.Errorf("%w: offset %d of %d", errBodySeek, target, b.size)
+	}
+	return target, nil
+}
+
+func (b *rewindableBody) readRest() error {
+	b.atEnd = false
+	_, err := io.Copy(io.Discard, b)
+	return err
+}
+
 // copyRevision sends the open file and its metadata to destination under name,
 // reads the copy back and compares the SHA-256 of both and the metadata.
 // metadata is that of the source: the file is read with the key it records, and
@@ -1191,7 +1303,10 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 	defer func() { _ = reader.Close() }()
 
 	sent := sha256.New()
-	source := io.TeeReader(&contextReader{ctx: ctx, r: reader}, sent)
+	source, err := newCopyBody(ctx, reader, sent)
+	if err != nil {
+		return copyError(key, err)
+	}
 	if writes {
 		// The destination may add entries of its own to what it is given.
 		given := *metadata
@@ -1204,7 +1319,7 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 		// What Put left unread belongs to the revision: with it in the sum,
 		// a destination that stopped early cannot match. A read error Put
 		// did not report comes up here.
-		_, err = io.Copy(io.Discard, source)
+		err = source.readRest()
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
