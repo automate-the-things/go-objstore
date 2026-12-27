@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -857,7 +858,8 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 // DeleteIfUnmodified deletes key only if its LastModified still equals
 // lastModified, checking and deleting under the key's lock and the exclusive
 // store lock, so a PUT or metadata update cannot land in between, from this
-// process or another. On a platform without the store lock it deletes nothing
+// process or another. When a lifecycle pass calls it, the object goes only while
+// the policy the pass acts for is held; see whileHeld. On a platform without the store lock it deletes nothing
 // and returns an error that wraps common.ErrNotSupported. It implements
 // common.ConditionalDeleter.
 func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
@@ -881,7 +883,11 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if err := l.checkRevision(key, lastModified); err != nil {
 		return err
 	}
-	return l.deleteLocked(key)
+	policy := lifecycle.AuthorizedBy(ctx)
+	if policy == nil {
+		return l.deleteLocked(key)
+	}
+	return whileHeld(l.lifecycleManager, []common.HeldPolicy{*policy}, func() error { return l.deleteLocked(key) })
 }
 
 // checkRevision returns nil when key still is the revision last modified at
@@ -1351,6 +1357,12 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 // removed or changed. objstore.ApplyPolicies calls it before each action.
 func (l *Local) CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error) {
 	return common.CurrentPolicy(l.lifecycleManager, policy)
+}
+
+// HeldPolicy is CurrentPolicy with the revision of the policy. A lifecycle pass
+// hands the answer back to DeleteIfUnmodified and ArchiveIfUnmodified.
+func (l *Local) HeldPolicy(policy *common.LifecyclePolicy) (common.HeldPolicy, bool, error) {
+	return currentHeld(l.lifecycleManager, policy)
 }
 
 // stageMetadata writes metadata to a temporary file beside key's sidecar and
