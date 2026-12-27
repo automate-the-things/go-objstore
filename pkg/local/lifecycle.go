@@ -19,8 +19,10 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -33,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
@@ -857,9 +860,9 @@ func (c *contextReader) Read(p []byte) (int, error) {
 
 // ArchiveIfUnmodified moves key to destination if its LastModified still
 // equals lastModified: it copies the object with its metadata to the store's
-// own prefix at the destination, <archive ID>/<key> or for a long key the name
-// archiveName tells, reads the copy back, and
-// removes the object only when both have the same SHA-256 and the destination
+// own prefix at the destination, <archive ID>/<key> or for a long key, or one
+// that a file system may take for another, the name archiveName tells, reads
+// the copy back, and removes the object only when both have the same SHA-256 and the destination
 // still has the content type, the content encoding and the custom metadata. A
 // destination that cannot store metadata and give it back takes only objects
 // without any, since the source is the last place that has it. An object
@@ -925,14 +928,48 @@ const (
 	// base64, since a key may have characters that no metadata value may have
 	// and that some destinations change.
 	longKeyEntry = "archived_key_base64"
+	// foldedKeyMarker starts the directory of a copy whose key a destination
+	// may take for another key, see mayFold. The SHA-256 of the key follows, in
+	// hexadecimal, and the key is the rest of the name.
+	foldedKeyMarker = "key-sha256-"
 )
 
+// mayFold reports whether a destination may take key for another key: file
+// systems ignore the case of letters, compose or decompose characters, drop
+// the dots and spaces at the end of a path component, take a backslash for '/',
+// read a name with '~' as the short form of another, and read "a:" and
+// "a::$data" as "a". How they do it differs, and so do their versions of
+// Unicode, so this asks no table and no destination: only a key in ASCII
+// without capital letters and without the rest is safe. Two different safe keys
+// stay different in every such file system. A key that starts like the
+// directory of a copy is not safe either.
+func mayFold(key string) bool {
+	if strings.HasPrefix(key, foldedKeyMarker) || strings.ContainsAny(key, `\~`) || strings.Contains(key, ":$") {
+		return true
+	}
+	for _, r := range key {
+		if r >= utf8.RuneSelf || 'A' <= r && r <= 'Z' {
+			return true
+		}
+	}
+	for part := range strings.SplitSeq(key, "/") {
+		if strings.TrimRight(part, ". :") != part {
+			return true
+		}
+	}
+	return false
+}
+
 // archivedByDigest reports whether the copy of key gets the digest of key in its
-// name in place of key. That is so when the archive ID and key are longer
-// together than a key may be, and for each key that starts like such a name, so
+// name in place of key. That is so when the name with key in it is longer than
+// a key may be, and for each key that starts like such a name, so
 // that no key can have the name of the copy of another.
 func archivedByDigest(key string) bool {
-	return archiveIDLength+len("/")+len(key) > common.MaxKeyLength ||
+	length := archiveIDLength + len("/") + len(key)
+	if mayFold(key) {
+		length += len(foldedKeyMarker) + hex.EncodedLen(sha256.Size) + len("/")
+	}
+	return length > common.MaxKeyLength ||
 		strings.HasPrefix(strings.Map(foldToASCII, key), longKeyMarker)
 }
 
@@ -953,8 +990,11 @@ func nameKey(metadata *common.Metadata, key string) error {
 }
 
 // archiveName returns the name at a destination of the copy of key: the store's
-// archive ID, "/" and key, or the digest of key for archivedByDigest. Stores that archive equal keys to one destination
-// so never replace one another's copies. The ID is made when the store has
+// archive ID, "/" and key. A key for which mayFold is true has a directory with
+// its digest before it, so the names of two keys differ also where the keys do
+// not, and the key can be read from the name without any metadata. For
+// archivedByDigest the digest of key takes its place. Stores that archive equal
+// keys to one destination so never replace one another's copies. The ID is made when the store has
 // none. The file is read on every call, so the stores on one directory always
 // agree. The caller holds the archive lock, which orders the making.
 //
@@ -966,10 +1006,14 @@ func (l *Local) archiveName(key string) (string, error) {
 		// The cause is in the message only: it says nothing about the object.
 		return "", fmt.Errorf("%w: %s: %v", errArchivePrefix, archiveIDName, err)
 	}
-	if archivedByDigest(key) {
+	switch {
+	case archivedByDigest(key):
 		return fmt.Sprintf("%s/%s%x", id, longKeyMarker, sha256.Sum256([]byte(key))), nil
+	case mayFold(key):
+		return fmt.Sprintf("%s/%s%x/%s", id, foldedKeyMarker, sha256.Sum256([]byte(key)), key), nil
+	default:
+		return id + "/" + key, nil
 	}
-	return id + "/" + key, nil
 }
 
 // archiveID returns the ID archiveIDName holds, and makes one when there is no
@@ -1120,6 +1164,117 @@ type keptOpen struct{ *os.File }
 // Close implements io.Closer.
 func (keptOpen) Close() error { return nil }
 
+// errBodySeek reports a seek in the body of a copy to a place from which its
+// SHA-256 cannot go on.
+var errBodySeek = errors.New("the body of an archive copy can only be read again from its start")
+
+// copyBody is the content of a revision for a destination to read. Its sum has
+// the SHA-256 of what was read since the start.
+type copyBody interface {
+	io.Reader
+	// readRest reads what the destination left, so that the sum has all of it.
+	readRest() error
+}
+
+// streamedBody is a copyBody that can be read once.
+type streamedBody struct {
+	contextReader
+	sum hash.Hash
+}
+
+// Read implements io.Reader.
+func (b *streamedBody) Read(p []byte) (int, error) {
+	n, err := b.contextReader.Read(p)
+	b.sum.Write(p[:n])
+	return n, err
+}
+
+func (b *streamedBody) readRest() error {
+	_, err := io.Copy(io.Discard, b)
+	return err
+}
+
+// rewindableBody is a copyBody that can also be read again from the start, for
+// a destination that reads the content to sign it before it sends it. The
+// source is always at offset read, the end of what the sum has.
+type rewindableBody struct {
+	streamedBody
+	source io.Seeker
+	size   int64
+	read   int64
+	// atEnd is set after a seek to the end, which only tells the size: nothing
+	// can be read there, and the source stays where it is.
+	atEnd bool
+}
+
+// newCopyBody returns the body that reads r, which nothing was read from, until
+// ctx ends. It is an io.Seeker when r is one.
+func newCopyBody(ctx context.Context, r io.Reader, sum hash.Hash) (copyBody, error) {
+	streamed := streamedBody{contextReader: contextReader{ctx: ctx, r: r}, sum: sum}
+	source, ok := r.(io.Seeker)
+	if !ok {
+		return &streamed, nil
+	}
+	size, err := source.Seek(0, io.SeekEnd)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := source.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return &rewindableBody{streamedBody: streamed, source: source, size: size}, nil
+}
+
+// Read implements io.Reader.
+func (b *rewindableBody) Read(p []byte) (int, error) {
+	if b.atEnd {
+		return 0, io.EOF
+	}
+	n, err := b.streamedBody.Read(p)
+	b.read += int64(n)
+	return n, err
+}
+
+// Seek implements io.Seeker for the start, where the sum starts again, for the
+// end, and for the place the last read ended at. An error of a read stays, as
+// contextReader tells.
+func (b *rewindableBody) Seek(offset int64, whence int) (int64, error) {
+	if b.err != nil && b.err != io.EOF {
+		return 0, b.err
+	}
+	target := offset
+	switch {
+	case whence == io.SeekEnd, whence == io.SeekCurrent && b.atEnd:
+		target += b.size
+	case whence == io.SeekCurrent:
+		target += b.read
+	case whence != io.SeekStart:
+		return 0, fmt.Errorf("%w: whence %d", errBodySeek, whence)
+	}
+	switch target {
+	case b.read:
+		b.atEnd = false
+	case 0:
+		if _, err := b.source.Seek(0, io.SeekStart); err != nil {
+			b.err = err
+			return 0, err
+		}
+		b.sum.Reset()
+		b.read, b.err, b.atEnd = 0, nil, false
+	case b.size:
+		b.atEnd = true
+	default:
+		return 0, fmt.Errorf("%w: offset %d of %d", errBodySeek, target, b.size)
+	}
+	return target, nil
+}
+
+func (b *rewindableBody) readRest() error {
+	b.atEnd = false
+	_, err := io.Copy(io.Discard, b)
+	return err
+}
+
 // copyRevision sends the open file and its metadata to destination under name,
 // reads the copy back and compares the SHA-256 of both and the metadata.
 // metadata is that of the source: the file is read with the key it records, and
@@ -1148,7 +1303,10 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 	defer func() { _ = reader.Close() }()
 
 	sent := sha256.New()
-	source := io.TeeReader(&contextReader{ctx: ctx, r: reader}, sent)
+	source, err := newCopyBody(ctx, reader, sent)
+	if err != nil {
+		return copyError(key, err)
+	}
 	if writes {
 		// The destination may add entries of its own to what it is given.
 		given := *metadata
@@ -1161,7 +1319,7 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 		// What Put left unread belongs to the revision: with it in the sum,
 		// a destination that stopped early cannot match. A read error Put
 		// did not report comes up here.
-		_, err = io.Copy(io.Discard, source)
+		err = source.readRest()
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()

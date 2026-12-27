@@ -19,9 +19,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
-	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -140,11 +141,11 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	// uploads are gone, are left behind empty. Only those go: os.Remove
 	// refuses a directory that still holds an object, a sidecar or an upload.
 	removeEmptyDirs(dir, name)
-	policyLocks, err := b.policyLocks()
+	locks, err := policyLocks(dir, name)
 	if err != nil {
 		return err
 	}
-	if err := removeStoreLock(dir, name, policyLocks); err != nil {
+	if err := removeStoreLock(dir, name, locks); err != nil {
 		return err
 	}
 	// The lock file of a policy file with a name of its own had a directory.
@@ -158,19 +159,70 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	return nil
 }
 
-// policyLocks returns the names, in a bucket, of the lock files the policy
-// managers of its stores leave there: the one of the default policy file, and
-// the one of the file these settings name.
-func (b *Buckets) policyLocks() ([]string, error) {
-	names := []string{common.PolicyLockName(common.LifecyclePolicyFile)}
-	policyFile, err := common.PolicyFileName(b.settings["lifecyclePolicyFile"])
+// policyLocks returns the names, in the bucket directory dir below root, of the
+// lock files that policy managers left there. Listing the policies makes one,
+// also under a policy file name the settings had before, so the files are looked
+// for and not derived from the settings. See isPolicyLock for what counts.
+func policyLocks(root *os.Root, dir string) ([]string, error) {
+	var names []string
+	add := func(name string, info fs.FileInfo) {
+		if isPolicyLock(name, info) {
+			names = append(names, filepath.FromSlash(name))
+		}
+	}
+
+	name := filepath.ToSlash(common.PolicyLockName(common.LifecyclePolicyFile))
+	info, err := root.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
+	if err == nil {
+		add(name, info)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	// Every other policy file is below one reserved directory. A symbolic link
+	// in its place could lead to the locks of another bucket.
+	anyFile, err := common.PolicyFileName("any")
 	if err != nil {
 		return nil, err
 	}
-	if name := common.PolicyLockName(policyFile); !slices.Contains(names, name) {
-		names = append(names, name)
+	policyDir := path.Dir(anyFile)
+	info, err = root.Lstat(filepath.Join(dir, filepath.FromSlash(policyDir)))
+	if errors.Is(err, fs.ErrNotExist) || err == nil && !info.IsDir() {
+		return names, nil
 	}
-	return names, nil
+	if err != nil {
+		return nil, err
+	}
+	bucket := filepath.ToSlash(dir)
+	err = fs.WalkDir(root.FS(), path.Join(bucket, policyDir), func(file string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			info, err = e.Info()
+			if err == nil {
+				add(strings.TrimPrefix(file, bucket+"/"), info)
+			}
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // removed since the directory was read
+		}
+		return err
+	})
+	return names, err
+}
+
+// isPolicyLock reports whether the file name, slash-separated and relative to
+// the store's root, is certainly the lock file of a policy file: an empty
+// regular file, as every lock file is, with the very name the lock of a valid
+// policy file has. No object key can have such a name.
+func isPolicyLock(name string, info fs.FileInfo) bool {
+	if !info.Mode().IsRegular() || info.Size() != 0 {
+		return false
+	}
+	base, ok := strings.CutPrefix(path.Base(name), common.TempFilePrefix)
+	if !ok {
+		return false
+	}
+	policyFile, err := common.PolicyFileName(path.Join(path.Dir(name), strings.TrimSuffix(base, path.Ext(base))))
+	return err == nil && filepath.ToSlash(common.PolicyLockName(policyFile)) == name
 }
 
 // removeEmptyDirs removes the directories below dir that hold nothing, deepest

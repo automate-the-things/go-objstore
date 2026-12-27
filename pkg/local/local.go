@@ -87,12 +87,14 @@ type Local struct {
 	// underStoreLock runs in lifecycle expiry with the exclusive store lock
 	// held, before the object's age is read again. afterArchiveOpen runs when
 	// an archive has opened the revision it copies and holds the archive lock
-	// alone.
-	afterStage       func(key string)
-	afterDataRename  func(key string)
-	afterJudge       func(key string)
-	underStoreLock   func(key string)
-	afterArchiveOpen func(key string)
+	// alone. betweenArchiveReads runs when a direct archive has opened the data
+	// file and has not read the sidecar yet.
+	afterStage          func(key string)
+	afterDataRename     func(key string)
+	afterJudge          func(key string)
+	underStoreLock      func(key string)
+	afterArchiveOpen    func(key string)
+	betweenArchiveReads func(key string)
 	// unlinkData, when set, removes the data file of an object in the place of
 	// root.Remove, so a test can make that fail.
 	unlinkData func(root *os.Root, name string) error
@@ -1337,17 +1339,23 @@ func lockCannotBeHad(err error) bool {
 }
 
 // openToArchive opens the data file of key and returns its metadata, with the
-// at-rest entries that tell how to read the file. Both are taken under the key's lock and the exclusive store
-// lock, so no write lands in between and lends its key ID to other data. A
-// store that cannot have the store lock, because of its platform or because it
-// is read-only, is read without it.
+// at-rest entries that tell how to read the file. Both are taken under the key's
+// lock and the exclusive store lock, so no write lands in between and lends its
+// key ID to other data. A store that cannot have the store lock, because of its
+// platform or because it is read-only, is read under the key's lock alone, which
+// keeps out the writers in this Local.
 func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *common.Metadata, error) {
-	release, err := l.lockRevision(ctx, key)
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+	release, err := lockStoreFile(l, ctx, true)
 	switch {
 	case err == nil:
 		defer release()
 	case !lockCannotBeHad(err):
-		return nil, nil, err
+		return nil, nil, &storeLockError{key: key, err: err}
 	}
 
 	root, err := l.fsRoot()
@@ -1360,6 +1368,9 @@ func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *commo
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if l.betweenArchiveReads != nil {
+		l.betweenArchiveReads(key)
 	}
 	metadata, err := l.loadMetadata(key)
 	if errors.Is(err, common.ErrMetadataNotFound) {
