@@ -249,7 +249,7 @@ pkg/gcs/gcs_test.go                (added List() tests)
 ### Performance Considerations
 1. Metadata overhead (additional read/write per operation)
 2. Directory listing may be slow with many objects
-3. Rename operations are expensive (copy + delete)
+3. Rename operations are expensive (copy + delete); a directory costs one copy and one delete for each object below it
 
 ## Future Enhancements
 
