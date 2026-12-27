@@ -599,8 +599,9 @@ const (
 
 // ErrObjectChanged is returned by UpdateMetadata for an object that another
 // writer changed while it was copied. The object keeps what that writer
-// stored, and the update can be tried again.
-var ErrObjectChanged = errors.New("s3: the object changed during the metadata update")
+// stored, and the update can be tried again. It wraps
+// common.ErrFailedPrecondition, so a remote client gets a failed precondition.
+var ErrObjectChanged = fmt.Errorf("s3: the object changed during the metadata update: %w", common.ErrFailedPrecondition)
 
 // errNoSourceETag is the error for a copy of an object whose ETag is not known: a
 // write in the meantime could not be detected.
