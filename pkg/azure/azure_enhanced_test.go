@@ -67,7 +67,7 @@ type mockBlob struct {
 	setHTTPHeadersFn func(ctx context.Context, headers azblob.BlobHTTPHeaders) error
 }
 
-func (m *mockBlob) UploadFromReader(ctx context.Context, r io.Reader) error {
+func (m *mockBlob) UploadFromReader(ctx context.Context, r io.Reader, _ azblob.BlobHTTPHeaders, _ map[string]string) error {
 	if m.uploadFn != nil {
 		return m.uploadFn(ctx, r)
 	}

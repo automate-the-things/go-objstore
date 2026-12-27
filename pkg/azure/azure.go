@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
+	"github.com/Azure/azure-pipeline-go/pipeline"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage"
@@ -58,7 +59,8 @@ type BlobProperties struct {
 
 // Small internal interfaces for testability without network.
 type BlobAPI interface {
-	UploadFromReader(ctx context.Context, r io.Reader) error
+	// UploadFromReader replaces the blob, its headers and its metadata.
+	UploadFromReader(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	GetProperties(ctx context.Context) (*BlobProperties, error)
@@ -87,8 +89,11 @@ var (
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL) error {
-		_, err := azblob.UploadStreamToBlockBlob(ctx, r, b, azblob.UploadStreamToBlockBlobOptions{})
+	azureUploadFn = func(ctx context.Context, r io.Reader, b azblob.BlockBlobURL, headers azblob.BlobHTTPHeaders, metadata map[string]string) error {
+		_, err := azblob.UploadStreamToBlockBlob(ctx, r, b, azblob.UploadStreamToBlockBlobOptions{
+			BlobHTTPHeaders: headers,
+			Metadata:        metadata,
+		})
 		return err
 	}
 	azureDownloadFn = func(ctx context.Context, b azblob.BlockBlobURL) (io.ReadCloser, error) {
@@ -156,8 +161,8 @@ func (c containerWrapper) ListBlobsFlat(ctx context.Context, prefix string) ([]s
 	return azureListFn(ctx, c.ContainerURL, prefix)
 }
 
-func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader) error {
-	return azureUploadFn(ctx, r, b.BlockBlobURL)
+func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader, headers azblob.BlobHTTPHeaders, metadata map[string]string) error {
+	return azureUploadFn(ctx, r, b.BlockBlobURL, headers, metadata)
 }
 func (b blobWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return azureDownloadFn(ctx, b.BlockBlobURL)
@@ -176,6 +181,17 @@ func (b blobWrapper) SetHTTPHeaders(ctx context.Context, headers azblob.BlobHTTP
 }
 
 // Azure is a storage backend that stores files in Azure Blob Storage.
+// storedBytes is a pipeline whose responses hold the bytes of a blob as they are
+// stored. Without it net/http asks for gzip itself and decompresses a blob with
+// that content encoding, which fails for one that holds ciphertext.
+type storedBytes struct{ pipeline.Pipeline }
+
+// Do implements pipeline.Pipeline.
+func (p storedBytes) Do(ctx context.Context, methodFactory pipeline.Factory, request pipeline.Request) (pipeline.Response, error) {
+	request.Header.Set("Accept-Encoding", "identity")
+	return p.Pipeline.Do(ctx, methodFactory, request)
+}
+
 type Azure struct {
 	container ContainerAPI
 	// For testing purposes, allow injecting a pre-configured ContainerURL
@@ -275,7 +291,7 @@ func (a *Azure) configure(settings map[string]string, creds common.Credentials, 
 	}
 	a.sharedKey = credential
 
-	p := azblob.NewPipeline(credential, azblob.PipelineOptions{})
+	p := storedBytes{azblob.NewPipeline(credential, azblob.PipelineOptions{})}
 
 	base := settings["endpoint"]
 	if base == "" {
@@ -325,7 +341,7 @@ func (a *Azure) Put(key string, data io.Reader) error {
 		return err
 	}
 	blob := a.container.NewBlockBlob(key)
-	return blob.UploadFromReader(context.Background(), data)
+	return blob.UploadFromReader(context.Background(), data, azblob.BlobHTTPHeaders{}, nil)
 }
 
 // Get retrieves an object from the backend. A missing key returns an error

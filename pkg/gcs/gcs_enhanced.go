@@ -32,12 +32,18 @@ func (g *GCS) PutWithContext(ctx context.Context, key string, data io.Reader) er
 	return g.PutWithMetadata(ctx, key, data, nil)
 }
 
-// PutWithMetadata stores an object with associated metadata.
+// PutWithMetadata stores an object with its content type, content encoding and
+// custom metadata, which GetMetadata returns.
 func (g *GCS) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(ctx)
+	if metadata != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return err
+		}
+	}
+	w := g.client.Bucket(g.bucket).Object(key).NewWriter(ctx, objectAttrs(metadata))
 	if _, err := io.Copy(w, data); err != nil {
 		// Close to release the GCS write stream; ignore close error.
 		_ = w.Close()

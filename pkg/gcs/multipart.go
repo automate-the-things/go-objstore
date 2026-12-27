@@ -159,7 +159,7 @@ func (g *GCS) liveUpload(ctx context.Context, key, uploadID string) (*manifest, 
 func (g *GCS) writeObject(ctx context.Context, name string, fill func(w io.Writer) error) error {
 	wctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	w := g.client.Bucket(g.bucket).Object(name).NewWriter(wctx)
+	w := g.client.Bucket(g.bucket).Object(name).NewWriter(wctx, nil)
 	if err := fill(w); err != nil {
 		cancel()
 		_ = w.Close()
@@ -319,7 +319,7 @@ func (g *GCS) CompleteMultipartUpload(ctx context.Context, key, uploadID string,
 	return nil
 }
 
-// objectAttrs converts the metadata of a manifest to object attributes.
+// objectAttrs converts the metadata of an object to object attributes.
 func objectAttrs(md *common.Metadata) *storage.ObjectAttrs {
 	if md == nil {
 		return nil

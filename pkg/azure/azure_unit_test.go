@@ -48,7 +48,7 @@ type memBlob struct {
 	upErr, rdErr, delErr, propErr error
 }
 
-func (m *memBlob) UploadFromReader(_ context.Context, r io.Reader) error {
+func (m *memBlob) UploadFromReader(_ context.Context, r io.Reader, _ azblob.BlobHTTPHeaders, _ map[string]string) error {
 	if m.upErr != nil {
 		return m.upErr
 	}

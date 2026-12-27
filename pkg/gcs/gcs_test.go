@@ -366,7 +366,7 @@ type fakeObj struct {
 	updated   *storage.ObjectAttrsToUpdate
 }
 
-func (f *fakeObj) NewWriter(ctx context.Context) io.WriteCloser {
+func (f *fakeObj) NewWriter(ctx context.Context, _ *storage.ObjectAttrs) io.WriteCloser {
 	if f.writeErr {
 		return &errorWriter{closeErr: f.closeErr}
 	}
