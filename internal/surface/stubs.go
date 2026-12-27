@@ -27,13 +27,14 @@ import (
 // An SDK that ships generated gRPC code offers what that code declares, which
 // can fall behind the proto file of the server. These readers list the
 // messages of the descriptor inside the generated code, and the RPCs of the
-// generated client.
+// generated client. A Python RPC also names the stub method that calls it.
 
 var (
 	pythonDescriptor = regexp.MustCompile(`AddSerializedFile\(\s*b(['"])`)
 	rubyDescriptor   = regexp.MustCompile(`descriptor_data\s*=\s*(")`)
 	pythonCall       = regexp.MustCompile(`channel\.(\w+)\(`)
-	pythonRPC        = regexp.MustCompile(`channel\.(unary_unary|unary_stream|stream_unary|stream_stream)\(\s*` +
+	pythonStubClass  = regexp.MustCompile(`(?m)^class\s+(\w+)`)
+	pythonRPC        = regexp.MustCompile(`self\.(\w+)\s*=\s*channel\.(unary_unary|unary_stream|stream_unary|stream_stream)\(\s*` +
 		`'/([\w.]+)/(\w+)',\s*request_serializer=\w+\.(\w+)\.SerializeToString,\s*` +
 		`response_deserializer=\w+\.(\w+)\.FromString`)
 	rubyService = regexp.MustCompile(`self\.service_name\s*=\s*'([\w.]+)'`)
@@ -49,12 +50,27 @@ func pythonStubs(fsys fs.FS) []string {
 	}
 	for _, file := range stubFiles(fsys, "objstore/proto/*_pb2_grpc.py") {
 		source := sdkRead(fsys, file)
-		rpcs := pythonRPC.FindAllStringSubmatch(source, -1)
+		module := strings.TrimSuffix(path.Base(file), ".py")
+		classes := pythonStubClass.FindAllStringSubmatchIndex(source, -1)
+		rpcs := pythonRPC.FindAllStringSubmatchIndex(source, -1)
 		if len(rpcs) != len(pythonCall.FindAllString(source, -1)) {
 			sdkFail(file, 0, "a call of the channel has a form the reader does not know")
 		}
-		for _, m := range rpcs {
-			lines = append(lines, "proto."+m[2]+"."+m[3]+" rpc "+m[1]+" "+m[4]+" "+m[5])
+		for _, at := range rpcs {
+			class := ""
+			for _, c := range classes {
+				if c[0] < at[0] {
+					class = source[c[2]:c[3]]
+				}
+			}
+			if class == "" {
+				sdkFail(file, 0, "a call of the channel is outside a class")
+			}
+			group := func(n int) string { return source[at[2*n]:at[2*n+1]] }
+			// A caller uses the attribute of the class, which is not bound to
+			// the path of the RPC.
+			lines = append(lines, "proto."+group(3)+"."+group(4)+" rpc "+group(2)+" "+group(5)+" "+group(6)+
+				" as "+module+"."+class+"."+group(1))
 		}
 	}
 	return lines
