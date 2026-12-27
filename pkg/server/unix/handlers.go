@@ -598,9 +598,10 @@ func (h *Handler) handleAddReplicationPolicy(ctx context.Context, req *Request) 
 	if params.Schedule != "" {
 		// Parse schedule as duration
 		duration, err := time.ParseDuration(params.Schedule)
-		if err == nil {
-			policy.CheckInterval = duration
+		if err != nil || duration < 0 {
+			return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid schedule")
 		}
+		policy.CheckInterval = duration
 	}
 
 	if err := repMgr.AddPolicy(policy); err != nil {
