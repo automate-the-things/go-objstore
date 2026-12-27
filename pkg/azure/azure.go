@@ -406,9 +406,9 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 
 	var rules []*armstorage.ManagementPolicyRule
 	if err == nil && existing.ManagementPolicy.Properties != nil && existing.ManagementPolicy.Properties.Policy != nil && existing.ManagementPolicy.Properties.Policy.Rules != nil {
-		// Remove existing rule with same name
+		// Remove existing rule with same name; a rule without a name is not ours
 		for _, rule := range existing.ManagementPolicy.Properties.Policy.Rules {
-			if rule.Name != nil && *rule.Name != policy.ID {
+			if rule.Name == nil || *rule.Name != policy.ID {
 				rules = append(rules, rule)
 			}
 		}
@@ -498,10 +498,10 @@ func (a *Azure) RemovePolicy(id string) error {
 		return nil
 	}
 
-	// Filter out the rule with the given ID
+	// Filter out the rule with the given ID; a rule without a name is not ours
 	var rules []*armstorage.ManagementPolicyRule
 	for _, rule := range existing.ManagementPolicy.Properties.Policy.Rules {
-		if rule.Name != nil && *rule.Name != id {
+		if rule.Name == nil || *rule.Name != id {
 			rules = append(rules, rule)
 		}
 	}

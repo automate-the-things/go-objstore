@@ -552,6 +552,45 @@ func TestAzure_RemovePolicy_NilRules(t *testing.T) {
 	}
 }
 
+// TestAzure_PolicyChange_KeepsOtherRules checks that a change of one policy
+// keeps the rules of others, also a rule without a name.
+func TestAzure_PolicyChange_KeepsOtherRules(t *testing.T) {
+	changes := map[string]struct {
+		change func(a *Azure) error
+		added  int
+	}{
+		"add": {
+			change: func(a *Azure) error {
+				return a.AddPolicy(common.LifecyclePolicy{
+					ID: "p1", Prefix: "x/", Retention: 24 * time.Hour, Action: "delete",
+				})
+			},
+			added: 1,
+		},
+		"remove": {
+			change: func(a *Azure) error { return a.RemovePolicy("p1") },
+		},
+	}
+	for name, tc := range changes {
+		t.Run(name, func(t *testing.T) {
+			others := []*armstorage.ManagementPolicyRule{namedRule("other1"), {}, namedRule("other2")}
+			a, client := newPolicyAzure(others[0], namedRule("p1"), others[1], others[2])
+			if err := tc.change(a); err != nil {
+				t.Fatalf("policy change: %v", err)
+			}
+			rules := client.policy.Properties.Policy.Rules
+			if want := len(others) + tc.added; len(rules) != want {
+				t.Fatalf("rules after the change = %d, want %d", len(rules), want)
+			}
+			for i, other := range others {
+				if rules[i] != other {
+					t.Errorf("rule %d was changed or moved", i)
+				}
+			}
+		})
+	}
+}
+
 // ---------------------------------------------------------------------------
 // GetPolicies edge cases
 // ---------------------------------------------------------------------------
