@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -123,8 +124,43 @@ func TestGetObjectMetadataError(t *testing.T) {
 
 	router.ServeHTTP(w, req)
 
-	if w.Code != http.StatusNotFound {
-		t.Errorf("GetObject() with metadata error status = %v, want %v", w.Code, http.StatusNotFound)
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("GetObject() with metadata error status = %v, want %v", w.Code, http.StatusInternalServerError)
+	}
+}
+
+// TestGetObjectErrorStatus checks that a client can tell a failed read from a
+// missing object, whichever of the two backend calls fails.
+func TestGetObjectErrorStatus(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{
+		{common.ErrKeyNotFound, http.StatusNotFound},
+		{common.ErrMetadataNotFound, http.StatusNotFound},
+		{common.ErrPermissionDenied, http.StatusForbidden},
+		{common.ErrUnavailable, http.StatusServiceUnavailable},
+		{context.DeadlineExceeded, http.StatusGatewayTimeout},
+		{errTestStorageError, http.StatusInternalServerError},
+	} {
+		wrapped := fmt.Errorf("read test.txt: %w", tc.err)
+		for call, storage := range map[string]*ErrorMockStorage{
+			"metadata": {MockStorage: NewMockStorage(), metadataErr: wrapped},
+			"get":      {MockStorage: NewMockStorage(), getErr: wrapped},
+		} {
+			t.Run(call+"/"+tc.err.Error(), func(t *testing.T) {
+				if err := storage.MockStorage.PutWithContext(context.Background(), "test.txt", strings.NewReader("content")); err != nil {
+					t.Fatal(err)
+				}
+				router := gin.New()
+				router.GET("/objects/*key", newTestHandler(t, storage).GetObject)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/objects/test.txt", nil))
+				if w.Code != tc.want {
+					t.Errorf("status = %d, want %d, body: %s", w.Code, tc.want, w.Body.String())
+				}
+			})
+		}
 	}
 }
 

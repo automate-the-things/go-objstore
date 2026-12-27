@@ -254,8 +254,8 @@ func TestGetObjectGetError(t *testing.T) {
 
 	router.ServeHTTP(w, req)
 
-	if w.Code != http.StatusNotFound {
-		t.Errorf("GetObject() with get error status = %v, want %v", w.Code, http.StatusNotFound)
+	if w.Code != http.StatusInternalServerError {
+		t.Errorf("GetObject() with get error status = %v, want %v", w.Code, http.StatusInternalServerError)
 	}
 }
 
