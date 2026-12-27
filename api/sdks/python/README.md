@@ -1,6 +1,6 @@
 # Go-ObjStore Python SDK
 
-> **Status: NORMATIVE** · Scope: go-objstore Python SDK · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore Python SDK · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Python client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server over REST, gRPC, MCP and a Unix socket. Requires Python 3.9 or later.
@@ -196,7 +196,7 @@ grpc_client = ObjectStoreClient(
 
 #### Timeouts and retries
 
-`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts with exponential backoff, on any error. REST `get_stream` is not retried, and gRPC and Unix socket calls are not retried. A retried REST `put_stream` does not rewind the file, so it can store an object without its first part. A retried REST or MCP `put` of a file can store an empty object for the same reason. MCP `put_stream` reads the file once and is not affected. For a file that must be complete, compare the stored size, or pass bytes. `max_retries` is accepted but has no effect, and `verify_ssl` applies only to the QUIC class: REST and MCP always verify certificates.
+`timeout` is in seconds and defaults to 30. REST and MCP calls make up to three attempts, one second and then two seconds apart, on any error. A call that cannot succeed, such as `get` of a missing key, therefore raises only after about three seconds. REST `get_stream` is not retried, and gRPC and Unix socket calls are not retried. A retried REST `put_stream` does not rewind the file, so it can store an object without its first part. A retried REST or MCP `put` of a file can store an empty object for the same reason. MCP `put_stream` reads the file once and is not affected. For a file that must be complete, compare the stored size, or pass bytes. `max_retries` is accepted but has no effect, and `verify_ssl` applies only to the QUIC class: REST and MCP always verify certificates.
 
 #### Working with Large Files
 
@@ -248,6 +248,8 @@ for obj in result.objects:
 for prefix in result.common_prefixes:
     print(f"Directory: {prefix}")
 ```
+
+The MCP client ignores `delimiter`, and its `list` returns keys only: `obj.metadata` is `None`. The MCP and Unix clients return no `common_prefixes`.
 
 ## Error Handling
 
@@ -547,21 +549,27 @@ One class for every transport: `ObjectStoreClient(protocol=Protocol.REST, base_u
 - `DeleteResponse` - Delete operation response
 - `ExistsResponse` - Exists operation response
 - `HealthResponse` - Health check response
+- `HealthStatus` - Enum: `UNKNOWN`, `SERVING` or `NOT_SERVING`
 - `ArchiveResponse` - Archive operation response
 - `LifecyclePolicy` - Lifecycle policy configuration
 - `PolicyResponse` - Policy operation response
 - `GetPoliciesResponse` - Get policies response
 - `ApplyPoliciesResponse` - Apply policies response
 - `ReplicationPolicy` - Replication policy configuration
+- `ReplicationMode` - Enum: `TRANSPARENT` (default) or `OPAQUE`
+- `EncryptionPolicy` - The `backend`, `source` and `destination` encryption of a replication policy, each an `EncryptionConfig`
+- `EncryptionConfig` - `enabled` (default `False`), `provider` (default `noop`) and `default_key`
 - `GetReplicationPoliciesResponse` - Get replication policies response
 - `TriggerReplicationOptions` - Trigger replication options
-- `TriggerReplicationResponse` - Trigger replication response
-- `GetReplicationStatusResponse` - Replication status response
+- `TriggerReplicationResponse` - Trigger replication response; `result` is a `SyncResult`
+- `GetReplicationStatusResponse` - Replication status response; `status` is a `ReplicationStatus`
 
 ### Exceptions
 
-- `ObjectStoreError` - Base exception
-- `ObjectNotFoundError` - Object not found (404)
+Import these from `objstore.exceptions`. `ConnectionError` and `TimeoutError` are SDK classes with the names of Python built-ins; `except` catches them only if you import them.
+
+- `ObjectStoreError` - Base exception, also raised for any other status
+- `ObjectNotFoundError` - Object or policy not found (404)
 - `ConnectionError` - Connection failed
 - `AuthenticationError` - Authentication failed (401)
 - `AuthorizationError` - Access denied (403)
@@ -573,7 +581,7 @@ One class for every transport: `ObjectStoreClient(protocol=Protocol.REST, base_u
 
 ## Development
 
-Run from `api/sdks/python`. The test targets need Docker.
+Run from `api/sdks/python`. `make test` and `make integration-test` need Docker.
 
 | Target | Action |
 |---|---|
@@ -581,7 +589,7 @@ Run from `api/sdks/python`. The test targets need Docker.
 | `make generate-proto` | Regenerate the gRPC code from the proto file |
 | `make test` | Unit tests |
 | `make integration-test` | Tests against a server built from this repository |
-| `make coverage` | Coverage report |
+| `make coverage` | Coverage report over all of `tests/`, run on the host without Docker |
 | `make lint`, `make format` | Check and format the code |
 
 The integration tests read `OBJSTORE_REST_URL` (default `http://localhost:8080`), `OBJSTORE_GRPC_HOST` (`localhost`), `OBJSTORE_GRPC_PORT` (`50051`) and `OBJSTORE_QUIC_URL` (`https://localhost:4433`). The client itself reads no `OBJSTORE_*` variable.
