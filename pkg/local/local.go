@@ -31,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -463,14 +464,14 @@ func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
 	}
 }
 
-// Rename replaces dst with src and syncs the directory of dst, so the change
-// survives a crash. When only the sync fails, dst is already replaced.
+// Rename replaces dst with src and flushes the rename, so the change survives a
+// crash. When only the sync fails, dst is already replaced.
 func (lfs *localFileSystem) Rename(src, dst string) error {
 	name := rootName(dst)
 	if err := lfs.root.Rename(rootName(src), name); err != nil {
 		return err
 	}
-	return syncDir(lfs.root, filepath.Dir(name))
+	return syncRenamed(lfs.root, name)
 }
 
 // localFile wraps os.File to implement common.LifecycleFile
@@ -767,7 +768,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err := l.replaceMetadata(ctx, root, key, metadata); err != nil {
 		return err
 	}
-	return syncDir(root, filepath.Dir(rootName(key)))
+	return syncRenamed(root, rootName(key)+metadataSuffix)
 }
 
 // replaceMetadata stages the sidecar of an existing object and renames it
@@ -857,7 +858,8 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 // DeleteIfUnmodified deletes key only if its LastModified still equals
 // lastModified, checking and deleting under the key's lock and the exclusive
 // store lock, so a PUT or metadata update cannot land in between, from this
-// process or another. On a platform without the store lock it deletes nothing
+// process or another. When a lifecycle pass calls it, the object goes only while
+// the policy the pass acts for is held; see whileHeld. On a platform without the store lock it deletes nothing
 // and returns an error that wraps common.ErrNotSupported. It implements
 // common.ConditionalDeleter.
 func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
@@ -881,7 +883,11 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if err := l.checkRevision(key, lastModified); err != nil {
 		return err
 	}
-	return l.deleteLocked(key)
+	policy := lifecycle.AuthorizedBy(ctx)
+	if policy == nil {
+		return l.deleteLocked(key)
+	}
+	return whileHeld(l.lifecycleManager, []common.HeldPolicy{*policy}, func() error { return l.deleteLocked(key) })
 }
 
 // checkRevision returns nil when key still is the revision last modified at
@@ -1353,6 +1359,12 @@ func (l *Local) CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecycleP
 	return common.CurrentPolicy(l.lifecycleManager, policy)
 }
 
+// HeldPolicy is CurrentPolicy with the revision of the policy. A lifecycle pass
+// hands the answer back to DeleteIfUnmodified and ArchiveIfUnmodified.
+func (l *Local) HeldPolicy(policy *common.LifecyclePolicy) (common.HeldPolicy, bool, error) {
+	return currentHeld(l.lifecycleManager, policy)
+}
+
 // stageMetadata writes metadata to a temporary file beside key's sidecar and
 // returns its name, for publishStaged to rename into place.
 func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName string, err error) {
@@ -1389,7 +1401,7 @@ func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName st
 // for publishBoth only, so lifecycle expiry and every other writer of key, in
 // this process or another, see the object either as it was or as it is now. No
 // fsync runs under them: the files were flushed when they were staged, and the
-// directory is flushed after the release.
+// renames are flushed after the release.
 func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) error {
 	if l.afterStage != nil {
 		l.afterStage(key)
@@ -1404,7 +1416,7 @@ func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, 
 	if err != nil {
 		return err
 	}
-	return syncDir(root, filepath.Dir(rootName(key)))
+	return syncRenamed(root, rootName(key), rootName(key)+metadataSuffix)
 }
 
 // publishLocked is the part of publishStaged under the locks. The caller holds
@@ -1734,7 +1746,7 @@ func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io
 		_ = root.Remove(tmpName)
 		return err
 	}
-	return syncDir(root, filepath.Dir(name))
+	return syncRenamed(root, name)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1890,25 +1902,6 @@ func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, m
 	}
 	staged = true
 	return tmpName, nil
-}
-
-// syncDir flushes the directory dir, so a rename into it is durable on the
-// inode level.
-func syncDir(root *os.Root, dir string) error {
-	d, err := root.Open(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		// A concurrent delete removed the renamed file and pruned the now
-		// empty directory; there is nothing left to make durable.
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
-		return err
-	}
-	return d.Close()
 }
 
 // formatBytes formats a byte count as a human-readable string

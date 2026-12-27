@@ -129,6 +129,94 @@ func TestUpdateMetadata_DescribesDataOfAnotherStore(t *testing.T) {
 	requireNoTempFiles(t, stores[0].path)
 }
 
+// TestPublishLock_OneForAllNamesOfAnObject: a directory of the store that has a
+// second name, a symbolic link, gives its objects a second key. While a store
+// writes under one of the keys, another store waits with both.
+func TestPublishLock_OneForAllNamesOfAnObject(t *testing.T) {
+	for name, link := range map[string]struct{ at, to, key, second string }{
+		"link to a directory":     {"alias", "real", "real/a", "alias/a"},
+		"link below a directory":  {"other/alias", "../real", "real/a", "other/alias/a"},
+		"directory below a link":  {"alias", "real", "real/sub/a", "alias/sub/a"},
+		"link through a link":     {"twice", "alias", "real/a", "twice/a"},
+		"new directory in a link": {"alias", "real", "real/new/a", "alias/new/a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, sub := range []string{"real/sub", "other"} {
+				if err := os.MkdirAll(filepath.Join(dir, sub), 0750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for at, to := range map[string]string{"alias": "real", link.at: link.to} {
+				if err := os.Symlink(to, filepath.Join(dir, at)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if publishLockOf(link.key) == publishLockOf(link.second) {
+				t.Fatal("the keys share a lock by chance, which proves nothing: choose other names")
+			}
+			stores := openStores(t, dir, 2)
+			setStoreLockWait(t, 50*time.Millisecond)
+			for held, wanted := range map[string]string{link.key: link.second, link.second: link.key} {
+				if err := stores[1].Put(held, strings.NewReader("old")); err != nil {
+					t.Fatal(err)
+				}
+				release, err := stores[0].lockToPublish(t.Context(), held)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := putNamed(t, stores[1], wanted, "new"); !errors.Is(err, common.ErrUnavailable) {
+					t.Errorf("Put of %s while %s is published = %v, want ErrUnavailable", wanted, held, err)
+				}
+				if err := stores[1].Delete(wanted); !errors.Is(err, common.ErrUnavailable) {
+					t.Errorf("Delete of %s while %s is published = %v, want ErrUnavailable", wanted, held, err)
+				}
+				wantContent(t, stores[1], held, "old")
+				release()
+				if err := putNamed(t, stores[1], wanted, "new"); err != nil {
+					t.Errorf("Put of %s after the release = %v", wanted, err)
+				}
+				wantContent(t, stores[1], held, "new")
+			}
+			requireNoTempFiles(t, dir)
+		})
+	}
+}
+
+// TestPublishLock_FailureReleasesAll: a writer that gets only some of the
+// publication locks keeps none of them.
+func TestPublishLock_FailureReleasesAll(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "real"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real", filepath.Join(dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	stores := openStores(t, dir, 2)
+	setStoreLockWait(t, 50*time.Millisecond)
+	last, err := stores[0].lockRootFile(t.Context(), publishLockName(publishLocks-1), true, errPublishBusy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer last()
+	if err := stores[1].Put("alias/a", strings.NewReader("new")); !errors.Is(err, common.ErrUnavailable) {
+		t.Fatalf("Put = %v, want ErrUnavailable", err)
+	}
+	for n := range uint32(publishLocks - 1) {
+		release, err := stores[0].lockRootFile(t.Context(), publishLockName(n), true, errPublishBusy)
+		if err != nil {
+			t.Fatalf("publication lock %d after the failure: %v", n, err)
+		}
+		release()
+	}
+	release, err := stores[0].lockStore(t.Context(), true)
+	if err != nil {
+		t.Fatalf("store lock after the failure: %v", err)
+	}
+	release()
+}
+
 // TestPublishLock_KeepsOnlyItsKeysWaiting: while one store publishes a key,
 // another waits with that key and goes on with a key of another lock.
 func TestPublishLock_KeepsOnlyItsKeysWaiting(t *testing.T) {
