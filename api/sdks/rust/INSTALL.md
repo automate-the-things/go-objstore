@@ -1,12 +1,12 @@
 # Install the Rust SDK
 
-> **Status: NORMATIVE** · Scope: building the crate and running its examples · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: building the crate and running its examples · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Requirements
 
 - A stable Rust toolchain with edition 2021 support. The crate declares no minimum version.
-- `protoc`, for example from the `protobuf-compiler` package. `build.rs` generates the gRPC client from `api/proto/objstore.proto`.
+- `protoc`, for example from the `protobuf-compiler` package. `build.rs` generates the gRPC client from `api/proto/objstore.proto`, or from `/proto/objstore.proto` if that file exists.
 - Docker with Compose, only for `make test` and `make integration-test`.
 
 ## Add the dependency
@@ -41,7 +41,7 @@ cargo run --example rest_client
 cargo run --example grpc_client
 ```
 
-`quic_client` and `mcp_unix_client` need the QUIC, MCP and Unix socket listeners, which are off by default. See the [server flags](../../../docs/servers/README.md#keys).
+`quic_client` and `mcp_unix_client` need the QUIC, MCP and Unix socket listeners, which are off by default. See the [server flags](../../../docs/servers/README.md#keys). `quic_client` trusts only the system roots, so it fails against a server started with `-quic-self-signed`.
 
 ## Problems
 
