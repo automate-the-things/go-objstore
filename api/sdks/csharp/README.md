@@ -12,10 +12,10 @@ C# client for a [go-objstore](https://github.com/jeremyhahn/go-objstore) server 
 | REST | `RestClient` | `http://localhost:8080` | `Authorization: Bearer`, `X-Tenant-ID`, custom headers | Yes |
 | gRPC | `GrpcClient` | `http://localhost:50051` | Same, as call metadata | Buffered in memory |
 | QUIC/HTTP3 | `QuicClient` | `https://localhost:4433` | Same as REST | Yes |
-| MCP | `McpClient` | `http://localhost:8081` | Same as REST | Buffered; `MaxBufferSize` limits uploads |
-| Unix socket | `UnixClient` | `/var/run/objstore.sock` | None; the server reads the peer credential | Buffered; `MaxBufferSize` limits uploads |
+| MCP | `McpClient` | `http://localhost:8081` | Same as REST | Buffered; `MaxBufferSize` limits `PutStreamAsync` |
+| Unix socket | `UnixClient` | `/var/run/objstore.sock` | None; the server reads the peer credential | Buffered; `MaxBufferSize` limits `PutStreamAsync` |
 
-The server turns REST and gRPC on by default. QUIC, MCP and the Unix socket are off until configured. `QuicClient` needs HTTP/3 support in the .NET runtime (`libmsquic` on Linux). `MaxBufferSize` defaults to 64 MiB.
+The server turns REST and gRPC on by default. QUIC, MCP and the Unix socket are off until configured. `QuicClient` needs HTTP/3 support in the .NET runtime (`libmsquic` on Linux). `MaxBufferSize` defaults to 64 MiB; a longer stream throws `OperationFailedException`. `PutAsync` does not check it.
 
 `GetStreamAsync` over gRPC, MCP and the Unix socket reads the whole object into memory before it returns. MCP does not return the ETag or the metadata of an object with its data: `PutAsync` returns the key, and `GetAsync` returns `null` as metadata. Use `GetMetadataAsync`.
 
@@ -329,7 +329,7 @@ var updatedMetadata = new ObjectMetadata
 await client.UpdateMetadataAsync("documents/config.json", updatedMetadata);
 ```
 
-Over the Unix socket, `GetMetadataAsync` returns only the content type, the content encoding and the custom metadata.
+Over the Unix socket, `GetMetadataAsync`, `GetAsync` and `GetStreamAsync` return only the content type, the content encoding and the custom metadata.
 
 ### Health Checks
 
@@ -355,7 +355,7 @@ ObjectStoreException                  base type, optional StatusCode
 ├── ValidationException               invalid request (400, gRPC InvalidArgument, JSON-RPC -32602)
 ├── AuthenticationException           missing/invalid credentials (401, gRPC Unauthenticated, JSON-RPC -32002)
 ├── AuthorizationException            permission denied (403, gRPC PermissionDenied, JSON-RPC -32001)
-├── ObjectNotFoundException           object missing (404, gRPC NotFound, JSON-RPC -32004); carries Key
+├── ObjectNotFoundException           object missing (404, gRPC NotFound, JSON-RPC -32004); carries Key (over MCP and Unix: the called method, not the key)
 ├── PolicyNotFoundException           replication policy missing (404, REST only); carries PolicyId, PolicyType
 ├── AlreadyExistsException            resource already exists (409, gRPC AlreadyExists, JSON-RPC -32005)
 ├── RateLimitException                rate limited (429, gRPC ResourceExhausted, JSON-RPC -32029)
