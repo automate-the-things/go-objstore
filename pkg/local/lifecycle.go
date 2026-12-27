@@ -77,7 +77,7 @@ func NewLifecycleManager() *LifecycleManager {
 
 // AddPolicy adds a new lifecycle policy.
 func (lm *LifecycleManager) AddPolicy(policy common.LifecyclePolicy) error {
-	if err := policy.ValidateRetention(); err != nil {
+	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
 	lm.mutex.Lock()
