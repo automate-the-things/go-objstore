@@ -132,8 +132,11 @@ func (s *S3) GetMetadata(ctx context.Context, key string) (*common.Metadata, err
 // returns an error that wraps common.ErrKeyNotFound, a missing bucket one that
 // wraps common.ErrBucketNotFound. The object keeps its storage class and its
 // encryption; encryption that cannot be repeated is refused with an error that
-// wraps common.ErrNotSupported. It also keeps its legal hold, its retention and
-// the grants of its ACL; when these cannot be read the update fails. An object
+// wraps common.ErrNotSupported. It also keeps its legal hold and its retention;
+// when these cannot be read the update fails. The owner of the object keeps full
+// control of it. An object whose ACL grants anything else is refused with an error
+// that wraps common.ErrNotSupported, because the update could give back a grant
+// that is revoked meanwhile. An object
 // that another writer replaces in the meantime is kept, and the update returns
 // ErrObjectChanged. An endpoint that does not name the ETag of the object cannot
 // give that guarantee, and the update fails.
@@ -205,18 +208,20 @@ func (s *S3) updateMetadata(ctx context.Context, key string, etag *string, metad
 		return err
 	}
 	input.ObjectLockMode, input.ObjectLockRetainUntilDate, input.ObjectLockLegalHoldStatus = lock.mode, lock.until, lock.hold
-	grants, err := s.objectGrants(ctx, input.Bucket, input.Key)
+	grant, err := s.ownerGrant(ctx, input.Bucket, input.Key)
 	if err != nil {
 		return err
 	}
-	input.GrantFullControl, input.GrantRead = grantHeader(grants.fullControl), grantHeader(grants.read)
-	input.GrantReadACP, input.GrantWriteACP = grantHeader(grants.readACP), grantHeader(grants.writeACP)
 	// The metadata, the class, the encryption and the lock belong to the object
 	// that head describes. The first condition refuses another source, the second
 	// a write that lands after S3 has selected the source.
 	input.CopySourceIfMatch, input.IfMatch = head.ETag, head.ETag
 
-	_, err = s.svc.CopyObject(ctx, input)
+	err = withOwnerGrant(grant, func(grant *string) error {
+		input.GrantFullControl = grant
+		_, err := s.svc.CopyObject(ctx, input)
+		return err
+	})
 	return changedError(objectError(err, key))
 }
 

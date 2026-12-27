@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -120,64 +119,46 @@ type aclAPI interface {
 
 var _ aclAPI = (*s3.Client)(nil)
 
-// objectGrants is the ACL of an object as the grant headers of a write name it:
-// a list of grantees for each permission. The zero value is the ACL that S3 gives
-// an object by default, full control for the owner only.
-type objectGrants struct {
-	fullControl, read, readACP, writeACP string
-}
+// codeACLNotSupported is the refusal of a request that names a grant for a
+// bucket with ACLs disabled.
+const codeACLNotSupported = "AccessControlListNotSupported"
 
-// objectGrants returns the grants of the object. A copy gets the default ACL
-// unless its request names others. Grants that cannot be read, or that a header
-// cannot name, are an error: the copy would revoke them.
+// ownerGrant returns the grant header that keeps the access of the owner of the
+// object: a copy belongs to the account that makes it, which may be another one,
+// and has the ACL that its request names. It is nil when the endpoint names no
+// owner.
 //
-// The default ACL gives the zero value, so that nothing is sent for it: a bucket
-// with ACLs disabled reports that ACL and refuses a request that names grants.
-// The owner is not kept: the copy belongs to the account that makes it, or to the
-// owner of the bucket, as the bucket is set.
-func (s *S3) objectGrants(ctx context.Context, bucket, key *string) (objectGrants, error) {
+// An object that grants anything else is refused with an error that wraps
+// common.ErrNotSupported. A copy could only repeat the grants that were read
+// before it, and so give back access that was taken away in the meantime: a
+// change of the ACL keeps the ETag, so no condition of S3 detects it.
+func (s *S3) ownerGrant(ctx context.Context, bucket, key *string) (*string, error) {
 	api, ok := s.svc.(aclAPI)
 	if !ok {
-		return objectGrants{}, fmt.Errorf("%w: the client cannot read the ACL of %s", common.ErrNotSupported, aws.ToString(key))
+		return nil, fmt.Errorf("%w: the client cannot read the ACL of %s", common.ErrNotSupported, aws.ToString(key))
 	}
 	out, err := api.GetObjectAcl(ctx, &s3.GetObjectAclInput{Bucket: bucket, Key: key}, knownXML("AccessControlPolicy"))
 	if err != nil {
-		return objectGrants{}, fmt.Errorf("s3: read the ACL of the object, which a copy must keep: %w", objectError(err, aws.ToString(key)))
+		return nil, fmt.Errorf("s3: read the ACL of the object, which a copy replaces: %w", objectError(err, aws.ToString(key)))
 	}
 	if out == nil || len(out.Grants) == 0 {
-		return objectGrants{}, fmt.Errorf("%w: the endpoint names no grant in the ACL of %s", common.ErrNotSupported, aws.ToString(key))
+		return nil, fmt.Errorf("%w: the endpoint names no grant in the ACL of %s", common.ErrNotSupported, aws.ToString(key))
 	}
 	var owner string
 	if out.Owner != nil {
 		owner = aws.ToString(out.Owner.ID)
 	}
-	if len(out.Grants) == 1 && isOwnerGrant(out.Grants[0], owner) {
-		return objectGrants{}, nil
+	if len(out.Grants) != 1 || !isOwnerGrant(out.Grants[0], owner) {
+		return nil, fmt.Errorf("%w: the ACL of %s has grants beside the full control of its owner, and a metadata update could give back one that is revoked meanwhile",
+			common.ErrNotSupported, aws.ToString(key))
 	}
-	lists := make(map[types.Permission][]string)
-	for _, g := range out.Grants {
-		who, ok := granteeHeader(g.Grantee)
-		if !ok {
-			return objectGrants{}, fmt.Errorf("%w: the ACL of %s has a grantee that a copy cannot name", common.ErrNotSupported, aws.ToString(key))
-		}
-		switch g.Permission {
-		case types.PermissionFullControl, types.PermissionRead, types.PermissionReadAcp, types.PermissionWriteAcp:
-			lists[g.Permission] = append(lists[g.Permission], who)
-		default:
-			return objectGrants{}, fmt.Errorf("%w: the ACL of %s grants %q, which a copy cannot name", common.ErrNotSupported, aws.ToString(key), g.Permission)
-		}
+	if owner == "" {
+		return nil, nil
 	}
-	// Sorted, so that the same grants in another order are equal.
-	header := func(p types.Permission) string {
-		slices.Sort(lists[p])
-		return strings.Join(lists[p], ", ")
+	if strings.ContainsAny(owner, "\",\r\n") {
+		return nil, fmt.Errorf("%w: a grant cannot name the owner of %s", common.ErrNotSupported, aws.ToString(key))
 	}
-	return objectGrants{
-		fullControl: header(types.PermissionFullControl),
-		read:        header(types.PermissionRead),
-		readACP:     header(types.PermissionReadAcp),
-		writeACP:    header(types.PermissionWriteAcp),
-	}, nil
+	return aws.String(`id="` + owner + `"`), nil
 }
 
 // isOwnerGrant reports whether g is full control for the account owner. MinIO
@@ -188,26 +169,13 @@ func isOwnerGrant(g types.Grant, owner string) bool {
 		aws.ToString(to.ID) == owner && aws.ToString(to.URI) == "" && aws.ToString(to.EmailAddress) == ""
 }
 
-// granteeHeader returns g as a grant header names it, and false when a header
-// cannot name it.
-func granteeHeader(g *types.Grantee) (string, bool) {
-	if g == nil {
-		return "", false
+// withOwnerGrant sends a request with grant. A bucket with ACLs disabled may
+// refuse any grant; its objects always belong to the owner of the bucket, so the
+// request is then sent once more without one. No other failure is repeated.
+func withOwnerGrant(grant *string, send func(grant *string) error) error {
+	err := send(grant)
+	if grant != nil && awsCode(err) == codeACLNotSupported {
+		return send(nil)
 	}
-	kind, name := "id", aws.ToString(g.ID)
-	if name == "" {
-		kind, name = "uri", aws.ToString(g.URI)
-	}
-	if name == "" || strings.ContainsAny(name, "\",\r\n") {
-		return "", false
-	}
-	return kind + `="` + name + `"`, true
-}
-
-// grantHeader returns the value of a grant header, nil for an empty list.
-func grantHeader(list string) *string {
-	if list == "" {
-		return nil
-	}
-	return &list
+	return err
 }
