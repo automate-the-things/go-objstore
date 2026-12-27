@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/logcapture"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
@@ -71,6 +72,20 @@ func TestAddPolicy_RefusesBadRetention(t *testing.T) {
 				t.Errorf("AddPolicy(%s, %v) error = %v, want ErrInvalidRetention", action, retention, err)
 			}
 		}
+	}
+	if len(store.policies) != 0 {
+		t.Errorf("a refused policy reached the backend: %+v", store.policies)
+	}
+}
+
+// TestAddPolicy_RefusesMarkedPolicy: a policy that does not state its rule in
+// full does not reach a backend, also not one that accepts every policy.
+func TestAddPolicy_RefusesMarkedPolicy(t *testing.T) {
+	store := initPolicyRecorder(t)
+	marked := common.LifecyclePolicy{ID: "tagged", Prefix: "a/", Retention: time.Hour, Action: "delete"}
+	providerrule.Mark(&marked)
+	if err := AddPolicy("", marked); !errors.Is(err, common.ErrProviderOnlyPolicy) {
+		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
 	}
 	if len(store.policies) != 0 {
 		t.Errorf("a refused policy reached the backend: %+v", store.policies)

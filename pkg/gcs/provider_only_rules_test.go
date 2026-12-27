@@ -25,6 +25,7 @@ import (
 	"cloud.google.com/go/storage"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/lifecycletest"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -171,5 +172,20 @@ func TestGCS_AddPolicy_RefusesIDOfUnlistedRule(t *testing.T) {
 	policy.ID, policy.Prefix, policy.Retention = "mine", "", 7*24*time.Hour
 	if err := store.AddPolicy(policy); err != nil || len(attrs.Lifecycle.Rules) != 2 {
 		t.Errorf("AddPolicy of another ID = %v with %d rules, want it beside the first", err, len(attrs.Lifecycle.Rules))
+	}
+}
+
+// TestGCS_AddPolicy_RefusesMarkedPolicy: a policy that another store marked as
+// not stating its rule in full does not become a rule for the whole prefix.
+func TestGCS_AddPolicy_RefusesMarkedPolicy(t *testing.T) {
+	attrs := &storage.BucketAttrs{}
+	store := &GCS{bucket: "b", client: fixedAttrsClient{b: &fixedAttrsBucket{attrs: attrs}}}
+	marked := common.LifecyclePolicy{ID: "tagged", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
+	providerrule.Mark(&marked)
+	if err := store.AddPolicy(marked); !errors.Is(err, common.ErrProviderOnlyPolicy) {
+		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
+	}
+	if rules := attrs.Lifecycle.Rules; len(rules) != 0 {
+		t.Errorf("rules = %s, want none", asJSON(t, rules))
 	}
 }
