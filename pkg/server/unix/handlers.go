@@ -438,6 +438,10 @@ func (h *Handler) handleArchive(ctx context.Context, req *Request) *Response {
 
 // handleAddPolicy handles the add_policy method
 func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
+	if err := servererrors.RefusePolicyBucket(req.Params); err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	var params PolicyParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
@@ -470,6 +474,10 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 
 // handleRemovePolicy handles the remove_policy method
 func (h *Handler) handleRemovePolicy(ctx context.Context, req *Request) *Response {
+	if err := servererrors.RefusePolicyBucket(req.Params); err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	var params RemovePolicyParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
@@ -488,6 +496,10 @@ func (h *Handler) handleRemovePolicy(ctx context.Context, req *Request) *Respons
 
 // handleGetPolicies handles the get_policies method
 func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response {
+	if err := servererrors.RefusePolicyBucket(req.Params); err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	policies, err := objstore.GetPolicies(h.backend)
 	if err != nil {
 		return h.backendErrorResponse(req.ID, err)
@@ -511,6 +523,10 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 
 // handleApplyPolicies handles the apply_policies method
 func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Response {
+	if err := servererrors.RefusePolicyBucket(req.Params); err != nil {
+		return h.backendErrorResponse(req.ID, err)
+	}
+
 	// The facade pages through the whole listing.
 	result, err := objstore.ApplyPolicies(ctx, h.backend, nil)
 	// A pass that left policies out returns a result next to its error. The text

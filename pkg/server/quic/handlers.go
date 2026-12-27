@@ -796,6 +796,11 @@ func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
+	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	prefix := r.URL.Query().Get("prefix")
 
 	// Get policies using facade
@@ -840,6 +845,11 @@ func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
+
+	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
 
 	// Parse request body
 	var req struct {
@@ -928,6 +938,11 @@ func (h *Handler) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
+	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
+
 	// Extract policy ID from path
 	id := strings.TrimPrefix(r.URL.Path, "/policies/")
 	if id == "" {
@@ -965,6 +980,11 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
+
+	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+		writeBackendError(ctx, w, err)
+		return
+	}
 
 	// The facade pages through the whole listing.
 	result, err := objstore.ApplyPolicies(ctx, h.backend, func(key, action string, err error) {
