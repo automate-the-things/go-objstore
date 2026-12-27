@@ -14,6 +14,20 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
+// policyMemory is a Memory that plays a server with lifecycle policies.
+type policyMemory struct {
+	*Memory
+	policies []Policy
+	err      error
+}
+
+func (m policyMemory) Policies(ctx context.Context) ([]Policy, error) {
+	if err := errors.Join(ctx.Err(), m.err); err != nil {
+		return nil, newError("list", "lifecycle policies", ErrBackend, err)
+	}
+	return m.policies, nil
+}
+
 func TestCheckPoliciesPrefix(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -41,8 +55,7 @@ func TestCheckPoliciesPrefix(t *testing.T) {
 		{name: "another action", repo: "backup", prefix: "backup/", action: "report"},
 	}
 	for _, tt := range tests {
-		m := NewMemory()
-		m.SetPolicies([]Policy{{ID: "p1", Prefix: tt.prefix, Action: tt.action}}, nil)
+		m := policyMemory{Memory: NewMemory(), policies: []Policy{{ID: "p1", Prefix: tt.prefix, Action: tt.action}}}
 		err := CheckPolicies(context.Background(), m, tt.repo)
 		if !tt.want {
 			if err != nil {
@@ -151,15 +164,15 @@ func TestCheckPoliciesUncleanPolicy(t *testing.T) {
 
 func TestCheckPoliciesNamesEach(t *testing.T) {
 	t.Parallel()
-	m := NewMemory()
+	m := policyMemory{Memory: NewMemory()}
 	if err := CheckPolicies(context.Background(), m, "backup"); err != nil {
 		t.Fatalf("no policies: %v", err)
 	}
-	m.SetPolicies([]Policy{
+	m.policies = []Policy{
 		{ID: "expire", Prefix: "backup/", Action: ActionDelete},
 		{ID: "logs", Prefix: "logs/", Action: ActionDelete},
 		{ID: "cold", Prefix: "", Action: ActionArchive},
-	}, nil)
+	}
 	err := CheckPolicies(context.Background(), m, "backup")
 	assertStoreError(t, err, ErrPolicyConflict)
 	for _, want := range []string{
@@ -178,8 +191,7 @@ func TestCheckPoliciesNamesEach(t *testing.T) {
 func TestCheckPoliciesListingFails(t *testing.T) {
 	t.Parallel()
 	denied := errors.New("permission denied")
-	m := NewMemory()
-	m.SetPolicies(nil, denied)
+	m := policyMemory{Memory: NewMemory(), err: denied}
 	err := CheckPolicies(context.Background(), m, "backup")
 	if !errors.Is(err, denied) || !errors.Is(err, ErrBackend) || errors.Is(err, ErrPolicyConflict) ||
 		!strings.Contains(err.Error(), "lifecycle policies of the server could not be read") {
@@ -189,7 +201,7 @@ func TestCheckPoliciesListingFails(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s, _ := NewSDK(&policyClient{})
-	for _, l := range []PolicyLister{NewMemory(), s} {
+	for _, l := range []PolicyLister{policyMemory{Memory: NewMemory()}, s} {
 		if err := CheckPolicies(ctx, l, "backup"); !errors.Is(err, context.Canceled) {
 			t.Errorf("%T with a done context = %v", l, err)
 		}
