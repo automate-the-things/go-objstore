@@ -174,6 +174,9 @@ func writeJSONAtomic(root *os.Root, name string, v any) error {
 // InitiateMultipartUpload starts a multipart upload for the key. The upload
 // directory appears whole, with its record inside, or not at all.
 func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadata *common.Metadata) (string, error) {
+	if err := l.validateKey(key); err != nil {
+		return "", err
+	}
 	if err := multipart.ValidateInitiate(key, metadata); err != nil {
 		return "", err
 	}
@@ -484,7 +487,7 @@ func (l *Local) AbortMultipartUpload(ctx context.Context, key, uploadID string) 
 // sorted by key and then by initiation time.
 func (l *Local) ListMultipartUploads(ctx context.Context, prefix string) ([]common.MultipartUploadInfo, error) {
 	if prefix != "" {
-		if err := common.ValidateKey(prefix); err != nil {
+		if err := l.validateKey(prefix); err != nil {
 			return nil, err
 		}
 	}

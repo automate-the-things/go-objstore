@@ -93,3 +93,32 @@ func TestPolicyFileName(t *testing.T) {
 		}
 	}
 }
+
+// TestBelowPolicyFile: a key below the name of a policy file is an ordinary key
+// for a store without files, so ValidateKey accepts it. A store that keeps files
+// asks BelowPolicyFile too.
+func TestBelowPolicyFile(t *testing.T) {
+	for key, want := range map[string]bool{
+		common.LifecyclePolicyFile + "/snapshot":   true,
+		common.ReplicationPolicyFile + "/a/b":      true,
+		"./" + common.LifecyclePolicyFile + "/x":   true,
+		common.LifecyclePolicyFile + `\x`:          true,
+		`.\` + common.ReplicationPolicyFile + `\x`: true,
+		".Lifecycle-Policies.JSON/x":               true,
+		"a/" + common.LifecyclePolicyFile + "/x":   false,
+		common.LifecyclePolicyFile + ".bak/x":      false,
+		"logs/a":                                   false,
+	} {
+		if got := common.BelowPolicyFile(key); got != want {
+			t.Errorf("BelowPolicyFile(%q) = %v, want %v", key, got, want)
+		}
+		if err := common.ValidateKey(key); err != nil {
+			t.Errorf("ValidateKey(%q) = %v, want nil", key, err)
+		}
+	}
+	for _, key := range []string{common.LifecyclePolicyFile, "./" + common.ReplicationPolicyFile, common.LifecyclePolicyFile + "/"} {
+		if common.BelowPolicyFile(key) {
+			t.Errorf("BelowPolicyFile(%q) = true for the policy file itself", key)
+		}
+	}
+}

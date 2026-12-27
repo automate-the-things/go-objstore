@@ -189,15 +189,7 @@ func TestValidateKey_ReservedNames(t *testing.T) {
 		// Policy files at the top level.
 		common.LifecyclePolicyFile,
 		common.ReplicationPolicyFile,
-		// Keys below a policy file, which would make it a directory.
-		common.LifecyclePolicyFile + "/x",
-		common.ReplicationPolicyFile + "/a/b",
 		common.LifecyclePolicyFile + "/",
-		"./" + common.LifecyclePolicyFile + "/x",
-		"/" + common.LifecyclePolicyFile + "/x",
-		common.LifecyclePolicyFile + `\x`,
-		`.\` + common.ReplicationPolicyFile + `\x`,
-		".Lifecycle-Policies.JSON/x",
 		// The store's lock file at the top level.
 		common.StoreLockName,
 		"./" + common.StoreLockName,
