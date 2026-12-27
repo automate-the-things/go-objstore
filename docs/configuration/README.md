@@ -1,6 +1,6 @@
 # Configuration Overview
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 How each go-objstore component takes its settings.
@@ -10,7 +10,7 @@ How each go-objstore component takes its settings.
 | Component | Sources, highest precedence first | Reference |
 |---|---|---|
 | Server binaries (`objstore-server`, `objstore-grpc-server`, `objstore-rest-server`, `objstore-quic-server`, `objstore-mcp-server`) | flags, `OBJSTORE_*` environment, YAML file named by `-config` or `OBJSTORE_CONFIG`, defaults | [Servers](../servers/README.md) |
-| `objstore` CLI | flags, `OBJECTSTORE_*` environment, `.objstore.yaml`, defaults | [CLI](../cli/cli.md#configuration-file) |
+| `objstore` CLI | flags, `OBJECTSTORE_*` environment, `.objstore.yaml` in the home or the current directory (or the file named by `--config`), defaults | [CLI](../cli/cli.md#configuration-file) |
 | Embedding applications | Go structs and functional options in `pkg/objstore` and `pkg/server/*` | [Facade](../facade/engineering.md#initialize), [Servers](../servers/engineering.md#embedding) |
 
 ## Server backends
@@ -38,6 +38,6 @@ Lifecycle and replication policies are runtime data, not startup configuration. 
 
 ## Validation
 
-A server resolves its configuration once, at startup. An unknown key, a mistyped value, an out-of-range port or message size, a malformed address, or a TLS certificate without its key stops the server with an error that names the setting. Backend settings are checked when the backend initializes.
+A server resolves its configuration once, at startup. An unknown key, a mistyped value, an out-of-range port or message size, a malformed address, or a TLS certificate without its key stops the server with an error that names the setting and exit status 2. The `auth` section has [more startup checks](auth.md#fail-closed-rules). Backend settings are checked when the backend initializes.
 
 `configs/objstore-server.yaml.example` is a commented server configuration file.
