@@ -159,19 +159,21 @@ func decodeZstd(op string, dec *decoder, payload []byte) ([]byte, error) {
 }
 
 // frameLen returns the length of the frame that payload starts with and whose
-// header is h. It reads the block headers and not the blocks.
-func frameLen(payload []byte, h *zstd.Header) (int, error) {
-	left := uint64(len(payload))
-	size := uint64(h.HeaderSize)
+// header is h. It reads the block headers and not the blocks. The sum is an int64
+// and is compared with the payload's length before each block, so that no stated
+// size can overflow it, also where an int has 32 bits.
+func frameLen(payload []byte, h *zstd.Header) (int64, error) {
+	left := int64(len(payload))
+	size := int64(h.HeaderSize)
 	if h.Skippable {
-		size += uint64(h.SkippableSize)
+		size += int64(h.SkippableSize)
 	}
 	for last := h.Skippable; !last; {
-		if size+blockHeader > left {
+		if size > left-blockHeader {
 			return 0, errCutFrame
 		}
 		b := payload[size:]
-		v := uint64(b[0]) | uint64(b[1])<<8 | uint64(b[2])<<16
+		v := int64(b[0]) | int64(b[1])<<8 | int64(b[2])<<16
 		last = v&1 != 0
 		size += blockHeader
 		if v>>1&3 == blockRLE {
@@ -186,7 +188,7 @@ func frameLen(payload []byte, h *zstd.Header) (int, error) {
 	if size > left {
 		return 0, errCutFrame
 	}
-	return int(size), nil
+	return size, nil
 }
 
 // appendFrame decompresses frame, one data frame with the header h, and appends

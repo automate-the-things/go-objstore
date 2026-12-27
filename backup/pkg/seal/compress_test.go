@@ -447,6 +447,40 @@ func TestZstdWriterSizes(t *testing.T) {
 	}
 }
 
+// TestFrameLen checks the length of a frame against headers that end at, one byte
+// before and far after the end of the payload.
+func TestFrameLen(t *testing.T) {
+	payload := make([]byte, 32)
+	// A raw block of 5 bytes at 6, then a last block that repeats one byte.
+	payload[6] = 5 << 3
+	payload[14] = 1 | blockRLE<<1 | 7<<3
+	for _, tc := range []struct {
+		name   string
+		header zstd.Header
+		length int
+		want   int64
+	}{
+		{"blocks", zstd.Header{HeaderSize: 6}, 32, 18},
+		{"blocks to the end", zstd.Header{HeaderSize: 6}, 18, 18},
+		{"cut last block", zstd.Header{HeaderSize: 6}, 17, 0},
+		{"cut block header", zstd.Header{HeaderSize: 6}, 16, 0},
+		{"no block header", zstd.Header{HeaderSize: 6}, 6, 0},
+		{"checksum to the end", zstd.Header{HeaderSize: 6, HasCheckSum: true}, 22, 22},
+		{"cut checksum", zstd.Header{HeaderSize: 6, HasCheckSum: true}, 21, 0},
+		{"skippable", zstd.Header{HeaderSize: 8, Skippable: true, SkippableSize: 24}, 32, 32},
+		{"cut skippable", zstd.Header{HeaderSize: 8, Skippable: true, SkippableSize: 25}, 32, 0},
+		{"skippable over an int32", zstd.Header{HeaderSize: 8, Skippable: true, SkippableSize: math.MaxInt32}, 32, 0},
+		{"largest skippable", zstd.Header{HeaderSize: 8, Skippable: true, SkippableSize: math.MaxUint32}, 32, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := frameLen(payload[:tc.length], &tc.header)
+			if got != tc.want || (tc.want == 0) != errors.Is(err, errCutFrame) {
+				t.Fatalf("got %d, error %v; want %d", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestZstdDamagedPayload(t *testing.T) {
 	whole := frame(t, repeatedText(4<<10))
 	random := make([]byte, 4<<10)
