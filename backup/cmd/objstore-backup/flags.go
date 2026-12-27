@@ -40,7 +40,7 @@ func openSDK(_ context.Context, cfg *objstore.ClientConfig) (store.PruneStore, f
 	if err != nil {
 		return nil, nil, errors.Join(err, c.Close())
 	}
-	return sdkStore{st, policyguard.NewSDKLister(c)}, c.Close, nil
+	return sdkStore{st.WithRequestTimeout(cfg.RequestTimeout), policyguard.NewSDKLister(c)}, c.Close, nil
 }
 
 // maxMessage is the largest gRPC message the CLI sends or receives, and so the
