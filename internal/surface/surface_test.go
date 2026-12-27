@@ -14,8 +14,11 @@
 package surface
 
 import (
+	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -151,6 +154,53 @@ func TestSDKsListed(t *testing.T) {
 			wantErr(t, CheckListed(l, repoRoot(), mustSpecRow(t)), tc.want)
 		})
 	}
+}
+
+// checkBaselineFiles compares the files under api/surface with the baselines
+// that the entries name. The recorded release data is not a baseline, and the
+// checksum of the .proto file belongs to the protobuf baseline.
+func checkBaselineFiles(l *List, fsys fs.FS) error {
+	dir := path.Dir(ListFile)
+	named := map[string]bool{ListFile: true, ProtoSumFile: true}
+	var errs []error
+	for _, s := range l.Surfaces {
+		if !strings.HasPrefix(s.Baseline, dir+"/") {
+			continue
+		}
+		named[s.Baseline] = true
+		if _, err := fs.Stat(fsys, s.Baseline); err != nil {
+			errs = append(errs, fmt.Errorf("surface %q: baseline: %w", s.Name, err))
+		}
+	}
+	err := fs.WalkDir(fsys, dir, func(file string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && file == path.Join(dir, "upgrade"):
+			return fs.SkipDir
+		case !d.IsDir() && !named[file]:
+			errs = append(errs, fmt.Errorf("%s is named by no entry", file))
+		}
+		return nil
+	})
+	return errors.Join(append(errs, err)...)
+}
+
+func TestBaselineFiles(t *testing.T) {
+	if err := checkBaselineFiles(mustLoad(t), repoRoot()); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("missing file", func(t *testing.T) {
+		l := mustLoad(t)
+		l.Surfaces[0].Baseline = "api/surface/no-such-file.txt"
+		wantErr(t, checkBaselineFiles(l, repoRoot()), "no-such-file.txt")
+	})
+	t.Run("file without an entry", func(t *testing.T) {
+		l := mustLoad(t)
+		l.Surfaces = slices.DeleteFunc(l.Surfaces, func(s Surface) bool { return s.Name == "rest" })
+		wantErr(t, checkBaselineFiles(l, repoRoot()), RESTFile+" is named by no entry")
+	})
 }
 
 func TestSurfaceVersions(t *testing.T) {
