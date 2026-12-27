@@ -188,11 +188,20 @@ func requestedRange(req *request, md *common.Metadata, encrypted bool) (*byteRan
 	return part, err
 }
 
+// checkKey refuses a key a store may not take, and one with an empty, "." or
+// ".." segment: local cleans such a key to that of another object, which the
+// authorizer did not decide on. A key may end in one slash.
+func checkKey(key string) error {
+	for segment := range strings.SplitSeq(strings.TrimSuffix(key, "/"), "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return errInvalidArgument
+		}
+	}
+	return common.ValidateKey(key)
+}
+
 // getObject serves GetObject and HeadObject.
 func (h *Handler) getObject(req *request) error {
-	if err := common.ValidateKey(req.key); err != nil {
-		return err
-	}
 	return h.withStore(req, func(store common.Storage) error {
 		return h.sendObject(req, store)
 	})
@@ -300,9 +309,6 @@ func (c *contextReader) Read(p []byte) (int, error) {
 var deleteConditions = []string{"If-Match", "X-Amz-If-Match-Last-Modified-Time", "X-Amz-If-Match-Size"}
 
 func (h *Handler) deleteObject(req *request) error {
-	if err := common.ValidateKey(req.key); err != nil {
-		return err
-	}
 	for _, name := range deleteConditions {
 		if req.r.Header.Get(name) != "" {
 			return errNotImplemented
