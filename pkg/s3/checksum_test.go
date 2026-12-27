@@ -18,6 +18,7 @@ package s3
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -367,12 +368,22 @@ func TestS3_ExplicitMultipart_Checksum(t *testing.T) {
 			if err := s.CompleteMultipartUpload(ctx, "key", id, parts); err != nil {
 				t.Fatalf("CompleteMultipartUpload: %v", err)
 			}
-			sent.checkCreate(t, tt.sum)
+			// A completion may leave parts out, which S3 refuses for an
+			// upload with a checksum algorithm.
+			sent.checkCreate(t, false)
 			if len(sent.parts) != len(payloads) || len(sent.completes) != 1 {
 				t.Fatalf("parts = %d, completes = %d", len(sent.parts), len(sent.completes))
 			}
 			for i, p := range payloads {
-				checkSignedPart(t, sent.parts[i], p, tt.sum)
+				checkSignedPart(t, sent.parts[i], p, false)
+				// A bucket with an Object Lock retention wants one of the two.
+				sum, want := md5.Sum(p), ""
+				if tt.sum {
+					want = base64.StdEncoding.EncodeToString(sum[:])
+				}
+				if got := sent.parts[i].header.Get("Content-Md5"); got != want {
+					t.Errorf("Content-MD5 = %q, want %q", got, want)
+				}
 			}
 			if body := string(sent.completes[0].body); strings.Contains(body, "Checksum") {
 				t.Errorf("completion = %s, want no checksum", body)
@@ -381,7 +392,8 @@ func TestS3_ExplicitMultipart_Checksum(t *testing.T) {
 	}
 }
 
-// A part that cannot be read twice has its CRC32 after the body, in a trailer.
+// A part of an explicit upload that cannot be read twice goes without a checksum:
+// its upload names no algorithm.
 func TestS3_UploadPart_StreamedChecksum(t *testing.T) {
 	for _, payload := range []string{"a streamed part", ""} {
 		for _, tt := range multipartEndpoints {
@@ -394,24 +406,12 @@ func TestS3_UploadPart_StreamedChecksum(t *testing.T) {
 				if len(sent.parts) != 1 {
 					t.Fatalf("parts = %d, want 1", len(sent.parts))
 				}
-				part, crc := sent.parts[0], crc32Base64([]byte(payload))
-				if !tt.sum {
-					if got := part.header.Get("X-Amz-Content-Sha256"); got != "UNSIGNED-PAYLOAD" || string(part.body) != payload {
-						t.Errorf("payload hash = %q, body = %q, want the plain part", got, part.body)
-					}
-					if got := part.header.Get("X-Amz-Trailer") + part.header.Get("X-Amz-Checksum-Crc32"); got != "" {
-						t.Errorf("checksum = %q, want none", got)
-					}
-					return
+				part := sent.parts[0]
+				if got := part.header.Get("X-Amz-Content-Sha256"); got != "UNSIGNED-PAYLOAD" || string(part.body) != payload {
+					t.Errorf("payload hash = %q, body = %q, want the plain part", got, part.body)
 				}
-				if part.header.Get("X-Amz-Checksum-Crc32") == crc {
-					return
-				}
-				if got := part.header.Get("X-Amz-Trailer"); got != "x-amz-checksum-crc32" {
-					t.Errorf("trailer = %q, want the CRC32", got)
-				}
-				if !strings.Contains(string(part.body), "x-amz-checksum-crc32:"+crc) {
-					t.Errorf("body = %q, want the CRC32 %s at its end", part.body, crc)
+				if got := part.header.Get("X-Amz-Trailer") + part.header.Get("X-Amz-Checksum-Crc32"); got != "" {
+					t.Errorf("checksum = %q, want none", got)
 				}
 			})
 		}

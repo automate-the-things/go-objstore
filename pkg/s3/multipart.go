@@ -18,12 +18,15 @@ package s3
 import (
 	"bytes"
 	"context"
+	"crypto/fips140"
+	"crypto/md5" //nolint:gosec // Content-MD5 is part of the S3 API
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"hash"
 	"hash/crc32"
 	"io"
 	"maps"
@@ -157,9 +160,7 @@ var errUnsignedPlain = fmt.Errorf("%w: a part body that cannot be seeked is sent
 // reading it twice, and a streamed part body cannot be read twice without
 // buffering the part in memory or spooling its plaintext to disk. The header
 // is still covered by the request signature; what is given up is the payload
-// hash, so integrity in transit rests on TLS and, where the checksum policy of
-// the endpoint asks for one, on the CRC32 that the SDK sends in a trailer. Over
-// plain http nothing would vouch for the payload, so the request is refused
+// hash, so integrity in transit rests on TLS. Over plain http nothing would vouch for the payload, so the request is refused
 // there.
 func unsignedPayload(o *s3.Options) {
 	o.APIOptions = append(o.APIOptions,
@@ -188,7 +189,11 @@ const endpointStep = "ResolveEndpointV2"
 // has no way to send both over https: there it puts the checksum in a trailer
 // and leaves the payload unsigned. The body is read twice, once for both sums
 // and once to send it, so it must be seekable.
-func signedPayload(o *s3.Options) {
+func signedPayload(o *s3.Options) { signPayload(o, false) }
+
+// signPayload is signedPayload, with the MD5 of the body in a signed
+// Content-MD5 header as well when withMD5 is set.
+func signPayload(o *s3.Options, withMD5 bool) {
 	sums := sendsChecksum(*o)
 	o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
 		return stack.Finalize.Insert(middleware.FinalizeMiddlewareFunc("objstoreSignedPayload",
@@ -197,13 +202,18 @@ func signedPayload(o *s3.Options) {
 				if !ok {
 					return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("%w: %T", errUnexpectedRequest, in.Request)
 				}
-				hash, crc := sha256.New(), crc32.NewIEEE()
+				sum, crc := sha256.New(), crc32.NewIEEE()
+				writers := []io.Writer{sum}
+				if sums {
+					writers = append(writers, crc)
+				}
+				var digest hash.Hash
+				if withMD5 {
+					digest = md5.New() //nolint:gosec // Content-MD5 is part of the S3 API, not a security measure
+					writers = append(writers, digest)
+				}
 				if stream := req.GetStream(); stream != nil {
-					var w io.Writer = hash
-					if sums {
-						w = io.MultiWriter(hash, crc)
-					}
-					if _, err := io.Copy(w, stream); err != nil {
+					if _, err := io.Copy(io.MultiWriter(writers...), stream); err != nil {
 						return middleware.FinalizeOutput{}, middleware.Metadata{}, fmt.Errorf("s3: hash the part: %w", err)
 					}
 					if err := req.RewindStream(); err != nil {
@@ -214,7 +224,10 @@ func signedPayload(o *s3.Options) {
 				if sums {
 					req.Header.Set("X-Amz-Checksum-Crc32", base64.StdEncoding.EncodeToString(crc.Sum(nil)))
 				}
-				return next.HandleFinalize(v4.SetPayloadHash(ctx, hex.EncodeToString(hash.Sum(nil))), in)
+				if withMD5 {
+					req.Header.Set("Content-Md5", base64.StdEncoding.EncodeToString(digest.Sum(nil)))
+				}
+				return next.HandleFinalize(v4.SetPayloadHash(ctx, hex.EncodeToString(sum.Sum(nil))), in)
 			}), endpointStep, middleware.After)
 	})
 }
@@ -226,8 +239,26 @@ func sendsChecksum(o s3.Options) bool {
 	return o.RequestChecksumCalculation == aws.RequestChecksumCalculationWhenSupported
 }
 
-// nameChecksum names on create the checksum that the parts of the upload carry
-// under the policy of the endpoint: S3 wants the algorithm of a part to match the
+// withoutChecksum sends a request with a checksum only where the API requires
+// one. The parts of an explicit upload go this way: S3 completes an upload that
+// names a checksum algorithm only with the parts 1, 2, 3 and so on, and the
+// caller may complete with any of the parts it sent.
+func withoutChecksum(o *s3.Options) {
+	o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+}
+
+// signedPart is signedPayload for a part of an explicit upload. Where the policy
+// of the endpoint asks for a checksum the part has a Content-MD5 in its place,
+// because a bucket with an Object Lock retention wants one of the two. MD5 is
+// left out in FIPS 140 mode, which does not allow it.
+func signedPart(o *s3.Options) {
+	withMD5 := sendsChecksum(*o) && !fips140.Enabled()
+	withoutChecksum(o)
+	signPayload(o, withMD5)
+}
+
+// nameChecksum names on the create of an automatic upload the checksum that its
+// parts carry under the policy of the endpoint: S3 wants the algorithm of a part to match the
 // one of its upload. The type is the checksum of the full object, because the
 // other one needs the checksum of every part in the completion, and
 // common.CompletedPart does not hold it.
@@ -243,7 +274,7 @@ func (s *S3) nameChecksum(create *s3.CreateMultipartUploadInput) {
 // reports how it failed, and the request options the body needs. A seekable
 // caller reader is sent as a rewindable view of the part, with its hash in the
 // signature; any other reader is streamed with an unsigned payload, over https
-// only. Both keep the checksum policy of the endpoint.
+// only. Neither names a checksum algorithm, see withoutChecksum.
 func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []func(*s3.Options), error) {
 	if rs, ok := data.(io.ReadSeeker); ok {
 		start, end, ok, err := seekExtent(rs)
@@ -257,11 +288,11 @@ func partBody(data io.Reader, size int64) (io.Reader, *sizedReader, []func(*s3.O
 				return nil, nil, nil, errPartSize
 			}
 			body := &sizedSeeker{sizedReader: sizedReader{r: rs, size: size}, rs: rs, start: start}
-			return body, &body.sizedReader, []func(*s3.Options){signedPayload}, nil
+			return body, &body.sizedReader, []func(*s3.Options){signedPart}, nil
 		}
 	}
 	body := &sizedReader{r: data, size: size}
-	return body, body, []func(*s3.Options){unsignedPayload}, nil
+	return body, body, []func(*s3.Options){withoutChecksum, unsignedPayload}, nil
 }
 
 // seekExtent reports the current offset of rs and the offset of its end, and
@@ -886,7 +917,8 @@ func (s *S3) expiry() time.Duration {
 }
 
 // InitiateMultipartUpload starts an upload on the service. The metadata is
-// applied as PutWithMetadata applies it.
+// applied as PutWithMetadata applies it. The upload names no checksum algorithm,
+// so that it can be completed with any of its parts.
 func (s *S3) InitiateMultipartUpload(ctx context.Context, key string, metadata *common.Metadata) (string, error) {
 	if err := multipart.ValidateInitiate(key, metadata); err != nil {
 		return "", err
@@ -915,7 +947,6 @@ func (s *S3) InitiateMultipartUpload(ctx context.Context, key string, metadata *
 			input.Metadata = maps.Clone(metadata.Custom)
 		}
 	}
-	s.nameChecksum(input)
 	out, err := s.svc.CreateMultipartUpload(ctx, input)
 	if err != nil {
 		return "", bucketError(err, s.bucket)
