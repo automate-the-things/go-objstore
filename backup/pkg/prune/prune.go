@@ -63,7 +63,8 @@ type Report struct {
 	Groups []Group
 	// Index is the index object that replaces the Superseded ones. It is the
 	// zero ID when the run wrote none, and always with DryRun, when
-	// Superseded lists every index read.
+	// Superseded lists every index read. While prune cannot tell which copy of
+	// a chunk is good, more index objects beside it name the other copies.
 	Index      seal.ID
 	Superseded []seal.ID
 	// Marked counts the unreferenced packs the run marked and keeps for now.
@@ -387,7 +388,9 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 
 // reindex writes one index of the entries in packs that stay, when packs go,
 // entries were dropped or more than one index was read, and names the indexes it
-// supersedes. It returns the entries of the index from then on, by pack.
+// supersedes. An index has one entry for a chunk, so the other copies that choose
+// returns go in further indexes. It returns the entries that the indexes hold from
+// then on, by pack.
 func (ru *run) reindex(live, marked, removed map[seal.ID]bool) (map[seal.ID][]repo.Entry, error) {
 	named := make(map[seal.ID][]repo.Entry)
 	if len(removed) == 0 && ru.rep.Dropped == 0 && len(ru.indexes) < 2 {
@@ -396,25 +399,31 @@ func (ru *run) reindex(live, marked, removed map[seal.ID]bool) (map[seal.ID][]re
 		}
 		return named, nil
 	}
-	best, err := ru.choose(live, marked, removed)
+	best, others, err := ru.choose(live, marked, removed)
 	if err != nil {
 		return nil, err
 	}
-	entries := make([]repo.Entry, 0, len(best))
-	for _, e := range best {
-		entries = append(entries, e)
-		named[e.Pack] = append(named[e.Pack], e)
-	}
-	slices.SortFunc(entries, func(a, b repo.Entry) int { return bytes.Compare(a.Chunk[:], b.Chunk[:]) })
-	if len(entries) > 0 && !ru.opts.DryRun {
+	written := make(map[seal.ID]bool)
+	for i, chosen := range append([]map[seal.ID]repo.Entry{best}, others...) {
+		entries := make([]repo.Entry, 0, len(chosen))
+		for _, e := range chosen {
+			entries = append(entries, e)
+			named[e.Pack] = append(named[e.Pack], e)
+		}
+		if len(entries) == 0 || ru.opts.DryRun {
+			continue
+		}
 		id, err := ru.p.r.WriteIndex(ru.ctx, entries)
 		if err != nil {
 			return nil, fromRepo("write index", err)
 		}
-		ru.rep.Index = id
+		written[id] = true
+		if i == 0 {
+			ru.rep.Index = id
+		}
 	}
 	for _, id := range ru.indexes {
-		if id != ru.rep.Index || len(entries) == 0 {
+		if !written[id] {
 			ru.rep.Superseded = append(ru.rep.Superseded, id)
 		}
 	}
@@ -425,8 +434,9 @@ func (ru *run) reindex(live, marked, removed map[seal.ID]bool) (map[seal.ID][]re
 // wins over a missing one, then one that no earlier mark names over one that a
 // mark names, as in LoadIndex, and then one in use over one this run marks. The
 // packs of the other copies can go in a later run, so confirm checks the pack of
-// the copy that stays. A dry run opens nothing.
-func (ru *run) choose(live, marked, removed map[seal.ID]bool) (map[seal.ID]repo.Entry, error) {
+// the copy that stays, and others holds the copies that have to stay beside it. A
+// dry run opens nothing.
+func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]repo.Entry, others []map[seal.ID]repo.Entry, err error) {
 	rank := func(pack seal.ID) int {
 		n := 0
 		if !ru.stored[pack] {
@@ -440,7 +450,7 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (map[seal.ID]repo.
 		}
 		return n
 	}
-	best := make(map[seal.ID]repo.Entry)
+	best = make(map[seal.ID]repo.Entry)
 	// copies holds every entry of the chunks that have more than one.
 	copies := make(map[seal.ID][]repo.Entry)
 	for _, e := range ru.entries {
@@ -465,9 +475,10 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (map[seal.ID]repo.
 		best[c] = of[0]
 	}
 	if ru.opts.DryRun {
-		return best, nil
+		return best, nil, nil
 	}
-	return best, ru.confirm(live, best, copies)
+	others, err = ru.confirm(live, best, copies)
+	return best, others, err
 }
 
 // confirm sets best to the first copy of each chunk that opens in a sound pack
@@ -481,22 +492,30 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (map[seal.ID]repo.
 // failed read can hide a good one. The same holds for a chunk that no snapshot
 // needs yet, when a pack that the store listed was not found: a running backup
 // can refer to that copy.
-func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copies map[seal.ID][]repo.Entry) error {
+//
+// A pack that was not found and is not listed can be one that a running backup has
+// just written. No snapshot needs its chunk yet, and its entries are here only
+// until it has been marked for the grace period. When no copy of such a chunk is
+// in a sound pack, confirm returns the copies that best does not name, each map
+// with one for a chunk, so that none is lost before the pack can be read.
+func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copies map[seal.ID][]repo.Entry) ([]map[seal.ID]repo.Entry, error) {
 	byPack := make(map[seal.ID][]repo.Entry)
 	for _, of := range copies {
 		for _, e := range of {
 			byPack[e.Pack] = append(byPack[e.Pack], e)
 		}
 	}
+	var others []map[seal.ID]repo.Entry
 	for c, of := range copies {
-		found, unsure := false, live[c]
+		found, whole, unsure, absent := false, false, live[c], false
 		for _, e := range of {
 			k, err := ru.check(e.Pack, byPack[e.Pack])
 			if err != nil {
-				return err
+				return nil, err
 			}
 			unsure = unsure || (k.absent && ru.stored[e.Pack])
-			whole := k.sound && k.listed[e]
+			absent = absent || k.absent
+			whole = k.sound && k.listed[e]
 			if !k.opened[e] || (found && !whole) {
 				continue
 			}
@@ -506,10 +525,20 @@ func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copie
 			}
 		}
 		if !found && unsure {
-			return newError("check copies", ru.packNames(of), ErrNoGoodCopy, nil)
+			return nil, newError("check copies", ru.packNames(of), ErrNoGoodCopy, nil)
+		}
+		if whole || live[c] || !absent {
+			continue
+		}
+		rest := slices.DeleteFunc(slices.Clone(of), func(e repo.Entry) bool { return e == best[c] })
+		for i, e := range rest {
+			if i == len(others) {
+				others = append(others, make(map[seal.ID]repo.Entry))
+			}
+			others[i][c] = e
 		}
 	}
-	return nil
+	return others, nil
 }
 
 // packNames returns the object names of the packs that entries are in.
