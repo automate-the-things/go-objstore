@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -161,7 +162,8 @@ func TestLifecycle_TwoStores_SlowArchiveKeepsNewerRevision(t *testing.T) {
 }
 
 // TestArchive_DirectCallIsOrdered: a direct Archive takes its turn with the
-// passes. Only a platform without the lock copies without it.
+// passes. It copies without the lock only when it can never have it: on a platform
+// that has none, or in a store it may only read.
 func TestArchive_DirectCallIsOrdered(t *testing.T) {
 	const key = "logs/a"
 	t.Run("slow", func(t *testing.T) {
@@ -188,7 +190,9 @@ func TestArchive_DirectCallIsOrdered(t *testing.T) {
 		copied  bool
 	}{
 		"no lock on the platform": {common.ErrNotSupported, true},
-		"no permission":           {os.ErrPermission, false},
+		"no permission":           {os.ErrPermission, true},
+		"read-only file system":   {syscall.EROFS, true},
+		"another error":           {syscall.EIO, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := openStores(t, t.TempDir(), 1)[0]

@@ -14,7 +14,10 @@
 package replication
 
 import (
+	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
@@ -23,8 +26,8 @@ import (
 )
 
 // TestNewSyncer_BackendsRunNoLifecycle: a sync opens both backends without the
-// lifecycle settings of the policy, since nobody would stop the worker they
-// start. The other settings arrive, and the policy keeps its own map.
+// setting that starts the lifecycle worker, since nobody would stop it. The
+// other settings arrive, and the policy keeps its own map.
 func TestNewSyncer_BackendsRunNoLifecycle(t *testing.T) {
 	const source, destination = "lifecycle-probe-source", "lifecycle-probe-destination"
 	settings := func(path string) map[string]string {
@@ -58,7 +61,9 @@ func TestNewSyncer_BackendsRunNoLifecycle(t *testing.T) {
 		if len(calls) != 1 {
 			t.Fatalf("%s: %d backends opened, want one", path, len(calls))
 		}
-		if want := map[string]string{"path": path}; !maps.Equal(calls[0].settings, want) {
+		want := settings(path)
+		delete(want, "runLifecycle")
+		if !maps.Equal(calls[0].settings, want) {
 			t.Errorf("%s: backend settings = %v, want %v", path, calls[0].settings, want)
 		}
 	}
@@ -67,5 +72,38 @@ func TestNewSyncer_BackendsRunNoLifecycle(t *testing.T) {
 	}
 	if want := settings("/destination"); !maps.Equal(policy.DestinationSettings, want) {
 		t.Errorf("destination settings of the policy = %v, want %v", policy.DestinationSettings, want)
+	}
+}
+
+// TestNewSyncer_RefusesFormerPolicyFile: a target with a policy file at the
+// place an older release used does not open, as it does not outside replication.
+func TestNewSyncer_RefusesFormerPolicyFile(t *testing.T) {
+	for _, side := range []string{"source", "destination"} {
+		t.Run(side, func(t *testing.T) {
+			dirs := map[string]string{"source": t.TempDir(), "destination": t.TempDir()}
+			settings := func(side string) map[string]string {
+				return map[string]string{
+					"path":                 dirs[side],
+					"runLifecycle":         "true",
+					"lifecycleManagerType": "persistent",
+					"lifecyclePolicyFile":  "policies.json",
+				}
+			}
+			if err := os.WriteFile(filepath.Join(dirs[side], "policies.json"), []byte(`{"policies":[]}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			policy := common.ReplicationPolicy{
+				ID:                  "p1",
+				SourceBackend:       "local",
+				SourceSettings:      settings("source"),
+				DestinationBackend:  "local",
+				DestinationSettings: settings("destination"),
+				ReplicationMode:     common.ReplicationModeTransparent,
+			}
+			_, err := NewSyncer(policy, nil, nil, nil, adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger())
+			if !errors.Is(err, common.ErrInvalidArgument) {
+				t.Errorf("NewSyncer() = %v, want ErrInvalidArgument for the policy file at its former place", err)
+			}
+		})
 	}
 }

@@ -301,11 +301,27 @@ func (lm *PersistentLifecycleManager) RemovePolicy(id string) error {
 //
 // On a PolicyLockFileSystem it waits for a save under way in another process,
 // so it never returns policies that save then takes back.
+//
+// A process that may not create the lock file, for want of permission or on a
+// read-only file system, reads without the lock, and may see such a policy.
+// That is enough to show the policies. A pass acts by EnforcedPolicies.
 func (lm *PersistentLifecycleManager) GetPolicies() ([]LifecyclePolicy, error) {
+	return lm.policies(false)
+}
+
+// EnforcedPolicies returns what GetPolicies does, for a caller that deletes or
+// archives by it. It never reads without the lock of a PolicyLockFileSystem:
+// when the lock cannot be taken, for whatever reason, it returns the error.
+func (lm *PersistentLifecycleManager) EnforcedPolicies() ([]LifecyclePolicy, error) {
+	return lm.policies(true)
+}
+
+// policies is GetPolicies, or EnforcedPolicies when enforce is set.
+func (lm *PersistentLifecycleManager) policies(enforce bool) ([]LifecyclePolicy, error) {
 	lm.mutex.RLock()
 	defer lm.mutex.RUnlock()
 
-	stored, err := lm.settled()
+	stored, err := lm.settled(enforce)
 	if err != nil {
 		return nil, err
 	}
@@ -354,17 +370,17 @@ func (lm *PersistentLifecycleManager) lockPolicyFile() (unlock func(), err error
 // settled reads the policies while no save is under way. The lock is held for
 // the read only.
 //
-// A process that may not create the lock file, for want of permission or on a
-// read-only file system, reads without the lock. It cannot save policies, and
-// it cannot delete or archive an object either, so a policy another process is
-// about to take back does no harm there. Any other lock error is returned.
+// With enforce unset, a process that may not create the lock file reads without
+// it. With enforce set, that is an error as any other lock error is: the
+// process may still be able to delete an object, and another process may be
+// about to take the policy back.
 // Must be called with mutex locked.
-func (lm *PersistentLifecycleManager) settled() ([]persistedPolicy, error) {
+func (lm *PersistentLifecycleManager) settled(enforce bool) ([]persistedPolicy, error) {
 	unlock, err := lm.lockPolicyFile()
 	switch {
 	case err == nil:
 		defer unlock()
-	case errors.Is(err, os.ErrPermission), errors.Is(err, syscall.EROFS):
+	case !enforce && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)):
 	default:
 		return nil, err
 	}
