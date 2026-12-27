@@ -1,6 +1,6 @@
 # Getting started
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 From a clone to a stored object with the command line, a server and the Go library. Each part works without the others, except that the server part uses files and binaries from the first.
@@ -24,7 +24,7 @@ bin/objstore --backend-path /tmp/objstore get greetings/hello.txt
 bin/objstore --backend-path /tmp/objstore get greetings/hello.txt /tmp/copy.txt
 ```
 
-The first `get` prints `hello`; the second writes it to `/tmp/copy.txt`. The directory is created when it does not exist. Without `--backend-path` the CLI uses `./storage`.
+The first `get` prints `hello`; the second writes it to `/tmp/copy.txt`. The directory is created when it does not exist. Without `--backend-path` the CLI uses `./storage`. The `local` backend also logs a line for each operation to standard error.
 
 ## Start a server and call it
 
@@ -146,7 +146,7 @@ With no credentials in the configuration, S3 uses the AWS default credential cha
 |---|---|
 | `unknown backend type` | The binary was built without the backend's build tag, or the type is misspelled. |
 | A setting error for `path`: `must be set when backend is local` | The server was started without `-path`. |
-| `key contains invalid characters` | Keys use letters, digits, `-`, `_`, `.` and `/`. |
+| `key contains invalid characters` from the library, `invalid request` from a server | Keys use letters, digits, `-`, `_`, `.` and `/`. A server also answers `invalid request` for other invalid input. |
 
 ## Next
 
