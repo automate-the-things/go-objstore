@@ -201,11 +201,12 @@ func (s *S3) configureClient(bucket string, settings map[string]string, creds co
 		// Amazon S3 keeps the SDK default, a CRC on every write: a bucket with an
 		// Object Lock retention refuses a PutObject without one. Other
 		// S3-compatible endpoints do not all accept the default CRC32
-		// trailers, so they get checksums only where the API requires them.
+		// trailers, so they get checksums only where the API requires them,
+		// unless the SDK configuration asks for the checksums by name.
 		// The parts of an automatic multipart upload follow the same setting.
 		// BaseEndpoint also holds an endpoint of the SDK configuration, such
 		// as AWS_ENDPOINT_URL_S3.
-		if !isAWSEndpoint(aws.ToString(o.BaseEndpoint)) {
+		if !isAWSEndpoint(aws.ToString(o.BaseEndpoint)) && !asksForChecksums(cfg) {
 			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
 		}
 		// The check of a response stays as the SDK configuration has it. An
@@ -221,6 +222,35 @@ func (s *S3) configureClient(bucket string, settings map[string]string, creds co
 	s.storageClass = storageClass
 	s.transitionClass = transitionClass
 	return nil
+}
+
+// asksForChecksums reports whether the environment or the shared configuration
+// file sets the checksum calculation to when_supported. The SDK uses that value
+// as its default too, so the value in cfg alone does not tell.
+func asksForChecksums(cfg aws.Config) bool {
+	const supported = aws.RequestChecksumCalculationWhenSupported
+	if cfg.RequestChecksumCalculation != supported {
+		return false
+	}
+	for _, source := range cfg.ConfigSources {
+		switch c := source.(type) {
+		case config.EnvConfig:
+			if c.RequestChecksumCalculation == supported {
+				return true
+			}
+		case config.SharedConfig:
+			if c.RequestChecksumCalculation == supported {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isDirectoryBucket reports whether bucket names a directory bucket or an access
+// point of one. S3 reserves the two endings for them.
+func isDirectoryBucket(bucket string) bool {
+	return strings.HasSuffix(bucket, "--x-s3") || strings.HasSuffix(bucket, "--xa-s3")
 }
 
 // awsRegionLabel matches a region in a host name, such as us-gov-west-1.
