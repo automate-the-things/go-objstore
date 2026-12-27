@@ -938,11 +938,11 @@ const (
 // systems ignore the case of letters, compose or decompose characters, drop
 // the dots and spaces at the end of a path component, take a backslash for '/',
 // read a name with '~' as the short form of another, and read "a:" and
-// "a::$data" as "a". How they do it differs, and so do their versions of Unicode, so
-// this asks no table and no destination: only a key in ASCII without capital
-// letters and without the rest is safe. Two different safe keys stay different
-// in every such file system. A key that starts like the directory of a copy is
-// not safe either.
+// "a::$data" as "a". How they do it differs, and so do their versions of
+// Unicode, so this asks no table and no destination: only a key in ASCII
+// without capital letters and without the rest is safe. Two different safe keys
+// stay different in every such file system. A key that starts like the
+// directory of a copy is not safe either.
 func mayFold(key string) bool {
 	if strings.HasPrefix(key, foldedKeyMarker) || strings.ContainsAny(key, `\~`) || strings.Contains(key, ":$") {
 		return true
