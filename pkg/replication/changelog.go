@@ -95,11 +95,21 @@ type JSONLChangeLog struct {
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
 // maxSize is the maximum file size before rotation is triggered.
+// A relative path is resolved once, here: the change log and the files beside it
+// stay where they are when the process changes its working directory.
 func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) {
 	return newJSONLChangeLog(filePath, maxSize, runtime.GOOS == "windows")
 }
 
 func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLChangeLog, error) {
+	if !filepath.IsAbs(filePath) {
+		abs, err := absolutePath(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve change log file: %w", err)
+		}
+		filePath = abs
+	}
+
 	if closeIdle {
 		// Another writer can be about to rename the file.
 		lockPath := filePath
@@ -383,38 +393,66 @@ type loggedEvent struct {
 	line []byte
 }
 
-// readLog reads all events of the log (must be called with the log locked).
+// readLog reads all events of the log (must be called with the log locked). The
+// fragment and the error are those of scanLog.
+func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err error) {
+	fragment, err = cl.scanLog(func(event ChangeEvent, line []byte) {
+		events = append(events, loggedEvent{ChangeEvent: event, line: bytes.Clone(line)})
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	return events, fragment, nil
+}
+
+// scanLog reads the log one line at a time and hands each event to use, with
+// its line without the newline (must be called with the log locked). The line
+// is valid only until use returns, so the memory for a scan does not grow with
+// the log.
 // The fragment is the last line when it has no newline and cannot be read. Any
 // other line that cannot be read is an error with the file and the line number.
 // The error leaves out the cause, because the messages of encoding/json quote
 // the content of the line.
-func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err error) {
+func (cl *JSONLChangeLog) scanLog(use func(event ChangeEvent, line []byte)) (fragment []byte, err error) {
 	if _, err := cl.file.Seek(0, io.SeekStart); err != nil {
-		return nil, nil, fmt.Errorf("failed to seek to start: %w", err)
+		return nil, fmt.Errorf("failed to seek to start: %w", err)
 	}
 
 	reader := bufio.NewReader(cl.file)
+	var line []byte
 	for number := 1; ; number++ {
-		line, err := reader.ReadBytes('\n')
+		line, err = readLine(reader, line[:0])
 		atEnd := errors.Is(err, io.EOF)
 		if err != nil && !atEnd {
-			return nil, nil, fmt.Errorf("failed to read change log: %w", err)
+			return nil, fmt.Errorf("failed to read change log: %w", err)
 		}
 		if len(line) == 0 {
-			return events, nil, nil
+			return nil, nil
 		}
 
 		event, ok := parseLine(line)
 		switch {
 		case ok:
-			events = append(events, loggedEvent{ChangeEvent: event, line: bytes.TrimSuffix(line, []byte{'\n'})})
+			use(event, bytes.TrimSuffix(line, []byte{'\n'}))
 		case atEnd:
-			return events, line, nil
+			return line, nil
 		default:
-			return nil, nil, fmt.Errorf("%w: %s: line %d cannot be read", errChangeLogDamaged, cl.filePath, number)
+			return nil, fmt.Errorf("%w: %s: line %d cannot be read", errChangeLogDamaged, cl.filePath, number)
 		}
 		if atEnd {
-			return events, nil, nil
+			return nil, nil
+		}
+	}
+}
+
+// readLine appends the next line, with its newline, to buf. At the end of the
+// input the error is io.EOF, also for a last line without a newline.
+func readLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
+	for {
+		part, err := reader.ReadSlice('\n')
+		buf = append(buf, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return buf, err
 		}
 	}
 }
@@ -530,7 +568,8 @@ func (cl *JSONLChangeLog) rotate() error {
 		return err
 	}
 
-	_, fragment, err := cl.readLog()
+	// The check only looks for damage and keeps no event.
+	fragment, err := cl.scanLog(func(ChangeEvent, []byte) {})
 	if err != nil {
 		return err
 	}

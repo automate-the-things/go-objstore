@@ -14,6 +14,7 @@
 package replication
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -232,6 +233,35 @@ func TestRewriteFile_ReopenFailureRecovers(t *testing.T) {
 
 // isBackup tells whether the file is a rotated changes.jsonl, and not the log
 // itself or its lock file.
+// inBothModes runs the test with a log that stays open between operations and
+// with one that is closed after each of them, as on Windows.
+func inBothModes(t *testing.T, test func(t *testing.T, closeIdle bool)) {
+	t.Helper()
+	for _, closeIdle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closeIdle=%t", closeIdle), func(t *testing.T) { test(t, closeIdle) })
+	}
+}
+
+// appendRaw writes to the end of the log through a file of its own, because a
+// change log can close its file after each operation.
+func appendRaw(t *testing.T, path, content string) {
+	t.Helper()
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, err = file.WriteString(content)
+	require.NoError(t, errors.Join(err, file.Close()))
+}
+
+// breakFile leaves the change log with a file that is already closed, so its
+// next operation fails.
+func breakFile(t *testing.T, cl *JSONLChangeLog) {
+	t.Helper()
+	cl.mutex.Lock()
+	defer cl.mutex.Unlock()
+	require.NoError(t, cl.ensureFile())
+	require.NoError(t, cl.file.Close())
+}
+
 func isBackup(name string) bool {
 	ok, err := filepath.Match("changes.jsonl.[0-9]*", name)
 	return err == nil && ok
@@ -322,6 +352,9 @@ func TestRotate_RenameFailure(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
+	// The file has to be open, or the rotation fails before the rename
+	require.NoError(t, cl.ensureFile())
+
 	// Make directory read-only to cause rename failure
 	err = os.Chmod(tmpDir, 0444)
 	require.NoError(t, err)
@@ -331,8 +364,7 @@ func TestRotate_RenameFailure(t *testing.T) {
 	cl.mutex.Lock()
 	err = cl.rotate()
 	cl.mutex.Unlock()
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "rename")
+	require.ErrorContains(t, err, "rename")
 
 	// The reopen also fails in the read-only directory, so no closed handle is
 	// left behind: cl.file is nil and the next operation lazily recovers once
@@ -385,8 +417,8 @@ func TestRotate_CloseFailure(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close the file first to cause close error during rotate
-	cl.file.Close()
+	// Close the file to cause a close error during rotate
+	breakFile(t, cl)
 
 	cl.mutex.Lock()
 	err = cl.rotate()
@@ -443,8 +475,8 @@ func TestMarkProcessed_SeekError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close file to cause seek error
-	cl.file.Close()
+	// Close the file to cause a seek error
+	breakFile(t, cl)
 
 	err = cl.MarkProcessed("test", "policy1")
 	assert.Error(t, err)
@@ -453,25 +485,24 @@ func TestMarkProcessed_SeekError(t *testing.T) {
 
 // Test MarkProcessed with a line that cannot be read
 func TestMarkProcessed_ScannerError(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		tmpDir := t.TempDir()
+		logPath := filepath.Join(tmpDir, "changes.jsonl")
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
+		cl, err := newJSONLChangeLog(logPath, 1024*1024, closeIdle)
+		require.NoError(t, err)
+		defer cl.Close()
 
-	// Write invalid JSON directly to file
-	cl.mutex.Lock()
-	_, err = cl.file.Write([]byte("invalid json line\n"))
-	cl.mutex.Unlock()
-	require.NoError(t, err)
-	cl.file.Sync()
+		// Write invalid JSON directly to file
+		appendRaw(t, logPath, "invalid json line\n")
 
-	// The line may hold a change, so it must stay in the file
-	err = cl.MarkProcessed("test", "policy1")
-	require.ErrorContains(t, err, logPath+": line 1 ")
-	data, err := os.ReadFile(logPath)
-	require.NoError(t, err)
-	assert.Equal(t, "invalid json line\n", string(data))
+		// The line may hold a change, so it must stay in the file
+		err = cl.MarkProcessed("test", "policy1")
+		require.ErrorContains(t, err, logPath+": line 1 ")
+		data, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Equal(t, "invalid json line\n", string(data))
+	})
 }
 
 // Test MarkProcessed rewrite succeeds
@@ -525,8 +556,8 @@ func TestGetUnprocessed_SeekError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close file to cause seek error
-	cl.file.Close()
+	// Close the file to cause a seek error
+	breakFile(t, cl)
 
 	_, err = cl.GetUnprocessed("policy1")
 	assert.Error(t, err)
@@ -535,32 +566,30 @@ func TestGetUnprocessed_SeekError(t *testing.T) {
 
 // Test GetUnprocessed with invalid JSON (must not hide the lost change)
 func TestGetUnprocessed_InvalidJSON(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		tmpDir := t.TempDir()
+		logPath := filepath.Join(tmpDir, "changes.jsonl")
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
-	defer cl.Close()
+		cl, err := newJSONLChangeLog(logPath, 1024*1024, closeIdle)
+		require.NoError(t, err)
+		defer cl.Close()
 
-	// Record valid event
-	err = cl.RecordChange(ChangeEvent{Key: "valid1", Operation: "put", Timestamp: time.Now()})
-	require.NoError(t, err)
+		// Record valid event
+		err = cl.RecordChange(ChangeEvent{Key: "valid1", Operation: "put", Timestamp: time.Now()})
+		require.NoError(t, err)
 
-	// Write invalid JSON directly
-	cl.mutex.Lock()
-	_, err = cl.file.Write([]byte("invalid json here\n"))
-	require.NoError(t, err)
-	cl.file.Sync()
-	cl.mutex.Unlock()
+		// Write invalid JSON directly
+		appendRaw(t, logPath, "invalid json here\n")
 
-	// Record another valid event
-	err = cl.RecordChange(ChangeEvent{Key: "valid2", Operation: "put", Timestamp: time.Now()})
-	require.NoError(t, err)
+		// Record another valid event
+		err = cl.RecordChange(ChangeEvent{Key: "valid2", Operation: "put", Timestamp: time.Now()})
+		require.NoError(t, err)
 
-	events, err := cl.GetUnprocessed("policy1")
-	require.ErrorContains(t, err, logPath+": line 2 ")
-	assert.NotContains(t, err.Error(), "invalid json here")
-	assert.Nil(t, events)
+		events, err := cl.GetUnprocessed("policy1")
+		require.ErrorContains(t, err, logPath+": line 2 ")
+		assert.NotContains(t, err.Error(), "invalid json here")
+		assert.Nil(t, events)
+	})
 }
 
 // Test RecordChange with marshal error (should not happen with valid data, but test error path)
@@ -575,8 +604,8 @@ func TestRecordChange_StatError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close file to cause stat error
-	cl.file.Close()
+	// Close the file to cause a stat error
+	breakFile(t, cl)
 
 	// Try to record another event - should fail on stat
 	err = cl.RecordChange(ChangeEvent{Key: "test2", Operation: "put", Timestamp: time.Now()})
@@ -591,8 +620,8 @@ func TestRecordChange_WriteError(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
 	require.NoError(t, err)
 
-	// Close file to cause write error
-	cl.file.Close()
+	// Close the file to cause a write error
+	breakFile(t, cl)
 
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	assert.Error(t, err)
@@ -607,8 +636,8 @@ func TestRecordChange_SyncError(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
 	require.NoError(t, err)
 
-	// Close the file to trigger sync error
-	cl.file.Close()
+	// Close the file to cause a sync error
+	breakFile(t, cl)
 
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	assert.Error(t, err)
@@ -849,8 +878,7 @@ func TestRotate_CloseFailsRenameSucceeds(t *testing.T) {
 	require.NoError(t, err)
 
 	// Close the file manually to simulate close failure during rotate
-	originalFile := cl.file
-	originalFile.Close()
+	breakFile(t, cl)
 
 	cl.mutex.Lock()
 	err = cl.rotate()
@@ -1087,41 +1115,40 @@ func TestRotate_ReopenErrorAfterRename(t *testing.T) {
 
 // Test rewriteFile after file already truncated
 func TestRewriteFile_AfterTruncate(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		tmpDir := t.TempDir()
+		logPath := filepath.Join(tmpDir, "changes.jsonl")
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
-	defer cl.Close()
-
-	// Write initial events
-	for i := 0; i < 3; i++ {
-		err = cl.RecordChange(ChangeEvent{
-			Key:       fmt.Sprintf("key%d", i),
-			Operation: "put",
-			Timestamp: time.Now(),
-		})
+		cl, err := newJSONLChangeLog(logPath, 1024*1024, closeIdle)
 		require.NoError(t, err)
-	}
+		defer cl.Close()
 
-	// Manually truncate file first
-	cl.mutex.Lock()
-	err = cl.file.Truncate(0)
-	require.NoError(t, err)
-	_, err = cl.file.Seek(0, 0)
-	require.NoError(t, err)
+		// Write initial events
+		for i := 0; i < 3; i++ {
+			err = cl.RecordChange(ChangeEvent{
+				Key:       fmt.Sprintf("key%d", i),
+				Operation: "put",
+				Timestamp: time.Now(),
+			})
+			require.NoError(t, err)
+		}
 
-	// Now call rewriteFile - truncate should succeed even though file is already empty
-	events := []ChangeEvent{
-		{Key: "new1", Operation: "put", Timestamp: time.Now()},
-		{Key: "new2", Operation: "delete", Timestamp: time.Now()},
-	}
-	err = cl.rewriteFile(events)
-	cl.mutex.Unlock()
-	require.NoError(t, err)
+		// Manually truncate file first
+		require.NoError(t, os.Truncate(logPath, 0))
 
-	// Verify
-	readEvents, err := cl.GetUnprocessed("test")
-	require.NoError(t, err)
-	assert.Len(t, readEvents, 2)
+		// Now call rewriteFile - truncate should succeed even though file is already empty
+		events := []ChangeEvent{
+			{Key: "new1", Operation: "put", Timestamp: time.Now()},
+			{Key: "new2", Operation: "delete", Timestamp: time.Now()},
+		}
+		cl.mutex.Lock()
+		err = cl.rewriteFile(events)
+		cl.mutex.Unlock()
+		require.NoError(t, err)
+
+		// Verify
+		readEvents, err := cl.GetUnprocessed("test")
+		require.NoError(t, err)
+		assert.Len(t, readEvents, 2)
+	})
 }
