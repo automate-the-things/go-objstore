@@ -48,7 +48,7 @@ func addProtoFile(set *descriptorpb.FileDescriptorSet, seen map[string]bool, f p
 	}
 	seen[f.Path()] = true
 	if f.IsPlaceholder() {
-		return fmt.Errorf("the generated code has no descriptor of %s", f.Path())
+		return fmt.Errorf("%w of %s", errNoDescriptor, f.Path())
 	}
 	for i := range f.Imports().Len() {
 		if err := addProtoFile(set, seen, f.Imports().Get(i).FileDescriptor); err != nil {

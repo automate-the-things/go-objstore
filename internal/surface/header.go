@@ -78,7 +78,7 @@ func cHeader(ctx context.Context, root string) (_ string, err error) {
 		return "", err
 	}
 	if len(bytes.TrimSpace(files)) == 0 {
-		return "", fmt.Errorf("%s has no cgo file", cLibraryDir)
+		return "", fmt.Errorf("%s %w", cLibraryDir, errNoCgoFile)
 	}
 	dir, err := os.MkdirTemp("", "c-header-")
 	if err != nil {
@@ -109,7 +109,7 @@ func CHeader(header string) ([]string, error) {
 	preamble, rest, okPrologue := strings.Cut(rest, headerPrologue)
 	_, exports, okExports := strings.Cut(rest, headerExports)
 	if !okPreamble || !okPrologue || !okExports {
-		return nil, errors.New("the header does not have the sections cgo writes")
+		return nil, errHeaderSections
 	}
 	var lines []string
 	for line := range strings.Lines(preamble) {
@@ -121,7 +121,7 @@ func CHeader(header string) ([]string, error) {
 		case m != nil:
 			lines = append(lines, m[1]+" include")
 		default:
-			return nil, fmt.Errorf("the header's preamble has a declaration that cannot be listed: %s", line)
+			return nil, fmt.Errorf("the header's preamble %w: %s", errHeaderLine, line)
 		}
 	}
 	functions := 0
@@ -143,11 +143,11 @@ func CHeader(header string) ([]string, error) {
 			lines = append(lines, fmt.Sprintf("%s function %s (%s)", m[2], strings.TrimSpace(m[1]),
 				strings.Join(arguments, ", ")))
 		default:
-			return nil, fmt.Errorf("the header has a declaration that cannot be listed: %s", line)
+			return nil, fmt.Errorf("the header %w: %s", errHeaderLine, line)
 		}
 	}
 	if functions == 0 {
-		return nil, errors.New("the header declares no function")
+		return nil, errHeaderFunctions
 	}
 	slices.Sort(lines)
 	return lines, nil

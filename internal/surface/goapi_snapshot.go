@@ -130,7 +130,7 @@ func workspaceOf(root string) (workspace []byte, patterns []string, err error) {
 	}
 	version := goLine.Find(mod)
 	if version == nil {
-		return nil, nil, fmt.Errorf("%s: go.mod has no go line", root)
+		return nil, nil, fmt.Errorf("%s: %w", root, errNoGoLine)
 	}
 	workspace = append(version, '\n')
 	for _, dir := range goModules {
@@ -159,7 +159,7 @@ func parseDeclarations(fset *token.FileSet, name string, src []byte) (*ast.File,
 // soft ones are left out: without function bodies, imports are unused.
 func loadErrors(pkgs []*packages.Package) error {
 	if len(pkgs) == 0 {
-		return errors.New("no Go packages")
+		return errNoPackages
 	}
 	var errs []error
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
@@ -333,7 +333,12 @@ func (s *snapshot) addMethods(symbol string, named *types.Named) {
 // its index path, passes an exported embedded field.
 func throughExportedField(t types.Type, index []int) bool {
 	for _, i := range index[:len(index)-1] {
-		f := deref(t).Underlying().(*types.Struct).Field(i)
+		outer, ok := deref(t).Underlying().(*types.Struct)
+		if !ok {
+			// Only a struct has embedded fields. The method is listed then.
+			return false
+		}
+		f := outer.Field(i)
 		if f.Exported() {
 			return true
 		}

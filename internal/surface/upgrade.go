@@ -62,8 +62,8 @@ func CheckUpgradeData(fsys fs.FS) error {
 		}
 		dir := path.Join(UpgradeDir, release)
 		if entries, err := fs.ReadDir(fsys, dir); err != nil || len(entries) == 0 {
-			return fmt.Errorf("version %s must read the data of release %s, and %s has none: "+
-				"run `make upgrade-data FROM=<tag of %s>` and commit it", version, release, dir, release)
+			return fmt.Errorf("version %s must read the data of release %s, and %s %w: "+
+				"run `make upgrade-data FROM=<tag of %s>` and commit it", version, release, dir, errNoUpgradeData, release)
 		}
 		return nil
 	}
