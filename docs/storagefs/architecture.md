@@ -1,13 +1,13 @@
 # StorageFS: Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 StorageFS (`pkg/storagefs`) puts a filesystem API, shaped like Go's `os` package, on any `common.Storage`. Read the [known gaps](engineering.md#known-gaps) before you use it in place of `os`.
 
 ## Shape
 
-`storagefs.New(storage)` returns a `StorageFS`. It has the filesystem calls (`Create`, `Open`, `OpenFile`, `Mkdir`, `MkdirAll`, `Remove`, `RemoveAll`, `Rename`, `Stat`, `Chmod`, `Chtimes`, `Chown`); opening returns a `File` with the calls of an `os.File`. The contract is in [engineering.md](engineering.md).
+`storagefs.New(storage)` returns a `StorageFS`. It has the filesystem calls (`Create`, `Open`, `OpenFile`, `Mkdir`, `MkdirAll`, `Remove`, `RemoveAll`, `Rename`, `Stat`, `Chmod`, `Chtimes`, `Chown`, `Name`); opening returns a `File` with the calls of an `os.File`. The contract is in [engineering.md](engineering.md).
 
 `Open` returns `storagefs.File`, so `StorageFS` does not satisfy the standard `fs.FS` interface.
 
@@ -20,6 +20,8 @@ Object storage is flat. StorageFS builds the hierarchy from three kinds of key:
 | `<path>` | The content of a file |
 | `<path>/.dir` | An empty marker for a directory |
 | `.meta/<path>` | JSON with the name, size, mode, modification time and directory flag |
+
+On the `local` backend this layout does not work for files inside a directory made with `Mkdir`: see [Known gaps](engineering.md#known-gaps).
 
 There is no root prefix: two StorageFS instances over one backend see the same files.
 
