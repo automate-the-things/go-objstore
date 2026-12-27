@@ -206,6 +206,90 @@ func TestArchive_AtRestEntriesAreTheDestinations(t *testing.T) {
 // the metadata of an object, the key ID of an encrypted one and the content
 // headers among it, so nothing is copied to it. It still takes an object without
 // any.
+// noKeyFactory answers as a key store that does not have the key.
+type noKeyFactory struct{ mockEncrypterFactory }
+
+func (noKeyFactory) GetEncrypter(string) (common.Encrypter, error) {
+	return nil, common.ErrKeyNotFound
+}
+func (noKeyFactory) DefaultKeyID() string { return "" }
+func (noKeyFactory) Close() error         { return nil }
+
+// TestArchive_AtRestKeyNotAvailable: an object another Local encrypted at rest is
+// not archived by a store that cannot decrypt it, since the copy would hold the
+// encrypted bytes and not the ID of their key. The source stays.
+func TestArchive_AtRestKeyNotAvailable(t *testing.T) {
+	const key = "logs/a"
+	onlySecond := &mockEncrypterFactory{defaultKeyID: "second", encrypters: map[string]common.Encrypter{
+		"second": &mockEncrypter{keyID: "second", algorithm: "TEST"},
+	}}
+	otherKey := &mockEncrypterFactory{defaultKeyID: "second", encrypters: map[string]common.Encrypter{
+		"first": &mockEncrypter{keyID: "second", algorithm: "TEST"},
+	}}
+	for name, factory := range map[string]common.EncrypterFactory{
+		"no factory":                       nil,
+		"key store without the key":        noKeyFactory{},
+		"factory without the key":          onlySecond,
+		"factory answers with another key": otherKey,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stores := openStores(t, t.TempDir(), 2)
+			writer, l := stores[0], stores[1]
+			writer.SetAtRestEncrypterFactory(rotatedFactory("first"))
+			if factory != nil {
+				l.SetAtRestEncrypterFactory(factory)
+			}
+			putOldObject(t, writer, key)
+			destination := &metadataStore{}
+
+			if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); !errors.Is(err, errAtRestKey) || revisionGone(err) {
+				t.Errorf("ArchiveIfUnmodified = %v, want errAtRestKey", err)
+			}
+			if err := l.Archive(key, destination); !errors.Is(err, errAtRestKey) {
+				t.Errorf("Archive = %v, want errAtRestKey", err)
+			}
+			mustAddPolicy(t, l, archivePolicy(destination))
+			l.processLifecycle(t.Context())
+
+			requireSource(t, l, key, true)
+			wantContent(t, writer, key, "old")
+			if len(destination.puts) != 0 {
+				t.Errorf("Put for %v, want no copy", destination.puts)
+			}
+		})
+	}
+}
+
+// TestArchive_AtRestKeyOfTheObject: the object is decrypted with the key it
+// was written with, also when the store now encrypts with another.
+func TestArchive_AtRestKeyOfTheObject(t *testing.T) {
+	const key = "logs/a"
+	for name, archive := range map[string]func(l *Local, seen time.Time, destination common.Archiver) error{
+		"ArchiveIfUnmodified": func(l *Local, seen time.Time, destination common.Archiver) error {
+			return l.ArchiveIfUnmodified(t.Context(), key, seen, destination)
+		},
+		"Archive": func(l *Local, _ time.Time, destination common.Archiver) error {
+			return l.Archive(key, destination)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stores := openStores(t, t.TempDir(), 2)
+			writer, l := stores[0], stores[1]
+			writer.SetAtRestEncrypterFactory(rotatedFactory("first"))
+			l.SetAtRestEncrypterFactory(rotatedFactory("second"))
+			putOldObject(t, writer, key)
+			destination := &metadataStore{}
+
+			if err := archive(l, ageOf(t, l, key), destination); err != nil {
+				t.Fatal(err)
+			}
+			if len(destination.puts) != 1 || destination.bodies[destination.puts[0]] != "old" {
+				t.Errorf("the destination holds %q, want the decrypted object", destination.bodies)
+			}
+		})
+	}
+}
+
 func TestArchive_DestinationWithoutMetadataCalls(t *testing.T) {
 	const encrypted, tagged, typed, encoded, plain = "logs/a", "logs/b", "logs/c", "logs/d", "logs/e"
 	noCalls, noReturn := &archiveStore{}, &putWithoutMetadataBack{}

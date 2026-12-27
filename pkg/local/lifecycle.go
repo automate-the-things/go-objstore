@@ -533,6 +533,10 @@ const (
 	// atRestPrefix starts the custom entries that describe how this store
 	// encrypts its files. They say nothing about the bytes a reader gets.
 	atRestPrefix = "at_rest_encryption_"
+	// atRestAlgorithm and atRestKeyID name the algorithm and the key a file is
+	// encrypted with.
+	atRestAlgorithm = atRestPrefix + "algorithm"
+	atRestKeyID     = atRestPrefix + "key_id"
 	// encryptionPrefix starts the custom entries of common.NewEncryptedStorage,
 	// which finds them by their exact names.
 	encryptionPrefix = "encryption_"
@@ -611,7 +615,9 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // removes the object only when both have the same SHA-256 and the destination
 // still has the content type, the content encoding and the custom metadata. A
 // destination that cannot store metadata and give it back takes only objects
-// without any, since the source is the last place that has it. It returns an error that wraps
+// without any, since the source is the last place that has it. An object
+// encrypted at rest with a key this store does not have is not copied, since its
+// file is not its content. It returns an error that wraps
 // common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
 // destination cannot be read back or is this store, or the platform has no
@@ -770,8 +776,13 @@ func (l *Local) lockRevision(ctx context.Context, key string) (release func(), e
 	}, nil
 }
 
+// errAtRestKey reports an object that is encrypted at rest with a key this
+// store does not have. Its file is not its content, so nothing is archived.
+var errAtRestKey = errors.New("the at-rest encryption key of the object is not available")
+
 // openRevision opens the data file of key if it is still the revision last
-// modified at judged, and returns the metadata that revision is archived with.
+// modified at judged, and returns the metadata of that revision, with the
+// at-rest entries that tell how to read the file.
 func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) (*os.File, *common.Metadata, error) {
 	release, err := l.lockRevision(ctx, key)
 	if err != nil {
@@ -800,7 +811,7 @@ func (l *Local) openRevision(ctx context.Context, key string, judged time.Time) 
 	if err != nil {
 		return nil, nil, err
 	}
-	return file, archivedMetadata(metadata), nil
+	return file, metadata, nil
 }
 
 // keptOpen is a file that its reader cannot close: Close does nothing, and
@@ -812,16 +823,20 @@ func (keptOpen) Close() error { return nil }
 
 // copyRevision sends the open file and its metadata to destination under name,
 // reads the copy back and compares the SHA-256 of both and the metadata.
+// metadata is that of the source: the file is read with the key it records, and
+// the entries about that key do not go to the destination.
 // Its errors name the object by its key. It leaves the file open.
 func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
+	recorded := metadata
+	metadata = archivedMetadata(recorded)
 	if hasMetadata(metadata) && (!writes || !reads) {
 		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
 			errArchiveMetadata, key, destination)
 	}
 
-	reader, err := l.objectReader(ctx, key, keptOpen{file})
+	reader, err := l.revisionReader(ctx, key, keptOpen{file}, recorded)
 	if err != nil {
 		return err
 	}
