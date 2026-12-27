@@ -3,11 +3,15 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
 func TestCheckPoliciesPrefix(t *testing.T) {
@@ -48,6 +52,99 @@ func TestCheckPoliciesPrefix(t *testing.T) {
 		}
 		if !errors.Is(err, ErrPolicyConflict) {
 			t.Errorf("%s: %v, want ErrPolicyConflict", tt.name, err)
+		}
+	}
+}
+
+// localPolicies lists the policies of a local backend.
+type localPolicies struct{ common.LifecycleManager }
+
+func (l localPolicies) Policies(context.Context) ([]Policy, error) {
+	listed, err := l.GetPolicies()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Policy, 0, len(listed))
+	for _, p := range listed {
+		out = append(out, Policy{ID: p.ID, Prefix: p.Prefix, Action: p.Action})
+	}
+	return out, nil
+}
+
+// localWithPolicy returns a local backend with one delete policy on prefix.
+func localWithPolicy(t *testing.T, prefix string) common.Storage {
+	t.Helper()
+	b := local.New()
+	if err := b.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.AddPolicy(common.LifecyclePolicy{ID: "p1", Prefix: prefix, Retention: time.Hour, Action: ActionDelete}); err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// The local backend cleans a name, so a repository at "./hosts/a" is stored
+// below "hosts/a/", where the policy deletes it.
+func TestCheckPoliciesRefusesUncleanRepository(t *testing.T) {
+	t.Parallel()
+	b := localWithPolicy(t, "hosts/a/")
+	if err := b.Put("./hosts/a/config", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := b.List("hosts/a/")
+	if err != nil || !slices.Equal(keys, []string{"hosts/a/config"}) {
+		t.Fatalf("listed %q, %v, want the cleaned name", keys, err)
+	}
+	tests := []struct{ repo, clean string }{
+		{"./hosts/a", "hosts/a"},
+		{"hosts/./a", "hosts/a"},
+		{"hosts//a", "hosts/a"},
+		{"hosts/b/../a", "hosts/a"},
+		{"/hosts/a", "hosts/a"},
+		{"hosts/a//", "hosts/a/"},
+		{".", ""},
+		{"/", ""},
+	}
+	for _, tt := range tests {
+		err := CheckPolicies(context.Background(), localPolicies{b}, tt.repo)
+		if !errors.Is(err, ErrInvalidName) {
+			t.Errorf("%q: %v, want ErrInvalidName", tt.repo, err)
+			continue
+		}
+		if want := fmt.Sprintf("use %q", tt.clean); !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, want it to name the clean form: %s", tt.repo, err, want)
+		}
+	}
+	for _, repo := range []string{"hosts/a", "hosts/a/", ""} {
+		if err := CheckPolicies(context.Background(), localPolicies{b}, repo); !errors.Is(err, ErrPolicyConflict) {
+			t.Errorf("%q: %v, want ErrPolicyConflict", repo, err)
+		}
+	}
+}
+
+// A policy prefix is compared as written and in its clean form.
+func TestCheckPoliciesUncleanPolicy(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		prefix string
+		want   bool // in conflict
+	}{
+		{"./hosts/a/", true},
+		{"hosts//a", true},
+		{"/hosts/", true},
+		{"hosts/b/../a/", true},
+		{"hosts/.", true},
+		{"./hosts/b/", false},
+		{"/logs//", false},
+	}
+	for _, tt := range tests {
+		err := CheckPolicies(context.Background(), localPolicies{localWithPolicy(t, tt.prefix)}, "hosts/a")
+		if tt.want && !errors.Is(err, ErrPolicyConflict) {
+			t.Errorf("%q: %v, want ErrPolicyConflict", tt.prefix, err)
+		}
+		if !tt.want && err != nil {
+			t.Errorf("%q: %v, want no conflict", tt.prefix, err)
 		}
 	}
 }
