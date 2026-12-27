@@ -107,17 +107,17 @@ The Unix client also has these limits:
 
 ## Limits
 
-The server limits the size of one request:
+The server limits the size of one request. A deployment can change two of the limits: `grpc.max_recv_msg_size` for gRPC and `quic.max_body_size` for QUIC. The table gives their defaults:
 
 | Transport | Limit | Largest object |
 |---|---|---|
 | REST | 100 MiB body | 100 MiB |
-| gRPC | 32 MiB message | just under 32 MiB |
-| QUIC | 100 MiB body | 100 MiB |
+| gRPC | `grpc.max_recv_msg_size`, 32 MiB by default | just under the limit |
+| QUIC | `quic.max_body_size`, 100 MiB by default | the same as the limit |
 | MCP | 100 MiB body, base64 data | about 75 MiB |
 | Unix | 10 MiB line, base64 data | about 7.5 MiB |
 
-Check the size before a `put` over QUIC. The server stores only the first 100 MiB of a larger object, and the call still succeeds.
+Check the size before a `put` over QUIC. The server stores a larger object cut off at `quic.max_body_size`, and the call still succeeds.
 
 The client sets no time limit on a call, except that a QUIC connection closes after 30 seconds without traffic. Use `tokio::time::timeout` to set one. After a timeout on a `UnixClient`, call `close()`: the late answer otherwise makes the next call fail with `InvalidResponse`.
 
@@ -228,9 +228,11 @@ client.archive(
 |---|---|
 | `local` | `path` |
 | `glacier` | `vaultName`, `region` |
-| `azurearchive` | `accountName`, `containerName` |
+| `azurearchive` | `accountName`, `containerName`, `accountKey` |
 
-The server refuses a `local` destination unless `archive.allow_client_local_destinations` is true, so the example above needs that setting. It refuses credentials in settings, in archive and replication calls. `glacier` and `azurearchive` need a server built with that backend's tag.
+The server refuses a `local` destination unless `archive.allow_client_local_destinations` is true, so the example above needs that setting. `glacier` and `azurearchive` need a server built with that backend's tag.
+
+`azurearchive` needs the storage account key in `accountKey`; without it the archive call fails. The key travels in the request, so send it only over TLS. The server uses it for that call and does not store it. `glacier` takes no credentials in settings: the server uses its own AWS credentials.
 
 ### Replication
 
