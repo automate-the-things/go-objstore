@@ -196,7 +196,7 @@ grpc_client = ObjectStoreClient(
 
 #### Timeouts and retries
 
-`timeout` is in seconds and defaults to 30. Over gRPC it covers the whole call, including every chunk of `get_stream`, so raise it for large objects. Over REST and MCP it limits the connection and each wait for data, not the whole transfer. REST and MCP calls make up to three attempts, one second and then two seconds apart, on any error. A call that cannot succeed, such as `get` of a missing key, therefore raises only after about three seconds. REST `get_stream` is not retried, and gRPC and Unix socket calls are not retried. A retried REST `put_stream` does not rewind the file, so it can store an object without its first part. A retried REST or MCP `put` of a file can store an empty object for the same reason. MCP `put_stream` reads the file once and is not affected. For a file that must be complete, compare the stored size, or pass bytes. `max_retries` is accepted but has no effect, and `verify_ssl` applies only to the QUIC class: REST and MCP always verify certificates.
+`timeout` is in seconds and defaults to 30. Over gRPC it covers the whole call, including every chunk of `get_stream`, so raise it for large objects. Over REST and MCP it limits the connection and each wait for data, not the whole transfer. Over the Unix socket it limits the connection, the send and each wait for data. REST and MCP calls make up to three attempts, one second and then two seconds apart, on any error. A call that cannot succeed, such as `get` of a missing key, therefore raises only after about three seconds. REST `get_stream` is not retried, and gRPC and Unix socket calls are not retried. A retried REST `put_stream` does not rewind the file, so it can store an object without its first part. A retried REST or MCP `put` of a file can store an empty object for the same reason. MCP `put_stream` reads the file once and is not affected. For a file that must be complete, compare the stored size, or pass bytes. `max_retries` is accepted but has no effect, and `verify_ssl` applies only to the QUIC class: REST and MCP always verify certificates.
 
 #### Working with Large Files
 
@@ -489,7 +489,7 @@ print(f"Synced: {result.synced}")
 print(f"Deleted: {result.deleted}")
 print(f"Failed: {result.failed}")
 print(f"Bytes: {result.bytes_total}")
-print(f"Duration: {result.duration_ms}ms")  # set over gRPC
+print(f"Duration: {result.duration_ms}ms")
 ```
 
 #### Get Replication Status
@@ -502,9 +502,11 @@ print(f"Total objects synced: {status.total_objects_synced}")
 print(f"Total objects deleted: {status.total_objects_deleted}")
 print(f"Total bytes synced: {status.total_bytes_synced}")
 print(f"Total errors: {status.total_errors}")
-print(f"Average duration: {status.average_sync_duration_ms}ms")  # set over gRPC
+print(f"Average duration: {status.average_sync_duration_ms}ms")
 print(f"Sync count: {status.sync_count}")
 ```
+
+The Unix client does not return every number. `deleted` and `duration_ms` of a trigger result are always 0, and so are `total_objects_deleted`, `total_bytes_synced`, `average_sync_duration_ms` and `sync_count` of a status.
 
 #### Remove a Replication Policy
 
@@ -520,14 +522,14 @@ print(f"Removed: {response.success}")
 One class for every transport: `ObjectStoreClient(protocol=Protocol.REST, base_url=None, host=None, port=None, api_version="v1", timeout=30, max_retries=3, verify_ssl=True, socket_path=None, token=None, headers=None, tenant_id=None)`.
 
 **Core Methods:**
-- `put(key, data, metadata=None)` - Upload object
-- `get(key)` - Download object
+- `put(key, data, metadata=None)` - Upload object from bytes or a binary file; over gRPC, bytes only
+- `get(key)` - Download object; over MCP the returned `Metadata` is always empty, and over the Unix socket it has no size or ETag
 - `get_stream(key)` - Iterate over the object in chunks
 - `put_stream(key, data, metadata=None)` - Upload from bytes or a binary file
 - `delete(key)` - Delete object
 - `list(prefix='', delimiter='', max_results=100, continue_from=None)` - List objects
 - `exists(key)` - Check existence
-- `get_metadata(key)` - Get metadata
+- `get_metadata(key)` - Get metadata; over the Unix socket without size and ETag
 - `update_metadata(key, metadata)` - Update metadata
 - `health()` - Health check
 - `close()` - Close the connection; leaving the `with` block does this
@@ -583,10 +585,12 @@ Import these from `objstore.exceptions`. `ConnectionError` and `TimeoutError` ar
 - `AuthenticationError` - Authentication failed (401)
 - `AuthorizationError` - Access denied (403)
 - `AlreadyExistsError` - Already exists (409)
-- `RateLimitError` - Rate limit exceeded (429)
+- `RateLimitError` - Rate limit exceeded (429); over gRPC also a message over a size limit
 - `ValidationError` - Validation error (400)
 - `ServerError` - Server error (5xx)
 - `TimeoutError` - Request timeout
+
+The numbers are HTTP status codes; gRPC status codes and JSON-RPC error codes map to the same classes. When a REST or MCP response stops in the middle of the body, a timeout raises `ConnectionError`, and a broken connection can raise `requests.exceptions.ChunkedEncodingError`, which is not an `ObjectStoreError`.
 
 ## Development
 
@@ -594,12 +598,14 @@ Run from `api/sdks/python`. `make test` and `make integration-test` need Docker.
 
 | Target | Action |
 |---|---|
-| `make install` | Install the package in editable mode |
+| `make install` | Install the package in editable mode, without the test and lint tools |
 | `make generate-proto` | Regenerate the gRPC code from the proto file |
 | `make test` | Unit tests |
 | `make integration-test` | Tests against a server built from this repository |
-| `make coverage` | Coverage report over all of `tests/`, run on the host without Docker |
-| `make lint`, `make format` | Check and format the code |
+| `make coverage` | Coverage report over all of `tests/`, run on the host without Docker; the integration tests in it need a running server |
+| `make lint`, `make format` | Check and format the code on the host |
+
+`make coverage`, `make lint` and `make format` need the tools from `pip install -r requirements-dev.txt`.
 
 The integration tests read `OBJSTORE_REST_URL` (default `http://localhost:8080`), `OBJSTORE_GRPC_HOST` (`localhost`), `OBJSTORE_GRPC_PORT` (`50051`) and `OBJSTORE_QUIC_URL` (`https://localhost:4433`). The client itself reads no `OBJSTORE_*` variable.
 
