@@ -230,6 +230,13 @@ func TestRewriteFile_ReopenFailureRecovers(t *testing.T) {
 	require.Len(t, events, 2)
 }
 
+// isBackup tells whether the file is a rotated changes.jsonl, and not the log
+// itself or its lock file.
+func isBackup(name string) bool {
+	ok, err := filepath.Match("changes.jsonl.[0-9]*", name)
+	return err == nil && ok
+}
+
 // Test rotate with successful timestamp backup
 func TestRotate_SuccessfulBackup(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -263,7 +270,7 @@ func TestRotate_SuccessfulBackup(t *testing.T) {
 
 	foundBackup := false
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			foundBackup = true
 			// Verify filename format includes timestamp
 			assert.Contains(t, file.Name(), "changes.jsonl.")
@@ -350,7 +357,7 @@ func TestRotate_NewFileCreationFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get backup path that will be created
-	backupPattern := filepath.Join(tmpDir, "changes.jsonl.*")
+	backupPattern := filepath.Join(tmpDir, "changes.jsonl.[0-9]*")
 
 	// Rotate once successfully
 	cl.mutex.Lock()
@@ -416,7 +423,7 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 
 	backupCount := 0
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupCount++
 		}
 	}
@@ -441,7 +448,7 @@ func TestMarkProcessed_SeekError(t *testing.T) {
 
 	err = cl.MarkProcessed("test", "policy1")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "seek")
+	assert.ErrorIs(t, err, os.ErrClosed)
 }
 
 // Test MarkProcessed with a line that cannot be read
@@ -523,7 +530,7 @@ func TestGetUnprocessed_SeekError(t *testing.T) {
 
 	_, err = cl.GetUnprocessed("policy1")
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "seek")
+	assert.ErrorIs(t, err, os.ErrClosed)
 }
 
 // Test GetUnprocessed with invalid JSON (must not hide the lost change)
@@ -589,7 +596,7 @@ func TestRecordChange_WriteError(t *testing.T) {
 
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "write")
+	assert.ErrorIs(t, err, os.ErrClosed)
 }
 
 // Test RecordChange sync error
@@ -665,7 +672,7 @@ func TestRotate_PublicMethod(t *testing.T) {
 
 	backupFound := false
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupFound = true
 			break
 		}
@@ -980,7 +987,7 @@ func TestRecordChange_RotationAtExactSize(t *testing.T) {
 
 	backupCount := 0
 	for _, file := range files {
-		if file.Name() != "changes.jsonl" && !file.IsDir() {
+		if isBackup(file.Name()) {
 			backupCount++
 		}
 	}
