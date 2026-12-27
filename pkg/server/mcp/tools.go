@@ -253,8 +253,8 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 		},
 	}
 
-	r.tools["objstore_add_policy"] = Tool{
-		Name:        "objstore_add_policy",
+	r.tools[toolAddPolicy] = Tool{
+		Name:        toolAddPolicy,
 		Description: "Add a lifecycle policy for automatic object management. Policies can delete or archive objects after a retention period.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -289,8 +289,8 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 		},
 	}
 
-	r.tools["objstore_remove_policy"] = Tool{
-		Name:        "objstore_remove_policy",
+	r.tools[toolRemovePolicy] = Tool{
+		Name:        toolRemovePolicy,
 		Description: "Remove an existing lifecycle policy by its ID. This stops the policy from being applied to objects.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -304,8 +304,8 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 		},
 	}
 
-	r.tools["objstore_get_policies"] = Tool{
-		Name:        "objstore_get_policies",
+	r.tools[toolGetPolicies] = Tool{
+		Name:        toolGetPolicies,
 		Description: "List all lifecycle policies with optional prefix filtering. Returns all configured policies and their settings.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -318,8 +318,8 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 		},
 	}
 
-	r.tools["objstore_apply_policies"] = Tool{
-		Name:        "objstore_apply_policies",
+	r.tools[toolApplyPolicies] = Tool{
+		Name:        toolApplyPolicies,
 		Description: "Apply all lifecycle policies immediately. Executes deletion or archival actions based on configured retention periods.",
 		InputSchema: map[string]any{
 			schemaType:       schemaObject,
@@ -389,13 +389,13 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 		return e.executeHealth(ctx, args)
 	case "objstore_archive":
 		return e.executeArchive(ctx, args)
-	case "objstore_add_policy":
+	case toolAddPolicy:
 		return e.executeAddPolicy(ctx, args)
-	case "objstore_remove_policy":
+	case toolRemovePolicy:
 		return e.executeRemovePolicy(ctx, args)
-	case "objstore_get_policies":
+	case toolGetPolicies:
 		return e.executeGetPolicies(ctx, args)
-	case "objstore_apply_policies":
+	case toolApplyPolicies:
 		return e.executeApplyPolicies(ctx, args)
 	case "objstore_add_replication_policy":
 		return e.executeAddReplicationPolicy(ctx, args)
@@ -959,20 +959,6 @@ func requiredStringArg(args map[string]any, name string) (string, error) {
 		return "", ErrMissingParameter
 	}
 	return value, err
-}
-
-// boolArg returns the boolean argument name, and false when it is absent. A
-// present argument of another type, null too, is refused.
-func boolArg(args map[string]any, name string) (bool, error) {
-	raw, ok := args[name]
-	if !ok {
-		return false, nil
-	}
-	value, ok := raw.(bool)
-	if !ok {
-		return false, fmt.Errorf("%w: %s must be true or false", ErrInvalidParameter, name)
-	}
-	return value, nil
 }
 
 // objectArg returns the object argument name, and nil when it is absent. A

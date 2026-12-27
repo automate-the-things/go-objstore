@@ -41,6 +41,12 @@ const (
 
 	// methodToolsCall is the JSON-RPC method name for invoking an MCP tool.
 	methodToolsCall = "tools/call"
+
+	// The lifecycle policy tools.
+	toolAddPolicy     = "objstore_add_policy"
+	toolRemovePolicy  = "objstore_remove_policy"
+	toolGetPolicies   = "objstore_get_policies"
+	toolApplyPolicies = "objstore_apply_policies"
 )
 
 // JSON Schema field keys and values used when building MCP tool definitions
@@ -241,6 +247,38 @@ func (h *RPCHandler) handleToolsList(ctx context.Context) (any, error) {
 	}, nil
 }
 
+// toolArguments are the arguments of a tools/call request. values keeps only
+// the last value of a repeated name, so bucketErr holds what the raw objects
+// say about a bucket.
+type toolArguments struct {
+	values    map[string]any
+	bucketErr error
+}
+
+// UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for each
+// entry of a repeated arguments name, and the entries are merged.
+func (a *toolArguments) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &a.values); err != nil {
+		return err
+	}
+	// Null arguments are absent arguments.
+	if a.values != nil && a.bucketErr == nil {
+		a.bucketErr = servererrors.RefusePolicyBucket(data)
+	}
+	return nil
+}
+
+// refusePolicyBucket returns an error when tool is a lifecycle policy tool and
+// the arguments name a bucket, or name one more than once.
+func (a *toolArguments) refusePolicyBucket(tool string) error {
+	switch tool {
+	case toolAddPolicy, toolRemovePolicy, toolGetPolicies, toolApplyPolicies:
+		return a.bucketErr
+	default:
+		return nil
+	}
+}
+
 // handleToolsCall handles the tools/call request
 func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessage) (any, error) {
 	if params == nil {
@@ -251,8 +289,8 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 	}
 
 	var callParams struct {
-		Name      string         `json:"name"`
-		Arguments map[string]any `json:"arguments"`
+		Name      string        `json:"name"`
+		Arguments toolArguments `json:"arguments"`
 	}
 
 	if err := json.Unmarshal(*params, &callParams); err != nil {
@@ -262,7 +300,11 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 		}
 	}
 
-	result, err := h.server.CallTool(ctx, callParams.Name, callParams.Arguments)
+	var result string
+	err := callParams.Arguments.refusePolicyBucket(callParams.Name)
+	if err == nil {
+		result, err = h.server.CallTool(ctx, callParams.Name, callParams.Arguments.values)
+	}
 	if err != nil {
 		// Map backend errors through the shared taxonomy so not-found and
 		// permission errors surface with their proper JSON-RPC codes.
