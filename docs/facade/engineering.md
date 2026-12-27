@@ -118,7 +118,7 @@ Backend `Settings` keys per type: [Storage backends](../backends/user.md#setting
 | Field | Default |
 |---|---|
 | `PolicyFilePath` | `.replication-policies.json` in the working directory. Give each backend its own file: two managers on one file overwrite each other's policies. |
-| `Interval` | 5 minutes, also for 0. A negative value panics when the sync loop starts. |
+| `Interval` | 5 minutes, also for 0 and for a negative value. |
 | `Logger`, `AuditLog` | No-op |
 | `CredentialProvider` | None: `s3` and `gcs` use the default credential chain of the provider. `azure` has no such chain: a policy that names it needs a `replication.CredentialProvider` that supplies the account key. |
 | `AllowClientLocalBackends` | `false`: a policy whose source or destination takes a filesystem path, such as `local`, fails with `replication.ErrClientLocalBackend` |
