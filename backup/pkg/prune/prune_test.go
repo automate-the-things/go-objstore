@@ -1260,6 +1260,93 @@ func TestGoodCopyNeverListed(t *testing.T) {
 	}
 }
 
+// TestEveryCopyMissing loses both packs of a chunk that a snapshot needs, and the
+// only pack of another. Prune reports the error and changes no index, but it marks
+// the missing packs, so the next backup stores the chunks again and the older
+// snapshot restores.
+func TestEveryCopyMissing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small, "d": fileA}
+	fx := newFixture(t)
+	ix1, ix2, packs1, packs2 := fx.twoCopies(t, small)
+	id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+	missing := fx.packsOf(t, fx.chunksOf(t, id))
+	missing[packs1[0]], missing[packs2[0]] = true, true
+	if len(missing) < 3 {
+		t.Fatalf("%d packs, want one with a single copy too", len(missing))
+	}
+	fx.lose(t, missing)
+	before := contents(fx.mem)
+	opts := Options{Now: func() time.Time { return mark }, DryRun: true}
+	if _, err := fx.pr.Run(ctx, Policy{Last: 1}, opts); err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	sameContents(t, before, contents(fx.mem))
+
+	opts.DryRun = false
+	fx.st.fail = failOn("put", "/marks/")
+	_, err := fx.pr.Run(ctx, Policy{Last: 1}, opts)
+	assertPruneError(t, err, ErrRepository, errDown)
+	fx.st.fail = nil
+	sameContents(t, before, contents(fx.mem))
+
+	// The second run finds the packs marked and writes no other mark.
+	for range 2 {
+		_, err = fx.pr.Run(ctx, Policy{Last: 1}, opts)
+		assertPruneError(t, err, ErrNoGoodCopy)
+		if marks, err := fx.r.ListMarks(ctx); err != nil || len(marks) != 1 {
+			t.Fatalf("%d marks, %v; want 1", len(marks), err)
+		}
+		if got, err := fx.r.Condemned(ctx); err != nil || !maps.Equal(got, missing) {
+			t.Fatalf("marked packs %v, %v; want the missing ones %v", got, err, missing)
+		}
+		ids, err := fx.r.ListIndexes(ctx)
+		if err != nil || !slices.Contains(ids, ix1) || !slices.Contains(ids, ix2) {
+			t.Fatalf("indexes %v, %v; want %s and %s kept", ids, err, ix1, ix2)
+		}
+		opts.Now = func() time.Time { return mark.Add(time.Minute) }
+	}
+
+	again := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), a)
+	fx.restored(t, id, a)
+	for i := range 4 {
+		fx.run(t, Policy{Last: 2}, sweep.Add(time.Duration(i)*2*DefaultGrace))
+		fx.restored(t, id, a)
+		fx.restored(t, again, a)
+	}
+	fx.verify(t, false)
+}
+
+// TestMarksOnlyMissing stops a run at a chunk without a good copy, while the
+// listing leaves out a pack that the store still returns. That pack is not
+// missing and gets no mark.
+func TestMarksOnlyMissing(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small, "d": fileA}
+	fx := newFixture(t)
+	_, _, packs1, packs2 := fx.twoCopies(t, small)
+	id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+	gone := map[seal.ID]bool{packs1[0]: true, packs2[0]: true}
+	fx.lose(t, gone)
+	fx.st.hide = map[string]bool{}
+	for p := range fx.packsOf(t, fx.chunksOf(t, id)) {
+		if !gone[p] {
+			fx.st.hide[fx.r.Layout().Name(repo.KindPack, p)] = true
+		}
+	}
+	if len(fx.st.hide) == 0 {
+		t.Fatal("no pack was hidden")
+	}
+	_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+	assertPruneError(t, err, ErrNoGoodCopy)
+	if got, err := fx.r.Condemned(context.Background()); err != nil || !maps.Equal(got, gone) {
+		t.Fatalf("marked packs %v, %v; want only the missing ones %v", got, err, gone)
+	}
+}
+
 func TestOnlyCopyDamaged(t *testing.T) {
 	t.Parallel()
 	a := map[string][]byte{"a": fileA}
