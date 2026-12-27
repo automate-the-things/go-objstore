@@ -1,6 +1,6 @@
 # Audit logging
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Audit logging is split across two packages so that importing a storage backend
@@ -21,18 +21,65 @@ never links the server-side stacks.
 | Policies | `POLICY_CHANGED` |
 
 `BUCKET_CREATED` is defined for applications that embed the library; nothing in
-go-objstore records it.
+go-objstore records it. `AUTH_SUCCESS` and `AUTH_FAILURE` are recorded by the
+REST server; the other servers record a refused request as an event with the
+result `FAILURE`.
+
+Each server records one event per request, except for health checks and, over
+HTTP, `/metrics` and `/ping`. The rate limiter of the REST, gRPC, QUIC and MCP
+HTTP servers runs first, so a request it refuses is not recorded. Over HTTP the
+result is `FAILURE` from status 400 up.
+
+The event type of that record comes from the HTTP method and path or the RPC
+name, so it is a coarse class: a `POST` is `OBJECT_CREATED`, also when it adds a
+lifecycle policy. The `action` field holds
+the HTTP method and path or the RPC name; for an MCP tool it is `tools/call`,
+without the name of the tool.
+
+Some requests have a second record. The REST and gRPC servers write one for a
+put, a delete, an archive and a replication policy change or trigger. The MCP
+HTTP server writes one for each JSON-RPC call, with an `action` that starts with
+`mcp-stdio`; a JSON-RPC error returned with status 200 is a `FAILURE` only there.
+
+Replication uses its own event types: `replication_success`,
+`replication_failed` and `replication_delete` from the engine, names that start
+with `replication_` from the REST server and with `REPLICATION_` from the gRPC
+server.
 
 An `AuditLogger` has `LogEvent`, `LogAuthFailure`, `LogAuthSuccess`,
 `LogObjectAccess`, `LogObjectMutation`, `LogPolicyChange`,
 `SetLevel` and `GetLevel`.
 
+## Settings
+
+The server binaries enable auditing with `audit.enabled`
+(`OBJSTORE_AUDIT_ENABLED`, `-audit`; default `true`). The records go to standard
+output as JSON, one per line, or to standard error when MCP runs in stdio mode.
+
+An application that embeds a server sets `EnableAudit` and `AuditLogger` in its
+options. `EnableAudit` is `true` by default for REST and gRPC and `false` for
+QUIC, MCP and Unix.
+
+`audit.NewAuditLogger` takes an `audit.Config`. A nil `Config` means
+`DefaultConfig()`:
+
+| Field | `DefaultConfig()` | Meaning |
+|---|---|---|
+| `Enabled` | `true` | `false` discards every event. This is also the zero value, so start from `DefaultConfig()`. |
+| `Format` | `FormatJSON` | `FormatJSON` or `FormatText`. Any other value gives JSON. |
+| `Level` | `adapters.InfoLevel` | Returned by `GetLevel`. It does not filter events. |
+| `Output` | `os.Stdout` | Any `io.Writer`; nil means standard output. |
+| `IncludeMetadata` | `true` | Writes the `Metadata` map of the event as the `metadata` field. |
+
+`LogEvent` of this logger always returns nil: an error of the `Output` writer is
+not reported.
+
 ## Backends
 
-A backend that supports auditing (`pkg/local`) imports `pkg/auditlog`
-only. It holds an `auditlog.AuditLogger`, defaulting to
-`auditlog.NewNoOpAuditLogger()`, and the consumer injects a real logger with
-`SetAuditLogger`:
+No backend records its own operations. `pkg/local` holds an
+`auditlog.AuditLogger` for replication and imports `pkg/auditlog` only. The
+default, set by `Configure`, is `auditlog.NewNoOpAuditLogger()`; the consumer
+injects a real logger with `SetAuditLogger` and reads it with `GetAuditLogger`:
 
 ```go
 import (
@@ -49,10 +96,12 @@ the mongo bson codec or ugorji.
 
 ## Servers and replication
 
-The REST, gRPC, QUIC, Unix and MCP servers, and `pkg/replication`, name the
-types through `pkg/auditlog` (`auditlog.AuditLogger`, `auditlog.EventObjectCreated`,
+The REST, gRPC, QUIC, Unix and MCP servers name the types through `pkg/auditlog`
+(`auditlog.AuditLogger`, `auditlog.EventObjectCreated`,
 `auditlog.ResultSuccess`, ...) and obtain the implementation and middleware from
-`pkg/audit`.
+`pkg/audit`. `pkg/replication` uses `pkg/auditlog` only: the caller passes the
+logger (`ReplicationConfig.AuditLog` on the facade), and nil means the no-op
+logger.
 
 ## Pinned by a test
 
