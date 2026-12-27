@@ -450,7 +450,7 @@ func (s *Server) CallTool(ctx context.Context, name string, args map[string]any)
 }
 
 // ListResources returns available resources
-func (s *Server) ListResources(ctx context.Context, cursor string) ([]Resource, error) {
+func (s *Server) ListResources(ctx context.Context, cursor string) ([]Resource, string, error) {
 	return s.resourceManager.ListResources(ctx, cursor)
 }
 

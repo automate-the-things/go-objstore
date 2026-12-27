@@ -172,7 +172,7 @@ func TestServer_ListResources(t *testing.T) {
 	storage.PutWithContext(context.Background(), "file1.txt", strings.NewReader("data1"))
 	storage.PutWithContext(context.Background(), "file2.txt", strings.NewReader("data2"))
 
-	resources, err := server.ListResources(context.Background(), "")
+	resources, _, err := server.ListResources(context.Background(), "")
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
@@ -303,7 +303,7 @@ func TestServer_WithResourcePrefix(t *testing.T) {
 	storage.PutWithContext(context.Background(), "other/file3.txt", strings.NewReader("data3"))
 
 	// List resources should only return those with the prefix
-	resources, err := server.ListResources(context.Background(), "")
+	resources, _, err := server.ListResources(context.Background(), "")
 	if err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}

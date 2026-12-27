@@ -54,8 +54,9 @@ func (m *ResourceManager) keyRef(key string) string {
 	return m.backend + ":" + key
 }
 
-// ListResources lists available resources
-func (m *ResourceManager) ListResources(ctx context.Context, cursor string) ([]Resource, error) {
+// ListResources lists one page of the available resources, starting at cursor.
+// The second result is the cursor of the next page, empty on the last page.
+func (m *ResourceManager) ListResources(ctx context.Context, cursor string) ([]Resource, string, error) {
 	// Use ListWithOptions for pagination support
 	opts := &common.ListOptions{
 		Prefix:       m.prefix,
@@ -65,7 +66,7 @@ func (m *ResourceManager) ListResources(ctx context.Context, cursor string) ([]R
 
 	result, err := objstore.ListWithOptions(ctx, m.keyRef(""), opts)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 
 	resources := make([]Resource, 0, len(result.Objects))
@@ -86,7 +87,12 @@ func (m *ResourceManager) ListResources(ctx context.Context, cursor string) ([]R
 		resources = append(resources, resource)
 	}
 
-	return resources, nil
+	nextCursor := ""
+	if result.Truncated {
+		nextCursor = result.NextToken
+	}
+
+	return resources, nextCursor, nil
 }
 
 // ReadResource reads a resource's content
