@@ -26,7 +26,11 @@ import (
 // TestUpgradeData fails when the upgrade test has no data of the previous
 // release, although the freeze requires it.
 func TestUpgradeData(t *testing.T) {
-	if err := CheckUpgradeData(os.DirFS("../..")); err != nil {
+	released := func(version string) (bool, error) { return ReleasedBefore("../..", version) }
+	if err := CheckUpgradeData(os.DirFS("../.."), released); err != nil {
+		t.Error(err)
+	}
+	if err := CheckUpgradeUnchanged("../.."); err != nil {
 		t.Error(err)
 	}
 }
@@ -48,6 +52,8 @@ func TestCheckUpgradeData(t *testing.T) {
 		{"frozen, data", "1.1.0", "## [1.1.0] - d\n## [1.0.1] - d\n", "1.0.1", ""},
 		{"alpha after a release", "1.1.0-alpha", "## [1.0.0] - d\n", "", "release 1.0.0"},
 		{"version has no heading yet", "1.0.1", "## [1.0.0] - d\n", "", "release 1.0.0"},
+		{"released, no data of the version", "1.0.0", "## [1.0.0] - d\n## [1.0.0-rc.1] - d\n", "1.0.0-rc.1", "release 1.0.0,"},
+		{"released, data of the version", "1.0.0", "## [1.0.0] - d\n", "1.0.0", ""},
 		{"next major", "2.0.0", "## [2.0.0] - d\n## [1.4.0] - d\n", "", ""},
 		{"no earlier release", "1.0.0", "", "", ""},
 		{"malformed heading", "1.0.1", "## [1.0] - d\n", "", changelogFile},
@@ -58,7 +64,7 @@ func TestCheckUpgradeData(t *testing.T) {
 			if tc.data != "" {
 				fsys[UpgradeDir+"/"+tc.data+"/upgrade/empty"] = file("")
 			}
-			err := CheckUpgradeData(fsys)
+			err := CheckUpgradeData(fsys, func(string) (bool, error) { return strings.HasPrefix(tc.name, "released"), nil })
 			if tc.want != "" {
 				wantErr(t, err, tc.want)
 			} else if err != nil {
@@ -66,8 +72,80 @@ func TestCheckUpgradeData(t *testing.T) {
 			}
 		})
 	}
-	wantErr(t, CheckUpgradeData(fstest.MapFS{versionFile: file("1.0.0")}), changelogFile)
-	wantErr(t, CheckUpgradeData(fstest.MapFS{}), versionFile)
+	wantErr(t, CheckUpgradeData(fstest.MapFS{versionFile: file("1.0.0")}, nil), changelogFile)
+	wantErr(t, CheckUpgradeData(fstest.MapFS{}, nil), versionFile)
+	fsys := fstest.MapFS{versionFile: file("1.0.0"), changelogFile: file("## [1.0.0] - d\n")}
+	wantErr(t, CheckUpgradeData(fsys, func(string) (bool, error) { return false, errNoTags }), errNoTags.Error())
+}
+
+func TestReleasedBefore(t *testing.T) {
+	root := guardTree(t, "1.0.0", GoAPIFile, []byte("m/p.Run func()\n"))
+	_, err := ReleasedBefore(root, "1.0.0")
+	wantErr(t, err, errNoTags.Error())
+	run := func(args ...string) {
+		t.Helper()
+		if _, err := git(root, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	released := func(version string, want bool) {
+		t.Helper()
+		got, err := ReleasedBefore(root, version)
+		if err != nil || got != want {
+			t.Errorf("ReleasedBefore(%s) = %v, %v, want %v", version, got, err, want)
+		}
+	}
+	run("tag", "v1.0.0")
+	released("1.0.0", false) // the release commit
+	released("1.0.1", false)
+	writeFile(t, filepath.Join(root, "later"), "")
+	commitAll(t, root, false)
+	released("1.0.0", true)
+	_, err = ReleasedBefore(filepath.Join(root, "no-such-directory"), "1.0.0")
+	wantErr(t, err, "list the release tags")
+}
+
+// TestCheckUpgradeUnchanged changes the recorded data in the working tree, as
+// a pull request does that changes the reader together with it.
+func TestCheckUpgradeUnchanged(t *testing.T) {
+	old := UpgradeDir + "/1.0.0/upgrade/object"
+	for _, tc := range []struct {
+		name, version, file, content, want string
+	}{
+		{"same", "1.0.0", "", "", ""},
+		{"changed", "1.0.0", old, "new", "object of a release must stay"},
+		{"removed", "1.0.0", old, "", "object of a release must stay"},
+		{"added to a release", "1.0.0", old + ".metadata.json", "{}", "was added"},
+		{"a new release", "1.0.0", UpgradeDir + "/1.1.0/upgrade/object", "new", ""},
+		{"changed before the freeze", "1.0.0-alpha", old, "new", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := guardTree(t, tc.version, GoAPIFile, nil)
+			write := func(file, content string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, file)), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(root, file), content)
+			}
+			write(old, "old")
+			commitAll(t, root, true)
+			switch {
+			case tc.name == "removed":
+				if err := os.Remove(filepath.Join(root, tc.file)); err != nil {
+					t.Fatal(err)
+				}
+			case tc.file != "":
+				write(tc.file, tc.content)
+			}
+			err := CheckUpgradeUnchanged(root)
+			if tc.want != "" {
+				wantErr(t, err, tc.want)
+			} else if err != nil {
+				t.Error(err)
+			}
+		})
+	}
 }
 
 // TestUpgradeDataTarget proves that `make upgrade-data` passes FROM on as it
