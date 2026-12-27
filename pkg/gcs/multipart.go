@@ -88,9 +88,13 @@ func (g *GCS) expiry() time.Duration {
 	return multipart.DefaultExpiry
 }
 
-// requireBucket reports ErrBucketNotSet for a manager that has no bucket of
-// its own.
+// requireBucket reports why the backend cannot serve one bucket:
+// ErrNotConfigured without a client, ErrBucketNotSet for a manager that has no
+// bucket of its own.
 func (g *GCS) requireBucket() error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if g.bucket == "" {
 		return common.ErrBucketNotSet
 	}

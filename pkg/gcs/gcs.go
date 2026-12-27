@@ -184,6 +184,14 @@ func (g *GCS) configureClient(settings map[string]string) error {
 	return nil
 }
 
+// requireClient reports ErrNotConfigured for a backend that has no client.
+func (g *GCS) requireClient() error {
+	if g.client == nil {
+		return common.ErrNotConfigured
+	}
+	return nil
+}
+
 // Put stores an object in the backend.
 func (g *GCS) Put(key string, data io.Reader) error {
 	return g.PutWithContext(context.Background(), key, data)
@@ -192,6 +200,9 @@ func (g *GCS) Put(key string, data io.Reader) error {
 // Get retrieves an object from the backend. A missing key returns an error
 // that wraps common.ErrKeyNotFound.
 func (g *GCS) Get(key string) (io.ReadCloser, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return nil, err
 	}
@@ -214,6 +225,9 @@ func objectError(err error, key string) error {
 
 // Delete removes an object from the backend.
 func (g *GCS) Delete(key string) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -222,6 +236,9 @@ func (g *GCS) Delete(key string) error {
 
 // List returns a list of keys that start with the given prefix.
 func (g *GCS) List(prefix string) ([]string, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	// Pre-allocate with reasonable capacity to reduce allocations
 	keys := make([]string, 0, 100)
 	ctx := context.Background()
@@ -268,6 +285,9 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
 	}
@@ -348,6 +368,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // AddPolicy writes) determines which rule(s) are removed. An id that does not
 // resolve to an existing rule yields an error wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
+	if err := g.requireClient(); err != nil {
+		return err
+	}
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
 
@@ -407,6 +430,9 @@ func rulePrefix(rule *storage.LifecycleRule) string {
 
 // GetPolicies returns all lifecycle policies by fetching GCS bucket lifecycle rules.
 func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
+	if err := g.requireClient(); err != nil {
+		return nil, err
+	}
 	g.policiesMutex.RLock()
 	defer g.policiesMutex.RUnlock()
 
