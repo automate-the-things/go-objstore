@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"sync"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
@@ -69,9 +70,16 @@ func ParseID(s string) (ID, error) {
 	return id, nil
 }
 
-// Keys holds a repository's subkeys in locked memory. It is safe for
-// concurrent use until Close.
+// Keys holds a repository's subkeys in locked memory, and the zstd encoder and
+// decoder, whose buffers keep plaintext between calls. It is safe for
+// concurrent use, Close included.
 type Keys struct {
+	// mu is held for reading by Seal and Open, and for writing by Close, which
+	// so waits for the calls that still use the codec.
+	mu sync.RWMutex
+	// codec is nil after Close.
+	codec *codec
+
 	chunkID  enclave.ByteAccess
 	objectID enclave.ByteAccess
 	pack     enclave.ByteAccess
@@ -95,7 +103,11 @@ func DeriveKeys(dataKey enclave.ByteAccess) (*Keys, error) {
 	case dataKey.Size() != DataKeySize:
 		return nil, newError(op, ErrInvalidKey, nil)
 	}
-	k := &Keys{}
+	c, err := newCodec()
+	if err != nil {
+		return nil, newError(op, ErrUnsupportedCompression, err)
+	}
+	k := &Keys{codec: c}
 	for _, d := range []struct {
 		dst   *enclave.ByteAccess
 		label string
@@ -132,9 +144,16 @@ func derive(dataKey enclave.ByteAccess, label string) (enclave.ByteAccess, error
 	return enclave.NewMemory(sub) // wipes sub on every path
 }
 
-// Close destroys every subkey. Later calls return nil; every other method
-// fails with ErrKeysDestroyed.
+// Close waits for running calls of Seal and Open, destroys every subkey and
+// drops the encoder and the decoder with the plaintext in their buffers. Later
+// calls return nil; every other method fails with ErrKeysDestroyed.
 func (k *Keys) Close() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.codec != nil {
+		k.codec.close()
+		k.codec = nil
+	}
 	var errs []error
 	for _, h := range []enclave.ByteAccess{k.chunkID, k.objectID, k.pack, k.index, k.snapshot, k.config, k.mark} {
 		if h == nil {
@@ -176,7 +195,8 @@ func mac(op string, key enclave.ByteAccess, prefix, data []byte) (ID, error) {
 	return id, nil
 }
 
-// keyFor returns the subkey that seals objects of type t.
+// keyFor returns the subkey that seals objects of type t. The caller holds
+// k.mu. After Close it fails, also for a subkey that could not be destroyed.
 func (k *Keys) keyFor(op string, t Type) (enclave.ByteAccess, error) {
 	var h enclave.ByteAccess
 	switch t {
@@ -193,7 +213,7 @@ func (k *Keys) keyFor(op string, t Type) (enclave.ByteAccess, error) {
 	default:
 		return nil, newError(op, ErrUnknownType, nil)
 	}
-	if !h.IsAlive() {
+	if k.codec == nil || !h.IsAlive() {
 		return nil, newError(op, ErrKeysDestroyed, nil)
 	}
 	return h, nil

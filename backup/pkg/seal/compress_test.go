@@ -30,11 +30,21 @@ func testDecoder(t testing.TB) *decoder {
 }
 
 // frame returns plain as one zstd frame that records its content size.
+func testCodec(t testing.TB) *codec {
+	t.Helper()
+	c, err := newCodec()
+	if err != nil {
+		t.Fatalf("newCodec: %v", err)
+	}
+	t.Cleanup(c.close)
+	return c
+}
+
 func frame(t testing.TB, plain []byte) []byte {
 	t.Helper()
-	enc, err := zstdEncoder()
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithZeroFrames(true))
 	if err != nil {
-		t.Fatalf("zstdEncoder: %v", err)
+		t.Fatalf("NewWriter: %v", err)
 	}
 	return enc.EncodeAll(plain, nil)
 }
@@ -124,7 +134,7 @@ func TestCompressionByteIsAuthenticated(t *testing.T) {
 func TestUnknownCompressionIsNamed(t *testing.T) {
 	const want = "compression(7)"
 	_, sealErr := newKeys(t, 1).Seal(TypePack, nil, Compression(7), nil)
-	_, openErr := decompress("open", Compression(7), nil)
+	_, openErr := testCodec(t).decompress("open", Compression(7), nil)
 	for _, err := range []error{sealErr, openErr} {
 		assertTyped(t, err, ErrUnsupportedCompression)
 		if !strings.Contains(err.Error(), want) {
@@ -166,10 +176,7 @@ func TestDecompressBound(t *testing.T) {
 	})
 
 	t.Run("plaintext", func(t *testing.T) {
-		enc, err := zstdEncoder()
-		if err != nil {
-			t.Fatalf("zstdEncoder: %v", err)
-		}
+		enc := testCodec(t).enc
 		if _, err := encodeZstd("seal", enc, testLimit, zeros[:testLimit]); err != nil {
 			t.Fatalf("a plaintext at the limit: %v", err)
 		}
@@ -279,13 +286,14 @@ func TestDecompressMemory(t *testing.T) {
 // TestZstdWriterSizes opens what the writer makes at the sizes where its frame
 // header changes form.
 func TestZstdWriterSizes(t *testing.T) {
+	c := testCodec(t)
 	for _, n := range []int{0, 1, 255, 256, 1024, 1025, 64<<10 + 256, 9 << 20} {
 		plain := repeatedText(n)
-		payload, err := compress("seal", CompressionZstd, plain)
+		payload, err := c.compress("seal", CompressionZstd, plain)
 		if err != nil {
 			t.Fatalf("compress %d bytes: %v", n, err)
 		}
-		got, err := decompress("open", CompressionZstd, payload)
+		got, err := c.decompress("open", CompressionZstd, payload)
 		if err != nil || !bytes.Equal(got, plain) {
 			t.Fatalf("decompress %d bytes: got %d, %v", n, len(got), err)
 		}
@@ -304,8 +312,9 @@ func TestZstdDamagedPayload(t *testing.T) {
 	for n := 0; n < len(whole); n++ {
 		damaged = append(damaged, whole[:n])
 	}
+	c := testCodec(t)
 	for _, payload := range damaged {
-		got, err := decompress("open", CompressionZstd, payload)
+		got, err := c.decompress("open", CompressionZstd, payload)
 		assertTyped(t, err, ErrMalformed)
 		if got != nil {
 			t.Fatalf("%d bytes returned with the error", len(got))

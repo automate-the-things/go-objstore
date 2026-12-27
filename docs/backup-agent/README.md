@@ -57,7 +57,7 @@ objstore-backup service   --config <file> [--check]
 
 ## Service
 
-`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, prunes, and closes the repository, so the data key is destroyed until the next run; nothing secret is held between runs. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses what reached the server), closes the repository and exits 0.
+`objstore-backup service --config <file>` runs the agent as a long-lived process that backs its sources up on a schedule, and prunes after each backup if the configuration has a `prune` section. `--check` loads and checks the file and exits. Each run reads the passphrase (and any token) from its file, opens the repository, backs each source up to its own snapshot, prunes, and closes the repository. The close destroys the data key and drops the compression buffers, which hold file contents during a run, so nothing secret is held between runs. The dropped buffers are freed, not overwritten. A failed run is logged and the service waits for the next. SIGTERM, SIGINT or a Windows service stop request cancels the current run, abandoning any pack upload (a rerun reuses what reached the server), closes the repository and exits 0.
 
 ### Configuration file
 

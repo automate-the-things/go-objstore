@@ -3,7 +3,6 @@ package seal
 import (
 	"errors"
 	"math"
-	"sync"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -27,17 +26,34 @@ const (
 
 var errNotFrame = errors.New("payload does not start with a zstd data frame")
 
-// The process has one encoder and one decoder. EncodeAll and DecodeAll are safe
-// for concurrent use.
-var (
-	zstdEncoder = sync.OnceValues(func() (*zstd.Encoder, error) {
-		// Without zero frames an empty plaintext would become no frame at all.
-		return zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithZeroFrames(true))
-	})
-	zstdDecoder = sync.OnceValues(func() (*decoder, error) {
-		return newDecoder(MaxDecompressed)
-	})
-)
+// codec is the encoder and the decoder of one Keys. Their buffers keep
+// plaintext between calls, so they live no longer than the keys do. Both are
+// safe for concurrent use until close.
+type codec struct {
+	enc *zstd.Encoder
+	dec *decoder
+}
+
+// newCodec returns a codec for plaintexts of up to MaxDecompressed bytes.
+func newCodec() (*codec, error) {
+	// Without zero frames an empty plaintext would become no frame at all.
+	enc, err := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithZeroFrames(true))
+	if err != nil {
+		return nil, err
+	}
+	dec, err := newDecoder(MaxDecompressed)
+	if err != nil {
+		return nil, err
+	}
+	return &codec{enc: enc, dec: dec}, nil
+}
+
+// close drops the encoder and the decoder with their buffers. The codec cannot
+// be used after it.
+func (c *codec) close() {
+	c.dec.Close()
+	c.enc, c.dec = nil, nil
+}
 
 // decoder is a zstd decoder and the most bytes a payload may decompress to.
 type decoder struct {
@@ -59,35 +75,27 @@ func newDecoder(limit uint64) (*decoder, error) {
 	return &decoder{Decoder: dec, limit: limit}, nil
 }
 
-// compress returns plaintext compressed with c.
-func compress(op string, c Compression, plaintext []byte) ([]byte, error) {
-	switch c {
+// compress returns plaintext compressed with alg.
+func (c *codec) compress(op string, alg Compression, plaintext []byte) ([]byte, error) {
+	switch alg {
 	case CompressionNone:
 		return plaintext, nil
 	case CompressionZstd:
-		enc, err := zstdEncoder()
-		if err != nil {
-			return nil, newError(op, ErrUnsupportedCompression, err)
-		}
-		return encodeZstd(op, enc, MaxDecompressed, plaintext)
+		return encodeZstd(op, c.enc, MaxDecompressed, plaintext)
 	default:
-		return nil, unsupported(op, c)
+		return nil, unsupported(op, alg)
 	}
 }
 
-// decompress returns payload decompressed with c.
-func decompress(op string, c Compression, payload []byte) ([]byte, error) {
-	switch c {
+// decompress returns payload decompressed with alg.
+func (c *codec) decompress(op string, alg Compression, payload []byte) ([]byte, error) {
+	switch alg {
 	case CompressionNone:
 		return payload, nil
 	case CompressionZstd:
-		dec, err := zstdDecoder()
-		if err != nil {
-			return nil, newError(op, ErrUnsupportedCompression, err)
-		}
-		return decodeZstd(op, dec, payload)
+		return decodeZstd(op, c.dec, payload)
 	default:
-		return nil, unsupported(op, c)
+		return nil, unsupported(op, alg)
 	}
 }
 
