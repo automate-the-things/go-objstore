@@ -471,11 +471,17 @@ func (c *UnixClient) AddReplicationPolicy(ctx context.Context, policy *Replicati
 
 	params := map[string]any{
 		"id":               policy.ID,
+		"source_backend":   policy.SourceBackend,
+		"source_settings":  policy.SourceSettings,
 		"source_prefix":    policy.SourcePrefix,
 		"destination_type": policy.DestinationBackend,
 		"destination":      policy.DestinationSettings,
 		"enabled":          policy.Enabled,
 		"replication_mode": mode,
+	}
+	if policy.CheckIntervalSeconds > 0 {
+		// The server parses schedule as a Go duration string.
+		params["schedule"] = fmt.Sprintf("%ds", policy.CheckIntervalSeconds)
 	}
 
 	return c.call(ctx, "add_replication_policy", params, nil)
@@ -641,9 +647,12 @@ func (p *unixLifecyclePolicy) toModel() *LifecyclePolicy {
 // shape returned by get_replication_policy / get_replication_policies.
 type unixReplicationPolicy struct {
 	ID              string            `json:"id"`
+	SourceBackend   string            `json:"source_backend"`
+	SourceSettings  map[string]string `json:"source_settings"`
 	SourcePrefix    string            `json:"source_prefix"`
 	DestinationType string            `json:"destination_type"`
 	Destination     map[string]string `json:"destination"`
+	Schedule        string            `json:"schedule"`
 	Enabled         bool              `json:"enabled"`
 	ReplicationMode string            `json:"replication_mode"`
 }
@@ -654,13 +663,22 @@ func (p *unixReplicationPolicy) toModel() *ReplicationPolicy {
 	if p.ReplicationMode == "opaque" {
 		mode = ReplicationModeOpaque
 	}
+	// The server writes the interval as a Go duration string such as "5m0s".
+	// An empty or malformed schedule leaves the interval at zero.
+	var intervalSeconds int64
+	if d, err := time.ParseDuration(p.Schedule); err == nil {
+		intervalSeconds = int64(d / time.Second)
+	}
 	return &ReplicationPolicy{
-		ID:                  p.ID,
-		SourcePrefix:        p.SourcePrefix,
-		DestinationBackend:  p.DestinationType,
-		DestinationSettings: p.Destination,
-		Enabled:             p.Enabled,
-		ReplicationMode:     mode,
+		ID:                   p.ID,
+		SourceBackend:        p.SourceBackend,
+		SourceSettings:       p.SourceSettings,
+		SourcePrefix:         p.SourcePrefix,
+		DestinationBackend:   p.DestinationType,
+		DestinationSettings:  p.Destination,
+		CheckIntervalSeconds: intervalSeconds,
+		Enabled:              p.Enabled,
+		ReplicationMode:      mode,
 	}
 }
 
