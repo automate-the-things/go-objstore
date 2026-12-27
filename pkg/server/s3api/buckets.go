@@ -227,7 +227,7 @@ func (h *Handler) logClose(ctx context.Context, key storeKey, err error) {
 	if err != nil {
 		h.logger.Warn(ctx, "s3api: close bucket store",
 			adapters.Field{Key: "bucket", Value: key.bucket},
-			adapters.Field{Key: "error", Value: err.Error()})
+			errorField(err))
 	}
 }
 
