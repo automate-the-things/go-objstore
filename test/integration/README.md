@@ -56,7 +56,7 @@ The compose file sets these variables for the tests:
 | `CERT_FILE` | `/certs/server.crt` | `/certs/server.crt` |
 | `SSL_CERT_FILE` | `/certs/server.crt` | none. Go reads it for the trusted certificates |
 
-The defaults let you run one test against servers that you started yourself. Every test of this suite needs the gRPC server, because the suite connects to it first and stops when it cannot. A QUIC test also needs `CERT_FILE` with the certificate of your server.
+The defaults let you run one test against servers that you started yourself. Every test of this suite needs the gRPC server, because the suite connects to it first and stops when it cannot. A QUIC test also needs `CERT_FILE` with the certificate of your server. The tests in `cli_test.go` run only in the compose container: their server names, the binary `/usr/local/bin/objstore` and the folder `/app` are fixed.
 
 ```bash
 make build-server
@@ -73,7 +73,7 @@ Server settings are in the pages for [gRPC](../../docs/servers/README.md#grpc), 
 
 ## CLI suite
 
-The tests use the `objstore` binary on the `PATH`, then the one in `bin/`. When there is none, they build it. The [CLI page](../../docs/cli/cli.md) lists the commands and the `OBJECTSTORE_*` variables.
+The tests use the `objstore` binary on the `PATH`, then the one in `bin/`. When there is none, they build it. They do not check that a binary they find is current. The [CLI page](../../docs/cli/cli.md) lists the commands and the `OBJECTSTORE_*` variables.
 
 ## Add a test
 
@@ -82,7 +82,7 @@ The tests use the `objstore` binary on the `PATH`, then the one in `bin/`. When 
 3. Use keys that no other test uses, and delete them at the end.
 4. Run the suite's make target. It rebuilds the image, so it tests the current source.
 
-For a new suite, add its folder with a `Dockerfile` and a `docker-compose.yml`, add its target and add the folder name to `IT_SUITES` in the `Makefile`.
+For a new suite, add its folder with a `Dockerfile` and a `docker-compose.yml`, add its target, add the folder name to `IT_SUITES` and add the target to the prerequisites of `integration-test` in the `Makefile`.
 
 ## Troubleshooting
 
