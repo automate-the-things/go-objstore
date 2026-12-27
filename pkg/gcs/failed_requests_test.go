@@ -19,9 +19,15 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+
+	"google.golang.org/api/googleapi"
 )
 
 // recordingObject records the state of the context of its writer at Close.
@@ -137,6 +143,33 @@ func TestGCS_Upload_ClosesBeforeCancel(t *testing.T) {
 			}
 			if got := string(st.buckets["bucket-one"].objects["k"].data); got != "content" {
 				t.Errorf("object = %q", got)
+			}
+		})
+	}
+}
+
+func TestGCS_GetMetadata_FailedRequest(t *testing.T) {
+	for name, cause := range map[string]error{
+		"forbidden": &googleapi.Error{Code: http.StatusForbidden, Message: "denied"},
+		"network":   &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := newSvcStore("bucket-one")
+			g := &GCS{client: st.client(), bucket: "bucket-one"}
+			if err := g.Put("k", strings.NewReader("content")); err != nil {
+				t.Fatal(err)
+			}
+			st.setErr("ObjectAttrs", cause)
+
+			meta, err := g.GetMetadata(context.Background(), "k")
+			if !errors.Is(err, cause) {
+				t.Errorf("err = %v, want it to wrap %v", err, cause)
+			}
+			if errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("err = %v, a failed request is not a missing key", err)
+			}
+			if meta != nil {
+				t.Errorf("metadata = %+v, want nil", meta)
 			}
 		})
 	}
