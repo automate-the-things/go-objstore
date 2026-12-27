@@ -97,6 +97,30 @@ func TestCheckUpgradeData(t *testing.T) {
 	wantErr(t, CheckUpgradeData(t.TempDir()), versionFile)
 }
 
+// TestUpgradeDataIsServed has data that the conformance suite does not serve
+// under the name of the release.
+func TestUpgradeDataIsServed(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(root, dir string) error
+	}{
+		{"link to older data", func(_, dir string) error { return os.Symlink("1.0.0-rc.1", dir) }},
+		{"link to a directory elsewhere", func(root, dir string) error { return os.Symlink(root, dir) }},
+		{"file", func(_, dir string) error { return os.WriteFile(dir, []byte("old"), 0o600) }},
+		{"empty directory", func(_, dir string) error { return os.Mkdir(dir, 0o750) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := guardTree(t, "1.1.0", GoAPIFile, nil)
+			release(t, root, "v1.0.0")
+			writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
+			if err := tc.make(root, filepath.Join(root, UpgradeDir, "1.0.0")); err != nil {
+				t.Fatal(err)
+			}
+			wantErr(t, CheckUpgradeData(root), "release 1.0.0,")
+		})
+	}
+}
+
 // TestUpgradeDataHistory proves that the check does not pass because the clone
 // lacks history, and that it leaves out a release that HEAD does not contain.
 func TestUpgradeDataHistory(t *testing.T) {
