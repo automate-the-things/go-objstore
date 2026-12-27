@@ -348,7 +348,7 @@ func (c *RESTClient) Archive(ctx context.Context, key, destinationType string, d
 
 // AddPolicy adds a lifecycle policy
 func (c *RESTClient) AddPolicy(ctx context.Context, policy common.LifecyclePolicy) error {
-	if err := policy.ValidateRetention(); err != nil {
+	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
 	if err := requireWholeSeconds(policy.Retention); err != nil {

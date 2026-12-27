@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/lifecycletest"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/aws/aws-sdk-go/aws"
@@ -109,6 +110,20 @@ func TestS3_AddPolicy_KeepsUnlistedRule(t *testing.T) {
 	}
 	if after := asJSON(t, svc.lifecycleConfig.Rules); after != before {
 		t.Errorf("rules = %s, want them unchanged: %s", after, before)
+	}
+}
+
+// TestS3_AddPolicy_RefusesMarkedPolicy: a policy that another store marked as
+// not stating its rule in full does not become a rule for the whole prefix.
+func TestS3_AddPolicy_RefusesMarkedPolicy(t *testing.T) {
+	svc := &mockS3Client{lifecycleConfig: &s3.BucketLifecycleConfiguration{}}
+	marked := common.LifecyclePolicy{ID: "tagged", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
+	providerrule.Mark(&marked)
+	if err := (&S3{bucket: "b", svc: svc}).AddPolicy(marked); !errors.Is(err, common.ErrProviderOnlyPolicy) {
+		t.Errorf("AddPolicy error = %v, want ErrProviderOnlyPolicy", err)
+	}
+	if rules := svc.lifecycleConfig.Rules; len(rules) != 0 {
+		t.Errorf("rules = %s, want none", asJSON(t, rules))
 	}
 }
 

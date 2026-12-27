@@ -582,7 +582,7 @@ func AddPolicy(backendName string, policy common.LifecyclePolicy) error {
 		}
 	}
 
-	if err := policy.ValidateRetention(); err != nil {
+	if err := policy.ValidateWritable(); err != nil {
 		return err
 	}
 
@@ -682,6 +682,8 @@ type PolicyActionError func(key, action string, err error)
 // An action that answers common.ErrUnavailable stops the whole pass, which
 // returns its counts so far and that error: the next object would only wait for
 // the same store lock again.
+//
+// The end of ctx ends the pass, and also its wait for the lock of the policies.
 func ApplyPolicies(ctx context.Context, backendName string, onError PolicyActionError) (*ApplyPoliciesResult, error) {
 	// The backend is resolved once: every step of the pass uses this value
 	// and the key as listed, so a colon in a key never names another backend.
@@ -689,7 +691,7 @@ func ApplyPolicies(ctx context.Context, backendName string, onError PolicyAction
 	if err != nil {
 		return nil, err
 	}
-	rules, err := lifecycle.ReadRules(backend)
+	rules, err := lifecycle.ReadRulesContext(ctx, backend)
 	if err != nil {
 		return nil, err
 	}
