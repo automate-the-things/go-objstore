@@ -32,28 +32,66 @@ const (
 )
 
 // Index maps chunk IDs to their entries. The zero Index is empty.
+//
+// It keeps every copy of a chunk that the index objects name, because a limit
+// could drop the only good one. The added memory is bounded by what is stored:
+// less than 300 bytes for each entry that names one more copy of a chunk, and
+// none for a chunk with one copy or for the same entry in two index objects.
 type Index struct {
 	m map[seal.ID]Entry
+	// more holds the entries of a chunk after the one in m, best first.
+	more map[seal.ID][]Entry
 }
 
 // Merge adds the entries of one index object. For a chunk the index already
-// has, a pack that is not in marked wins over one that is, and otherwise the
-// entry added first stays.
+// has, a pack that is not in marked ranks before one that is, and otherwise the
+// entry added first does.
 func (ix *Index) Merge(entries []Entry, marked map[seal.ID]bool) {
 	if ix.m == nil {
 		ix.m = make(map[seal.ID]Entry, len(entries))
 	}
 	for _, e := range entries {
-		if cur, dup := ix.m[e.Chunk]; !dup || marked[cur.Pack] && !marked[e.Pack] {
+		cur, dup := ix.m[e.Chunk]
+		if !dup {
 			ix.m[e.Chunk] = e
+			continue
 		}
+		others := ix.more[e.Chunk]
+		if e == cur || slices.Contains(others, e) {
+			continue
+		}
+		at := len(others)
+		if !marked[e.Pack] {
+			if marked[cur.Pack] {
+				// Every other copy is marked too, and was added after cur.
+				ix.m[e.Chunk] = e
+				e, at = cur, 0
+			} else if i := slices.IndexFunc(others, func(o Entry) bool { return marked[o.Pack] }); i >= 0 {
+				at = i
+			}
+		}
+		if ix.more == nil {
+			ix.more = make(map[seal.ID][]Entry)
+		}
+		ix.more[e.Chunk] = slices.Insert(others, at, e)
 	}
 }
 
-// Lookup returns the entry for the chunk, if the index has it.
+// Lookup returns the best entry for the chunk, if the index has it.
 func (ix *Index) Lookup(id seal.ID) (Entry, bool) {
 	e, ok := ix.m[id]
 	return e, ok
+}
+
+// Copies returns every entry for the chunk, best first: the one Lookup returns,
+// then those to try when it is damaged. It is empty when the index does not have
+// the chunk.
+func (ix *Index) Copies(id seal.ID) []Entry {
+	e, ok := ix.m[id]
+	if !ok {
+		return nil
+	}
+	return append([]Entry{e}, ix.more[id]...)
 }
 
 // Len returns the number of chunks the index holds.
@@ -65,6 +103,7 @@ func (ix *Index) Len() int {
 // the same chunk, a pack that no mark names wins over one that a mark names,
 // and then the first object in name order wins. A backup marks a pack it finds
 // damaged and stores the chunks again, so the lookup leads to the good copy.
+// Copies lists the others, for a damaged pack that no mark names yet.
 //
 // The marks are read before the indexes. A prune run removes a mark only after
 // it has replaced the indexes, so a mark that is gone is not needed. A mark
