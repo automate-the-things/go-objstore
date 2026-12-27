@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/jeremyhahn/go-objstore/backup/pkg/prune"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/restore"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
@@ -158,5 +160,108 @@ func TestDamagedAfterStop(t *testing.T) {
 			}
 			t.Fatal("the index of the stopped run was never the first")
 		})
+	}
+}
+
+// TestDamagedThenPruned prunes after a run replaced a damaged pack. The merged
+// index has to name the good copy, and the snapshot still restores once prune
+// has removed the damaged pack.
+func TestDamagedThenPruned(t *testing.T) {
+	ctx := context.Background()
+	for range 32 {
+		s := stopBeforeSnapshot(t)
+		s.damage(t)
+		res, err := Run(ctx, s.r, s.root, at(1))
+		if err != nil {
+			t.Fatalf("Run: %v", err)
+		}
+		p, err := prune.Open(ctx, s.st, prefix, passphrase(t))
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		for i := range 3 {
+			now := at(2).Now().Add(time.Duration(i) * 48 * time.Hour)
+			if _, err := p.Run(ctx, prune.Policy{Last: 1}, prune.Options{Now: func() time.Time { return now }}); err != nil {
+				t.Fatalf("prune %d: %v", i+1, err)
+			}
+			s.restores(t, res.Snapshot)
+		}
+		if err := p.Close(); err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+		if ok, err := s.st.Exists(ctx, s.packName()); err != nil || ok {
+			t.Fatalf("the damaged pack is still stored: %v, %v", ok, err)
+		}
+		if bytes.Compare(s.index[:], res.Index[:]) < 0 {
+			return
+		}
+	}
+	t.Fatal("the index of the stopped run was never the first")
+}
+
+// TestIntactAfterStop checks that a run reads a pack a stopped run left once
+// and reuses it, and that no run reads it again once a snapshot refers to it.
+func TestIntactAfterStop(t *testing.T) {
+	ctx := context.Background()
+	s := stopBeforeSnapshot(t)
+	packs := countPacks(t, s.st)
+	reads := map[string]int{}
+	s.h.onGet = func(name string) {
+		if strings.Contains(name, "/packs/") {
+			reads[name]++
+		}
+	}
+	for i, want := range []int{1, 0, 0} {
+		clear(reads)
+		res, err := Run(ctx, s.r, s.root, at(i+1))
+		if err != nil {
+			t.Fatalf("run %d: %v", i+2, err)
+		}
+		if res.Stats.ChunksNew != 0 || len(reads) != want*packs {
+			t.Fatalf("run %d stored %d chunks and read %d packs, want 0 and %d", i+2, res.Stats.ChunksNew, len(reads), want*packs)
+		}
+		for name, n := range reads {
+			if n != 1 {
+				t.Fatalf("run %d read %s %d times", i+2, name, n)
+			}
+		}
+	}
+	if ids, err := s.r.ListMarks(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("marks %v, %v; want none", ids, err)
+	}
+}
+
+// TestCheckStops ends a run during the check of a stored pack: by its context,
+// by a store that fails, and by a mark that cannot be written. No snapshot is
+// published, and a check that did not finish marks nothing.
+func TestCheckStops(t *testing.T) {
+	s := stopBeforeSnapshot(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.h.onGet = func(name string) {
+		if strings.Contains(name, "/packs/") {
+			cancel()
+		}
+	}
+	_, err := Run(ctx, s.r, s.root, at(1))
+	assertBackupError(t, err, ErrCanceled, context.Canceled)
+	s.h.onGet = func(string) {}
+
+	ctx = context.Background()
+	f := s.h.Store.(*faulty)
+	f.fail = failing("list", "/snapshots/")(nil)
+	_, err = Run(ctx, s.r, s.root, at(1))
+	assertBackupError(t, err, ErrRepository, errDown)
+
+	s.damage(t)
+	f.fail = failing("put", "/marks/")(nil)
+	_, err = Run(ctx, s.r, s.root, at(1))
+	assertBackupError(t, err, ErrRepository, errDown)
+
+	if ids, err := s.r.ListSnapshots(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("snapshots %v, %v; want none", ids, err)
+	}
+	if ids, err := s.r.ListMarks(ctx); err != nil || len(ids) != 0 {
+		t.Fatalf("marks %v, %v; want none", ids, err)
 	}
 }
