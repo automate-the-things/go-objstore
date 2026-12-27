@@ -432,14 +432,24 @@ func (s *S3) putMultipart(ctx context.Context, in *s3.PutObjectInput, rs io.Read
 // object is copied part by part with UploadPartCopy.
 const maxCopyObjectSize = int64(5) << 30
 
+// errNoSourceETag is the error for a multipart copy of an object whose ETag is
+// not known: a write in the meantime could not be detected.
+var errNoSourceETag = errors.New("s3: multipart copy needs the ETag of the source object")
+
 // copyMultipart copies the size-byte object named by in.CopySource onto
 // in.Key as a multipart upload of UploadPartCopy ranges, carrying the
-// metadata, content headers and storage class in names. etag, when set,
-// pins every part to the source version that was measured, so a concurrent
-// overwrite fails the copy instead of mixing two versions. Any failure after
-// the upload is created aborts it, bounded by the abort timeout.
+// metadata, content headers and storage class in names. etag is the ETag of
+// the source version that was measured. It pins every part copy, so the parts
+// never mix two versions, and the completion, so an object written over the
+// source in the meantime fails the copy and is kept. Without an etag nothing is
+// sent and errNoSourceETag is returned. Any failure after the upload is
+// created, a refused completion (412 or 409) included, aborts it, bounded by
+// the abort timeout.
 func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int64, etag *string) error {
 	key := aws.ToString(in.Key)
+	if aws.ToString(etag) == "" {
+		return fmt.Errorf("%w: %s", errNoSourceETag, key)
+	}
 	partSize, err := autoPartSize(size, s.partSize)
 	if err != nil {
 		return err
@@ -491,6 +501,7 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, size int
 		Bucket:          in.Bucket,
 		Key:             in.Key,
 		UploadId:        id,
+		IfMatch:         etag,
 		MultipartUpload: &types.CompletedMultipartUpload{Parts: completed},
 	})
 	if err != nil {
