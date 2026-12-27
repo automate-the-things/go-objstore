@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -28,6 +29,7 @@ import (
 type revisionStore struct {
 	common.Storage
 	answer  error
+	again   string   // is set when equal policies were added again
 	deletes []string // key and the policy and revision it was authorized by
 }
 
@@ -41,8 +43,32 @@ func (s *revisionStore) ListWithOptions(context.Context, *common.ListOptions) (*
 	return page, nil
 }
 
-func (s *revisionStore) HeldPolicy(policy *common.LifecyclePolicy) (common.HeldPolicy, bool, error) {
-	return common.HeldPolicy{Policy: *policy, Revision: "r-" + policy.ID}, true, nil
+func init() {
+	policyrev.Register(func(v any) policyrev.Holder[common.LifecyclePolicy] {
+		if store, ok := v.(*revisionStore); ok {
+			return store
+		}
+		return nil
+	})
+}
+
+func (s *revisionStore) Held(context.Context) ([]Held, error) {
+	var held []Held
+	for _, policy := range authorizationPolicies() {
+		held = append(held, Held{Policy: policy, Revision: "r-" + policy.ID + s.again})
+	}
+	return held, nil
+}
+
+func (s *revisionStore) WhileHeld(context.Context, []Held, func()) (bool, error) {
+	return false, errors.New("not called by a pass")
+}
+
+func authorizationPolicies() []common.LifecyclePolicy {
+	return []common.LifecyclePolicy{
+		{ID: "first", Prefix: "a/", Retention: time.Hour, Action: "delete"},
+		{ID: "second", Prefix: "b/", Retention: time.Hour, Action: "delete"},
+	}
 }
 
 func (s *revisionStore) DeleteIfUnmodified(ctx context.Context, key string, _ time.Time) error {
@@ -73,10 +99,7 @@ func TestApply_NamesThePolicyItActsFor(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := &revisionStore{answer: tc.answer}
-			rules := Rules{Policies: []common.LifecyclePolicy{
-				{ID: "first", Prefix: "a/", Retention: time.Hour, Action: "delete"},
-				{ID: "second", Prefix: "b/", Retention: time.Hour, Action: "delete"},
-			}}
+			rules := Rules{Policies: authorizationPolicies()}
 			_, err := Apply(t.Context(), store, rules, Options{
 				Backend:  "local",
 				PageSize: 10,
@@ -93,6 +116,28 @@ func TestApply_NamesThePolicyItActsFor(t *testing.T) {
 }
 
 // TestAuthorizedBy_NoPolicy: a context outside a pass holds no policy.
+// TestApply_KeepsTheRevisionItBeganWith: equal policies added again after the
+// rules were read, or during the pass, do not act.
+func TestApply_KeepsTheRevisionItBeganWith(t *testing.T) {
+	store := &revisionStore{Storage: rulesOnly{}}
+	rules, err := ReadRules(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.again = " again"
+	if _, err := Apply(t.Context(), store, rules, Options{Backend: "local", PageSize: 10}); err != nil {
+		t.Errorf("Apply = %v", err)
+	}
+	if len(store.deletes) != 0 {
+		t.Errorf("deletes = %q, want none", store.deletes)
+	}
+}
+
+// rulesOnly is a storage that answers GetPolicies only.
+type rulesOnly struct{ common.Storage }
+
+func (rulesOnly) GetPolicies() ([]common.LifecyclePolicy, error) { return authorizationPolicies(), nil }
+
 func TestAuthorizedBy_NoPolicy(t *testing.T) {
 	if policy := AuthorizedBy(t.Context()); policy != nil {
 		t.Errorf("AuthorizedBy = %+v, want nil", policy)

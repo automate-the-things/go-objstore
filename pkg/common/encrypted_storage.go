@@ -19,6 +19,8 @@ import (
 	"io/fs"
 	"strings"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 )
 
 // readCloser combines an io.Reader with a list of Closers to be closed when Close is called.
@@ -149,16 +151,10 @@ func (p policyReread) CurrentPolicy(policy *LifecyclePolicy) (LifecyclePolicy, b
 	return p.to.CurrentPolicy(policy)
 }
 
-// HeldPolicy returns the policy with its revision, as the wrapped storage tells
-// it. The revision is empty for a storage that has none to tell.
-func (p policyReread) HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error) {
-	if holder, ok := p.to.(interface {
-		HeldPolicy(policy *LifecyclePolicy) (HeldPolicy, bool, error)
-	}); ok {
-		return holder.HeldPolicy(policy)
-	}
-	current, held, err := p.to.CurrentPolicy(policy)
-	return HeldPolicy{Policy: current}, held, err
+// revisionHolder returns what holds the policies of the wrapped storage with
+// their revisions, for a lifecycle pass, and nil when nothing does.
+func (e *encryptedStorage) revisionHolder() policyrev.Holder[LifecyclePolicy] {
+	return policyrev.Of[LifecyclePolicy](e.underlying)
 }
 
 // storeDirectory is a storage that can tell whether its objects are in a

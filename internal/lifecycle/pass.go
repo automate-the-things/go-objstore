@@ -24,6 +24,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -40,6 +41,54 @@ type Rules struct {
 	// does, and a rule that no policy can stand for has none in Policies. A
 	// pass applies none of them and names them in its error.
 	ProviderOnly []string
+
+	// revisions is nil for rules that ReadRules did not read.
+	revisions *revisions
+}
+
+// Held is a policy with its revision.
+type Held = policyrev.Held[common.LifecyclePolicy]
+
+// SameRule reports whether a and b act on the same objects at the same age in
+// the same way. The destinations are not compared.
+func SameRule(a, b *common.LifecyclePolicy) bool {
+	return a.ID == b.ID && a.Prefix == b.Prefix && a.Retention == b.Retention && a.Action == b.Action
+}
+
+// revisions are those of the policies when the pass began.
+type revisions struct {
+	holder policyrev.Holder[common.LifecyclePolicy] // nil when storage has none
+	held   []Held
+	err    error // of the read
+}
+
+// readRevisions reads the revisions of the policies storage holds now.
+func readRevisions(ctx context.Context, storage common.Storage) *revisions {
+	r := &revisions{holder: policyrev.Of[common.LifecyclePolicy](storage)}
+	if r.holder != nil {
+		r.held, r.err = r.holder.Held(ctx)
+	}
+	return r
+}
+
+// current looks policy up again at the revision the pass began with. Another
+// revision, also of an equal policy, is not held.
+func (r *revisions) current(ctx context.Context, policy *common.LifecyclePolicy) (Held, bool, error) {
+	if r.err != nil {
+		return Held{}, false, r.err
+	}
+	for i := range r.held {
+		if !SameRule(&r.held[i].Policy, policy) {
+			continue
+		}
+		now, err := r.holder.Held(ctx)
+		if err != nil {
+			return Held{}, false, err
+		}
+		current, ok := policyrev.Match(now, &r.held[i], SameRule)
+		return current, ok, nil
+	}
+	return Held{}, false, nil
 }
 
 // RuleHolder is a storage whose provider can hold rules that a policy does not
@@ -51,9 +100,16 @@ type RuleHolder interface {
 
 // ReadRules returns the rules of storage. The policies of a storage that is no
 // RuleHolder state their rules in full.
+//
+// The revisions are read first. A policy replaced between the two reads then
+// has a revision that is no longer held, and does not act in this pass.
 func ReadRules(storage common.Storage) (Rules, error) {
-	var rules Rules
-	var err error
+	rules := Rules{revisions: readRevisions(context.Background(), storage)}
+	err := rules.revisions.err
+	if errors.Is(err, common.ErrUnavailable) {
+		// The policies are locked, and the read below has no time limit.
+		return Rules{}, err
+	}
 	if holder, ok := storage.(RuleHolder); ok {
 		rules.Policies, rules.ProviderOnly, err = holder.LifecycleRules()
 	} else {
@@ -93,7 +149,8 @@ type Result struct {
 //
 // A policy that was removed or changed since the pass began acts no more, also
 // when that happens during its action: a storage that can tell the revision of a
-// policy (the local backend) then keeps the object. A policy without a positive
+// policy (the local backend) then keeps the object, also when an equal policy
+// was added again. A policy without a positive
 // retention is skipped and logged, and so is an object the listing gives no
 // modification time for.
 //
@@ -108,7 +165,10 @@ type Result struct {
 // common.ErrUnavailable, and the end of ctx, also during the last action.
 func Apply(ctx context.Context, storage common.Storage, rules Rules, opts Options) (Result, error) {
 	now := time.Now()
-	p := &pass{storage: storage, opts: opts, ended: make(map[string]bool)}
+	if rules.revisions == nil {
+		rules.revisions = readRevisions(ctx, storage)
+	}
+	p := &pass{storage: storage, opts: opts, revisions: rules.revisions, ended: make(map[string]bool)}
 	policies := p.applicable(ctx, rules)
 	var err error
 	if len(policies) > 0 {
@@ -125,6 +185,7 @@ func Apply(ctx context.Context, storage common.Storage, rules Rules, opts Option
 type pass struct {
 	storage      common.Storage
 	opts         Options
+	revisions    *revisions
 	processed    int
 	ended        map[string]bool // IDs of the policies that act no more
 	leftOut      []string
@@ -248,13 +309,6 @@ type currentPolicyReader interface {
 	CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error)
 }
 
-// heldPolicyReader is a storage whose CurrentPolicy can tell the revision of the
-// policy too. It finds the revision in the context of a conditional delete or
-// archive (AuthorizedBy), and removes the object only while it holds that one.
-type heldPolicyReader interface {
-	HeldPolicy(policy *common.LifecyclePolicy) (common.HeldPolicy, bool, error)
-}
-
 var (
 	// ErrPolicyChanged is the answer of a storage that did not remove an
 	// object, because the policy that authorized it was removed or changed.
@@ -270,15 +324,15 @@ type authorizationKey struct{}
 // withAuthorization returns a context that names the policy the conditional
 // delete or archive called with it is for. The two interfaces have no parameter
 // for it, and a wrapper of a storage passes a context on unchanged.
-func withAuthorization(ctx context.Context, policy *common.HeldPolicy) context.Context {
+func withAuthorization(ctx context.Context, policy *Held) context.Context {
 	return context.WithValue(ctx, authorizationKey{}, policy)
 }
 
 // AuthorizedBy returns the policy, at the revision the pass read, that a
 // conditional delete or archive called with ctx is for. It is nil for a call
 // that no pass made.
-func AuthorizedBy(ctx context.Context) *common.HeldPolicy {
-	policy, ok := ctx.Value(authorizationKey{}).(*common.HeldPolicy)
+func AuthorizedBy(ctx context.Context) *Held {
+	policy, ok := ctx.Value(authorizationKey{}).(*Held)
 	if !ok {
 		return nil
 	}
@@ -289,11 +343,13 @@ func AuthorizedBy(ctx context.Context) *common.HeldPolicy {
 // for it in. A policy removed or changed since the pass began is not held. One
 // still held acts with its current destination.
 func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ context.Context, _ common.LifecyclePolicy, held bool, err error) {
-	switch reader := p.storage.(type) {
-	case heldPolicyReader:
-		current, held, err := reader.HeldPolicy(policy)
+	if p.revisions.holder != nil {
+		current, held, err := p.revisions.current(ctx, policy)
 		return withAuthorization(ctx, &current), current.Policy, held, err
-	case currentPolicyReader:
+	}
+	// A wrapper that hides the store from policyrev.Of comes here. An equal
+	// policy added again counts as the same one then.
+	if reader, ok := p.storage.(currentPolicyReader); ok {
 		current, held, err := reader.CurrentPolicy(policy)
 		return ctx, current, held, err
 	}

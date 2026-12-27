@@ -816,8 +816,8 @@ func TestLifecycle_ArchiveKeepsSourceWhenDestinationHasOnlyPut(t *testing.T) {
 
 // TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass checks that the
 // scheduled pass leaves out an archive policy without a destination with one
-// warning, also when the policy loses its destination during the pass, and that
-// the other policies still act.
+// warning, and that the other policies still act. A policy added again without
+// its destination during a pass ends there, and the next pass warns.
 func TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass(t *testing.T) {
 	for name, lostInPass := range map[string]bool{"before the pass": false, "during the pass": true} {
 		t.Run(name, func(t *testing.T) {
@@ -842,7 +842,11 @@ func TestLifecycle_ArchiveWithoutDestinationWarnsOncePerPass(t *testing.T) {
 				logged := newPassRecorder()
 				l.SetLogger(logged)
 				l.processLifecycle(t.Context())
-				if len(logged.warnings) != 1 || len(logged.errors) != 0 || logged.warnings[0]["policy_id"] != "archive-logs" ||
+				if lostInPass && pass == 0 {
+					if len(logged.warnings)+len(logged.errors) != 0 {
+						t.Errorf("the pass logged warnings %v and errors %v, want none", logged.warnings, logged.errors)
+					}
+				} else if len(logged.warnings) != 1 || len(logged.errors) != 0 || logged.warnings[0]["policy_id"] != "archive-logs" ||
 					!strings.Contains(fmt.Sprint(logged.warnings[0]["error"]), "has no destination") {
 					t.Errorf("pass %d logged warnings %v and errors %v, want one warning that the policy has no destination", pass, logged.warnings, logged.errors)
 				}

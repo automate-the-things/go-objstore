@@ -210,8 +210,8 @@ func TestApplyPolicies_ArchiveWithoutDestination(t *testing.T) {
 	}
 }
 
-// TestApplyPolicies_DestinationLostDuringPass: a policy that loses its
-// destination while the pass lists ends there, named and logged once.
+// TestApplyPolicies_DestinationLostDuringPass: a policy added again without its
+// destination while the pass lists ends there. The next pass names it.
 func TestApplyPolicies_DestinationLostDuringPass(t *testing.T) {
 	store, archiver := openLocal(t, t.TempDir()), &recordingArchiver{}
 	policy := common.LifecyclePolicy{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver}
@@ -226,14 +226,19 @@ func TestApplyPolicies_DestinationLostDuringPass(t *testing.T) {
 			t.Error(err)
 		}
 	}})
-	wantNotSupported(t, err, "keep-copy")
-	if strings.Count(err.Error(), "keep-copy") != 1 || warnings != 1 {
-		t.Errorf("error = %q with %d warnings, want the policy named once and 1", err, warnings)
+	if err != nil || warnings != 0 {
+		t.Errorf("error = %v with %d warnings, want neither", err, warnings)
 	}
 	if result == nil || result.ObjectsProcessed != 0 || len(archiver.keys) != 0 {
 		t.Errorf("result = %+v, archived %v, want nothing", result, archiver.keys)
 	}
 	wantStored(t, store, map[string]bool{"data/a": true, "data/b": true})
+
+	_, warnings, err = passWarnings(t, store)
+	wantNotSupported(t, err, "keep-copy")
+	if warnings != 1 {
+		t.Errorf("the next pass logged %d warnings, want 1", warnings)
+	}
 }
 
 // flipFactory gives an encrypter that inverts every bit.
