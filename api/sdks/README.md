@@ -74,7 +74,7 @@ On REST and QUIC, content type and content encoding use the standard HTTP header
 | Transport | Largest request |
 |---|---|
 | REST, MCP | 100 MiB body |
-| QUIC | 100 MiB body by default; the server setting `quic.max_body_size` changes it |
+| QUIC | 100 MiB by default; the server setting `quic.max_body_size` limits object uploads |
 | gRPC | 32 MiB message by default; the server setting `grpc.max_recv_msg_size` changes it |
 | Unix socket | 10 MiB line |
 
