@@ -399,6 +399,61 @@ static int test_binary_data(int handle) {
     return 0;
 }
 
+/* Helper for the tests below: a failed call must leave an error text. */
+static int expect_error_text(const char *context) {
+    char *err = ObjstoreGetLastError();
+    if (err == NULL) {
+        PRINT_FAIL(context);
+        printf("       Expected an error text but got none\n");
+        return -1;
+    }
+    printf("       Expected error received: %s\n", err);
+    ObjstoreFreeString(err);
+    return 0;
+}
+
+/* Test 11: Existence check */
+static int test_exists(int handle) {
+    PRINT_TEST("Existence Check");
+
+    const char *key = "exists/present.txt";
+    const char *data = "present";
+
+    if (ObjstorePut(handle, (char *)key, (char *)data, (int)strlen(data)) != 0) {
+        print_objstore_error("Failed to store the object to check");
+        return -1;
+    }
+
+    if (ObjstoreExists(handle, (char *)key) != 1) {
+        print_objstore_error("Exists must return 1 for a stored object");
+        return -1;
+    }
+
+    /* A missing object is an answer, not a failure: no error is set. */
+    if (ObjstoreExists(handle, (char *)"exists/missing.txt") != 0) {
+        print_objstore_error("Exists must return 0 for a missing object");
+        return -1;
+    }
+    char *err = ObjstoreGetLastError();
+    if (err != NULL) {
+        PRINT_FAIL("Exists must not set an error for a missing object");
+        printf("       Error: %s\n", err);
+        ObjstoreFreeString(err);
+        return -1;
+    }
+
+    if (ObjstoreExists(999999, (char *)key) != -1) {
+        PRINT_FAIL("Exists with an invalid handle must return -1");
+        return -1;
+    }
+    if (expect_error_text("Exists with an invalid handle") != 0) {
+        return -1;
+    }
+
+    PRINT_PASS("Existence check successful");
+    return 0;
+}
+
 int main(void) {
     int handle = -1;
     int failed_tests = 0;
@@ -441,6 +496,9 @@ int main(void) {
     printf("\n");
 
     if (test_binary_data(handle) != 0) failed_tests++;
+    printf("\n");
+
+    if (test_exists(handle) != 0) failed_tests++;
     printf("\n");
 
 cleanup:
