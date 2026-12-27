@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - encryption: an encrypted storage around another one records its key ID and algorithm in fields of its own (`encryption_key_id_2`, `encryption_algorithm_2`, and so on outwards); both layers wrote `encryption_key_id`, so the outer ID was lost and an object with two different key IDs could not be read back. Objects with one layer do not change, and older objects with one key ID in both layers stay readable (#238)
 - REST: a `rest.Handler` made without `rest.NewHandler` answers a put with 501 when its backend has no atomic create and the caller may not overwrite; it panicked because it had no logger (#238)
 - facade: `objstore.PutIfAbsent` names the backend that got the create in its `ErrNotSupported` message; it panicked when `objstore.Reset` ran during the create (#238)
+- local: a create whose context ends before the object is published returns the error of the context, publishes nothing and leaves no temporary file (#238)
 
 ### Security
 
