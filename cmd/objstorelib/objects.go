@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -96,4 +97,43 @@ func listObjects(handle int, opts *common.ListOptions) (page, next string, ok bo
 	}
 	setLastError(nil)
 	return string(text), result.NextToken, true
+}
+
+// objectMetadata returns the metadata of key as JSON.
+func objectMetadata(handle int, key string) (string, bool) {
+	storage, err := openStorage(handle)
+	if err != nil {
+		setLastError(err)
+		return "", false
+	}
+	metadata, err := storage.GetMetadata(context.Background(), key)
+	if err != nil {
+		setLastError(err)
+		return "", false
+	}
+	text, err := json.Marshal(metadata)
+	if err != nil {
+		setLastError(err)
+		return "", false
+	}
+	setLastError(nil)
+	return string(text), true
+}
+
+// updateObjectMetadata replaces the metadata of key. It does not merge.
+func updateObjectMetadata(handle int, key string, metadata *common.Metadata) int32 {
+	storage, err := openStorage(handle)
+	if err != nil {
+		return status(err)
+	}
+	return status(storage.UpdateMetadata(context.Background(), key, metadata))
+}
+
+// putObjectWithMetadata stores data under key together with metadata.
+func putObjectWithMetadata(handle int, key string, data []byte, metadata *common.Metadata) int32 {
+	storage, err := openStorage(handle)
+	if err != nil {
+		return status(err)
+	}
+	return status(storage.PutWithMetadata(context.Background(), key, bytes.NewReader(data), metadata))
 }

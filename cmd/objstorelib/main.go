@@ -106,6 +106,25 @@ func nullArgumentError(param string) error {
 	return fmt.Errorf("%w: %s must not be NULL", common.ErrInvalidArgument, param)
 }
 
+// checkArrays validates two parallel C arrays before readSettings copies them.
+// It records a negative count, and a NULL array with a positive count, on which
+// readSettings would panic. name is the common start of the three parameter
+// names: name+"Keys", name+"Values" and name+"Count".
+func checkArrays(name string, keys, values **C.char, count C.int) bool {
+	if !checkLength(name+"Count", int(count)) {
+		return false
+	}
+	if count > 0 && keys == nil {
+		setLastError(nullArgumentError(name + "Keys"))
+		return false
+	}
+	if count > 0 && values == nil {
+		setLastError(nullArgumentError(name + "Values"))
+		return false
+	}
+	return true
+}
+
 // Storage handle registry to manage Go objects from C
 var (
 	storageRegistry = make(map[int]any)
@@ -476,6 +495,58 @@ func ObjstoreList(handle C.int, prefix *C.char, delimiter *C.char, continueFrom 
 		*nextToken = C.CString(next)
 	}
 	return C.CString(page)
+}
+
+// ObjstoreGetMetadata returns the metadata of an object as JSON text, or NULL
+// on failure. A missing object is a failure. The caller owns the text and
+// frees it with ObjstoreFreeString.
+//
+//export ObjstoreGetMetadata
+func ObjstoreGetMetadata(handle C.int, key *C.char) *C.char {
+	text, ok := objectMetadata(int(handle), C.GoString(key))
+	if !ok {
+		return nil
+	}
+	return C.CString(text)
+}
+
+// ObjstoreUpdateMetadata replaces the content type, the content encoding and
+// all custom entries of an object. It does not merge: an entry that is not in
+// the arrays is gone after the call. contentType and contentEncoding can be
+// NULL or "". customKeys and customValues are parallel arrays of customCount
+// strings. It returns 0, or -1 on failure.
+//
+//export ObjstoreUpdateMetadata
+func ObjstoreUpdateMetadata(handle C.int, key *C.char, contentType *C.char, contentEncoding *C.char, customKeys **C.char, customValues **C.char, customCount C.int) C.int {
+	if !checkArrays("custom", customKeys, customValues, customCount) {
+		return -1
+	}
+	return C.int(updateObjectMetadata(int(handle), C.GoString(key), &common.Metadata{
+		ContentType:     C.GoString(contentType),
+		ContentEncoding: C.GoString(contentEncoding),
+		Custom:          readSettings(customKeys, customValues, customCount),
+	}))
+}
+
+// ObjstorePutWithMetadata is ObjstorePut with the metadata of the object. The
+// metadata parameters are those of ObjstoreUpdateMetadata. It returns 0, or -1
+// on failure.
+//
+//export ObjstorePutWithMetadata
+func ObjstorePutWithMetadata(handle C.int, key *C.char, data *C.char, dataLen C.int, contentType *C.char, contentEncoding *C.char, customKeys **C.char, customValues **C.char, customCount C.int) C.int {
+	if !checkLength("dataLen", int(dataLen)) || !checkArrays("custom", customKeys, customValues, customCount) {
+		return -1
+	}
+	if data == nil && dataLen > 0 {
+		setLastError(nullArgumentError("data"))
+		return -1
+	}
+	goData := C.GoBytes(unsafe.Pointer(data), dataLen) // #nosec G103 -- length-checked caller buffer, copied once
+	return C.int(putObjectWithMetadata(int(handle), C.GoString(key), goData, &common.Metadata{
+		ContentType:     C.GoString(contentType),
+		ContentEncoding: C.GoString(contentEncoding),
+		Custom:          readSettings(customKeys, customValues, customCount),
+	}))
 }
 
 //export ObjstoreClose

@@ -16,6 +16,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"maps"
 	"slices"
 	"testing"
 
@@ -189,5 +191,139 @@ func TestListObjects(t *testing.T) {
 		if lastError == "" {
 			t.Error("lastError must be set")
 		}
+	})
+}
+
+// forEachBackend runs fn on a new memory store and on a new local store.
+func forEachBackend(t *testing.T, fn func(t *testing.T, handle int, storage common.Storage)) {
+	t.Helper()
+	t.Run("memory", func(t *testing.T) {
+		handle, storage := openTestStorage(t, "memory", map[string]string{})
+		fn(t, handle, storage)
+	})
+	t.Run("local", func(t *testing.T) {
+		handle, storage := openTestStorage(t, "local", map[string]string{"path": t.TempDir()})
+		fn(t, handle, storage)
+	})
+}
+
+// readObject returns the content of key and fails the test on an error.
+func readObject(t *testing.T, storage common.Storage, key string) string {
+	t.Helper()
+	reader, err := storage.Get(key)
+	if err != nil {
+		t.Fatalf("Get(%q) failed: %v", key, err)
+	}
+	defer func() { _ = reader.Close() }()
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatalf("read %q: %v", key, err)
+	}
+	return string(data)
+}
+
+// mustMetadata reads the metadata of key through objectMetadata.
+func mustMetadata(t *testing.T, handle int, key string) common.Metadata {
+	t.Helper()
+	text, ok := objectMetadata(handle, key)
+	if !ok {
+		t.Fatalf("objectMetadata(%q) failed: %s", key, lastError)
+	}
+	if lastError != "" {
+		t.Errorf("lastError = %q after a success", lastError)
+	}
+	var metadata common.Metadata
+	if err := json.Unmarshal([]byte(text), &metadata); err != nil {
+		t.Fatalf("metadata is not JSON: %v: %s", err, text)
+	}
+	return metadata
+}
+
+// assertFailed fails the test unless a call returned -1 and set lastError.
+// Clear lastError before the call.
+func assertFailed(t *testing.T, code int32) {
+	t.Helper()
+	if code != -1 {
+		t.Errorf("code = %d, want -1", code)
+	}
+	if lastError == "" {
+		t.Error("lastError must be set")
+	}
+}
+
+func TestPutObjectWithMetadata(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, handle int, storage common.Storage) {
+		custom := map[string]string{"owner": "team-a", "stage": "test"}
+		setLastError(common.ErrInvalidArgument)
+		code := putObjectWithMetadata(handle, "doc.json", []byte("{\"a\":1}\x00"), &common.Metadata{
+			ContentType:     "application/json",
+			ContentEncoding: "identity",
+			Custom:          custom,
+		})
+		if code != 0 || lastError != "" {
+			t.Fatalf("putObjectWithMetadata = %d, lastError %q", code, lastError)
+		}
+		got := mustMetadata(t, handle, "doc.json")
+		if got.ContentType != "application/json" || got.ContentEncoding != "identity" || !maps.Equal(got.Custom, custom) {
+			t.Errorf("metadata = %+v", got)
+		}
+		if data := readObject(t, storage, "doc.json"); data != "{\"a\":1}\x00" {
+			t.Errorf("content = %q", data)
+		}
+	})
+
+	t.Run("unknown handle", func(t *testing.T) {
+		setLastError(nil)
+		assertFailed(t, putObjectWithMetadata(unknownHandle, "doc.json", []byte("x"), &common.Metadata{}))
+	})
+}
+
+func TestObjectMetadata(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, handle int, storage common.Storage) {
+		storeObject(t, storage, "five.txt", "12345")
+		if got := mustMetadata(t, handle, "five.txt"); got.Size != 5 {
+			t.Errorf("size = %d, want 5", got.Size)
+		}
+
+		for name, id := range map[string]int{"missing.txt": handle, "five.txt": unknownHandle} {
+			setLastError(nil)
+			if text, ok := objectMetadata(id, name); ok || text != "" {
+				t.Errorf("objectMetadata(%d, %q) = %q, %t, want a failure", id, name, text, ok)
+			}
+			if lastError == "" {
+				t.Errorf("objectMetadata(%d, %q): lastError must be set", id, name)
+			}
+		}
+	})
+}
+
+func TestUpdateObjectMetadata(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, handle int, storage common.Storage) {
+		if code := putObjectWithMetadata(handle, "doc.txt", []byte("data"), &common.Metadata{
+			ContentType:     "text/plain",
+			ContentEncoding: "gzip",
+			Custom:          map[string]string{"old": "1", "both": "1"},
+		}); code != 0 {
+			t.Fatalf("putObjectWithMetadata failed: %s", lastError)
+		}
+
+		setLastError(common.ErrInvalidArgument)
+		custom := map[string]string{"both": "2", "new": "2"}
+		code := updateObjectMetadata(handle, "doc.txt", &common.Metadata{ContentType: "text/csv", Custom: maps.Clone(custom)})
+		if code != 0 || lastError != "" {
+			t.Fatalf("updateObjectMetadata = %d, lastError %q", code, lastError)
+		}
+		got := mustMetadata(t, handle, "doc.txt")
+		if got.ContentType != "text/csv" || got.ContentEncoding != "" || !maps.Equal(got.Custom, custom) || got.Size != 4 {
+			t.Errorf("metadata = %+v, want only the new values", got)
+		}
+		if data := readObject(t, storage, "doc.txt"); data != "data" {
+			t.Errorf("content = %q, want it unchanged", data)
+		}
+
+		setLastError(nil)
+		assertFailed(t, updateObjectMetadata(handle, "missing.txt", &common.Metadata{}))
+		setLastError(nil)
+		assertFailed(t, updateObjectMetadata(unknownHandle, "doc.txt", &common.Metadata{}))
 	})
 }
