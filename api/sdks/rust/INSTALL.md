@@ -5,8 +5,9 @@
 
 ## Requirements
 
-- Rust 1.85 or later, with a C compiler. The crate itself uses edition 2021 and declares no minimum version, but dependencies use edition 2024. The repository has no `Cargo.lock`, so a new release of a dependency can need a later toolchain.
+- Rust 1.88 or later to build the library, and Rust 1.95 or later to build the examples and tests, with a C compiler. The crate itself declares no minimum version. These are the versions that the newest matching dependencies need on 2026-12-27. The repository has no `Cargo.lock`, so a new release of a dependency can need a later toolchain.
 - `protoc`, for example from the `protobuf-compiler` package. `build.rs` generates the gRPC client from `api/proto/objstore.proto`, or from `/proto/objstore.proto` if that file exists.
+- Go 1.27.4 or later and `make`, only to build the server for the examples.
 - Docker with Compose, only for `make test` and `make integration-test`.
 
 ## Add the dependency
@@ -41,7 +42,7 @@ cargo run --example rest_client
 cargo run --example grpc_client
 ```
 
-`quic_client` and `mcp_unix_client` need the QUIC, MCP and Unix socket listeners, which are off by default. See the [server flags](../../../docs/servers/README.md#keys). `quic_client` trusts only the system roots, so it fails against a server started with `-quic-self-signed`.
+`quic_client` and `mcp_unix_client` need the QUIC, MCP and Unix socket listeners, which are off by default. See the [server flags](../../../docs/servers/README.md#keys). `quic_client` trusts only the system roots, so its calls fail against a server started with `-quic-self-signed`. Both examples print a failed call and still exit with status 0, so read the output.
 
 ## Problems
 
