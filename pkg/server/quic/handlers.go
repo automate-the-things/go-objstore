@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -791,12 +792,25 @@ func (h *Handler) handlePolicies(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refusePolicyRequest returns the error of a lifecycle policy request that must
+// not act: its body is over the limit of the server or malformed, or it names a
+// bucket.
+func (h *Handler) refusePolicyRequest(w http.ResponseWriter, r *http.Request) error {
+	if r.ContentLength > h.maxRequestBodySize {
+		return &http.MaxBytesError{Limit: h.maxRequestBodySize}
+	}
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBodySize)
+	}
+	return servererrors.RefusePolicyBucketRequest(r)
+}
+
 // handleGetPolicies handles GET requests to list lifecycle policies.
 func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
-	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+	if err := h.refusePolicyRequest(w, r); err != nil {
 		writeBackendError(ctx, w, err)
 		return
 	}
@@ -861,7 +875,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
-	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+	if err := h.refusePolicyRequest(w, r); err != nil {
 		writeBackendError(ctx, w, err)
 		return
 	}
@@ -899,7 +913,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	retention, err := common.RetentionFromSeconds(req.RetentionSeconds)
+	retention, err := lifecycle.RetentionFromSeconds(req.RetentionSeconds)
 	if err != nil {
 		http.Error(w, "invalid retention_seconds: "+err.Error(), http.StatusBadRequest)
 		return
@@ -956,7 +970,7 @@ func (h *Handler) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
-	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+	if err := h.refusePolicyRequest(w, r); err != nil {
 		writeBackendError(ctx, w, err)
 		return
 	}
@@ -999,7 +1013,7 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.writeTimeout)
 	defer cancel()
 
-	if err := servererrors.RefusePolicyBucketRequest(r); err != nil {
+	if err := h.refusePolicyRequest(w, r); err != nil {
 		writeBackendError(ctx, w, err)
 		return
 	}
