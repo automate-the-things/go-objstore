@@ -37,14 +37,10 @@ func (g *GCS) PutWithMetadata(ctx context.Context, key string, data io.Reader, m
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(ctx)
-	if _, err := io.Copy(w, data); err != nil {
-		// Close to release the GCS write stream; ignore close error.
-		_ = w.Close()
+	return g.writeObject(ctx, key, func(w io.Writer) error {
+		_, err := io.Copy(w, data)
 		return err
-	}
-	// Close finalizes the GCS upload; capture its error.
-	return w.Close()
+	})
 }
 
 // GetWithContext retrieves an object from the backend with context support.
