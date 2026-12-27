@@ -231,6 +231,67 @@ func (g *gateReader) Read([]byte) (int, error) {
 // TestArchive_DestinationIsTheStore: no archive goes to the store itself, also
 // not through another Local on its directory. The object stays, nothing is
 // written, and a pass logs that once for the policy.
+// TestArchive_PolicyChangedDuringCopy: the policy of an archive is removed or
+// changed while the destination gives the copy back. The object stays, on the
+// schedule and in the call a manual pass makes.
+func TestArchive_PolicyChangedDuringCopy(t *testing.T) {
+	const key = "logs/a"
+	for name, tc := range map[string]struct {
+		change func(l, other *Local, dir string) error
+		keeps  bool
+	}{
+		"removed": {func(_, other *Local, _ string) error { return other.RemovePolicy("archive-logs") }, true},
+		"retention extended": {func(_, other *Local, _ string) error {
+			longer := archivePolicy(nil)
+			longer.Retention = 1000 * time.Hour
+			return other.AddPolicy(longer)
+		}, true},
+		"added again by another process": {func(_, other *Local, _ string) error {
+			return other.AddPolicy(archivePolicy(nil))
+		}, true},
+		"other destination": {func(l, _ *Local, _ string) error { return l.AddPolicy(archivePolicy(&archiveStore{})) }, true},
+		"policy file damaged": {func(_, _ *Local, dir string) error {
+			return os.WriteFile(filepath.Join(dir, common.LifecyclePolicyFile), []byte("{"), 0600)
+		}, true},
+		"another policy added": {func(_, other *Local, _ string) error {
+			return other.AddPolicy(common.LifecyclePolicy{ID: "tmp", Prefix: "tmp/", Retention: time.Hour, Action: "delete"})
+		}, false},
+	} {
+		for path, archive := range map[string]func(l *Local, destination common.Archiver) error{
+			"scheduled pass": func(l *Local, _ common.Archiver) error {
+				l.processLifecycle(t.Context())
+				return nil
+			},
+			"conditional call": func(l *Local, destination common.Archiver) error {
+				err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination)
+				if (err != nil) != tc.keeps || revisionGone(err) {
+					return fmt.Errorf("ArchiveIfUnmodified = %v, want an error of its own: %v", err, tc.keeps)
+				}
+				return nil
+			},
+		} {
+			t.Run(name+", "+path, func(t *testing.T) {
+				dir := t.TempDir()
+				l, other := persistentStore(t, dir), persistentStore(t, dir)
+				destination := &archiveStore{}
+				destination.onGet = func(_, stored string) (io.Reader, error) {
+					return strings.NewReader(stored), tc.change(l, other, dir)
+				}
+				putOldObject(t, l, key)
+				mustAddPolicy(t, l, archivePolicy(destination))
+
+				if err := archive(l, destination); err != nil {
+					t.Error(err)
+				}
+				if len(destination.ended) != 1 {
+					t.Errorf("read back %v, want one copy", destination.ended)
+				}
+				requireSource(t, l, key, tc.keeps)
+			})
+		}
+	}
+}
+
 func TestArchive_DestinationIsTheStore(t *testing.T) {
 	const key, second = "logs/a", "logs/b"
 	for name, other := range map[string]bool{"same Local": false, "same directory": true} {
