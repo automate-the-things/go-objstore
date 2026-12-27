@@ -9,10 +9,8 @@ import (
 
 // Memory is a Store held in memory, for tests.
 type Memory struct {
-	mu        sync.RWMutex
-	objects   map[string][]byte
-	policies  []Policy
-	policyErr error
+	mu      sync.RWMutex
+	objects map[string][]byte
 }
 
 // NewMemory returns an empty Memory store.
@@ -90,33 +88,7 @@ func (m *Memory) Remove(ctx context.Context, name string) error {
 	return nil
 }
 
-// Policies returns what SetPolicies set; a new Memory has no policies.
-func (m *Memory) Policies(ctx context.Context) ([]Policy, error) {
-	const op, name = "list", "lifecycle policies"
-	if err := ctx.Err(); err != nil {
-		return nil, newError(op, name, ErrBackend, err)
-	}
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	if m.policyErr != nil {
-		return nil, newError(op, name, ErrBackend, m.policyErr)
-	}
-	return append([]Policy(nil), m.policies...), nil
-}
-
-var (
-	_ PruneStore   = (*Memory)(nil)
-	_ PolicyLister = (*Memory)(nil)
-)
-
-// SetPolicies makes Policies return a copy of policies, or fail if err is not
-// nil. It exists so tests can play a server with lifecycle policies.
-func (m *Memory) SetPolicies(policies []Policy, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.policies = append([]Policy(nil), policies...)
-	m.policyErr = err
-}
+var _ PruneStore = (*Memory)(nil)
 
 // Replace overwrites or creates an object, bypassing put-once. It exists so
 // tests can play an attacker who controls the bucket.

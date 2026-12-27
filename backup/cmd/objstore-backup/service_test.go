@@ -45,7 +45,7 @@ func (c *stepClock) After(d time.Duration) <-chan time.Time {
 // noRemove is the backup identity's view of the store: it fails the test
 // if anything is removed through it.
 type noRemove struct {
-	*store.Memory
+	*policyStore
 	t      *testing.T
 	onList func(prefix string) error
 }
@@ -66,7 +66,7 @@ func (s noRemove) Remove(context.Context, string) error {
 
 // countRemove is the prune identity's view of the store.
 type countRemove struct {
-	*store.Memory
+	*policyStore
 	n *int
 }
 
@@ -137,7 +137,7 @@ func (h *harness) serviceRunWith(config string, stop func(run int, log *logBuffe
 			if strings.HasPrefix(cfg.Address, "prune.") {
 				return countRemove{h.st, removes}, done, nil
 			}
-			st := noRemove{Memory: h.st, t: h.t}
+			st := noRemove{policyStore: h.st, t: h.t}
 			if onList != nil {
 				st.onList = func(prefix string) error { return onList(cancel, prefix) }
 			}
@@ -384,11 +384,11 @@ func TestServicePolicies(t *testing.T) {
 	h.openErr = errors.New("connection refused")
 	checkFails("no server", "backup connection: connection refused", "prune connection: connection refused")
 	h.openErr = nil
-	h.st.SetPolicies(nil, errors.New("permission denied"))
+	h.st.setPolicies(errors.New("permission denied"))
 	checkFails("listing fails", "backup connection: the lifecycle policies", "prune connection: the lifecycle policies")
-	h.st.SetPolicies([]store.Policy{{ID: "cold", Prefix: "hosts/", Action: store.ActionArchive}}, nil)
+	h.st.setPolicies(nil, store.Policy{ID: "cold", Prefix: "hosts/", Action: store.ActionArchive})
 	checkFails("archive", `policy "cold" (action archive, prefix "hosts/")`)
-	h.st.SetPolicies([]store.Policy{{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete}}, nil)
+	h.st.setPolicies(nil, store.Policy{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete})
 	checkFails("delete", `policy "expire" (action delete, prefix "hosts/a/")`)
 
 	// The service still backs up, but its prune is refused and removes nothing.
@@ -426,9 +426,9 @@ func TestServiceVerify(t *testing.T) {
 		case 1:
 			h.damagePack()
 		case 2:
-			h.st.SetPolicies(nil, errors.New("connection reset"))
+			h.st.setPolicies(errors.New("connection reset"))
 		case 3:
-			h.st.SetPolicies(nil, nil)
+			h.st.setPolicies(nil)
 		}
 		return n == 4
 	}, nil, nil)

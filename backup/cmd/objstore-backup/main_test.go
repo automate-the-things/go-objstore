@@ -21,11 +21,37 @@ import (
 
 const passphrase = "correct horse battery staple"
 
+// policyStore is an in-memory store that plays a server with lifecycle
+// policies.
+type policyStore struct {
+	*store.Memory
+
+	mu       sync.Mutex
+	policies []store.Policy
+	err      error
+}
+
+// setPolicies makes Policies return policies, or fail if err is not nil.
+func (s *policyStore) setPolicies(err error, policies ...store.Policy) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.policies, s.err = policies, err
+}
+
+func (s *policyStore) Policies(ctx context.Context) ([]store.Policy, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := errors.Join(ctx.Err(), s.err); err != nil {
+		return nil, &store.Error{Op: "list", Name: "lifecycle policies", Err: store.ErrBackend, Cause: err}
+	}
+	return slices.Clone(s.policies), nil
+}
+
 // harness runs commands against one in-memory store through the store seam
 // and checks that no secret ever reaches the output.
 type harness struct {
 	t       *testing.T
-	st      *store.Memory
+	st      *policyStore
 	dir     string
 	pass    string
 	secrets []string
@@ -39,7 +65,7 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{t: t, st: store.NewMemory(), dir: t.TempDir(), secrets: []string{passphrase}}
+	h := &harness{t: t, st: &policyStore{Memory: store.NewMemory()}, dir: t.TempDir(), secrets: []string{passphrase}}
 	h.pass = h.file("pass", passphrase+"\n", 0o600)
 	return h
 }
@@ -405,14 +431,14 @@ func TestPolicyGuard(t *testing.T) {
 			}
 		}
 	}
-	h.st.SetPolicies([]store.Policy{{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete}}, nil)
+	h.st.setPolicies(nil, store.Policy{ID: "expire", Prefix: "hosts/a/", Action: store.ActionDelete})
 	refused("delete", `policy "expire" (action delete, prefix "hosts/a/")`)
-	h.st.SetPolicies([]store.Policy{{ID: "cold", Prefix: "hosts/a/packs/", Action: store.ActionArchive}}, nil)
+	h.st.setPolicies(nil, store.Policy{ID: "cold", Prefix: "hosts/a/packs/", Action: store.ActionArchive})
 	refused("archive", `policy "cold" (action archive, prefix "hosts/a/packs/")`)
-	h.st.SetPolicies(nil, errors.New("permission denied"))
+	h.st.setPolicies(errors.New("permission denied"))
 	refused("listing fails", "lifecycle policies of the server could not be read")
 
-	h.st.SetPolicies([]store.Policy{{ID: "logs", Prefix: "logs/", Action: store.ActionDelete}}, nil)
+	h.st.setPolicies(nil, store.Policy{ID: "logs", Prefix: "logs/", Action: store.ActionDelete})
 	for _, args := range commands {
 		h.must(exitOK, args...)
 	}
