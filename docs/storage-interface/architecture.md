@@ -1,6 +1,6 @@
 # Storage Layer Architecture
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The storage layer provides a unified interface for object storage operations across different backends. This document describes the interface design, backend implementations, and key concepts.
@@ -44,6 +44,8 @@ Every storage backend implements the whole interface. They differ in these ways:
 
 - `gcs` and `azure` ignore the metadata passed to `PutWithMetadata`. Set it
   with `UpdateMetadata`.
+- `UpdateMetadata` replaces the content type, content encoding and custom
+  metadata. A field you leave empty is cleared.
 - `GetMetadata` on `gcs` returns no ETag and no last-modified time. When the
   request fails for a reason other than a missing object, it returns empty
   metadata and no error.
@@ -51,8 +53,9 @@ Every storage backend implements the whole interface. They differ in these ways:
   `azure` it also ignores `Delimiter` and reads every matching key before it
   returns a page.
 - `Put`, `PutWithContext` and `PutWithMetadata` on `s3` need a reader that also
-  implements `io.Seeker`, such as `*bytes.Reader` or `*os.File`. The SDK refuses
-  to sign a request whose body cannot seek.
+  implements `io.Seeker`, such as `*bytes.Reader` or `*os.File`. For any
+  other reader the request carries the checksum of an empty body, and Amazon S3
+  refuses it.
 - `AddPolicy` on `gcs` does not store the policy ID. `GetPolicies` returns IDs
   of the form `rule-<index>`; pass one of those to `RemovePolicy`.
 - Lifecycle policies on `azure` need the `subscriptionID` and `resourceGroup`
@@ -71,7 +74,7 @@ Capabilities that not every backend has are separate interfaces found by type as
 
 **Read.** The backend returns a reader; an encrypting wrapper returns the decrypted stream. The caller closes the reader.
 
-**List.** `ListWithOptions` returns one page and a `NextToken`. Pass the token back to read the next page.
+**List.** `ListWithOptions` returns one page and a `NextToken`. Pass the token back in `ContinueFrom` to read the next page; an empty token means there is none. `MaxResults` limits the page; 0 means the backend default of 1000.
 
 ## Backend Implementations
 
@@ -109,7 +112,7 @@ All backends use string keys to identify objects. Keys can contain `/` to group 
 ### Metadata
 Each object can have associated metadata:
 - Content-Type (MIME type)
-- Content-Encoding (compression applied)
+- Content-Encoding, such as `gzip`; go-objstore does not compress
 - Size in bytes
 - Last modified timestamp
 - ETag for versioning and caching
@@ -127,6 +130,8 @@ matches `common.ErrKeyNotFound` when the object does not exist. Deleting a
 missing object does so on `local` and `memory` only: `s3` reports success, and
 `gcs` and `azure` return the SDK error. Other failures, such as access denied, a full disk or a
 network error, are returned as the underlying operating system or SDK error.
+A key that breaks the [key rules](../facade/engineering.md#validation) returns an
+error that matches `common.ErrInvalidArgument`.
 
 ## Thread Safety
 
@@ -168,14 +173,14 @@ After initialization, use the facade functions directly:
 
 ```go
 // Store an object (uses default backend)
-objstore.Put("key.txt", reader)
+err := objstore.Put("key.txt", reader)
 
-// Retrieve an object
-data, _ := objstore.Get("key.txt")
+// Retrieve an object; close the reader when done
+data, err := objstore.Get("key.txt")
 
 // Use specific backend with backend:key syntax
-objstore.PutWithContext(ctx, "archive:backup.tar", reader)
-objstore.GetWithContext(ctx, "archive:backup.tar")
+err = objstore.PutWithContext(ctx, "archive:backup.tar", file)
+backup, err := objstore.GetWithContext(ctx, "archive:backup.tar")
 ```
 
 ## Factory
@@ -191,17 +196,20 @@ import (
 )
 
 // Create storage manually
-storage, _ := factory.NewStorage("local", map[string]string{"path": "/data"}, common.Credentials{})
+storage, err := factory.NewStorage("local", map[string]string{"path": "/data"}, common.Credentials{})
+if err != nil {
+    return err
+}
 
 // Initialize facade with pre-configured storage
-objstore.Initialize(&objstore.FacadeConfig{
+err = objstore.Initialize(&objstore.FacadeConfig{
     Backends: map[string]common.Storage{"default": storage},
     DefaultBackend: "default",
 })
 ```
 
 The factory selects the backend by its type string and configures it. A backend
-that was not compiled in is reported as an error.
+that was not compiled in returns `factory.ErrUnknownBackend`.
 
 ## Build Tags
 
