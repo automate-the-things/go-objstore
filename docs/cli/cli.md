@@ -1,6 +1,6 @@
 # CLI
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The `objstore` command stores, reads and manages objects, either in a backend it opens itself (local mode) or through a running server (`--server`).
@@ -33,9 +33,9 @@ objstore get docs/hello.txt
 |---|---|---|
 | `--config` | none | Configuration file. Without it, `.objstore.yaml` is searched in `$HOME`, then the current directory. |
 | `--server` | none | Server address. Set, every verb goes to the server and the backend is the server's. |
-| `--server-protocol` | `rest` | `rest`, `grpc` or `quic`. |
+| `--server-protocol` | `rest` | `rest` (also `http`, `https`), `grpc` or `quic` (also `http3`). |
 | `--backend` | `local` | `local`, `s3` or `gcs`. |
-| `--backend-path` | `./storage` | Root directory of `local`. |
+| `--backend-path` | `./storage` | Root directory of `local`. A leading `~` is the home directory. |
 | `--backend-bucket` | none | Bucket; required for `s3` and `gcs`. |
 | `--backend-region` | none | Region; required for `s3`. |
 | `--backend-key`, `--backend-secret` | none | Access key pair for `s3`. Unset, the AWS default credential chain applies. A flag value is visible in the process list. |
@@ -110,7 +110,7 @@ tar -cz ./data | objstore put - backups/data.tar.gz
 
 ### get
 
-Writes the object to `output-file`, or to standard output when it is omitted or `-`. `--metadata` (default `false`) prints the metadata instead of the content.
+Writes the object to `output-file`, or to standard output when it is omitted or `-`. An existing output file is overwritten, and a download that fails part way leaves an incomplete file. `--metadata` (default `false`) prints the metadata instead of the content.
 
 ```bash
 objstore get reports/2026/report.pdf report.pdf
@@ -123,7 +123,7 @@ The prefix is positional; an omitted prefix lists every key. The verb reads one 
 
 Over `rest`, `list` shows size 0 and no modification time, and `get --metadata` shows no modification time, no content encoding and no custom metadata. Over `quic`, `get --metadata` shows no modification time and no custom metadata. Use local mode or `--server-protocol grpc` for these values.
 
-`text` output is a multi-line report. Scripts read `json`: `{"count": n, "objects": [{"key", "size", "last_modified", "storage_class"}]}`.
+`text` output is a multi-line report. Scripts read `json`: `{"count": n, "objects": [{"key", "size", "last_modified", "storage_class"}]}`. `storage_class` is left out when it is empty.
 
 ```bash
 objstore list logs/ -o json | jq -r '.objects[].key'
@@ -164,7 +164,7 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 A local `archive` policy needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The policy file does not hold the destination, so a later `policy apply` skips the policy without an error and copies nothing. Use [`objstore archive`](#archive) to copy objects.
 
-`<retention-days>` is a whole number, 1 or more.
+`<retention-days>` is a whole number, 1 or more. Local mode does not check the arguments: with 0 or a negative number the next `policy apply` acts on every object under the prefix, and a policy with an unknown action is stored and does nothing.
 
 With `--server`, `policy add` with the `archive` action fails, because the CLI does not send a destination. Send the policy with the REST API ([Lifecycle](../lifecycle/user.md#policy-fields)).
 
@@ -218,6 +218,8 @@ objstore --server https://objstore.example.com:4433 --server-protocol quic healt
 The CLI has no settings for client certificates or tokens, so use `grpc` only with a server on the same host. It cannot reach a server that requires authentication or a gRPC listener that uses TLS. HTTPS and QUIC certificates are verified against the system roots.
 
 Over `rest` and `quic` a request fails after 30 seconds, transfer included, and `put` reads the whole file into memory. Use `grpc` for large objects.
+
+Over `rest` and `quic` the CLI puts the key into the URL without escaping it. A key that contains `?`, `#` or `%` fails or names another object: `delete 'a?b'` deletes `a`. Use `grpc` for such keys.
 
 ## Exit codes
 
