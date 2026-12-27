@@ -108,3 +108,23 @@ func TestSDKClient_PutGet(t *testing.T) {
 		})
 	}
 }
+
+func TestSDKClient_BucketLocation(t *testing.T) {
+	for region, want := range map[string]string{testRegion: testRegion, "us-east-1": ""} {
+		t.Run(region, func(t *testing.T) {
+			eachManager(t, func(t *testing.T, m common.BucketManager) {
+				openBucket(t, m)
+				srv := newServer(t, m, func(c *Config) { c.Region = region })
+				got, err := sdkClient(t, srv.Server).GetBucketLocation(t.Context(),
+					&s3.GetBucketLocationInput{Bucket: aws.String("bucket")},
+					func(o *s3.Options) { o.Region = region })
+				if err != nil {
+					t.Fatalf("GetBucketLocation: %v", err)
+				}
+				if string(got.LocationConstraint) != want {
+					t.Errorf("location = %q, want %q", got.LocationConstraint, want)
+				}
+			})
+		})
+	}
+}

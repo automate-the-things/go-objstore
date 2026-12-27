@@ -299,6 +299,23 @@ func (h *Handler) headBucket(req *request) error {
 	})
 }
 
+type locationBody struct {
+	XMLName xml.Name `xml:"LocationConstraint"`
+	Xmlns   string   `xml:"xmlns,attr"`
+	Region  string   `xml:",chardata"`
+}
+
+func (h *Handler) bucketLocation(req *request) error {
+	return h.withStore(req, func(common.Storage) error {
+		body := locationBody{Xmlns: s3Namespace, Region: h.region}
+		if h.region == "us-east-1" { // S3 answers the empty element for it
+			body.Region = ""
+		}
+		h.writeXML(req.w, req.r, http.StatusOK, body)
+		return nil
+	})
+}
+
 func (h *Handler) deleteBucket(req *request) error {
 	m, err := h.manager(req)
 	if err != nil {

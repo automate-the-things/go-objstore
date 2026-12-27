@@ -128,7 +128,7 @@ func TestUnauthorizedReadsNoBody(t *testing.T) {
 func TestNotImplementedCalls(t *testing.T) {
 	srv := newServer(t, memoryManager(t), nil)
 	for _, call := range [][2]string{
-		{"GET", "/bucket"}, {"GET", "/bucket?location"}, {"POST", "/bucket?delete"},
+		{"GET", "/bucket"}, {"POST", "/bucket?delete"},
 		{"GET", "/bucket?acl"}, {"GET", "/bucket/key?acl"}, {"GET", "/bucket/key?uploadId=1"},
 		{"PUT", "/bucket/key?tagging"}, {"DELETE", "/bucket/key?tagging"},
 	} {
