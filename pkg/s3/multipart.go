@@ -669,6 +669,11 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 		Key:                       in.Key,
 		ContentType:               in.ContentType,
 		ContentEncoding:           in.ContentEncoding,
+		CacheControl:              in.CacheControl,
+		ContentDisposition:        in.ContentDisposition,
+		ContentLanguage:           in.ContentLanguage,
+		Expires:                   in.Expires,
+		WebsiteRedirectLocation:   in.WebsiteRedirectLocation,
 		Metadata:                  in.Metadata,
 		StorageClass:              in.StorageClass,
 		Tagging:                   tagging,
@@ -678,6 +683,10 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 		ObjectLockMode:            lock.mode,
 		ObjectLockRetainUntilDate: lock.until,
 		ObjectLockLegalHoldStatus: lock.hold,
+
+		ObjectLockEventHold:              lock.event,
+		ObjectLockEventHoldDurationDays:  lock.days,
+		ObjectLockEventHoldDurationYears: lock.years,
 	}
 	var out *s3.CreateMultipartUploadOutput
 	err = withOwnerGrant(grant, func(grant *string) (err error) {
@@ -751,7 +760,8 @@ func changedError(err error) error {
 	return err
 }
 
-// sourceState is what a multipart copy read of its source.
+// sourceState is what a copy read of its source. A single copy leaves tagging and
+// grant out: S3 copies the tags itself, and the ACL is read directly before.
 type sourceState struct {
 	head    *s3.HeadObjectOutput
 	tagging *string
@@ -790,6 +800,13 @@ func (s *S3) unchanged(ctx context.Context, in *s3.CopyObjectInput, was sourceSt
 		return fmt.Errorf("%w: %s has another owner now", ErrObjectChanged, key)
 	}
 	// HEAD comes after the tags: it also shows a write that brought its own.
+	return s.sameVersion(ctx, in, was)
+}
+
+// sameVersion reads the object that in copies again and returns ErrObjectChanged
+// when its HEAD answer or its Object Lock settings are not those in was.
+func (s *S3) sameVersion(ctx context.Context, in *s3.CopyObjectInput, was sourceState) error {
+	key := aws.ToString(in.Key)
 	now, err := s.svc.HeadObject(ctx, &s3.HeadObjectInput{Bucket: in.Bucket, Key: in.Key, IfMatch: was.head.ETag})
 	if err != nil {
 		return fmt.Errorf("s3: read the object again: %w", changedError(objectError(err, key)))
@@ -821,6 +838,17 @@ func headChange(was, now *s3.HeadObjectOutput) string {
 		return "content type"
 	case aws.ToString(now.ContentEncoding) != aws.ToString(was.ContentEncoding):
 		return "content encoding"
+	case aws.ToString(now.CacheControl) != aws.ToString(was.CacheControl):
+		return "cache control"
+	case aws.ToString(now.ContentDisposition) != aws.ToString(was.ContentDisposition):
+		return "content disposition"
+	case aws.ToString(now.ContentLanguage) != aws.ToString(was.ContentLanguage):
+		return "content language"
+	case aws.ToString(now.ExpiresString) != aws.ToString(was.ExpiresString),
+		!aws.ToTime(now.Expires).Equal(aws.ToTime(was.Expires)):
+		return "expiry date"
+	case aws.ToString(now.WebsiteRedirectLocation) != aws.ToString(was.WebsiteRedirectLocation):
+		return "website redirect"
 	case now.StorageClass != was.StorageClass:
 		return "storage class"
 	case now.ServerSideEncryption != was.ServerSideEncryption,

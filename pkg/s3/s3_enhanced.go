@@ -137,14 +137,20 @@ func metadataOf(result *s3.HeadObjectOutput) *common.Metadata {
 // returns an error that wraps common.ErrKeyNotFound, a missing bucket one that
 // wraps common.ErrBucketNotFound. The object keeps its storage class and its
 // encryption; encryption that cannot be repeated is refused with an error that
-// wraps common.ErrNotSupported. It also keeps its legal hold and its retention;
-// when these cannot be read the update fails. The owner of the object keeps full
+// wraps common.ErrNotSupported. It also keeps its legal hold, its retention and
+// its event hold; when these cannot be read the update fails. It keeps the headers
+// that common.Metadata has no field for, such as Cache-Control. The owner of the object keeps full
 // control of it. An object whose ACL grants anything else is refused with an error
 // that wraps common.ErrNotSupported, because the update could give back a grant
 // that is revoked meanwhile. An object
 // that another writer replaces in the meantime is kept, and the update returns
 // ErrObjectChanged. An endpoint that does not name the ETag of the object cannot
 // give that guarantee, and the update fails.
+//
+// The object is read again directly before the write, and a change of its legal
+// hold, its retention or its headers also returns ErrObjectChanged. S3 has no
+// condition on these: a change that keeps the ETag, made between that read and
+// the end of the write, is not detected and is lost.
 func (s *S3) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	return s.updateMetadata(ctx, key, func(*common.Metadata) *common.Metadata { return metadata })
 }
@@ -202,6 +208,9 @@ func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *
 		}
 	}
 
+	if err := copyHeaders(input, head); err != nil {
+		return err
+	}
 	// CopyObject takes sources up to 5 GiB; Put stores larger seekable
 	// bodies as multipart uploads, so those are copied part by part.
 	if aws.ToInt64(head.ContentLength) > maxCopyObjectSize {
@@ -212,11 +221,14 @@ func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *
 	}
 	// The copy is a new version, which has only the protection that the
 	// request names.
-	lock, err := s.objectLock(ctx, input.Bucket, input.Key, head, time.Now())
+	start := time.Now()
+	lock, err := s.objectLock(ctx, input.Bucket, input.Key, head, start)
 	if err != nil {
 		return err
 	}
 	input.ObjectLockMode, input.ObjectLockRetainUntilDate, input.ObjectLockLegalHoldStatus = lock.mode, lock.until, lock.hold
+	input.ObjectLockEventHold, input.ObjectLockEventHoldDurationDays, input.ObjectLockEventHoldDurationYears = lock.event, lock.days, lock.years
+	was := sourceState{head: head, lock: lock, start: start}
 	grant, err := s.ownerGrant(ctx, input.Bucket, input.Key)
 	if err != nil {
 		return err
@@ -226,12 +238,17 @@ func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *
 	// a write that lands after S3 has selected the source.
 	input.CopySourceIfMatch, input.IfMatch = head.ETag, head.ETag
 
-	err = withOwnerGrant(grant, func(grant *string) error {
+	return withOwnerGrant(grant, func(grant *string) error {
+		// A hold, a retention or a header can change while the ETag stays, so no
+		// condition detects it. Nothing may come between this check and the copy:
+		// S3 does not guard the time that remains.
+		if err := s.sameVersion(ctx, input, was); err != nil {
+			return err
+		}
 		input.GrantFullControl = grant
 		_, err := s.svc.CopyObject(ctx, input)
-		return err
+		return changedError(objectError(err, key))
 	})
-	return changedError(objectError(err, key))
 }
 
 // copyEncryption sets on in the server-side encryption that head reports for the
@@ -239,6 +256,19 @@ func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *
 // default of the bucket, which may be another key. Encryption that the copy
 // cannot repeat is an error that wraps common.ErrNotSupported. S3 does not report
 // a KMS encryption context, so a context of the caller's own is not kept.
+// copyHeaders sets on in the headers of the object that common.Metadata has no
+// field for. S3 drops what a copy that replaces the metadata does not name. An
+// Expires value that is not a date cannot be repeated and is an error that wraps
+// common.ErrNotSupported.
+func copyHeaders(in *s3.CopyObjectInput, head *s3.HeadObjectOutput) error {
+	if head.Expires == nil && aws.ToString(head.ExpiresString) != "" {
+		return fmt.Errorf("%w: the Expires header of %s is not a date, and a copy cannot keep it", common.ErrNotSupported, aws.ToString(in.Key))
+	}
+	in.CacheControl, in.ContentDisposition, in.ContentLanguage = head.CacheControl, head.ContentDisposition, head.ContentLanguage
+	in.Expires, in.WebsiteRedirectLocation = head.Expires, head.WebsiteRedirectLocation
+	return nil
+}
+
 func copyEncryption(in *s3.CopyObjectInput, head *s3.HeadObjectOutput) error {
 	sse, err := encryptionOf(head, aws.ToString(in.Key), "copy")
 	if err != nil {
