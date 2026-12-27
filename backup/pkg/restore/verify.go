@@ -39,7 +39,8 @@ type Report struct {
 // every pack the indexes name and every chunk in them, checking each chunk's
 // ID; then it opens the selected manifests and checks every file's chunks
 // and digest. When packs hold copies of a chunk, a file is checked with the copy
-// a restore reads. Faults in the data are collected in the report, and Verify
+// a restore reads: the first that opens. A copy that does not open is reported
+// also when another one does. Faults in the data are collected in the report, and Verify
 // then returns an error joining them; a failure to reach the repository, or
 // a canceled context, stops it at once.
 func Verify(ctx context.Context, r *repo.Repository, opts VerifyOptions) (*Report, error) {
@@ -265,8 +266,8 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 	var size int64
 	complete := true
 	for _, c := range n.Chunks {
-		e, ok := v.index.Lookup(c)
-		if !ok {
+		copies := v.index.Copies(c)
+		if len(copies) == 0 {
 			ue := newError(op, snap, "", ErrUnindexed, nil)
 			ue.Chunk = c.String()
 			if err := v.note(ue); err != nil {
@@ -275,18 +276,11 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 			complete = false
 			continue
 		}
-		if v.badPack[e.Pack] || v.badChunk[held{e.Pack, c}] {
-			// Already reported against the pack or the chunk.
-			complete = false
-			continue
-		}
-		data, err := v.chunk(e)
+		data, ok, err := v.read(op, copies)
 		if err != nil {
-			fe := fromRepo(op, err)
-			fe.Chunk = c.String()
-			if err := v.note(fe); err != nil {
-				return err
-			}
+			return err
+		}
+		if !ok {
 			complete = false
 			continue
 		}
@@ -304,6 +298,27 @@ func (v *verifier) file(snap string, n *repo.Node) error {
 		return v.note(newError(op, snap, "", ErrCorrupt, errDigest))
 	}
 	return nil
+}
+
+// read returns the content of a chunk from the first of its copies that opens,
+// and false when none does. It reports each copy that does not open, unless pack
+// has reported it already; pack also checks the copies read does not reach.
+func (v *verifier) read(op string, copies []repo.Entry) ([]byte, bool, error) {
+	for _, e := range copies {
+		if v.badPack[e.Pack] || v.badChunk[held{e.Pack, e.Chunk}] {
+			continue
+		}
+		data, err := v.chunk(e)
+		if err == nil {
+			return data, true, nil
+		}
+		fe := fromRepo(op, err)
+		fe.Chunk = e.Chunk.String()
+		if err := v.note(fe); err != nil {
+			return nil, false, err
+		}
+	}
+	return nil, false, nil
 }
 
 // chunk opens one chunk, keeping the last few packs it opened.
