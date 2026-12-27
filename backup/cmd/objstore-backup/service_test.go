@@ -201,6 +201,7 @@ func TestServiceRuns(t *testing.T) {
 // first run. The record of each prune counts the missing packs, and the index
 // entries dropped once the grace period has passed.
 func TestServicePruneMissingPack(t *testing.T) {
+	t.Parallel()
 	h := newHarness(t)
 	h.must(exitOK, h.repo("init")...)
 	src := h.source(map[string]string{"a.txt": "hello"})
