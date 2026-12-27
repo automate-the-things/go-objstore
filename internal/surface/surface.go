@@ -14,6 +14,12 @@
 // Package surface loads and checks api/surface/surfaces.json, the list of the
 // project's public surfaces and where the version of each one is recorded.
 // docs/architecture/surfaces.md explains the list.
+//
+// It also guards the exported Go API of the repository's modules: GoAPI lists
+// it, and TestGoAPI compares the list with api/surface/go-api.txt. The list
+// has no internal or main package, no test file, and not the generated code
+// in api/proto, which belongs to the protobuf guard. `make surface-update`
+// records an intended change.
 package surface
 
 import (
