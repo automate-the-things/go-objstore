@@ -33,6 +33,9 @@ import (
 // log is neither rewritten nor rotated until somebody has repaired it.
 var errChangeLogDamaged = errors.New("change log is damaged")
 
+// errChangeEventIncomplete refuses an event that the log could not read back.
+var errChangeEventIncomplete = errors.New("change event has no key or no operation")
+
 // ChangeEvent represents a single change in the change log.
 type ChangeEvent struct {
 	Key       string          `json:"key"`
@@ -162,8 +165,12 @@ func (cl *JSONLChangeLog) refreshFile() error {
 }
 
 // RecordChange records a new change event to the log and syncs it to disk.
-// Safe for concurrent use.
+// An event without a key or an operation is an error. Safe for concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
+	if event.Key == "" || event.Operation == "" {
+		return errChangeEventIncomplete
+	}
+
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
@@ -351,9 +358,17 @@ func (cl *JSONLChangeLog) readLog() (events []ChangeEvent, fragment []byte, err 
 
 // parseLine decodes one line of the log. The log is always written as valid
 // UTF-8, and encoding/json would replace a damaged byte in a key without an
-// error, so a line that is not valid UTF-8 is refused.
+// error, so a line that is not valid UTF-8 is refused. So is a line without one
+// of the fields that every event has, such as null or {}. Other fields may be
+// missing, and unknown ones, from a later version, are allowed.
 func parseLine(line []byte) (event ChangeEvent, ok bool) {
-	if !utf8.Valid(line) || json.Unmarshal(line, &event) != nil {
+	var written struct {
+		Processed json.RawMessage `json:"processed"`
+	}
+	if !utf8.Valid(line) || json.Unmarshal(line, &event) != nil || json.Unmarshal(line, &written) != nil {
+		return ChangeEvent{}, false
+	}
+	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil {
 		return ChangeEvent{}, false
 	}
 	return event, true
