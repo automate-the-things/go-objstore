@@ -151,11 +151,12 @@ The targets set `OBJSTORE_TEST_REAL_S3`, `OBJSTORE_TEST_REAL_GCS` and `OBJSTORE_
 | `cloud_integration` | The real cloud tests |
 | `conformance` | The conformance suite in `api/sdks/go` |
 | `e2esmoke` | The smoke tests in `api/sdks/go` |
-| `local`, `awss3`, `gcpstorage`, `azureblob`, `glacier`, `azurearchive` | A storage backend |
+| `awss3`, `gcpstorage`, `azureblob`, `glacier`, `azurearchive` | A storage backend |
+| `local` | Tests only: more unit tests of `pkg/replication` and `pkg/cli`, and, with `integration`, the `replication` suite. The `local` and `memory` backends are always compiled in |
 
 Real cloud tests need the backend tag too, for example `-tags=cloud_integration,awss3`.
 
-`GO_BUILD_TAGS` holds the backend tags that make passes to Go. It defaults to every backend. Override it on the command line:
+`GO_BUILD_TAGS` holds the tags that make passes to Go. It defaults to `local` and every backend tag. Override it on the command line:
 
 ```bash
 make build GO_BUILD_TAGS="local awss3"
