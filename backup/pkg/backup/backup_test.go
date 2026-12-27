@@ -241,6 +241,13 @@ type faulty struct {
 	fail func(op, name string) error
 }
 
+func (f *faulty) Get(ctx context.Context, name string) ([]byte, error) {
+	if err := f.fail("get", name); err != nil {
+		return nil, err
+	}
+	return f.Store.Get(ctx, name)
+}
+
 func (f *faulty) Put(ctx context.Context, name string, data []byte) error {
 	if err := f.fail("put", name); err != nil {
 		return err

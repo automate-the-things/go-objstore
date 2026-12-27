@@ -10,9 +10,9 @@
 // unreferenced and the stored marks have named it for a full grace period,
 // longer than any backup runs.
 //
-// A backup also marks a pack it finds missing or damaged, and stores the chunks
-// again. So a run reads every mark, and when it merges the indexes it chooses
-// the copy of a chunk that no mark names, as a restore does.
+// A backup stores the chunks of a marked pack again, so a chunk can have several
+// copies. When a run merges the indexes it prefers the copy that no mark names,
+// as a restore does, and it opens the copy it keeps.
 package prune
 
 import (
@@ -221,11 +221,6 @@ func (ru *run) run(pol Policy) error {
 		}
 		ru.entries = append(ru.entries, entries...)
 	}
-	// A backup marks a damaged pack before it writes the index of the good
-	// copy. So the marks are read again: every index read has its marks read.
-	if err := ru.readMarks(); err != nil {
-		return err
-	}
 	// Every pack that holds a copy of a live chunk is live.
 	livePacks := make(map[seal.ID]bool)
 	indexed := make(map[seal.ID]bool)
@@ -284,7 +279,7 @@ func (ru *run) run(pol Policy) error {
 	return ru.remove(repo.KindMark, old)
 }
 
-// readMarks reads every mark it has not read yet. A mark that does not open
+// readMarks reads every mark. A mark that does not open
 // stops the run: without it a pack could be removed too early.
 func (ru *run) readMarks() error {
 	r := ru.p.r
@@ -292,15 +287,12 @@ func (ru *run) readMarks() error {
 	if err != nil {
 		return fromRepo("list marks", err)
 	}
+	ru.marks = ids
 	for _, id := range ids {
-		if slices.Contains(ru.marks, id) {
-			continue
-		}
 		m, err := r.ReadMark(ru.ctx, id)
 		if err != nil {
 			return fromRepo("read mark", err)
 		}
-		ru.marks = append(ru.marks, id)
 		for _, k := range m.Packs {
 			if t, ok := ru.since[k.Pack]; !ok || k.Since.After(t) {
 				ru.since[k.Pack] = k.Since

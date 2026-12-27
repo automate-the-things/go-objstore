@@ -131,49 +131,103 @@ func writeTree(t *testing.T, contents [][]byte) string {
 
 // TestDamagedPackIsNotReused repeats a backup that an older agent did not
 // finish, after a chunk in the pack it left was damaged. The pack's trailer
-// still opens and lists the right chunks.
+// still opens and lists the right chunks. The backup fails in the same way when
+// the older agent stopped before it wrote its index and when it stopped after.
 func TestDamagedPackIsNotReused(t *testing.T) {
 	ctx := context.Background()
-	for _, damaged := range []int{0, 1, 2} {
-		t.Run(fmt.Sprintf("chunk %d", damaged), func(t *testing.T) {
-			r, st := repo.NewTestRepo(t)
-			// A file below the smallest chunk size is one chunk.
-			contents := [][]byte{[]byte("first file"), []byte("second file"), []byte("third file")}
-			entries, err := r.WriteVersion1Pack(ctx, contents...)
-			if err != nil {
-				t.Fatalf("WriteVersion1Pack: %v", err)
-			}
-			name := r.Layout().Name(repo.KindPack, entries[0].Pack)
-			pack, err := st.Get(ctx, name)
-			if err != nil {
-				t.Fatalf("Get: %v", err)
-			}
-			e := entries[damaged]
-			bad := bytes.Clone(pack)
-			bad[e.Offset+uint64(e.Length)-1] ^= 1
-			st.Replace(name, bad)
-			if _, err := r.LoadPack(ctx, e.Pack); err != nil {
-				t.Fatalf("LoadPack: %v; want an intact trailer", err)
-			}
+	for _, indexed := range []bool{false, true} {
+		for _, damaged := range []int{0, 1, 2} {
+			t.Run(fmt.Sprintf("indexed %v, chunk %d", indexed, damaged), func(t *testing.T) {
+				t.Parallel()
+				r, st := repo.NewTestRepo(t)
+				// A file below the smallest chunk size is one chunk.
+				contents := [][]byte{[]byte("first file"), []byte("second file"), []byte("third file")}
+				entries, err := r.WriteVersion1Pack(ctx, contents...)
+				if err != nil {
+					t.Fatalf("WriteVersion1Pack: %v", err)
+				}
+				if indexed {
+					if _, err := r.WriteIndex(ctx, entries); err != nil {
+						t.Fatalf("WriteIndex: %v", err)
+					}
+				}
+				name := r.Layout().Name(repo.KindPack, entries[0].Pack)
+				pack, err := st.Get(ctx, name)
+				if err != nil {
+					t.Fatalf("Get: %v", err)
+				}
+				e := entries[damaged]
+				bad := bytes.Clone(pack)
+				bad[e.Offset+uint64(e.Length)-1] ^= 1
+				st.Replace(name, bad)
+				if _, err := r.LoadPack(ctx, e.Pack); err != nil {
+					t.Fatalf("LoadPack: %v; want an intact trailer", err)
+				}
 
-			root := writeTree(t, contents)
-			_, err = backup.Run(ctx, r, root, backup.Options{Host: "h"})
-			if !errors.Is(err, repo.ErrCorrupt) {
-				t.Fatalf("Run = %v, want %v", err, repo.ErrCorrupt)
-			}
-			snaps, err := r.ListSnapshots(ctx)
-			if err != nil || len(snaps) != 0 {
-				t.Fatalf("%d snapshots, %v; want none", len(snaps), err)
-			}
+				root := writeTree(t, contents)
+				assertRefused(t, r, root)
 
-			// With the pack intact the same backup takes it over.
-			st.Replace(name, pack)
-			res, err := backup.Run(ctx, r, root, backup.Options{Host: "h"})
-			if err != nil || res.Stats.PacksReused != 1 || res.Stats.PacksWritten != 0 {
-				t.Fatalf("Run on the intact pack = %+v, %v", res, err)
-			}
-		})
+				// With the pack intact the same backup takes it over.
+				st.Replace(name, pack)
+				res, err := backup.Run(ctx, r, root, backup.Options{Host: "h"})
+				if err != nil || res.Stats.PacksWritten != 0 || (res.Stats.PacksReused == 1) == indexed ||
+					(res.Stats.ChunksDeduped == len(contents)) != indexed {
+					t.Fatalf("Run on the intact pack = %+v, %v", res, err)
+				}
+			})
+		}
 	}
+}
+
+// assertRefused backs up root, which has to fail because of a damaged pack,
+// without a snapshot and without a mark.
+func assertRefused(t *testing.T, r *repo.Repository, root string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := backup.Run(ctx, r, root, backup.Options{Host: "h"}); !errors.Is(err, repo.ErrCorrupt) {
+		t.Fatalf("Run = %v, want %v", err, repo.ErrCorrupt)
+	}
+	if snaps, err := r.ListSnapshots(ctx); err != nil || len(snaps) != 0 {
+		t.Fatalf("%d snapshots, %v; want none", len(snaps), err)
+	}
+	if marks, err := r.ListMarks(ctx); err != nil || len(marks) != 0 {
+		t.Fatalf("%d marks, %v; want none", len(marks), err)
+	}
+}
+
+// TestIndexOfOtherPack has an index that describes the uncompressed form of a
+// pack, while the store holds the compressed form. Both have the same ID and
+// open, but the entries of the index do not locate the chunks.
+func TestIndexOfOtherPack(t *testing.T) {
+	ctx := context.Background()
+	r, st := repo.NewTestRepo(t)
+	var contents [][]byte
+	for i := range 3 {
+		contents = append(contents, bytes.Repeat(fmt.Appendf(nil, "file %d. ", i), 50))
+	}
+	old, err := r.WriteVersion1Pack(ctx, contents...)
+	if err != nil {
+		t.Fatalf("WriteVersion1Pack: %v", err)
+	}
+	if _, err := r.WriteIndex(ctx, old); err != nil {
+		t.Fatalf("WriteIndex: %v", err)
+	}
+	st.Delete(r.Layout().Name(repo.KindPack, old[0].Pack))
+	p := r.NewPacker()
+	for i, c := range contents {
+		if err := p.Add(ctx, old[i].Chunk, c); err != nil {
+			t.Fatalf("Add: %v", err)
+		}
+	}
+	if err := p.Flush(ctx); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	for i, e := range p.Entries() {
+		if e.Pack != old[i].Pack || e == old[i] {
+			t.Fatalf("entry %d is %+v, want the pack of %+v and another place", i, e, old[i])
+		}
+	}
+	assertRefused(t, r, writeTree(t, contents))
 }
 
 // writeStoppedRun stores what a backup of contents by an agent without
@@ -283,113 +337,79 @@ func TestStoppedOldRun(t *testing.T) {
 	}
 }
 
-// TestReusableAfterStop stops a run after its index and before its snapshot, and
-// asks whether the next run can use the pack again. A damaged or missing one is
-// refused and its chunks go to a new pack; one that a snapshot refers to is not
-// read.
-func TestReusableAfterStop(t *testing.T) {
+// TestReusable asks whether a run can use a stored pack again, before and after a
+// snapshot refers to it. A damaged or missing pack is an error, also when a
+// snapshot refers to it, and so is an entry that is not the one of the pack's
+// trailer.
+func TestReusable(t *testing.T) {
 	ctx := context.Background()
 	contents := [][]byte{[]byte("first file"), []byte("second file"), []byte("third file")}
-	damage := func(st *store.Memory, name string, pack []byte) {
-		bad := bytes.Clone(pack)
-		bad[0] ^= 1
-		st.Replace(name, bad)
-	}
+	keep := func(*store.Memory, string, []byte) {}
 	for name, tc := range map[string]struct {
-		finished bool
-		change   func(st *store.Memory, name string, pack []byte)
-		want     bool
+		change func(st *store.Memory, name string, pack []byte)
+		entry  func(e *repo.Entry)
+		want   bool
 	}{
-		"intact":              {false, func(*store.Memory, string, []byte) {}, true},
-		"damaged":             {false, damage, false},
-		"missing":             {false, func(st *store.Memory, name string, _ []byte) { st.Delete(name) }, false},
-		"damaged, but in use": {true, damage, true},
+		"intact": {change: keep, want: true},
+		"damaged": {change: func(st *store.Memory, name string, pack []byte) {
+			bad := bytes.Clone(pack)
+			bad[0] ^= 1
+			st.Replace(name, bad)
+		}},
+		"missing":      {change: func(st *store.Memory, name string, _ []byte) { st.Delete(name) }},
+		"other offset": {change: keep, entry: func(e *repo.Entry) { e.Offset++ }},
+		"other length": {change: keep, entry: func(e *repo.Entry) { e.Length++ }},
+		"other size":   {change: keep, entry: func(e *repo.Entry) { e.Plain++ }},
+		"other chunk":  {change: keep, entry: func(e *repo.Entry) { e.Chunk[0] ^= 1 }},
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r, st := repo.NewTestRepo(t)
-			res, err := backup.Run(ctx, r, writeTree(t, contents), backup.Options{Host: "h"})
-			if err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if !tc.finished {
-				st.Delete(r.Layout().Name(repo.KindSnapshot, res.Snapshot))
-			}
-			ix, err := r.LoadIndex(ctx)
-			if err != nil {
-				t.Fatalf("LoadIndex: %v", err)
-			}
-			entries, err := r.ReadIndex(ctx, res.Index)
-			if err != nil {
-				t.Fatalf("ReadIndex: %v", err)
-			}
-			old := entries[0].Pack
-			packName := r.Layout().Name(repo.KindPack, old)
-			pack, err := st.Get(ctx, packName)
-			if err != nil {
-				t.Fatalf("Get: %v", err)
-			}
-			tc.change(st, packName, pack)
-
-			p := r.NewPacker()
-			avoid := map[seal.ID]bool{}
-			p.Avoid(avoid)
-			for _, c := range contents {
-				id, err := r.ChunkID(c)
+		for _, finished := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, finished %v", name, finished), func(t *testing.T) {
+				t.Parallel()
+				r, st := repo.NewTestRepo(t)
+				res, err := backup.Run(ctx, r, writeTree(t, contents), backup.Options{Host: "h"})
 				if err != nil {
-					t.Fatalf("ChunkID: %v", err)
+					t.Fatalf("Run: %v", err)
 				}
-				e, ok := ix.Lookup(id)
-				if !ok {
-					t.Fatalf("chunk %s is not in the index", id)
+				if !finished {
+					st.Delete(r.Layout().Name(repo.KindSnapshot, res.Snapshot))
 				}
-				got, err := p.Reusable(ctx, ix, e)
-				if err != nil || got != tc.want {
-					t.Fatalf("Reusable = %v, %v; want %v", got, err, tc.want)
+				entries, err := r.ReadIndex(ctx, res.Index)
+				if err != nil {
+					t.Fatalf("ReadIndex: %v", err)
 				}
-				if got {
-					continue
+				name := r.Layout().Name(repo.KindPack, entries[0].Pack)
+				pack, err := st.Get(ctx, name)
+				if err != nil {
+					t.Fatalf("Get: %v", err)
 				}
-				if err := p.Add(ctx, id, c); err != nil {
-					t.Fatalf("Add: %v", err)
+				tc.change(st, name, pack)
+
+				p := r.NewPacker()
+				for _, e := range entries {
+					if tc.entry != nil {
+						tc.entry(&e)
+					}
+					got, err := p.Reusable(ctx, e)
+					if got != tc.want || errors.Is(err, repo.ErrCorrupt) == tc.want || (err == nil) != tc.want {
+						t.Fatalf("Reusable(%+v) = %v, %v; want %v", e, got, err, tc.want)
+					}
 				}
-			}
-			if err := p.Flush(ctx); err != nil {
-				t.Fatalf("Flush: %v", err)
-			}
-			if len(avoid) != 0 {
-				t.Fatalf("the caller's map has %d packs, want none", len(avoid))
-			}
-			if tc.want {
-				if len(p.Entries()) != 0 {
-					t.Fatalf("%d chunks stored again, want none", len(p.Entries()))
+				// An avoided pack is not read, and its chunks are stored again.
+				p.Avoid(map[seal.ID]bool{entries[0].Pack: true})
+				if got, err := p.Reusable(ctx, entries[0]); got || err != nil {
+					t.Fatalf("Reusable in an avoided pack = %v, %v; want false", got, err)
 				}
-				return
-			}
-			if len(p.Entries()) != len(contents) {
-				t.Fatalf("%d chunks stored again, want %d", len(p.Entries()), len(contents))
-			}
-			for i, e := range p.Entries() {
-				got, err := r.ReadChunk(ctx, e)
-				if err != nil || e.Pack == old || !bytes.Equal(got, contents[i]) {
-					t.Fatalf("chunk %d from pack %s: %q, %v", i, e.Pack, got, err)
-				}
-			}
-		})
+			})
+		}
 	}
 }
 
 // TestReusableErrors checks that a canceled run learns nothing about a pack.
 func TestReusableErrors(t *testing.T) {
-	r, st := repo.NewTestRepo(t)
+	r, _ := repo.NewTestRepo(t)
 	res, err := backup.Run(context.Background(), r, writeTree(t, [][]byte{[]byte("a file")}), backup.Options{Host: "h"})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
-	}
-	st.Delete(r.Layout().Name(repo.KindSnapshot, res.Snapshot))
-	ix, err := r.LoadIndex(context.Background())
-	if err != nil {
-		t.Fatalf("LoadIndex: %v", err)
 	}
 	entries, err := r.ReadIndex(context.Background(), res.Index)
 	if err != nil {
@@ -398,10 +418,10 @@ func TestReusableErrors(t *testing.T) {
 	p := r.NewPacker()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if ok, err := p.Reusable(ctx, ix, entries[0]); ok || !errors.Is(err, context.Canceled) {
+	if ok, err := p.Reusable(ctx, entries[0]); ok || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Reusable = %v, %v; want %v", ok, err, context.Canceled)
 	}
-	if ok, err := p.Reusable(context.Background(), ix, entries[0]); !ok || err != nil {
+	if ok, err := p.Reusable(context.Background(), entries[0]); !ok || err != nil {
 		t.Fatalf("Reusable after the cancellation = %v, %v; want true", ok, err)
 	}
 }
