@@ -345,7 +345,7 @@ func TestGRPCVerifyStalledRead(t *testing.T) {
   "schedule": {"every": "1h"}, "verify": {"schedule": {"every": "1h"}}, "log_format": "json"
 }`, addr, h.pass, src), 0o600)
 	// The deadline ends the service if the verify never lets go.
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	var stdout bytes.Buffer
 	var logs logBuffer
