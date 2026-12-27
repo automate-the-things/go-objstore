@@ -24,8 +24,16 @@ import (
 	"google.golang.org/protobuf/types/descriptorpb"
 )
 
-// TestProto compares the contract in the generated code with the committed one.
+// TestProto compares the contract in the generated code with the committed one,
+// and the .proto file with the one the generated code was compared with.
 func TestProto(t *testing.T) {
+	source := CheckProtoSource
+	if *update {
+		source = func(root string) error { return RecordProtoSource(t.Context(), root) }
+	}
+	if err := source("../.."); err != nil {
+		t.Fatal(err)
+	}
 	g, err := ProtoGuard()
 	runGuard(t, g, err)
 }
@@ -108,12 +116,21 @@ func TestProtoSnapshot(t *testing.T) {
 	}
 }
 
+// protoMap is the entry message of the map field in protoFixture.
+const protoMap = `nested_type {
+      name: "TagsEntry" options { map_entry: true }
+      field { name: "key" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+      field { name: "value" number: 2 label: LABEL_OPTIONAL type: TYPE_STRING }
+    }`
+
 // protoFixture is a small contract with every kind of element.
 const protoFixture = `
 file {
   name: "p.proto" package: "p.v1" syntax: "proto3"
   message_type {
     name: "Req"
+    field { name: "tags" number: 20 label: LABEL_REPEATED type: TYPE_MESSAGE type_name: ".p.v1.Req.TagsEntry" }
+    ` + protoMap + `
     field { name: "key" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
     field { name: "size" number: 2 label: LABEL_OPTIONAL type: TYPE_INT64 }
     field { name: "mode" number: 3 label: LABEL_OPTIONAL type: TYPE_ENUM type_name: ".p.v1.Mode" }
@@ -205,6 +222,13 @@ func TestProtoCompare(t *testing.T) {
 			"changed cardinality",
 			[]string{`"size" number: 2 label: LABEL_OPTIONAL`, `"size" number: 2 label: LABEL_REPEATED`},
 			ProtoDiff{Breaking: []string{"field p.v1.Req.size: cardinality changed from singular to repeated"}},
+		},
+		{
+			"map written as a repeated entry message",
+			[]string{
+				protoMap, strings.Replace(protoMap, " options { map_entry: true }", "", 1),
+			},
+			ProtoDiff{Breaking: []string{"field p.v1.Req.tags: cardinality changed from map to repeated"}},
 		},
 		{
 			"added optional keyword",

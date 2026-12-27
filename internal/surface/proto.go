@@ -412,11 +412,17 @@ func fieldType(f protoreflect.FieldDescriptor) string {
 	}
 }
 
+// cardinality tells a map from a repeated entry message with the same fields:
+// the two have the same bytes on the wire, but not the same generated code.
 func cardinality(f protoreflect.FieldDescriptor) string {
-	if f.Cardinality() == protoreflect.Optional && !f.HasOptionalKeyword() {
+	switch {
+	case f.IsMap():
+		return "map"
+	case f.Cardinality() == protoreflect.Optional && !f.HasOptionalKeyword():
 		return "singular"
+	default:
+		return f.Cardinality().String()
 	}
-	return f.Cardinality().String()
 }
 
 func oneofName(f protoreflect.FieldDescriptor) string {
