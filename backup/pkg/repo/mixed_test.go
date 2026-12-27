@@ -245,7 +245,8 @@ func TestStoppedOldRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadSnapshot: %v", err)
 	}
-	for _, n := range snap.Nodes {
+	for i := range snap.Nodes {
+		n := &snap.Nodes[i]
 		for _, id := range n.Chunks {
 			if e, ok := ix.Lookup(id); !ok || old[e.Pack] {
 				t.Fatalf("%s: chunk %s has entry %+v, %v; want one in a new pack", n.Path, id, e, ok)
