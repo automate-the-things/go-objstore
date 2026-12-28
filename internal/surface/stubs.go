@@ -223,6 +223,11 @@ func descriptorLines(file, source string, start *regexp.Regexp) []string {
 	if err := proto.Unmarshal(data, &d); err != nil {
 		sdkFail(file, 0, "the descriptor cannot be read: %v", err)
 	}
+	// The syntax decides which fields have a presence and which values an enum
+	// takes, so the lines are complete only for the one that the reader knows.
+	if d.GetSyntax() != "proto3" {
+		sdkFail(file, 0, "the reader does not know the syntax %q", d.GetSyntax())
+	}
 	prefix := "proto." + d.GetPackage()
 	lines := enumLines(prefix, d.GetEnumType())
 	return append(lines, messageLines(prefix, d.GetMessageType())...)
@@ -232,7 +237,12 @@ func messageLines(prefix string, messages []*descriptorpb.DescriptorProto) []str
 	var lines []string
 	for _, m := range messages {
 		name := prefix + "." + m.GetName()
-		lines = append(lines, name+" message")
+		kind := " message"
+		if m.GetOptions().GetMapEntry() {
+			// A field of this type is a map, not a list of messages.
+			kind = " map-entry"
+		}
+		lines = append(lines, name+kind)
 		for _, f := range m.GetField() {
 			detail := strconv.Itoa(int(f.GetNumber())) + " " + f.GetType().String() + " " + f.GetLabel().String()
 			if f.GetTypeName() != "" {

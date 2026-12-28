@@ -827,7 +827,7 @@ proto.objstore.v1.ApplyPoliciesResponse.objects_processed field 3 TYPE_INT32 LAB
 proto.objstore.v1.ApplyPoliciesResponse.policies_count field 2 TYPE_INT32 LABEL_OPTIONAL
 proto.objstore.v1.ApplyPoliciesResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
 proto.objstore.v1.ArchiveRequest message
-proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry message
+proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry map-entry
 proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ArchiveRequest.destination_settings field 3 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ArchiveRequest.DestinationSettingsEntry
@@ -890,7 +890,7 @@ proto.objstore.v1.HealthResponse.Status.UNKNOWN value 0
 proto.objstore.v1.HealthResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.HealthResponse.status field 1 TYPE_ENUM LABEL_OPTIONAL .objstore.v1.HealthResponse.Status
 proto.objstore.v1.LifecyclePolicy message
-proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry message
+proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry map-entry
 proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.LifecyclePolicy.action field 4 TYPE_STRING LABEL_OPTIONAL
@@ -910,7 +910,7 @@ proto.objstore.v1.ListResponse.next_token field 3 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ListResponse.objects field 1 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ObjectInfo
 proto.objstore.v1.ListResponse.truncated field 4 TYPE_BOOL LABEL_OPTIONAL
 proto.objstore.v1.Metadata message
-proto.objstore.v1.Metadata.CustomEntry message
+proto.objstore.v1.Metadata.CustomEntry map-entry
 proto.objstore.v1.Metadata.CustomEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.Metadata.CustomEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.Metadata.content_encoding field 2 TYPE_STRING LABEL_OPTIONAL
@@ -967,10 +967,10 @@ proto.objstore.v1.ReplicationMode enum
 proto.objstore.v1.ReplicationMode.OPAQUE value 1
 proto.objstore.v1.ReplicationMode.TRANSPARENT value 0
 proto.objstore.v1.ReplicationPolicy message
-proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry message
+proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry map-entry
 proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
-proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry message
+proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry map-entry
 proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ReplicationPolicy.check_interval_seconds field 7 TYPE_INT64 LABEL_OPTIONAL
