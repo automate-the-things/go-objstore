@@ -25,9 +25,16 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/listpage"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
+
+// objectETag builds the ETag of an object from its write time in nanoseconds
+// and its size, so two writes within one second get different ETags.
+func objectETag(written time.Time, size int64) string {
+	return fmt.Sprintf("%d-%d", written.UnixNano(), size)
+}
 
 // object represents a stored object with its data and metadata.
 type object struct {
@@ -116,7 +123,7 @@ func (m *Memory) PutWithMetadata(ctx context.Context, key string, data io.Reader
 	}
 	metadata.Size = int64(len(dataBytes))
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	metadata.ETag = objectETag(metadata.LastModified, metadata.Size)
 
 	m.mu.Lock()
 	m.objects[key] = &object{
@@ -218,7 +225,7 @@ func (m *Memory) UpdateMetadata(ctx context.Context, key string, metadata *commo
 	}
 	metadata.Size = int64(len(obj.data))
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", metadata.LastModified.Unix(), metadata.Size)
+	metadata.ETag = objectETag(metadata.LastModified, metadata.Size)
 
 	obj.metadata = metadata
 	return nil
@@ -306,7 +313,9 @@ func (m *Memory) ListWithContext(ctx context.Context, prefix string) ([]string, 
 	return keys, nil
 }
 
-// ListWithOptions returns a paginated list of objects with full metadata.
+// ListWithOptions returns a paginated list of objects with full metadata. Keys
+// and common prefixes come in byte order and count together against
+// MaxResults; a page resumes after its token even when the token's key is gone.
 func (m *Memory) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	if opts == nil {
 		opts = &common.ListOptions{}
@@ -333,9 +342,6 @@ func (m *Memory) ListWithOptions(ctx context.Context, opts *common.ListOptions) 
 		CommonPrefixes: []string{},
 	}
 
-	prefixMap := make(map[string]bool)
-	var allObjects []*common.ObjectInfo
-
 	// Get all matching keys and sort them
 	var matchingKeys []string
 	for key := range m.objects {
@@ -345,21 +351,13 @@ func (m *Memory) ListWithOptions(ctx context.Context, opts *common.ListOptions) 
 	}
 	sort.Strings(matchingKeys)
 
-	for _, key := range matchingKeys {
-		obj := m.objects[key]
+	page := listpage.Page(matchingKeys, opts.Prefix, opts.Delimiter, opts.ContinueFrom, opts.MaxResults)
+	result.CommonPrefixes = append(result.CommonPrefixes, page.CommonPrefixes...)
+	result.Truncated = page.Truncated
+	result.NextToken = page.NextToken
 
-		// Handle delimiter
-		if opts.Delimiter != "" {
-			remainder := strings.TrimPrefix(key, opts.Prefix)
-			if idx := strings.Index(remainder, opts.Delimiter); idx >= 0 {
-				commonPrefix := opts.Prefix + remainder[:idx+len(opts.Delimiter)]
-				if !prefixMap[commonPrefix] {
-					prefixMap[commonPrefix] = true
-					result.CommonPrefixes = append(result.CommonPrefixes, commonPrefix)
-				}
-				continue
-			}
-		}
+	for _, key := range page.Keys {
+		obj := m.objects[key]
 
 		// Copy metadata
 		metadataCopy := *obj.metadata
@@ -370,41 +368,19 @@ func (m *Memory) ListWithOptions(ctx context.Context, opts *common.ListOptions) 
 			}
 		}
 
-		allObjects = append(allObjects, &common.ObjectInfo{
+		result.Objects = append(result.Objects, &common.ObjectInfo{
 			Key:      key,
 			Metadata: &metadataCopy,
 		})
 	}
 
-	// Handle pagination
-	startIdx := 0
-	if opts.ContinueFrom != "" {
-		for i, obj := range allObjects {
-			if obj.Key == opts.ContinueFrom {
-				startIdx = i + 1
-				break
-			}
-		}
-	}
-
-	maxResults := opts.MaxResults
-	if maxResults <= 0 {
-		maxResults = 1000
-	}
-
-	endIdx := startIdx + maxResults
-	if endIdx > len(allObjects) {
-		endIdx = len(allObjects)
-	}
-
-	result.Objects = allObjects[startIdx:endIdx]
-
-	if endIdx < len(allObjects) {
-		result.Truncated = true
-		result.NextToken = allObjects[endIdx-1].Key
-	}
-
 	return result, nil
+}
+
+// KeyTokens reports that a page token is an entry of the listing; see
+// common.KeyTokenLister.
+func (m *Memory) KeyTokens() bool {
+	return true
 }
 
 // Archive copies an object to another backend for archival.

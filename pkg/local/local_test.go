@@ -1701,8 +1701,8 @@ func TestLocal_ListWithOptions_InvalidContinuationToken(t *testing.T) {
 		t.Fatalf("Expected no error, got %v", err)
 	}
 
-	// With invalid continuation token, it just starts from index 0 if not found
-	// So we should still get results
+	// A token that names no object resumes at the first key greater than it,
+	// and both keys here are greater.
 	if len(result.Objects) == 0 {
 		t.Error("Expected some objects even with invalid continuation token")
 	}

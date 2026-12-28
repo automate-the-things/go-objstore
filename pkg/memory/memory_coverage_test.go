@@ -198,8 +198,8 @@ func TestListWithOptionsCustomMetadataCopy(t *testing.T) {
 	}
 }
 
-// TestListWithOptionsContinueFromNotFound covers the ContinueFrom token that does not match
-// any object key — startIdx stays 0 and all objects are returned from the beginning.
+// TestListWithOptionsContinueFromNotFound covers a ContinueFrom token that names no object:
+// the listing resumes at the first key greater than the token.
 func TestListWithOptionsContinueFromNotFound(t *testing.T) {
 	m := &Memory{
 		objects:          make(map[string]*object),
@@ -211,15 +211,14 @@ func TestListWithOptionsContinueFromNotFound(t *testing.T) {
 		}
 	}
 	result, err := m.ListWithOptions(context.Background(), &common.ListOptions{
-		ContinueFrom: "nonexistent",
+		ContinueFrom: "aa",
 		MaxResults:   10,
 	})
 	if err != nil {
 		t.Fatalf("ListWithOptions() returned error: %v", err)
 	}
-	// ContinueFrom that matches nothing should return all items from index 0.
-	if len(result.Objects) != 3 {
-		t.Fatalf("ListWithOptions() returned %d objects with unmatched ContinueFrom, want 3", len(result.Objects))
+	if len(result.Objects) != 2 || result.Objects[0].Key != "b" || result.Objects[1].Key != "c" {
+		t.Fatalf("ListWithOptions() returned %d objects with unmatched ContinueFrom, want b and c", len(result.Objects))
 	}
 }
 

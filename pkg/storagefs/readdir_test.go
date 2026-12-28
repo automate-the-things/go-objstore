@@ -14,11 +14,17 @@
 package storagefs
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path"
+	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
 )
 
 // TestReaddir_BasicFunctionality tests basic directory listing
@@ -565,5 +571,147 @@ func TestDirEntry_Methods(t *testing.T) {
 
 	if !dirEntry.Mode().IsDir() {
 		t.Error("Directory entry mode should indicate directory")
+	}
+}
+
+// pagedStorage is a memory backend whose directory listings a test can shape.
+type pagedStorage struct {
+	common.Storage
+	list func(call int, opts *common.ListOptions) (*common.ListResult, error)
+	call int
+}
+
+func (p *pagedStorage) ListWithOptions(_ context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	p.call++
+	return p.list(p.call, opts)
+}
+
+// readAll opens a directory and reads all of its entries.
+func readAll(t *testing.T, storage common.Storage, name string) ([]os.FileInfo, error) {
+	t.Helper()
+	dir, err := New(storage).Open(name)
+	if err != nil {
+		t.Fatalf("Failed to open directory: %v", err)
+	}
+	defer dir.Close()
+	return dir.Readdir(-1)
+}
+
+// TestReaddir_ReadsEveryPage lists a directory that needs more than one page.
+func TestReaddir_ReadsEveryPage(t *testing.T) {
+	const perKind = 1100
+	storage := memory.New()
+	sfs := New(storage)
+	want := make(map[string]bool, 2*perKind)
+	for i := range perKind {
+		dirName, fileName := fmt.Sprintf("d%04d", i), fmt.Sprintf("f%04d", i)
+		if err := sfs.MkdirAll(path.Join("testdir", dirName), 0755); err != nil {
+			t.Fatalf("Failed to create %s: %v", dirName, err)
+		}
+		if err := storage.Put("testdir/"+fileName, strings.NewReader("x")); err != nil {
+			t.Fatalf("Failed to create %s: %v", fileName, err)
+		}
+		want[dirName], want[fileName] = true, false
+	}
+
+	entries, err := readAll(t, storage, "testdir")
+	if err != nil {
+		t.Fatalf("Failed to read directory: %v", err)
+	}
+	if len(entries) != 2*perKind {
+		t.Errorf("Expected %d entries, got %d", 2*perKind, len(entries))
+	}
+	for _, entry := range entries {
+		isDir, ok := want[entry.Name()]
+		if !ok {
+			t.Errorf("Entry %s is unknown or listed twice", entry.Name())
+			continue
+		}
+		if entry.IsDir() != isDir {
+			t.Errorf("Entry %s: IsDir = %v, want %v", entry.Name(), entry.IsDir(), isDir)
+		}
+		delete(want, entry.Name())
+	}
+	if len(want) != 0 {
+		t.Errorf("%d entries are missing", len(want))
+	}
+}
+
+// TestReaddir_SubdirWinsAcrossPages checks that a page boundary between a file
+// and a subdirectory of the same name does not change which one is listed.
+func TestReaddir_SubdirWinsAcrossPages(t *testing.T) {
+	inner := memory.New()
+	if err := New(inner).MkdirAll("testdir", 0755); err != nil {
+		t.Fatalf("Failed to create directory: %v", err)
+	}
+	for _, key := range []string{"testdir/a", "testdir/a/x"} {
+		if err := inner.Put(key, strings.NewReader("x")); err != nil {
+			t.Fatalf("Failed to put %s: %v", key, err)
+		}
+	}
+	storage := &pagedStorage{Storage: inner}
+	storage.list = func(_ int, opts *common.ListOptions) (*common.ListResult, error) {
+		small := *opts
+		small.MaxResults = 1
+		return inner.ListWithOptions(context.Background(), &small)
+	}
+
+	entries, err := readAll(t, storage, "testdir")
+	if err != nil {
+		t.Fatalf("Failed to read directory: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "a" || !entries[0].IsDir() {
+		t.Errorf("Expected only the subdirectory a, got %v", entries)
+	}
+}
+
+// TestReaddir_PageErrors checks that a listing that cannot be completed is an
+// error and never a partial result.
+func TestReaddir_PageErrors(t *testing.T) {
+	errPage := errors.New("page failed")
+	page := func(token string) *common.ListResult {
+		return &common.ListResult{
+			Objects:   []*common.ObjectInfo{{Key: "testdir/a"}},
+			NextToken: token,
+			Truncated: true,
+		}
+	}
+	tests := []struct {
+		name      string
+		list      func(call int, opts *common.ListOptions) (*common.ListResult, error)
+		wantErr   error
+		wantCalls int
+	}{
+		{"second page fails", func(call int, _ *common.ListOptions) (*common.ListResult, error) {
+			if call == 2 {
+				return nil, errPage
+			}
+			return page("t1"), nil
+		}, errPage, 2},
+		{"token repeats", func(int, *common.ListOptions) (*common.ListResult, error) {
+			return page("t1"), nil
+		}, ErrListingStalled, 2},
+		{"token is empty", func(int, *common.ListOptions) (*common.ListResult, error) {
+			return page(""), nil
+		}, ErrListingStalled, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			inner := memory.New()
+			if err := New(inner).MkdirAll("testdir", 0755); err != nil {
+				t.Fatalf("Failed to create directory: %v", err)
+			}
+			storage := &pagedStorage{Storage: inner, list: tt.list}
+			entries, err := readAll(t, storage, "testdir")
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("Expected error %v, got %v", tt.wantErr, err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("Expected no entries with the error, got %d", len(entries))
+			}
+			if storage.call != tt.wantCalls {
+				t.Errorf("Expected %d listing calls, got %d", tt.wantCalls, storage.call)
+			}
+		})
 	}
 }
