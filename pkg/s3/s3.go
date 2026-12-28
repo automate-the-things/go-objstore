@@ -250,10 +250,17 @@ func asksForChecksums(cfg aws.Config) bool {
 	return false
 }
 
+// directoryBucketName matches the name of a directory bucket, such as
+// base--use1-az4--x-s3, or of an access point of one. The middle part is the ID of
+// an Availability Zone or a Local Zone.
+var directoryBucketName = regexp.MustCompile(`.--[a-z0-9]+(-[a-z0-9]+)*-az[0-9]+--xa?-s3$`)
+
 // isDirectoryBucket reports whether bucket names a directory bucket or an access
-// point of one. S3 reserves the two endings for them.
+// point of one. A name with only the ending is not enough: a compatible store can
+// have such a bucket, and what a directory bucket does not support, such as an ACL,
+// must be read there.
 func isDirectoryBucket(bucket string) bool {
-	return strings.HasSuffix(bucket, "--x-s3") || strings.HasSuffix(bucket, "--xa-s3")
+	return directoryBucketName.MatchString(bucket)
 }
 
 // awsRegionLabel matches a region in a host name, such as us-gov-west-1.
