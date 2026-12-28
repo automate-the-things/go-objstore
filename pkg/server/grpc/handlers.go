@@ -60,6 +60,14 @@ func (s *Server) keyRef(key string) string {
 	return s.backend + ":" + key
 }
 
+// metadataError returns the error to report when reading the metadata of key
+// failed with err. An object that exists is never reported as absent.
+func (s *Server) metadataError(ctx context.Context, key string, err error) error {
+	return servererrors.MetadataError(err, func() (bool, error) {
+		return objstore.Exists(ctx, s.keyRef(key))
+	})
+}
+
 // Put stores an object in the backend.
 func (s *Server) Put(ctx context.Context, req *objstorepb.PutRequest) (*objstorepb.PutResponse, error) {
 	if req.Key == "" {
@@ -132,7 +140,7 @@ func (s *Server) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_G
 	// Get metadata using facade
 	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
 	if err != nil {
-		return mapError(err)
+		return mapError(s.metadataError(ctx, req.Key, err))
 	}
 
 	// Send metadata in the first response.  For zero-byte objects, reader.Read
@@ -280,7 +288,7 @@ func (s *Server) GetMetadata(ctx context.Context, req *objstorepb.GetMetadataReq
 	// Get metadata using facade
 	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
 	if err != nil {
-		return nil, mapError(err)
+		return nil, mapError(s.metadataError(ctx, req.Key, err))
 	}
 
 	if metadata == nil {

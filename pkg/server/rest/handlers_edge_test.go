@@ -130,24 +130,30 @@ func TestGetObjectMetadataError(t *testing.T) {
 }
 
 // TestGetObjectErrorStatus checks that a client can tell a failed read from a
-// missing object, whichever of the two backend calls fails.
+// missing object, whichever of the two backend calls fails. The object is
+// stored in every case, so metadata that is not found is a backend fault.
 func TestGetObjectErrorStatus(t *testing.T) {
 	for _, tc := range []struct {
-		err  error
-		want int
+		err          error
+		wantMetadata int
+		wantGet      int
 	}{
-		{common.ErrKeyNotFound, http.StatusNotFound},
-		{common.ErrMetadataNotFound, http.StatusNotFound},
-		{common.ErrPermissionDenied, http.StatusForbidden},
-		{common.ErrUnavailable, http.StatusServiceUnavailable},
-		{context.DeadlineExceeded, http.StatusGatewayTimeout},
-		{errTestStorageError, http.StatusInternalServerError},
+		{common.ErrKeyNotFound, http.StatusNotFound, http.StatusNotFound},
+		{common.ErrMetadataNotFound, http.StatusInternalServerError, http.StatusNotFound},
+		{common.ErrPermissionDenied, http.StatusForbidden, http.StatusForbidden},
+		{common.ErrUnavailable, http.StatusServiceUnavailable, http.StatusServiceUnavailable},
+		{context.DeadlineExceeded, http.StatusGatewayTimeout, http.StatusGatewayTimeout},
+		{errTestStorageError, http.StatusInternalServerError, http.StatusInternalServerError},
 	} {
 		wrapped := fmt.Errorf("read test.txt: %w", tc.err)
 		for call, storage := range map[string]*ErrorMockStorage{
 			"metadata": {MockStorage: NewMockStorage(), metadataErr: wrapped},
 			"get":      {MockStorage: NewMockStorage(), getErr: wrapped},
 		} {
+			want := tc.wantGet
+			if call == "metadata" {
+				want = tc.wantMetadata
+			}
 			t.Run(call+"/"+tc.err.Error(), func(t *testing.T) {
 				if err := storage.MockStorage.PutWithContext(context.Background(), "test.txt", strings.NewReader("content")); err != nil {
 					t.Fatal(err)
@@ -156,8 +162,8 @@ func TestGetObjectErrorStatus(t *testing.T) {
 				router.GET("/objects/*key", newTestHandler(t, storage).GetObject)
 				w := httptest.NewRecorder()
 				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/objects/test.txt", nil))
-				if w.Code != tc.want {
-					t.Errorf("status = %d, want %d, body: %s", w.Code, tc.want, w.Body.String())
+				if w.Code != want {
+					t.Errorf("status = %d, want %d, body: %s", w.Code, want, w.Body.String())
 				}
 			})
 		}
