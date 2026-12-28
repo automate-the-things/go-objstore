@@ -14,9 +14,11 @@
 package policyrequest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -43,6 +45,26 @@ func TestRefuseBucket(t *testing.T) {
 	} {
 		if err := RefuseBucket([]byte(body)); !errors.Is(err, want) {
 			t.Errorf("RefuseBucket(%q) = %v, want %v", body, err, want)
+		}
+	}
+}
+
+// TestRefuseBucket_BodyLimit: a body of the limit is accepted, and one byte more
+// is refused by its size, also when it could not be decoded.
+func TestRefuseBucket_BodyLimit(t *testing.T) {
+	object := []byte(`{"id":"` + strings.Repeat("x", maxBody-len(`{"id":""}`)) + `"}`)
+	if err := RefuseBucket(object); err != nil {
+		t.Errorf("%d bytes: error %v, want none", len(object), err)
+	}
+	for name, body := range map[string][]byte{
+		"object": append([]byte(" "), object...),
+		"spaces": bytes.Repeat([]byte(" "), maxBody+1),
+		"broken": bytes.Repeat([]byte("{"), maxBody+1),
+	} {
+		err := RefuseBucket(body)
+		var tooLarge *http.MaxBytesError
+		if !errors.Is(err, ErrMalformed) || !errors.As(err, &tooLarge) || tooLarge.Limit != maxBody {
+			t.Errorf("%s of %d bytes: error %v, want a limit of %d", name, len(body), err, maxBody)
 		}
 	}
 }

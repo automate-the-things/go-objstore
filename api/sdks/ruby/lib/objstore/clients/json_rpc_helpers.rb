@@ -76,7 +76,8 @@ module ObjectStore
           id: data["id"],
           prefix: data["prefix"],
           retention_seconds: retention,
-          action: data["action"]
+          action: data["action"],
+          provider_only: data["provider_only"]
         )
       end
 
