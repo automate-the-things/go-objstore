@@ -158,6 +158,8 @@ func TestSDKChanges(t *testing.T) {
 		{"rust", "renamed method", "src/unix_client.rs", "pub fn new(", "pub fn open(", "unix_client.UnixClient.new method"},
 		{"rust", "removed conversion", "src/error.rs", "Io(#[from] std::io::Error)", "Io(std::io::Error)", "error.Error implements From<std::io::Error>"},
 		{"rust", "hidden module", "src/lib.rs", "pub mod duration;", "mod duration;", "duration module"},
+		{"rust", "futures that are no longer Send", "src/client.rs", "#[async_trait]\npub trait", "#[async_trait(?Send)]\npub trait", "client.ObjectStore trait #[async_trait] : Send + Sync"},
+		{"rust", "trait without boxed futures", "src/client.rs", "#[async_trait]\npub trait", "pub trait", "client.ObjectStore trait #[async_trait] : Send + Sync"},
 		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
@@ -555,6 +557,30 @@ func TestCSharpOverridable(t *testing.T) {
 
 // TestSDKUnreadable gives each reader forms that it must refuse, because a
 // public name could be in them.
+// TestRustAsyncTrait reads whether the futures of a trait are Send.
+func TestRustAsyncTrait(t *testing.T) {
+	for _, tc := range []struct{ name, attribute, want string }{
+		{"none", "", "A trait : Sync"},
+		{"Send", "#[async_trait]", "A trait #[async_trait] : Sync"},
+		{"not Send", "#[async_trait(?Send)]", "A trait #[async_trait(?Send)] : Sync"},
+		{"spaces", "#[async_trait( ? Send )]", "A trait #[async_trait(?Send)] : Sync"},
+		{"path", "#[async_trait::async_trait(?Send)]", "A trait #[async_trait(?Send)] : Sync"},
+		{"path from the root", "#[::async_trait::async_trait]", "A trait #[async_trait] : Sync"},
+		{"after another attribute", "#[doc = \"text\"]\n#[async_trait]", "A trait #[async_trait] : Sync"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := tc.attribute + "\npub trait A: Sync { async fn f(&self); }\n"
+			lines, err := SDKAPI(fstest.MapFS{sdkEntry["rust"]: {Data: []byte(source)}}, "rust")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(lines, tc.want) {
+				t.Errorf("the lines are %q, want %q", lines, tc.want)
+			}
+		})
+	}
+}
+
 func TestSDKUnreadable(t *testing.T) {
 	for _, tc := range []struct{ sdk, source, want string }{
 		{"python", "@dataclass\nclass A:\n    x: int\n", "a decorated class"},
@@ -578,6 +604,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"ruby", "class A\n  attr_reader(*NAMES)\nend\n", "unknown form"},
 		{"rust", "make_client!(A);\n", "unknown form"},
 		{"rust", "#[cfg(feature = \"x\")]\npub fn a() {}\n", "a condition"},
+		{"rust", "#[cfg_attr(x, async_trait(?Send))]\npub trait A {}\n", "a condition"},
 		{"rust", "mod a { pub struct B; }\npub use a::B;\n", "not public"},
 		{"rust", "pub mod a;\n", "src/a.rs"},
 		{"rust", "pub fn a() {\n", "has no end"},
