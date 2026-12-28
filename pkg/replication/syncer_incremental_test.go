@@ -815,8 +815,8 @@ func (c *localChanges) RecordChange(event local.ChangeEvent) error {
 }
 
 // The guide describes this: the local backend reports success for a change that it
-// cannot record, and the incremental sync does not see it. A full sync copies the
-// object of a missed put. A missed delete is applied when it is recorded again.
+// cannot record, and the incremental sync does not see it. A full sync copies an object
+// that the destination lacks. A missed delete is applied when it is recorded again.
 func TestSyncIncrementalAfterMissedRecord(t *testing.T) {
 	cl, _ := openLogWith(t, "", 1<<20)
 	changes := &localChanges{JSONLChangeLog: cl}
@@ -847,4 +847,55 @@ func TestSyncIncrementalAfterMissedRecord(t *testing.T) {
 	require.NoError(t, changes.RecordChange(local.ChangeEvent{Key: "old", Operation: "delete"}))
 	assert.Equal(t, 1, sync.run(t, cl).Deleted)
 	assert.Equal(t, []string{"new"}, keysOf(sync.to))
+}
+
+// The guide gives this procedure for changes that were lost with their keys. A full sync
+// skips a copy that has the size, the ETag and the time of the new object. A put for each
+// key of the source replaces it, and a delete removes what only the destination has. A
+// delete also settles a pending put whose object is gone.
+func TestSyncIncrementalAfterLostKeys(t *testing.T) {
+	cl, _ := openLogWith(t, "", 1<<20)
+	sync := newChangeLogSync()
+	written := time.Now()
+	for _, copied := range []struct {
+		storage      *extendedMockStorage
+		key, content string
+	}{{sync.from, "same", "new"}, {sync.to, "same", "old"}, {sync.to, "deleted", "old"}} {
+		copied.storage.data[copied.key] = []byte(copied.content)
+		copied.storage.objects[copied.key] = &common.Metadata{Size: 3, ETag: "1-3", LastModified: written}
+	}
+
+	result, err := sync.SyncAll(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, result.Synced)
+	assert.Equal(t, "old", string(sync.to.data["same"]))
+
+	list := func(storage common.Storage) (keys []string) {
+		listed, err := storage.ListWithOptions(t.Context(), &common.ListOptions{})
+		require.NoError(t, err)
+		require.Empty(t, listed.NextToken)
+		for _, object := range listed.Objects {
+			keys = append(keys, object.Key)
+		}
+		return keys
+	}
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "gone", Operation: "put"}))
+	assert.Equal(t, 1, sync.run(t, cl).Failed)
+
+	atSource := list(sync.from)
+	elsewhere := append(list(sync.to), unprocessedKeys(t, cl)...)
+	for _, key := range atSource {
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "put"}))
+	}
+	for _, key := range elsewhere {
+		if !slices.Contains(atSource, key) {
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "delete"}))
+		}
+	}
+	sync.run(t, cl) // the old put of the missing object fails once more
+	result = sync.run(t, cl)
+	assert.Empty(t, result.Errors)
+	assert.Empty(t, unprocessedKeys(t, cl))
+	assert.Equal(t, []string{"same"}, keysOf(sync.to))
+	assert.Equal(t, "new", string(sync.to.data["same"]))
 }
