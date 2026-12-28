@@ -18,6 +18,7 @@
 package errors
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -25,6 +26,32 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// ErrObjectMetadataMissing reports an object whose data is stored and whose
+// metadata is not. It is a backend fault, so common.Classify keeps it apart
+// from an object that does not exist.
+var ErrObjectMetadataMissing = errors.New("the metadata of a stored object is missing")
+
+// MetadataError returns the error a transport reports when reading the
+// metadata of an object failed with err. A backend can hold the data of an
+// object without its metadata, for example after an interrupted write, so
+// common.ErrMetadataNotFound alone does not say that the object is absent.
+// MetadataError then calls exists: it returns ErrObjectMetadataMissing for an
+// object that exists, err for one that does not, and the error of exists when
+// that fails. Any other err is returned as it is, without a call to exists.
+func MetadataError(err error, exists func() (bool, error)) error {
+	if !errors.Is(err, common.ErrMetadataNotFound) {
+		return err
+	}
+	found, existsErr := exists()
+	if existsErr != nil {
+		return existsErr
+	}
+	if found {
+		return ErrObjectMetadataMissing
+	}
+	return err
+}
 
 // HTTPStatus returns the HTTP status code and a sanitized client-safe message
 // for an error. Used by the REST and QUIC transports.

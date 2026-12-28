@@ -105,6 +105,14 @@ func (h *Handler) keyRef(key string) string {
 	return h.backend + ":" + key
 }
 
+// metadataError returns the error to report when reading the metadata of key
+// failed with err. An object that exists is never reported as absent.
+func (h *Handler) metadataError(ctx context.Context, key string, err error) error {
+	return servererrors.MetadataError(err, func() (bool, error) {
+		return objstore.Exists(ctx, h.keyRef(key))
+	})
+}
+
 // setCORSHeaders applies CORS response headers based on the handler's allowed
 // origins configuration.
 //
@@ -417,7 +425,7 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, key string) 
 	// Get object metadata first using facade
 	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
 	if err != nil {
-		writeBackendError(ctx, w, err)
+		writeBackendError(ctx, w, h.metadataError(ctx, key, err))
 		return
 	}
 	if info == nil {
@@ -485,7 +493,7 @@ func (h *Handler) handleHead(w http.ResponseWriter, r *http.Request, key string)
 	// Get object metadata using facade
 	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
 	if err != nil {
-		writeBackendError(ctx, w, err)
+		writeBackendError(ctx, w, h.metadataError(ctx, key, err))
 		return
 	}
 	if info == nil {
@@ -577,7 +585,7 @@ func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request) {
 
 	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
 	if err != nil {
-		writeBackendError(ctx, w, err)
+		writeBackendError(ctx, w, h.metadataError(ctx, key, err))
 		return
 	}
 	if info == nil {
