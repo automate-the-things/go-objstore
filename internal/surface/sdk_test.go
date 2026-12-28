@@ -182,6 +182,7 @@ func TestSDKChanges(t *testing.T) {
 		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
+		{"typescript", "method that becomes optional", "src/types.ts", "  get(", "  get?(", "IObjectStoreClient.get required-method Promise<GetResponse>"},
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
 		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
 		{"rust", "field only in tests", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "#[cfg(test)]\n    pub key: String,\n    pub metadata: Metadata,", "types.ObjectInfo.key required-field"},
@@ -869,6 +870,34 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 
 // TestTypeScriptParameterProperties changes the parameter of a constructor that
 // is a field as well.
+// TestTypeScriptOptionalMethods changes whether a method can be missing. A
+// caller can no longer call a method that becomes optional without a check, and
+// an implementer has to supply one that is no longer optional.
+func TestTypeScriptOptionalMethods(t *testing.T) {
+	for _, tc := range []struct{ name, old, current, refused string }{
+		{"method of an interface", "interface A { m(): void }", "interface A { m?(): void }", "A.m required-method void"},
+		{"method with a type parameter", "interface A { m<T>(): T }", "interface A { m?<T>(): T }", "A.m required-method <T> T"},
+		{"method without a result", "interface A { m() }", "interface A { m?() }", "A.m required-method"},
+		{"method of a class", "class A { m(): void {} }", "class A { m?(): void; }", "A.m method void"},
+		{"no longer optional", "interface A { m?(): void }", "interface A { m(): void }", "A.m method optional void"},
+		{"added", "interface A { }", "interface A { m?(): void }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(declaration string) []string {
+				lines, err := typescriptLines("export "+declaration+"\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			diff := CompareLines(read(tc.old), read(tc.current))
+			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
+				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
+			}
+		})
+	}
+}
+
 func TestTypeScriptParameterProperties(t *testing.T) {
 	for _, tc := range []struct{ name, old, current, refused string }{
 		{"readonly", "public a: string", "public readonly a: string", "A.a field string"},
