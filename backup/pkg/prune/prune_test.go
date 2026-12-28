@@ -52,7 +52,7 @@ func passphrase(t *testing.T) keyseam.Provider {
 
 // pruning is the privileged store prune runs with. It fails the failAt-th
 // Remove, and any call fail rejects. policies are its server's. List leaves out
-// the names in hide.
+// the names in hide and adds those in stale, as a listing that is behind does.
 type pruning struct {
 	*store.Memory
 	policies []*objstore.LifecyclePolicy
@@ -60,6 +60,7 @@ type pruning struct {
 	failAt   int
 	fail     func(op, name string) error
 	hide     map[string]bool
+	stale    []string
 }
 
 func (s *pruning) check(op, name string) error {
@@ -88,6 +89,11 @@ func (s *pruning) List(ctx context.Context, p string) ([]string, error) {
 		return nil, err
 	}
 	names, err := s.Memory.List(ctx, p)
+	for _, name := range s.stale {
+		if strings.HasPrefix(name, p) && !slices.Contains(names, name) {
+			names = append(names, name)
+		}
+	}
 	return slices.DeleteFunc(names, func(name string) bool { return s.hide[name] }), err
 }
 
@@ -1421,6 +1427,145 @@ func TestPackLeftOutOfListing(t *testing.T) {
 		t.Fatalf("run %+v, want one snapshot forgotten", rep)
 	}
 	fx.restored(t, newest, b)
+}
+
+// loseListed removes packs from the store, whose listing still names them.
+func (fx *fixture) loseListed(t *testing.T, packs map[seal.ID]bool) {
+	t.Helper()
+	for name := range fx.lose(t, packs) {
+		fx.st.stale = append(fx.st.stale, name)
+	}
+}
+
+// TestOnlyPackListedNotStored prunes with the only packs of the newest snapshot
+// still listed and gone from the store. The run stops, a dry run too, and the
+// older snapshot, its index and its packs stay. The next backup stores the chunks
+// again.
+func TestOnlyPackListedNotStored(t *testing.T) {
+	t.Parallel()
+	for name, indexes := range map[string]int{"one index": 1, "several indexes": 2} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			a, b := map[string][]byte{"a": content(4, 1<<10)}, map[string][]byte{"b": content(5, 1<<10)}
+			fx := newFixture(t)
+			older := fx.backup(t, t0, a)
+			newest := fx.backup(t, t0.Add(time.Hour), b)
+			if indexes == 1 {
+				fx.run(t, Policy{Last: 2}, t0.Add(2*time.Hour))
+			}
+			if ids, err := fx.r.ListIndexes(ctx); err != nil || len(ids) != indexes {
+				t.Fatalf("%d indexes, %v; want %d", len(ids), err, indexes)
+			}
+			gone := fx.packsOf(t, fx.chunksOf(t, newest))
+			fx.loseListed(t, gone)
+			before := contents(fx.mem)
+
+			opts := Options{Now: func() time.Time { return mark }, DryRun: true}
+			_, err := fx.pr.Run(ctx, Policy{Last: 1}, opts)
+			assertPruneError(t, err, ErrNoGoodCopy)
+			sameContents(t, before, contents(fx.mem))
+
+			// The mark is older than the grace period in the second run.
+			opts.DryRun = false
+			for _, at := range []time.Time{mark, sweep.Add(time.Hour)} {
+				opts.Now = func() time.Time { return at }
+				_, err = fx.pr.Run(ctx, Policy{Last: 1}, opts)
+				e := assertPruneError(t, err, ErrNoGoodCopy)
+				for id := range gone {
+					if !strings.Contains(e.Object, id.String()) {
+						t.Fatalf("error %v does not name the pack %s", e, id)
+					}
+				}
+				after := contents(fx.mem)
+				for name, data := range before {
+					if after[name] != data {
+						t.Fatalf("the stopped run removed or changed %s", name)
+					}
+				}
+				if got, err := fx.r.Condemned(ctx); err != nil || !maps.Equal(got, gone) {
+					t.Fatalf("marked packs %v, %v; want %v", got, err, gone)
+				}
+				fx.restored(t, older, a)
+			}
+
+			again := fx.backup(t, sweep.Add(2*time.Hour), b)
+			if rep := fx.run(t, Policy{Last: 1}, sweep.Add(3*time.Hour)); len(rep.Forgotten) != 2 {
+				t.Fatalf("forgotten %v, want both older snapshots", rep.Forgotten)
+			}
+			fx.restored(t, again, b)
+		})
+	}
+}
+
+// TestPackListedNotChecked stops a run before it changes anything when the store
+// cannot say whether it holds a listed pack.
+func TestPackListedNotChecked(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	fx.three(t)
+	before := contents(fx.mem)
+	fx.st.fail = failOn("exists", "/packs/")
+	for _, dry := range []bool{true, false} {
+		_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{DryRun: dry, Now: func() time.Time { return mark }})
+		if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "check pack" {
+			t.Fatalf("op %q", e.Op)
+		}
+		sameContents(t, before, contents(fx.mem))
+	}
+}
+
+// TestSecondCopyListedNotStored prunes with one of two copies of a chunk listed
+// and gone. The other copy lets the run go on. It asks for a pack once, reports
+// the missing one and marks it.
+func TestSecondCopyListedNotStored(t *testing.T) {
+	t.Parallel()
+	for name, first := range map[string]bool{"first copy": true, "second copy": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			small := content(5, 2<<10)
+			a := map[string][]byte{"a": small}
+			fx := newFixture(t)
+			older := fx.backupOf(t, "h1", "h1", t0, map[string][]byte{"c": fileC})
+			_, _, packs1, packs2 := fx.twoCopies(t, small)
+			newest := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+			gone := packs2[0]
+			if fx.packsOf(t, fx.chunksOf(t, newest))[packs1[0]] == first {
+				gone = packs1[0]
+			}
+			fx.loseListed(t, map[seal.ID]bool{gone: true})
+			asked := map[string]int{}
+			fx.st.fail = func(op, name string) error {
+				if op == "exists" {
+					asked[name]++
+				}
+				return nil
+			}
+			opts := Options{Now: func() time.Time { return mark }, DryRun: true}
+			for _, dry := range []bool{true, false} {
+				clear(asked)
+				opts.DryRun = dry
+				rep, err := fx.pr.Run(ctx, Policy{Last: 1}, opts)
+				if err != nil || !slices.Equal(rep.Forgotten, []seal.ID{older}) {
+					t.Fatalf("run %+v, %v; want %s forgotten", rep, err, older)
+				}
+				if first && !slices.Equal(rep.Missing, []seal.ID{gone}) {
+					t.Fatalf("missing %v, want %s", rep.Missing, gone)
+				}
+				for name, n := range asked {
+					if n != 1 {
+						t.Fatalf("asked %d times for %s", n, name)
+					}
+				}
+			}
+			if got, err := fx.r.Condemned(ctx); err != nil || (first && !got[gone]) {
+				t.Fatalf("marked packs %v, %v; want %s", got, err, gone)
+			}
+			fx.restored(t, newest, a)
+			fx.pruneAll(t, func() { fx.restored(t, newest, a) })
+		})
+	}
 }
 
 func TestMarksOnlyMissing(t *testing.T) {
