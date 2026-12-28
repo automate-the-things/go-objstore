@@ -1562,8 +1562,6 @@ func TestOnlyPackListedNotStored(t *testing.T) {
 	}
 }
 
-// TestPackListedNotChecked stops a run before it changes anything when the store
-// cannot say whether it holds a listed pack.
 // TestPackGoneWhenRead has the store say that it holds a pack and not find it when
 // the run reads it. The pack has the only copy of a chunk that the kept snapshot
 // uses, and the run reads it for another reason: a second copy of another chunk, or
@@ -1659,6 +1657,8 @@ func TestUnneededPackGoneWhenRead(t *testing.T) {
 	fx.restored(t, fx.backupOf(t, "h2", "h2", mark.Add(time.Hour), b), b)
 }
 
+// TestPackListedNotChecked stops a run before it changes anything when the store
+// cannot say whether it holds a listed pack.
 func TestPackListedNotChecked(t *testing.T) {
 	t.Parallel()
 	fx := newFixture(t)

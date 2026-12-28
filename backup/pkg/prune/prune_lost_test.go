@@ -29,9 +29,6 @@ func (fx *fixture) failGet(fails map[seal.ID]error) {
 	}
 }
 
-// TestEveryCopyGoneWhenRead prunes when both packs of a chunk that the kept
-// snapshot uses are gone as the run reads them, and no mark names either. The run
-// stops, marks both, and the next backup stores the chunk again.
 // onlyMarksAdded checks that the store holds what it held before, and nothing new
 // but marks.
 func (fx *fixture) onlyMarksAdded(t *testing.T, before map[string]string) {
@@ -50,6 +47,9 @@ func (fx *fixture) onlyMarksAdded(t *testing.T, before map[string]string) {
 	}
 }
 
+// TestEveryCopyGoneWhenRead prunes when both packs of a chunk that the kept
+// snapshot uses are gone as the run reads them, and no mark names either. The run
+// stops, marks both, and the next backup stores the chunk again.
 func TestEveryCopyGoneWhenRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
