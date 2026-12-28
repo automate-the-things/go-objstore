@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1109,6 +1110,235 @@ func TestLocalFailedOverwriteKeepsObject(t *testing.T) {
 	if len(entries) != 2 {
 		t.Errorf("the directory holds %v, want the object and its sidecar", entries)
 	}
+}
+
+// interruptOverwrite runs write, which replaces the object "k", and leaves dir as
+// a process does that stops between the two renames: the new body is stored and
+// the stored sidecar is the one of the previous body. The second rename fails
+// because a directory has the name of the sidecar while write runs.
+func interruptOverwrite(t *testing.T, dir string, write func() error) {
+	t.Helper()
+	sidecar := filepath.Join(dir, "k"+metadataSuffix)
+	aside := filepath.Join(t.TempDir(), "sidecar")
+	if err := os.Rename(sidecar, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sidecar, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := write(); err == nil {
+		t.Fatal("the overwrite does not report that the sidecar was not replaced")
+	}
+	if err := os.Remove(sidecar); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(aside, sidecar); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// openKeyed opens a new store on dir. It encrypts with the first key ID and can
+// read all of them.
+func openKeyed(t *testing.T, dir string, keyIDs ...string) *Local {
+	t.Helper()
+	storage := New().(*Local)
+	if err := storage.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	storage.SetAtRestEncrypterFactory(keyedFactory(keyIDs...))
+	return storage
+}
+
+// interruptedStore stores "k" with the key "old", interrupts an overwrite of it
+// with the key "new", and opens the directory again with a third default key.
+func interruptedStore(t *testing.T) (*Local, string) {
+	t.Helper()
+	storage, dir := newKeyedStorage(t)
+	if err := storage.Put("k", strings.NewReader("first")); err != nil {
+		t.Fatal(err)
+	}
+	storage.SetAtRestEncrypterFactory(keyedFactory("new", "old"))
+	interruptOverwrite(t, dir, func() error {
+		return storage.PutWithMetadata(t.Context(), "k", strings.NewReader("second"), &common.Metadata{ContentType: "text/second"})
+	})
+	return openKeyed(t, dir, "newest", "new", "old"), dir
+}
+
+func checkFiles(t *testing.T, dir string, want ...string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	if !slices.Equal(names, want) {
+		t.Errorf("the directory holds %q, want %q", names, want)
+	}
+}
+
+// TestLocalInterruptedPut reads and changes an object whose overwrite stopped
+// between the two renames. The metadata and the key ID are those of the body.
+func TestLocalInterruptedPut(t *testing.T) {
+	for name, use := range map[string]func(t *testing.T, s *Local, dir string){
+		"read": func(t *testing.T, s *Local, _ string) {
+			checkBody(t, s, "k", "second")
+			checkAtRestKey(t, s, "k", "new")
+		},
+		"list": func(t *testing.T, s *Local, _ string) {
+			result, err := s.ListWithOptions(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Objects) != 1 || result.Objects[0].Key != "k" || result.Objects[0].Metadata.ContentType != "text/second" {
+				t.Errorf("the listing is %+v, want only the object with its new metadata", result.Objects)
+			}
+		},
+		"metadata update": func(t *testing.T, s *Local, dir string) {
+			if err := s.UpdateMetadata(t.Context(), "k", &common.Metadata{ContentType: "text/third"}); err != nil {
+				t.Fatal(err)
+			}
+			checkBody(t, s, "k", "second")
+			checkAtRestKey(t, s, "k", "new")
+			if md, err := s.GetMetadata(t.Context(), "k"); err != nil || md.ContentType != "text/third" {
+				t.Errorf("GetMetadata = %+v, %v; want the updated content type", md, err)
+			}
+			checkFiles(t, dir, "k", "k"+metadataSuffix)
+		},
+		"overwrite": func(t *testing.T, s *Local, dir string) {
+			if err := s.Put("k", strings.NewReader("third")); err != nil {
+				t.Fatal(err)
+			}
+			checkBody(t, s, "k", "third")
+			checkAtRestKey(t, s, "k", "newest")
+			checkFiles(t, dir, "k", "k"+metadataSuffix)
+		},
+		"second interruption": func(t *testing.T, s *Local, dir string) {
+			interruptOverwrite(t, dir, func() error { return s.Put("k", strings.NewReader("third")) })
+			s = openKeyed(t, dir, "other", "newest", "new", "old")
+			// The sidecar of the first overwrite could not get its place, so the
+			// store refused the second overwrite before it changed the object.
+			checkBody(t, s, "k", "second")
+			checkAtRestKey(t, s, "k", "new")
+		},
+		"delete with a sidecar that cannot be replaced": func(t *testing.T, s *Local, dir string) {
+			sidecar := filepath.Join(dir, "k"+metadataSuffix)
+			if err := os.Remove(sidecar); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(sidecar, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Delete("k"); err != nil {
+				t.Fatal(err)
+			}
+			checkFiles(t, dir)
+		},
+		"delete": func(t *testing.T, s *Local, dir string) {
+			if err := s.Delete("k"); err != nil {
+				t.Fatal(err)
+			}
+			checkFiles(t, dir)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, dir := interruptedStore(t)
+			use(t, s, dir)
+		})
+	}
+}
+
+// TestLocalInterruptedCompletion stops a multipart completion between the two
+// renames. A new store reads the object with its key and completes the upload.
+func TestLocalInterruptedCompletion(t *testing.T) {
+	storage, dir := newKeyedStorage(t)
+	ctx := t.Context()
+	if err := storage.Put("k", strings.NewReader("first")); err != nil {
+		t.Fatal(err)
+	}
+	storage.SetAtRestEncrypterFactory(keyedFactory("new", "old"))
+	id, err := storage.InitiateMultipartUpload(ctx, "k", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := storage.UploadPart(ctx, "k", id, 1, strings.NewReader("upload"), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}
+	interruptOverwrite(t, dir, func() error { return storage.CompleteMultipartUpload(ctx, "k", id, parts) })
+
+	storage = openKeyed(t, dir, "newest", "new", "old")
+	checkBody(t, storage, "k", "upload")
+	checkAtRestKey(t, storage, "k", "new")
+	if err := storage.CompleteMultipartUpload(ctx, "k", id, parts); err != nil {
+		t.Fatalf("CompleteMultipartUpload again: %v", err)
+	}
+	checkBody(t, storage, "k", "upload")
+	checkAtRestKey(t, storage, "k", "newest")
+}
+
+// TestLocalOverwriteStoppedBeforeCommit reads and replaces an object next to the
+// files of an overwrite that stopped before the rename of the body.
+func TestLocalOverwriteStoppedBeforeCommit(t *testing.T) {
+	storage, dir := newKeyedStorage(t)
+	if err := storage.Put("k", strings.NewReader("first")); err != nil {
+		t.Fatal(err)
+	}
+	storage.SetAtRestEncrypterFactory(keyedFactory("new", "old"))
+	if err := storage.Put("other", strings.NewReader("other")); err != nil {
+		t.Fatal(err)
+	}
+	for from, to := range map[string]string{"other": ".tmp-k.body", "other" + metadataSuffix: ".tmp-k.meta"} {
+		if err := os.Rename(filepath.Join(dir, from), filepath.Join(dir, to)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkBody(t, storage, "k", "first")
+	checkAtRestKey(t, storage, "k", "old")
+	if keys, err := storage.List(""); err != nil || !slices.Equal(keys, []string{"k"}) {
+		t.Errorf("List = %q, %v; want only the object", keys, err)
+	}
+	if err := storage.UpdateMetadata(t.Context(), "k", nil); err != nil {
+		t.Fatal(err)
+	}
+	checkBody(t, storage, "k", "first")
+	checkAtRestKey(t, storage, "k", "old")
+	checkFiles(t, dir, "k", "k"+metadataSuffix)
+}
+
+// TestLocalInterruptedPutReplacedElsewhere replaces an object with its sidecar,
+// as an earlier version does, after an overwrite that was interrupted. The
+// waiting sidecar no longer belongs to the body.
+func TestLocalInterruptedPutReplacedElsewhere(t *testing.T) {
+	storage, dir := interruptedStore(t)
+	other, otherDir := newKeyedStorage(t)
+	if err := other.Put("k", strings.NewReader("replacement")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"k", "k" + metadataSuffix} {
+		if err := os.Rename(filepath.Join(otherDir, name), filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkBody(t, storage, "k", "replacement")
+	checkAtRestKey(t, storage, "k", "old")
+}
+
+// TestLocalFailedCommitLeavesNothing puts an object whose name is a directory
+// with objects in it, so the rename of the body fails.
+func TestLocalFailedCommitLeavesNothing(t *testing.T) {
+	storage, dir := newKeyedStorage(t)
+	if err := storage.Put("k/x", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Put("k", strings.NewReader("other")); err == nil {
+		t.Fatal("Put replaces a directory that holds an object")
+	}
+	checkFiles(t, dir, "k")
+	checkBody(t, storage, "k/x", "body")
 }
 
 func TestLocalEncryptionLargeFile(t *testing.T) {
