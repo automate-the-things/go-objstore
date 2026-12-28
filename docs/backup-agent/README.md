@@ -114,8 +114,8 @@ Every command except `prune`, `service` and `help` takes these flags:
 | `--tls` | Connect over TLS. `quic` always does. For `grpc`, `rest` and `mcp`, `--ca-file`, `--cert-file` and `--key-file` have no effect without it. |
 | `--ca-file` | CA certificate that verifies the server |
 | `--cert-file`, `--key-file` | Client certificate and private key |
-| `--token-file` | File that holds a bearer token, under the passphrase file's permission rule |
-| `--tenant` | Tenant ID sent with each request |
+| `--token-file` | File that holds a bearer token, under the passphrase file's permission rule. `grpc`, `rest` and `mcp` send the token with each request, `quic` only when it reads or writes an object, `unix` never. |
+| `--tenant` | Tenant ID, sent with the same requests as the token |
 | `--timeout` | Request timeout, as a Go duration such as `5m`. The default, 0, is the SDK's: 30 seconds for `rest` and `mcp`, no limit for `quic` and `unix`. `grpc` ignores it. |
 
 `prune` takes the same set under a `--prune-` prefix (`--prune-address`,
@@ -128,7 +128,10 @@ The server binaries in this repository do not accept bearer tokens. With the
 clients by client certificate: use `--tls`, `--ca-file`, `--cert-file` and
 `--key-file` with them. Without that section they serve every client
 unauthenticated, and the two identities have the same rights. `--token-file` and `--tenant` are for
-a server or proxy that reads those headers. Over the Unix socket the identity
+a server or proxy that reads those headers. Use `--protocol grpc` or `rest` with
+such a server or proxy, not `quic`: over QUIC the requests that list objects,
+check that an object exists or delete one carry neither the token nor the
+tenant, so a server or proxy that requires them refuses the command. Over the Unix socket the identity
 is the operating system user (read on Linux only; elsewhere a server with `auth`
 set refuses socket clients), and no certificate or token applies.
 [Server Authentication](../configuration/auth.md) shows matching roles for a

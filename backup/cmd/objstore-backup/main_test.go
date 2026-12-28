@@ -460,6 +460,26 @@ func TestToken(t *testing.T) {
 	}
 }
 
+// TestToken_GuideNamesTheTransports holds what the guide says about the token
+// and the tenant on each transport.
+func TestToken_GuideNamesTheTransports(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../docs/backup-agent/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide := strings.Join(strings.Fields(string(raw)), " ")
+	for _, want := range []string{
+		"`grpc`, `rest` and `mcp` send the token with each request, `quic` only when it reads or writes an object, `unix` never.",
+		"Tenant ID, sent with the same requests as the token",
+		"Use `--protocol grpc` or `rest` with such a server or proxy, not `quic`",
+	} {
+		if !strings.Contains(guide, want) {
+			t.Errorf("the guide does not say %q", want)
+		}
+	}
+}
+
 func TestStoreFailures(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
