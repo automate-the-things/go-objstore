@@ -333,8 +333,10 @@ func (ru *run) run(pol Policy) error {
 		if err := ru.keepMarks(named, marked); err != nil {
 			return ru.stopped(err)
 		}
+		// A failed check says nothing about the packs, so the run writes no mark for
+		// it. When no good copy is left, recheck has marked the missing packs.
 		if err := ru.recheck(live, marked); err != nil {
-			return ru.stopped(err)
+			return err
 		}
 		// The reads can show that more packs are missing than the plan knew. An entry
 		// that goes now is in a pack that also has a chunk of a kept snapshot, with a
@@ -837,10 +839,11 @@ func (ru *run) writeMark(marked map[seal.ID]bool) (seal.ID, error) {
 	return id, nil
 }
 
-// stopped returns err, the error of a run that ends before it writes its mark. The
-// missing packs get their mark first, as in noGoodCopy, which has marked them when
-// err is ErrNoGoodCopy. When the mark fails too, the error it returns holds both. A
-// dry run marks nothing.
+// stopped returns err, the error of a run that ends before it writes its mark, but
+// not because the store failed to say whether it holds a pack. The missing packs get
+// their mark first, as in noGoodCopy, which has marked them when err is
+// ErrNoGoodCopy. When the mark fails too, the error it returns holds both. A dry run
+// marks nothing.
 func (ru *run) stopped(err error) error {
 	if ru.opts.DryRun || errors.Is(err, ErrNoGoodCopy) {
 		return err
