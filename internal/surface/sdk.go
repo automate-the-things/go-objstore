@@ -1836,10 +1836,14 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 	}
 	exports := map[string][]sdkLine{}
 	p.modules[file] = exports
+	// locals holds every declaration of the module by its name in it.
+	locals := map[string][]sdkLine{}
+	imports := map[string]typescriptImport{}
+	var listed []typescriptExport
 	r := newReader(p.fsys, file, typescript)
 	for !r.done() {
 		if r.accept("import") {
-			r.statement()
+			r.inside(r.statement()).imports(imports)
 			continue
 		}
 		public := r.accept("export")
@@ -1849,15 +1853,70 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 				exports[name] = append(exports[name], lines...)
 			}
 		case public && r.peek() == "{":
-			p.list(r, exports)
+			listed = append(listed, p.list(r, exports)...)
 		default:
 			name, lines := typescriptDeclaration(r)
+			locals[name] = append(locals[name], lines...)
 			if public {
 				exports[name] = append(exports[name], lines...)
 			}
 		}
 	}
+	for _, l := range listed { // a declaration can follow its export
+		lines := locals[l.name]
+		if from, ok := imports[l.name]; ok {
+			lines = p.module(from.file)[from.name]
+		}
+		if lines == nil {
+			sdkFail(file, l.line, "%q is exported, but no module of the package declares it", l.name)
+		}
+		exports[l.exported] = append(exports[l.exported], lines...)
+	}
 	return exports
+}
+
+// typescriptExport is a name of the module that an export list without a
+// source offers.
+type typescriptExport struct {
+	name, exported string
+	line           int
+}
+
+// typescriptImport is a name that another module of the package exports.
+type typescriptImport struct{ file, name string }
+
+// imports adds the names that an import statement takes by a list from another
+// module of the package. Any other import gives a name without a declaration
+// that can be read, so the module cannot export it.
+func (r *sdkReader) imports(names map[string]typescriptImport) {
+	r.accept("type")
+	if r.peek() != "{" {
+		return
+	}
+	list := r.split(r.group("an import"), ",")
+	r.expect("from", "an import")
+	module := strings.Trim(r.next(), `'"`)
+	r.end("an import")
+	if !strings.HasPrefix(module, ".") {
+		return
+	}
+	for _, n := range list {
+		name := n.name("an import")
+		if name == "type" && !n.done() && n.peek() != "as" {
+			name = n.name("an import")
+		}
+		local := name
+		if n.accept("as") {
+			local = n.name("an import")
+		}
+		n.end("an import")
+		names[local] = typescriptImport{typescriptFile(r.file, module), name}
+	}
+}
+
+// typescriptFile returns the file of a module by its path from another file.
+func typescriptFile(from, module string) string {
+	return path.Join(path.Dir(from), module) + ".ts"
 }
 
 // from reads the module that the rest of an export statement names.
@@ -1871,30 +1930,37 @@ func (p *typescriptPackage) from(r *sdkReader) map[string][]sdkLine {
 	if !strings.HasPrefix(name, ".") {
 		sdkFail(r.file, 0, "an export from the package %q", name)
 	}
-	return p.module(path.Join(path.Dir(r.file), name) + ".ts")
+	return p.module(typescriptFile(r.file, name))
 }
 
-func (p *typescriptPackage) list(r *sdkReader, exports map[string][]sdkLine) {
+// list reads an export list. It adds the names of another module to exports,
+// and returns those of this module.
+func (p *typescriptPackage) list(r *sdkReader, exports map[string][]sdkLine) []typescriptExport {
+	var listed []typescriptExport
 	names := r.split(r.group("an export"), ",")
 	var source map[string][]sdkLine
 	if !r.accept(";") {
 		source = p.from(r)
 	}
 	for _, n := range names {
+		line := n.tokens[0].line
 		name := n.name("an export")
 		exported := name
 		if n.accept("as") {
 			exported = n.name("an export")
 		}
 		n.end("an export")
-		lines := []sdkLine{{"", "export", ""}}
-		if source != nil {
-			if lines = source[name]; lines == nil {
-				sdkFail(r.file, 0, "%q is not exported by its module", name)
-			}
+		if source == nil {
+			listed = append(listed, typescriptExport{name, exported, line})
+			continue
+		}
+		lines := source[name]
+		if lines == nil {
+			sdkFail(r.file, line, "%q is not exported by its module", name)
 		}
 		exports[exported] = append(exports[exported], lines...)
 	}
+	return listed
 }
 
 // statement drops the tokens to the semicolon. A declaration before it means
