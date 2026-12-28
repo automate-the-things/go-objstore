@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,27 @@ func TestOnlyCopyDamagedWhenRead(t *testing.T) {
 			fx.restored(t, rep.Kept[0], files)
 		})
 	}
+}
+
+// TestSharedPackGoneWhenRead has a marked pack go as the run reads it. The pack
+// holds a second copy of the chunks that the kept snapshot uses, and a chunk that
+// nothing uses, so the new index still names it. The run never counted the pack as
+// one that no kept snapshot uses, and it does not take it off that count.
+func TestSharedPackGoneWhenRead(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	fx := newFixture(t)
+	_, _, _, gone := fx.twoCopies(t, small)
+	fx.markPacks(t, t0, gone)
+	id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+	fx.failGet(map[seal.ID]error{gone[0]: store.ErrNotFound})
+
+	rep := fx.run(t, Policy{Last: 1}, mark)
+	if rep.Marked != 0 || !slices.Equal(rep.Missing, gone) {
+		t.Fatalf("%d marked, missing %v; want none marked and %v missing", rep.Marked, rep.Missing, gone)
+	}
+	fx.restored(t, id, a)
 }
 
 // TestGoneWhenReadThenStops has a run find one copy gone and then stop at a store
