@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 - replication: a damaged line in the change log is an error that names the file and the line number, and is no longer skipped and then deleted; a last line that a crash cut off is logged, and the next change is no longer written onto it (#325)
 - replication: a line in the change log without a key, an operation, a time or the `processed` field is reported as damaged, and `RecordChange` refuses an event without a key or an operation (#325)
-- replication: several handles and processes can use one change log at the same time; a lock file `<log>.lock` is made beside it and stays there. File locks need Windows or a Unix system with `flock` (#325)
+- replication: several handles and processes can use one change log at the same time; a lock file `<log>.lock` is made beside it and stays there. File locks need Windows or a Unix system with `flock`; where the lock cannot be taken, `NewJSONLChangeLog` returns an error, and `NewSingleProcessJSONLChangeLog` opens a log that only one process uses (#325)
 - replication: a rotation of the change log never replaces an earlier backup from the same second (#325)
 - replication: marking a change as processed keeps the fields of a later version in the change log, and the log file is closed before it is renamed, as Windows needs (#325)
 - replication: a change log opened with a relative path keeps its file when the process changes its working directory; a rewrite or a rotation then looked for the log in the new directory (#325)
