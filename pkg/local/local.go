@@ -16,6 +16,8 @@ package local
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -427,7 +429,10 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 // the one that write's data is encrypted with, or nil.
 func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) error {
 	name := rootName(key)
-	body, err := stageFile(root, &l.pruneMu, name, 0644, true, write)
+	digest := sha256.New()
+	body, err := stageFile(root, &l.pruneMu, name, 0644, true, func(w io.Writer) error {
+		return write(io.MultiWriter(w, digest))
+	})
 	if err != nil {
 		return err
 	}
@@ -444,7 +449,10 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 		metadata.Custom[atRestAlgorithmEntry] = encrypter.Algorithm()
 		metadata.Custom[atRestKeyIDEntry] = encrypter.KeyID()
 	}
-	sidecar, err := l.stageMetadata(root, key, metadata)
+	sidecar, err := l.stageMetadata(root, key, storedMetadata{
+		Metadata:   metadata,
+		BodySHA256: hex.EncodeToString(digest.Sum(nil)),
+	})
 	if err != nil {
 		return err
 	}
@@ -506,9 +514,20 @@ func waitingNames(key string) (body, sidecar string) {
 	return dir + tmpFilePrefix + base + ".body", dir + tmpFilePrefix + base + ".meta"
 }
 
+// storedMetadata is the content of a sidecar.
+type storedMetadata struct {
+	*common.Metadata
+
+	// BodySHA256 is the SHA-256 of the stored body, in hexadecimal. It ties the
+	// waiting sidecar of an overwrite to its body. After a metadata update, and
+	// in the sidecars of earlier versions, it is absent.
+	BodySHA256 string `json:"body_sha256,omitempty"`
+}
+
 // waitingMetadata returns the metadata of the waiting sidecar when it belongs to
-// the stored body, and nil when there is none or it does not. The caller holds
-// the lock of the object.
+// the stored body, and nil when there is none or it does not. To tell, it reads
+// the whole body, which happens only until the next change of the object after an
+// overwrite that stopped. The caller holds the lock of the object.
 func waitingMetadata(root *os.Root, key string) (*common.Metadata, error) {
 	waitingBody, waitingSidecar := waitingNames(key)
 	data, err := root.ReadFile(waitingSidecar)
@@ -528,16 +547,37 @@ func waitingMetadata(root *os.Root, key string) (*common.Metadata, error) {
 	if err != nil {
 		return nil, err
 	}
-	var metadata common.Metadata
-	if err := json.Unmarshal(data, &metadata); err != nil {
+	waiting := storedMetadata{Metadata: &common.Metadata{}}
+	if err := json.Unmarshal(data, &waiting); err != nil {
 		return nil, err
 	}
 	// A program that does not know the waiting names can have replaced the body
-	// since then.
-	if metadata.Size != info.Size() || metadata.ETag != bodyETag(info) {
+	// since then, also by one of the same size in the same second.
+	if waiting.Size != info.Size() || waiting.ETag != bodyETag(info) {
 		return nil, nil
 	}
-	return &metadata, nil
+	sum, err := bodySHA256(root, key)
+	if err != nil {
+		return nil, err
+	}
+	if waiting.BodySHA256 != sum {
+		return nil, nil
+	}
+	return waiting.Metadata, nil
+}
+
+// bodySHA256 returns the SHA-256 of the stored body in hexadecimal.
+func bodySHA256(root *os.Root, key string) (string, error) {
+	body, err := root.Open(rootName(key))
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = body.Close() }()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, body); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
 // settleObject finishes an overwrite that stopped after its commit point and
@@ -1111,7 +1151,7 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 // writeMetadata replaces the sidecar of an object. The caller holds the write
 // side of the lock of the object.
 func (l *Local) writeMetadata(root *os.Root, key string, metadata *common.Metadata) error {
-	sidecar, err := l.stageMetadata(root, key, metadata)
+	sidecar, err := l.stageMetadata(root, key, storedMetadata{Metadata: metadata})
 	if err != nil {
 		return err
 	}
@@ -1125,7 +1165,7 @@ func (l *Local) writeMetadata(root *os.Root, key string, metadata *common.Metada
 // stageMetadata checks metadata and writes it to a temporary file next to the
 // sidecar of the object. The rename that follows is atomic, so a crash cannot
 // leave a truncated sidecar.
-func (l *Local) stageMetadata(root *os.Root, key string, metadata *common.Metadata) (*stagedFile, error) {
+func (l *Local) stageMetadata(root *os.Root, key string, metadata storedMetadata) (*stagedFile, error) {
 	if metadata.Custom != nil {
 		if err := common.ValidateMetadata(metadata.Custom); err != nil {
 			return nil, err
