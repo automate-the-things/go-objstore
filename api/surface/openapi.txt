@@ -5,7 +5,7 @@
 /archive.post.request.application/json media
 /archive.post.request.application/json.schema ref ArchiveRequest
 /archive.post.request.application/json.schema schema object
-/archive.post.request.application/json.schema.destination_settings property object
+/archive.post.request.application/json.schema.destination_settings property object additionalProperties=schema
 /archive.post.request.application/json.schema.destination_settings.{} values string
 /archive.post.request.application/json.schema.destination_type required-property string
 /archive.post.request.application/json.schema.key required-property string
@@ -95,7 +95,7 @@
 /metadata/{key}.put.request.application/json.schema schema object
 /metadata/{key}.put.request.application/json.schema.content_encoding property string
 /metadata/{key}.put.request.application/json.schema.content_type property string
-/metadata/{key}.put.request.application/json.schema.custom property object
+/metadata/{key}.put.request.application/json.schema.custom property object additionalProperties=schema
 /metadata/{key}.put.request.application/json.schema.custom.{} values string
 /metadata/{key}.put.request.application/json.schema.etag property string
 /metadata/{key}.put.request.application/json.schema.last_modified property string:date-time
@@ -321,7 +321,7 @@
 /policies.post.request.application/json.schema ref PolicyRequest
 /policies.post.request.application/json.schema schema object
 /policies.post.request.application/json.schema.action required-property string enum=archive|delete
-/policies.post.request.application/json.schema.destination_settings property object
+/policies.post.request.application/json.schema.destination_settings property object additionalProperties=schema
 /policies.post.request.application/json.schema.destination_settings.{} values string
 /policies.post.request.application/json.schema.destination_type property string
 /policies.post.request.application/json.schema.id required-property string
@@ -475,7 +475,7 @@
 /replication/policies.post.request.application/json.schema schema object
 /replication/policies.post.request.application/json.schema.check_interval_seconds required-property integer:int64 minimum=1
 /replication/policies.post.request.application/json.schema.destination_backend required-property string
-/replication/policies.post.request.application/json.schema.destination_settings property object
+/replication/policies.post.request.application/json.schema.destination_settings property object additionalProperties=schema
 /replication/policies.post.request.application/json.schema.destination_settings.{} values string
 /replication/policies.post.request.application/json.schema.enabled default false
 /replication/policies.post.request.application/json.schema.enabled property boolean
@@ -501,7 +501,7 @@
 /replication/policies.post.request.application/json.schema.replication_mode property string enum=opaque|transparent
 /replication/policies.post.request.application/json.schema.source_backend required-property string
 /replication/policies.post.request.application/json.schema.source_prefix property string
-/replication/policies.post.request.application/json.schema.source_settings property object
+/replication/policies.post.request.application/json.schema.source_settings property object additionalProperties=schema
 /replication/policies.post.request.application/json.schema.source_settings.{} values string
 /replication/policies.post.responses.201 response
 /replication/policies.post.responses.201.application/json media

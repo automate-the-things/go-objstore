@@ -376,6 +376,28 @@ func (r *openAPIReader) addDefault(at string, schema openAPIObject) {
 	r.add(at, "default", string(text))
 }
 
+// extraLimit writes what additionalProperties lets into an object. In a request
+// a schema there refuses names and values that a client could send without it,
+// so the line of the object says so. What refuses nothing is not written: it is
+// equal to no additionalProperties.
+func (r *openAPIReader) extraLimit(at string, extra yaml.Node, request bool) string {
+	if extra.Kind == yaml.ScalarNode {
+		if request && extra.Value == "true" {
+			return ""
+		}
+		return " additionalProperties=" + extra.Value
+	}
+	if !request {
+		return ""
+	}
+	for key := range r.schema(at+".{}", extra) {
+		if !slices.Contains([]string{"default", "description", "example"}, key) {
+			return " additionalProperties=schema"
+		}
+	}
+	return ""
+}
+
 // walk adds the line of the schema at symbol and those of what is in it. A
 // referenced schema is written out at every place that uses it, after a line
 // with its name.
@@ -392,8 +414,8 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 	}
 	detail := r.describe(symbol, schema)
 	extra, hasExtra := schema["additionalProperties"]
-	if hasExtra && extra.Kind == yaml.ScalarNode {
-		detail += " additionalProperties=" + extra.Value
+	if hasExtra {
+		detail += r.extraLimit(symbol, extra, request)
 	}
 	r.add(symbol, kind, detail)
 	r.addDefault(symbol, schema)
