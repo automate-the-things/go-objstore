@@ -13,7 +13,8 @@
 ### Fixed
 
 - replication: a change that is recorded during a sync and takes the change log over its maximum size stays pending instead of moving to a backup (#325)
-- replication: every change event that the log accepts can be acknowledged, and the errors of the sync result name each change that was applied but not acknowledged (#325)
+- replication: every change event that the log accepts can be acknowledged, and policies with ids too long for that are refused. The errors of the sync result name each change that was applied but not acknowledged (#325)
+- replication: a delete that was applied but not marked as processed is settled by the next sync, also when the destination returns an error for the missing object (#325)
 - replication: a sync reports an error when the change log was rotated before an applied change could be marked as processed (#325)
 - replication: marking a change as processed no longer loads the whole change log into memory (#325)
 - replication: the name of `<log>.partial` is on disk before the cut-off last line leaves the change log (#325)

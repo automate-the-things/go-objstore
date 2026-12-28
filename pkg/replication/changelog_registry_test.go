@@ -14,11 +14,13 @@
 package replication
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -112,6 +114,77 @@ func TestSyncAddsItsPolicy(t *testing.T) {
 	assert.Empty(t, backupsOf(t, path))
 	sync.store("a", "content")
 	assert.Equal(t, 1, sync.run(t, cl).Synced)
+	assert.Len(t, backupsOf(t, path), 1)
+}
+
+// fullEvent records an event of exactly maxEventSize bytes.
+func fullEvent(t *testing.T, cl *JSONLChangeLog, path string) {
+	t.Helper()
+	event := ChangeEvent{Key: "a", Operation: "put", Timestamp: time.Unix(1, 0).UTC(), ETag: "x"}
+	require.NoError(t, cl.RecordChange(event))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NoError(t, os.Truncate(path, 0))
+	event.ETag = strings.Repeat("x", maxEventSize-int(info.Size())+2)
+	require.NoError(t, cl.RecordChange(event))
+	info, err = os.Stat(path)
+	require.NoError(t, err)
+	require.EqualValues(t, maxEventSize+1, info.Size())
+}
+
+// Policies whose marks do not fit into each event are refused before one of them
+// gets an event that it could never acknowledge. JSON writes "<" as six bytes.
+func TestPoliciesTooLong(t *testing.T) {
+	half := strings.Repeat("h", maxAckSize/2)
+	for name, policies := range map[string][]string{
+		"one id":       {strings.Repeat("p", maxAckSize)},
+		"escaped id":   {strings.Repeat("<", maxAckSize/6)},
+		"ids together": {half, half[1:]},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cl, path := openLogWith(t, lineA+"\n", 1)
+			require.ErrorIs(t, cl.SetPolicies(policies), errPoliciesTooLong)
+			assert.NoFileExists(t, path+".policy")
+
+			sync := newChangeLogSync()
+			sync.store("a", "content")
+			sync.policy.ID = policies[len(policies)-1]
+			if len(policies) > 1 {
+				require.NoError(t, cl.SetPolicies(policies[:1]))
+			}
+			_, err := sync.SyncIncremental(t.Context(), cl)
+			require.ErrorIs(t, err, errPoliciesTooLong)
+			assert.Empty(t, sync.to.data)
+
+			// Nor does a sync start with a list that somebody has written.
+			list, err := json.Marshal(policies)
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(path+".policy", list, 0o600))
+			_, err = sync.SyncIncremental(t.Context(), cl)
+			require.ErrorIs(t, err, errPoliciesTooLong)
+			assertContent(t, path, lineA+"\n")
+		})
+	}
+}
+
+// Policies that just fit can all acknowledge the longest event, and the log is then
+// rotated. So can those that replace them, although the event has the marks of the
+// earlier ones.
+func TestPoliciesFillEvent(t *testing.T) {
+	cl, path := openLogWith(t, "", 1)
+	fullEvent(t, cl, path)
+	ids := func(first, second string) []string {
+		size := maxAckSize - len(`{"":true,"":true}`)
+		return []string{strings.Repeat(first, size/2), strings.Repeat(second, size-size/2)}
+	}
+	retired, policies := ids("r", "s"), ids("p", "q")
+	require.ErrorIs(t, cl.SetPolicies([]string{policies[0], policies[1] + "q"}), errPoliciesTooLong)
+	require.NoError(t, cl.SetPolicies(retired))
+	require.NoError(t, cl.MarkProcessed("a", retired[0]))
+	require.NoError(t, cl.SetPolicies(policies))
+	require.NoError(t, cl.MarkProcessed("a", policies[0]))
+	assert.Empty(t, backupsOf(t, path))
+	require.NoError(t, cl.MarkProcessed("a", policies[1]))
 	assert.Len(t, backupsOf(t, path), 1)
 }
 
