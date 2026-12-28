@@ -77,6 +77,25 @@ paths:
             application/json:
               schema: {type: object, required: [c, e], properties: {c: {type: string}}}
 `
+	const values = `
+paths:
+  /a:
+    get:
+      parameters:
+        - {name: q, in: query, schema: {type: array, items: {type: string, enum: [a, b]}}}
+        - {name: r, in: query, schema: {$ref: '#/components/schemas/Filter'}}
+        - {name: s, in: query, schema: {type: object, additionalProperties: {type: integer}}}
+        - {name: t, in: query, schema: {type: object, additionalProperties: true}}
+      responses:
+        200:
+          headers:
+            X-List: {schema: {type: array, items: {type: integer}}}
+            X-Map: {schema: {type: object, additionalProperties: {type: string}}}
+            X-Object: {schema: {type: object, properties: {c: {type: boolean}}}}
+components:
+  schemas:
+    Filter: {type: object, properties: {a: {type: string}, b: {type: number}}}
+`
 	const keyScheme = `
 components: {securitySchemes: {Key: {type: apiKey, in: header, name: X-Key}}}
 `
@@ -128,6 +147,16 @@ components:
 		{"changed default of a component", defaults, "default: [x]", "default: [x, y]", true},
 		{"default added to a parameter", operations, "schema: {type: string}", "schema: {type: string, default: x}", false},
 		{"default added to a body field", operations, "a: {type: string}", "a: {type: string, default: x}", false},
+		{"other items of a parameter", values, "enum: [a, b]", "enum: [a]", true},
+		{"other type of a parameter property", values, "b: {type: number}", "b: {type: string}", true},
+		{"parameter property made required", values, "Filter: {type: object,", "Filter: {type: object, required: [a],", true},
+		{"added parameter property", values, "properties: {a:", "properties: {d: {type: string}, a:", false},
+		{"other values of a parameter", values, "{type: integer}}}\n        - {name: t", "{type: string}}}\n        - {name: t", true},
+		{"parameter without other names", values, "additionalProperties: true", "additionalProperties: false", true},
+		{"other items of a header", values, "items: {type: integer}", "items: {type: string}", true},
+		{"other values of a header", values, "additionalProperties: {type: string}", "additionalProperties: {type: integer}", true},
+		{"other type of a header property", values, "c: {type: boolean}", "c: {type: string}", true},
+		{"header property always there", values, "{type: object, properties: {c:", "{type: object, required: [c], properties: {c:", false},
 		{"removed response", operations, "        200:", "        201:", true},
 		{"credentials for every operation", operations, "\npaths:", keyed + "\npaths:", true},
 		{"credentials for one operation", operations + keyScheme, "    post:\n", "    post:\n      security: [{Key: []}]\n", true},
@@ -287,7 +316,6 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{"paths: {}\n", "no operation"},
 		{"paths: [\n", "yaml"},
 		{op + "      callbacks: {}\n", `"callbacks"`},
-		{op + "      parameters: [{name: q, in: query, schema: {type: object, required: [a]}}]\n", "required names"},
 		{op + "      security:\n", "without a list"},
 		{op + "      security: {Key: []}\n", "/a.get"},
 		{op + "      security: [null]\n", "empty entry"},
@@ -302,8 +330,6 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      responses: {200: {content: {a/b: {schema: {allOf: []}}}}}\n", `"allOf"`},
 		{op + "      responses: {200: {content: {a/b: {schema: {$ref: '#/x'}}}}}\n", "refers to"},
 		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/x'}}]\n", "refers to"},
-		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/components/schemas/A'}}]\n" +
-			"components: {schemas: {A: {$ref: '#/components/schemas/A'}}}\n", "another reference"},
 		{op + "      parameters: [{name: q, in: query, schema: {type: number, default: .inf}}]\n", "default that is not JSON"},
 	} {
 		lines, err := openAPILines([]byte(tc.document))

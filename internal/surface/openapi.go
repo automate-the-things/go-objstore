@@ -74,6 +74,8 @@ func OpenAPIGuard(root string) (Guard, error) {
 //	/objects.get no-security
 //	/objects.get.query:limit parameter integer maximum=1000 minimum=1
 //	/objects.get.query:limit default 100
+//	/objects.get.query:tags parameter array
+//	/objects.get.query:tags.[] items string
 //	/objects.get.responses.200.application/json.schema ref ListObjectsResponse
 //	/objects.get.responses.200.application/json.schema.objects property array
 //	components.schemas.ListObjectsResponse component
@@ -276,9 +278,7 @@ func (r *openAPIReader) parameters(operation string, list yaml.Node) {
 	for i := range nodes {
 		o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
 		at := operation + "." + r.text(operation, o["in"]) + ":" + r.text(operation, o["name"])
-		schema := r.value(at, o["schema"])
-		r.add(at, requiredIf(r.flag(at, o["required"]), "parameter"), r.describe(at, schema))
-		r.addDefault(at, schema)
+		r.walk(at, requiredIf(r.flag(at, o["required"]), "parameter"), o["schema"], true, nil)
 	}
 }
 
@@ -293,10 +293,7 @@ func (r *openAPIReader) responses(operation string, node yaml.Node) {
 		r.decode(at, o["headers"], &headers)
 		for name := range headers {
 			h := r.object(at, headers[name], "schema", "description", "required", "example")
-			symbol := at + ".header:" + name
-			schema := r.value(symbol, h["schema"])
-			r.add(symbol, "header", r.describe(symbol, schema))
-			r.addDefault(symbol, schema)
+			r.walk(at+".header:"+name, "header", h["schema"], false, nil)
 		}
 		r.content(at, o["content"], false)
 	}
@@ -334,24 +331,6 @@ func (r *openAPIReader) reference(at string, schema openAPIObject) (name string,
 		return "", target, false
 	}
 	return name, target, true
-}
-
-// value returns the schema of a parameter or a header, which can be a reference
-// to a component. The baseline has no lines for what is in such a value, so a
-// list of required names is refused.
-func (r *openAPIReader) value(at string, node yaml.Node) openAPIObject {
-	schema := r.schema(at, node)
-	if name, target, ok := r.reference(at, schema); ok {
-		r.add(at, "ref", name)
-		schema = r.schema(at, target)
-		if _, again := schema["$ref"]; again {
-			r.fail("%s refers to %q, which is another reference", at, name)
-		}
-	}
-	if _, ok := schema["required"]; ok {
-		r.fail("%s has a list of required names, which only a body can have", at)
-	}
-	return schema
 }
 
 // describe writes what limits the values of a schema.
