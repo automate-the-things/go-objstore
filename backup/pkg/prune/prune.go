@@ -84,7 +84,8 @@ type Report struct {
 	Partial     int
 	UnusedBytes int64
 	// Missing lists the packs that the indexes name and the store does not
-	// list, or lists and does not hold. The run marks them.
+	// list, or lists and does not hold. The run marks them. A pack that the run
+	// could read after that is not missing.
 	Missing []seal.ID
 	// Dropped counts the index entries dropped because their pack has been
 	// missing for the grace period and no kept snapshot uses the chunk. A dry run
@@ -135,8 +136,9 @@ type run struct {
 	// latest time any of them gives it, which can only delay its removal.
 	marks []seal.ID
 	since map[seal.ID]time.Time
-	// stored are the packs listed. asked holds what the store said of each pack
-	// that checkStored asked it for.
+	// stored are the packs listed, and those that the run read although it took
+	// them as missing. asked holds what the store said of each pack that checkStored
+	// asked it for, or what a later read of the pack showed.
 	stored map[seal.ID]bool
 	asked  map[seal.ID]bool
 	// checked holds the packs read, by check.
@@ -330,7 +332,7 @@ func (ru *run) run(pol Policy) error {
 		}
 		// A failed check says nothing about the packs, so the run writes no mark for
 		// it. When no good copy is left, recheck has marked the missing packs.
-		if err := ru.recheck(live, marked); err != nil {
+		if err := ru.recheck(live, livePacks, marked, named); err != nil {
 			return err
 		}
 		// The reads can show that more packs are missing than the plan knew. An entry
@@ -426,20 +428,32 @@ func (ru *run) checkStored(live map[seal.ID]bool) (lost []repo.Entry, err error)
 // recheck applies what the reads of the run showed. A pack that the store said it
 // holds can be gone when the run reads it, and then every chunk in it is gone, not
 // only the one the run read it for. recheck takes each such pack as missing and
-// marks it. A pack can also be there with a chunk that does not open. recheck fails
-// when a chunk in live has no copy left after that.
-func (ru *run) recheck(live, marked map[seal.ID]bool) error {
+// marks it. A pack that the listing left out, or that the store said it does not
+// hold, can be there when the run reads it. Such a pack is not missing. It keeps its
+// mark when no kept snapshot uses it, so it is not in livePacks, or when a chunk in
+// it does not open or an entry in named is not in its trailer. A pack can also be
+// there with a chunk that does not open. recheck fails when a chunk in live has no
+// copy left after that.
+func (ru *run) recheck(live, livePacks, marked map[seal.ID]bool, named map[seal.ID][]repo.Entry) error {
+	var back []seal.ID
 	for id, k := range ru.checked {
-		if !k.absent {
-			continue
+		switch missing := ru.missing(id); {
+		case k.absent:
+			if !missing {
+				ru.rep.Missing = append(ru.rep.Missing, id)
+				marked[id] = true
+			}
+			ru.asked[id] = false
+		case missing:
+			back = append(back, id)
+			ru.stored[id] = true
+			// The read is later than the answer that the store does not hold the pack.
+			// checkStored still asks for a pack that it has not asked for.
+			if _, asked := ru.asked[id]; asked {
+				ru.asked[id] = true
+			}
 		}
-		if !ru.missing(id) {
-			ru.rep.Missing = append(ru.rep.Missing, id)
-			marked[id] = true
-		}
-		ru.asked[id] = false
 	}
-	ru.sortMissing()
 	lost, err := ru.checkStored(live)
 	if err != nil {
 		return err
@@ -447,6 +461,13 @@ func (ru *run) recheck(live, marked map[seal.ID]bool) error {
 	if len(lost) > 0 {
 		return ru.noGoodCopy(lost)
 	}
+	for _, id := range back {
+		if !ru.missing(id) && livePacks[id] && ru.checked[id].usable(named[id]) {
+			delete(marked, id)
+		}
+	}
+	ru.rep.Missing = slices.DeleteFunc(ru.rep.Missing, func(id seal.ID) bool { return !ru.missing(id) })
+	ru.sortMissing()
 	return nil
 }
 
@@ -730,6 +751,12 @@ type checked struct {
 	opened map[repo.Entry]bool
 }
 
+// usable reports whether the pack is sound and lists every one of entries as the
+// index does. Only such a pack can go without a mark that names it.
+func (k checked) usable(entries []repo.Entry) bool {
+	return k.sound && !slices.ContainsFunc(entries, func(e repo.Entry) bool { return !k.listed[e] })
+}
+
 // check reads the pack id and opens every chunk in it, and the chunks at the index
 // entries of the pack, which can differ from its trailer. It keeps what it found,
 // so a pack is read once in a run.
@@ -813,7 +840,7 @@ func (ru *run) keepMarks(named map[seal.ID][]repo.Entry, marked map[seal.ID]bool
 		if err != nil {
 			return err
 		}
-		if !k.sound || slices.ContainsFunc(entries, func(e repo.Entry) bool { return !k.listed[e] }) {
+		if !k.usable(entries) {
 			marked[id] = true
 		}
 	}

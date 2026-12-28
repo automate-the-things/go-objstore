@@ -176,6 +176,59 @@ func TestSharedPackGoneWhenRead(t *testing.T) {
 	fx.restored(t, id, a)
 }
 
+// TestPackBackWhenRead has the store hold no pack b when prune asks for it, and hold
+// it again when prune reads it. The other copy of the chunk that the kept snapshot
+// uses does not open. The run takes b as the good copy: it neither fails nor reports
+// b as missing, and it marks b only when a chunk in b does not open.
+func TestPackBackWhenRead(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		unlisted, damaged bool
+	}{
+		"listed":                         {},
+		"not listed":                     {unlisted: true},
+		"listed, beside a damaged chunk": {damaged: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			small := content(5, 2<<10)
+			a := map[string][]byte{"a": small}
+			fx := newFixture(t)
+			_, _, bad, back := fx.twoCopies(t, small)
+			id := fx.backupOf(t, "h1", "h1", t0, a)
+			if tc.damaged {
+				fx.damageLast(t, back[0], fx.chunksOf(t, id))
+			}
+			fx.damage(t, bad)
+			backName := fx.r.Layout().Name(repo.KindPack, back[0])
+			if tc.unlisted {
+				fx.st.hide = map[string]bool{backName: true}
+			}
+			held := fx.lose(t, map[seal.ID]bool{back[0]: true})
+			if !tc.unlisted {
+				fx.st.stale = []string{backName}
+			}
+			fx.st.fail = func(op, name string) error {
+				if data, ok := held[name]; ok && op == "get" {
+					fx.mem.Replace(name, data)
+				}
+				return nil
+			}
+
+			rep := fx.run(t, Policy{Last: 1}, mark)
+			if len(rep.Missing) != 0 {
+				t.Fatalf("missing %v, want none", rep.Missing)
+			}
+			if got, err := fx.r.Condemned(context.Background()); err != nil || got[back[0]] != tc.damaged {
+				t.Fatalf("marked packs %v, %v; want %s marked: %t", got, err, back[0], tc.damaged)
+			}
+			fx.st.fail, fx.st.hide, fx.st.stale = nil, nil, nil
+			fx.restored(t, id, a)
+			fx.pruneAll(t, func() { fx.restored(t, id, a) })
+		})
+	}
+}
+
 // TestExpiredPackGoneWhenRead has a pack go as the run reads it, after it was marked
 // for the grace period. The pack holds a chunk that the kept snapshot uses, with a
 // good copy in another pack, and the file b, which nothing uses. The run drops and
