@@ -28,6 +28,7 @@ import (
 // destination while the pass lists archives nothing more in that pass, and to
 // that destination in the next one (#224).
 func TestApplyPolicies_ArchivesToCurrentDestination(t *testing.T) {
+	needsStoreLock(t)
 	store, ok := local.New().(*local.Local)
 	if !ok {
 		t.Fatal("local.New() is not a *local.Local")

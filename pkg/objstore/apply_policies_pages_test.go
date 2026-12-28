@@ -109,6 +109,9 @@ func TestApplyPolicies_ActsPageByPage(t *testing.T) {
 		"memory": memory.New(),
 	} {
 		t.Run(name, func(t *testing.T) {
+			if name == "local" {
+				needsStoreLock(t)
+			}
 			fillPaged(t, inner)
 			store := &pagedStore{Storage: inner}
 			result, err := pagedPass(t, store)
@@ -147,6 +150,7 @@ func TestApplyPolicies_ActsPageByPage(t *testing.T) {
 // page returns ErrListingStalled with what the earlier pages came to, and the
 // page that stalled is not acted on.
 func TestApplyPolicies_StalledListingKeepsCounts(t *testing.T) {
+	needsStoreLock(t)
 	inner := openLocal(t, t.TempDir())
 	fillPaged(t, inner)
 	store := &pagedStore{Storage: inner, stallAt: 3}

@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -28,22 +27,61 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
-// hasStoreLock reports whether the local backend has a store lock on this
-// platform, without which it expires nothing. It names the platforms rather
-// than asks the backend, so a lock that is lost on one of them fails the test.
-func hasStoreLock() bool {
-	switch runtime.GOOS {
-	case "darwin", "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
-		return true
-	}
-	return false
-}
+// errNoStoreLock is the answer of a local store without the store lock.
+var errNoStoreLock = fmt.Errorf("%w: no store lock", common.ErrNotSupported)
 
 // unlockedStore is a local store as it is on a platform without the store lock.
 type unlockedStore struct{ *local.Local }
 
 func (unlockedStore) DeleteIfUnmodified(context.Context, string, time.Time) error {
-	return fmt.Errorf("%w: no store lock", common.ErrNotSupported)
+	return errNoStoreLock
+}
+
+func (unlockedStore) ArchiveIfUnmodified(context.Context, string, time.Time, common.Archiver) error {
+	return errNoStoreLock
+}
+
+// TestApplyPolicies_WithoutStoreLock: a pass over a local store without the
+// store lock copies nothing and removes nothing, also through the encryption
+// wrapper, and names both policies in its error. Every platform runs it with a
+// stand-in for such a store, and one without the lock with the store itself.
+func TestApplyPolicies_WithoutStoreLock(t *testing.T) {
+	stores := map[string]func(*local.Local) common.Storage{
+		"stand-in": func(l *local.Local) common.Storage { return unlockedStore{l} },
+	}
+	if !hasStoreLock() {
+		stores["this platform"] = func(l *local.Local) common.Storage { return l }
+	}
+	for name, wrap := range stores {
+		for _, encrypted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/encrypted=%v", name, encrypted), func(t *testing.T) {
+				backend, archiver := wrap(openLocal(t, t.TempDir())), &metadataArchiver{}
+				if encrypted {
+					backend = common.NewEncryptedStorage(backend, flipFactory{})
+				}
+				keys := []string{"data/a", "data/b", "logs/a", "logs/b"}
+				fill(t, backend, []common.LifecyclePolicy{
+					{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver},
+					{ID: "expire", Prefix: "logs/", Retention: 1, Action: "delete"},
+				}, keys...)
+
+				result, err := applyTo(t, backend)
+				wantNotSupported(t, err, "keep-copy")
+				wantNotSupported(t, err, "expire")
+				if result == nil || result.PoliciesCount != 2 || result.ObjectsProcessed != 0 {
+					t.Errorf("result = %+v, want two policies and no object", result)
+				}
+				if len(archiver.keys) != 0 {
+					t.Errorf("archived %v, want nothing", archiver.keys)
+				}
+				for _, key := range keys {
+					if got := readObject(t, backend, key); got != key {
+						t.Errorf("%s = %q, want it unchanged", key, got)
+					}
+				}
+			})
+		}
+	}
 }
 
 // TestApplyPolicies_PagesThroughListing puts more expired objects than one

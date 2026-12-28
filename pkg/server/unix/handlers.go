@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -468,6 +469,10 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
 	}
 
+	if params.ProviderOnly {
+		return h.backendErrorResponse(req.ID, common.ErrProviderOnlyPolicy)
+	}
+
 	// retention_seconds takes precedence over after_days when positive,
 	// allowing sub-day retention over the unix transport. A negative
 	// retention_seconds is refused, not ignored.
@@ -536,6 +541,7 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 			// retention_seconds carries the exact retention.
 			AfterDays:        int(p.Retention.Hours() / 24),
 			RetentionSeconds: int64(p.Retention / time.Second),
+			ProviderOnly:     providerrule.Marked(&p),
 		})
 	}
 

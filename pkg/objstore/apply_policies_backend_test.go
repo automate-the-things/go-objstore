@@ -28,6 +28,7 @@ import (
 // another backend ("other:x") is acted on in the backend that listed it, and
 // the object it seems to name stays (#224).
 func TestApplyPolicies_ActsOnTheListedBackend(t *testing.T) {
+	needsStoreLock(t)
 	const key = "other:x"
 	ctx := context.Background()
 	for _, action := range []string{"delete", "archive"} {

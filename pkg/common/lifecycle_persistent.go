@@ -88,6 +88,11 @@ type PersistentLifecycleManager struct {
 	// during a file operation.
 	registry sync.Mutex
 	mutex    sync.RWMutex
+	// acquiring is the one call of LockPolicyFile that attempts with a context
+	// wait for, and nil when none is under way. acquire guards it and its
+	// waiters, and is never held during a file operation.
+	acquiring *policyLockCall
+	acquire   sync.Mutex
 }
 
 // registeredDestination is the destination of a policy added here, and the
@@ -547,27 +552,81 @@ func (lm *PersistentLifecycleManager) lockPolicyFileContext(ctx context.Context)
 	if _, ok := lm.fs.(PolicyLockFileSystem); !ok {
 		return func() {}, nil
 	}
-	// The wait of this file system cannot be ended. A lock it gets after ctx
-	// has ended is released at once.
-	type answer struct {
-		unlock func()
-		err    error
-	}
-	answers := make(chan answer, 1)
-	go func() {
-		unlock, err := lm.lockPolicyFile()
-		answers <- answer{unlock, err}
-	}()
-	select {
-	case got := <-answers:
-		return got.unlock, got.err
-	case <-ctx.Done():
-		go func() {
-			if late := <-answers; late.err == nil {
-				late.unlock()
+	// The wait of this file system cannot be ended, so the attempts share one
+	// call. An attempt that ends leaves the call to the next one.
+	for {
+		call := lm.joinPolicyLockCall()
+		select {
+		case got, ok := <-call.answer:
+			if ok {
+				return got.unlock, got.err
 			}
-		}()
-		return nil, fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, context.Cause(ctx))
+			// Another attempt has the lock of this call.
+		case <-ctx.Done():
+			lm.leavePolicyLockCall(call)
+			return nil, fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, context.Cause(ctx))
+		}
+	}
+}
+
+// policyLockCall is a call of LockPolicyFile that several attempts wait for.
+type policyLockCall struct {
+	// answer gets what the call returned, for one of the attempts, and is
+	// closed then. It gets nothing when no attempt waits any more.
+	answer chan policyLockAnswer
+	// waiters counts the attempts that have not given up.
+	waiters int
+}
+
+// policyLockAnswer is what lockPolicyFile returned.
+type policyLockAnswer struct {
+	unlock func()
+	err    error
+}
+
+// joinPolicyLockCall returns the call that is under way with one more waiter,
+// and starts one when there is none.
+func (lm *PersistentLifecycleManager) joinPolicyLockCall() *policyLockCall {
+	lm.acquire.Lock()
+	defer lm.acquire.Unlock()
+	if lm.acquiring == nil {
+		lm.acquiring = &policyLockCall{answer: make(chan policyLockAnswer, 1)}
+		go lm.runPolicyLockCall(lm.acquiring)
+	}
+	lm.acquiring.waiters++
+	return lm.acquiring
+}
+
+// runPolicyLockCall gives the lock to an attempt that waits for call. A lock
+// that comes when none does is released at once.
+func (lm *PersistentLifecycleManager) runPolicyLockCall(call *policyLockCall) {
+	unlock, err := lm.lockPolicyFile()
+	lm.acquire.Lock()
+	lm.acquiring = nil
+	wanted := call.waiters > 0
+	if wanted {
+		call.answer <- policyLockAnswer{unlock, err}
+	}
+	close(call.answer)
+	lm.acquire.Unlock()
+	if !wanted && err == nil {
+		unlock()
+	}
+}
+
+// leavePolicyLockCall is for an attempt that gave up. The last one releases a
+// lock that came in the same moment and that nobody took.
+func (lm *PersistentLifecycleManager) leavePolicyLockCall(call *policyLockCall) {
+	lm.acquire.Lock()
+	call.waiters--
+	last := call.waiters == 0
+	over := lm.acquiring != call
+	lm.acquire.Unlock()
+	if !last || !over {
+		return
+	}
+	if late, ok := <-call.answer; ok && late.err == nil {
+		late.unlock()
 	}
 }
 

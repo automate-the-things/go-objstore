@@ -55,6 +55,7 @@ const (
 	schemaType        = "type"
 	schemaObject      = "object"
 	schemaString      = "string"
+	schemaBoolean     = "boolean"
 	schemaProperties  = "properties"
 	schemaRequired    = "required"
 	schemaDescription = "description"
@@ -69,6 +70,7 @@ const (
 	fieldDestinationBackend  = "destination_backend"
 	fieldDestinationSettings = "destination_settings"
 	fieldDestinationType     = "destination_type"
+	fieldProviderOnly        = "provider_only"
 )
 
 // JSONRPCRequest, JSONRPCResponse, and JSONRPCError are the JSON-RPC 2.0

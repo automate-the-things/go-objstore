@@ -620,6 +620,7 @@ type unixLifecyclePolicy struct {
 	Action           string `json:"action"`
 	AfterDays        int64  `json:"after_days"`
 	RetentionSeconds int64  `json:"retention_seconds"`
+	ProviderOnly     bool   `json:"provider_only"`
 }
 
 // toModel converts the unix wire representation into the SDK LifecyclePolicy
@@ -634,6 +635,7 @@ func (p *unixLifecyclePolicy) toModel() *LifecyclePolicy {
 		Prefix:           p.Prefix,
 		RetentionSeconds: retention,
 		Action:           p.Action,
+		ProviderOnly:     p.ProviderOnly,
 	}
 }
 

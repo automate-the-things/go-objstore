@@ -29,12 +29,18 @@ func syncRenamed(root *os.Root, names ...string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	d, err := root.Open(filepath.Dir(names[0]))
+	err := syncDirectory(root, filepath.Dir(names[0]))
 	if errors.Is(err, fs.ErrNotExist) {
 		// A concurrent delete removed the renamed file and pruned the now
 		// empty directory; there is nothing left to make durable.
 		return nil
 	}
+	return err
+}
+
+// syncDirectory flushes the directory name, and so the entries in it.
+func syncDirectory(tree dirTree, name string) error {
+	d, err := tree.Open(name)
 	if err != nil {
 		return err
 	}

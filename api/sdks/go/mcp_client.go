@@ -405,6 +405,7 @@ func (c *MCPClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecycl
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
 			DestinationType  string `json:"destination_type"`
+			ProviderOnly     bool   `json:"provider_only"`
 		} `json:"policies"`
 	}
 
@@ -419,6 +420,7 @@ func (c *MCPClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecycl
 			Prefix:           p.Prefix,
 			RetentionSeconds: p.RetentionSeconds,
 			Action:           p.Action,
+			ProviderOnly:     p.ProviderOnly,
 			DestinationType:  p.DestinationType,
 		}
 	}

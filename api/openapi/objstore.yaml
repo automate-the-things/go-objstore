@@ -962,6 +962,10 @@ components:
           description: Destination-specific settings (used when action=archive)
           additionalProperties:
             type: string
+        provider_only:
+          type: boolean
+          description: Set on a listed policy that only the storage provider can apply. A request with `true` is refused with status 400.
+          default: false
 
     PolicyResponse:
       type: object
@@ -983,6 +987,9 @@ components:
           type: string
           description: Action performed when retention expires
           example: "delete"
+        provider_only:
+          type: boolean
+          description: Set when the policy does not state its rule in full, so only the storage provider can apply it. Left out when false.
 
     PolicyListResponse:
       type: object

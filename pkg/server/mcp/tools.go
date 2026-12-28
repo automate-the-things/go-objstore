@@ -24,6 +24,7 @@ import (
 	"math"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -283,6 +284,10 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 				fieldDestinationSettings: map[string]any{
 					schemaType:        schemaObject,
 					schemaDescription: "Configuration settings for archival backend (for 'archive' action)",
+				},
+				fieldProviderOnly: map[string]any{
+					schemaType:        schemaBoolean,
+					schemaDescription: "Set on a listed policy that only the storage provider can apply. A policy with it set is refused.",
 				},
 			},
 			schemaRequired: []string{"id", "retention_seconds", "action"},
@@ -755,6 +760,14 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 		return "", err
 	}
 
+	providerOnly, err := boolArg(args, fieldProviderOnly)
+	if err != nil {
+		return "", err
+	}
+	if providerOnly {
+		return "", common.ErrProviderOnlyPolicy
+	}
+
 	if action != actionDelete && action != actionArchive {
 		return "", ErrInvalidAction
 	}
@@ -886,6 +899,9 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
 		}
+		if providerrule.Marked(&policy) {
+			policyResults[i][fieldProviderOnly] = true
+		}
 	}
 
 	result := map[string]any{
@@ -947,6 +963,19 @@ func stringArg(args map[string]any, name string) (string, error) {
 	value, ok := raw.(string)
 	if !ok {
 		return "", fmt.Errorf("%w: %s must be a string", ErrInvalidParameter, name)
+	}
+	return value, nil
+}
+
+// boolArg is stringArg for a boolean, with false when the argument is absent.
+func boolArg(args map[string]any, name string) (bool, error) {
+	raw, ok := args[name]
+	if !ok {
+		return false, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return false, fmt.Errorf("%w: %s must be a boolean", ErrInvalidParameter, name)
 	}
 	return value, nil
 }

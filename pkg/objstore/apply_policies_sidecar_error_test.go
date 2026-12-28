@@ -29,6 +29,7 @@ import (
 // deletes nor archives an object whose sidecar gives no age, reports it, and
 // acts on the object beside it.
 func TestApplyPolicies_KeepsObjectWithUnreadableSidecar(t *testing.T) {
+	needsStoreLock(t)
 	for _, action := range []string{"delete", "archive"} {
 		for _, sidecar := range []string{"{", "{}", "null"} {
 			t.Run(action+" "+sidecar, func(t *testing.T) {
