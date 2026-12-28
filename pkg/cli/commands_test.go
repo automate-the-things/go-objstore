@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1104,10 +1105,24 @@ func (m *mockClient) GetReplicationStatus(ctx context.Context, policyID string) 
 	return nil, nil
 }
 
+// needsStoreLock skips a test whose pass removes objects of a local store, on a
+// platform where the store has no lock and a pass removes none. It names the
+// platforms, as the tests of pkg/objstore do, so a lock that is lost on one of
+// them fails the tests.
+func needsStoreLock(t *testing.T) {
+	t.Helper()
+	switch runtime.GOOS {
+	case "darwin", "dragonfly", "freebsd", "linux", "netbsd", "openbsd":
+	default:
+		t.Skip("the local backend has no store lock on this platform")
+	}
+}
+
 // TestApplyPoliciesCommand_KeepsUnreadableSidecar checks that the CLI's own
 // pass keeps an object whose sidecar gives no age and still deletes the one
 // beside it.
 func TestApplyPoliciesCommand_KeepsUnreadableSidecar(t *testing.T) {
+	needsStoreLock(t)
 	for _, sidecar := range []string{"{", "{}", "null"} {
 		t.Run(sidecar, func(t *testing.T) {
 			dir := t.TempDir()
