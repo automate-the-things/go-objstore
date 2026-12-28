@@ -1223,9 +1223,10 @@ func TestGet_MetadataFetchError(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error when GetMetadata fails")
 	}
+	// The object is stored, so the answer must not be NotFound.
 	st, ok := status.FromError(err)
-	if !ok || st.Code() != codes.NotFound {
-		t.Errorf("expected NotFound, got %v", err)
+	if !ok || st.Code() != codes.Internal {
+		t.Errorf("expected Internal, got %v", err)
 	}
 }
 

@@ -148,6 +148,14 @@ func (h *Handler) keyRef(key string) string {
 	return h.backend + ":" + key
 }
 
+// metadataError returns the error to report when reading the metadata of key
+// failed with err. An object that exists is never reported as absent.
+func (h *Handler) metadataError(ctx context.Context, key string, err error) error {
+	return servererrors.MetadataError(err, func() (bool, error) {
+		return objstore.Exists(ctx, h.keyRef(key))
+	})
+}
+
 // Handle processes a JSON-RPC request and returns a response
 func (h *Handler) Handle(ctx context.Context, req *Request) *Response {
 	// Enforce authentication + authorization before dispatch. Health/ping are
@@ -369,7 +377,7 @@ func (h *Handler) handleGetMetadata(ctx context.Context, req *Request) *Response
 
 	metadata, err := objstore.GetMetadata(ctx, h.keyRef(params.Key))
 	if err != nil {
-		return h.backendErrorResponse(req.ID, err)
+		return h.backendErrorResponse(req.ID, h.metadataError(ctx, params.Key, err))
 	}
 
 	result := &MetadataParams{
