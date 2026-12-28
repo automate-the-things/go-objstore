@@ -991,24 +991,6 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
-// saveMetadata saves metadata to a sidecar file, under the lock of the object.
-func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
-	if err := l.validateKey(key); err != nil {
-		return err
-	}
-	if metadata == nil {
-		return nil
-	}
-	root, err := l.fsRoot()
-	if err != nil {
-		return err
-	}
-	lock := objectLock(key)
-	lock.Lock()
-	defer lock.Unlock()
-	return l.writeMetadata(root, key, metadata)
-}
-
 // writeMetadata replaces the sidecar of an object. The caller holds the write
 // side of the lock of the object.
 func (l *Local) writeMetadata(root *os.Root, key string, metadata *common.Metadata) error {
@@ -1126,15 +1108,15 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
 func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, nil, name, mode, false, write)
-}
-
-// writeObjectAtomic is writeFileAtomic for a file whose directory may not exist
-// yet. Deleting an object prunes the directories it leaves empty, so the
-// directory is created, and the temp file made in it, while holding off the
-// prune of mu's store (see createObjectTemp).
-func writeObjectAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, mu, name, mode, true, write)
+	staged, err := stageFile(root, nil, name, mode, false, write)
+	if err != nil {
+		return err
+	}
+	defer staged.discard()
+	if err := staged.publish(); err != nil {
+		return err
+	}
+	return syncDir(root, filepath.Dir(name))
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
@@ -1240,18 +1222,6 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 			return err
 		}
 	}
-}
-
-func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
-	staged, err := stageFile(root, mu, name, mode, makeDirs, write)
-	if err != nil {
-		return err
-	}
-	defer staged.discard()
-	if err := staged.publish(); err != nil {
-		return err
-	}
-	return syncDir(root, filepath.Dir(name))
 }
 
 // stagedFile is a complete temporary file, flushed to stable storage, that
