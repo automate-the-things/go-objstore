@@ -128,7 +128,9 @@ type run struct {
 	ctx  context.Context
 	opts Options
 	now  func() time.Time
-	rep  Report
+	// start is when the run started.
+	start time.Time
+	rep   Report
 	// marks are the marks read. since holds every pack they name, with the
 	// latest time any of them gives it, which can only delay its removal.
 	marks []seal.ID
@@ -139,8 +141,6 @@ type run struct {
 	asked  map[seal.ID]bool
 	// checked holds the packs read, by check.
 	checked map[seal.ID]checked
-	// livePacks are the packs that an index names for a chunk of a kept snapshot.
-	livePacks map[seal.ID]bool
 	// indexes are the index objects read and their entries, without those
 	// the run drops.
 	indexes []seal.ID
@@ -197,7 +197,7 @@ func (ru *run) run(pol Policy) error {
 	if err := CheckServerPolicies(ru.ctx, ru.p.st, r.Layout().Prefix()); err != nil {
 		return err
 	}
-	start := ru.now().UTC()
+	ru.start = ru.now().UTC()
 	if err := ru.readMarks(); err != nil {
 		return err
 	}
@@ -233,7 +233,7 @@ func (ru *run) run(pol Policy) error {
 	}
 	// A group the policy would empty is refused, so a source whose backups
 	// stopped never loses its last snapshot to a time-based rule.
-	ru.rep.Groups = pol.keepGroups(snaps, start)
+	ru.rep.Groups = pol.keepGroups(snaps, ru.start)
 	kept := make(map[seal.ID]bool, len(snaps))
 	for _, g := range ru.rep.Groups {
 		if len(g.Kept) == 0 {
@@ -275,7 +275,6 @@ func (ru *run) run(pol Policy) error {
 			indexed[e.Chunk] = true
 		}
 	}
-	ru.livePacks = livePacks
 	for c := range live {
 		if !indexed[c] {
 			return newError("check index", "", ErrUnindexed, nil)
@@ -286,10 +285,6 @@ func (ru *run) run(pol Policy) error {
 	if err != nil {
 		return err
 	}
-	expired := func(id seal.ID) bool {
-		t, ok := ru.since[id]
-		return ok && !t.After(start.Add(-ru.opts.Grace))
-	}
 	marked := make(map[seal.ID]bool)
 	removed := make(map[seal.ID]bool)
 	for _, id := range packIDs {
@@ -297,7 +292,7 @@ func (ru *run) run(pol Policy) error {
 			continue
 		}
 		marked[id] = true
-		if expired(id) {
+		if ru.expired(id) {
 			removed[id] = true
 			ru.rep.Removed = append(ru.rep.Removed, id)
 		}
@@ -319,7 +314,7 @@ func (ru *run) run(pol Policy) error {
 		return ru.noGoodCopy(lost)
 	}
 	gone := func(e repo.Entry) bool {
-		return ru.missing(e.Pack) && !live[e.Chunk] && expired(e.Pack)
+		return ru.missing(e.Pack) && !live[e.Chunk] && ru.expired(e.Pack)
 	}
 	ru.drop(gone)
 
@@ -486,6 +481,12 @@ func (ru *run) sortMissing() {
 func (ru *run) missing(id seal.ID) bool {
 	ok, asked := ru.asked[id]
 	return !ru.stored[id] || (asked && !ok)
+}
+
+// expired reports whether an earlier mark has named the pack id for the grace period.
+func (ru *run) expired(id seal.ID) bool {
+	t, ok := ru.since[id]
+	return ok && !t.After(ru.start.Add(-ru.opts.Grace))
 }
 
 // account counts the packs that the run marks and keeps because no kept snapshot
@@ -658,8 +659,9 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]
 // one copy, and a later run would remove the packs of the others, although a
 // failed read can hide a good one. The same holds for a chunk that no snapshot
 // needs yet, when a pack that the store listed was not found: a running backup
-// can refer to that copy. The missing packs get their mark first, so that the next
-// backup stores their chunks again.
+// can refer to that copy until the pack has been marked for the grace period. The
+// missing packs get their mark first, so that the next backup stores their chunks
+// again.
 //
 // A pack that was not found can be one that a running backup has just written, and
 // its copy can be the only good one, also of a chunk that a kept snapshot uses.
@@ -676,7 +678,7 @@ func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copie
 			if err != nil {
 				return nil, err
 			}
-			unsure = unsure || (k.absent && ru.stored[e.Pack])
+			unsure = unsure || (k.absent && ru.stored[e.Pack] && !ru.expired(e.Pack))
 			absent = absent || k.absent
 			whole = k.sound && k.listed[e]
 			if !k.opened[e] || (found && !whole) {
@@ -855,13 +857,14 @@ func (ru *run) stopped(err error) error {
 }
 
 // markMissing marks the missing packs that the store does not return, for a run
-// that stops before it writes its mark: those reported as missing, and those with
-// a chunk of a kept snapshot that a read of the run did not find. A pack that
-// cannot be read keeps no other from its mark, and its error is returned after
-// that, with the error of the mark if that fails too. Without a mark the next backup would try to
-// reuse such a pack and fail, although the source still has its chunks. The mark
-// takes nothing away: the indexes stay, so a pack that a running backup has just
-// written stays in use. A pack that an earlier mark names keeps that one.
+// that stops before it writes its mark: those reported as missing, and every other
+// pack that a read of the run did not find, also when no kept snapshot uses it. A
+// pack that cannot be read keeps no other from its mark, and its error is returned
+// after that, with the error of the mark if that fails too. Without a mark the next
+// backup would try to reuse such a pack and fail, although the source still has its
+// chunks, and the grace period of a pack that nothing uses would never start. The
+// mark takes nothing away: the indexes stay, so a pack that a running backup has
+// just written stays in use. A pack that an earlier mark names keeps that one.
 func (ru *run) markMissing() error {
 	var readErr error
 	for _, id := range ru.rep.Missing {
@@ -874,7 +877,7 @@ func (ru *run) markMissing() error {
 	}
 	missing := make(map[seal.ID]bool)
 	for id, k := range ru.checked {
-		if _, ok := ru.since[id]; k.absent && !ok && (ru.livePacks[id] || ru.missing(id)) {
+		if _, ok := ru.since[id]; k.absent && !ok {
 			missing[id] = true
 		}
 	}
