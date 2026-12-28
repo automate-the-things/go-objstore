@@ -180,7 +180,7 @@ func TestBuckets_DeleteBucketRemovesPolicyLockFile(t *testing.T) {
 				t.Fatal(err)
 			}
 			lockFileOf := func(bucket string) string {
-				return filepath.Join(root, bucket, filepath.FromSlash(common.PolicyLockName(policyFile)))
+				return filepath.Join(root, bucket, filepath.FromSlash(policyLockName(policyFile)))
 			}
 			// inspected returns the store of a new bucket whose policies were read.
 			inspected := func(t *testing.T, bucket string) *Local {
@@ -216,7 +216,7 @@ func TestBuckets_DeleteBucketRemovesPolicyLockFile(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			release, err := (&localFileSystem{root: storeRoot, pruneMu: &l.pruneMu}).LockPolicyFile(common.PolicyLockName(policyFile))
+			release, err := (&localFileSystem{root: storeRoot, pruneMu: &l.pruneMu}).LockPolicyFile(policyLockName(policyFile))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -248,7 +248,7 @@ func TestPolicyLock_WaiterLocksTheNewFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	policies := &localFileSystem{root: root, pruneMu: &l.pruneMu}
-	name := common.PolicyLockName(common.LifecyclePolicyFile)
+	name := policyLockName(common.LifecyclePolicyFile)
 	holder, err := policies.LockPolicyFile(name)
 	if err != nil {
 		t.Fatal(err)

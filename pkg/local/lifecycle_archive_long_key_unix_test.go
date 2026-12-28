@@ -20,6 +20,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"strings"
 	"testing"
 
@@ -96,38 +98,165 @@ func TestArchive_LongKeys(t *testing.T) {
 	}
 }
 
-// TestArchive_LongKeyCannotBeKept: an object with a long key stays when its
-// copy could not tell the key.
-func TestArchive_LongKeyCannotBeKept(t *testing.T) {
-	key := longKey(common.MaxKeyLength)
-	t.Run("destination without metadata", func(t *testing.T) {
-		l, destination := openStores(t, t.TempDir(), 1)[0], &archiveStore{}
-		putOldObject(t, l, key)
-		if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); !errors.Is(err, errArchiveMetadata) {
-			t.Errorf("ArchiveIfUnmodified() = %v, want errArchiveMetadata", err)
+// keyOfCopy returns the key of the copy a destination lists as name, as the
+// guide tells to find it: the form of the name says where to look, and a key is
+// used only when its SHA-256 is the digest in the name. read returns the content
+// of an object, and custom is the custom metadata of the copy. For the record of
+// a key it reports false.
+func keyOfCopy(t *testing.T, name string, custom map[string]string, read func(name string) string) (string, bool) {
+	t.Helper()
+	id, rest, _ := strings.Cut(name, "/")
+	digest, long := strings.CutPrefix(rest, "long-key-sha256-")
+	var inName string
+	if !long {
+		var folded bool
+		if digest, folded = strings.CutPrefix(rest, "key-sha256-"); !folded {
+			return rest, true
 		}
-		requireSource(t, l, key, true)
-		if len(destination.puts) != 0 {
-			t.Errorf("Put for %v, want none", destination.puts)
+		if strings.HasSuffix(digest, ".key") && !strings.Contains(digest, "/") {
+			return "", false
 		}
-	})
-	t.Run("object with the entry", func(t *testing.T) {
-		l, destination := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
-		put := func(value string) error {
-			if err := l.PutWithMetadata(t.Context(), key, strings.NewReader(oldBody),
-				&common.Metadata{Custom: map[string]string{"Archived_Key_Base64": value}}); err != nil {
-				t.Fatal(err)
+		digest, inName, _ = strings.Cut(digest, "/")
+	}
+	entry, err := base64.StdEncoding.DecodeString(custom["archived_key_base64"])
+	if err != nil {
+		entry = nil
+	}
+	for _, key := range []string{inName, string(entry), read(id + "/key-sha256-" + digest + ".key")} {
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(key))) == digest {
+			return key, true
+		}
+	}
+	t.Errorf("nothing at the destination tells the key of the copy %s", name)
+	return "", false
+}
+
+// wantRestorable checks that the copies store lists are those of the objects in
+// want, by key, with their body, and that each has the metadata of custom.
+func wantRestorable(t *testing.T, store common.Storage, want, custom map[string]string) {
+	t.Helper()
+	read := func(name string) string {
+		body, err := store.GetWithContext(t.Context(), name)
+		if err != nil {
+			return ""
+		}
+		data, err := io.ReadAll(body)
+		if err := errors.Join(err, body.Close()); err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	names, err := store.List("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := make(map[string]string)
+	for _, name := range names {
+		metadata, err := store.GetMetadata(t.Context(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, isCopy := keyOfCopy(t, name, metadata.Custom, read)
+		if !isCopy {
+			continue
+		}
+		restored[key] = read(name)
+		for entry, value := range custom {
+			if got, ok := metadata.Custom[entry]; !ok || got != value {
+				t.Errorf("entry %q of the copy = %q, want %q", entry, got, value)
 			}
-			return l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination)
 		}
-		if err := put("of the user"); !errors.Is(err, errArchiveMetadata) {
-			t.Errorf("ArchiveIfUnmodified() = %v, want errArchiveMetadata", err)
-		}
-		requireSource(t, l, key, true)
-		// The entry of a copy that was put back under its key has the same value.
-		if err := put(base64.StdEncoding.EncodeToString([]byte(key))); err != nil {
-			t.Errorf("ArchiveIfUnmodified() of a restored object = %v", err)
-		}
-		requireSource(t, l, key, false)
-	})
+	}
+	if !maps.Equal(restored, want) {
+		t.Errorf("the destination has %q, want %q", restored, want)
+	}
+}
+
+// fullMetadata returns as many custom entries as an object may have.
+func fullMetadata() map[string]string {
+	custom := make(map[string]string, common.MaxMetadataEntries)
+	for i := range common.MaxMetadataEntries {
+		custom[fmt.Sprintf("entry_%d", i)] = "v"
+	}
+	return custom
+}
+
+// TestArchive_LongKeyBesideFullMetadata: an object with a long key is archived
+// with all its metadata, whatever that is, and its key can be found.
+func TestArchive_LongKeyBesideFullMetadata(t *testing.T) {
+	key := longKey(common.MaxKeyLength)
+	encoded := base64.StdEncoding.EncodeToString([]byte(key))
+	for name, tc := range map[string]struct {
+		custom map[string]string
+		record bool
+	}{
+		"no entries":                 {nil, false},
+		"all entries":                {fullMetadata(), true},
+		"much metadata":              {map[string]string{"note": strings.Repeat("n", 700)}, true},
+		"entry of the user":          {map[string]string{"archived_key_base64": "of the user"}, true},
+		"entry in another case":      {map[string]string{"Archived_Key_Base64": "of the user"}, true},
+		"entry with another key":     {map[string]string{"archived_key_base64": "bG9ncy9h"}, true},
+		"entry of a restored object": {map[string]string{"archived_key_base64": encoded}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l, destination := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
+			for range 2 { // the second archive finds what the first one left
+				if err := l.PutWithMetadata(t.Context(), key, strings.NewReader(oldBody), &common.Metadata{Custom: maps.Clone(tc.custom)}); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); err != nil {
+					t.Fatal(err)
+				}
+				requireSource(t, l, key, false)
+				wantRestorable(t, destination, map[string]string{key: oldBody}, tc.custom)
+			}
+			names, err := destination.List("")
+			if want := map[bool]int{false: 1, true: 2}[tc.record]; err != nil || len(names) != want {
+				t.Errorf("the destination has %q (%v), want %d objects", names, err, want)
+			}
+		})
+	}
+}
+
+// TestArchive_KeyRecordNotKept: a source stays when the destination does not
+// keep the record of its key.
+func TestArchive_KeyRecordNotKept(t *testing.T) {
+	key := longKey(common.MaxKeyLength)
+	isRecord := func(name string) bool { return strings.HasSuffix(name, ".key") }
+	for name, tc := range map[string]struct {
+		destination *archiveStore
+		want        error
+	}{
+		"kept": {&archiveStore{}, nil},
+		"refused": {&archiveStore{onPut: func(name string, r io.Reader) (string, error) {
+			if isRecord(name) {
+				return "", errDestination
+			}
+			data, err := io.ReadAll(r)
+			return string(data), err
+		}}, errDestination},
+		"changed": {&archiveStore{onPut: func(name string, r io.Reader) (string, error) {
+			data, err := io.ReadAll(r)
+			if isRecord(name) {
+				return strings.ToUpper(string(data)), err
+			}
+			return string(data), err
+		}}, errArchiveNotVerified},
+		"not read back": {&archiveStore{onGet: func(name, stored string) (io.Reader, error) {
+			if isRecord(name) {
+				return nil, common.ErrKeyNotFound
+			}
+			return strings.NewReader(stored), nil
+		}}, errArchiveNotVerified},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := openStores(t, t.TempDir(), 1)[0]
+			putOldObject(t, l, key)
+			err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), tc.destination)
+			if !errors.Is(err, tc.want) {
+				t.Errorf("ArchiveIfUnmodified() = %v, want %v", err, tc.want)
+			}
+			requireSource(t, l, key, tc.want != nil)
+		})
+	}
 }
