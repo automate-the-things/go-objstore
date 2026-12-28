@@ -16,6 +16,7 @@ package surface
 import (
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -154,6 +155,58 @@ func TestCSharpImportedAbove(t *testing.T) {
 
 // wantRead reads the SDK in source, and wants the error refused or, without
 // one, the lines.
+// TestCSharpRequiredMembers checks that the guard refuses a member that a
+// caller of a constructor has to set from now on.
+func TestCSharpRequiredMembers(t *testing.T) {
+	const constructor = "[System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute] public A() { }"
+	for _, tc := range []struct {
+		name, old, changed string
+		// incompatible holds the line that the guard refuses. Empty means that
+		// the change is an addition.
+		incompatible string
+	}{
+		{"added required field", "", "public required int B;", "A.B required-field int"},
+		{"field that becomes required", "public int B;", "public required int B;", "A.B required-field int"},
+		{"required field with a value", "", "public required int B = 1;", "A.B required-field int"},
+		{"constructor that no longer sets the members", constructor, "public A() { }", "A.new() sets-required-members"},
+		{"added field", "", "public int B;", ""},
+		{"constructor that sets the members", "public A() { }", constructor, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := func(member string) fstest.MapFS {
+				return fstest.MapFS{"A.cs": {Data: []byte("public class A { " + member + " }\n")}}
+			}
+			wantChange(t, "csharp", source(tc.old), source(tc.changed), tc.incompatible)
+		})
+	}
+}
+
+// wantChange compares the API of two sources of an SDK. The guard has to
+// refuse the change with the line incompatible, or to take it as an addition
+// when that is empty.
+func wantChange(t *testing.T, sdk string, old, changed fstest.MapFS, incompatible string) {
+	t.Helper()
+	before, err := SDKAPI(old, sdk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := SDKAPI(changed, sdk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := CompareLines(before, after)
+	if incompatible == "" {
+		if d.Incompatible() || d.Empty() {
+			t.Errorf("the change is no addition: %+v", d)
+		}
+		return
+	}
+	if !slices.Contains(slices.Concat(d.Removed, d.Changed, d.Required), incompatible) {
+		t.Errorf("the change %+v does not refuse %q", d, incompatible)
+	}
+}
+
 func wantRead(t *testing.T, source fstest.MapFS, sdk, refused, lines string) {
 	t.Helper()
 	got, err := SDKAPI(source, sdk)
