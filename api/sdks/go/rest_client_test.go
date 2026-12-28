@@ -102,3 +102,27 @@ func TestRESTClient_GetPolicies_Empty(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, policies)
 }
+
+func TestRESTClient_List_Page(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body  string
+		valid bool
+	}{
+		"empty page":   {`{"objects":[],"truncated":false}`, true},
+		"no objects":   {`{"truncated":false}`, false},
+		"null objects": {`{"objects":null,"truncated":false}`, false},
+		"null":         {`null`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page, err := restServer(t, answer(tc.body)).List(context.Background(), nil)
+			if !tc.valid {
+				require.ErrorIs(t, err, ErrOperationFailed)
+				assert.Nil(t, page)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, page.Objects)
+			assert.False(t, page.Truncated)
+		})
+	}
+}
