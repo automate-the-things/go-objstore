@@ -816,9 +816,10 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	return nil
 }
 
-// removeObject removes the body of an object and its sidecar, if it has one, and
-// returns the size of the body. A key that resolves outside the root is refused
-// here rather than unlinked.
+// removeObject removes the body of an object and then its sidecar, if it has one,
+// and returns the size of the body. The body goes first: when it cannot be
+// removed, the object keeps the sidecar that names its key. A key that resolves
+// outside the root is refused here rather than unlinked.
 func removeObject(root *os.Root, key string) (int64, error) {
 	name := rootName(key)
 	lock := objectLock(key)
@@ -832,19 +833,19 @@ func removeObject(root *os.Root, key string) (int64, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return 0, err
 	}
-	settled := settleObject(root, key) == nil
-	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
-	if err := root.Remove(name); err != nil {
+	// When this fails, one of the two sidecars still belongs to the body.
+	_ = settleObject(root, key)
+	err = root.Remove(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return size, err
 	}
-	if !settled {
-		// These files go after the body: until then the waiting sidecar can be
-		// the one that belongs to it.
-		waitingBody, waitingSidecar := waitingNames(key)
-		_ = root.Remove(waitingSidecar)
-		_ = root.Remove(waitingBody)
+	// Without its body a sidecar counts for nothing, so one that cannot be
+	// removed does no harm: the next put replaces it.
+	waitingBody, waitingSidecar := waitingNames(key)
+	for _, leftover := range []string{waitingSidecar, waitingBody, name + metadataSuffix} {
+		_ = root.Remove(leftover)
 	}
-	return size, nil
+	return size, err
 }
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
@@ -1153,6 +1154,10 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	lock := objectLock(key)
 	lock.RLock()
 	defer lock.RUnlock()
+	// A delete that stopped after it removed the body leaves the sidecar.
+	if _, err := root.Stat(rootName(key)); errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+	}
 	return readMetadata(root, key)
 }
 

@@ -45,6 +45,7 @@
 - local: with at-rest encryption, an object is read with the key that its metadata names, so it stays readable after the default key changes. A metadata update keeps the at-rest entries, and a multipart upload can span a key change. A metadata file that cannot be read is now an error in a read of an encrypted object and in a metadata update (#325)
 - local: a metadata update, overwrite, delete, read or multipart completion of the same object in one process no longer mixes the at-rest key ID of one body with another body. Before, the object could then not be decrypted (#325)
 - local: an overwrite or a multipart completion that stops after it stored the new body keeps the new metadata and at-rest key ID with that body. Before, the new body stayed with the metadata of the previous one, and after a key change it could not be decrypted (#325)
+- local: a delete that cannot remove an object keeps its metadata and at-rest key ID, so the object stays readable. Metadata that is left without its object is no longer returned (#325)
 - cli: the command keeps the replication mode and the encryption keys over gRPC. Before, `replication add` sent neither, and `replication get` and `replication list` showed no mode (#325)
 - cli: the table of `replication get` and `replication list` shows the whole mode. Before, `transparent` was cut (#325)
 - rest: HEAD of an object sends the same object headers as GET. Before, it left out `Content-Encoding`, and `Content-Type` when none is stored (#325)

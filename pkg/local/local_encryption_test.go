@@ -1329,6 +1329,85 @@ func TestLocalInterruptedPutReplacedElsewhere(t *testing.T) {
 
 // TestLocalFailedCommitLeavesNothing puts an object whose name is a directory
 // with objects in it, so the rename of the body fails.
+// TestLocalFailedDeleteKeepsAtRestKey deletes an object whose body cannot be
+// removed, because a directory with a file in it has its name during the call.
+// The object stays readable after the default key changes.
+func TestLocalFailedDeleteKeepsAtRestKey(t *testing.T) {
+	storage, dir := newKeyedStorage(t)
+	if err := storage.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	body, aside := filepath.Join(dir, "k"), filepath.Join(t.TempDir(), "body")
+	if err := os.Rename(body, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(body, "file"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.Delete("k"); err == nil {
+		t.Fatal("Delete does not report that the body was not removed")
+	}
+	if err := os.RemoveAll(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(aside, body); err != nil {
+		t.Fatal(err)
+	}
+	storage = openKeyed(t, dir, "new", "old")
+	checkBody(t, storage, "k", "body")
+	checkAtRestKey(t, storage, "k", "old")
+}
+
+// TestLocalSidecarWithoutBody uses a key whose sidecar is left from a delete that
+// stopped after it removed the body. The object is gone for every call, and
+// another delete or a put clears the sidecar.
+func TestLocalSidecarWithoutBody(t *testing.T) {
+	for name, use := range map[string]func(t *testing.T, s *Local, dir string){
+		"read": func(t *testing.T, s *Local, _ string) {
+			if r, err := s.Get("k"); !errors.Is(err, common.ErrKeyNotFound) {
+				if err == nil {
+					_ = r.Close()
+				}
+				t.Errorf("Get = %v, want ErrKeyNotFound", err)
+			}
+			if md, err := s.GetMetadata(t.Context(), "k"); !errors.Is(err, common.ErrMetadataNotFound) {
+				t.Errorf("GetMetadata = %+v, %v; want ErrMetadataNotFound", md, err)
+			}
+			if err := s.UpdateMetadata(t.Context(), "k", nil); !errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("UpdateMetadata = %v, want ErrKeyNotFound", err)
+			}
+			if result, err := s.ListWithOptions(t.Context(), nil); err != nil || len(result.Objects) != 0 {
+				t.Errorf("ListWithOptions = %+v, %v; want no object", result, err)
+			}
+		},
+		"delete": func(t *testing.T, s *Local, dir string) {
+			if err := s.Delete("k"); !errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("Delete = %v, want ErrKeyNotFound", err)
+			}
+			checkFiles(t, dir)
+		},
+		"put": func(t *testing.T, s *Local, dir string) {
+			if err := s.Put("k", strings.NewReader("second")); err != nil {
+				t.Fatal(err)
+			}
+			checkBody(t, s, "k", "second")
+			checkAtRestKey(t, s, "k", "new")
+			checkFiles(t, dir, "k", "k"+metadataSuffix)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage, dir := newKeyedStorage(t)
+			if err := storage.Put("k", strings.NewReader("first")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dir, "k")); err != nil {
+				t.Fatal(err)
+			}
+			use(t, openKeyed(t, dir, "new", "old"), dir)
+		})
+	}
+}
+
 func TestLocalFailedCommitLeavesNothing(t *testing.T) {
 	storage, dir := newKeyedStorage(t)
 	if err := storage.Put("k/x", strings.NewReader("body")); err != nil {
