@@ -235,7 +235,7 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	// The server can send null as the list of an empty page, so only an answer
 	// without the field has no list.
 	if result.Objects == nil {
-		return nil, fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
+		return nil, errNoObjectList
 	}
 
 	var listed []struct {

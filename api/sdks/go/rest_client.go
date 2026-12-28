@@ -277,7 +277,7 @@ func (c *RESTClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	}
 	// An empty page has an empty list of objects.
 	if result.Objects == nil {
-		return nil, fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
+		return nil, errNoObjectList
 	}
 
 	objects := make([]*ObjectInfo, len(result.Objects))
@@ -501,6 +501,10 @@ func (c *RESTClient) RemovePolicy(ctx context.Context, policyID string) error {
 
 	return nil
 }
+
+// errNoObjectList is the error for a list answer that has no list. Such an answer
+// does not say that the page is empty.
+var errNoObjectList = fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
 
 // errNoPolicyList is the error for a policy answer that has no list. Such an answer
 // does not say that the server has no policies.

@@ -280,6 +280,39 @@ func TestMCPClient_List(t *testing.T) {
 	assert.False(t, res.Truncated)
 }
 
+// TestMCPClient_List_Page tells an empty page, which has an empty list of
+// keys, from an answer without that list.
+func TestMCPClient_List_Page(t *testing.T) {
+	for name, tc := range map[string]struct {
+		result string
+		valid  bool
+	}{
+		"empty page": {`{"keys":[],"truncated":false}`, true},
+		"no keys":    {`{"truncated":false}`, false},
+		"null keys":  {`{"keys":null,"truncated":false}`, false},
+		"null":       {`null`, false},
+		"no text":    {``, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(mcpTestHandler(t, "objstore_list", tc.result, ""))
+			defer srv.Close()
+
+			client := newMCPClientForTest(t, srv.URL)
+			defer client.Close()
+
+			page, err := client.List(context.Background(), nil)
+			if !tc.valid {
+				require.ErrorIs(t, err, ErrOperationFailed)
+				assert.Nil(t, page)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, page.Objects)
+			assert.False(t, page.Truncated)
+		})
+	}
+}
+
 func TestMCPClient_Exists_Incomplete(t *testing.T) {
 	answers := maps.Clone(incompleteExists)
 	answers["no text"] = ""
