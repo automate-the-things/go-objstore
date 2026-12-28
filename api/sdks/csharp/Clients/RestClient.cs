@@ -522,6 +522,7 @@ public class RestClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
+        policy.ThrowIfProviderOnly();
 
         _logger?.LogDebug("Adding lifecycle policy: {PolicyId}", policy.Id);
 
@@ -587,7 +588,8 @@ public class RestClient : IObjectStoreClient
                         Prefix = policyEl.TryGetProperty("prefix", out var prefixEl) ? prefixEl.GetString() ?? "" : "",
                         RetentionSeconds = policyEl.TryGetProperty("retention_seconds", out var retEl) ? retEl.GetInt64() : 0,
                         Action = policyEl.TryGetProperty("action", out var actionEl) ? actionEl.GetString() ?? "" : "",
-                        DestinationType = policyEl.TryGetProperty("destination_type", out var destEl) ? destEl.GetString() : null
+                        DestinationType = policyEl.TryGetProperty("destination_type", out var destEl) ? destEl.GetString() : null,
+                        ProviderOnly = policyEl.TryGetProperty("provider_only", out var onlyEl) && onlyEl.ValueKind == JsonValueKind.True
                     });
                 }
                 return policies;

@@ -50,7 +50,7 @@ func TestApplyPolicies_KeepsObjectWithUnreadableSidecar(t *testing.T) {
 				if err := os.WriteFile(sidecars[0], []byte(sidecar), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				archiver := &recordingArchiver{}
+				archiver := newRecordingArchiver(t)
 				if err := store.AddPolicy(common.LifecyclePolicy{ID: "p", Retention: 1, Action: action, Destination: archiver}); err != nil {
 					t.Fatal(err)
 				}

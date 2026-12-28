@@ -76,3 +76,9 @@ func tryLockFile(file *os.File, exclusive bool) (locked bool, err error) {
 	}
 	return true, nil
 }
+
+// lockPoliciesToRemove does nothing: removeStoreLock takes the locks of the
+// policy files with the others, and a second one here would be in its way.
+func lockPoliciesToRemove(*os.Root, string, []string) (release func(), err error) {
+	return func() {}, nil
+}

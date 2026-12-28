@@ -55,7 +55,7 @@ func TestApplyPolicies_LeavesProviderOnlyRules(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	archiver := &recordingArchiver{}
+	archiver := newRecordingArchiver(t)
 	store.policies = []common.LifecyclePolicy{
 		{ID: "tagged", Retention: 1, Action: "delete"},
 		{ID: "tagged-archive", Retention: 1, Action: "archive", Destination: archiver},
