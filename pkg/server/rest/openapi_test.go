@@ -16,7 +16,9 @@ package rest
 import (
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
@@ -24,9 +26,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jeremyhahn/go-objstore/internal/surface"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 const openAPIFile = "../../../api/openapi/objstore.yaml"
@@ -309,6 +313,61 @@ func TestRESTSurfaceParameterKind(t *testing.T) {
 
 // TestOpenAPIMatchesRoutes compares the routes the server registers with the
 // OpenAPI document.
+// TestOpenAPIObjectHeaders compares the headers that GET and HEAD send for an
+// object with every field set with the headers the document lists for them.
+func TestOpenAPIObjectHeaders(t *testing.T) {
+	data, err := os.ReadFile(openAPIFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answers struct {
+		Responses map[string]struct {
+			Headers map[string]yaml.Node `yaml:"headers"`
+		} `yaml:"responses"`
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Get  answers `yaml:"get"`
+			Head answers `yaml:"head"`
+		} `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("%s: %v", openAPIFile, err)
+	}
+
+	storage := NewMockStorage()
+	handler := newTestHandler(t, storage)
+	if err := storage.PutWithMetadata(t.Context(), "test.txt", strings.NewReader("test content"), &common.Metadata{
+		ContentType:     "text/plain",
+		ContentEncoding: "gzip",
+		Custom:          map[string]string{"author": "me"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.GET("/objects/*key", handler.GetObject)
+	router.HEAD("/objects/*key", handler.HeadObject)
+
+	object := doc.Paths["/objects/{key}"]
+	for method, listed := range map[string]answers{http.MethodGet: object.Get, http.MethodHead: object.Head} {
+		t.Run(method, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(method, "/objects/test.txt", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+			}
+			var documented []string
+			for name := range listed.Responses["200"].Headers {
+				documented = append(documented, http.CanonicalHeaderKey(name))
+			}
+			slices.Sort(documented)
+			if sent := slices.Sorted(maps.Keys(w.Header())); !slices.Equal(sent, documented) {
+				t.Errorf("sent headers = %q, documented = %q", sent, documented)
+			}
+		})
+	}
+}
+
 func TestOpenAPIMatchesRoutes(t *testing.T) {
 	served := servedOperations(t)
 	data, err := os.ReadFile(openAPIFile)
