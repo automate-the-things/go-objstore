@@ -19,6 +19,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"google.golang.org/grpc"
@@ -267,8 +268,59 @@ func (d *ProtoDiff) changed(element, what, old, current string) {
 	}
 }
 
+// nameOptions are the file options that set a name or an import path in the
+// code that protoc generates. A new value breaks the code that uses the old
+// one, and the messages on the wire stay the same.
+var nameOptions = []protoreflect.Name{
+	"go_package",
+	"java_package", "java_outer_classname", "java_multiple_files",
+	"csharp_namespace",
+	"objc_class_prefix",
+	"php_class_prefix", "php_namespace", "php_metadata_namespace",
+	"ruby_package",
+	"swift_prefix",
+}
+
+// filePair is a file of the old set and a file of the current set that has the
+// same path or one of the same elements.
+type filePair struct{ old, current protoreflect.FileDescriptor }
+
+// addPairs adds the files of the elements that both sets have.
+func addPairs[D protoreflect.Descriptor](pairs map[filePair]bool, old, current byName[D]) {
+	for name, was := range old {
+		if now, ok := current[name]; ok {
+			pairs[filePair{was.ParentFile(), now.ParentFile()}] = true
+		}
+	}
+}
+
+func (d *ProtoDiff) compareNameOptions(files filePair) {
+	label := "file " + files.old.Path()
+	if files.current.Path() != files.old.Path() {
+		label += ", now " + files.current.Path()
+	}
+	old, current := files.old.Options().ProtoReflect(), files.current.Options().ProtoReflect()
+	for _, name := range nameOptions {
+		d.changed(label, string(name), nameOption(old, name), nameOption(current, name))
+	}
+}
+
+// nameOption returns the text of a file option. An empty string is a value of
+// its own: without the option, protoc makes the name from the package.
+func nameOption(options protoreflect.Message, name protoreflect.Name) string {
+	option := options.Descriptor().Fields().ByName(name)
+	switch {
+	case option.Kind() != protoreflect.StringKind:
+		return options.Get(option).String()
+	case !options.Has(option):
+		return "none"
+	default:
+		return strconv.Quote(options.Get(option).String())
+	}
+}
+
 // CompareProto compares two sets of .proto files, each with all its imports.
-// Options and extensions are not compared.
+// Of the options it compares nameOptions, and it compares no extensions.
 func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, error) {
 	oldFiles, err := protodesc.NewFiles(old)
 	if err != nil {
@@ -283,14 +335,26 @@ func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, erro
 	// A new package renames everything in the file. That is one difference,
 	// so the file's content is left out.
 	renamed := map[string]bool{}
+	pairs := map[filePair]bool{}
 	oldFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool {
-		if now, err := currentFiles.FindFileByPath(f.Path()); err == nil && now.Package() != f.Package() {
+		now, err := currentFiles.FindFileByPath(f.Path())
+		if err != nil {
+			return true
+		}
+		pairs[filePair{f, now}] = true
+		if now.Package() != f.Package() {
 			renamed[f.Path()] = true
 			d.changed("file "+f.Path(), "package", string(f.Package()), string(now.Package()))
 		}
 		return true
 	})
 	was, now := topLevel(oldFiles, renamed), topLevel(currentFiles, renamed)
+	addPairs(pairs, was.messages, now.messages)
+	addPairs(pairs, was.enums, now.enums)
+	addPairs(pairs, was.services, now.services)
+	for files := range pairs {
+		d.compareNameOptions(files)
+	}
 	compareNamed(&d, "message", was.messages, now.messages, d.compareMessage)
 	compareNamed(&d, "enum", was.enums, now.enums, d.compareEnum)
 	compareNamed(&d, "service", was.services, now.services, d.compareService)
@@ -302,7 +366,7 @@ func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, erro
 type byName[D protoreflect.Descriptor] map[protoreflect.FullName]D
 
 // protoElements holds the top-level elements of a set. The file an element is
-// in is not part of the contract.
+// in is not part of the contract, but the nameOptions of that file are.
 type protoElements struct {
 	messages byName[protoreflect.MessageDescriptor]
 	enums    byName[protoreflect.EnumDescriptor]

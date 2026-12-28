@@ -18,13 +18,15 @@ import "slices"
 // RESTFile is the REST baseline's path from the repository root.
 const RESTFile = "api/surface/rest-routes.txt"
 
-// Route is one operation of the REST API. The path has its parameters in
-// braces: /objects/{key}.
+// Route is one operation of the REST API. The path is the one that the router
+// has: /objects/*key takes a key with slashes, and /objects/:key takes only
+// one segment.
 type Route struct{ Method, Path string }
 
 // RESTGuard compares the operations that the REST server serves with
 // RESTFile. An operation that is gone is an incompatible change, also when the
-// OpenAPI document no longer has it either.
+// OpenAPI document no longer has it either. So is another kind of parameter,
+// which the OpenAPI document cannot show.
 func RESTGuard(routes []Route) Guard {
 	lines := make([]string, 0, len(routes))
 	for _, r := range routes {
