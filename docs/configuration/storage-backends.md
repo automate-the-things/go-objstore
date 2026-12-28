@@ -84,7 +84,8 @@ the mode and date of a retention that has not ended. In a bucket with versions t
 caller needs permission to read them (`s3:GetObjectRetention`,
 `s3:GetObjectLegalHold`) and, for an object that has them, to set them (`s3:PutObjectRetention`,
 `s3:PutObjectLegalHold`). When they cannot be read or set again the update fails
-and nothing is written.
+and nothing is written. An object with a legal hold or an event hold that is neither
+`ON` nor `OFF` is refused with `common.ErrNotSupported`.
 
 The owner of the object keeps full control of it, also when another account makes
 the update. An object whose ACL grants anything else is refused with an error that
@@ -92,7 +93,7 @@ wraps `common.ErrNotSupported`: an update that repeats the grants could give bac
 one that is revoked in the meantime. The caller needs permission to read the ACL
 (`s3:GetObjectAcl`) and to name the owner in the copy (`s3:PutObjectAcl`), in a
 bucket with ACLs disabled too. An endpoint that names no owner gets a copy without
-a grant.
+a grant. A directory bucket has no ACLs: an update there needs neither permission.
 
 An object that another writer replaces with other bytes during the update is
 kept, and the update fails with `s3.ErrObjectChanged`. `s3.ErrObjectChanged` wraps
@@ -116,7 +117,9 @@ the object stays as it is. A store without object annotations cannot update the
 metadata of an object above 5 GiB: when an endpoint answers the annotation query
 with `NotImplemented` or `MethodNotAllowed`, the update is refused with
 `common.ErrNotSupported`. An endpoint that answers that query, or the tag query,
-with something else, such as the object itself, gets the same error.
+with something else, such as the object itself, gets the same error. The objects of
+a directory bucket have neither tags nor annotations: an update there asks for none
+and needs none of these permissions.
 
 The check directly before the write comes before the completion of the upload. It
 also covers the tags, annotations, owner and grants of the object.
