@@ -170,7 +170,7 @@ These limits have no setting unless the table names one.
 
 | Transport | Largest upload | Time limit |
 |-----------|----------------|------------|
-| gRPC | `Put`: `grpc.max_recv_msg_size`; with `PutStream` that is the limit of one chunk | - |
+| gRPC | `Put`: `grpc.max_recv_msg_size`; with `PutStream` that is the limit of one chunk. Neither works on [`s3`](#uploads-to-s3) | - |
 | REST | request body 100 MiB, then `413`; without `Content-Length` a longer body is refused with `500`, or `400` as a multipart form | 60 s to read a request, 60 s to write the answer |
 | QUIC | `quic.max_body_size`, then `413` | `quic.write_timeout` for a put, a delete, a policy apply or a replication trigger, `quic.read_timeout` for a get or a list; an archive and `HEAD /exists/{key}` have no limit |
 | MCP HTTP | request body 100 MiB | 60 s to read a request, 60 s to write the answer |
@@ -183,6 +183,24 @@ still answers `200`. Use gRPC
 `PutStream` and `Get` for large objects or slow links. Over QUIC, always send
 `Content-Length`: a longer body without it is stored cut off at the limit, and
 the answer is still `201`.
+
+### Uploads to `s3`
+
+An application that embeds a server package can serve the `s3` backend. That
+backend can store only from a reader that can seek, and most uploads reach it as
+a stream that cannot. Amazon S3 then refuses an object that is not empty,
+whatever its size:
+
+| Upload | On `s3` |
+|---|---|
+| gRPC `Put` and `PutStream` | fails |
+| REST `PUT` with the raw body | fails |
+| QUIC `PUT` | fails |
+| REST `PUT` as `multipart/form-data` | works |
+| MCP and Unix socket | works |
+
+For an object that is too large for these, use the Go library with a reader that
+can seek, such as an `*os.File`.
 
 ## Transports
 
@@ -198,7 +216,7 @@ objstore-grpc-server -addr 0.0.0.0:50051 -path /var/lib/objstore \
 ```
 
 - Without a certificate and key the server listens in plaintext.
-- The receive limit bounds each message: a whole unary `Put`, or one chunk of a `PutStream`. `PutStream` uploads objects of any size, and `Get` streams 64 KiB chunks.
+- The receive limit bounds each message: a whole unary `Put`, or one chunk of a `PutStream`. gRPC sets no limit on the size of a whole `PutStream`, but the backend can: on `s3` both calls fail ([Uploads to `s3`](#uploads-to-s3)). `Get` streams 64 KiB chunks.
 - The standard health service (`grpc.health.v1.Health`) is always registered and reports `SERVING` for the server and for `objstore.ObjectStore`. Server reflection is off in the binaries.
 
   ```bash
