@@ -612,48 +612,79 @@ func TestConformanceUpgrade(t *testing.T) {
 	}
 }
 
-// damageUpgradeData changes every file of a data directory and returns the
-// start of the error that each change must cause.
+// damageUpgradeData changes the files of what the clients read in a data
+// directory, the objects with their metadata and the replication policy, and
+// returns the start of the error that each change must cause. A release can have
+// written more files, which no client reads: releaseFiles in internal/surface
+// lists them, and they stay as they are.
 func damageUpgradeData(t *testing.T, dir string) []string {
 	t.Helper()
 	var want []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
+	damage := func(file, report string, change func(data []byte) []byte) {
+		t.Helper()
+		want = append(want, report)
+		path := filepath.Join(dir, filepath.FromSlash(file))
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		key := filepath.ToSlash(rel)
-		damaged := append(slices.Clone(data), 'x')
-		object, isMetadata := strings.CutSuffix(key, ".metadata.json")
-		switch {
-		case isMetadata:
-			want = append(want, "metadata of "+object)
-			damaged = bytes.Replace(data, []byte("upgrade-test"), []byte("damaged"), 1)
-		case key == ".replication-policies.json":
-			want = append(want, "replication policy")
-			damaged = bytes.Replace(data, []byte(`"upgrade/"`), []byte(`"damaged/"`), 1)
-		default:
-			want = append(want, "get "+key)
-		}
+		damaged := change(data)
 		if bytes.Equal(damaged, data) {
-			t.Errorf("%s: nothing to damage in %q", key, data)
+			t.Errorf("%s: nothing to damage in %q", file, data)
 		}
-		return os.WriteFile(path, damaged, 0o600)
-	})
-	if err != nil {
-		t.Fatal(err)
+		if err := os.WriteFile(path, damaged, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if n := 2*len(upgradeObjects()) + 1; len(want) != n {
-		t.Errorf("the data directory has %d files, want %d", len(want), n)
+	replace := func(old, damaged string) func([]byte) []byte {
+		return func(data []byte) []byte { return bytes.Replace(data, []byte(old), []byte(damaged), 1) }
 	}
+	for _, o := range upgradeObjects() {
+		damage(o.key, "get "+o.key, func(data []byte) []byte { return append(slices.Clone(data), 'x') })
+		damage(o.key+".metadata.json", "metadata of "+o.key, replace("upgrade-test", "damaged"))
+	}
+	damage(".replication-policies.json", "replication policy", replace(`"upgrade/"`, `"damaged/"`))
 	return want
+}
+
+// TestConformanceUpgradeDamage damages the data of a release that wrote a file
+// beside an object. Only what a client reads can report damage.
+func TestConformanceUpgradeDamage(t *testing.T) {
+	const sidecar = "upgrade/empty.checksum"
+	files := map[string]string{
+		sidecar:                      "sum",
+		".replication-policies.json": `{"source_prefix":"upgrade/"}`,
+	}
+	want := []string{"replication policy"}
+	for _, o := range upgradeObjects() {
+		files[o.key], files[o.key+".metadata.json"] = string(o.data), `{"owner":"upgrade-test"}`
+		want = append(want, "get "+o.key, "metadata of "+o.key)
+	}
+	dir := t.TempDir()
+	for file, data := range files {
+		path := filepath.Join(dir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := damageUpgradeData(t, dir)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the damage to report is %q, want %q", got, want)
+	}
+	for file, data := range files {
+		now, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed := string(now) != data; changed != (file != sidecar) {
+			t.Errorf("%s: changed = %v: %q", file, changed, now)
+		}
+	}
 }
 
 // checkUpgradeData compares what every transport reads with what the release
