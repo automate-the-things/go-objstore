@@ -39,6 +39,9 @@ import (
 const (
 	fieldStatus = "status"
 	fieldError  = "error"
+
+	actionDelete  = "delete"
+	actionArchive = "archive"
 )
 
 // ErrCodeForbidden is the JSON-RPC error code returned when authorization is
@@ -451,6 +454,16 @@ func (h *Handler) handleAddPolicy(ctx context.Context, req *Request) *Response {
 	var params PolicyParams
 	if err := json.Unmarshal(req.Params, &params); err != nil {
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
+	}
+
+	if params.ID == "" {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, "id is required")
+	}
+	if params.Action == "" {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, "action is required")
+	}
+	if params.Action != actionDelete && params.Action != actionArchive {
+		return h.errorResponse(req.ID, ErrCodeInvalidParams, "action must be 'delete' or 'archive'")
 	}
 
 	// retention_seconds takes precedence over after_days when positive,

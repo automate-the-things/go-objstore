@@ -734,6 +734,72 @@ func TestHandleAddPolicy(t *testing.T) {
 	})
 }
 
+// TestHandleAddPolicyRefusesIncompletePolicy checks that a policy without an
+// id or without a known action is refused and never reaches the store.
+func TestHandleAddPolicyRefusesIncompletePolicy(t *testing.T) {
+	tests := []struct {
+		name    string
+		params  string
+		wantMsg string
+	}{
+		{
+			name:    "missing action",
+			params:  `{"id":"p1","prefix":"logs/","after_days":1}`,
+			wantMsg: "action is required",
+		},
+		{
+			name:    "empty action",
+			params:  `{"id":"p1","prefix":"logs/","action":"","after_days":1}`,
+			wantMsg: "action is required",
+		},
+		{
+			name:    "unknown action",
+			params:  `{"id":"p1","prefix":"logs/","action":"transition","after_days":1}`,
+			wantMsg: "action must be 'delete' or 'archive'",
+		},
+		{
+			name:    "missing id",
+			params:  `{"prefix":"logs/","action":"delete","after_days":1}`,
+			wantMsg: "id is required",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := createTestHandler(t, NewMockStorage())
+
+			resp := handler.Handle(context.Background(), &Request{
+				JSONRPC: jsonRPCVersion,
+				Method:  MethodAddPolicy,
+				Params:  json.RawMessage(tt.params),
+				ID:      1,
+			})
+			if resp.Error == nil {
+				t.Error("add_policy: got success, want an error")
+			} else if resp.Error.Code != ErrCodeInvalidParams || resp.Error.Message != tt.wantMsg {
+				t.Errorf("add_policy: got %d %q, want %d %q",
+					resp.Error.Code, resp.Error.Message, ErrCodeInvalidParams, tt.wantMsg)
+			}
+
+			list := handler.Handle(context.Background(), &Request{
+				JSONRPC: jsonRPCVersion,
+				Method:  MethodGetPolicies,
+				ID:      2,
+			})
+			if list.Error != nil {
+				t.Fatalf("get_policies: %s", list.Error.Message)
+			}
+			policies, ok := list.Result.([]PolicyParams)
+			if !ok {
+				t.Fatalf("get_policies: result is %T, want []PolicyParams", list.Result)
+			}
+			if len(policies) != 0 {
+				t.Errorf("the refused policy was stored: %+v", policies)
+			}
+		})
+	}
+}
+
 func TestHandleRemovePolicy(t *testing.T) {
 	storage := NewMockStorage()
 	handler := createTestHandler(t, storage)
