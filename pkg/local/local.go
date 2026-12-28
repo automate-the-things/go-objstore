@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -905,9 +906,9 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 // lastModified, checking and deleting under the key's lock and the exclusive
 // store lock, so a PUT or metadata update cannot land in between, from this
 // process or another. When a lifecycle pass calls it, the object goes only while
-// the policy the pass acts for is held; see whileHeld. On a platform without the store lock it deletes nothing
-// and returns an error that wraps common.ErrNotSupported. It implements
-// common.ConditionalDeleter.
+// the policy the pass acts for is held; see heldPolicy and whileHeld. On a
+// platform without the store lock it deletes nothing and returns an error that
+// wraps common.ErrNotSupported. It implements common.ConditionalDeleter.
 func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -933,7 +934,34 @@ func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified
 	if policy == nil {
 		return l.deleteLocked(key)
 	}
-	return whileHeld(ctx, l.lifecycleManager, []lifecycle.Held{*policy}, func() error { return l.deleteLocked(key) })
+	held, err := l.heldPolicy(ctx, policy)
+	if err != nil {
+		return err
+	}
+	return whileHeld(ctx, l.lifecycleManager, []lifecycle.Held{held}, func() error { return l.deleteLocked(key) })
+}
+
+// heldPolicy returns policy with a revision, for whileHeld to look at. A pass
+// over a wrapper that hides the revisions of the store names a policy without
+// one. It then stands for the equal policy the store holds now, and without such
+// a policy the answer is errPolicyChanged.
+func (l *Local) heldPolicy(ctx context.Context, policy *lifecycle.Held) (lifecycle.Held, error) {
+	if l.lifecycleManager == nil {
+		return lifecycle.Held{}, errPolicyChanged
+	}
+	if policy.Revision != "" {
+		return *policy, nil
+	}
+	policies, err := holderOf(l.lifecycleManager).Held(ctx)
+	if err != nil {
+		return lifecycle.Held{}, &policyReadError{err: err}
+	}
+	for i := range policies {
+		if lifecycle.SameRule(&policies[i].Policy, &policy.Policy) && !providerrule.Marked(&policies[i].Policy) {
+			return policies[i], nil
+		}
+	}
+	return lifecycle.Held{}, errPolicyChanged
 }
 
 // checkRevision returns nil when key still is the revision last modified at
