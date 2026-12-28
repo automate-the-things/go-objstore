@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -3032,6 +3033,7 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 		Private                         bool
 		Files                           []string
 		Exports                         json.RawMessage
+		Scripts                         map[string]string
 		Typings, TypesVersions, Browser json.RawMessage
 	}
 	if err := json.Unmarshal([]byte(sdkRead(fsys, typescriptManifest)), &manifest); err != nil {
@@ -3054,6 +3056,7 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 	if err := decoder.Decode(&exports); err != nil {
 		fail("the field exports: %v", err)
 	}
+	builds := typescriptBuilds(manifest.Scripts)
 	entries = map[string]string{}
 	for _, e := range []struct{ name, file, oldName, old, dir, ext string }{
 		{"types", exports.Root.Types, "types", manifest.Types, "", ".d.ts"},
@@ -3069,7 +3072,14 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 			if manifest.Files != nil && !slices.ContainsFunc(manifest.Files, published) {
 				fail("the entry point %s is %q, which the field files leaves out", e.name, file)
 			}
-			return "src/" + m[2] + ".ts"
+			source := "src/" + m[2] + ".ts"
+			written := func(settings string) bool {
+				return slices.Contains(typescriptWrites(fsys, settings, source), path.Clean(file))
+			}
+			if !slices.ContainsFunc(builds, written) {
+				fail("the entry point %s is %q, which no compiler settings of the build write: %s", e.name, file, strings.Join(builds, ", "))
+			}
+			return source
 		}
 		entries[e.name] = module(e.file)
 		if old := module(e.old); old != entries[e.name] {
@@ -3077,6 +3087,168 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 		}
 	}
 	return manifest.Name, typescriptBuilt.FindStringSubmatch(exports.Root.Types)[1], entries
+}
+
+// typescriptBuilds returns the settings files of the compiler runs in the
+// script build. A command that the guard does not know could remove or replace
+// what the compiler wrote, so it is an error.
+func typescriptBuilds(scripts map[string]string) []string {
+	fail := func(format string, args ...any) { sdkFail(typescriptManifest, 0, format, args...) }
+	if scripts["postbuild"] != "" {
+		fail("the script postbuild can change the files of the build")
+	}
+	var builds []string
+	for command := range strings.SplitSeq(scripts["build"], "&&") {
+		words := strings.Fields(command)
+		switch command = strings.Join(words, " "); {
+		case len(words) == 3 && strings.HasPrefix(command, "tsc -p "):
+			builds = append(builds, words[2])
+		case command == "npm run clean:dist" && builds == nil, command == "node scripts/fix-esm.cjs":
+		default:
+			fail("the guard does not know the command %q at its place in the script build", command)
+		}
+	}
+	return builds
+}
+
+// typescriptSettings is what a settings file of the compiler says together
+// with the files that it extends.
+type typescriptSettings struct {
+	options          map[string]json.RawMessage
+	include, exclude []string
+}
+
+// typescriptSettingsFile matches a settings file next to the package.json. The
+// paths in it start at the root of the package.
+var typescriptSettingsFile = regexp.MustCompile(`^(?:\./)?[\w.-]+\.json$`)
+
+// typescriptNeutral holds the options that do not decide which files the
+// compiler writes.
+var typescriptNeutral = []string{
+	"target", "module", "lib", "declarationMap", "sourceMap", "strict", "noImplicitAny", "strictNullChecks",
+	"strictFunctionTypes", "strictBindCallApply", "strictPropertyInitialization", "noImplicitThis", "alwaysStrict",
+	"noUnusedLocals", "noUnusedParameters", "noImplicitReturns", "noFallthroughCasesInSwitch", "esModuleInterop",
+	"skipLibCheck", "forceConsistentCasingInFileNames", "resolveJsonModule", "moduleResolution",
+}
+
+// The options that decide which files the compiler writes.
+const (
+	optionDeclaration     = "declaration"
+	optionDeclarationOnly = "emitDeclarationOnly"
+	optionNoEmit          = "noEmit"
+	optionDeclarationDir  = "declarationDir"
+	optionOutDir          = "outDir"
+	optionRootDir         = "rootDir"
+)
+
+var typescriptOutput = []string{
+	optionDeclaration, optionDeclarationOnly, optionNoEmit, optionDeclarationDir, optionOutDir, optionRootDir,
+}
+
+// readTypescriptSettings reads a settings file. An option replaces the same
+// option of the file that it extends, and so does a list of files. seen holds
+// the files that led to this one.
+func readTypescriptSettings(fsys fs.FS, file string, seen ...string) typescriptSettings {
+	if !typescriptSettingsFile.MatchString(file) {
+		sdkFail(typescriptManifest, 0, "the guard does not follow the path %q of compiler settings", file)
+	}
+	file = path.Clean(file)
+	if slices.Contains(seen, file) {
+		sdkFail(file, 0, "the compiler settings extend themselves")
+	}
+	fields := map[string]json.RawMessage{}
+	typescriptSetting(file, "the compiler settings", json.RawMessage(sdkRead(fsys, file)), &fields)
+	settings := typescriptSettings{options: map[string]json.RawMessage{}}
+	if extends, ok := fields["extends"]; ok {
+		var base string
+		typescriptSetting(file, "extends", extends, &base)
+		settings = readTypescriptSettings(fsys, base, append(seen, file)...)
+	}
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
+		switch name {
+		case "extends":
+		case "include":
+			settings.include = nil
+			typescriptSetting(file, name, fields[name], &settings.include)
+		case "exclude":
+			settings.exclude = nil
+			typescriptSetting(file, name, fields[name], &settings.exclude)
+		case "compilerOptions":
+			options := map[string]json.RawMessage{}
+			typescriptSetting(file, name, fields[name], &options)
+			for _, option := range slices.Sorted(maps.Keys(options)) {
+				if !slices.Contains(typescriptNeutral, option) && !slices.Contains(typescriptOutput, option) {
+					sdkFail(file, 0, "the guard does not know the compiler option %s", option)
+				}
+			}
+			maps.Copy(settings.options, options)
+		default:
+			sdkFail(file, 0, "the guard does not know the compiler setting %s", name)
+		}
+	}
+	return settings
+}
+
+// typescriptSetting reads one value of a settings file. The value null leaves
+// the zero value, as the compiler does.
+func typescriptSetting(file, name string, value json.RawMessage, to any) {
+	if err := json.Unmarshal(value, to); err != nil {
+		sdkFail(file, 0, "%s: %v", name, err)
+	}
+}
+
+// read reads the value of an option into to. An option that file does not set
+// leaves it as it is.
+func (settings typescriptSettings) read(file, option string, to any) {
+	if value, ok := settings.options[option]; ok {
+		typescriptSetting(file, option, value, to)
+	}
+}
+
+// typescriptWrites returns the files that the compiler writes for a module in
+// src with the settings in file.
+func typescriptWrites(fsys fs.FS, file, module string) []string {
+	settings := readTypescriptSettings(fsys, file)
+	on := func(option string) (value bool) {
+		settings.read(file, option, &value)
+		return value
+	}
+	dir := func(option string) (value string) {
+		settings.read(file, option, &value)
+		return value
+	}
+	if !slices.Equal(settings.include, []string{"src/**/*"}) {
+		sdkFail(file, 0, "the guard cannot tell the modules of the build from include %q", settings.include)
+	}
+	for _, pattern := range settings.exclude {
+		suffix, anywhere := strings.CutPrefix(pattern, "**/*")
+		if strings.ContainsAny(suffix, "*?$") {
+			sdkFail(file, 0, "the guard cannot tell what exclude %q leaves out", pattern)
+		}
+		if anywhere && strings.HasSuffix(module, suffix) || !anywhere && strings.HasPrefix(module+"/", path.Clean(pattern)+"/") {
+			return nil
+		}
+	}
+	root := dir(optionRootDir)
+	if root == "" {
+		sdkFail(file, 0, "the compiler option %s is missing", optionRootDir)
+	}
+	name, below := module, true
+	if root = path.Clean(root); root != "." {
+		name, below = strings.CutPrefix(module, root+"/")
+	}
+	if !below || on(optionNoEmit) {
+		return nil
+	}
+	name = strings.TrimSuffix(name, ".ts")
+	var files []string
+	if !on(optionDeclarationOnly) {
+		files = append(files, path.Join(dir(optionOutDir), name+".js"))
+	}
+	if on(optionDeclaration) {
+		files = append(files, path.Join(cmp.Or(dir(optionDeclarationDir), dir(optionOutDir)), name+".d.ts"))
+	}
+	return files
 }
 
 var typescriptName = regexp.MustCompile(`[\w$]+`)
