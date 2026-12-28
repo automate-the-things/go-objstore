@@ -598,7 +598,7 @@ func (e *ToolExecutor) executeGetMetadata(ctx context.Context, args map[string]a
 	}
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, e.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, e.keyRef(key)))
 	if err != nil {
 		return "", metadataError(ctx, e.keyRef(key), err)
 	}

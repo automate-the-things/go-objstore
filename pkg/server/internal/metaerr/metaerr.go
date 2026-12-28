@@ -27,6 +27,16 @@ import (
 // from an object that does not exist.
 var ErrObjectMetadataMissing = errors.New("the metadata of a stored object is missing")
 
+// NonNil returns the result of a metadata read as it is, except that nil
+// metadata without an error becomes common.ErrMetadataNotFound. It wraps the
+// read, so a caller that checks the error can use the metadata.
+func NonNil(metadata *common.Metadata, err error) (*common.Metadata, error) {
+	if err == nil && metadata == nil {
+		return nil, common.ErrMetadataNotFound
+	}
+	return metadata, err
+}
+
 // MetadataError returns the error a transport reports when reading the
 // metadata of an object failed with err. A backend can hold the data of an
 // object without its metadata, for example after an interrupted write, so

@@ -1907,3 +1907,28 @@ func TestDirectoryIsNotFound(t *testing.T) {
 		t.Errorf("get_metadata of a directory: error %+v, want code %d", resp.Error, jsonrpc.CodeNotFound)
 	}
 }
+
+// nilMetadata is a storage that answers every metadata read with nil and no
+// error.
+type nilMetadata struct {
+	common.Storage
+}
+
+func (nilMetadata) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, nil
+}
+
+// TestNilMetadataIsNotAbsent checks that nil metadata of a stored object is an
+// internal error, and that an object that is not stored is still absent.
+func TestNilMetadataIsNotAbsent(t *testing.T) {
+	handler := createTestHandler(t, nilMetadata{storageWithoutMetadata(t)})
+
+	for key, want := range map[string]int{"obj.bin": ErrCodeInternalError, "absent": jsonrpc.CodeNotFound} {
+		t.Run(key, func(t *testing.T) {
+			resp := getMetadata(t, handler, key)
+			if resp.Error == nil || resp.Error.Code != want {
+				t.Errorf("get_metadata: error %+v, want code %d", resp.Error, want)
+			}
+		})
+	}
+}
