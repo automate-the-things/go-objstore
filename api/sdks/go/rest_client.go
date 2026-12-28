@@ -467,6 +467,9 @@ func (c *RESTClient) AddPolicy(ctx context.Context, policy *LifecyclePolicy) err
 	if policy == nil {
 		return ErrInvalidConfig
 	}
+	if err := validateWritable(policy); err != nil {
+		return err
+	}
 
 	reqBody := map[string]interface{}{
 		"id":                policy.ID,
@@ -537,6 +540,7 @@ func (c *RESTClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
 			DestinationType  string `json:"destination_type"`
+			ProviderOnly     bool   `json:"provider_only"`
 		} `json:"policies"`
 		Count int `json:"count"`
 	}
@@ -552,6 +556,7 @@ func (c *RESTClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 			Prefix:           p.Prefix,
 			RetentionSeconds: p.RetentionSeconds,
 			Action:           p.Action,
+			ProviderOnly:     p.ProviderOnly,
 			DestinationType:  p.DestinationType,
 		}
 	}

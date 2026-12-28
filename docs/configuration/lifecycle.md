@@ -14,6 +14,9 @@ Delete or archive old objects by prefix and age. How each backend enforces a pol
 | Age | `<retention-days>` | `retention_seconds` | `Retention` |
 | Action, `delete` or `archive` | `<action>` | `action` | `Action` |
 | Archive destination | `archive-vault-name` setting | `destination_type`, `destination_settings` | `Destination` |
+| Rule only the provider can apply | not set | `provider_only` | set by the backend |
+
+A server sets `provider_only` to `true` on a listed policy whose provider rule has conditions that the other fields do not show, such as a tag filter. It refuses to add a policy with `provider_only` set to `true`, under any ID, as an invalid argument. A client from before this field drops it, so a policy that such a client lists and adds again is stored without the restriction.
 
 On the `local` backend, `archive` copies the object to the destination, reads the copy back, and then removes the object from the store. A destination that cannot be read back, such as `glacier` or `azurearchive`, gets nothing: the pass leaves the policy out and the objects stay. See [How a pass archives](../lifecycle/README.md#how-a-pass-archives).
 

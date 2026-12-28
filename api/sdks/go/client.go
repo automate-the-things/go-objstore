@@ -126,6 +126,10 @@ type LifecyclePolicy struct {
 	Action              string
 	DestinationType     string
 	DestinationSettings map[string]string
+	// ProviderOnly is set by GetPolicies on a policy that does not state its
+	// rule in full, so only the storage provider can apply it. AddPolicy
+	// refuses such a policy with ErrProviderOnlyPolicy.
+	ProviderOnly bool
 }
 
 // ApplyPoliciesResult contains the results of applying lifecycle policies.
@@ -339,6 +343,7 @@ func lifecyclePolicyToProto(p *LifecyclePolicy) *objstorepb.LifecyclePolicy {
 		Action:              p.Action,
 		DestinationType:     p.DestinationType,
 		DestinationSettings: p.DestinationSettings,
+		ProviderOnly:        p.ProviderOnly,
 	}
 }
 
@@ -353,6 +358,7 @@ func lifecyclePolicyFromProto(p *objstorepb.LifecyclePolicy) *LifecyclePolicy {
 		Action:              p.Action,
 		DestinationType:     p.DestinationType,
 		DestinationSettings: p.DestinationSettings,
+		ProviderOnly:        p.ProviderOnly,
 	}
 }
 

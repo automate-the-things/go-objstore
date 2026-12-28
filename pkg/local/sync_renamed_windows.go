@@ -44,3 +44,8 @@ func syncRenamed(root *os.Root, names ...string) error {
 	}
 	return nil
 }
+
+// syncDirectory does nothing, since os cannot flush a directory here. NTFS keeps
+// the changes to directories in one log, in order, so the flush in syncRenamed
+// takes the earlier creation of the directories above the file with it.
+func syncDirectory(dirTree, string) error { return nil }
