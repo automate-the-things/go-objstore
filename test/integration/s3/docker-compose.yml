@@ -51,6 +51,8 @@ services:
       - AWS_ACCESS_KEY_ID=test
       - AWS_SECRET_ACCESS_KEY=test
       - S3_ENDPOINT=http://floci:4566
+      # Opt-in to the 6 GiB test; empty skips it.
+      - OBJSTORE_IT_LARGE=${OBJSTORE_IT_LARGE:-}
     working_dir: /app
 
 # The go mod download inside each build resolves the internal first-party

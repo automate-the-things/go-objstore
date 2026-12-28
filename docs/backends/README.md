@@ -18,6 +18,7 @@ go-objstore provides a unified interface for multiple storage backends, letting 
 - **Configuration**: `{"region": "us-east-1", "bucket": "my-bucket"}`
 - **Credentials**: Uses AWS SDK credential chain (env vars, ~/.aws/credentials, IAM roles)
 - **Features**: Full S3 API support, lifecycle policies
+- **Metadata updates**: An object whose legal hold or event hold is neither `ON` nor `OFF` is refused with `common.ErrNotSupported`. A directory bucket (`base--use1-az4--x-s3`) has no ACLs, so an update there needs neither `s3:GetObjectAcl` nor `s3:PutObjectAcl`
 
 ### Google Cloud Storage (GCS)
 - **Backend ID**: `gcs`

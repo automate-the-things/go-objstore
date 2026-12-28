@@ -114,6 +114,11 @@ var (
 	// ErrUnavailable is returned when a backend or dependency is unavailable.
 	ErrUnavailable = errors.New("unavailable")
 
+	// ErrFailedPrecondition is returned when a request conflicts with the
+	// current state of a resource, such as an object that another writer
+	// changed during the request.
+	ErrFailedPrecondition = errors.New("failed precondition")
+
 	// ErrNotSupported is returned when the backend lacks a capability, for
 	// example when a provider implements neither BucketManager nor
 	// MultipartUploader, or when an archive-only type is asked for one.
@@ -217,10 +222,13 @@ func Classify(err error) ErrorCode {
 		// Raw filesystem not-found errors leaked by backends.
 		errors.Is(err, fs.ErrNotExist):
 		return CodeNotFound
+	// A conflict comes before a missing capability: an error can name both when
+	// the other writer left the object in a state the backend cannot handle.
+	case errors.Is(err, ErrFailedPrecondition),
+		errors.Is(err, ErrBucketNotEmpty):
+		return CodeFailedPrecondition
 	case errors.Is(err, ErrNotSupported):
 		return CodeUnimplemented
-	case errors.Is(err, ErrBucketNotEmpty):
-		return CodeFailedPrecondition
 	case errors.Is(err, ErrAlreadyExists):
 		return CodeAlreadyExists
 	case errors.Is(err, ErrInvalidArgument):

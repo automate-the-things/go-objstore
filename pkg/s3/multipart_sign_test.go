@@ -30,10 +30,10 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
-	"github.com/aws/aws-sdk-go/aws"              //nolint:staticcheck // Using v1 SDK, migration to v2 planned
-	"github.com/aws/aws-sdk-go/aws/credentials"  //nolint:staticcheck // Using v1 SDK, migration to v2 planned
-	"github.com/aws/aws-sdk-go/aws/session"      //nolint:staticcheck // Using v1 SDK, migration to v2 planned
-	awss3 "github.com/aws/aws-sdk-go/service/s3" //nolint:staticcheck // Using v1 SDK, migration to v2 planned
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/middleware"
 )
 
 // partRecord is what an UploadPart request looked like on the wire.
@@ -92,20 +92,17 @@ func newPartServer(t *testing.T, tls bool) *partServer {
 // pipeline as against the service.
 func signingS3(t *testing.T, srv *partServer) *S3 {
 	t.Helper()
-	cfg := aws.NewConfig().
-		WithRegion("us-east-1").
-		WithEndpoint(srv.URL).
-		WithS3ForcePathStyle(true).
-		WithMaxRetries(0).
-		WithCredentials(credentials.NewStaticCredentials("AKIDEXAMPLE", "example-secret-access-key", ""))
+	opts := s3.Options{
+		Region:           "us-east-1",
+		BaseEndpoint:     aws.String(srv.URL),
+		UsePathStyle:     true,
+		RetryMaxAttempts: 1,
+		Credentials:      credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "example-secret-access-key", ""),
+	}
 	if strings.HasPrefix(srv.URL, "https://") {
-		cfg = cfg.WithHTTPClient(srv.Client())
+		opts.HTTPClient = srv.Client()
 	}
-	sess, err := session.NewSession(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &S3{svc: awss3.New(sess), bucket: "bucket-one"}
+	return &S3{svc: s3.New(opts), bucket: "bucket-one"}
 }
 
 func sha256Hex(b []byte) string {
@@ -267,5 +264,38 @@ func TestS3_UploadPart_StreamedBodyRefusedOverPlainHTTP(t *testing.T) {
 	}
 	if n := len(srv.requests()); n != 0 {
 		t.Errorf("%d requests reached the server", n)
+	}
+}
+
+func TestSignedPayload_UnexpectedRequestType(t *testing.T) {
+	opts := s3.Options{}
+	signedPayload(&opts)
+
+	stack := middleware.NewStack("test", func() interface{} { return "not an HTTP request" })
+	resolve := middleware.FinalizeMiddlewareFunc(endpointStep,
+		func(ctx context.Context, in middleware.FinalizeInput, next middleware.FinalizeHandler) (middleware.FinalizeOutput, middleware.Metadata, error) {
+			return next.HandleFinalize(ctx, in)
+		})
+	if err := stack.Finalize.Add(resolve, middleware.After); err != nil {
+		t.Fatalf("add the endpoint step: %v", err)
+	}
+	for _, option := range opts.APIOptions {
+		if err := option(stack); err != nil {
+			t.Fatalf("apply the option: %v", err)
+		}
+	}
+	sent := false
+	handler := middleware.DecorateHandler(middleware.HandlerFunc(
+		func(context.Context, interface{}) (interface{}, middleware.Metadata, error) {
+			sent = true
+			return nil, middleware.Metadata{}, nil
+		}), stack)
+
+	_, _, err := handler.Handle(context.Background(), struct{}{})
+	if !errors.Is(err, errUnexpectedRequest) {
+		t.Fatalf("err = %v, want errUnexpectedRequest", err)
+	}
+	if sent {
+		t.Fatal("the request was sent")
 	}
 }
