@@ -321,7 +321,7 @@ func (ru *run) run(pol Policy) error {
 	ru.account(live, livePacks, removed)
 	read := len(ru.entries)
 	ru.entries = slices.DeleteFunc(ru.entries, func(e repo.Entry) bool {
-		return !ru.stored[e.Pack] && !live[e.Chunk] && expired(e.Pack)
+		return ru.missing(e.Pack) && !live[e.Chunk] && expired(e.Pack)
 	})
 	ru.rep.Dropped = read - len(ru.entries)
 
