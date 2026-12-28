@@ -411,6 +411,9 @@ func TestRecordChangePartialNameDurable(t *testing.T) {
 	setSyncDir(t, func(dir string) error {
 		synced++
 		assert.Equal(t, filepath.Dir(cl.filePath), dir)
+		if synced == 3 { // the line has moved, and this sync is for the log itself
+			return nil
+		}
 		assertContent(t, path, content)
 		assertContent(t, path+".partial", cutLine+"\n")
 		return result
@@ -424,7 +427,7 @@ func TestRecordChangePartialNameDurable(t *testing.T) {
 
 	result = nil
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
-	assert.Equal(t, 2, synced)
+	assert.Equal(t, 3, synced)
 	assertContent(t, path+".partial", cutLine+"\n")
 	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
 }
