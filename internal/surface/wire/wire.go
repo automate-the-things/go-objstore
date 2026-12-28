@@ -25,6 +25,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -200,7 +201,7 @@ func parse(text string) (map[string]any, error) {
 
 // plain turns a value into the maps, lists and scalars of its JSON form.
 func plain(value any) (any, error) {
-	data, err := json.Marshal(value)
+	data, err := json.Marshal(exact(value))
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +210,30 @@ func plain(value any) (any, error) {
 	var document any
 	err = decoder.Decode(&document)
 	return document, err
+}
+
+// exact replaces each string that is no UTF-8 text by its bytes in base64. JSON
+// writes the same character for all such bytes, which would hide a change.
+func exact(value any) any {
+	switch value := value.(type) {
+	case string:
+		if !utf8.ValidString(value) {
+			return map[string]any{"base64": []byte(value)}
+		}
+	case map[string]any:
+		members := maps.Clone(value)
+		for name, member := range members {
+			members[name] = exact(member)
+		}
+		return members
+	case []any:
+		elements := slices.Clone(value)
+		for i, element := range elements {
+			elements[i] = exact(element)
+		}
+		return elements
+	}
+	return value
 }
 
 // walk visits a value and everything in it, in a fixed order. The elements of a
