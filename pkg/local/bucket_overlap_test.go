@@ -44,9 +44,20 @@ func overlapFixture(t *testing.T) string {
 	return base
 }
 
+// configureStore opens a store with buckets.
+func configureStore(l *Local, settings map[string]string) error {
+	return l.Configure(settings, noCreds)
+}
+
+// newBucketManager opens the buckets without the store.
+func newBucketManager(_ *Local, settings map[string]string) error {
+	_, err := NewBuckets(settings)
+	return err
+}
+
 // TestConfigure_RefusesOverlapWithBuckets: the store's directory and a bucket
-// never hold each other's files, however the settings spell the directories.
-// A refused call creates nothing.
+// never hold each other's files, however the settings spell the directories,
+// in a store and in a bucket manager of its own. A refused call creates nothing.
 func TestConfigure_RefusesOverlapWithBuckets(t *testing.T) {
 	for name, dirs := range map[string]struct{ path, bucketRoot string }{
 		"same":                           {"real", "real"},
@@ -62,18 +73,26 @@ func TestConfigure_RefusesOverlapWithBuckets(t *testing.T) {
 		"path below a bucket, new":       {"new/bucket/store", "new"},
 		"path below a bucket, by a link": {"inner/store", "real"},
 	} {
-		for form, prefix := range map[string]string{"relative": "", "absolute": "absolute"} {
+		for form, tt := range map[string]struct {
+			absolute bool
+			open     func(l *Local, settings map[string]string) error
+		}{
+			"relative":             {false, configureStore},
+			"absolute":             {true, configureStore},
+			"NewBuckets, relative": {false, newBucketManager},
+			"NewBuckets, absolute": {true, newBucketManager},
+		} {
 			t.Run(name+"/"+form, func(t *testing.T) {
 				base := overlapFixture(t)
 				path, bucketRoot := dirs.path, dirs.bucketRoot
-				if prefix != "" {
+				if tt.absolute {
 					path, bucketRoot = base+"/"+path, base+"/"+bucketRoot
 				}
 				l := new(Local)
-				err := l.Configure(map[string]string{"path": path, settingBucketRoot: bucketRoot}, noCreds)
+				err := tt.open(l, map[string]string{"path": path, settingBucketRoot: bucketRoot})
 				t.Cleanup(l.Close)
 				if !errors.Is(err, common.ErrInvalidArgument) {
-					t.Fatalf("Configure = %v, want ErrInvalidArgument", err)
+					t.Fatalf("opening = %v, want ErrInvalidArgument", err)
 				}
 				for _, setting := range []string{"path", settingBucketRoot} {
 					if !strings.Contains(err.Error(), setting) {
@@ -100,21 +119,26 @@ func TestConfigure_AcceptsBucketsApart(t *testing.T) {
 		"path in upper case":         {"real/BUCKET", "real"},
 		"link in the store, outside": {"real/bucket", "link/buckets"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			overlapFixture(t)
-			l := new(Local)
-			err := l.Configure(map[string]string{"path": dirs.path, settingBucketRoot: dirs.bucketRoot}, noCreds)
-			t.Cleanup(l.Close)
-			if name == "path in upper case" && sameDir("real/BUCKET", "real/bucket") {
-				if !errors.Is(err, common.ErrInvalidArgument) {
-					t.Fatalf("Configure = %v, want ErrInvalidArgument where case is ignored", err)
+		for form, open := range map[string]func(l *Local, settings map[string]string) error{
+			"Configure":  configureStore,
+			"NewBuckets": newBucketManager,
+		} {
+			t.Run(name+"/"+form, func(t *testing.T) {
+				overlapFixture(t)
+				l := new(Local)
+				err := open(l, map[string]string{"path": dirs.path, settingBucketRoot: dirs.bucketRoot})
+				t.Cleanup(l.Close)
+				if name == "path in upper case" && sameDir("real/BUCKET", "real/bucket") {
+					if !errors.Is(err, common.ErrInvalidArgument) {
+						t.Fatalf("opening = %v, want ErrInvalidArgument where case is ignored", err)
+					}
+					return
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Configure = %v", err)
-			}
-		})
+				if err != nil {
+					t.Fatalf("opening = %v", err)
+				}
+			})
+		}
 	}
 }
 
