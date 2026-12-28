@@ -446,6 +446,51 @@ func TestSegmentsWithoutPolicies(t *testing.T) {
 	})
 }
 
+// While the list of policies is empty, an acknowledgement moves no event to a backup,
+// neither from the full log nor from a segment: a policy that is added later finds
+// every event, also after the log is opened again.
+func TestMarkProcessedWithoutPolicies(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		open := func() *JSONLChangeLog {
+			cl, err := newJSONLChangeLog(path, 1, closeIdle)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			return cl
+		}
+		cl := open()
+		require.NoError(t, cl.SetPolicies([]string{"retired"}))
+		recordKeys(t, cl, "a")
+		require.NoError(t, cl.SetPolicies(nil))
+
+		require.NoError(t, cl.MarkProcessed("a", "retired"))
+		assert.Empty(t, backupsOf(t, path), "the full log")
+		assert.FileExists(t, cl.segmentPath(1))
+		assert.Equal(t, []string{"a"}, pendingKeys(t, cl, "added"))
+
+		recordKeys(t, cl, "b", "c")
+		for _, key := range []string{"a", "b", "c"} {
+			require.NoError(t, cl.MarkProcessed(key, "retired"))
+		}
+		assert.Empty(t, backupsOf(t, path), "the segments")
+		assert.Empty(t, pendingKeys(t, cl, "retired"))
+		assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "added"))
+		require.NoError(t, cl.Close())
+
+		cl = open()
+		assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "added"))
+		require.NoError(t, cl.SetPolicies([]string{"added"}))
+		assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "added"))
+		for _, key := range []string{"a", "b", "c"} {
+			require.NoError(t, cl.MarkProcessed(key, "added"))
+		}
+		segments, err := cl.segments()
+		require.NoError(t, err)
+		assert.Empty(t, segments)
+		assert.Len(t, backupsOf(t, path), 3)
+	})
+}
+
 // SetPolicies moves what its policies have processed already.
 func TestSetPoliciesRetiresSegments(t *testing.T) {
 	cl, path := openLogWith(t, "", 1)
