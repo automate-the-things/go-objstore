@@ -146,33 +146,50 @@ func (h policyHolder) WhileHeld(ctx context.Context, want []lifecycle.Held, act 
 	return true, nil
 }
 
+// equalPolicy returns the policy held now that is equal to policy, and an empty
+// one when there is none. never is true when no policy was ever added here.
+func (h policyHolder) equalPolicy(ctx context.Context, policy *common.LifecyclePolicy) (equal lifecycle.Held, never bool, err error) {
+	if err := policyrev.Poll(ctx, h.lm.mutex.TryRLock); err != nil {
+		return lifecycle.Held{}, false, err
+	}
+	defer h.lm.mutex.RUnlock()
+	for _, held := range h.held() {
+		if lifecycle.SameRule(&held.Policy, policy) {
+			return held, false, nil
+		}
+	}
+	return lifecycle.Held{}, h.lm.adds == 0, nil
+}
+
 // whileAuthorized calls remove, which removes an object. When ctx names the
 // policy a lifecycle pass acts for, it does so only if the store still holds
 // that policy, and a policy change waits until remove is done. Otherwise it
 // returns lifecycle.ErrPolicyChanged, or an error that wraps
 // lifecycle.ErrPolicyUnread when ctx ended in the wait for the policies.
+//
+// A pass over a wrapper that hides the revisions names a policy without one. It
+// stands for the equal policy held now. A store no policy was ever added to had
+// none to withdraw: the policy is one the wrapper keeps itself.
 func (m *Memory) whileAuthorized(ctx context.Context, remove func() error) error {
 	policy := lifecycle.AuthorizedBy(ctx)
 	if policy == nil {
 		return remove()
 	}
-	holder := m.revisionHolder()
-	if holder == nil {
+	manager, ok := m.lifecycleManager.(*LifecycleManager)
+	if !ok {
 		return lifecycle.ErrPolicyChanged
 	}
+	holder := policyHolder{manager}
 	want := *policy
 	if want.Revision == "" {
-		// A pass over a wrapper that hides the revisions names a policy
-		// without one. It stands for the equal policy held now.
-		policies, err := holder.Held(ctx)
-		if err != nil {
+		equal, never, err := holder.equalPolicy(ctx, &want.Policy)
+		switch {
+		case err != nil:
 			return fmt.Errorf("%w: %w", lifecycle.ErrPolicyUnread, err)
+		case never:
+			return remove()
 		}
-		for i := range policies {
-			if lifecycle.SameRule(&policies[i].Policy, &want.Policy) {
-				want = policies[i]
-			}
-		}
+		want = equal
 	}
 	var removed error
 	held, err := holder.WhileHeld(ctx, []lifecycle.Held{want}, func() { removed = remove() })
