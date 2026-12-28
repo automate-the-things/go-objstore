@@ -289,10 +289,18 @@ func (cl *JSONLChangeLog) syncNames() error {
 	if cl.dirSynced {
 		return nil
 	}
+	if err := cl.syncLogDir(); err != nil {
+		return err
+	}
+	cl.dirSynced = true
+	return nil
+}
+
+// syncLogDir makes the names of all files of the log durable.
+func (cl *JSONLChangeLog) syncLogDir() error {
 	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
 		return fmt.Errorf("failed to sync the directory of the change log: %w", err)
 	}
-	cl.dirSynced = true
 	return nil
 }
 
@@ -956,7 +964,8 @@ func sameChange(a, b ChangeEvent) bool {
 // last, or all of them when last is nil. Then it rotates the log when that is due.
 // Each new file is written line by line beside the old one. They replace the old ones
 // only when all of them were written and last was found in its line. After any error
-// before that the log is as it was. The oldest file is replaced first, so an error in
+// before that the log is as it was. The oldest file is replaced first, and its new
+// name is on disk before the next one is replaced. So an error or a power loss in
 // between leaves only later events pending, which the policy then processes again.
 func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) error {
 	if err := checkPolicyID(policyID); err != nil {
@@ -977,6 +986,13 @@ func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) e
 	}()
 	if err != nil {
 		return err
+	}
+	if len(segments) > 0 {
+		// An earlier call, also one of another process, can have marked a segment and
+		// then failed to sync its name. That mark has to be durable before a newer one.
+		if err := cl.syncLogDir(); err != nil {
+			return err
+		}
 	}
 	for _, rewrite := range rewrites {
 		tmpName := rewrite.tmpName
@@ -1281,10 +1297,7 @@ func (cl *JSONLChangeLog) retireSegment(segment int) error {
 	if err := renameLog(cl.segmentPath(segment), backupPath); err != nil {
 		return fmt.Errorf("failed to rename a segment of the change log: %w", err)
 	}
-	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
-		return fmt.Errorf("failed to sync the directory of the change log: %w", err)
-	}
-	return nil
+	return cl.syncLogDir()
 }
 
 // SetPolicies names the policies that need the events of the log, in the file
@@ -1393,10 +1406,15 @@ func checkPolicies(policies []string) error {
 // called with the log locked). It does not begin a list: with this policy alone the
 // list would lack the others, and the rotation would not wait for them. After an
 // error the policy is not registered, also when its id is already in the file.
+// In each case the directory is synced: an acknowledgement that failed to do so has
+// marked its events, and the sync must not take them for settled before that is durable.
 func (cl *JSONLChangeLog) enrollPolicy(policyID string) error {
 	policies, err := cl.readPolicies()
 	if errors.Is(err, os.ErrNotExist) {
-		return checkPolicies([]string{policyID})
+		if err := checkPolicies([]string{policyID}); err != nil {
+			return err
+		}
+		return cl.syncLogDir()
 	}
 	if err != nil {
 		return err
@@ -1554,9 +1572,10 @@ func (cl *JSONLChangeLog) freeBackupPath() (string, error) {
 }
 
 // replaceLog puts a file from createTemp in the place of the log file atomically
-// (must be called with the log locked), then opens it for appending. A crash before
-// the rename leaves the original file intact, and so does an error of the rename,
-// which also removes the temp file.
+// (must be called with the log locked), then opens it for appending and syncs its
+// name. A crash before the rename leaves the original file intact, and so does an
+// error of the rename, which also removes the temp file. After an error of the sync
+// the new file is in place, but a power loss can bring the original one back.
 func (cl *JSONLChangeLog) replaceLog(tmpName string) error {
 	// Atomic replace. The log file is closed first, because Windows does not
 	// rename a file over an open one. On failure it stays closed and the next
@@ -1566,7 +1585,10 @@ func (cl *JSONLChangeLog) replaceLog(tmpName string) error {
 		_ = os.Remove(tmpName)
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
-	return cl.ensureFile()
+	if err := cl.ensureFile(); err != nil {
+		return err
+	}
+	return cl.syncNames()
 }
 
 // replaceSegment is replaceLog for a segment, which is not open. It keeps what is now
@@ -1577,7 +1599,7 @@ func (cl *JSONLChangeLog) replaceSegment(segment int, tmpName string, done proce
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
 	cl.rememberSegment(segment, done)
-	return nil
+	return cl.syncLogDir()
 }
 
 // tempBufferSize is how much createTemp collects before it writes to the file.
