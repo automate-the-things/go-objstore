@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -41,6 +42,15 @@ const (
 	// goAPITags turns on every storage backend.
 	goAPITags = "local,awss3,gcpstorage,azureblob,glacier,azurearchive"
 
+	// buildNoTags is the build that a caller gets who names no build tag, and
+	// buildAll the one with goAPITags.
+	buildNoTags = "no-tags"
+	buildAll    = "all-backends"
+
+	// maxLoads is how many builds are loaded at a time. Each one can need the
+	// packages of every cloud provider in memory.
+	maxLoads = 8
+
 	// maxLoadErrors is how many errors of a failed load are reported.
 	maxLoadErrors = 10
 )
@@ -51,37 +61,77 @@ var goModules = []string{".", "api/sdks/go", "backup"}
 // releaseTargets are the platforms that release.yml builds for, as GOOS/GOARCH.
 var releaseTargets = []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64", "windows/amd64"}
 
+// goAPIBuilds are the builds whose API is listed: without a build tag, with the
+// tag of one backend, and with all of them. So a symbol that moves to a file
+// with a build tag is lost from a build that had it.
+var goAPIBuilds = slices.Concat([]string{buildNoTags}, strings.Split(goAPITags, ","), []string{buildAll})
+
+// target is what the packages are loaded for.
+type target struct {
+	platform string // GOOS/GOARCH
+	build    string // one of goAPIBuilds
+}
+
+// targetsOf returns every build on every platform.
+func targetsOf(platforms, builds []string) []target {
+	var targets []target
+	for _, platform := range platforms {
+		for _, build := range builds {
+			targets = append(targets, target{platform, build})
+		}
+	}
+	return targets
+}
+
+// tags returns the build tags of the target.
+func (t target) tags() string {
+	switch t.build {
+	case buildNoTags:
+		return ""
+	case buildAll:
+		return goAPITags
+	default:
+		return t.build
+	}
+}
+
 // GoAPI returns the exported Go API of the modules under root, one sorted
 // line per package, symbol, field and method. A line that not every release
-// target has ends with the targets that have it; see markTargets. A value equal
-// to version is written as VERSION, so a release changes no line.
+// target has in every build ends with those that have it; see markTargets. A
+// value equal to version is written as VERSION, so a release changes no line.
 //
-// The packages are type-checked from source for each release target without
-// cgo, so the list is the same on every machine. A dependency that is not in
+// The packages are type-checked from source for each release target and build
+// without cgo, so the list is the same on every machine. A dependency that is not in
 // the module cache is downloaded as in any build, and go.sum fixes its content.
 func GoAPI(root, version string) ([]string, error) {
-	files := &parsedFiles{fset: token.NewFileSet(), byName: map[string]func() (*ast.File, error){}}
-	lists := make([][]string, len(releaseTargets))
-	errs := make([]error, len(releaseTargets))
+	files := newParsedFiles()
+	targets := targetsOf(releaseTargets, goAPIBuilds)
+	lists := make([][]string, len(targets))
+	errs := make([]error, len(targets))
 	var wg sync.WaitGroup
-	for i, target := range releaseTargets {
-		wg.Go(func() { lists[i], errs[i] = targetAPI(root, version, target, files) })
+	slots := make(chan struct{}, maxLoads)
+	for i, t := range targets {
+		wg.Go(func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			lists[i], errs[i] = targetAPI(root, version, t, files)
+		})
 	}
 	wg.Wait()
 	for i, err := range errs {
 		if err != nil {
 			// An error of a file that every target has is the same in all.
-			return nil, fmt.Errorf("%s: %w", releaseTargets[i], err)
+			return nil, fmt.Errorf("%s with %s: %w", targets[i].platform, targets[i].build, err)
 		}
 	}
-	return markTargets(releaseTargets, lists), nil
+	return markTargets(targets, lists), nil
 }
 
-// targetAPI returns the exported Go API for one release target.
-func targetAPI(root, version, target string, files *parsedFiles) ([]string, error) {
+// targetAPI returns the exported Go API for one target.
+func targetAPI(root, version string, t target, files *parsedFiles) ([]string, error) {
 	s := newSnapshot(version)
 	for _, module := range goModules {
-		pkgs, err := loadPackages(filepath.Join(root, module), target, files)
+		pkgs, err := loadPackages(filepath.Join(root, module), t, files)
 		if err != nil {
 			return nil, err
 		}
@@ -116,28 +166,30 @@ func GoAPIGuard(root string) (Guard, error) {
 	return g, nil
 }
 
-// loadPackages loads the packages of the module in dir for one release target,
+// loadPackages loads the packages of the module in dir for one target,
 // with the go.mod of the module alone. A workspace of the modules has a larger
 // module graph than any of them, so it needs modules that "go mod download" in
 // each of them does not fetch.
-func loadPackages(dir, target string, files *parsedFiles) ([]*packages.Package, error) {
+func loadPackages(dir string, t target, files *parsedFiles) ([]*packages.Package, error) {
 	// Without its go.mod, the directory would count as a part of the module
 	// above it.
 	if _, err := os.Stat(filepath.Join(dir, "go.mod")); err != nil {
 		return nil, err
 	}
-	goos, goarch, _ := strings.Cut(target, "/")
+	goos, goarch, _ := strings.Cut(t.platform, "/")
 	pkgs, err := packages.Load(&packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
-			packages.NeedDeps | packages.NeedTypes | packages.NeedTypesSizes,
+			packages.NeedDeps | packages.NeedModule,
 		Dir: dir,
 		Env: append(os.Environ(), "GOOS="+goos, "GOARCH="+goarch, "CGO_ENABLED=0", "GOWORK=off",
 			"GOPACKAGESDRIVER=off"),
-		BuildFlags: []string{"-mod=readonly", "-tags=" + goAPITags},
-		Fset:       files.fset,
-		ParseFile:  files.parse,
+		BuildFlags: []string{"-mod=readonly", "-tags=" + t.tags()},
 	}, "./...")
 	if err == nil {
+		err = loadErrors(pkgs)
+	}
+	if err == nil {
+		files.check(t.platform, pkgs)
 		err = loadErrors(pkgs)
 	}
 	if err != nil {
@@ -146,29 +198,128 @@ func loadPackages(dir, target string, files *parsedFiles) ([]*packages.Package, 
 	return pkgs, nil
 }
 
-// parsedFiles holds each source file once for all targets and modules, which
-// share most of them. The type checker only reads a parsed file.
+// parsedFiles holds each source file and each type-checked package once for all
+// targets and modules, which share most of them. Nothing changes them later.
 type parsedFiles struct {
 	fset *token.FileSet
 
-	mu     sync.Mutex // guards byName, and is not held while a file is parsed
-	byName map[string]func() (*ast.File, error)
+	mu       sync.Mutex // guards the maps, and is not held while a function in them runs
+	byName   map[string]func() (*ast.File, error)
+	packages map[string]func() checkedPackage
 }
 
-func (p *parsedFiles) parse(_ *token.FileSet, name string, src []byte) (*ast.File, error) {
-	return p.parseOnce(name, src)()
+func newParsedFiles() *parsedFiles {
+	return &parsedFiles{
+		fset:     token.NewFileSet(),
+		byName:   map[string]func() (*ast.File, error){},
+		packages: map[string]func() checkedPackage{},
+	}
 }
+
+// checkedPackage is the result of the type checker for one package.
+type checkedPackage struct {
+	types       *types.Package
+	otherErrors []packages.Error
+	typeErrors  []types.Error
+}
+
+// check sets the types and the errors of the packages and their dependencies.
+// Two builds share a package when it has the same files and dependencies in
+// both: a build tag of this repository changes few packages.
+func (p *parsedFiles) check(platform string, pkgs []*packages.Package) {
+	_, goarch, _ := strings.Cut(platform, "/")
+	sizes := types.SizesFor("gc", goarch)
+	keys := map[*packages.Package]string{}
+	// The dependencies come first.
+	packages.Visit(pkgs, nil, func(pkg *packages.Package) {
+		parts := []string{platform, pkg.PkgPath, goVersion(pkg)}
+		parts = append(parts, pkg.CompiledGoFiles...)
+		for _, name := range slices.Sorted(maps.Keys(pkg.Imports)) {
+			parts = append(parts, name, keys[pkg.Imports[name]])
+		}
+		sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+		keys[pkg] = string(sum[:])
+		checked := p.checkOnce(keys[pkg], pkg, sizes)()
+		pkg.Types, pkg.TypeErrors = checked.types, checked.typeErrors
+		pkg.Errors = append(pkg.Errors, checked.otherErrors...)
+	})
+}
+
+// goVersion returns the language version of the package. It is empty for the
+// standard library, which has that of the toolchain.
+func goVersion(pkg *packages.Package) string {
+	if pkg.Module == nil || pkg.Module.GoVersion == "" {
+		return ""
+	}
+	return "go" + pkg.Module.GoVersion
+}
+
+// checkOnce returns the function that type-checks the package on its first call
+// and returns the same result on each later one.
+func (p *parsedFiles) checkOnce(key string, pkg *packages.Package, sizes types.Sizes) func() checkedPackage {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	check, ok := p.packages[key]
+	if !ok {
+		check = sync.OnceValue(func() checkedPackage { return p.checkPackage(pkg, sizes) })
+		p.packages[key] = check
+	}
+	return check
+}
+
+func (p *parsedFiles) checkPackage(pkg *packages.Package, sizes types.Sizes) checkedPackage {
+	if pkg.PkgPath == "unsafe" {
+		return checkedPackage{types: types.Unsafe}
+	}
+	var checked checkedPackage
+	var syntax []*ast.File
+	for _, name := range pkg.CompiledGoFiles {
+		file, err := p.parseOnce(name)()
+		if err != nil {
+			checked.otherErrors = append(checked.otherErrors, packages.Error{Msg: err.Error(), Kind: packages.ParseError})
+			continue
+		}
+		syntax = append(syntax, file)
+	}
+	config := &types.Config{
+		GoVersion: goVersion(pkg),
+		Sizes:     sizes,
+		Importer: importerFunc(func(name string) (*types.Package, error) {
+			if name == "unsafe" {
+				return types.Unsafe, nil
+			}
+			if dependency := pkg.Imports[name]; dependency != nil && dependency.Types != nil {
+				return dependency.Types, nil
+			}
+			return nil, fmt.Errorf("%s: %w", name, errNoPackages)
+		}),
+		Error: func(err error) {
+			if e, ok := errors.AsType[types.Error](err); ok {
+				checked.typeErrors = append(checked.typeErrors, e)
+			}
+		},
+	}
+	checked.types = types.NewPackage(pkg.PkgPath, pkg.Name)
+	// The function above gets each error of a type.
+	err := types.NewChecker(config, p.fset, checked.types, nil).Files(syntax)
+	if err != nil && len(checked.typeErrors) == 0 {
+		checked.otherErrors = append(checked.otherErrors, packages.Error{Msg: err.Error(), Kind: packages.UnknownError})
+	}
+	return checked
+}
+
+type importerFunc func(name string) (*types.Package, error)
+
+func (f importerFunc) Import(name string) (*types.Package, error) { return f(name) }
 
 // parseOnce returns the function that parses the file on its first call and
 // returns the same result on each later one.
-func (p *parsedFiles) parseOnce(name string, src []byte) func() (*ast.File, error) {
+func (p *parsedFiles) parseOnce(name string) func() (*ast.File, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	parse, ok := p.byName[name]
 	if !ok {
-		parse = sync.OnceValues(func() (*ast.File, error) {
-			return parseDeclarations(p.fset, name, src)
-		})
+		parse = sync.OnceValues(func() (*ast.File, error) { return parseDeclarations(p.fset, name) })
 		p.byName[name] = parse
 	}
 	return parse
@@ -176,8 +327,8 @@ func (p *parsedFiles) parseOnce(name string, src []byte) func() (*ast.File, erro
 
 // parseDeclarations parses a file without its function bodies, which are no
 // part of an API and take most of the type checker's time.
-func parseDeclarations(fset *token.FileSet, name string, src []byte) (*ast.File, error) {
-	file, err := parser.ParseFile(fset, name, src, parser.SkipObjectResolution)
+func parseDeclarations(fset *token.FileSet, name string) (*ast.File, error) {
+	file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}

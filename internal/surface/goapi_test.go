@@ -405,6 +405,65 @@ func TestGoAPIOneTarget(t *testing.T) {
 	}
 }
 
+// TestGoAPIOneBuild moves an exported function between files with and without a
+// build tag. Every backend together has it before and after.
+func TestGoAPIOneBuild(t *testing.T) {
+	t.Parallel()
+	const (
+		open     = modulePath + ".Open func()"
+		untagged = "package p\n\nfunc Open() {}\n"
+		s3       = "//go:build awss3\n\n" + untagged
+		both     = "//go:build awss3 && glacier\n\n" + untagged
+		notWin   = "//go:build awss3 || !windows\n\n" + untagged
+	)
+	for _, tc := range []struct {
+		name, old, current string
+		want               LineDiff
+	}{
+		{"untagged to one backend", untagged, s3, LineDiff{Removed: []string{
+			open + " // with no-tags, local, gcpstorage, azureblob, glacier, azurearchive",
+		}}},
+		{"one backend to two", s3, both, LineDiff{Removed: []string{open + " // with awss3"}}},
+		{"untagged to one backend on Windows", untagged, notWin, LineDiff{Removed: []string{
+			open + " // windows/amd64 with no-tags, local, gcpstorage, azureblob, glacier, azurearchive",
+		}}},
+		{"one backend to untagged", s3, untagged, LineDiff{Added: []string{
+			open + " // with no-tags, local, gcpstorage, azureblob, glacier, azurearchive",
+		}}},
+		{"one backend to more on some platforms", s3, notWin, LineDiff{Added: []string{
+			open + " // darwin/amd64, darwin/arm64, linux/amd64, linux/arm64" +
+				" with no-tags, local, gcpstorage, azureblob, glacier, azurearchive",
+		}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			writeModules(t, root, "go 1.27.0\n", "package p\n")
+			writeFile(t, filepath.Join(root, versionFile), "0.1.0-alpha\n")
+			guard := func(src string) Guard {
+				t.Helper()
+				writeFile(t, filepath.Join(root, "open.go"), src)
+				g, err := GoAPIGuard(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return g
+			}
+			before, after := guard(tc.old), guard(tc.current)
+			d, err := after.Compare(before.Current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(d, tc.want) {
+				t.Errorf("got:\n%swant:\n%s", d, tc.want)
+			}
+			if d, err := after.Compare(after.Current); err != nil || !d.Empty() {
+				t.Errorf("the guard differs from its own baseline: %v\n%s", err, d)
+			}
+		})
+	}
+}
+
 // TestReleaseTargets keeps the targets of the guard equal to those that the
 // release workflow builds the commands for.
 func TestReleaseTargets(t *testing.T) {
