@@ -592,6 +592,45 @@ func (fx *fixture) wrongSizes(t *testing.T, delta func(i, n int) int) {
 // TestWrongPlainSize gives Restore an index with wrong plain sizes, which a
 // lookup prefers to the good one. Restore takes the sizes from the copies that
 // open, and reads a pack at most once more for each index that names it.
+// TestSettleOnce settles the size of a chunk that the files use many times and
+// whose two copies agree. It asks the index for the copies once: each time costs
+// an allocation.
+func TestSettleOnce(t *testing.T) {
+	ctx := context.Background()
+	fx := newFixture(t)
+	ids, err := fx.r.ListIndexes(ctx)
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("ListIndexes = %v, %v", ids, err)
+	}
+	entries, err := fx.r.ReadIndex(ctx, ids[0])
+	if err != nil {
+		t.Fatalf("ReadIndex: %v", err)
+	}
+	again := entries[0]
+	again.Pack = seal.ID{1}
+	if _, err := fx.r.WriteIndex(ctx, []repo.Entry{again}); err != nil {
+		t.Fatalf("WriteIndex: %v", err)
+	}
+	ix, err := fx.r.LoadIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	if n := len(ix.Copies(again.Chunk)); n != 2 {
+		t.Fatalf("the index has %d copies, want 2", n)
+	}
+	const uses = 1000
+	n := &repo.Node{Chunks: slices.Repeat([]seal.ID{again.Chunk}, uses)}
+	allocs := testing.AllocsPerRun(5, func() {
+		w := &writer{ctx: ctx, r: fx.r, plan: &plan{files: []*repo.Node{n}}, ix: ix, byPack: map[seal.ID][]placement{}}
+		if sized, err := w.settle(); err != nil || len(sized) != 0 {
+			t.Errorf("settle = %v, %v, want no size to settle", sized, err)
+		}
+	})
+	if allocs >= uses/10 {
+		t.Errorf("settle makes %v allocations for %d uses of one chunk", allocs, uses)
+	}
+}
+
 func TestWrongPlainSize(t *testing.T) {
 	ctx := context.Background()
 	for name, delta := range map[string]func(i, n int) int{
