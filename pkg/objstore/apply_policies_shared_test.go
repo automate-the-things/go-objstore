@@ -49,6 +49,7 @@ func initListedHook(t *testing.T, policy common.LifecyclePolicy, listed func(sto
 // TestApplyPolicies_OneCutoff: an object whose retention ends while the pass
 // lists stays, as in the CLI's pass.
 func TestApplyPolicies_OneCutoff(t *testing.T) {
+	needsStoreLock(t)
 	const retention = 2 * time.Second
 	policy := common.LifecyclePolicy{ID: "expire", Retention: retention, Action: "delete"}
 	store := initListedHook(t, policy, func(*local.Local) { time.Sleep(retention + 100*time.Millisecond) })

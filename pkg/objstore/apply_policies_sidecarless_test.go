@@ -105,6 +105,7 @@ func (r *rewritingLister) ListWithOptions(ctx context.Context, opts *common.List
 // modification time, so it archives the unchanged ones, leaves one rewritten
 // after the listing alone, and reports an action that fails.
 func TestApplyPolicies_ArchiveRechecksSidecarlessObjects(t *testing.T) {
+	needsStoreLock(t)
 	dir := t.TempDir()
 	store, ok := local.New().(*local.Local)
 	if !ok {

@@ -65,6 +65,7 @@ func backdate(t *testing.T, dir, key string, md *common.Metadata) {
 // the listing showed (#224). The encryption wrapper passes the condition on to
 // the store it wraps.
 func TestApplyPolicies_SkipsObjectReplacedDuringListing(t *testing.T) {
+	needsStoreLock(t)
 	for _, encrypted := range []bool{false, true} {
 		t.Run(fmt.Sprintf("encrypted=%v", encrypted), func(t *testing.T) {
 			old := applyPoliciesPageSize
