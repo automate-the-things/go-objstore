@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ const (
 
 	// storageClassArchive is the storage class that an archive policy sets.
 	storageClassArchive = "ARCHIVE"
+
+	// day is the unit of the age in a lifecycle rule.
+	day = 24 * time.Hour
 
 	// missingBucketMessage is the message of the service for a call on a
 	// bucket that does not exist, and missingObjectMessage the start of the one
@@ -349,6 +353,9 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 }
 
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
+// GCS counts whole days, so the retention is rounded up to whole days: the rule
+// never acts before the retention has passed. Two retentions that round up to
+// the same day count are one rule.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
@@ -369,14 +376,8 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
-	}
-
 	// Create new lifecycle rule based on action
-	newRule := storage.LifecycleRule{Condition: policyCondition(days, policy.Prefix)}
+	newRule := storage.LifecycleRule{Condition: policyCondition(retentionDays(policy.Retention), policy.Prefix)}
 
 	// Copy the existing rules, without the one that an earlier AddPolicy wrote
 	// for this prefix and age. A rule that covers more, or less, stays.
@@ -470,6 +471,24 @@ func (g *GCS) RemovePolicy(id string) error {
 	return err
 }
 
+// retentionDays returns a retention in whole days, rounded up, and at least one.
+func retentionDays(retention time.Duration) int64 {
+	days := int64(retention / day)
+	if retention%day > 0 {
+		days++
+	}
+	return max(days, 1)
+}
+
+// daysRetention returns the retention of a rule's age. An age that is longer
+// than a time.Duration can hold gives the longest one.
+func daysRetention(days int64) time.Duration {
+	if days > int64(math.MaxInt64/day) {
+		return math.MaxInt64
+	}
+	return time.Duration(days) * day
+}
+
 // policyCondition returns the condition of the rule that AddPolicy writes for a
 // prefix and an age, which is at least one day.
 func policyCondition(days int64, prefix string) storage.LifecycleCondition {
@@ -528,7 +547,7 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 
 		// Extract retention from age condition
 		if rule.Condition.AgeInDays > 0 {
-			policy.Retention = time.Duration(rule.Condition.AgeInDays) * 24 * time.Hour
+			policy.Retention = daysRetention(rule.Condition.AgeInDays)
 		}
 
 		// Determine action
