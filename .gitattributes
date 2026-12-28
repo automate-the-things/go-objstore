@@ -5,3 +5,6 @@ CLAUDE.md export-ignore
 AGENTS.md export-ignore
 .claude/** export-ignore
 .serena/** export-ignore
+
+# A repository that an older backup agent wrote: git keeps every byte.
+backup/pkg/repo/testdata/main-*/** binary
