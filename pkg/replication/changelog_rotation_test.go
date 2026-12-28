@@ -267,6 +267,14 @@ func isBackup(name string) bool {
 	return err == nil && ok
 }
 
+// backupsOf returns the backups of the log.
+func backupsOf(t *testing.T, path string) []string {
+	t.Helper()
+	backups, err := filepath.Glob(path + ".[0-9]*")
+	require.NoError(t, err)
+	return backups
+}
+
 // Test rotate with successful timestamp backup
 func TestRotate_SuccessfulBackup(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -430,7 +438,7 @@ func TestRotate_CloseFailure(t *testing.T) {
 	assert.Contains(t, err.Error(), "close")
 }
 
-// Test RecordChange triggers rotation on max size
+// Test that recorded and processed events trigger a rotation on max size
 func TestRecordChange_TriggersRotation(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
@@ -450,6 +458,7 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 			Size:      int64(i * 100),
 		})
 		require.NoError(t, err)
+		require.NoError(t, cl.MarkProcessed(fmt.Sprintf("key%d", i), "p"))
 	}
 
 	// Check for backup files (rotation occurred)
@@ -1009,10 +1018,8 @@ func TestRecordChange_RotationAtExactSize(t *testing.T) {
 			Timestamp: time.Now(),
 			ETag:      "test",
 		})
-		// Don't fail on rotation errors in this test
-		if err != nil && !filepath.IsAbs(err.Error()) {
-			t.Logf("Error during rotation: %v", err)
-		}
+		require.NoError(t, err)
+		require.NoError(t, cl.MarkProcessed(fmt.Sprintf("k%d", i), "p"))
 	}
 
 	// Verify at least one backup was created

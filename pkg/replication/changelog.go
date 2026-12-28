@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -42,15 +43,40 @@ var errChangeEventIncomplete = errors.New("change event has no key or no operati
 // errChangeEventTooLong refuses an event for the same reason.
 var errChangeEventTooLong = errors.New("change event is too long")
 
+// errPolicyIDInvalid refuses a policy whose marks the log could not read back.
+var errPolicyIDInvalid = errors.New("policy id is not valid UTF-8")
+
+// maxEventSize is how many bytes an event has at most when it is recorded. An
+// object key has at most 1024, so no event comes near it.
+const maxEventSize = 4 << 20
+
+// maxAckSize is how many bytes the policies that process an event later can add
+// to its line. It does not depend on the size of the event, so each event that
+// is accepted can also be acknowledged.
+const maxAckSize = 4 << 20
+
 // maxLineSize is how many bytes a line of the log has at most, without its
-// newline. An object key has at most 1024, so no event comes near it. A longer
-// line is a log that has lost its newlines, and it can be as large as the log,
-// so it is never read into memory as a whole.
-const maxLineSize = 4 << 20
+// newline. A longer line is a log that has lost its newlines, and it can be as
+// large as the log, so it is never read into memory as a whole.
+const maxLineSize = maxEventSize + maxAckSize
 
 // renameLog renames a file of the change log. Tests replace it. It is not a
 // field, because a function would end that change logs can be compared with ==.
 var renameLog = os.Rename
+
+// syncDir makes the names in a directory durable: after a power loss a file that
+// was created before is still found. Tests replace it. Windows cannot sync a
+// directory, so there the file system alone decides when a name is durable.
+var syncDir = func(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
 
 // ChangeEvent represents a single change in the change log.
 type ChangeEvent struct {
@@ -108,7 +134,9 @@ type JSONLChangeLog struct {
 }
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
-// maxSize is the maximum file size before rotation is triggered.
+// A log of maxSize bytes or more is rotated as soon as every policy that has read
+// it has processed all its events. Until then it grows beyond maxSize, because a
+// policy does not look for events in a backup.
 // A relative path is resolved once, here: the change log and the files beside it
 // stay where they are when the process changes its working directory.
 // Where the lock against other processes cannot be taken, the error says so. It
@@ -267,7 +295,8 @@ func (cl *JSONLChangeLog) refreshFile() error {
 
 // RecordChange records a new change event to the log and syncs it to disk.
 // An event without a key or an operation is an error, and so is one that takes
-// more than 4 MiB in the log. Safe for concurrent use.
+// more than 4 MiB in the log. The new event is pending, so the log is not rotated
+// here but when the event is marked as processed. Safe for concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	if event.Key == "" || event.Operation == "" {
 		return errChangeEventIncomplete
@@ -300,7 +329,7 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal event: %w", err)
 	}
-	if len(data) > maxLineSize {
+	if len(data) > maxEventSize {
 		return errChangeEventTooLong
 	}
 
@@ -317,22 +346,6 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	// Sync to disk for durability
 	if err := cl.file.Sync(); err != nil {
 		return fmt.Errorf("failed to sync file: %w", err)
-	}
-
-	// Check if rotation is needed
-	info, err := cl.file.Stat()
-	if err != nil {
-		return fmt.Errorf("failed to stat file: %w", err)
-	}
-
-	if info.Size() >= cl.maxSize {
-		err := cl.rotate()
-		if errors.Is(err, errChangeLogDamaged) {
-			// The event is stored. An error would say that it is not.
-			slog.Warn("The change log is not rotated", "error", err)
-			return nil
-		}
-		return err
 	}
 
 	return nil
@@ -415,8 +428,9 @@ func (cl *JSONLChangeLog) lastLineStart(size int64) (int64, error) {
 }
 
 // appendLine copies a line to the end of a file, adds the newline and syncs the
-// file to disk. When that fails, the file gets its old size back: the caller
-// tries again at the next change, and each try could leave a large part.
+// file and its directory to disk, so the caller can remove the line from where
+// it was. When that fails, the file gets its old size back: the caller tries
+// again at the next change, and each try could leave a large part.
 func appendLine(path string, line io.Reader) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600) // #nosec G304 -- path from configuration
 	if err != nil {
@@ -430,6 +444,11 @@ func appendLine(path string, line io.Reader) error {
 		_, err = file.Write([]byte{'\n'})
 	}
 	err = errors.Join(err, file.Sync(), file.Close())
+	if err == nil {
+		// Also when the file is not new: the directory was not synced if that
+		// failed the last time.
+		err = syncDir(filepath.Dir(path))
+	}
 	if err != nil {
 		return errors.Join(err, os.Truncate(path, info.Size()))
 	}
@@ -441,6 +460,8 @@ func appendLine(path string, line io.Reader) error {
 // without a word. The exception is a last line without a newline, which a
 // crash in the middle of RecordChange leaves: it is logged as a warning.
 // Only the returned events are kept in memory, not the whole log.
+// The first call for a policy adds it to the file <log>.policy. From then on
+// the log is not rotated by its size while the policy has an unprocessed event.
 // Safe for concurrent use.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
 	var events []ChangeEvent
@@ -485,6 +506,10 @@ func (cl *JSONLChangeLog) scanPending(policyID string, use func(event pendingEve
 		return err
 	}
 	defer unlock()
+
+	if err := cl.addPolicy(policyID); err != nil {
+		return err
+	}
 
 	line := 0
 	fragment, err := cl.scanLog(func(event loggedEvent) {
@@ -647,7 +672,8 @@ func setProcessed(line []byte, processed map[string]bool) ([]byte, error) {
 // by the given policy.
 // Safe for concurrent use. It rewrites the entire file and changes nothing but
 // the processed field of the events. A line that cannot be read is an error and
-// leaves the file as it is. A cut-off last line stays in the file.
+// leaves the file as it is. A cut-off last line stays in the file. A log that has
+// reached its maximum size is rotated when no event in it is left to process.
 // Syncer.SyncIncremental does not use it for this change log: it marks only the
 // events that it has read, not one that was recorded in the meantime.
 func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
@@ -670,8 +696,8 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 // acknowledge marks an event from pending as processed by the policy, and with
 // it the earlier events of the same key: the policy has read them too, and this
 // event replaces what they have done to the object. A later event stays pending.
-// When the log was rotated since the event was read, nothing is marked, because
-// its line is now in a backup.
+// When Rotate was called since the event was read, nothing is marked, because its
+// line is now in a backup.
 func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -704,8 +730,12 @@ func sameChange(a, b ChangeEvent) bool {
 }
 
 // markEvents rewrites the log with the events of the key in its first lines
-// marked as processed by the policy (must be called with the log locked).
+// marked as processed by the policy (must be called with the log locked). Then it
+// rotates the log when that is due.
 func (cl *JSONLChangeLog) markEvents(events []loggedEvent, fragment []byte, key, policyID string, lines int) error {
+	if err := cl.addPolicy(policyID); err != nil {
+		return err
+	}
 	var content []byte
 	for i, event := range events {
 		line := event.line
@@ -715,6 +745,7 @@ func (cl *JSONLChangeLog) markEvents(events []loggedEvent, fragment []byte, key,
 				processed = make(map[string]bool)
 			}
 			processed[policyID] = true
+			events[i].Processed = processed
 			marked, err := setProcessed(line, processed)
 			if err != nil {
 				return fmt.Errorf("failed to mark event: %w", err)
@@ -727,11 +758,104 @@ func (cl *JSONLChangeLog) markEvents(events []loggedEvent, fragment []byte, key,
 		content = append(content, line...)
 		content = append(content, '\n')
 	}
-	return cl.replaceFile(append(content, fragment...))
+	content = append(content, fragment...)
+	if err := cl.replaceFile(content); err != nil {
+		return err
+	}
+	if int64(len(content)) < cl.maxSize || len(fragment) > 0 {
+		return nil
+	}
+	if err := cl.rotateProcessed(events); err != nil {
+		// The events are marked. An error would say that they are not.
+		slog.Warn("The change log is not rotated", "error", err)
+	}
+	return nil
 }
 
-// Rotate rotates the log file. A log with a line that cannot be read is not
-// rotated, because the damage would then be out of sight.
+// rotateProcessed rotates the log unless one of its events is still pending for
+// a policy that reads the log (must be called with the log locked).
+func (cl *JSONLChangeLog) rotateProcessed(events []loggedEvent) error {
+	policies, err := cl.readPolicies()
+	if err != nil {
+		return err
+	}
+	for _, event := range events {
+		for _, policyID := range policies {
+			if !event.Processed[policyID] {
+				return nil
+			}
+		}
+	}
+	return cl.rotate()
+}
+
+// policiesPath is the file with the ids of the policies that read the log, as a
+// JSON array. An event does not say which policies wait for it, and a new log
+// after a rotation says nothing about any. The suffix is no longer than that of
+// the other files, so it asks for no shorter name of the log.
+func (cl *JSONLChangeLog) policiesPath() string {
+	return cl.filePath + ".policy"
+}
+
+// readPolicies returns the policies that read the log. The error is
+// os.ErrNotExist when no policy was added yet.
+func (cl *JSONLChangeLog) readPolicies() ([]string, error) {
+	data, err := os.ReadFile(cl.policiesPath())
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the policies of the change log: %w", err)
+	}
+	var policies []string
+	if err := json.Unmarshal(data, &policies); err != nil {
+		return nil, fmt.Errorf("failed to read the policies of the change log: %s: %w", cl.policiesPath(), err)
+	}
+	return policies, nil
+}
+
+// addPolicy adds a policy to those that read the log (must be called with the
+// log locked). The first call also adds each policy that has processed an event
+// of the log, because an earlier version kept no list.
+func (cl *JSONLChangeLog) addPolicy(policyID string) error {
+	if !utf8.ValidString(policyID) { // JSON would store another id
+		return errPolicyIDInvalid
+	}
+	policies, err := cl.readPolicies()
+	if errors.Is(err, os.ErrNotExist) {
+		_, err = cl.scanLog(func(event loggedEvent) {
+			for processedBy := range event.Processed {
+				if !slices.Contains(policies, processedBy) {
+					policies = append(policies, processedBy)
+				}
+			}
+		})
+	}
+	if err != nil {
+		return err
+	}
+	if slices.Contains(policies, policyID) {
+		return nil
+	}
+	data, err := json.Marshal(append(policies, policyID))
+	if err != nil {
+		return fmt.Errorf("failed to store the policies of the change log: %w", err)
+	}
+	tmpName, err := cl.writeTemp(append(data, '\n'))
+	if err != nil {
+		return fmt.Errorf("failed to store the policies of the change log: %w", err)
+	}
+	if err := os.Rename(tmpName, cl.policiesPath()); err != nil {
+		return errors.Join(fmt.Errorf("failed to store the policies of the change log: %w", err), os.Remove(tmpName))
+	}
+	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
+		return fmt.Errorf("failed to store the policies of the change log: %w", err)
+	}
+	return nil
+}
+
+// Rotate moves the whole log to a backup now, whatever its size. Events that a
+// policy has not processed move with it, and no sync looks for them there, so
+// sync first or use it to set the log aside. The rotation by size never moves
+// such an event. A log with a line that cannot be read is not rotated, because
+// the damage would then be out of sight.
 func (cl *JSONLChangeLog) Rotate() error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -820,31 +944,9 @@ func (cl *JSONLChangeLog) freeBackupPath() (string, error) {
 // log file, renames the temp file over it, then reopens it for appending. A crash between write
 // and rename leaves the original file intact.
 func (cl *JSONLChangeLog) replaceFile(content []byte) error {
-	dir := filepath.Dir(cl.filePath)
-	tmp, err := os.CreateTemp(dir, ".changelog-tmp-*")
+	tmpName, err := cl.writeTemp(content)
 	if err != nil {
-		return fmt.Errorf("failed to create temp file: %w", err)
-	}
-	tmpName := tmp.Name()
-
-	// Clean up on any error before rename.
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tmp.Close()
-			_ = os.Remove(tmpName)
-		}
-	}()
-
-	if _, err := tmp.Write(content); err != nil {
-		return fmt.Errorf("failed to write temp file: %w", err)
-	}
-
-	if err := tmp.Sync(); err != nil {
-		return fmt.Errorf("failed to sync temp file: %w", err)
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("failed to close temp file: %w", err)
+		return err
 	}
 
 	// Atomic replace. The log file is closed first, because Windows does not
@@ -852,10 +954,36 @@ func (cl *JSONLChangeLog) replaceFile(content []byte) error {
 	// operation opens it again via ensureFile.
 	cl.closeFile()
 	if err := renameLog(tmpName, cl.filePath); err != nil {
+		_ = os.Remove(tmpName)
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
-	committed = true
 	return cl.ensureFile()
+}
+
+// writeTemp writes content to a new file beside the log, syncs it and returns its
+// name. No file is left behind on an error.
+func (cl *JSONLChangeLog) writeTemp(content []byte) (name string, err error) {
+	tmp, err := os.CreateTemp(filepath.Dir(cl.filePath), ".changelog-tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("failed to create temp file: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	if _, err := tmp.Write(content); err != nil {
+		return "", fmt.Errorf("failed to write temp file: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		return "", fmt.Errorf("failed to sync temp file: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return "", fmt.Errorf("failed to close temp file: %w", err)
+	}
+	return tmp.Name(), nil
 }
 
 // Close closes the change log file. Subsequent operations return
