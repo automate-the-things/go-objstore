@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -148,6 +149,11 @@ func TestSDKChanges(t *testing.T) {
 		},
 		{"ruby", "renamed keyword", "lib/objstore/client.rb", "def list(prefix: nil", "def list(start: nil", "ObjectStore.Client.list.prefix: keyword-parameter"},
 		{"ruby", "removed attribute", "lib/objstore/models.rb", ":content_encoding, ", "", "ObjectStore.Models.Metadata.content_encoding reader"},
+		{"ruby", "file that the entry point no longer loads", "lib/objstore.rb", "require_relative \"objstore/client\"\n", "", "ObjectStore.Client class"},
+		{
+			"ruby", "generated code that the client no longer loads", "lib/objstore/clients/grpc_client.rb",
+			"require_relative \"../proto/objstore_services_pb\"\n", "", "proto.objstore.v1.ObjectStore.Put rpc",
+		},
 		{"ruby", "added method", "lib/objstore/client.rb", "    def close\n", "    def ping\n    end\n\n    def close\n", ""},
 		{"rust", "renamed method", "src/unix_client.rs", "pub fn new(", "pub fn open(", "unix_client.UnixClient.new method"},
 		{"rust", "removed conversion", "src/error.rs", "Io(#[from] std::io::Error)", "Io(std::io::Error)", "error.Error implements From<std::io::Error>"},
@@ -193,7 +199,7 @@ func TestSDKChanges(t *testing.T) {
 
 // sdkEntry holds the file that each reader starts at.
 var sdkEntry = map[string]string{
-	"python": "objstore/a.py", "ruby": "lib/a.rb", "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
+	"python": "objstore/a.py", "ruby": rubyEntry, "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
 }
 
 // TestSDKForms gives each reader one small source.
@@ -382,6 +388,32 @@ func TestPythonTypes(t *testing.T) {
 	}
 }
 
+// TestRubyLoaded lists only the classes in the files that the gem loads.
+func TestRubyLoaded(t *testing.T) {
+	const class = "\nclass %s\nend\n"
+	source := fstest.MapFS{}
+	for file, text := range map[string]string{
+		"lib/objstore.rb":     "require \"json\"\nrequire \"objstore/path\"\nmodule M\n  require_relative \"objstore/one\"\nend\n",
+		"lib/objstore/one.rb": "require_relative 'deep/two.rb'\nclass One\n  def call\n    require_relative \"late\"\n  end\nend\n",
+		// The files load each other.
+		"lib/objstore/deep/two.rb":   "require_relative \"../one\"" + fmt.Sprintf(class, "Two"),
+		"lib/objstore/path.rb":       fmt.Sprintf(class, "Path"),
+		"lib/objstore/late.rb":       fmt.Sprintf(class, "Late"),
+		"lib/objstore/never.rb":      fmt.Sprintf(class, "Never"),
+		"lib/objstore/proto/a_pb.rb": "no file loads it",
+	} {
+		source[file] = &fstest.MapFile{Data: []byte(text)}
+	}
+	lines, err := SDKAPI(source, "ruby")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "M module; One class; One.call method; Path class; Two class"
+	if got := strings.Join(lines, "; "); got != want {
+		t.Errorf("the lines are %q, want %q", got, want)
+	}
+}
+
 // TestPythonExportTargets follows an export of the package to its declaration.
 func TestPythonExportTargets(t *testing.T) {
 	for _, tc := range []struct {
@@ -502,6 +534,8 @@ func TestSDKUnreadable(t *testing.T) {
 		{"ruby", "class A\n    def x\n    end\nend\n", "unknown form"},
 		{"ruby", "class A\n  def x\n  end\n", "has no end"},
 		{"ruby", "A = Struct.new(:x)\n", "unknown form"},
+		{"ruby", "require_relative \"a\"\n", "lib/a.rb"},
+		{"ruby", "autoload :A, \"objstore/a\"\n", "unknown form"},
 		{"ruby", "class A\n  attr_reader(*NAMES)\nend\n", "unknown form"},
 		{"rust", "make_client!(A);\n", "unknown form"},
 		{"rust", "#[cfg(feature = \"x\")]\npub fn a() {}\n", "a condition"},
@@ -544,7 +578,7 @@ func TestSDKStubsUnreadable(t *testing.T) {
 		{"ruby", "lib/objstore/proto/a_services_pb.rb", "self.service_name = 'a.S'\nrpc(:Put, A, B)\n", "does not know the RPC"},
 	} {
 		source := fstest.MapFS{
-			sdkEntry[tc.sdk]: {Data: []byte(map[string]string{"python": "def a():\n    pass\n", "ruby": "class A\nend\n"}[tc.sdk])},
+			sdkEntry[tc.sdk]: {Data: []byte(map[string]string{"python": "def a():\n    pass\n", "ruby": "require_relative \"objstore/proto/" + path.Base(tc.file) + "\"\nclass A\nend\n"}[tc.sdk])},
 			tc.file:          {Data: []byte(tc.source)},
 		}
 		lines, err := SDKAPI(source, tc.sdk)
