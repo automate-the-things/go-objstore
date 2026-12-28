@@ -25,7 +25,7 @@ auth.apply_auth function () -> reqwest::RequestBuilder
 auth.apply_auth.1 required-parameter builder: reqwest::RequestBuilder
 auth.apply_auth.2 required-parameter auth: &AuthConfig
 client module
-client.ObjectStore trait : Send + Sync
+client.ObjectStore trait #[async_trait] : Send + Sync
 client.ObjectStore.delete required-method async (&self) -> Result<DeleteResponse>
 client.ObjectStore.delete.1 required-parameter key: &str
 client.ObjectStore.exists required-method async (&self) -> Result<bool>

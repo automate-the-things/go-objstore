@@ -1409,6 +1409,9 @@ type rustAttributes struct {
 	// from marks a field that thiserror generates a From impl for.
 	from    bool
 	derives []string
+	// asyncTrait holds the attribute async_trait as it is written. It decides
+	// whether the futures of the trait are Send.
+	asyncTrait string
 }
 
 func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
@@ -1416,7 +1419,20 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 	for r.accept("#") {
 		r.accept("!")
 		in := r.inside(r.group("an attribute"))
+		var text strings.Builder
+		for _, t := range in.tokens {
+			text.WriteString(t.text)
+		}
+		written := strings.TrimPrefix(strings.TrimPrefix(text.String(), "::"), "async_trait::")
+		if name, _, _ := strings.Cut(written, "("); name == "async_trait" {
+			a.asyncTrait = "#[" + written + "]"
+			continue
+		}
 		switch in.peek() {
+		case "cfg_attr":
+			if strings.Contains(written, "async_trait") {
+				in.fail("a condition")
+			}
 		case "cfg":
 			in.next()
 			if typeText(in.tokens) != "(test)" {
@@ -1577,6 +1593,9 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	symbol := prefix + name
 	c.types[name] = append(c.types[name], symbol)
 	head := typeText(r.until(true, "{", "(", ";"))
+	if item == "trait" {
+		head = strings.TrimSpace(a.asyncTrait + " " + head)
+	}
 	c.add(symbol, item, head)
 	for _, derive := range a.derives {
 		c.add(symbol, "derives", derive)
