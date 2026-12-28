@@ -269,6 +269,7 @@ type pass struct {
 	processed    int
 	ended        map[string]bool // IDs of the policies that act no more
 	leftOut      []string
+	unverified   []string // archive policies the storage could not find by a revision
 	providerOnly []string
 }
 
@@ -419,9 +420,9 @@ func AuthorizedBy(ctx context.Context) *Held {
 	return policy
 }
 
-// lookedUp returns the policy that a CurrentPolicy call gave, with the revision
-// it was found at. Without one the revision is empty, and a store that has a
-// revision for each policy then removes nothing by it.
+// lookedUp returns policy with the revision a CurrentPolicy call found it at.
+// Without one the revision is empty. The local backend then deletes only while
+// it holds an equal policy, and removes nothing after an archive.
 func lookedUp(ctx context.Context, policy *common.LifecyclePolicy) (Held, error) {
 	acting := Held{Policy: *policy}
 	holder := policyrev.Of[common.LifecyclePolicy](policy)
@@ -458,7 +459,10 @@ func (p *pass) current(ctx context.Context, policy *common.LifecyclePolicy) (_ c
 		acting, err := lookedUp(ctx, &current)
 		return withAuthorization(ctx, &acting), current, err == nil, err
 	}
-	return ctx, *policy, true, nil
+	// Nothing here can look the policy up. The store that removes the object
+	// may be able to, so the call names the policy all the same.
+	acting, err := lookedUp(ctx, policy)
+	return withAuthorization(ctx, &acting), *policy, err == nil, err
 }
 
 // act carries out actions. The error it returns stops the pass.
@@ -487,6 +491,9 @@ func (p *pass) act(ctx context.Context, actions []action) error {
 			slog.WarnContext(ctx, "Lifecycle policy ended, its object stays",
 				slog.String("policy_id", a.policy.ID), slog.String("error", err.Error()))
 			p.ended[a.policy.ID] = true
+			if policy.Action == "archive" && p.revisions.holder == nil && AuthorizedBy(actCtx).Revision == "" {
+				p.unverified = append(p.unverified, a.policy.ID)
+			}
 		case errors.Is(err, ErrPolicyUnread):
 			return fmt.Errorf("lifecycle pass stopped, policy %q cannot be read again: %w", a.policy.ID, err)
 		case errors.Is(err, errNoAction), errors.Is(err, common.ErrObjectChanged), errors.Is(err, common.ErrKeyNotFound):
@@ -560,6 +567,10 @@ func (p *pass) notApplied() error {
 	if len(p.leftOut) > 0 {
 		reasons = append(reasons, fmt.Sprintf("backend %q cannot delete, or archive with a verified copy, only the revision listed, or an archive has no destination, so these lifecycle policies were not applied: %q",
 			p.opts.Backend, p.leftOut))
+	}
+	if len(p.unverified) > 0 {
+		reasons = append(reasons, fmt.Sprintf("backend %q hides the revisions of its lifecycle policies, so it could not tell that it still holds these archive policies and kept their objects: %q",
+			p.opts.Backend, p.unverified))
 	}
 	if len(p.providerOnly) > 0 {
 		reasons = append(reasons, fmt.Sprintf("only the storage provider of backend %q can apply these lifecycle rules, so the pass did not: %q",

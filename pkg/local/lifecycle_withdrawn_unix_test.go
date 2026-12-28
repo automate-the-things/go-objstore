@@ -17,6 +17,7 @@ package local
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -145,6 +146,128 @@ func TestLifecycle_ManualArchiveKeepsItsPolicy(t *testing.T) {
 			requireSource(t, l, key, tc.stays)
 		})
 	}
+}
+
+// opaqueStore forwards what a pass needs and hides that the store can look a
+// policy up again. It runs change after each listing.
+type opaqueStore struct {
+	common.Storage
+	local  *Local
+	change func()
+}
+
+func (o *opaqueStore) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	page, err := o.Storage.ListWithOptions(ctx, opts)
+	o.change()
+	return page, err
+}
+
+func (o *opaqueStore) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	return o.local.DeleteIfUnmodified(ctx, key, lastModified)
+}
+
+func (o *opaqueStore) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination common.Archiver) error {
+	return o.local.ArchiveIfUnmodified(ctx, key, lastModified, destination)
+}
+
+// opaquePass runs a manual pass over an opaqueStore of l.
+func opaquePass(t *testing.T, l *Local, change func()) error {
+	t.Helper()
+	store := &opaqueStore{Storage: l, local: l, change: change}
+	rules, err := lifecycle.ReadRules(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = lifecycle.Apply(t.Context(), store, rules, lifecycle.Options{
+		Backend:  "local",
+		PageSize: 100,
+		OnError:  func(key, action string, err error) { t.Errorf("%s of %s: %v", action, key, err) },
+	})
+	return err
+}
+
+// TestLifecycle_OpaqueWrapperKeepsWithdrawnPolicy: the policy goes or changes
+// after the listing of a pass over a wrapper that can look no policy up. The
+// store finds that out itself, and the object stays.
+func TestLifecycle_OpaqueWrapperKeepsWithdrawnPolicy(t *testing.T) {
+	const key = "logs/a"
+	longer := expireLogs()
+	longer.Retention = 30 * 24 * time.Hour
+	for name, tc := range map[string]struct {
+		change func(l *Local) error
+		stays  bool
+	}{
+		"no change":        {func(*Local) error { return nil }, false},
+		"removed":          {func(l *Local) error { return l.RemovePolicy("expire-logs") }, true},
+		"longer retention": {func(l *Local) error { return l.AddPolicy(longer) }, true},
+	} {
+		for kind, manager := range map[string]func() common.LifecycleManager{
+			"policy file":      nil,
+			"in memory":        func() common.LifecycleManager { return NewLifecycleManager() },
+			"without revision": func() common.LifecycleManager { return readOnlyPolicies{NewLifecycleManager()} },
+		} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				l := persistentStore(t, t.TempDir())
+				if manager != nil {
+					l.lifecycleManager = manager()
+				}
+				putOldObject(t, l, key)
+				mustAddPolicy(t, l, expireLogs())
+				if err := opaquePass(t, l, func() {
+					if err := tc.change(l); err != nil {
+						t.Error(err)
+					}
+				}); err != nil {
+					t.Errorf("Apply = %v", err)
+				}
+				requireSource(t, l, key, tc.stays)
+			})
+		}
+	}
+}
+
+// TestLifecycle_OpaqueWrapperKeepsArchivedObject: an archive removes its object
+// only for a policy the store finds by its revision. Such a wrapper hides it, so
+// the object stays and the pass names the policy in its error.
+func TestLifecycle_OpaqueWrapperKeepsArchivedObject(t *testing.T) {
+	const key = "logs/a"
+	for name, change := range map[string]func(l *Local) error{
+		"no change": func(*Local) error { return nil },
+		"removed":   func(l *Local) error { return l.RemovePolicy("archive-logs") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := persistentStore(t, t.TempDir())
+			putOldObject(t, l, key)
+			mustAddPolicy(t, l, archivePolicy(&archiveStore{}))
+			err := opaquePass(t, l, func() {
+				if err := change(l); err != nil {
+					t.Error(err)
+				}
+			})
+			if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), "archive-logs") {
+				t.Errorf("Apply = %v, want ErrNotSupported with the policy", err)
+			}
+			requireSource(t, l, key, true)
+		})
+	}
+}
+
+// TestLocal_DeleteForPolicyWithoutManager: a store without a lifecycle manager
+// holds no policy, so a pass deletes nothing in it. A call of an application
+// still does.
+func TestLocal_DeleteForPolicyWithoutManager(t *testing.T) {
+	const key = "logs/a"
+	l := persistentStore(t, t.TempDir())
+	putOldObject(t, l, key)
+	mustAddPolicy(t, l, expireLogs())
+	if err := opaquePass(t, l, func() { l.lifecycleManager = nil }); err != nil {
+		t.Errorf("Apply = %v", err)
+	}
+	requireSource(t, l, key, true)
+	if err := l.DeleteIfUnmodified(t.Context(), key, ageOf(t, l, key)); err != nil {
+		t.Errorf("DeleteIfUnmodified() = %v", err)
+	}
+	requireSource(t, l, key, false)
 }
 
 // taggedArchive is a destination Go cannot compare.
