@@ -485,6 +485,7 @@ func (c *QUICClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 			Prefix           string `json:"prefix"`
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
+			ProviderOnly     bool   `json:"provider_only"`
 		} `json:"policies"`
 	}
 
@@ -494,12 +495,7 @@ func (c *QUICClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 
 	policies := make([]common.LifecyclePolicy, len(result.Policies))
 	for i, p := range result.Policies {
-		policies[i] = common.LifecyclePolicy{
-			ID:        p.ID,
-			Prefix:    p.Prefix,
-			Retention: time.Duration(p.RetentionSeconds) * time.Second,
-			Action:    p.Action,
-		}
+		policies[i] = listedPolicy(p.ID, p.Prefix, p.RetentionSeconds, p.Action, p.ProviderOnly)
 	}
 
 	return policies, nil

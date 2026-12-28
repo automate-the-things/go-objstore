@@ -21,6 +21,7 @@ import (
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	"google.golang.org/grpc"
@@ -363,12 +364,7 @@ func (c *GRPCClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 
 	policies := make([]common.LifecyclePolicy, len(resp.Policies))
 	for i, p := range resp.Policies {
-		policies[i] = common.LifecyclePolicy{
-			ID:        p.Id,
-			Prefix:    p.Prefix,
-			Retention: time.Duration(p.RetentionSeconds) * time.Second,
-			Action:    p.Action,
-		}
+		policies[i] = listedPolicy(p.Id, p.Prefix, p.RetentionSeconds, p.Action, p.ProviderOnly)
 	}
 
 	return policies, nil
@@ -462,6 +458,7 @@ func lifecyclePolicyToProto(p *common.LifecyclePolicy) *objstorepb.LifecyclePoli
 		Prefix:           p.Prefix,
 		RetentionSeconds: int64(p.Retention.Seconds()),
 		Action:           p.Action,
+		ProviderOnly:     providerrule.Marked(p),
 		// Note: Destination cannot be serialized, needs to be handled separately
 	}
 }

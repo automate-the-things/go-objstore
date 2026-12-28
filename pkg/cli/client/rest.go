@@ -448,6 +448,7 @@ func (c *RESTClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 			RetentionSeconds int64  `json:"retention_seconds"`
 			Action           string `json:"action"`
 			DestinationType  string `json:"destination_type"`
+			ProviderOnly     bool   `json:"provider_only"`
 		} `json:"policies"`
 		Count int `json:"count"`
 	}
@@ -457,12 +458,7 @@ func (c *RESTClient) GetPolicies(ctx context.Context) ([]common.LifecyclePolicy,
 
 	policies := make([]common.LifecyclePolicy, 0, len(wrapped.Policies))
 	for _, p := range wrapped.Policies {
-		policies = append(policies, common.LifecyclePolicy{
-			ID:        p.ID,
-			Prefix:    p.Prefix,
-			Retention: time.Duration(p.RetentionSeconds) * time.Second,
-			Action:    p.Action,
-		})
+		policies = append(policies, listedPolicy(p.ID, p.Prefix, p.RetentionSeconds, p.Action, p.ProviderOnly))
 	}
 
 	return policies, nil
