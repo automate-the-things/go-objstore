@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -114,9 +115,7 @@ func TestRESTClientCanonical(t *testing.T) {
 
 	t.Run("rest_get_metadata_success", func(t *testing.T) {
 		c := restServer(t, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Length", "42")
-			w.WriteHeader(http.StatusOK)
+			writeJSON(w, map[string]any{"key": "k", "size": 42, "content_type": "application/json"})
 		})
 		md, err := c.GetMetadata(ctx, "k")
 		require.NoError(t, err)
@@ -394,7 +393,15 @@ func TestRESTClientCanonical(t *testing.T) {
 				writeJSON(w, map[string]any{"message": "ok"})
 				return
 			}
-			// GET and HEAD echo the captured headers back.
+			if strings.HasPrefix(r.URL.Path, "/metadata/") {
+				writeJSON(w, map[string]any{
+					"key":          "k",
+					"content_type": captured.Get("Content-Type"),
+					"metadata":     json.RawMessage(captured.Get("X-Object-Metadata")),
+				})
+				return
+			}
+			// GET echoes the captured headers back.
 			w.Header().Set("Content-Type", captured.Get("Content-Type"))
 			w.Header().Set("Content-Encoding", captured.Get("Content-Encoding"))
 			w.Header().Set("X-Object-Metadata", captured.Get("X-Object-Metadata"))
