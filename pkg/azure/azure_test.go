@@ -289,7 +289,7 @@ func TestAzure_ListWithOptions_ETag(t *testing.T) {
 	storage := azure.New()
 	if err := storage.Configure(splitKey(t, map[string]string{
 		"accountName":   "account",
-		"accountKey":    "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"accountKey":    azure.RandomAccountKey(t),
 		"containerName": "container",
 		"endpoint":      srv.URL,
 	})); err != nil {

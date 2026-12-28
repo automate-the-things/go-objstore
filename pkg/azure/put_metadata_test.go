@@ -81,7 +81,7 @@ func newBlobStore(t *testing.T) (common.Storage, *blobServer) {
 		"accountName":   "account",
 		"containerName": "container",
 		"endpoint":      srv.URL,
-	}, common.Credentials{Secret: credHandle(t, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")})
+	}, common.Credentials{Secret: credHandle(t, RandomAccountKey(t))})
 	if err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
