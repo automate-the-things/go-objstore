@@ -68,20 +68,21 @@ func (plainKeys) Decrypt(_ context.Context, stored io.Reader) (io.ReadCloser, er
 func TestReadRules_WrapperOfLocal(t *testing.T) {
 	denied := errors.New("no permission to read the policies")
 	for name, tc := range map[string]struct {
-		wrap func(store *local.Local) common.Storage
-		want error
-		left []string
+		wrap  func(store *local.Local) common.Storage
+		want  error
+		rules []string // the IDs of those given
+		left  []string // the objects left where the store has its lock
 	}{
-		"plain": {wrap: func(store *local.Local) common.Storage { return store }},
+		"plain": {wrap: func(store *local.Local) common.Storage { return store }, rules: []string{"audit", "logs"}},
 		"encrypted": {wrap: func(store *local.Local) common.Storage {
 			return common.NewEncryptedStorage(store, plainKeys{})
-		}},
+		}, rules: []string{"audit", "logs"}},
 		"hides a rule": {wrap: func(store *local.Local) common.Storage {
 			return &guardedLocal{Local: store, hidden: "audit"}
-		}, left: []string{"audit/a"}},
+		}, rules: []string{"logs"}, left: []string{"audit/a"}},
 		"hides a rule, encrypted": {wrap: func(store *local.Local) common.Storage {
 			return common.NewEncryptedStorage(&guardedLocal{Local: store, hidden: "audit"}, plainKeys{})
-		}, left: []string{"audit/a"}},
+		}, rules: []string{"logs"}, left: []string{"audit/a"}},
 		"refuses": {wrap: func(store *local.Local) common.Storage {
 			return &guardedLocal{Local: store, err: denied}
 		}, want: denied, left: []string{"audit/a", "logs/a"}},
@@ -117,9 +118,19 @@ func TestReadRules_WrapperOfLocal(t *testing.T) {
 					t.Errorf("ReadRules = %v, want %v", err, tc.want)
 				}
 				if err == nil {
-					if _, err := lifecycle.Apply(t.Context(), storage, rules, lifecycle.Options{Backend: "local", PageSize: 10}); err != nil {
-						t.Errorf("Apply = %v", err)
-					}
+					applyLocal(t, storage, rules)
+				}
+				want := tc.left
+				if !hasStoreLock() {
+					want = []string{"audit/a", "logs/a"}
+				}
+				var given []string
+				for i := range rules.Policies {
+					given = append(given, rules.Policies[i].ID)
+				}
+				slices.Sort(given)
+				if !slices.Equal(given, tc.rules) {
+					t.Errorf("rules %q, want %q", given, tc.rules)
 				}
 				var left []string
 				for _, key := range []string{"audit/a", "logs/a"} {
@@ -131,8 +142,8 @@ func TestReadRules_WrapperOfLocal(t *testing.T) {
 						left = append(left, key)
 					}
 				}
-				if !slices.Equal(left, tc.left) {
-					t.Errorf("left %q, want %q", left, tc.left)
+				if !slices.Equal(left, want) {
+					t.Errorf("left %q, want %q", left, want)
 				}
 			})
 		}
