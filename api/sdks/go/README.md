@@ -153,6 +153,12 @@ if err != nil {
 defer client.Close()
 ```
 
+`Close` lets the request in progress finish, so a write that the server has
+done is not reported as failed. It waits for that call until the answer comes,
+the context of the call ends or `RequestTimeout` passes, which applies when the
+context has no deadline. Calls that wait for the connection fail at once with
+`ErrConnectionFailed`, and so do calls after `Close`.
+
 ## TLS Configuration
 
 ### With Certificate Files
