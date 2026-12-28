@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
@@ -108,7 +109,7 @@ func (h *Handler) keyRef(key string) string {
 // metadataError returns the error to report when reading the metadata of key
 // failed with err. An object that exists is never reported as absent.
 func (h *Handler) metadataError(ctx context.Context, key string, err error) error {
-	return servererrors.MetadataError(err, func() (bool, error) {
+	return metaerr.MetadataError(err, func() (bool, error) {
 		return objstore.Exists(ctx, h.keyRef(key))
 	})
 }
