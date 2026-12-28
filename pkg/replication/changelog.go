@@ -52,6 +52,20 @@ const maxLineSize = 4 << 20
 // field, because a function would end that change logs can be compared with ==.
 var renameLog = os.Rename
 
+// syncDir makes the names in a directory durable: after a power loss a file that
+// was created before is still found. Tests replace it. Windows cannot sync a
+// directory, so there the file system alone decides when a name is durable.
+var syncDir = func(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
 // ChangeEvent represents a single change in the change log.
 type ChangeEvent struct {
 	Key       string          `json:"key"`
@@ -415,8 +429,9 @@ func (cl *JSONLChangeLog) lastLineStart(size int64) (int64, error) {
 }
 
 // appendLine copies a line to the end of a file, adds the newline and syncs the
-// file to disk. When that fails, the file gets its old size back: the caller
-// tries again at the next change, and each try could leave a large part.
+// file and its directory to disk, so the caller can remove the line from where
+// it was. When that fails, the file gets its old size back: the caller tries
+// again at the next change, and each try could leave a large part.
 func appendLine(path string, line io.Reader) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600) // #nosec G304 -- path from configuration
 	if err != nil {
@@ -430,6 +445,11 @@ func appendLine(path string, line io.Reader) error {
 		_, err = file.Write([]byte{'\n'})
 	}
 	err = errors.Join(err, file.Sync(), file.Close())
+	if err == nil {
+		// Also when the file is not new: the directory was not synced if that
+		// failed the last time.
+		err = syncDir(filepath.Dir(path))
+	}
 	if err != nil {
 		return errors.Join(err, os.Truncate(path, info.Size()))
 	}

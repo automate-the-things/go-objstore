@@ -370,6 +370,46 @@ func TestRecordChangeFragmentNotSaved(t *testing.T) {
 	assertContent(t, path, content)
 }
 
+// setSyncDir replaces the sync of a directory during the test.
+func setSyncDir(t *testing.T, replacement func(path string) error) {
+	t.Helper()
+	previous := syncDir
+	t.Cleanup(func() { syncDir = previous })
+	syncDir = replacement
+}
+
+// The cut-off line leaves the log only after the name of the file that it moves
+// to is durable. Until then a power loss could take that file away. When the
+// directory cannot be synced, the log keeps the line, and the next change tries
+// again.
+func TestRecordChangePartialNameDurable(t *testing.T) {
+	captureLog(t)
+	content := lineA + "\n" + cutLine
+	cl, path := openLogWith(t, content, 1<<20)
+	failed := errors.New("sync failed")
+	var result error
+	synced := 0
+	setSyncDir(t, func(dir string) error {
+		synced++
+		assert.Equal(t, filepath.Dir(cl.filePath), dir)
+		assertContent(t, path, content)
+		assertContent(t, path+".partial", cutLine+"\n")
+		return result
+	})
+
+	result = failed
+	require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}), failed)
+	assert.Equal(t, 1, synced)
+	assertContent(t, path, content)
+	assertContent(t, path+".partial", "")
+
+	result = nil
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	assert.Equal(t, 2, synced)
+	assertContent(t, path+".partial", cutLine+"\n")
+	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
+}
+
 // A line that cannot be copied to its end leaves the file as it was.
 func TestAppendLineFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "partial")
