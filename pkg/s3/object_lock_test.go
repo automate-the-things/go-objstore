@@ -406,6 +406,53 @@ func TestS3_UpdateMetadata_OwnerKeepsFullControl(t *testing.T) {
 
 // A copy could give back a grant that is revoked after the ACL was read, so an
 // object that grants anything beside the full control of its owner is refused.
+// bucketACLFake counts the ACL queries and answers them with err, if any.
+type bucketACLFake struct {
+	*grantedFake
+	queries int
+	err     error
+}
+
+func (f *bucketACLFake) GetObjectAcl(context.Context, *s3.GetObjectAclInput, ...func(*s3.Options)) (*s3.GetObjectAclOutput, error) {
+	f.queries++
+	return aclOf(), f.err
+}
+
+// A directory bucket has no ACLs, so the update asks for none and names no grant.
+// In every other bucket it does both.
+func TestS3_UpdateMetadata_DirectoryBucket(t *testing.T) {
+	const owner = `id="owner"`
+	noACL := awsErr(codeNotImplemented)
+	for _, tt := range []struct {
+		name, bucket string
+		acl          error
+		grant        string
+	}{
+		{"availability zone", "base--use1-az4--x-s3", noACL, ""},
+		{"local zone", "my-base--usw2-lax1-az1--x-s3", noACL, ""},
+		{"access point", "point--use1-az4--xa-s3", noACL, ""},
+		{"general purpose bucket", "test-bucket", nil, owner},
+		{"no zone", "base--x-s3", nil, owner},
+		{"no zone ID", "base--backup--x-s3", nil, owner},
+		{"no base name", "--use1-az4--x-s3", nil, owner},
+		{"ending inside the name", "base--use1-az4--x-s3-logs", nil, owner},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &bucketACLFake{grantedFake: &grantedFake{lockedFake: newLockedFake(1)}, err: tt.acl}
+			st := &S3{svc: f, bucket: tt.bucket}
+			if err := st.UpdateMetadata(context.Background(), "key", &common.Metadata{ContentType: "text/plain"}); err != nil {
+				t.Fatalf("UpdateMetadata: %v", err)
+			}
+			if !slices.Equal(f.grants, []string{tt.grant}) {
+				t.Errorf("grants of the writes = %q, want one write with %q", f.grants, tt.grant)
+			}
+			if asked := f.queries > 0; asked != (tt.grant != "") {
+				t.Errorf("ACL queries = %d", f.queries)
+			}
+		})
+	}
+}
+
 func TestS3_UpdateMetadata_SharedObjectCopiesNothing(t *testing.T) {
 	const everyone = "http://acs.amazonaws.com/groups/global/AllUsers"
 	ownerOnly := func(owner string, g types.Grant) *s3.GetObjectAclOutput {
