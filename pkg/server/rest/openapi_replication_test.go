@@ -280,7 +280,42 @@ func TestReplicationPolicyResponseSchema_UnixPolicyMode(t *testing.T) {
 	require.True(t, ok, "the response has no replication_mode")
 	assert.Equal(t, "", mode)
 	assert.Contains(t, openAPISchemaNamed(t, "ReplicationPolicyResponse").Properties["replication_mode"].Enum, mode)
-	assert.NotContains(t, openAPISchemaNamed(t, "ReplicationPolicyRequest").Properties["replication_mode"].Enum, mode)
+}
+
+// TestReplicationPolicySchema_ModesAreAccepted posts every published mode and
+// reads it back: the empty one is stored as "transparent".
+func TestReplicationPolicySchema_ModesAreAccepted(t *testing.T) {
+	property := openAPISchemaNamed(t, "ReplicationPolicyRequest").Properties["replication_mode"]
+	assert.ElementsMatch(t, []any{"transparent", "opaque", ""}, property.Enum)
+	assert.Contains(t, property.Description, "stores an empty value as transparent")
+
+	for _, mode := range property.Enum {
+		storage := NewMockStorageWithReplication()
+		require.Equal(t, http.StatusCreated, postReplicationPolicyTo(t, storage, map[string]any{
+			"id":                     "mode",
+			"source_backend":         "local",
+			"destination_backend":    "s3",
+			"check_interval_seconds": 300,
+			"replication_mode":       mode,
+		}), "mode %q", mode)
+		want := mode
+		if mode == "" {
+			want = "transparent"
+		}
+		assert.Equal(t, want, readReplicationPolicy(t, storage, "mode")["replication_mode"], "mode %q", mode)
+	}
+}
+
+// readReplicationPolicy returns a policy as the REST API answers it.
+func readReplicationPolicy(t *testing.T, storage *MockStorageWithReplication, id string) map[string]any {
+	t.Helper()
+	router, _ := setupTestRouter(t, storage)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/replication/policies/"+id, http.NoBody))
+	require.Equal(t, http.StatusOK, w.Code)
+	var policy map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &policy))
+	return policy
 }
 
 // TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of

@@ -1081,8 +1081,10 @@ components:
           default: false
         replication_mode:
           type: string
-          enum: [transparent, opaque]
-          description: How encrypted objects are copied
+          enum: [transparent, opaque, ""]
+          description: >-
+            How encrypted objects are copied. The server stores an empty value
+            as transparent.
           default: transparent
         encryption:
           $ref: '#/components/schemas/ReplicationEncryptionPolicy'
