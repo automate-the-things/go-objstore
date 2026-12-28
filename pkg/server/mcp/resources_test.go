@@ -290,6 +290,20 @@ func TestResourceManager_ReadResourceNilMetadata(t *testing.T) {
 	}
 }
 
+// TestResourceManager_ReadResourceDataReadWithoutMetadata checks a resource on
+// the cases of dataReadCases, after a first metadata read that succeeds.
+func TestResourceManager_ReadResourceDataReadWithoutMetadata(t *testing.T) {
+	for name, tc := range dataReadCases {
+		t.Run(name, func(t *testing.T) {
+			manager := createTestResourceManager(t, dataReadStorage(t, tc.gone, tc.existsErr, tc.err), "")
+			_, _, err := manager.ReadResource(context.Background(), "objstore://obj.bin")
+			if !errors.Is(err, tc.want) {
+				t.Errorf("error %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestResourceManager_ListResourcesWithStorageError(t *testing.T) {
 	storage := &ErrorResourceMockStorage{
 		listError: true,

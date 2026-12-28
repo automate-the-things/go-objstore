@@ -137,7 +137,8 @@ func (s *Server) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_G
 	// Get the object using facade
 	reader, err := objstore.GetWithContext(ctx, s.keyRef(req.Key))
 	if err != nil {
-		return mapError(err)
+		// A backend can read the metadata to open the data.
+		return mapError(s.metadataError(ctx, req.Key, err))
 	}
 	defer func() { _ = reader.Close() }()
 

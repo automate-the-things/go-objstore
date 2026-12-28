@@ -475,7 +475,8 @@ func (e *ToolExecutor) executeGet(ctx context.Context, args map[string]any) (str
 	// Get object using facade
 	reader, err := objstore.GetWithContext(ctx, e.keyRef(key))
 	if err != nil {
-		return "", err
+		// A backend can read the metadata to open the data.
+		return "", metadataError(ctx, e.keyRef(key), err)
 	}
 	defer func() { _ = reader.Close() }()
 
