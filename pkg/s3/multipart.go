@@ -487,6 +487,23 @@ func (s *S3) abortTimeoutOrDefault() time.Duration {
 	return defaultAbortTimeout
 }
 
+// abortFailed aborts the upload that failed with err, bounded by the abort
+// timeout, and returns err. A failed abort is added as text only, so the caller
+// finds the class of err and not that of the cleanup. Only an abort that ran into
+// its timeout is wrapped as well, as context.DeadlineExceeded.
+func (s *S3) abortFailed(ctx context.Context, bucket, key, id *string, err error) error {
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.abortTimeoutOrDefault())
+	defer cancel()
+	if _, aerr := s.svc.AbortMultipartUpload(actx, &s3.AbortMultipartUploadInput{
+		Bucket: bucket, Key: key, UploadId: id,
+	}); errors.Is(aerr, context.DeadlineExceeded) {
+		return fmt.Errorf("%w (cleanup: abort of the upload timed out: %w)", err, context.DeadlineExceeded)
+	} else if aerr != nil {
+		return fmt.Errorf("%w (cleanup: abort of the upload failed: %s)", err, uploadError(aerr, aws.ToString(id)).Error())
+	}
+	return err
+}
+
 // putMultipart uploads the size bytes of rs from start as a multipart upload
 // carrying in's key, metadata and storage class. Parts are streamed from rs
 // one at a time, so no more than the SDK's signing buffer is held in memory.
@@ -533,16 +550,7 @@ func (s *S3) uploadParts(ctx context.Context, in *s3.PutObjectInput, parts func(
 		return objectError(err, aws.ToString(in.Key))
 	}
 	id := out.UploadId
-	fail := func(err error) error {
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.abortTimeoutOrDefault())
-		defer cancel()
-		if _, aerr := s.svc.AbortMultipartUpload(actx, &s3.AbortMultipartUploadInput{
-			Bucket: in.Bucket, Key: in.Key, UploadId: id,
-		}); aerr != nil {
-			return errors.Join(err, uploadError(aerr, aws.ToString(id)))
-		}
-		return err
-	}
+	fail := func(err error) error { return s.abortFailed(ctx, in.Bucket, in.Key, id, err) }
 	var completed []types.CompletedPart
 	err = parts(func(body io.ReadSeeker, size int64) error {
 		n, err := partNumber32(len(completed) + 1)
@@ -699,16 +707,7 @@ func (s *S3) copyMultipart(ctx context.Context, in *s3.CopyObjectInput, head *s3
 		return objectError(err, key)
 	}
 	id := out.UploadId
-	fail := func(err error) error {
-		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.abortTimeoutOrDefault())
-		defer cancel()
-		if _, aerr := s.svc.AbortMultipartUpload(actx, &s3.AbortMultipartUploadInput{
-			Bucket: in.Bucket, Key: in.Key, UploadId: id,
-		}); aerr != nil {
-			return errors.Join(err, uploadError(aerr, aws.ToString(id)))
-		}
-		return err
-	}
+	fail := func(err error) error { return s.abortFailed(ctx, in.Bucket, in.Key, id, err) }
 	completed := make([]types.CompletedPart, 0, (size+partSize-1)/partSize)
 	for n, off := int32(1), int64(0); off < size; n, off = n+1, off+partSize {
 		last := min(off+partSize, size) - 1

@@ -7,13 +7,16 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+
+	"github.com/aws/aws-sdk-go-v2/aws"
 )
 
-// A failed auto-multipart put whose abort also fails reports both errors,
-// the abort error mapped to the package's typed error.
+// A failed auto-multipart put whose abort also fails keeps the class of the
+// first error and names the abort error in its text.
 func TestS3_Put_AutoMultipart_AbortFails(t *testing.T) {
 	data := patterned(2*common.MinPartSize + 1)
 	boom := errors.New("boom")
@@ -25,11 +28,40 @@ func TestS3_Put_AutoMultipart_AbortFails(t *testing.T) {
 	if !errors.Is(err, boom) {
 		t.Errorf("err = %v, want the part error", err)
 	}
-	if !errors.Is(err, common.ErrUploadNotFound) {
-		t.Errorf("err = %v, want the abort error as ErrUploadNotFound", err)
-	}
+	checkCleanupText(t, err)
 	if r.aborts != 1 {
 		t.Errorf("aborts = %d, want 1", r.aborts)
+	}
+}
+
+// checkCleanupText checks that err names a failed abort in its text only.
+func checkCleanupText(t *testing.T, err error) {
+	t.Helper()
+	if errors.Is(err, common.ErrUploadNotFound) {
+		t.Errorf("err = %v, want the abort error as text only", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "cleanup: ") || !strings.Contains(err.Error(), common.ErrUploadNotFound.Error()) {
+		t.Errorf("err = %v, want a text that names the cleanup", err)
+	}
+}
+
+// A copy that lost its condition stays a conflict when the abort finds no upload.
+func TestS3_CopyMultipart_ConflictWithFailedAbort(t *testing.T) {
+	for _, code := range []string{codePreconditionFailed, codeConditionalConflict} {
+		t.Run(code, func(t *testing.T) {
+			f := &selfCopyFake{etag: aws.String(`"read"`), completeErr: awsErr(code), abortErr: awsErr(codeNoSuchUpload)}
+			err := f.update()
+			if !errors.Is(err, ErrObjectChanged) || !errors.Is(err, common.ErrFailedPrecondition) {
+				t.Errorf("err = %v, want ErrObjectChanged", err)
+			}
+			if got := common.Classify(err); got != common.CodeFailedPrecondition {
+				t.Errorf("Classify = %v, want %v", got, common.CodeFailedPrecondition)
+			}
+			checkCleanupText(t, err)
+			if len(f.aborted) != 1 {
+				t.Errorf("aborted = %v, want one abort", f.aborted)
+			}
+		})
 	}
 }
 
