@@ -78,7 +78,7 @@ func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{typescriptManifest, rustManifest, rustBuildFile, pythonManifest, pythonSetup, rubyGemspec} {
+	for _, name := range []string{typescriptManifest, typescriptShared, typescriptForRequire, typescriptForImport, rustManifest, rustBuildFile, pythonManifest, pythonSetup, rubyGemspec} {
 		if data, err := fs.ReadFile(source, name); err == nil {
 			changed[name] = &fstest.MapFile{Data: data}
 		}
@@ -461,7 +461,7 @@ func TestRubyPackaging(t *testing.T) {
 // TestTypeScriptDefaults changes the default of a parameter.
 func TestTypeScriptDefaults(t *testing.T) {
 	source := func(text string) fstest.MapFS {
-		return fstest.MapFS{"src/index.ts": {Data: []byte(text)}, typescriptManifest: {Data: []byte(typescriptPublished)}}
+		return typescriptSource(typescriptPublished, map[string]string{"src/index.ts": text})
 	}
 	const readable = "export function f(a = 1, b: O = { c: 'd e', g: [-1.5e3, null] }): void {}\n"
 	for _, tc := range []struct{ name, old, changed, incompatible string }{
@@ -485,11 +485,11 @@ func TestTypeScriptDefaults(t *testing.T) {
 // compiler finds only when each path has its extension.
 func TestTypeScriptModules(t *testing.T) {
 	source := func(dir, index string) fstest.MapFS {
-		return fstest.MapFS{
-			"src/index.ts":     {Data: []byte(index)},
-			"src/a.ts":         {Data: []byte("export interface A { b: string }\n")},
-			typescriptManifest: {Data: []byte(strings.Replace(typescriptPublished, `"types": "./dist/cjs/`, `"types": "./dist/`+dir+`/`, 1))},
-		}
+		manifest := strings.Replace(typescriptPublished, `"types": "./dist/cjs/`, `"types": "./dist/`+dir+`/`, 1)
+		return typescriptSource(manifest, map[string]string{
+			"src/index.ts": index,
+			"src/a.ts":     "export interface A { b: string }\n",
+		})
 	}
 	const found = "import x from 'y';\nexport * from './a.js';\n"
 	wantChange(t, "typescript", source("cjs", found), source("esm", found), "package types-format cjs")
@@ -523,19 +523,38 @@ const typescriptPublished = `{
   "name": "@a/b",
   "main": "dist/cjs/index.js", "module": "dist/esm/index.js", "types": "dist/cjs/index.d.ts",
   "exports": {".": {"types": "./dist/cjs/index.d.ts", "import": "./dist/esm/index.js", "require": "./dist/cjs/index.js"}},
-  "files": ["dist"]
+  "files": ["dist"],
+  "scripts": {"build": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json"}
 }`
 
-// typescriptLines reads a package whose src/index.ts holds index. files holds
-// its other files by their path.
-func typescriptLines(index string, files map[string]string) ([]string, error) {
+// The settings files of the TypeScript compiler: one for each build, and the
+// one that both extend.
+const (
+	typescriptShared     = "tsconfig.json"
+	typescriptForRequire = "tsconfig.cjs.json"
+	typescriptForImport  = "tsconfig.esm.json"
+)
+
+// typescriptSource returns a package with the settings of both builds. files
+// holds its other files by their path.
+func typescriptSource(manifest string, files map[string]string) fstest.MapFS {
+	const settings = `{"compilerOptions": {"rootDir": "src", "outDir": "dist/%s", "declaration": true}, "include": ["src/**/*"]}`
 	source := fstest.MapFS{
-		typescriptManifest:     {Data: []byte(typescriptPublished)},
-		sdkEntry["typescript"]: {Data: []byte(index)},
+		typescriptManifest:   {Data: []byte(manifest)},
+		typescriptForRequire: {Data: fmt.Appendf(nil, settings, "cjs")},
+		typescriptForImport:  {Data: fmt.Appendf(nil, settings, "esm")},
 	}
 	for name, text := range files {
 		source[name] = &fstest.MapFile{Data: []byte(text)}
 	}
+	return source
+}
+
+// typescriptLines reads a package whose src/index.ts holds index. files holds
+// its other files by their path.
+func typescriptLines(index string, files map[string]string) ([]string, error) {
+	source := typescriptSource(typescriptPublished, files)
+	source[sdkEntry["typescript"]] = &fstest.MapFile{Data: []byte(index)}
 	return SDKAPI(source, "typescript")
 }
 
@@ -660,10 +679,7 @@ class Hidden { public int Z; }
 `, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 default 0; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P default (1, 2); N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.S value @"a""}"; N.A<T>.new(string) constructor; N.A<T>.new(string).1 default "{"; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
 	} {
 		t.Run(tc.sdk, func(t *testing.T) {
-			lines, err := SDKAPI(fstest.MapFS{
-				sdkEntry[tc.sdk]:   {Data: []byte(tc.source)},
-				typescriptManifest: {Data: []byte(typescriptPublished)},
-			}, tc.sdk)
+			lines, err := SDKAPI(typescriptSource(typescriptPublished, map[string]string{sdkEntry[tc.sdk]: tc.source}), tc.sdk)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1195,6 +1211,95 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 	}
 }
 
+// TestTypeScriptBuild changes how the SDK is built. The guard must refuse each
+// build that leaves out a file that the package.json names, and each one that
+// it cannot read.
+func TestTypeScriptBuild(t *testing.T) {
+	const (
+		declared  = `"declaration": true`
+		mapped    = `"declarationMap": true`
+		extends   = `"extends": "./tsconfig.json",`
+		options   = `"compilerOptions": {`
+		include   = `"include": ["src/**/*"]`
+		exclude   = `"exclude": ["node_modules", "dist", "tests"]`
+		build     = "tsc -p tsconfig.cjs.json"
+		noTypes   = `the entry point types is "./dist/cjs/index.d.ts", which no compiler settings`
+		noRequire = `the entry point require is "./dist/cjs/index.js", which no compiler settings`
+		noImport  = `the entry point import is "./dist/esm/index.js", which no compiler settings`
+	)
+	for _, tc := range []struct {
+		name, file, old, text string
+		// unreadable holds a text of the error. Without it, the change leaves
+		// the API as it is.
+		unreadable string
+	}{
+		{"no declarations for require", typescriptForRequire, declared, `"declaration": false, "declarationMap": false`, noTypes},
+		{"declaration without a value", typescriptForRequire, declared, `"declaration": null`, noTypes},
+		{"declarations from the shared settings", typescriptForRequire, declared, `"sourceMap": true`, ""},
+		{"no output", typescriptForRequire, declared, `"noEmit": true`, noTypes},
+		{"no output in the shared settings", typescriptShared, mapped, `"noEmit": true`, noTypes},
+		{"declarations in another directory", typescriptForRequire, declared, `"declaration": true, "declarationDir": "./dist/types"`, noTypes},
+		{"declarations in the same directory", typescriptForRequire, declared, `"declaration": true, "declarationDir": "dist/cjs"`, ""},
+		{"only declarations for require", typescriptForRequire, declared, `"declaration": true, "emitDeclarationOnly": true`, noRequire},
+		{"only declarations for import", typescriptForImport, declared, `"declaration": true, "emitDeclarationOnly": true`, noImport},
+		{"another directory", typescriptForRequire, `"./dist/cjs"`, `"./dist/node"`, noTypes},
+		{"no directory", typescriptForRequire, `"./dist/cjs"`, `null`, noTypes},
+		{"another root", typescriptShared, `"./src"`, `"."`, noTypes},
+		{"root outside", typescriptShared, `"./src"`, `"../src"`, noTypes},
+		{"no root", typescriptShared, `"rootDir": "./src",`, "", "rootDir is missing"},
+		{"excluded module", typescriptForRequire, exclude, `"exclude": ["src/index.ts"]`, noTypes},
+		{"excluded directory", typescriptForRequire, exclude, `"exclude": ["./src/"]`, noTypes},
+		{"excluded name", typescriptForRequire, exclude, `"exclude": ["**/*.ts"]`, noTypes},
+		{"excluded pattern", typescriptForRequire, exclude, `"exclude": ["src/i*"]`, `exclude "src/i*"`},
+		{"exclusions of the shared settings", typescriptForRequire, include + ",\n  " + exclude, include, ""},
+		{"other modules", typescriptForRequire, include, `"include": ["src/clients/**/*"]`, "src/clients/**/*"},
+		{"no shared settings", typescriptForRequire, extends, "", "rootDir is missing"},
+		{"settings of a package", typescriptForRequire, extends, `"extends": "@tsconfig/node18",`, `the path "@tsconfig/node18"`},
+		{"two shared settings", typescriptForRequire, extends, `"extends": ["./tsconfig.json"],`, "extends: json"},
+		{"settings that extend themselves", typescriptForRequire, extends, `"extends": "./tsconfig.cjs.json",`, "extend themselves"},
+		{"settings that are missing", typescriptForRequire, extends, `"extends": "./base.json",`, "base.json"},
+		{"another option", typescriptForRequire, options, options + `"stripInternal": true, `, "the compiler option stripInternal"},
+		{"option in other letters", typescriptForRequire, declared, `"Declaration": true`, "the compiler option Declaration"},
+		{"option of another type", typescriptForRequire, declared, `"declaration": "true"`, "declaration: json"},
+		{"another setting", typescriptForRequire, extends, extends + ` "files": ["src/types.ts"],`, "the compiler setting files"},
+		{"no JSON", typescriptForRequire, options, "// text\n" + options, "the compiler settings: invalid character"},
+		{"no build for require", typescriptManifest, build + " && ", "", noTypes},
+		{"no build", typescriptManifest, `"build":`, `"compile":`, `the command ""`},
+		{"build with an argument", typescriptManifest, build, build + " --declaration false", "--declaration false"},
+		{"build with other settings", typescriptManifest, build, "tsc -p ../tsconfig.json", `the path "../tsconfig.json"`},
+		{"files that are removed", typescriptManifest, "node scripts/fix-esm.cjs", "npm run clean:dist", `the command "npm run clean:dist"`},
+		{"step after the build", typescriptManifest, `"build":`, `"postbuild": "rm dist/cjs/index.d.ts", "build":`, "the script postbuild"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "typescript", tc.file, tc.old, tc.text), "typescript")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("typescript"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Run("no declarations for import", func(t *testing.T) {
+		t.Parallel()
+		source := typescriptSource(strings.ReplaceAll(typescriptPublished, "dist/cjs/index.d.ts", "dist/esm/index.d.ts"),
+			map[string]string{sdkEntry["typescript"]: "export interface A { b: string }\n"})
+		if _, err := SDKAPI(source, "typescript"); err != nil {
+			t.Fatal(err)
+		}
+		settings := source[typescriptForImport]
+		settings.Data = []byte(strings.Replace(string(settings.Data), declared, `"declaration": false`, 1))
+		_, err := SDKAPI(source, "typescript")
+		wantErr(t, err, `the entry point types is "./dist/esm/index.d.ts", which no compiler settings`)
+	})
+}
+
 // TestTypeScriptParameterProperties changes the parameter of a constructor that
 // is a field as well.
 // TestTypeScriptOptionalMethods changes whether a method can be missing. A
@@ -1277,11 +1382,11 @@ func TestTypeScriptRuntimeClasses(t *testing.T) {
 		{"base exported as a type", based, "class B {}\nexport class A extends B {}\nexport type { B };\n", "B.go method"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := SDKAPI(fstest.MapFS{
-				typescriptManifest:     {Data: []byte(strings.ReplaceAll(typescriptPublished, "dist/esm/index.js", "dist/esm/module.js"))},
-				sdkEntry["typescript"]: {Data: []byte(tc.types)},
-				"src/module.ts":        {Data: []byte(tc.module)},
-			}, "typescript")
+			manifest := strings.ReplaceAll(typescriptPublished, "dist/esm/index.js", "dist/esm/module.js")
+			_, err := SDKAPI(typescriptSource(manifest, map[string]string{
+				sdkEntry["typescript"]: tc.types,
+				"src/module.ts":        tc.module,
+			}), "typescript")
 			if tc.want == "" {
 				if err != nil {
 					t.Error(err)
@@ -1362,10 +1467,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"csharp", "public partial class A { }\npartial class A { public A(int x) { } }\n", "a part of a type"},
 		{"csharp", "public class A { public int this[int i] { get; } }\n", "unknown form"},
 	} {
-		lines, err := SDKAPI(fstest.MapFS{
-			sdkEntry[tc.sdk]:   {Data: []byte(tc.source)},
-			typescriptManifest: {Data: []byte(typescriptPublished)},
-		}, tc.sdk)
+		lines, err := SDKAPI(typescriptSource(typescriptPublished, map[string]string{sdkEntry[tc.sdk]: tc.source}), tc.sdk)
 		if err == nil {
 			t.Errorf("%s: %q is read as %q", tc.sdk, tc.source, lines)
 			continue
