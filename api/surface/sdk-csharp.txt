@@ -1042,3 +1042,6 @@ ObjStore.SDK.Protocol.MCP value 3
 ObjStore.SDK.Protocol.QUIC value 2
 ObjStore.SDK.Protocol.REST value 0
 ObjStore.SDK.Protocol.Unix value 4
+assembly framework net9.0
+assembly name ObjStore.SDK
+assembly package ObjStore.SDK
