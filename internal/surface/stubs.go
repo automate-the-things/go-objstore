@@ -28,7 +28,9 @@ import (
 // An SDK that ships generated gRPC code offers what that code declares, which
 // can fall behind the proto file of the server. These readers list the
 // messages of the descriptor inside the generated code, and the RPCs of the
-// generated client. A Python RPC also names the stub method that calls it. The
+// generated client. A Python RPC also names the method that calls it. The Python
+// code holds the server side too, so its classes and functions are listed with
+// their parameters, and each RPC that a registration function serves. The
 // methods of a Ruby client have the names of the RPCs, so there the constant
 // that holds the client is listed. So is each constant of a Ruby message or
 // enum, because the serialized descriptor does not hold it.
@@ -36,17 +38,17 @@ import (
 var (
 	pythonDescriptor = regexp.MustCompile(`AddSerializedFile\(\s*b(['"])`)
 	rubyDescriptor   = regexp.MustCompile(`descriptor_data\s*=\s*(")`)
-	pythonCall       = regexp.MustCompile(`channel\.(\w+)\(`)
-	pythonStubClass  = regexp.MustCompile(`(?m)^class\s+(\w+)`)
-	pythonRPC        = regexp.MustCompile(`self\.(\w+)\s*=\s*channel\.(unary_unary|unary_stream|stream_unary|stream_stream)\(\s*` +
-		`'/([\w.]+)/(\w+)',\s*request_serializer=\w+\.(\w+)\.SerializeToString,\s*` +
-		`response_deserializer=\w+\.(\w+)\.FromString`)
-	rubyService = regexp.MustCompile(`self\.service_name\s*=\s*'([\w.]+)'`)
-	rubyCall    = regexp.MustCompile(`(?m)^\s*rpc[\s(].*$`)
-	rubyRPC     = regexp.MustCompile(`^\s*rpc :(\w+), ([\w:]+|stream\([\w:]+\)), ([\w:]+|stream\([\w:]+\))$`)
-	rubyModule  = regexp.MustCompile(`^(\s*)(?:module|class) (\w+)`)
-	rubyStub    = regexp.MustCompile(`^(\s*)(\w+) = (\w+)\.rpc_stub_class$`)
-	rubyClass   = regexp.MustCompile(`^([A-Z][\w:]*) = ::Google::Protobuf::DescriptorPool\.generated_pool` +
+	// pythonHolder matches what holds a call: a class, or a function outside
+	// every class.
+	pythonHolder = regexp.MustCompile(`(?m)^(?:class|def)\s+(\w+)`)
+	// pythonServed matches what binds the handlers before it to a service.
+	pythonServed = regexp.MustCompile(`grpc\.method_handlers_generic_handler\(\s*'([\w.]+)', rpc_method_handlers\)`)
+	rubyService  = regexp.MustCompile(`self\.service_name\s*=\s*'([\w.]+)'`)
+	rubyCall     = regexp.MustCompile(`(?m)^\s*rpc[\s(].*$`)
+	rubyRPC      = regexp.MustCompile(`^\s*rpc :(\w+), ([\w:]+|stream\([\w:]+\)), ([\w:]+|stream\([\w:]+\))$`)
+	rubyModule   = regexp.MustCompile(`^(\s*)(?:module|class) (\w+)`)
+	rubyStub     = regexp.MustCompile(`^(\s*)(\w+) = (\w+)\.rpc_stub_class$`)
+	rubyClass    = regexp.MustCompile(`^([A-Z][\w:]*) = ::Google::Protobuf::DescriptorPool\.generated_pool` +
 		`\.lookup\("([\w.]+)"\)\.(msgclass|enummodule)$`)
 	rubyModuleLine = regexp.MustCompile(`^module [A-Z]\w*$`)
 	// rubyPreamble matches what loads the descriptor, before the first module.
@@ -58,32 +60,107 @@ var (
 func pythonStubs(fsys fs.FS) []string {
 	var lines []string
 	for _, file := range stubFiles(fsys, "objstore/proto/*_pb2.py") {
+		lines = append(lines, pythonStubModule(file)+" module")
 		lines = append(lines, descriptorLines(file, sdkRead(fsys, file), pythonDescriptor)...)
 	}
 	for _, file := range stubFiles(fsys, "objstore/proto/*_pb2_grpc.py") {
 		source := sdkRead(fsys, file)
-		module := strings.TrimSuffix(path.Base(file), ".py")
-		classes := pythonStubClass.FindAllStringSubmatchIndex(source, -1)
-		rpcs := pythonRPC.FindAllStringSubmatchIndex(source, -1)
-		if len(rpcs) != len(pythonCall.FindAllString(source, -1)) {
-			sdkFail(file, 0, "a call of the channel has a form the reader does not know")
+		for _, form := range pythonForms {
+			lines = append(lines, form.lines(file, source)...)
 		}
-		for _, at := range rpcs {
-			class := ""
-			for _, c := range classes {
-				if c[0] < at[0] {
-					class = source[c[2]:c[3]]
-				}
+		lines = append(lines, pythonDeclared(file, source)...)
+	}
+	return lines
+}
+
+func pythonStubModule(file string) string { return strings.TrimSuffix(path.Base(file), ".py") }
+
+// pythonDeclared lists the classes and functions of a generated file with
+// their parameters. The statements before the first of them only check the
+// version of grpc.
+func pythonDeclared(file, source string) []string {
+	p := &pythonReader{file: file, lines: pythonLines(file, source)}
+	for len(p.lines) > 0 && !slices.Contains([]string{keywordClass, "def", "@"}, p.lines[0].peek()) {
+		p.lines = p.lines[1:]
+	}
+	p.block(pythonStubModule(file)+".", 0, pythonModule)
+	return p.out
+}
+
+// pythonForm is one way in which generated Python code binds a method to an
+// RPC.
+type pythonForm struct {
+	// what names the code in an error, and kind is the kind of its line.
+	what, kind string
+	// start matches each place that needs the form, and call the whole of it.
+	// The groups of call are method, mode, service, rpc, request and response.
+	start, call *regexp.Regexp
+}
+
+var pythonForms = []pythonForm{
+	{
+		"a call of the channel", "rpc",
+		regexp.MustCompile(`channel\.\w+\(`),
+		regexp.MustCompile(`self\.(?P<method>\w+)\s*=\s*channel\.` + pythonMode + `\(\s*` + pythonPath + `,\s*` +
+			`request_serializer=\w+\.(?P<request>\w+)\.SerializeToString,\s*` +
+			`response_deserializer=\w+\.(?P<response>\w+)\.FromString`),
+	},
+	{
+		"a call without a stub", "rpc",
+		regexp.MustCompile(`grpc\.experimental\.\w+\(`),
+		regexp.MustCompile(`def (?P<method>\w+)\([^:]*\):\s*return grpc\.experimental\.` + pythonMode + `\(\s*\w+,\s*\w+,\s*` + pythonPath + `,\s*` +
+			`\w+\.(?P<request>\w+)\.SerializeToString,\s*\w+\.(?P<response>\w+)\.FromString`),
+	},
+	{
+		"a handler of the server", "handler",
+		regexp.MustCompile(`rpc_method_handler\(`),
+		regexp.MustCompile(`'(?P<rpc>\w+)': grpc\.` + pythonMode + `_rpc_method_handler\(\s*servicer\.(?P<method>\w+),\s*` +
+			`request_deserializer=\w+\.(?P<request>\w+)\.FromString,\s*` +
+			`response_serializer=\w+\.(?P<response>\w+)\.SerializeToString`),
+	},
+}
+
+const (
+	pythonMode = `(?P<mode>unary_unary|unary_stream|stream_unary|stream_stream)`
+	pythonPath = `'/(?P<service>[\w.]+)/(?P<rpc>\w+)'`
+)
+
+// lines lists the RPCs that source binds in this form. A caller uses the name
+// of the method, which is not bound to the path of the RPC.
+func (f pythonForm) lines(file, source string) []string {
+	calls := f.call.FindAllStringSubmatchIndex(source, -1)
+	if len(calls) != len(f.start.FindAllString(source, -1)) {
+		sdkFail(file, 0, "%s has a form the reader does not know", f.what)
+	}
+	holders := pythonHolder.FindAllStringSubmatchIndex(source, -1)
+	var lines []string
+	for _, at := range calls {
+		group := func(name string) string {
+			n := f.call.SubexpIndex(name)
+			if n < 0 {
+				return ""
 			}
-			if class == "" {
-				sdkFail(file, 0, "a call of the channel is outside a class")
-			}
-			group := func(n int) string { return source[at[2*n]:at[2*n+1]] }
-			// A caller uses the attribute of the class, which is not bound to
-			// the path of the RPC.
-			lines = append(lines, "proto."+group(3)+"."+group(4)+" rpc "+group(2)+" "+group(5)+" "+group(6)+
-				" as "+module+"."+class+"."+group(1))
+			return source[at[2*n]:at[2*n+1]]
 		}
+		holder := ""
+		for _, h := range holders {
+			if h[0] < at[0] {
+				holder = source[h[2]:h[3]]
+			}
+		}
+		if holder == "" {
+			sdkFail(file, 0, "%s is outside a class", f.what)
+		}
+		service := group("service")
+		if service == "" { // the service follows all its handlers
+			served := pythonServed.FindStringSubmatch(source[at[1]:])
+			if served == nil {
+				sdkFail(file, 0, "%s has no service", f.what)
+			}
+			service = served[1]
+		}
+		lines = append(lines, "proto."+service+"."+group("rpc")+" "+f.kind+" "+group("mode")+" "+group("request")+" "+group("response")+
+			" as "+pythonStubModule(file)+"."+holder+"."+group("method"))
 	}
 	return lines
 }
