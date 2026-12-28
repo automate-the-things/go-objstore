@@ -337,17 +337,19 @@ func (r *openAPIReader) reference(at string, schema openAPIObject) (name string,
 }
 
 // value returns the schema of a parameter or a header, which can be a reference
-// to a component.
+// to a component. The baseline has no lines for what is in such a value, so a
+// list of required names is refused.
 func (r *openAPIReader) value(at string, node yaml.Node) openAPIObject {
 	schema := r.schema(at, node)
-	name, target, ok := r.reference(at, schema)
-	if !ok {
-		return schema
+	if name, target, ok := r.reference(at, schema); ok {
+		r.add(at, "ref", name)
+		schema = r.schema(at, target)
+		if _, again := schema["$ref"]; again {
+			r.fail("%s refers to %q, which is another reference", at, name)
+		}
 	}
-	r.add(at, "ref", name)
-	schema = r.schema(at, target)
-	if _, again := schema["$ref"]; again {
-		r.fail("%s refers to %q, which is another reference", at, name)
+	if _, ok := schema["required"]; ok {
+		r.fail("%s has a list of required names, which only a body can have", at)
 	}
 	return schema
 }
@@ -426,6 +428,20 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 	r.decode(symbol, schema["properties"], &properties)
 	var required []string
 	r.decode(symbol, schema["required"], &required)
+	for _, name := range required {
+		if _, ok := properties[name]; ok {
+			continue
+		}
+		// A name that only the list has: additionalProperties describes its value.
+		var value yaml.Node
+		if hasExtra && extra.Kind != yaml.ScalarNode {
+			value = extra
+		}
+		if properties == nil {
+			properties = openAPIObject{}
+		}
+		properties[name] = value
+	}
 	for name := range properties {
 		child := symbol + "." + name
 		isRequired := slices.Contains(required, name)
