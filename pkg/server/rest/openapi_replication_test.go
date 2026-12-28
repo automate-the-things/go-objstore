@@ -318,6 +318,24 @@ func readReplicationPolicy(t *testing.T, storage *MockStorageWithReplication, id
 	return policy
 }
 
+// TestReplicationPolicyResponseSchema_LastSyncTime reads two policies that
+// never ran: REST answers the timestamp stored in one, and leaves it out of the
+// other, where it is zero.
+func TestReplicationPolicyResponseSchema_LastSyncTime(t *testing.T) {
+	description := openAPISchemaNamed(t, "ReplicationPolicyResponse").Properties["last_sync_time"].Description
+	assert.Contains(t, description, "timestamp stored in the policy; absent when it is zero")
+	assert.Contains(t, description, "does not prove that a sync ran")
+
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies["set"] = common.ReplicationPolicy{
+		ID:           "set",
+		LastSyncTime: time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC),
+	}
+	storage.replicationMgr.policies["zero"] = common.ReplicationPolicy{ID: "zero"}
+	assert.Equal(t, "2025-11-05T10:00:00Z", readReplicationPolicy(t, storage, "set")["last_sync_time"])
+	assert.NotContains(t, readReplicationPolicy(t, storage, "zero"), "last_sync_time")
+}
+
 // TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of
 // the encryption block in the API reference: a server accepts the block, but
 // only an encrypter factory set by a Go application makes it encrypt. What a

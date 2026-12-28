@@ -1167,7 +1167,10 @@ components:
         last_sync_time:
           type: string
           format: date-time
-          description: Time of the last completed sync; absent before the first one
+          description: >-
+            The timestamp stored in the policy; absent when it is zero. A sync
+            sets it, and a client that adds the policy over gRPC can set it
+            too, so its presence does not prove that a sync ran.
           example: "2025-11-05T10:00:00Z"
         enabled:
           type: boolean
