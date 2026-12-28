@@ -173,7 +173,11 @@ var (
 				item := &listBlob.Segment.BlobItems[i]
 				blob := listedBlob{name: item.Name}
 				if size := item.Properties.ContentLength; size != nil {
-					blob.metadata = &common.Metadata{Size: *size, LastModified: item.Properties.LastModified}
+					blob.metadata = &common.Metadata{
+						Size:         *size,
+						LastModified: item.Properties.LastModified,
+						ETag:         headerETag(string(item.Properties.Etag)),
+					}
 				}
 				blobs = append(blobs, blob)
 			}
@@ -184,6 +188,15 @@ var (
 		return blobs, nil
 	}
 )
+
+// headerETag returns the ETag of a listing as the ETag header of the same blob
+// has it: a listing leaves the quotes out.
+func headerETag(etag string) string {
+	if etag == "" || strings.HasPrefix(etag, `"`) {
+		return etag
+	}
+	return `"` + etag + `"`
+}
 
 func (c containerWrapper) NewBlockBlob(name string) BlobAPI {
 	return blobWrapper{c.ContainerURL.NewBlockBlobURL(name)}

@@ -18,6 +18,9 @@ package azure_test
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"sort"
 	"strings"
@@ -263,6 +266,49 @@ func TestAzure_List_NotConfigured(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not configured") {
 		t.Errorf("expected 'not configured' error, got %v", err)
+	}
+}
+
+// TestAzure_ListWithOptions_ETag: a listing tells the ETag of a blob, in the
+// form that GetMetadata gives for the same blob.
+func TestAzure_ListWithOptions_ETag(t *testing.T) {
+	const modified = "Wed, 23 Dec 2026 10:00:00 GMT"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.Header().Set("Content-Length", "5")
+			w.Header().Set("Last-Modified", modified)
+			w.Header().Set("ETag", `"0x8DE42"`)
+			return
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = io.WriteString(w, `<?xml version="1.0" encoding="utf-8"?><EnumerationResults><Blobs>`+
+			`<Blob><Name>a.txt</Name><Properties><Last-Modified>`+modified+`</Last-Modified><Etag>0x8DE42</Etag>`+
+			`<Content-Length>5</Content-Length></Properties></Blob></Blobs><NextMarker/></EnumerationResults>`)
+	}))
+	defer srv.Close()
+	storage := azure.New()
+	if err := storage.Configure(splitKey(t, map[string]string{
+		"accountName":   "account",
+		"accountKey":    "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
+		"containerName": "container",
+		"endpoint":      srv.URL,
+	})); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+
+	head, err := storage.GetMetadata(t.Context(), "a.txt")
+	if err != nil {
+		t.Fatalf("GetMetadata: %v", err)
+	}
+	page, err := storage.ListWithOptions(t.Context(), &common.ListOptions{})
+	if err != nil {
+		t.Fatalf("ListWithOptions: %v", err)
+	}
+	if len(page.Objects) != 1 || page.Objects[0].Metadata == nil {
+		t.Fatalf("listing = %+v, want one object with metadata", page.Objects)
+	}
+	if got := page.Objects[0].Metadata.ETag; got == "" || got != head.ETag {
+		t.Errorf("ETag of the listing = %q, want %q", got, head.ETag)
 	}
 }
 
