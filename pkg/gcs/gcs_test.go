@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -313,6 +314,32 @@ func TestGCS_RemovePolicy_KeepsPolicyOfFirstPrefix(t *testing.T) {
 	rules := mockBucket.bucketAttrs.Lifecycle.Rules
 	if len(rules) != 1 || !slices.Equal(rules[0].Condition.MatchesPrefix, []string{"logs/"}) {
 		t.Fatalf("rules after the removal = %+v, want the one for logs/ alone", rules)
+	}
+}
+
+// A delete of a missing object is common.ErrKeyNotFound. Any other error is
+// returned as it is.
+func TestGCS_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
+	oldDelete := gcsDeleteFn
+	t.Cleanup(func() { gcsDeleteFn = oldDelete })
+	g := &GCS{client: clientWrapper{&storage.Client{}}, bucket: "b"}
+	for name, remove := range map[string]func(string) error{
+		"Delete":            g.Delete,
+		"DeleteWithContext": func(key string) error { return g.DeleteWithContext(t.Context(), key) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			gcsDeleteFn = func(*storage.ObjectHandle, context.Context) error { return storage.ErrObjectNotExist }
+			err := remove("logs/missing")
+			assertGCSKeyNotFound(t, err)
+			if !strings.Contains(err.Error(), "logs/missing") {
+				t.Errorf("the error does not name the key: %v", err)
+			}
+
+			gcsDeleteFn = func(*storage.ObjectHandle, context.Context) error { return errDelErr }
+			if err := remove("logs/missing"); !errors.Is(err, errDelErr) || errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("expected the delete error alone, got %v", err)
+			}
+		})
 	}
 }
 
