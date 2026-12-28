@@ -980,7 +980,8 @@ func nameKey(metadata *common.Metadata, key string) error {
 // archive ID, "/" and key. A key for which mayFold is true has a directory with
 // its digest before it, so the names of two keys differ also where the keys do
 // not, and the key can be read from the name without any metadata. For
-// archivedByDigest the digest of key takes its place. Stores that archive equal
+// archivedByDigest the digest of key takes its place. A copy that cannot have
+// this name at the destination gets another, see archiveCopy. Stores that archive equal
 // keys to one destination so never replace one another's copies. The ID is made when the store has
 // none. The file is read on every call, so the stores on one directory always
 // agree. The caller holds the archive lock, which orders the making.
@@ -993,14 +994,36 @@ func (l *Local) archiveName(key string) (string, error) {
 		// The cause is in the message only: it says nothing about the object.
 		return "", fmt.Errorf("%w: %s: %v", errArchivePrefix, archiveIDName, err)
 	}
-	switch {
-	case archivedByDigest(key):
-		return fmt.Sprintf("%s/%s%x", id, longKeyMarker, sha256.Sum256([]byte(key))), nil
-	case mayFold(key):
-		return fmt.Sprintf("%s/%s%x/%s", id, foldedKeyMarker, sha256.Sum256([]byte(key)), key), nil
-	default:
-		return id + "/" + key, nil
+	if archivedByDigest(key) || mayFold(key) {
+		return nameByDigest(id, key), nil
 	}
+	return id + "/" + key, nil
+}
+
+// nameByDigest returns the name below the archive ID id that only the copy of
+// key can have, and that no other copy can be above or below of: a directory
+// with the digest of key, and key in it. Where that is too long, or for
+// archivedByDigest, the digest is the whole name.
+func nameByDigest(id, key string) string {
+	digest := sha256.Sum256([]byte(key))
+	name := fmt.Sprintf("%s/%s%x/%s", id, foldedKeyMarker, digest, key)
+	if archivedByDigest(key) || len(name) > common.MaxKeyLength {
+		return fmt.Sprintf("%s/%s%x", id, longKeyMarker, digest)
+	}
+	return name
+}
+
+// copyMetadata returns the metadata the copy of key gets under name, from that
+// of the source. A copy without key in its name gets it as an entry, see nameKey.
+func copyMetadata(key, name string, source *common.Metadata) (*common.Metadata, error) {
+	metadata := archivedMetadata(source)
+	// No key that is in the name of its copy starts like this.
+	if strings.HasPrefix(name[archiveIDLength+len("/"):], longKeyMarker) {
+		if err := nameKey(metadata, key); err != nil {
+			return nil, err
+		}
+	}
+	return metadata, nil
 }
 
 // archiveID returns the ID archiveIDName holds, and makes one when there is no
@@ -1082,7 +1105,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 		l.afterArchiveOpen(key)
 	}
 
-	if err := l.copyApart(ctx, key, name, file, metadata, destination, readBack); err != nil {
+	if err := l.archiveCopy(ctx, key, name, file, metadata, destination, readBack); err != nil {
 		return err
 	}
 	return l.removeRevision(ctx, key, judged, file, whileAllowed)
@@ -1262,6 +1285,140 @@ func (b *rewindableBody) readRest() error {
 	return err
 }
 
+// refusedCopyError reports a destination that did not take a copy. cause is what
+// the destination answered, which copyError may leave out of what it wraps.
+type refusedCopyError struct{ err, cause error }
+
+func (e *refusedCopyError) Error() string { return e.err.Error() }
+func (e *refusedCopyError) Unwrap() error { return e.err }
+
+// archiveCopy makes a verified copy of the open file, a revision of key with
+// metadata, under name. A destination on a file system cannot have a file
+// "reports" and another below "reports/", and the store may archive both keys,
+// one after the other. The copy that comes second gets the name nameByDigest
+// tells, and the first one stays as it is. A copy that is there already is not
+// made again.
+func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+	second := nameByDigest(name[:archiveIDLength], key)
+	if second == name || !hasOnlySecond(destination, name, second) {
+		err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
+		var refused *refusedCopyError
+		if second == name || !errors.As(err, &refused) || !nameTaken(ctx, name, destination, refused.cause) {
+			return err
+		}
+	}
+	if there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack); there || err != nil {
+		return err
+	}
+	return l.copyApart(ctx, key, second, file, metadata, destination, readBack)
+}
+
+// hasOnlySecond reports whether destination is a local store that has a copy
+// under second and none under name. For another destination the answer would
+// cost a request for each object, so there name is always tried first.
+func hasOnlySecond(destination common.Archiver, name, second string) bool {
+	store := localStoreOf(destination)
+	if store == nil {
+		return false
+	}
+	there, err := store.hasObject(second)
+	if err != nil || !there {
+		return false
+	}
+	first, err := store.hasObject(name)
+	return err == nil && !first
+}
+
+// nameTaken reports whether destination refused a copy under name with cause
+// because it has an object above or below that name. The error numbers are those
+// of a file system. A destination behind a service does not hand them on, so it
+// is asked to list these objects: a copy it refused is not read. One that has an
+// object under name itself refused the copy for another reason.
+func nameTaken(ctx context.Context, name string, destination common.Archiver, cause error) bool {
+	for _, number := range []syscall.Errno{syscall.ENOTDIR, syscall.EISDIR, syscall.EEXIST} {
+		if errors.Is(cause, number) {
+			return true
+		}
+	}
+	lister, ok := destination.(copyLister)
+	if !ok || firstBelow(ctx, name, lister) == name {
+		return false
+	}
+	if firstBelow(ctx, name+"/", lister) != "" {
+		return true
+	}
+	for end := strings.LastIndexByte(name, '/'); end > archiveIDLength; end = strings.LastIndexByte(name[:end], '/') {
+		if firstBelow(ctx, name[:end], lister) == name[:end] {
+			return true
+		}
+	}
+	return false
+}
+
+// copyLister is an archive destination that lists its objects. Every
+// common.Storage is one.
+type copyLister interface {
+	ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error)
+}
+
+// firstBelow returns the first name with prefix that lister lists, or an empty
+// name. An object named prefix comes before all others.
+func firstBelow(ctx context.Context, prefix string, lister copyLister) string {
+	listed, err := lister.ListWithOptions(ctx, &common.ListOptions{Prefix: prefix, MaxResults: 1})
+	if err != nil || listed == nil || len(listed.Objects) == 0 {
+		return ""
+	}
+	return listed.Objects[0].Key
+}
+
+// holdsCopy reports whether destination has the copy of the open file under name
+// already, with the same content and metadata. An error is the end of ctx, or
+// wraps errArchiveMetadata or errArchiveNotApart.
+func (l *Local) holdsCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) (bool, error) {
+	sent, err := copyMetadata(key, name, metadata)
+	if err != nil {
+		return false, err
+	}
+	// A copy that cannot be read is made again.
+	if same, err := l.sameContent(ctx, key, file, metadata, name, readBack); err != nil || !same {
+		return false, ctx.Err()
+	}
+	if reader, ok := destination.(metadataReader); ok {
+		if !holdsMetadata(ctx, key, name, sent, reader) {
+			return false, ctx.Err()
+		}
+	} else if hasMetadata(sent) {
+		return false, nil
+	}
+	if localStoreOf(destination) == nil {
+		// What this store does not have is in another one.
+		if _, err := l.knownApart(ctx, key, name, readBack); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// holdsMetadata reports whether destination has sent for name, the copy of key,
+// and nothing else that may be of an earlier revision. The entries an encrypted
+// destination adds are its own.
+func holdsMetadata(ctx context.Context, key, name string, sent *common.Metadata, destination metadataReader) bool {
+	if verifyMetadata(ctx, key, name, sent, destination) != nil {
+		return false
+	}
+	stored, err := destination.GetMetadata(ctx, name)
+	if err != nil || stored == nil {
+		return false
+	}
+	ofTheObject := func(metadata *common.Metadata) int {
+		entries := archivedMetadata(metadata).Custom
+		maps.DeleteFunc(entries, func(entry, _ string) bool { return strings.HasPrefix(entry, encryptionPrefix) })
+		return len(entries)
+	}
+	return stored.ContentType == sent.ContentType && stored.ContentEncoding == sent.ContentEncoding &&
+		ofTheObject(stored) == ofTheObject(sent)
+}
+
 // errArchiveNotApart reports a destination of which nobody can say whether it is
 // the store itself. The source stays.
 var errArchiveNotApart = errors.New("cannot tell the archive destination from the store itself")
@@ -1415,24 +1572,26 @@ func (l *Local) removeCopy(ctx context.Context, name string, written time.Time) 
 // copyRevision sends the open file and its metadata to destination under name,
 // reads the copy back and compares the SHA-256 of both and the metadata.
 // metadata is that of the source: the file is read with the key it records, and
-// the entries about that key do not go to the destination. A copy named by the
-// digest of the key gets the key as an entry, see nameKey.
+// the entries about that key do not go to the destination; see copyMetadata.
+// The error is a refusedCopyError when the destination did not take the copy.
 // Its errors name the object by its key. It leaves the file open.
 func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
 	recorded := metadata
-	metadata = archivedMetadata(recorded)
-	if archivedByDigest(key) {
-		if err := nameKey(metadata, key); err != nil {
-			return err
-		}
+	metadata, err := copyMetadata(key, name, recorded)
+	if err != nil {
+		return err
 	}
 	if hasMetadata(metadata) && (!writes || !reads) {
 		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
 			errArchiveMetadata, key, destination)
 	}
 
+	// The file may have been read before, for a copy under another name.
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
 	reader, err := l.revisionReader(ctx, key, keptOpen{file}, recorded)
 	if err != nil {
 		return err
@@ -1451,6 +1610,9 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 		err = writer.PutWithMetadata(ctx, name, source, &given)
 	} else {
 		err = destination.Put(name, source)
+	}
+	if err != nil && ctx.Err() == nil {
+		return &refusedCopyError{err: copyError(key, err), cause: err}
 	}
 	if err == nil {
 		// What Put left unread belongs to the revision: with it in the sum,
