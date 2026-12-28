@@ -277,9 +277,9 @@ func (r *openAPIReader) securityScheme(name string) {
 func (r *openAPIReader) parameters(operation string, shared, own yaml.Node) {
 	type parameter struct{ in, name string }
 	effective := map[parameter]openAPIObject{}
-	for _, list := range []yaml.Node{shared, own} {
+	for _, list := range []*yaml.Node{&shared, &own} {
 		var nodes []yaml.Node
-		r.decode(operation, list, &nodes)
+		r.decode(operation, *list, &nodes)
 		listed := map[parameter]bool{}
 		for i := range nodes {
 			o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
