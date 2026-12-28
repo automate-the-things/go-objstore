@@ -2746,6 +2746,16 @@ func readCSharpAttribute(in *sdkReader) csharpAttribute {
 	return csharpAttribute{strings.TrimSuffix(name, "Attribute"), typeText(in.tokens)}
 }
 
+// json lists the attributes that decide what a type or a member is in JSON, as
+// JsonPropertyName does. A member that is not public can have one, too.
+func (c *csharpReader) json(symbol string, attributes []csharpAttribute) {
+	for _, a := range attributes {
+		if strings.HasPrefix(a.name, "Json") {
+			c.add(true, symbol+".json", requiredPrefix+a.name, a.arguments)
+		}
+	}
+}
+
 func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 	for !r.done() {
 		if r.accept("global") || r.peek() == "using" {
@@ -2766,15 +2776,15 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 			r.group("an attribute")
 			continue
 		}
-		modifiers, _ := csharpHead(r)
-		if !c.typeItem(r, prefix, modifiers, modifiers[keywordPublic]) {
+		modifiers, attributes := csharpHead(r)
+		if !c.typeItem(r, prefix, modifiers, attributes, modifiers[keywordPublic]) {
 			r.fail("a declaration")
 		}
 	}
 }
 
 // typeItem reads a type when there is one at the start of r.
-func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
+func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, attributes []csharpAttribute, public bool) bool {
 	kind := r.peek()
 	if !slices.Contains([]string{keywordClass, keywordStruct, keywordInterface, keywordEnum, "record", "delegate"}, kind) {
 		return false
@@ -2803,6 +2813,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 		}
 	}
 	c.add(true, name, kind, "")
+	c.json(name, attributes)
 	if r.accept(":") {
 		for _, base := range r.split(r.until(true, "{", "where"), ",") {
 			c.add(true, name, "extends", typeText(base.tokens))
@@ -2817,8 +2828,9 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	body := r.group("a type")
 	if strings.HasSuffix(kind, keywordEnum) {
 		for i, value := range r.split(body, ",") {
-			csharpHead(value)
+			_, attributes := csharpHead(value)
 			label := value.name("a value")
+			c.json(name+"."+label, attributes)
 			number := fmt.Sprint(i)
 			if value.accept("=") {
 				number = typeText(value.tokens)
@@ -2858,7 +2870,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	modifiers, attributes := csharpHead(r)
 	public := modifiers[keywordPublic] || modifiers[keywordProtected] && !modifiers[keywordPrivate] ||
 		inInterface && !modifiers[keywordPrivate] && !modifiers["internal"]
-	if c.typeItem(r, owner+".", modifiers, public) {
+	if c.typeItem(r, owner+".", modifiers, attributes, public) {
 		return
 	}
 	prefix := ""
@@ -2959,6 +2971,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 		r.expect(";", "a field")
 		c.add(public, symbol, requiredIf(modifiers["required"], prefix+"field"), typ)
 	}
+	c.json(symbol, attributes)
 	// Every member of an interface that is not static can be implemented again,
 	// also one with a body.
 	open := modifiers["virtual"] || modifiers[keywordAbstract] || modifiers["override"] ||

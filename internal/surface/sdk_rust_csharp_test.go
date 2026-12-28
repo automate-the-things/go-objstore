@@ -264,6 +264,46 @@ func TestCSharpRequiredMembers(t *testing.T) {
 // wantChange compares the API of two sources of an SDK. The guard has to
 // refuse the change with the line incompatible, or to take it as an addition
 // when that is empty.
+// TestCSharpJSONNames checks that the guard refuses a change of the names that
+// the types of the SDK have in JSON.
+func TestCSharpJSONNames(t *testing.T) {
+	const (
+		plain = "public class A { public int B { get; set; } }"
+		named = "public class A { [JsonPropertyName(\"b\")] public int B { get; set; } }"
+	)
+	for _, tc := range []struct {
+		name, old, changed string
+		// incompatible holds the line that the guard refuses. Empty means that
+		// the change is an addition.
+		incompatible string
+	}{
+		{"removed name", named, plain, `A.B.json required-JsonPropertyName ("b")`},
+		{"added name", plain, named, `A.B.json required-JsonPropertyName ("b")`},
+		{"other name", named, strings.Replace(named, `"b"`, `"c"`, 1), `A.B.json required-JsonPropertyName ("c")`},
+		{
+			"added name with a target", "public class A { public int B; }",
+			"public class A { [Obsolete, field: System.Text.Json.Serialization.JsonPropertyNameAttribute(\"b\")] public int B; }",
+			`A.B.json required-JsonPropertyName ("b")`,
+		},
+		{
+			"name of a member that is not public", "public class A { [JsonInclude, JsonPropertyName(\"b\")] internal int B { get; set; } }",
+			"public class A { internal int B { get; set; } }", `A.B.json required-JsonPropertyName ("b")`,
+		},
+		{"removed converter", "[JsonConverter(typeof(C))] public enum A { B }", "public enum A { B }", "A.json required-JsonConverter (typeof(C))"},
+		{
+			"added name of a value", "public enum A { B }", "public enum A { [JsonStringEnumMemberName(\"b\")] B }",
+			`A.B.json required-JsonStringEnumMemberName ("b")`,
+		},
+		{"added property with a name", "public class A { }", named, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := func(text string) fstest.MapFS { return fstest.MapFS{"A.cs": {Data: []byte(text + "\n")}} }
+			wantChange(t, "csharp", source(tc.old), source(tc.changed), tc.incompatible)
+		})
+	}
+}
+
 func wantChange(t *testing.T, sdk string, old, changed fstest.MapFS, incompatible string) {
 	t.Helper()
 	before, err := SDKAPI(old, sdk)

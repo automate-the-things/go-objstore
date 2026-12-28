@@ -751,23 +751,29 @@ ObjStore.SDK.Models.EncryptionConfig class
 ObjStore.SDK.Models.EncryptionConfig.DefaultKey get
 ObjStore.SDK.Models.EncryptionConfig.DefaultKey property string
 ObjStore.SDK.Models.EncryptionConfig.DefaultKey set
+ObjStore.SDK.Models.EncryptionConfig.DefaultKey.json required-JsonPropertyName ("default_key")
 ObjStore.SDK.Models.EncryptionConfig.Enabled get
 ObjStore.SDK.Models.EncryptionConfig.Enabled property bool
 ObjStore.SDK.Models.EncryptionConfig.Enabled set
+ObjStore.SDK.Models.EncryptionConfig.Enabled.json required-JsonPropertyName ("enabled")
 ObjStore.SDK.Models.EncryptionConfig.Provider get
 ObjStore.SDK.Models.EncryptionConfig.Provider property string
 ObjStore.SDK.Models.EncryptionConfig.Provider set
+ObjStore.SDK.Models.EncryptionConfig.Provider.json required-JsonPropertyName ("provider")
 ObjStore.SDK.Models.EncryptionConfig.new() constructor
 ObjStore.SDK.Models.EncryptionPolicy class
 ObjStore.SDK.Models.EncryptionPolicy.Backend get
 ObjStore.SDK.Models.EncryptionPolicy.Backend property EncryptionConfig?
 ObjStore.SDK.Models.EncryptionPolicy.Backend set
+ObjStore.SDK.Models.EncryptionPolicy.Backend.json required-JsonPropertyName ("backend")
 ObjStore.SDK.Models.EncryptionPolicy.Destination get
 ObjStore.SDK.Models.EncryptionPolicy.Destination property EncryptionConfig?
 ObjStore.SDK.Models.EncryptionPolicy.Destination set
+ObjStore.SDK.Models.EncryptionPolicy.Destination.json required-JsonPropertyName ("destination")
 ObjStore.SDK.Models.EncryptionPolicy.Source get
 ObjStore.SDK.Models.EncryptionPolicy.Source property EncryptionConfig?
 ObjStore.SDK.Models.EncryptionPolicy.Source set
+ObjStore.SDK.Models.EncryptionPolicy.Source.json required-JsonPropertyName ("source")
 ObjStore.SDK.Models.EncryptionPolicy.new() constructor
 ObjStore.SDK.Models.HealthResponse class
 ObjStore.SDK.Models.HealthResponse.Message get
@@ -785,67 +791,86 @@ ObjStore.SDK.Models.LifecyclePolicy class
 ObjStore.SDK.Models.LifecyclePolicy.Action get
 ObjStore.SDK.Models.LifecyclePolicy.Action property string
 ObjStore.SDK.Models.LifecyclePolicy.Action set
+ObjStore.SDK.Models.LifecyclePolicy.Action.json required-JsonPropertyName ("action")
 ObjStore.SDK.Models.LifecyclePolicy.DestinationSettings get
 ObjStore.SDK.Models.LifecyclePolicy.DestinationSettings property Dictionary<string, string>?
 ObjStore.SDK.Models.LifecyclePolicy.DestinationSettings set
+ObjStore.SDK.Models.LifecyclePolicy.DestinationSettings.json required-JsonPropertyName ("destination_settings")
 ObjStore.SDK.Models.LifecyclePolicy.DestinationType get
 ObjStore.SDK.Models.LifecyclePolicy.DestinationType property string?
 ObjStore.SDK.Models.LifecyclePolicy.DestinationType set
+ObjStore.SDK.Models.LifecyclePolicy.DestinationType.json required-JsonPropertyName ("destination_type")
 ObjStore.SDK.Models.LifecyclePolicy.Id get
 ObjStore.SDK.Models.LifecyclePolicy.Id property string
 ObjStore.SDK.Models.LifecyclePolicy.Id set
+ObjStore.SDK.Models.LifecyclePolicy.Id.json required-JsonPropertyName ("id")
 ObjStore.SDK.Models.LifecyclePolicy.Prefix get
 ObjStore.SDK.Models.LifecyclePolicy.Prefix property string
 ObjStore.SDK.Models.LifecyclePolicy.Prefix set
+ObjStore.SDK.Models.LifecyclePolicy.Prefix.json required-JsonPropertyName ("prefix")
 ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds get
 ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds property long
 ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds set
+ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds.json required-JsonPropertyName ("retention_seconds")
 ObjStore.SDK.Models.LifecyclePolicy.new() constructor
 ObjStore.SDK.Models.ListObjectsResponse class
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes get
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes property List<string>
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes set
+ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes.json required-JsonPropertyName ("common_prefixes")
 ObjStore.SDK.Models.ListObjectsResponse.NextToken get
 ObjStore.SDK.Models.ListObjectsResponse.NextToken property string?
 ObjStore.SDK.Models.ListObjectsResponse.NextToken set
+ObjStore.SDK.Models.ListObjectsResponse.NextToken.json required-JsonPropertyName ("next_token")
 ObjStore.SDK.Models.ListObjectsResponse.Objects get
 ObjStore.SDK.Models.ListObjectsResponse.Objects property List<ObjectInfo>
 ObjStore.SDK.Models.ListObjectsResponse.Objects set
+ObjStore.SDK.Models.ListObjectsResponse.Objects.json required-JsonPropertyName ("objects")
 ObjStore.SDK.Models.ListObjectsResponse.Truncated get
 ObjStore.SDK.Models.ListObjectsResponse.Truncated property bool
 ObjStore.SDK.Models.ListObjectsResponse.Truncated set
+ObjStore.SDK.Models.ListObjectsResponse.Truncated.json required-JsonPropertyName ("truncated")
 ObjStore.SDK.Models.ListObjectsResponse.new() constructor
 ObjStore.SDK.Models.ObjectInfo class
 ObjStore.SDK.Models.ObjectInfo.Key get
 ObjStore.SDK.Models.ObjectInfo.Key property string
 ObjStore.SDK.Models.ObjectInfo.Key set
+ObjStore.SDK.Models.ObjectInfo.Key.json required-JsonPropertyName ("key")
 ObjStore.SDK.Models.ObjectInfo.Metadata get
 ObjStore.SDK.Models.ObjectInfo.Metadata property ObjectMetadata?
 ObjStore.SDK.Models.ObjectInfo.Metadata set
+ObjStore.SDK.Models.ObjectInfo.Metadata.json required-JsonPropertyName ("metadata")
 ObjStore.SDK.Models.ObjectInfo.new() constructor
 ObjStore.SDK.Models.ObjectMetadata class
 ObjStore.SDK.Models.ObjectMetadata.ContentEncoding get
 ObjStore.SDK.Models.ObjectMetadata.ContentEncoding property string?
 ObjStore.SDK.Models.ObjectMetadata.ContentEncoding set
+ObjStore.SDK.Models.ObjectMetadata.ContentEncoding.json required-JsonPropertyName ("content_encoding")
 ObjStore.SDK.Models.ObjectMetadata.ContentType get
 ObjStore.SDK.Models.ObjectMetadata.ContentType property string?
 ObjStore.SDK.Models.ObjectMetadata.ContentType set
+ObjStore.SDK.Models.ObjectMetadata.ContentType.json required-JsonPropertyName ("content_type")
 ObjStore.SDK.Models.ObjectMetadata.Custom get
 ObjStore.SDK.Models.ObjectMetadata.Custom property Dictionary<string, string>?
 ObjStore.SDK.Models.ObjectMetadata.Custom set
+ObjStore.SDK.Models.ObjectMetadata.Custom.json required-JsonPropertyName ("custom")
 ObjStore.SDK.Models.ObjectMetadata.ETag get
 ObjStore.SDK.Models.ObjectMetadata.ETag property string?
 ObjStore.SDK.Models.ObjectMetadata.ETag set
+ObjStore.SDK.Models.ObjectMetadata.ETag.json required-JsonPropertyName ("etag")
 ObjStore.SDK.Models.ObjectMetadata.LastModified get
 ObjStore.SDK.Models.ObjectMetadata.LastModified property DateTime?
 ObjStore.SDK.Models.ObjectMetadata.LastModified set
+ObjStore.SDK.Models.ObjectMetadata.LastModified.json required-JsonPropertyName ("last_modified")
 ObjStore.SDK.Models.ObjectMetadata.Size get
 ObjStore.SDK.Models.ObjectMetadata.Size property long
 ObjStore.SDK.Models.ObjectMetadata.Size set
+ObjStore.SDK.Models.ObjectMetadata.Size.json required-JsonPropertyName ("size")
 ObjStore.SDK.Models.ObjectMetadata.new() constructor
 ObjStore.SDK.Models.ReplicationMode enum
 ObjStore.SDK.Models.ReplicationMode.Opaque value 1
 ObjStore.SDK.Models.ReplicationMode.Transparent value 0
+ObjStore.SDK.Models.ReplicationMode.json required-JsonConverter (typeof(ReplicationModeConverter))
 ObjStore.SDK.Models.ReplicationModeConverter class
 ObjStore.SDK.Models.ReplicationModeConverter extends JsonConverter<ReplicationMode>
 ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions) method ReplicationMode
@@ -863,91 +888,119 @@ ObjStore.SDK.Models.ReplicationPolicy class
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds get
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds property long
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds set
+ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds.json required-JsonPropertyName ("check_interval_seconds")
 ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend get
 ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend property string
 ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend set
+ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend.json required-JsonPropertyName ("destination_backend")
 ObjStore.SDK.Models.ReplicationPolicy.DestinationSettings get
 ObjStore.SDK.Models.ReplicationPolicy.DestinationSettings property Dictionary<string, string>?
 ObjStore.SDK.Models.ReplicationPolicy.DestinationSettings set
+ObjStore.SDK.Models.ReplicationPolicy.DestinationSettings.json required-JsonPropertyName ("destination_settings")
 ObjStore.SDK.Models.ReplicationPolicy.Enabled get
 ObjStore.SDK.Models.ReplicationPolicy.Enabled property bool
 ObjStore.SDK.Models.ReplicationPolicy.Enabled set
+ObjStore.SDK.Models.ReplicationPolicy.Enabled.json required-JsonPropertyName ("enabled")
 ObjStore.SDK.Models.ReplicationPolicy.Encryption get
 ObjStore.SDK.Models.ReplicationPolicy.Encryption property EncryptionPolicy?
 ObjStore.SDK.Models.ReplicationPolicy.Encryption set
+ObjStore.SDK.Models.ReplicationPolicy.Encryption.json required-JsonPropertyName ("encryption")
 ObjStore.SDK.Models.ReplicationPolicy.Id get
 ObjStore.SDK.Models.ReplicationPolicy.Id property string
 ObjStore.SDK.Models.ReplicationPolicy.Id set
+ObjStore.SDK.Models.ReplicationPolicy.Id.json required-JsonPropertyName ("id")
 ObjStore.SDK.Models.ReplicationPolicy.LastSyncTime get
 ObjStore.SDK.Models.ReplicationPolicy.LastSyncTime property DateTime?
 ObjStore.SDK.Models.ReplicationPolicy.LastSyncTime set
+ObjStore.SDK.Models.ReplicationPolicy.LastSyncTime.json required-JsonPropertyName ("last_sync_time")
 ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode get
 ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode property ReplicationMode
 ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode set
+ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode.json required-JsonPropertyName ("replication_mode")
 ObjStore.SDK.Models.ReplicationPolicy.SourceBackend get
 ObjStore.SDK.Models.ReplicationPolicy.SourceBackend property string
 ObjStore.SDK.Models.ReplicationPolicy.SourceBackend set
+ObjStore.SDK.Models.ReplicationPolicy.SourceBackend.json required-JsonPropertyName ("source_backend")
 ObjStore.SDK.Models.ReplicationPolicy.SourcePrefix get
 ObjStore.SDK.Models.ReplicationPolicy.SourcePrefix property string?
 ObjStore.SDK.Models.ReplicationPolicy.SourcePrefix set
+ObjStore.SDK.Models.ReplicationPolicy.SourcePrefix.json required-JsonPropertyName ("source_prefix")
 ObjStore.SDK.Models.ReplicationPolicy.SourceSettings get
 ObjStore.SDK.Models.ReplicationPolicy.SourceSettings property Dictionary<string, string>?
 ObjStore.SDK.Models.ReplicationPolicy.SourceSettings set
+ObjStore.SDK.Models.ReplicationPolicy.SourceSettings.json required-JsonPropertyName ("source_settings")
 ObjStore.SDK.Models.ReplicationPolicy.new() constructor
 ObjStore.SDK.Models.ReplicationStatus class
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs get
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs property long
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs set
+ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs.json required-JsonPropertyName ("average_sync_duration_ms")
 ObjStore.SDK.Models.ReplicationStatus.DestinationBackend get
 ObjStore.SDK.Models.ReplicationStatus.DestinationBackend property string
 ObjStore.SDK.Models.ReplicationStatus.DestinationBackend set
+ObjStore.SDK.Models.ReplicationStatus.DestinationBackend.json required-JsonPropertyName ("destination_backend")
 ObjStore.SDK.Models.ReplicationStatus.Enabled get
 ObjStore.SDK.Models.ReplicationStatus.Enabled property bool
 ObjStore.SDK.Models.ReplicationStatus.Enabled set
+ObjStore.SDK.Models.ReplicationStatus.Enabled.json required-JsonPropertyName ("enabled")
 ObjStore.SDK.Models.ReplicationStatus.LastSyncTime get
 ObjStore.SDK.Models.ReplicationStatus.LastSyncTime property DateTime?
 ObjStore.SDK.Models.ReplicationStatus.LastSyncTime set
+ObjStore.SDK.Models.ReplicationStatus.LastSyncTime.json required-JsonPropertyName ("last_sync_time")
 ObjStore.SDK.Models.ReplicationStatus.PolicyId get
 ObjStore.SDK.Models.ReplicationStatus.PolicyId property string
 ObjStore.SDK.Models.ReplicationStatus.PolicyId set
+ObjStore.SDK.Models.ReplicationStatus.PolicyId.json required-JsonPropertyName ("policy_id")
 ObjStore.SDK.Models.ReplicationStatus.SourceBackend get
 ObjStore.SDK.Models.ReplicationStatus.SourceBackend property string
 ObjStore.SDK.Models.ReplicationStatus.SourceBackend set
+ObjStore.SDK.Models.ReplicationStatus.SourceBackend.json required-JsonPropertyName ("source_backend")
 ObjStore.SDK.Models.ReplicationStatus.SyncCount get
 ObjStore.SDK.Models.ReplicationStatus.SyncCount property long
 ObjStore.SDK.Models.ReplicationStatus.SyncCount set
+ObjStore.SDK.Models.ReplicationStatus.SyncCount.json required-JsonPropertyName ("sync_count")
 ObjStore.SDK.Models.ReplicationStatus.TotalBytesSynced get
 ObjStore.SDK.Models.ReplicationStatus.TotalBytesSynced property long
 ObjStore.SDK.Models.ReplicationStatus.TotalBytesSynced set
+ObjStore.SDK.Models.ReplicationStatus.TotalBytesSynced.json required-JsonPropertyName ("total_bytes_synced")
 ObjStore.SDK.Models.ReplicationStatus.TotalErrors get
 ObjStore.SDK.Models.ReplicationStatus.TotalErrors property long
 ObjStore.SDK.Models.ReplicationStatus.TotalErrors set
+ObjStore.SDK.Models.ReplicationStatus.TotalErrors.json required-JsonPropertyName ("total_errors")
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsDeleted get
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsDeleted property long
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsDeleted set
+ObjStore.SDK.Models.ReplicationStatus.TotalObjectsDeleted.json required-JsonPropertyName ("total_objects_deleted")
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsSynced get
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsSynced property long
 ObjStore.SDK.Models.ReplicationStatus.TotalObjectsSynced set
+ObjStore.SDK.Models.ReplicationStatus.TotalObjectsSynced.json required-JsonPropertyName ("total_objects_synced")
 ObjStore.SDK.Models.ReplicationStatus.new() constructor
 ObjStore.SDK.Models.SyncResult class
 ObjStore.SDK.Models.SyncResult.BytesTotal get
 ObjStore.SDK.Models.SyncResult.BytesTotal property long
 ObjStore.SDK.Models.SyncResult.BytesTotal set
+ObjStore.SDK.Models.SyncResult.BytesTotal.json required-JsonPropertyName ("bytes_total")
 ObjStore.SDK.Models.SyncResult.Deleted get
 ObjStore.SDK.Models.SyncResult.Deleted property int
 ObjStore.SDK.Models.SyncResult.Deleted set
+ObjStore.SDK.Models.SyncResult.Deleted.json required-JsonPropertyName ("deleted")
 ObjStore.SDK.Models.SyncResult.DurationMs get
 ObjStore.SDK.Models.SyncResult.DurationMs property long
 ObjStore.SDK.Models.SyncResult.DurationMs set
+ObjStore.SDK.Models.SyncResult.DurationMs.json required-JsonPropertyName ("duration_ms")
 ObjStore.SDK.Models.SyncResult.Failed get
 ObjStore.SDK.Models.SyncResult.Failed property int
 ObjStore.SDK.Models.SyncResult.Failed set
+ObjStore.SDK.Models.SyncResult.Failed.json required-JsonPropertyName ("failed")
 ObjStore.SDK.Models.SyncResult.PolicyId get
 ObjStore.SDK.Models.SyncResult.PolicyId property string
 ObjStore.SDK.Models.SyncResult.PolicyId set
+ObjStore.SDK.Models.SyncResult.PolicyId.json required-JsonPropertyName ("policy_id")
 ObjStore.SDK.Models.SyncResult.Synced get
 ObjStore.SDK.Models.SyncResult.Synced property int
 ObjStore.SDK.Models.SyncResult.Synced set
+ObjStore.SDK.Models.SyncResult.Synced.json required-JsonPropertyName ("synced")
 ObjStore.SDK.Models.SyncResult.new() constructor
 ObjStore.SDK.Models.TriggerReplicationResult class
 ObjStore.SDK.Models.TriggerReplicationResult.Message get
