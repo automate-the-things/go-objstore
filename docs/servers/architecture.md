@@ -17,9 +17,9 @@ Five servers expose the `pkg/objstore` facade. Keys, flags and defaults are in [
 
 ## Facade integration
 
-Initialize the facade before a server starts. Only the first `Initialize` call in a process takes effect; every later call returns the result of the first. A server serves one facade backend, the default one unless its options name another.
+Initialize the facade before a server starts. Only the first `Initialize` call in a process takes effect; every later call returns the result of the first. The gRPC, QUIC, MCP and Unix socket servers serve one facade backend, the default one unless their options name another. The REST server has no such option.
 
-If you register several backends, set the backend name in each server's options. With an empty name, every server passes the client's key through unchanged, so a client that sends `backend:key` reaches any registered backend. The shipped binaries register only `default`.
+If you register several backends, always set the backend name in the options of each gRPC, QUIC, MCP and Unix socket server. The REST server has no such option: `rest.ServerConfig` has no backend field. Run it in a process that registers only the backend it serves. The shipped binaries register only `default`.
 
 ```go
 if err := objstore.Initialize(&objstore.FacadeConfig{
@@ -59,7 +59,7 @@ Every server offers object, metadata, archive, lifecycle-policy, replication and
 | Authorization | `adapters.Authorizer`: allow all, or role-based (`NewRBACAuthorizer`). |
 | Rate limiting | Off by default; per server or per client. |
 | Audit | On by default in the binaries ([Audit](../audit/architecture.md)). |
-| Metrics | Prometheus metrics of every transport in the process, served only by REST at `/metrics`. The path needs authorization unless `rest.metrics_public` is `true`. |
+| Metrics | Prometheus metrics of every transport in the process, served only by REST at `/metrics`. The path passes through the configured authentication and authorization unless `rest.metrics_public` is `true`; without an `auth` section they allow every request. |
 | Errors | `common.Classify` maps an error to one `common.ErrorCode`, which `pkg/server/errors` renders as the HTTP, gRPC or JSON-RPC status. |
 
 The binaries configure mutual TLS and roles through the `auth.*` keys: [auth.md](../configuration/auth.md). Client-named `local` archive destinations and `local` replication backends are refused unless the operator allows them, because they name paths on the server.
