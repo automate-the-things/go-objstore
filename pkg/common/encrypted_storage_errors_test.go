@@ -494,3 +494,41 @@ func TestEncryptedStorage_UpdateMetadata_NoRecord(t *testing.T) {
 		})
 	}
 }
+
+// TestEncryptedStorage_UpdateMetadata_Nil checks that nil metadata is an empty
+// replacement: it fails when the stored record is missing, and otherwise clears
+// the metadata but not the key ID, so the object opens after a key change.
+func TestEncryptedStorage_UpdateMetadata_Nil(t *testing.T) {
+	ctx := context.Background()
+	underlying := newMockUnderlyingStorage()
+	storage := NewEncryptedStorage(underlying, newKeyedFactory("keyA"))
+	metadata := &Metadata{ContentType: "text/plain", Custom: map[string]string{"owner": "alice"}}
+	if err := storage.PutWithMetadata(ctx, "obj", strings.NewReader("secret"), metadata); err != nil {
+		t.Fatalf("PutWithMetadata() failed: %v", err)
+	}
+
+	noRecord := NewEncryptedStorage(&lookupStorage{underlying, nil, nil}, newKeyedFactory("keyA"))
+	if err := noRecord.UpdateMetadata(ctx, "obj", nil); !errors.Is(err, ErrInternal) {
+		t.Errorf("UpdateMetadata() without a record: error = %v, want %v", err, ErrInternal)
+	}
+	if err := storage.UpdateMetadata(ctx, "absent", nil); Classify(err) != CodeNotFound && !errors.Is(err, errTestNotFound) {
+		t.Errorf("UpdateMetadata() of an absent object: error = %v, want not found", err)
+	}
+
+	if err := storage.UpdateMetadata(ctx, "obj", nil); err != nil {
+		t.Fatalf("UpdateMetadata() failed: %v", err)
+	}
+	stored := underlying.metadata["obj"]
+	if stored == nil {
+		t.Fatal("the update removed the record")
+	}
+	if stored.ContentType != "" || stored.Custom["owner"] != "" {
+		t.Errorf("stored metadata = %+v, want only the encryption fields", stored)
+	}
+	if got := stored.Custom["encryption_key_id"]; got != "keyA" {
+		t.Errorf("stored encryption_key_id = %q, want keyA", got)
+	}
+	if got := readAllString(t, NewEncryptedStorage(underlying, newKeyedFactory("keyB")), "obj"); got != "secret" {
+		t.Errorf("read after the key change = %q, want secret", got)
+	}
+}
