@@ -785,7 +785,7 @@ func (f *storeFile) Truncate(int64) error           { return ErrNoTruncate }
 // TestPersistentLifecycleManager_FailedSaveKeepsPreviousPolicies: a save
 // whose Write or Close fails returns the error and leaves the stored policy
 // document as it was, whether the policy file is staged and renamed or (on an
-// InPlaceFileSystem) written in place, and a successful in-place save stores
+// inPlaceFileSystem) written in place, and a successful in-place save stores
 // the policy file once.
 func TestPersistentLifecycleManager_FailedSaveKeepsPreviousPolicies(t *testing.T) {
 	const policyFile = "policies.json"
@@ -867,11 +867,11 @@ func TestPersistentLifecycleManager_FailedSaveKeepsPreviousPolicies(t *testing.T
 // wrapped filesystem's in-place declaration, and makes none of its own.
 func TestNewFileSystemAdapter_ForwardsReplacesInPlace(t *testing.T) {
 	inPlace := NewFileSystemAdapter(inPlaceAdaptableFS{&mockAdaptableFS{mockFileSystem: newMockFileSystem()}})
-	if ifs, ok := inPlace.(InPlaceFileSystem); !ok || !ifs.ReplacesInPlace() {
+	if ifs, ok := inPlace.(inPlaceFileSystem); !ok || !ifs.ReplacesInPlace() {
 		t.Error("adapter over an in-place filesystem does not declare ReplacesInPlace")
 	}
 	plain := NewFileSystemAdapter(&mockAdaptableFS{mockFileSystem: newMockFileSystem()})
-	if ifs, ok := plain.(InPlaceFileSystem); ok && ifs.ReplacesInPlace() {
+	if ifs, ok := plain.(inPlaceFileSystem); ok && ifs.ReplacesInPlace() {
 		t.Error("adapter over a plain filesystem declares ReplacesInPlace")
 	}
 }

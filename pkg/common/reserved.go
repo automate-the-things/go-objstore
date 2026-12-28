@@ -15,8 +15,9 @@ package common
 
 import (
 	"fmt"
-	"path/filepath"
 	"strings"
+
+	"github.com/jeremyhahn/go-objstore/internal/policyname"
 )
 
 // Names a backend keeps for itself next to the objects it stores. A key that
@@ -112,23 +113,9 @@ func PolicyFileName(setting string) (string, error) {
 // with TempFilePrefix in front of its base name, so it falls in the reserved
 // temp namespace for any policy file name: no object key can name it, and a
 // client with object write access cannot plant content to be renamed over the
-// policy file. It ends in policyStagingSuffix, which no PolicyLockName does.
+// policy file. It is never the name of a policy file's lock.
 func PolicyStagingName(policyFile string) string {
-	return besidePolicyFile(policyFile, policyStagingSuffix)
-}
-
-// The endings of the files the manager keeps beside a policy file. Neither is
-// the end of the other, so the staging name of one policy file is never the
-// lock name of another, whatever the two are called.
-const (
-	policyStagingSuffix = ".staging"
-	policyLockSuffix    = ".lock"
-)
-
-// besidePolicyFile returns the name of a file in the directory of policyFile:
-// TempFilePrefix, the base name of policyFile and suffix.
-func besidePolicyFile(policyFile, suffix string) string {
-	return filepath.Join(filepath.Dir(policyFile), TempFilePrefix+filepath.Base(policyFile)+suffix)
+	return policyname.Staging(TempFilePrefix, policyFile)
 }
 
 // keySegments splits key into its path segments the way a filesystem would
