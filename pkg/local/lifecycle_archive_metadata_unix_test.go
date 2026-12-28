@@ -441,6 +441,46 @@ func TestArchive_MetadataReadBack(t *testing.T) {
 	}
 }
 
+// TestArchive_MetadataNamesDifferInCase: every entry of the object needs one of
+// its own at the destination, also when two names differ in case only.
+func TestArchive_MetadataNamesDifferInCase(t *testing.T) {
+	const key = "logs/a"
+	lower := func(custom map[string]string) {
+		for name, value := range maps.Clone(custom) {
+			delete(custom, name)
+			custom[strings.ToLower(name)] = value
+		}
+	}
+	tests := map[string]struct {
+		custom   map[string]string
+		keep     func(map[string]string)
+		archived bool
+	}{
+		"equal values, one kept":  {map[string]string{"Owner": "ops", "owner": "ops"}, lower, false},
+		"equal values, none kept": {map[string]string{"Owner": "ops", "OWNER": "ops"}, lower, false},
+		"equal values, both kept": {map[string]string{"Owner": "ops", "owner": "ops"}, nil, true},
+		"both in another case": {map[string]string{"Owner": "ops", "OWNER": "dev"}, func(custom map[string]string) {
+			clear(custom)
+			custom["owner"], custom["oWNER"] = "ops", "dev"
+		}, true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			l := openStores(t, t.TempDir(), 1)[0]
+			putOldWith(t, l, l, key, &common.Metadata{Custom: tc.custom})
+
+			err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), &metadataStore{keep: tc.keep})
+			if tc.archived && err != nil {
+				t.Errorf("ArchiveIfUnmodified() = %v", err)
+			}
+			if !tc.archived && !errors.Is(err, errArchiveNotVerified) {
+				t.Errorf("ArchiveIfUnmodified() = %v, want errArchiveNotVerified", err)
+			}
+			requireSource(t, l, key, !tc.archived)
+		})
+	}
+}
+
 // TestArchive_NoMetadataAtDestination: an object without custom entries needs
 // none from the destination, whatever its metadata call answers.
 func TestArchive_NoMetadataAtDestination(t *testing.T) {
