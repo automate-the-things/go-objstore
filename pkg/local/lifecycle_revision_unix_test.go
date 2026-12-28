@@ -196,7 +196,7 @@ func TestLifecycle_PolicyLockWaitEndsWithContext(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 			defer cancel()
 			waited := beforeExclusiveLock(t, func() {
-				release, err := policies.LockPolicyFile(common.PolicyLockName(common.LifecyclePolicyFile))
+				release, err := policies.LockPolicyFile(policyLockName(common.LifecyclePolicyFile))
 				if err != nil {
 					t.Error(err)
 					return
