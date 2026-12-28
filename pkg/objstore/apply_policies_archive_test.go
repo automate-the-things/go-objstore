@@ -97,7 +97,7 @@ func TestApplyPolicies_ArchiveCopiesListedRevisionOnly(t *testing.T) {
 	needsStoreLock(t)
 	dir := t.TempDir()
 	store, server := openLocal(t, dir), openLocal(t, dir)
-	archiver := &recordingArchiver{}
+	archiver := newRecordingArchiver(t)
 	fill(t, store, []common.LifecyclePolicy{{ID: "p", Retention: 1, Action: "archive", Destination: archiver}}, "logs/a", "logs/b")
 
 	replaced := false
@@ -216,7 +216,7 @@ func TestApplyPolicies_ArchiveWithoutDestination(t *testing.T) {
 // TestApplyPolicies_DestinationLostDuringPass: a policy added again without its
 // destination while the pass lists ends there. The next pass names it.
 func TestApplyPolicies_DestinationLostDuringPass(t *testing.T) {
-	store, archiver := openLocal(t, t.TempDir()), &recordingArchiver{}
+	store, archiver := openLocal(t, t.TempDir()), newRecordingArchiver(t)
 	policy := common.LifecyclePolicy{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver}
 	fill(t, store, []common.LifecyclePolicy{policy}, "data/a", "data/b")
 
@@ -275,6 +275,11 @@ type metadataArchiver struct {
 	metadata map[string]*common.Metadata
 }
 
+func newMetadataArchiver(t *testing.T) *metadataArchiver {
+	t.Helper()
+	return &metadataArchiver{recordingArchiver: recordingArchiver{apart: openLocal(t, t.TempDir())}}
+}
+
 func (m *metadataArchiver) PutWithMetadata(_ context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if m.metadata == nil {
 		m.metadata = make(map[string]*common.Metadata)
@@ -299,7 +304,7 @@ func TestApplyPolicies_EncryptedLocalArchives(t *testing.T) {
 	needsStoreLock(t)
 	dir := t.TempDir()
 	keys := []string{"logs/a", "logs/b"}
-	archiver, direct := &metadataArchiver{}, &metadataArchiver{}
+	archiver, direct := newMetadataArchiver(t), newMetadataArchiver(t)
 	backend := common.NewEncryptedStorage(openLocal(t, dir), flipFactory{})
 	fill(t, backend, []common.LifecyclePolicy{{ID: "p", Retention: 1, Action: "archive", Destination: archiver}}, keys...)
 	for _, key := range keys {
@@ -380,7 +385,7 @@ func TestApplyPolicies_StopsWhenStoreUnavailable(t *testing.T) {
 		t.Run(action, func(t *testing.T) {
 			store := &busyLocal{Local: openLocal(t, t.TempDir())}
 			fill(t, store, []common.LifecyclePolicy{
-				{ID: "first", Prefix: "a/", Retention: 1, Action: action, Destination: &recordingArchiver{}},
+				{ID: "first", Prefix: "a/", Retention: 1, Action: action, Destination: newRecordingArchiver(t)},
 				{ID: "second", Prefix: "b/", Retention: 1, Action: "delete"},
 			}, "a/1", "a/2", "a/3", "b/1")
 

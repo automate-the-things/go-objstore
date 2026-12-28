@@ -82,15 +82,17 @@ func TestArchive_HiddenCopyInTheStore(t *testing.T) {
 }
 
 // TestArchive_HiddenCopyInAnotherStore: the same wrapper around a store in
-// another directory is an archive destination.
+// another directory does not show that it is one. The copy is there, and the
+// source stays.
 func TestArchive_HiddenCopyInAnotherStore(t *testing.T) {
 	const key = "logs/a"
 	l, other := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
 	putOldObject(t, l, key)
-	if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), &hidingStore{Storage: other}); err != nil {
-		t.Errorf("ArchiveIfUnmodified() = %v", err)
+	err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), &hidingStore{Storage: other})
+	if !errors.Is(err, errArchiveNotApart) || !errors.Is(err, common.ErrNotSupported) {
+		t.Errorf("ArchiveIfUnmodified() = %v, want errArchiveNotApart and ErrNotSupported", err)
 	}
-	requireSource(t, l, key, false)
+	requireSource(t, l, key, true)
 	wantContent(t, other, passCopyName(t, l, key), oldBody)
 }
 

@@ -158,7 +158,7 @@ func TestApplyPolicies_NoConditionalDeleteDeletesNothing(t *testing.T) {
 // TestApplyPolicies_AppliesPoliciesTheBackendCan: a policy the backend cannot
 // apply is left out and named, and the pass applies the others.
 func TestApplyPolicies_AppliesPoliciesTheBackendCan(t *testing.T) {
-	archiver := &recordingArchiver{}
+	archiver := newRecordingArchiver(t)
 	policies := []common.LifecyclePolicy{
 		{ID: "expire", Prefix: "logs/", Retention: 1, Action: "delete"},
 		{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver},
@@ -185,7 +185,7 @@ func TestApplyPolicies_AppliesPoliciesTheBackendCan(t *testing.T) {
 func TestApplyPolicies_EncryptedBackendWithoutConditionalDelete(t *testing.T) {
 	for name, depth := range map[string]int{"wrapped once": 1, "wrapped twice": 2} {
 		t.Run(name, func(t *testing.T) {
-			archiver := &recordingArchiver{}
+			archiver := newRecordingArchiver(t)
 			mem := expiredObjects(t, []common.LifecyclePolicy{
 				{ID: "expire", Prefix: "logs/", Retention: 1, Action: "delete"},
 				{ID: "keep-copy", Prefix: "data/", Retention: 1, Action: "archive", Destination: archiver},

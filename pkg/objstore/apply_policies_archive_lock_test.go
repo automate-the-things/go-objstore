@@ -46,7 +46,7 @@ func TestApplyPolicies_ArchiveLockBusyStopsPass(t *testing.T) {
 	const held, wait = "held", 10 * time.Second
 	dir := t.TempDir()
 	store, other := openLocal(t, dir), openLocal(t, dir)
-	archiver := &recordingArchiver{}
+	archiver := newRecordingArchiver(t)
 	fill(t, store, []common.LifecyclePolicy{
 		{ID: "p", Prefix: "logs/", Retention: 1, Action: "archive", Destination: archiver},
 	}, "logs/a", "logs/b", held)

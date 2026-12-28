@@ -31,20 +31,35 @@ import (
 )
 
 // recordingArchiver records the keys archived to it with their content, gives
-// the content back, and fails the keys in fail.
+// the content back, and fails the keys in fail. It hands each object to a local
+// store in a directory of its own, which shows the archive that the copy is
+// apart from the source.
 type recordingArchiver struct {
+	apart  common.Storage
 	mu     sync.Mutex
 	keys   []string
 	stored map[string][]byte
 	fail   map[string]error
 }
 
+func newRecordingArchiver(t *testing.T) *recordingArchiver {
+	t.Helper()
+	return &recordingArchiver{apart: openLocal(t, t.TempDir())}
+}
+
 func (r *recordingArchiver) Put(key string, data io.Reader) error {
-	content, err := io.ReadAll(data)
+	if err := r.fail[archivedKeys([]string{key})[0]]; err != nil {
+		return err
+	}
+	if err := r.apart.Put(key, data); err != nil {
+		return err
+	}
+	copied, err := r.apart.Get(key)
 	if err != nil {
 		return err
 	}
-	if err := r.fail[archivedKeys([]string{key})[0]]; err != nil {
+	content, err := io.ReadAll(copied)
+	if err := errors.Join(err, copied.Close()); err != nil {
 		return err
 	}
 	r.mu.Lock()
@@ -128,7 +143,8 @@ func TestApplyPolicies_ArchiveRechecksSidecarlessObjects(t *testing.T) {
 		}
 	}
 	errArchive := errors.New("archive unavailable")
-	archiver := &recordingArchiver{fail: map[string]error{"logs/c.txt": errArchive}}
+	archiver := newRecordingArchiver(t)
+	archiver.fail = map[string]error{"logs/c.txt": errArchive}
 	if err := store.AddPolicy(common.LifecyclePolicy{
 		ID: "logs", Prefix: "logs/", Retention: time.Hour, Action: "archive", Destination: archiver,
 	}); err != nil {

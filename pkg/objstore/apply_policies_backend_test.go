@@ -41,7 +41,7 @@ func TestApplyPolicies_ActsOnTheListedBackend(t *testing.T) {
 				if err := other.Put("x", strings.NewReader("other")); err != nil {
 					t.Fatal(err)
 				}
-				archiver := &recordingArchiver{}
+				archiver := newRecordingArchiver(t)
 				policy := common.LifecyclePolicy{ID: "p", Retention: 1, Action: action}
 				if action == "archive" {
 					policy.Destination = archiver
