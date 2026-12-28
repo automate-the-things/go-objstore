@@ -101,6 +101,8 @@ type Local struct {
 	// unlinkData, when set, removes the data file of an object in the place of
 	// root.Remove, so a test can make that fail.
 	unlinkData func(root *os.Root, name string) error
+	// flushRenamed, when set, takes the place of syncRenamed in publishBoth.
+	flushRenamed func(dir *os.Root, names ...string) error
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -1638,9 +1640,10 @@ func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName st
 //
 // The key's lock, the shared store lock and the key's publication lock are held
 // for publishBoth only, so lifecycle expiry and every other writer of key, in
-// this process or another, see the object either as it was or as it is now. No
-// fsync runs under them: the files were flushed when they were staged, and the
-// renames are flushed after the release.
+// this process or another, see the object either as it was or as it is now. The
+// files were flushed when they were staged. Under the locks publishBoth flushes
+// only their directory. After the release it is flushed again, which makes the
+// removal of the marker durable, with the directories above it.
 func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) error {
 	if l.afterStage != nil {
 		l.afterStage(key)
@@ -1725,9 +1728,13 @@ var errUnfinishedPublish = errors.New("a write of the object stopped before it w
 // and for every archive, until a later write of the key is complete. Reads and listings take no notice of it.
 //
 // The caller holds what publishLocked takes, so whoever has the exclusive store
-// lock sees the marker of a write that stopped, and never one under way. The
-// marker is not flushed on its own: after a power failure it is as recent as
-// the renames on a file system that keeps the order of changes to a directory.
+// lock sees the marker of a write that stopped, and never one under way.
+//
+// The same holds after a power failure, on a file system that writes the changes
+// to a directory in any order: the marker is durable before the first rename,
+// and both renames are before the marker goes. On Windows, where a directory
+// cannot be flushed, syncRenamed flushes the files instead, and NTFS keeps the
+// order of the changes.
 //
 // dir is what openObjectDir returned for key, and holds both staged files.
 func (l *Local) publishBoth(dir *os.Root, key, dataTmp, metaTmp string) error {
@@ -1736,23 +1743,43 @@ func (l *Local) publishBoth(dir *os.Root, key, dataTmp, metaTmp string) error {
 	file, err := dir.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	// An earlier write may have left the marker. It says the same for this one.
 	left := errors.Is(err, fs.ErrExist)
-	if err == nil {
-		err = file.Close()
-	}
 	if err != nil && !left {
 		return fmt.Errorf("marking the write as unfinished: %w", err)
 	}
-	if err := dir.Rename(dataTmp, name); err != nil {
+	unmark := func() {
 		if !left {
 			// The object is as it was before this write.
 			_ = dir.Remove(marker)
 		}
+	}
+	flush := syncRenamed
+	if l.flushRenamed != nil {
+		flush = l.flushRenamed
+	}
+	err = nil
+	if !left {
+		err = errors.Join(file.Sync(), file.Close())
+	}
+	if err == nil {
+		// Also for a marker that was left: the process that made it may have
+		// stopped before this.
+		err = flush(dir, marker)
+	}
+	if err != nil {
+		unmark()
+		return fmt.Errorf("marking the write as unfinished: %w", err)
+	}
+	if err := dir.Rename(dataTmp, name); err != nil {
+		unmark()
 		return err
 	}
 	if l.afterDataRename != nil {
 		l.afterDataRename(key)
 	}
 	if err := dir.Rename(metaTmp, name+metadataSuffix); err != nil {
+		return err
+	}
+	if err := flush(dir, name, name+metadataSuffix); err != nil {
 		return err
 	}
 	if err := dir.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
