@@ -21,7 +21,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,6 +146,176 @@ func TestSyncIncrementalKeepsChangeThatFillsLog(t *testing.T) {
 	assert.NotContains(t, sync.to.data, "a")
 	assert.Len(t, backupsOf(t, path), 1)
 	assertContent(t, path, "")
+}
+
+// beforeDelete is a store that calls do before its first delete.
+type beforeDelete struct {
+	*extendedMockStorage
+	once *sync.Once
+	do   func()
+}
+
+func (s beforeDelete) DeleteWithContext(ctx context.Context, key string) error {
+	s.once.Do(s.do)
+	return s.extendedMockStorage.DeleteWithContext(ctx, key)
+}
+
+// deliveryLockKey is the key of the lock that the syncs of the policy p share.
+func deliveryLockKey(t *testing.T, cl *JSONLChangeLog) string {
+	t.Helper()
+	key, err := absolutePath(deliveryLockPath(cl.filePath, "p"))
+	require.NoError(t, err)
+	return key
+}
+
+// A sync that has read a delete does not remove the object of a later put, which a
+// second sync of the policy finds in the meantime. The second sync waits for the first
+// one, and the put can still be recorded while the first one is at work.
+func TestSyncIncrementalOneAtATime(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		sameHandle    bool
+		singleProcess bool
+	}{
+		{name: "same change log", sameHandle: true},
+		{name: "second change log"},
+		{name: "no file locks", singleProcess: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if test.singleProcess {
+				setLockFile(t, func(*os.File) error { return errors.ErrUnsupported })
+			}
+			path := filepath.Join(t.TempDir(), "changes.jsonl")
+			open := func() *JSONLChangeLog {
+				cl, err := openJSONLChangeLog(path, 1<<20, false, test.singleProcess)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = cl.Close() })
+				return cl
+			}
+			cl := open()
+			other := cl
+			if !test.sameHandle {
+				other = open()
+			}
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "delete"}))
+
+			first := newChangeLogSync()
+			first.to.data["a"] = []byte("old")
+			second := changeLogSync{from: first.from, to: first.to, Syncer: &Syncer{
+				policy: first.policy, source: first.from, dest: first.to,
+				logger: &mockLogger{}, auditLog: &mockAuditLogger{}, metrics: NewReplicationMetrics(),
+			}}
+			var group sync.WaitGroup
+			var ended atomic.Bool
+			first.dest = beforeDelete{first.to, &sync.Once{}, func() {
+				first.store("a", "new")
+				assert.NoError(t, other.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+				group.Go(func() {
+					defer ended.Store(true)
+					result, err := second.SyncIncremental(t.Context(), other)
+					if assert.NoError(t, err) {
+						assert.Equal(t, 1, result.Synced)
+						assert.Zero(t, result.Deleted)
+					}
+				})
+				key := deliveryLockKey(t, cl)
+				assert.Eventually(t, func() bool { return ended.Load() || lockUsers(key) == 2 }, 10*time.Second, time.Millisecond)
+				assert.False(t, ended.Load(), "the second sync did not wait")
+			}}
+
+			assert.Equal(t, 1, first.run(t, cl).Deleted)
+			group.Wait()
+			assert.Equal(t, "new", string(first.to.data["a"]))
+			assert.Empty(t, pendingOperations(t, cl))
+			assert.Zero(t, registeredLocks(t, filepath.Dir(path)))
+		})
+	}
+}
+
+// A sync waits for its turn only until its context ends, and then applies nothing. A
+// sync of another policy and a writer do not wait.
+func TestSyncIncrementalWaitsUntilContextEnds(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	unlock, err := lockDelivery(t.Context(), path, "p", false)
+	require.NoError(t, err)
+	waiting := newChangeLogSync()
+	waiting.store("a", "content")
+
+	ctx, cancel := context.WithCancel(t.Context())
+	key := deliveryLockKey(t, cl)
+	go func() {
+		defer cancel()
+		assert.Eventually(t, func() bool { return lockUsers(key) == 2 }, 10*time.Second, time.Millisecond)
+	}()
+	_, err = waiting.SyncIncremental(ctx, cl)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, waiting.to.data)
+
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+	other := newChangeLogSync()
+	other.policy.ID = "q"
+	other.store("a", "content")
+	assert.Equal(t, 2, other.run(t, cl).Synced)
+
+	unlock()
+	waitForLockUsers(t, key, 0)
+	_, err = waiting.SyncIncremental(ctx, cl)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, 2, waiting.run(t, cl).Synced)
+	assert.Zero(t, registeredLocks(t, filepath.Dir(path)))
+}
+
+// syncHelperEnv holds the path of the log for the helper process of
+// TestSyncIncrementalOtherProcess.
+const syncHelperEnv = "OBJSTORE_TEST_SYNC_CHANGELOG"
+
+// A sync also waits for one of the same policy in another process.
+func TestSyncIncrementalOtherProcess(t *testing.T) {
+	if path := os.Getenv(syncHelperEnv); path != "" {
+		cl := openLog(t, path, 1<<20)
+		helper := newChangeLogSync()
+		helper.store("a", "content")
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		_, err := helper.SyncIncremental(ctx, cl)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		helper.policy.ID = "q"
+		assert.Equal(t, 1, helper.run(t, cl).Synced)
+		return
+	}
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	unlock, err := lockDelivery(t.Context(), path, "p", false)
+	require.NoError(t, err)
+	defer unlock()
+
+	helper := exec.Command(os.Args[0], "-test.run=^TestSyncIncrementalOtherProcess$") // #nosec G204 -- this test binary
+	helper.Env = append(os.Environ(), syncHelperEnv+"="+path)
+	output, err := helper.CombinedOutput()
+	require.NoError(t, err, string(output))
+	assert.Equal(t, []string{"put"}, pendingOperations(t, cl))
+}
+
+// Where the syncs of other processes cannot be kept out, no sync starts, unless the log
+// was opened for a single process.
+func TestSyncIncrementalWithoutDeliveryLock(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	setLockFile(t, func(file *os.File) error {
+		if strings.HasSuffix(file.Name(), ".lock") {
+			return nil
+		}
+		return errors.ErrUnsupported
+	})
+	refused := newChangeLogSync()
+	refused.store("a", "content")
+	_, err := refused.SyncIncremental(t.Context(), cl)
+	require.ErrorIs(t, err, errors.ErrUnsupported)
+	require.ErrorContains(t, err, `the policy "p"`)
+	assert.Empty(t, refused.to.data)
+
+	single, err := NewSingleProcessJSONLChangeLog(path, 1<<20)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = single.Close() })
+	assert.Equal(t, 1, refused.run(t, single).Synced)
 }
 
 // A later change of the same key that was read but could not be applied is not
