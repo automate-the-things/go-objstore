@@ -14,6 +14,8 @@
 package surface
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -164,6 +166,7 @@ const (
 	keywordClass     = "class"
 	keywordStruct    = "struct"
 	keywordAsync     = "async"
+	keywordType      = "type"
 )
 
 type sdkToken struct {
@@ -990,12 +993,56 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 			param.end("a parameter")
 		}
 		if keywordOnly {
-			p.add("%s.%s: %s", symbol, name, requiredIf(required, "keyword-parameter"))
+			symbol := symbol + "." + name + ":"
+			p.add("%s %s", symbol, requiredIf(required, "keyword-parameter"))
+			p.defaultOf(symbol, param)
 			continue
 		}
 		position++
-		p.add("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name)
+		symbol := fmt.Sprintf("%s.%d", symbol, position)
+		p.add("%s %s %s", symbol, requiredIf(required, "parameter"), name)
+		p.defaultOf(symbol, param)
 	}
+}
+
+// defaultOf adds the line of the default that value holds. It says what a
+// caller gets that leaves the parameter or field out, so a changed default is
+// incompatible. A name can stand for another value without a change here, so
+// only the members of a class or module and the results of a call are read.
+func (p *pythonReader) defaultOf(symbol string, value *sdkReader) {
+	if value.done() {
+		return
+	}
+	text := func(i int) string {
+		if i < 0 || i >= len(value.tokens) || value.tokens[i].quoted {
+			return ""
+		}
+		return value.tokens[i].text
+	}
+	for i := range value.tokens {
+		first, _ := utf8.DecodeRuneInString(text(i))
+		prefix := i+1 < len(value.tokens) && value.tokens[i+1].quoted // of a string
+		if (first == '_' || unicode.IsLetter(first)) && !prefix && !slices.Contains([]string{"None", "True", "False"}, text(i)) &&
+			text(i-1) != "." && !slices.Contains([]string{".", "(", "="}, text(i+1)) {
+			value.fail("a default")
+		}
+	}
+	p.add("%s default %s", symbol, pythonValue(value.tokens))
+}
+
+// pythonValue writes a value in one way, whatever its line breaks, spaces and
+// quotes are.
+func pythonValue(value []sdkToken) string { return typeText(pythonQuotes(value)) }
+
+// pythonQuotes puts each string of a value in double quotes.
+func pythonQuotes(value []sdkToken) []sdkToken {
+	tokens := slices.Clone(value)
+	for i, t := range tokens {
+		if t.quoted && !strings.Contains(t.text, `"`) && !strings.Contains(t.text, `\`) {
+			tokens[i].text = `"` + strings.Trim(t.text, "'") + `"`
+		}
+	}
+	return tokens
 }
 
 // typeOf writes an annotation in one way, whatever its line breaks, spaces and
@@ -1028,12 +1075,7 @@ func (p *pythonReader) unquoted(annotation []sdkToken) []sdkToken {
 		if t.text == "Annotated" {
 			tokens = append(tokens, p.unquoted(values.until(false, ","))...)
 		}
-		for _, value := range values.tokens {
-			if value.quoted && !strings.Contains(value.text, `"`) && !strings.Contains(value.text, `\`) {
-				value.text = `"` + strings.Trim(value.text, "'") + `"`
-			}
-			tokens = append(tokens, value)
-		}
+		tokens = append(tokens, pythonQuotes(values.tokens)...)
 		tokens = append(tokens, r.tokens[n])
 		r.tokens = r.tokens[n+1:]
 	}
@@ -1100,12 +1142,14 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	}
 	required := !assigned
 	value := typeText(l.tokens)
+	given, factory := l.inside(l.tokens), ""
 	if !pythonPrivate(name) && pythonTypeCall.MatchString(value) {
 		l.fail("a type")
 	}
 	if l.accept("Field") {
 		arguments := l.split(l.group("a field"), ",")
 		required = true
+		given = l.inside(nil)
 		for i, argument := range arguments {
 			keyword := len(argument.tokens) > 1 && argument.tokens[1].text == "="
 			switch {
@@ -1113,10 +1157,13 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 				argument.fail("a field")
 			case keyword && argument.peek() == "default_factory":
 				required = false
+				factory = pythonValue(argument.tokens[2:])
 			case keyword && argument.peek() == "default":
-				required = pythonNoDefault(argument.tokens[2:])
+				given = l.inside(argument.tokens[2:])
+				required = pythonNoDefault(given.tokens)
 			case i == 0 && !keyword:
-				required = pythonNoDefault(argument.tokens)
+				given = argument
+				required = pythonNoDefault(given.tokens)
 			}
 		}
 	}
@@ -1126,6 +1173,12 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 		p.add("%s%s value %s", prefix, name, value)
 	case scope == pythonClass && annotated:
 		p.add("%s%s %s %s", prefix, name, requiredIf(required, "field"), fieldType)
+		switch {
+		case factory != "":
+			p.add("%s%s default-factory %s", prefix, name, factory)
+		case !required:
+			p.defaultOf(prefix+name, given)
+		}
 	default:
 		p.add("%s%s constant", prefix, name)
 	}
@@ -1433,7 +1486,7 @@ var rustInert = []string{"allow", "deny", "deprecated", "doc", "expect", "featur
 func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 	var a rustAttributes
 	for r.accept("#") {
-		r.accept("!")
+		inner := r.accept("!")
 		in := r.inside(r.group("an attribute"))
 		var text strings.Builder
 		for _, t := range in.tokens {
@@ -1454,7 +1507,7 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			}
 		case "cfg":
 			in.next()
-			if typeText(in.tokens) != "(test)" {
+			if inner || typeText(in.tokens) != "(test)" { // inner is for the whole module
 				in.fail("a condition")
 			}
 			a.test = true
@@ -1502,12 +1555,12 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 		case "impl":
 			r.next()
 			c.impl(r, a.test)
-		case "use", "type", keywordStatic:
+		case "use", keywordType, keywordStatic:
 			r.next()
 			c.simple(r, prefix, item, public)
 		case "mod":
 			r.next()
-			c.module(r, prefix, public)
+			c.module(r, prefix, public, a.test)
 		case keywordStruct, keywordEnum, "trait":
 			r.next()
 			if !public {
@@ -1571,7 +1624,7 @@ func (c *rustCrate) simple(r *sdkReader, prefix, item string, public bool) {
 			c.add(prefix+from[strings.LastIndex(from, ":")+1:], "use", from)
 		}
 		in.end("a use")
-	case "type":
+	case keywordType:
 		name := in.name("a type")
 		c.add(prefix+name, "type", typeText(in.tokens))
 	default:
@@ -1581,10 +1634,13 @@ func (c *rustCrate) simple(r *sdkReader, prefix, item string, public bool) {
 	}
 }
 
-func (c *rustCrate) module(r *sdkReader, prefix string, public bool) {
+func (c *rustCrate) module(r *sdkReader, prefix string, public, test bool) {
 	name := r.name("a module")
 	symbol := prefix + name
 	if r.accept(";") {
+		if test {
+			return
+		}
 		if !public {
 			// Its impl blocks still count.
 			hidden := &rustCrate{fsys: c.fsys, types: map[string][]string{}}
@@ -1630,9 +1686,11 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	if item == "trait" {
 		in := r.inside(body)
 		for !in.done() {
-			c.attributes(in)
+			test := c.attributes(in).test
 			for _, l := range c.function(in, "method") {
-				c.out = append(c.out, l.at(symbol+"."))
+				if !test {
+					c.out = append(c.out, l.at(symbol+"."))
+				}
 			}
 		}
 		return
@@ -1640,20 +1698,19 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	// Other code can match all variants of an enum, and write a struct whose
 	// fields are all public, unless the type is non_exhaustive. A new variant
 	// or field then stops it from compiling.
-	members := r.split(body, ",")
+	members := c.fields(r, body)
 	exhaustive := !a.nonExhaustive && (item == keywordEnum || item == keywordStruct && allPublicFields(members, tuple))
 	if exhaustive {
 		c.add(symbol, "exhaustive", "")
 	}
 	for i, member := range members {
-		from := c.attributes(member).from
 		if item == keywordEnum {
 			variant := member.name("a variant")
-			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, member))
+			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, member.sdkReader))
 			continue
 		}
-		if from {
-			c.conversion(symbol, *member, !tuple)
+		if member.from {
+			c.conversion(symbol, *member.sdkReader, !tuple)
 		}
 		if !member.accept("pub") || member.peek() == "(" && !tuple {
 			continue
@@ -1667,15 +1724,31 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	}
 }
 
+// rustField is a field or a variant without its attributes.
+type rustField struct {
+	*sdkReader
+	// from is set for a field that has the attribute #[from].
+	from bool
+}
+
+// fields reads the attributes of each field or variant in body, and drops
+// those that only a test build has.
+func (c *rustCrate) fields(r *sdkReader, body []sdkToken) []rustField {
+	var fields []rustField
+	for _, member := range r.split(body, ",") {
+		if a := c.attributes(member); !a.test {
+			fields = append(fields, rustField{member, a.from})
+		}
+	}
+	return fields
+}
+
 // allPublicFields reports whether every member of a struct is a public field.
 // It reads copies of the members, so they can be read again.
-func allPublicFields(members []*sdkReader, tuple bool) bool {
+func allPublicFields(members []rustField, tuple bool) bool {
 	for _, member := range members {
-		copied := *member
-		for copied.accept("#") {
-			copied.group("an attribute")
-		}
-		if !copied.done() && (!copied.accept("pub") || copied.peek() == "(" && !tuple) {
+		copied := *member.sdkReader
+		if !copied.accept("pub") || copied.peek() == "(" && !tuple {
 			return false
 		}
 	}
@@ -1706,9 +1779,9 @@ func (c *rustCrate) variant(symbol string, member *sdkReader) string {
 	}
 	open := member.peek()
 	var values []string
-	for _, value := range member.split(member.group("a variant"), ",") {
-		if c.attributes(value).from {
-			c.conversion(symbol, *value, open == "{")
+	for _, value := range c.fields(member, member.group("a variant")) {
+		if value.from {
+			c.conversion(symbol, *value.sdkReader, open == "{")
 		}
 		values = append(values, typeText(value.tokens))
 	}
@@ -1810,14 +1883,18 @@ func (c *rustCrate) function(r *sdkReader, kind string) []sdkLine {
 
 // TypeScript.
 
-// typescriptAPI lists what src/index.ts exports.
+// typescriptAPI lists what the entry points of the package export.
 func typescriptAPI(fsys fs.FS) []string {
-	const index = "src/index.ts"
 	p := &typescriptPackage{fsys: fsys, modules: map[string]map[string][]sdkLine{}}
 	var out []string
+	entries := typescriptEntries(fsys)
+	index := entries["types"]
 	exports := p.module(index)
 	for name, lines := range exports {
 		for _, l := range lines {
+			if l.kind == kindValueExport {
+				continue
+			}
 			if strings.HasSuffix(l.kind, keywordClass) || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
 					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
@@ -1828,7 +1905,82 @@ func typescriptAPI(fsys fs.FS) []string {
 			out = append(out, l.at(name))
 		}
 	}
+	for entry, file := range entries {
+		for name, lines := range p.module(file) {
+			if slices.Contains(lines, typescriptValue) {
+				out = append(out, sdkLine{"", kindValueExport, entry}.at(name))
+			}
+		}
+	}
 	return out
+}
+
+// kindValueExport is the kind of a name that code can use as a value, and not
+// only as a type. Its detail is the entry point that offers it.
+const kindValueExport = "value-export"
+
+// typescriptValue marks a declaration that exists when the program runs.
+var typescriptValue = sdkLine{"", kindValueExport, ""}
+
+// typesOnly returns the lines of a declaration that is exported as a type.
+func typesOnly(lines []sdkLine) []sdkLine {
+	return slices.DeleteFunc(slices.Clone(lines), func(l sdkLine) bool { return l == typescriptValue })
+}
+
+const typescriptManifest = "package.json"
+
+// typescriptBuilt matches a file that the build writes for a module in src.
+var typescriptBuilt = regexp.MustCompile(`^(?:\./)?dist/(cjs|esm)/([\w/-]+)(\.js|\.d\.ts)$`)
+
+// typescriptEntries returns the module in src behind each entry point that the
+// package publishes: for the compiler, for import and for require. A tool that
+// does not know the field exports reads an older field instead, which must lead
+// to the same module.
+func typescriptEntries(fsys fs.FS) map[string]string {
+	fail := func(format string, args ...any) { sdkFail(typescriptManifest, 0, format, args...) }
+	var manifest struct {
+		Main, Module, Types             string
+		Files                           []string
+		Exports                         json.RawMessage
+		Typings, TypesVersions, Browser json.RawMessage
+	}
+	if err := json.Unmarshal([]byte(sdkRead(fsys, typescriptManifest)), &manifest); err != nil {
+		fail("%v", err)
+	}
+	if manifest.Typings != nil || manifest.TypesVersions != nil || manifest.Browser != nil {
+		fail("typings, typesVersions or browser gives an entry point")
+	}
+	var exports struct {
+		Root struct{ Types, Import, Require string } `json:"."`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(manifest.Exports))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&exports); err != nil {
+		fail("the field exports: %v", err)
+	}
+	entries := map[string]string{}
+	for _, e := range []struct{ name, file, oldName, old, dir, ext string }{
+		{"types", exports.Root.Types, "types", manifest.Types, "", ".d.ts"},
+		{"import", exports.Root.Import, "module", manifest.Module, "esm", ".js"},
+		{"require", exports.Root.Require, "main", manifest.Main, "cjs", ".js"},
+	} {
+		module := func(file string) string {
+			m := typescriptBuilt.FindStringSubmatch(file)
+			if len(m) == 0 || e.dir != "" && m[1] != e.dir || m[3] != e.ext {
+				fail("the entry point %s is %q, which the build does not write for it", e.name, file)
+			}
+			published := func(dir string) bool { return strings.HasPrefix(path.Clean(file), path.Clean(dir)+"/") }
+			if manifest.Files != nil && !slices.ContainsFunc(manifest.Files, published) {
+				fail("the entry point %s is %q, which the field files leaves out", e.name, file)
+			}
+			return "src/" + m[2] + ".ts"
+		}
+		entries[e.name] = module(e.file)
+		if old := module(e.old); old != entries[e.name] {
+			fail("the field %s leads to %s, but the entry point %s to %s", e.oldName, old, e.name, entries[e.name])
+		}
+	}
+	return entries
 }
 
 var typescriptName = regexp.MustCompile(`[\w$]+`)
@@ -1848,6 +2000,9 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 	// locals holds every declaration of the module by its name in it.
 	locals := map[string][]sdkLine{}
 	imports := map[string]typescriptImport{}
+	// all holds what `export *` offers. A name that the module exports itself
+	// takes the place of one in it.
+	all := map[string][]sdkLine{}
 	var listed []typescriptExport
 	r := newReader(p.fsys, file, typescript)
 	for !r.done() {
@@ -1856,13 +2011,18 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 			continue
 		}
 		public := r.accept("export")
+		as := slices.Clone[[]sdkLine]
+		if public && r.peek() == keywordType && len(r.tokens) > 1 && slices.Contains([]string{"*", "{"}, r.tokens[1].text) {
+			r.next()
+			as = typesOnly
+		}
 		switch {
 		case public && r.accept("*"):
 			for name, lines := range p.from(r) {
-				exports[name] = append(exports[name], lines...)
+				all[name] = append(all[name], as(lines)...)
 			}
 		case public && r.peek() == "{":
-			listed = append(listed, p.list(r, exports)...)
+			listed = append(listed, p.list(r, exports, as)...)
 		default:
 			name, lines := typescriptDeclaration(r)
 			locals[name] = append(locals[name], lines...)
@@ -1874,31 +2034,62 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 	for _, l := range listed { // a declaration can follow its export
 		lines := locals[l.name]
 		if from, ok := imports[l.name]; ok {
-			lines = p.module(from.file)[from.name]
+			lines = from.as(p.module(from.file)[from.name])
 		}
 		if lines == nil {
 			sdkFail(file, l.line, "%q is exported, but no module of the package declares it", l.name)
 		}
-		exports[l.exported] = append(exports[l.exported], lines...)
+		exports[l.exported] = append(exports[l.exported], l.as(lines)...)
+	}
+	for name, lines := range all {
+		if exports[name] == nil {
+			exports[name] = lines
+		}
 	}
 	return exports
 }
+
+// typescriptAs returns what an import or an export passes on of a declaration:
+// all of it, or only its type.
+type typescriptAs func([]sdkLine) []sdkLine
 
 // typescriptExport is a name of the module that an export list without a
 // source offers.
 type typescriptExport struct {
 	name, exported string
 	line           int
+	as             typescriptAs
 }
 
 // typescriptImport is a name that another module of the package exports.
-type typescriptImport struct{ file, name string }
+type typescriptImport struct {
+	file, name string
+	as         typescriptAs
+}
+
+// typescriptItem reads one name of an import or export list, and the name it
+// gets there. as holds for the names without the word type.
+func (r *sdkReader) typescriptItem(what string, as typescriptAs) (name, renamed string, itemAs typescriptAs) {
+	name = r.name(what)
+	if name == keywordType && !r.done() && r.peek() != "as" {
+		name, as = r.name(what), typesOnly
+	}
+	renamed = name
+	if r.accept("as") {
+		renamed = r.name(what)
+	}
+	r.end(what)
+	return name, renamed, as
+}
 
 // imports adds the names that an import statement takes by a list from another
 // module of the package. Any other import gives a name without a declaration
 // that can be read, so the module cannot export it.
 func (r *sdkReader) imports(names map[string]typescriptImport) {
-	r.accept("type")
+	var as typescriptAs = slices.Clone[[]sdkLine]
+	if r.accept(keywordType) {
+		as = typesOnly
+	}
 	if r.peek() != "{" {
 		return
 	}
@@ -1910,16 +2101,8 @@ func (r *sdkReader) imports(names map[string]typescriptImport) {
 		return
 	}
 	for _, n := range list {
-		name := n.name("an import")
-		if name == "type" && !n.done() && n.peek() != "as" {
-			name = n.name("an import")
-		}
-		local := name
-		if n.accept("as") {
-			local = n.name("an import")
-		}
-		n.end("an import")
-		names[local] = typescriptImport{typescriptFile(r.file, module), name}
+		name, local, as := n.typescriptItem("an import", as)
+		names[local] = typescriptImport{typescriptFile(r.file, module), name, as}
 	}
 }
 
@@ -1944,7 +2127,7 @@ func (p *typescriptPackage) from(r *sdkReader) map[string][]sdkLine {
 
 // list reads an export list. It adds the names of another module to exports,
 // and returns those of this module.
-func (p *typescriptPackage) list(r *sdkReader, exports map[string][]sdkLine) []typescriptExport {
+func (p *typescriptPackage) list(r *sdkReader, exports map[string][]sdkLine, as typescriptAs) []typescriptExport {
 	var listed []typescriptExport
 	names := r.split(r.group("an export"), ",")
 	var source map[string][]sdkLine
@@ -1953,21 +2136,16 @@ func (p *typescriptPackage) list(r *sdkReader, exports map[string][]sdkLine) []t
 	}
 	for _, n := range names {
 		line := n.tokens[0].line
-		name := n.name("an export")
-		exported := name
-		if n.accept("as") {
-			exported = n.name("an export")
-		}
-		n.end("an export")
+		name, exported, as := n.typescriptItem("an export", as)
 		if source == nil {
-			listed = append(listed, typescriptExport{name, exported, line})
+			listed = append(listed, typescriptExport{name, exported, line, as})
 			continue
 		}
 		lines := source[name]
 		if lines == nil {
 			sdkFail(r.file, line, "%q is not exported by its module", name)
 		}
-		exports[exported] = append(exports[exported], lines...)
+		exports[exported] = append(exports[exported], as(lines)...)
 	}
 	return listed
 }
@@ -1986,7 +2164,7 @@ func (r *sdkReader) statement() []sdkToken {
 }
 
 func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
-	r.accept("declare")
+	declared := r.accept("declare") // the declaration of a value that is elsewhere
 	abstract := r.accept(keywordAbstract)
 	async := r.accept(keywordAsync)
 	kind := r.next()
@@ -2021,11 +2199,14 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 			typ = typeText(in.until(true, "="))
 		}
 		lines = append(lines, sdkLine{"", "constant", typ})
-	case "type":
+	case keywordType:
 		name = r.name("a type")
 		lines = append(lines, sdkLine{"", kind, typeText(r.statement())})
 	default:
 		sdkFail(r.file, 0, "unknown form of a declaration: %q before %q", kind, r.peek())
+	}
+	if !declared && kind != keywordInterface && kind != keywordType {
+		lines = append(lines, typescriptValue)
 	}
 	return name, lines
 }

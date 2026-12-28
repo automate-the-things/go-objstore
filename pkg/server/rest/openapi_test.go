@@ -110,11 +110,13 @@ func TestOpenAPIMismatchIsReported(t *testing.T) {
 }
 
 // openAPIServers is the list of servers that a document, a path or an operation
-// can have. The nearest one counts.
+// can have. The nearest one counts, and an empty one stands for the root.
 type openAPIServers struct {
-	Servers []struct {
-		URL string `yaml:"url"`
-	} `yaml:"servers"`
+	Servers []openAPIServer `yaml:"servers"`
+}
+
+type openAPIServer struct {
+	URL string `yaml:"url"`
 }
 
 // documentedOperations returns the operations of an OpenAPI document, once for
@@ -151,6 +153,9 @@ func documentedOperations(data []byte) ([]operation, error) {
 			if err := node.Decode(&at); err != nil {
 				return nil, fmt.Errorf("%s %s: %w", method, path, err)
 			}
+			if len(at.Servers) == 0 {
+				at.Servers = []openAPIServer{{URL: "/"}}
+			}
 			for _, server := range at.Servers {
 				base, err := url.Parse(server.URL)
 				if err != nil {
@@ -165,6 +170,38 @@ func documentedOperations(data []byte) ([]operation, error) {
 
 // TestOpenAPIEffectivePaths covers the servers of the document, of a path and
 // of an operation.
+// TestOpenAPIDefaultServer covers the documents without a server. OpenAPI
+// offers their operations at the root.
+func TestOpenAPIDefaultServer(t *testing.T) {
+	for _, tt := range []struct{ name, document, path, operation string }{
+		{name: "omitted"},
+		{name: "empty in the document", document: "servers: []"},
+		{name: "null in the document", document: "servers:"},
+		{name: "empty in the path", document: "servers: [{url: /api/v1}]", path: "servers: []"},
+		{name: "empty in the operation", document: "servers: [{url: /api/v1}]", operation: "servers: []"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := documentedOperations(fmt.Appendf(nil, `
+%s
+paths:
+  /objects:
+    %s
+    get: {%s}
+`, tt.document, tt.path, tt.operation))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []operation{{http.MethodGet, "/objects"}}; !slices.Equal(got, want) {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+			undocumented, unserved := compareOperations([]operation{{http.MethodGet, "/health"}}, got)
+			if !slices.Equal(undocumented, []string{"GET /health"}) || !slices.Equal(unserved, []string{"GET /objects"}) {
+				t.Errorf("undocumented = %q, unserved = %q, want GET /health and GET /objects", undocumented, unserved)
+			}
+		})
+	}
+}
+
 func TestOpenAPIEffectivePaths(t *testing.T) {
 	const doc = `
 servers:

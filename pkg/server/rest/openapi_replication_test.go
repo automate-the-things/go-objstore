@@ -20,28 +20,32 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 )
 
 // apiSchema is a schema of the OpenAPI document.
 type apiSchema struct {
-	Ref        string               `yaml:"$ref"`
-	Type       string               `yaml:"type"`
-	Required   []string             `yaml:"required"`
-	Properties map[string]apiSchema `yaml:"properties"`
-	Items      *apiSchema           `yaml:"items"`
-	Values     *apiSchema           `yaml:"additionalProperties"`
-	Example    any                  `yaml:"example"`
-	Default    any                  `yaml:"default"`
+	Ref         string               `yaml:"$ref"`
+	Type        string               `yaml:"type"`
+	Description string               `yaml:"description"`
+	Required    []string             `yaml:"required"`
+	Properties  map[string]apiSchema `yaml:"properties"`
+	Items       *apiSchema           `yaml:"items"`
+	Values      *apiSchema           `yaml:"additionalProperties"`
+	Example     any                  `yaml:"example"`
+	Default     any                  `yaml:"default"`
 }
 
 // apiBody is a request body or a response.
@@ -53,6 +57,7 @@ type apiBody struct {
 }
 
 type apiOperation struct {
+	Description string             `yaml:"description"`
 	RequestBody apiBody            `yaml:"requestBody"`
 	Responses   map[string]apiBody `yaml:"responses"`
 }
@@ -78,10 +83,10 @@ func readAPIDocument(t *testing.T) apiDocument {
 		t.Fatal(err)
 	}
 	d := apiDocument{schemas: map[string]apiSchema{}, paths: map[string]map[string]apiOperation{}}
-	// Only the replication part is read: other schemas have forms that
-	// apiSchema does not hold, such as "additionalProperties: true".
+	// Only the policies and the replication part are read: other schemas have
+	// forms that apiSchema does not hold, such as "additionalProperties: true".
 	for path, item := range doc.Paths {
-		if !strings.HasPrefix(path, "/replication/") {
+		if path != "/policies" && !strings.HasPrefix(path, "/replication/") {
 			continue
 		}
 		d.paths[path] = map[string]apiOperation{}
@@ -359,29 +364,167 @@ func TestOpenAPIReplicationResponses(t *testing.T) {
 	}
 }
 
-// TestOpenAPIReplicationErrors checks that the document has the status codes of
-// a policy that exists already and of one that does not exist.
+// TestOpenAPIReplicationErrors checks that the document has the status code of
+// a policy that does not exist.
 func TestOpenAPIReplicationErrors(t *testing.T) {
 	d := readAPIDocument(t)
-	policy := filled[AddReplicationPolicyRequest](t)
-	policy.ReplicationMode = common.ReplicationModeOpaque
-	storage := NewMockStorageWithReplication()
-	storage.replicationMgr.policies[policy.ID] = common.ReplicationPolicy{ID: policy.ID}
+	storage, _ := persistentReplication(t, time.Hour)
+	const path = "/replication/trigger"
+	w := serve(t, storage, http.MethodPost, path, TriggerReplicationRequest{PolicyID: "absent"})
+	if w.Code != http.StatusNotFound {
+		t.Errorf("POST %s: %d, want 404", path, w.Code)
+	}
+	if _, ok := d.paths[path]["post"].Responses["404"]; !ok {
+		t.Errorf("POST %s answers 404, which is not in the document", path)
+	}
+}
 
-	for _, tc := range []struct {
-		path string
-		body any
-		want int
-	}{
-		{"/replication/policies", policy, http.StatusConflict},
-		{"/replication/trigger", TriggerReplicationRequest{PolicyID: "absent"}, http.StatusNotFound},
-	} {
-		w := serve(t, storage, http.MethodPost, tc.path, tc.body)
-		if w.Code != tc.want {
-			t.Errorf("POST %s: %d, want %d", tc.path, w.Code, tc.want)
-		}
-		if _, ok := d.paths[tc.path]["post"].Responses[fmt.Sprint(w.Code)]; !ok {
-			t.Errorf("POST %s answers %d, which is not in the document", tc.path, w.Code)
+// persistentReplication returns a storage with the replication manager that
+// the servers use.
+func persistentReplication(t *testing.T, interval time.Duration) (common.Storage, *replication.PersistentReplicationManager) {
+	t.Helper()
+	manager, err := replication.NewPersistentReplicationManager(nil,
+		filepath.Join(t.TempDir(), "policies.json"), interval, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &realReplicationStorage{MockStorageWithReplication: NewMockStorageWithReplication(), mgr: manager}, manager
+}
+
+// checkReplaced checks that the document says what a second policy with the
+// same ID does, and that it names no conflict.
+func (d apiDocument) checkReplaced(t *testing.T, path string) {
+	t.Helper()
+	op := d.paths[path]["post"]
+	if !strings.Contains(op.Description, "replaces the stored one") {
+		t.Errorf("POST %s replaces a policy with the same ID, the document says %q", path, op.Description)
+	}
+	if _, ok := op.Responses["201"]; !ok {
+		t.Errorf("POST %s answers 201, which is not in the document", path)
+	}
+	if _, ok := op.Responses["409"]; ok {
+		t.Errorf("POST %s never answers 409, which is in the document", path)
+	}
+}
+
+// TestOpenAPIReplicationPolicyReplaced adds two policies with the same ID.
+func TestOpenAPIReplicationPolicyReplaced(t *testing.T) {
+	const path = "/replication/policies"
+	storage, manager := persistentReplication(t, time.Hour)
+	for _, bucket := range []string{"first", "second"} {
+		w := serve(t, storage, http.MethodPost, path, AddReplicationPolicyRequest{
+			ID: "p", SourceBackend: "memory", DestinationBackend: "s3",
+			DestinationSettings: map[string]string{"bucket": bucket}, CheckIntervalSeconds: 300,
+		})
+		if w.Code != http.StatusCreated {
+			t.Fatalf("destination %s: %d %s", bucket, w.Code, w.Body)
 		}
 	}
+	policies, err := manager.GetPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(policies) != 1 || policies[0].DestinationSettings["bucket"] != "second" {
+		t.Errorf("the policies are %+v, want only the second one", policies)
+	}
+	readAPIDocument(t).checkReplaced(t, path)
+}
+
+// TestOpenAPIReplicationRuns lets the manager run policies whose own interval
+// is a day, and triggers a policy that is not enabled. The document must say
+// which policies run, and when.
+func TestOpenAPIReplicationRuns(t *testing.T) {
+	const path, trigger = "/replication/policies", "/replication/trigger"
+	storage, manager := persistentReplication(t, 5*time.Millisecond)
+	for id, enabled := range map[string]bool{"a": true, "b": true, "off": false} {
+		w := serve(t, storage, http.MethodPost, path, AddReplicationPolicyRequest{
+			ID: id, SourceBackend: "memory", DestinationBackend: "memory", CheckIntervalSeconds: 86400, Enabled: enabled,
+		})
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", id, w.Code, w.Body)
+		}
+	}
+	lastRun := func(id string) time.Time {
+		policy, err := manager.GetPolicy(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if policy.CheckInterval != 24*time.Hour {
+			t.Errorf("%s has the interval %s, want a day", id, policy.CheckInterval)
+		}
+		return policy.LastSyncTime
+	}
+
+	var running sync.WaitGroup
+	running.Go(func() { manager.Run(t.Context()) })
+	t.Cleanup(func() {
+		manager.Stop()
+		running.Wait()
+	})
+	for _, id := range []string{"a", "b"} {
+		var last time.Time
+		for run := range 2 {
+			deadline := time.Now().Add(10 * time.Second)
+			for !lastRun(id).After(last) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s had %d runs, want 2", id, run)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			last = lastRun(id)
+		}
+	}
+
+	for _, tt := range []struct {
+		request TriggerReplicationRequest
+		runs    bool
+	}{
+		{TriggerReplicationRequest{}, false},
+		{TriggerReplicationRequest{PolicyID: "off"}, true},
+	} {
+		if w := serve(t, storage, http.MethodPost, trigger, tt.request); w.Code != http.StatusOK {
+			t.Fatalf("%+v: %d %s", tt.request, w.Code, w.Body)
+		}
+		if ran := !lastRun("off").IsZero(); ran != tt.runs {
+			t.Errorf("%+v: the policy that is not enabled ran: %t, want %t", tt.request, ran, tt.runs)
+		}
+	}
+
+	d := readAPIDocument(t)
+	policy := d.schemas["ReplicationPolicyRequest"].Properties
+	answer := d.schemas["ReplicationPolicyResponse"].Properties
+	for _, tt := range []struct{ at, description, want string }{
+		{"the interval of a request", policy["check_interval_seconds"].Description, "on the interval of the server"},
+		{"the interval of a response", answer["check_interval_seconds"].Description, "on the interval of the server"},
+		{"enabled of a request", policy["enabled"].Description, "a trigger that names it runs it anyway"},
+		{"enabled of a response", answer["enabled"].Description, "a trigger that names it runs it anyway"},
+		{"a trigger", d.paths[trigger]["post"].Description, "every enabled policy"},
+		{"the policy of a trigger", d.request(t, "post", trigger).Properties["policy_id"].Description, "every enabled policy"},
+	} {
+		if !strings.Contains(tt.description, tt.want) {
+			t.Errorf("the description of %s is %q, want one with %q", tt.at, tt.description, tt.want)
+		}
+	}
+}
+
+// TestOpenAPILifecyclePolicyReplaced does the same for lifecycle policies.
+func TestOpenAPILifecyclePolicyReplaced(t *testing.T) {
+	const path = "/policies"
+	storage := memory.New()
+	for _, prefix := range []string{"first/", "second/"} {
+		w := serve(t, storage, http.MethodPost, path, AddPolicyRequest{
+			ID: "p", Prefix: prefix, RetentionSeconds: 60, Action: "delete",
+		})
+		if w.Code != http.StatusCreated {
+			t.Fatalf("prefix %s: %d %s", prefix, w.Code, w.Body)
+		}
+	}
+	policies, err := storage.GetPolicies()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(policies) != 1 || policies[0].Prefix != "second/" {
+		t.Errorf("the policies are %+v, want only the second one", policies)
+	}
+	readAPIDocument(t).checkReplaced(t, path)
 }

@@ -76,28 +76,40 @@ client.ObjectStoreClient.__exit__ returns None
 client.ObjectStoreClient.__exit__.* arguments
 client.ObjectStoreClient.__exit__.* type object
 client.ObjectStoreClient.__init__ method
+client.ObjectStoreClient.__init__.1 default Protocol.REST
 client.ObjectStoreClient.__init__.1 parameter protocol
 client.ObjectStoreClient.__init__.1 type Protocol
+client.ObjectStoreClient.__init__.10 default None
 client.ObjectStoreClient.__init__.10 parameter token
 client.ObjectStoreClient.__init__.10 type Optional[str]
+client.ObjectStoreClient.__init__.11 default None
 client.ObjectStoreClient.__init__.11 parameter headers
 client.ObjectStoreClient.__init__.11 type Optional[Dict[str, str]]
+client.ObjectStoreClient.__init__.12 default None
 client.ObjectStoreClient.__init__.12 parameter tenant_id
 client.ObjectStoreClient.__init__.12 type Optional[str]
+client.ObjectStoreClient.__init__.2 default None
 client.ObjectStoreClient.__init__.2 parameter base_url
 client.ObjectStoreClient.__init__.2 type Optional[str]
+client.ObjectStoreClient.__init__.3 default None
 client.ObjectStoreClient.__init__.3 parameter host
 client.ObjectStoreClient.__init__.3 type Optional[str]
+client.ObjectStoreClient.__init__.4 default None
 client.ObjectStoreClient.__init__.4 parameter port
 client.ObjectStoreClient.__init__.4 type Optional[int]
+client.ObjectStoreClient.__init__.5 default "v1"
 client.ObjectStoreClient.__init__.5 parameter api_version
 client.ObjectStoreClient.__init__.5 type str
+client.ObjectStoreClient.__init__.6 default 30
 client.ObjectStoreClient.__init__.6 parameter timeout
 client.ObjectStoreClient.__init__.6 type int
+client.ObjectStoreClient.__init__.7 default 3
 client.ObjectStoreClient.__init__.7 parameter max_retries
 client.ObjectStoreClient.__init__.7 type int
+client.ObjectStoreClient.__init__.8 default True
 client.ObjectStoreClient.__init__.8 parameter verify_ssl
 client.ObjectStoreClient.__init__.8 type bool
+client.ObjectStoreClient.__init__.9 default None
 client.ObjectStoreClient.__init__.9 parameter socket_path
 client.ObjectStoreClient.__init__.9 type Optional[str]
 client.ObjectStoreClient.add_policy method
@@ -138,6 +150,7 @@ client.ObjectStoreClient.get_metadata.1 required-parameter key
 client.ObjectStoreClient.get_metadata.1 type str
 client.ObjectStoreClient.get_policies method
 client.ObjectStoreClient.get_policies returns GetPoliciesResponse
+client.ObjectStoreClient.get_policies.1 default ""
 client.ObjectStoreClient.get_policies.1 parameter prefix
 client.ObjectStoreClient.get_policies.1 type str
 client.ObjectStoreClient.get_replication_policies method
@@ -160,12 +173,16 @@ client.ObjectStoreClient.is_async property
 client.ObjectStoreClient.is_async returns bool
 client.ObjectStoreClient.list method
 client.ObjectStoreClient.list returns ListResponse
+client.ObjectStoreClient.list.1 default ""
 client.ObjectStoreClient.list.1 parameter prefix
 client.ObjectStoreClient.list.1 type str
+client.ObjectStoreClient.list.2 default ""
 client.ObjectStoreClient.list.2 parameter delimiter
 client.ObjectStoreClient.list.2 type str
+client.ObjectStoreClient.list.3 default 100
 client.ObjectStoreClient.list.3 parameter max_results
 client.ObjectStoreClient.list.3 type int
+client.ObjectStoreClient.list.4 default None
 client.ObjectStoreClient.list.4 parameter continue_from
 client.ObjectStoreClient.list.4 type Optional[str]
 client.ObjectStoreClient.max_retries attribute
@@ -176,6 +193,7 @@ client.ObjectStoreClient.put.1 required-parameter key
 client.ObjectStoreClient.put.1 type str
 client.ObjectStoreClient.put.2 required-parameter data
 client.ObjectStoreClient.put.2 type Union[bytes, BinaryIO]
+client.ObjectStoreClient.put.3 default None
 client.ObjectStoreClient.put.3 parameter metadata
 client.ObjectStoreClient.put.3 type Optional[Metadata]
 client.ObjectStoreClient.put_stream method
@@ -184,6 +202,7 @@ client.ObjectStoreClient.put_stream.1 required-parameter key
 client.ObjectStoreClient.put_stream.1 type str
 client.ObjectStoreClient.put_stream.2 required-parameter data
 client.ObjectStoreClient.put_stream.2 type Union[bytes, BinaryIO]
+client.ObjectStoreClient.put_stream.3 default None
 client.ObjectStoreClient.put_stream.3 parameter metadata
 client.ObjectStoreClient.put_stream.3 type Optional[Metadata]
 client.ObjectStoreClient.remove_policy method
@@ -217,16 +236,19 @@ client.T constant
 exceptions.AlreadyExistsError class
 exceptions.AlreadyExistsError extends ObjectStoreError
 exceptions.AlreadyExistsError.__init__ method
+exceptions.AlreadyExistsError.__init__.1 default "Already exists"
 exceptions.AlreadyExistsError.__init__.1 parameter message
 exceptions.AlreadyExistsError.__init__.1 type str
 exceptions.AuthenticationError class
 exceptions.AuthenticationError extends ObjectStoreError
 exceptions.AuthenticationError.__init__ method
+exceptions.AuthenticationError.__init__.1 default "Authentication failed"
 exceptions.AuthenticationError.__init__.1 parameter message
 exceptions.AuthenticationError.__init__.1 type str
 exceptions.AuthorizationError class
 exceptions.AuthorizationError extends ObjectStoreError
 exceptions.AuthorizationError.__init__ method
+exceptions.AuthorizationError.__init__.1 default "Access denied"
 exceptions.AuthorizationError.__init__.1 parameter message
 exceptions.AuthorizationError.__init__.1 type str
 exceptions.ConnectionError class
@@ -242,6 +264,7 @@ exceptions.ObjectStoreError extends Exception
 exceptions.ObjectStoreError.__init__ method
 exceptions.ObjectStoreError.__init__.1 required-parameter message
 exceptions.ObjectStoreError.__init__.1 type str
+exceptions.ObjectStoreError.__init__.2 default None
 exceptions.ObjectStoreError.__init__.2 parameter status_code
 exceptions.ObjectStoreError.__init__.2 type Optional[int]
 exceptions.ObjectStoreError.message attribute
@@ -249,6 +272,7 @@ exceptions.ObjectStoreError.status_code attribute
 exceptions.RateLimitError class
 exceptions.RateLimitError extends ObjectStoreError
 exceptions.RateLimitError.__init__ method
+exceptions.RateLimitError.__init__.1 default "Rate limit exceeded"
 exceptions.RateLimitError.__init__.1 parameter message
 exceptions.RateLimitError.__init__.1 type str
 exceptions.ServerError class
@@ -269,18 +293,25 @@ grpc_client.GrpcClient.__exit__ returns None
 grpc_client.GrpcClient.__exit__.* arguments
 grpc_client.GrpcClient.__exit__.* type object
 grpc_client.GrpcClient.__init__ method
+grpc_client.GrpcClient.__init__.1 default "localhost"
 grpc_client.GrpcClient.__init__.1 parameter host
 grpc_client.GrpcClient.__init__.1 type str
+grpc_client.GrpcClient.__init__.2 default 50051
 grpc_client.GrpcClient.__init__.2 parameter port
 grpc_client.GrpcClient.__init__.2 type int
+grpc_client.GrpcClient.__init__.3 default 30
 grpc_client.GrpcClient.__init__.3 parameter timeout
 grpc_client.GrpcClient.__init__.3 type int
+grpc_client.GrpcClient.__init__.4 default 3
 grpc_client.GrpcClient.__init__.4 parameter max_retries
 grpc_client.GrpcClient.__init__.4 type int
+grpc_client.GrpcClient.__init__.5 default None
 grpc_client.GrpcClient.__init__.5 parameter token
 grpc_client.GrpcClient.__init__.5 type Optional[str]
+grpc_client.GrpcClient.__init__.6 default None
 grpc_client.GrpcClient.__init__.6 parameter headers
 grpc_client.GrpcClient.__init__.6 type Optional[Dict[str, str]]
+grpc_client.GrpcClient.__init__.7 default None
 grpc_client.GrpcClient.__init__.7 parameter tenant_id
 grpc_client.GrpcClient.__init__.7 type Optional[str]
 grpc_client.GrpcClient.add_policy method
@@ -323,6 +354,7 @@ grpc_client.GrpcClient.get_metadata.1 required-parameter key
 grpc_client.GrpcClient.get_metadata.1 type str
 grpc_client.GrpcClient.get_policies method
 grpc_client.GrpcClient.get_policies returns GetPoliciesResponse
+grpc_client.GrpcClient.get_policies.1 default ""
 grpc_client.GrpcClient.get_policies.1 parameter prefix
 grpc_client.GrpcClient.get_policies.1 type str
 grpc_client.GrpcClient.get_replication_policies method
@@ -344,12 +376,16 @@ grpc_client.GrpcClient.health returns HealthResponse
 grpc_client.GrpcClient.host attribute
 grpc_client.GrpcClient.list method
 grpc_client.GrpcClient.list returns ListResponse
+grpc_client.GrpcClient.list.1 default ""
 grpc_client.GrpcClient.list.1 parameter prefix
 grpc_client.GrpcClient.list.1 type str
+grpc_client.GrpcClient.list.2 default ""
 grpc_client.GrpcClient.list.2 parameter delimiter
 grpc_client.GrpcClient.list.2 type str
+grpc_client.GrpcClient.list.3 default 100
 grpc_client.GrpcClient.list.3 parameter max_results
 grpc_client.GrpcClient.list.3 type int
+grpc_client.GrpcClient.list.4 default None
 grpc_client.GrpcClient.list.4 parameter continue_from
 grpc_client.GrpcClient.list.4 type Optional[str]
 grpc_client.GrpcClient.max_retries attribute
@@ -360,6 +396,7 @@ grpc_client.GrpcClient.put.1 required-parameter key
 grpc_client.GrpcClient.put.1 type str
 grpc_client.GrpcClient.put.2 required-parameter data
 grpc_client.GrpcClient.put.2 type bytes
+grpc_client.GrpcClient.put.3 default None
 grpc_client.GrpcClient.put.3 parameter metadata
 grpc_client.GrpcClient.put.3 type Optional[Metadata]
 grpc_client.GrpcClient.put_stream method
@@ -368,6 +405,7 @@ grpc_client.GrpcClient.put_stream.1 required-parameter key
 grpc_client.GrpcClient.put_stream.1 type str
 grpc_client.GrpcClient.put_stream.2 required-parameter data
 grpc_client.GrpcClient.put_stream.2 type Union[bytes, BinaryIO]
+grpc_client.GrpcClient.put_stream.3 default None
 grpc_client.GrpcClient.put_stream.3 parameter metadata
 grpc_client.GrpcClient.put_stream.3 type Optional[Metadata]
 grpc_client.GrpcClient.remove_policy method
@@ -400,16 +438,22 @@ mcp_client.McpClient.__exit__ returns None
 mcp_client.McpClient.__exit__.* arguments
 mcp_client.McpClient.__exit__.* type object
 mcp_client.McpClient.__init__ method
+mcp_client.McpClient.__init__.1 default "http://localhost:8081"
 mcp_client.McpClient.__init__.1 parameter base_url
 mcp_client.McpClient.__init__.1 type str
+mcp_client.McpClient.__init__.2 default 30
 mcp_client.McpClient.__init__.2 parameter timeout
 mcp_client.McpClient.__init__.2 type int
+mcp_client.McpClient.__init__.3 default 3
 mcp_client.McpClient.__init__.3 parameter max_retries
 mcp_client.McpClient.__init__.3 type int
+mcp_client.McpClient.__init__.4 default None
 mcp_client.McpClient.__init__.4 parameter token
 mcp_client.McpClient.__init__.4 type Optional[str]
+mcp_client.McpClient.__init__.5 default None
 mcp_client.McpClient.__init__.5 parameter headers
 mcp_client.McpClient.__init__.5 type Optional[Dict[str, str]]
+mcp_client.McpClient.__init__.6 default None
 mcp_client.McpClient.__init__.6 parameter tenant_id
 mcp_client.McpClient.__init__.6 type Optional[str]
 mcp_client.McpClient.add_policy method
@@ -452,6 +496,7 @@ mcp_client.McpClient.get_metadata.1 required-parameter key
 mcp_client.McpClient.get_metadata.1 type str
 mcp_client.McpClient.get_policies method
 mcp_client.McpClient.get_policies returns GetPoliciesResponse
+mcp_client.McpClient.get_policies.1 default ""
 mcp_client.McpClient.get_policies.1 parameter prefix
 mcp_client.McpClient.get_policies.1 type str
 mcp_client.McpClient.get_replication_policies method
@@ -472,12 +517,16 @@ mcp_client.McpClient.health method
 mcp_client.McpClient.health returns HealthResponse
 mcp_client.McpClient.list method
 mcp_client.McpClient.list returns ListResponse
+mcp_client.McpClient.list.1 default ""
 mcp_client.McpClient.list.1 parameter prefix
 mcp_client.McpClient.list.1 type str
+mcp_client.McpClient.list.2 default ""
 mcp_client.McpClient.list.2 parameter delimiter
 mcp_client.McpClient.list.2 type str
+mcp_client.McpClient.list.3 default 100
 mcp_client.McpClient.list.3 parameter max_results
 mcp_client.McpClient.list.3 type int
+mcp_client.McpClient.list.4 default None
 mcp_client.McpClient.list.4 parameter continue_from
 mcp_client.McpClient.list.4 type Optional[str]
 mcp_client.McpClient.max_retries attribute
@@ -487,6 +536,7 @@ mcp_client.McpClient.put.1 required-parameter key
 mcp_client.McpClient.put.1 type str
 mcp_client.McpClient.put.2 required-parameter data
 mcp_client.McpClient.put.2 type Union[bytes, BinaryIO]
+mcp_client.McpClient.put.3 default None
 mcp_client.McpClient.put.3 parameter metadata
 mcp_client.McpClient.put.3 type Optional[Metadata]
 mcp_client.McpClient.put_stream method
@@ -495,6 +545,7 @@ mcp_client.McpClient.put_stream.1 required-parameter key
 mcp_client.McpClient.put_stream.1 type str
 mcp_client.McpClient.put_stream.2 required-parameter data
 mcp_client.McpClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
+mcp_client.McpClient.put_stream.3 default None
 mcp_client.McpClient.put_stream.3 parameter metadata
 mcp_client.McpClient.put_stream.3 type Optional[Metadata]
 mcp_client.McpClient.remove_policy method
@@ -521,6 +572,7 @@ mcp_client.McpClient.update_metadata.2 required-parameter metadata
 mcp_client.McpClient.update_metadata.2 type Metadata
 models.ApplyPoliciesResponse class
 models.ApplyPoliciesResponse extends BaseModel
+models.ApplyPoliciesResponse.message default None
 models.ApplyPoliciesResponse.message field Optional[str]
 models.ApplyPoliciesResponse.model_config constant
 models.ApplyPoliciesResponse.objects_processed required-field int
@@ -528,25 +580,33 @@ models.ApplyPoliciesResponse.policies_count required-field int
 models.ApplyPoliciesResponse.success required-field bool
 models.ArchiveResponse class
 models.ArchiveResponse extends BaseModel
+models.ArchiveResponse.message default None
 models.ArchiveResponse.message field Optional[str]
 models.ArchiveResponse.model_config constant
 models.ArchiveResponse.success required-field bool
 models.DeleteResponse class
 models.DeleteResponse extends BaseModel
+models.DeleteResponse.message default None
 models.DeleteResponse.message field Optional[str]
 models.DeleteResponse.model_config constant
 models.DeleteResponse.success required-field bool
 models.EncryptionConfig class
 models.EncryptionConfig extends BaseModel
+models.EncryptionConfig.default_key default None
 models.EncryptionConfig.default_key field Optional[str]
+models.EncryptionConfig.enabled default False
 models.EncryptionConfig.enabled field bool
 models.EncryptionConfig.model_config constant
+models.EncryptionConfig.provider default "noop"
 models.EncryptionConfig.provider field str
 models.EncryptionPolicy class
 models.EncryptionPolicy extends BaseModel
+models.EncryptionPolicy.backend default None
 models.EncryptionPolicy.backend field Optional[EncryptionConfig]
+models.EncryptionPolicy.destination default None
 models.EncryptionPolicy.destination field Optional[EncryptionConfig]
 models.EncryptionPolicy.model_config constant
+models.EncryptionPolicy.source default None
 models.EncryptionPolicy.source field Optional[EncryptionConfig]
 models.ExistsResponse class
 models.ExistsResponse extends BaseModel
@@ -554,22 +614,28 @@ models.ExistsResponse.exists required-field bool
 models.ExistsResponse.model_config constant
 models.GetPoliciesResponse class
 models.GetPoliciesResponse extends BaseModel
+models.GetPoliciesResponse.message default None
 models.GetPoliciesResponse.message field Optional[str]
 models.GetPoliciesResponse.model_config constant
+models.GetPoliciesResponse.policies default-factory list
 models.GetPoliciesResponse.policies field List[LifecyclePolicy]
 models.GetPoliciesResponse.success required-field bool
 models.GetReplicationPoliciesResponse class
 models.GetReplicationPoliciesResponse extends BaseModel
 models.GetReplicationPoliciesResponse.model_config constant
+models.GetReplicationPoliciesResponse.policies default-factory list
 models.GetReplicationPoliciesResponse.policies field List[ReplicationPolicy]
 models.GetReplicationStatusResponse class
 models.GetReplicationStatusResponse extends BaseModel
+models.GetReplicationStatusResponse.message default None
 models.GetReplicationStatusResponse.message field Optional[str]
 models.GetReplicationStatusResponse.model_config constant
+models.GetReplicationStatusResponse.status default None
 models.GetReplicationStatusResponse.status field Optional[ReplicationStatus]
 models.GetReplicationStatusResponse.success required-field bool
 models.HealthResponse class
 models.HealthResponse extends BaseModel
+models.HealthResponse.message default None
 models.HealthResponse.message field Optional[str]
 models.HealthResponse.model_config constant
 models.HealthResponse.status required-field HealthStatus
@@ -582,9 +648,13 @@ models.HealthStatus.UNKNOWN value "UNKNOWN"
 models.LifecyclePolicy class
 models.LifecyclePolicy extends BaseModel
 models.LifecyclePolicy.action required-field str
+models.LifecyclePolicy.days_after_creation default None
 models.LifecyclePolicy.days_after_creation field Optional[int]
+models.LifecyclePolicy.destination_settings default-factory dict
 models.LifecyclePolicy.destination_settings field Dict[str, str]
+models.LifecyclePolicy.destination_type default None
 models.LifecyclePolicy.destination_type field Optional[str]
+models.LifecyclePolicy.enabled default True
 models.LifecyclePolicy.enabled field bool
 models.LifecyclePolicy.id required-field str
 models.LifecyclePolicy.model_config constant
@@ -593,36 +663,51 @@ models.LifecyclePolicy.model_post_init returns None
 models.LifecyclePolicy.model_post_init.1 required-parameter __context
 models.LifecyclePolicy.model_post_init.1 type Any
 models.LifecyclePolicy.prefix required-field str
+models.LifecyclePolicy.retention_seconds default None
 models.LifecyclePolicy.retention_seconds field Optional[int]
 models.ListResponse class
 models.ListResponse extends BaseModel
+models.ListResponse.common_prefixes default-factory list
 models.ListResponse.common_prefixes field List[str]
 models.ListResponse.model_config constant
+models.ListResponse.next_token default None
 models.ListResponse.next_token field Optional[str]
+models.ListResponse.objects default-factory list
 models.ListResponse.objects field List[ObjectInfo]
+models.ListResponse.truncated default False
 models.ListResponse.truncated field bool
 models.Metadata class
 models.Metadata extends BaseModel
+models.Metadata.content_encoding default None
 models.Metadata.content_encoding field Optional[str]
+models.Metadata.content_type default None
 models.Metadata.content_type field Optional[str]
+models.Metadata.custom default-factory dict
 models.Metadata.custom field Dict[str, str]
+models.Metadata.etag default None
 models.Metadata.etag field Optional[str]
+models.Metadata.last_modified default None
 models.Metadata.last_modified field Optional[datetime]
 models.Metadata.model_config constant
+models.Metadata.size default None
 models.Metadata.size field Optional[int]
 models.ObjectInfo class
 models.ObjectInfo extends BaseModel
 models.ObjectInfo.key required-field str
+models.ObjectInfo.metadata default None
 models.ObjectInfo.metadata field Optional[Metadata]
 models.ObjectInfo.model_config constant
 models.PolicyResponse class
 models.PolicyResponse extends BaseModel
+models.PolicyResponse.message default None
 models.PolicyResponse.message field Optional[str]
 models.PolicyResponse.model_config constant
 models.PolicyResponse.success required-field bool
 models.PutResponse class
 models.PutResponse extends BaseModel
+models.PutResponse.etag default None
 models.PutResponse.etag field Optional[str]
+models.PutResponse.message default None
 models.PutResponse.message field Optional[str]
 models.PutResponse.model_config constant
 models.PutResponse.success required-field bool
@@ -633,24 +718,35 @@ models.ReplicationMode.OPAQUE value "opaque"
 models.ReplicationMode.TRANSPARENT value "transparent"
 models.ReplicationPolicy class
 models.ReplicationPolicy extends BaseModel
+models.ReplicationPolicy.check_interval_seconds default 0
 models.ReplicationPolicy.check_interval_seconds field int
 models.ReplicationPolicy.destination_backend required-field str
+models.ReplicationPolicy.destination_settings default-factory dict
 models.ReplicationPolicy.destination_settings field Dict[str, str]
+models.ReplicationPolicy.enabled default True
 models.ReplicationPolicy.enabled field bool
+models.ReplicationPolicy.encryption default None
 models.ReplicationPolicy.encryption field Optional[EncryptionPolicy]
 models.ReplicationPolicy.id required-field str
+models.ReplicationPolicy.last_sync_time default None
 models.ReplicationPolicy.last_sync_time field Optional[datetime]
 models.ReplicationPolicy.model_config constant
+models.ReplicationPolicy.replication_mode default ReplicationMode.TRANSPARENT
 models.ReplicationPolicy.replication_mode field ReplicationMode
 models.ReplicationPolicy.source_backend required-field str
+models.ReplicationPolicy.source_prefix default ""
 models.ReplicationPolicy.source_prefix field Optional[str]
+models.ReplicationPolicy.source_settings default-factory dict
 models.ReplicationPolicy.source_settings field Dict[str, str]
 models.ReplicationStatus class
 models.ReplicationStatus extends BaseModel
+models.ReplicationStatus.average_sync_duration default None
 models.ReplicationStatus.average_sync_duration field Optional[str]
+models.ReplicationStatus.average_sync_duration_ms default None
 models.ReplicationStatus.average_sync_duration_ms field Optional[int]
 models.ReplicationStatus.destination_backend required-field str
 models.ReplicationStatus.enabled required-field bool
+models.ReplicationStatus.last_sync_time default None
 models.ReplicationStatus.last_sync_time field Optional[datetime]
 models.ReplicationStatus.model_config constant
 models.ReplicationStatus.policy_id required-field str
@@ -664,8 +760,11 @@ models.SyncResult class
 models.SyncResult extends BaseModel
 models.SyncResult.bytes_total required-field int
 models.SyncResult.deleted required-field int
+models.SyncResult.duration default None
 models.SyncResult.duration field Optional[str]
+models.SyncResult.duration_ms default None
 models.SyncResult.duration_ms field Optional[int]
+models.SyncResult.errors default-factory list
 models.SyncResult.errors field List[str]
 models.SyncResult.failed required-field int
 models.SyncResult.model_config constant
@@ -674,13 +773,17 @@ models.SyncResult.synced required-field int
 models.TriggerReplicationOptions class
 models.TriggerReplicationOptions extends BaseModel
 models.TriggerReplicationOptions.model_config constant
+models.TriggerReplicationOptions.parallel default False
 models.TriggerReplicationOptions.parallel field bool
 models.TriggerReplicationOptions.policy_id required-field str
+models.TriggerReplicationOptions.worker_count default 1
 models.TriggerReplicationOptions.worker_count field int
 models.TriggerReplicationResponse class
 models.TriggerReplicationResponse extends BaseModel
+models.TriggerReplicationResponse.message default None
 models.TriggerReplicationResponse.message field Optional[str]
 models.TriggerReplicationResponse.model_config constant
+models.TriggerReplicationResponse.result default None
 models.TriggerReplicationResponse.result field Optional[SyncResult]
 models.TriggerReplicationResponse.success required-field bool
 proto.objstore.v1.AddPolicyRequest message
@@ -899,18 +1002,25 @@ quic_client.QuicClient.__aexit__ returns None
 quic_client.QuicClient.__aexit__.* arguments
 quic_client.QuicClient.__aexit__.* type object
 quic_client.QuicClient.__init__ method
+quic_client.QuicClient.__init__.1 default "https://localhost:4433"
 quic_client.QuicClient.__init__.1 parameter base_url
 quic_client.QuicClient.__init__.1 type str
+quic_client.QuicClient.__init__.2 default "v1"
 quic_client.QuicClient.__init__.2 parameter api_version
 quic_client.QuicClient.__init__.2 type str
+quic_client.QuicClient.__init__.3 default 30
 quic_client.QuicClient.__init__.3 parameter timeout
 quic_client.QuicClient.__init__.3 type int
+quic_client.QuicClient.__init__.4 default True
 quic_client.QuicClient.__init__.4 parameter verify_ssl
 quic_client.QuicClient.__init__.4 type bool
+quic_client.QuicClient.__init__.5 default None
 quic_client.QuicClient.__init__.5 parameter token
 quic_client.QuicClient.__init__.5 type Optional[str]
+quic_client.QuicClient.__init__.6 default None
 quic_client.QuicClient.__init__.6 parameter headers
 quic_client.QuicClient.__init__.6 type Optional[Dict[str, str]]
+quic_client.QuicClient.__init__.7 default None
 quic_client.QuicClient.__init__.7 parameter tenant_id
 quic_client.QuicClient.__init__.7 type Optional[str]
 quic_client.QuicClient.add_policy async-method
@@ -955,6 +1065,7 @@ quic_client.QuicClient.get_metadata.1 required-parameter key
 quic_client.QuicClient.get_metadata.1 type str
 quic_client.QuicClient.get_policies async-method
 quic_client.QuicClient.get_policies returns GetPoliciesResponse
+quic_client.QuicClient.get_policies.1 default ""
 quic_client.QuicClient.get_policies.1 parameter prefix
 quic_client.QuicClient.get_policies.1 type str
 quic_client.QuicClient.get_replication_policies async-method
@@ -975,12 +1086,16 @@ quic_client.QuicClient.health async-method
 quic_client.QuicClient.health returns HealthResponse
 quic_client.QuicClient.list async-method
 quic_client.QuicClient.list returns ListResponse
+quic_client.QuicClient.list.1 default ""
 quic_client.QuicClient.list.1 parameter prefix
 quic_client.QuicClient.list.1 type str
+quic_client.QuicClient.list.2 default ""
 quic_client.QuicClient.list.2 parameter delimiter
 quic_client.QuicClient.list.2 type str
+quic_client.QuicClient.list.3 default 100
 quic_client.QuicClient.list.3 parameter max_results
 quic_client.QuicClient.list.3 type int
+quic_client.QuicClient.list.4 default None
 quic_client.QuicClient.list.4 parameter continue_from
 quic_client.QuicClient.list.4 type Optional[str]
 quic_client.QuicClient.put async-method
@@ -989,6 +1104,7 @@ quic_client.QuicClient.put.1 required-parameter key
 quic_client.QuicClient.put.1 type str
 quic_client.QuicClient.put.2 required-parameter data
 quic_client.QuicClient.put.2 type Union[bytes, BinaryIO]
+quic_client.QuicClient.put.3 default None
 quic_client.QuicClient.put.3 parameter metadata
 quic_client.QuicClient.put.3 type Optional[Metadata]
 quic_client.QuicClient.put_stream async-method
@@ -997,6 +1113,7 @@ quic_client.QuicClient.put_stream.1 required-parameter key
 quic_client.QuicClient.put_stream.1 type str
 quic_client.QuicClient.put_stream.2 required-parameter data
 quic_client.QuicClient.put_stream.2 type Union[bytes, BinaryIO]
+quic_client.QuicClient.put_stream.3 default None
 quic_client.QuicClient.put_stream.3 parameter metadata
 quic_client.QuicClient.put_stream.3 type Optional[Metadata]
 quic_client.QuicClient.remove_policy async-method
@@ -1029,18 +1146,25 @@ rest_client.RestClient.__exit__ returns None
 rest_client.RestClient.__exit__.* arguments
 rest_client.RestClient.__exit__.* type object
 rest_client.RestClient.__init__ method
+rest_client.RestClient.__init__.1 default "http://localhost:8080"
 rest_client.RestClient.__init__.1 parameter base_url
 rest_client.RestClient.__init__.1 type str
+rest_client.RestClient.__init__.2 default "v1"
 rest_client.RestClient.__init__.2 parameter api_version
 rest_client.RestClient.__init__.2 type str
+rest_client.RestClient.__init__.3 default 30
 rest_client.RestClient.__init__.3 parameter timeout
 rest_client.RestClient.__init__.3 type int
+rest_client.RestClient.__init__.4 default 3
 rest_client.RestClient.__init__.4 parameter max_retries
 rest_client.RestClient.__init__.4 type int
+rest_client.RestClient.__init__.5 default None
 rest_client.RestClient.__init__.5 parameter token
 rest_client.RestClient.__init__.5 type Optional[str]
+rest_client.RestClient.__init__.6 default None
 rest_client.RestClient.__init__.6 parameter headers
 rest_client.RestClient.__init__.6 type Optional[Dict[str, str]]
+rest_client.RestClient.__init__.7 default None
 rest_client.RestClient.__init__.7 parameter tenant_id
 rest_client.RestClient.__init__.7 type Optional[str]
 rest_client.RestClient.add_policy method
@@ -1084,6 +1208,7 @@ rest_client.RestClient.get_metadata.1 required-parameter key
 rest_client.RestClient.get_metadata.1 type str
 rest_client.RestClient.get_policies method
 rest_client.RestClient.get_policies returns GetPoliciesResponse
+rest_client.RestClient.get_policies.1 default ""
 rest_client.RestClient.get_policies.1 parameter prefix
 rest_client.RestClient.get_policies.1 type str
 rest_client.RestClient.get_replication_policies method
@@ -1104,12 +1229,16 @@ rest_client.RestClient.health method
 rest_client.RestClient.health returns HealthResponse
 rest_client.RestClient.list method
 rest_client.RestClient.list returns ListResponse
+rest_client.RestClient.list.1 default ""
 rest_client.RestClient.list.1 parameter prefix
 rest_client.RestClient.list.1 type str
+rest_client.RestClient.list.2 default ""
 rest_client.RestClient.list.2 parameter delimiter
 rest_client.RestClient.list.2 type str
+rest_client.RestClient.list.3 default 100
 rest_client.RestClient.list.3 parameter max_results
 rest_client.RestClient.list.3 type int
+rest_client.RestClient.list.4 default None
 rest_client.RestClient.list.4 parameter continue_from
 rest_client.RestClient.list.4 type Optional[str]
 rest_client.RestClient.max_retries attribute
@@ -1119,6 +1248,7 @@ rest_client.RestClient.put.1 required-parameter key
 rest_client.RestClient.put.1 type str
 rest_client.RestClient.put.2 required-parameter data
 rest_client.RestClient.put.2 type Union[bytes, BinaryIO]
+rest_client.RestClient.put.3 default None
 rest_client.RestClient.put.3 parameter metadata
 rest_client.RestClient.put.3 type Optional[Metadata]
 rest_client.RestClient.put_stream method
@@ -1127,8 +1257,10 @@ rest_client.RestClient.put_stream.1 required-parameter key
 rest_client.RestClient.put_stream.1 type str
 rest_client.RestClient.put_stream.2 required-parameter data
 rest_client.RestClient.put_stream.2 type Union[bytes, BinaryIO]
+rest_client.RestClient.put_stream.3 default None
 rest_client.RestClient.put_stream.3 parameter metadata
 rest_client.RestClient.put_stream.3 type Optional[Metadata]
+rest_client.RestClient.put_stream.4 default 8192
 rest_client.RestClient.put_stream.4 parameter chunk_size
 rest_client.RestClient.put_stream.4 type int
 rest_client.RestClient.remove_policy method
@@ -1161,8 +1293,10 @@ unix_client.UnixClient.__exit__ returns None
 unix_client.UnixClient.__exit__.* arguments
 unix_client.UnixClient.__exit__.* type object
 unix_client.UnixClient.__init__ method
+unix_client.UnixClient.__init__.1 default "/tmp/objstore.sock"
 unix_client.UnixClient.__init__.1 parameter socket_path
 unix_client.UnixClient.__init__.1 type str
+unix_client.UnixClient.__init__.2 default 30
 unix_client.UnixClient.__init__.2 parameter timeout
 unix_client.UnixClient.__init__.2 type int
 unix_client.UnixClient.add_policy method
@@ -1203,6 +1337,7 @@ unix_client.UnixClient.get_metadata.1 required-parameter key
 unix_client.UnixClient.get_metadata.1 type str
 unix_client.UnixClient.get_policies method
 unix_client.UnixClient.get_policies returns GetPoliciesResponse
+unix_client.UnixClient.get_policies.1 default ""
 unix_client.UnixClient.get_policies.1 parameter prefix
 unix_client.UnixClient.get_policies.1 type str
 unix_client.UnixClient.get_replication_policies method
@@ -1223,12 +1358,16 @@ unix_client.UnixClient.health method
 unix_client.UnixClient.health returns HealthResponse
 unix_client.UnixClient.list method
 unix_client.UnixClient.list returns ListResponse
+unix_client.UnixClient.list.1 default ""
 unix_client.UnixClient.list.1 parameter prefix
 unix_client.UnixClient.list.1 type str
+unix_client.UnixClient.list.2 default ""
 unix_client.UnixClient.list.2 parameter delimiter
 unix_client.UnixClient.list.2 type str
+unix_client.UnixClient.list.3 default 100
 unix_client.UnixClient.list.3 parameter max_results
 unix_client.UnixClient.list.3 type int
+unix_client.UnixClient.list.4 default None
 unix_client.UnixClient.list.4 parameter continue_from
 unix_client.UnixClient.list.4 type Optional[str]
 unix_client.UnixClient.put method
@@ -1237,6 +1376,7 @@ unix_client.UnixClient.put.1 required-parameter key
 unix_client.UnixClient.put.1 type str
 unix_client.UnixClient.put.2 required-parameter data
 unix_client.UnixClient.put.2 type Union[bytes, BinaryIO]
+unix_client.UnixClient.put.3 default None
 unix_client.UnixClient.put.3 parameter metadata
 unix_client.UnixClient.put.3 type Optional[Metadata]
 unix_client.UnixClient.put_stream method
@@ -1245,6 +1385,7 @@ unix_client.UnixClient.put_stream.1 required-parameter key
 unix_client.UnixClient.put_stream.1 type str
 unix_client.UnixClient.put_stream.2 required-parameter data
 unix_client.UnixClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
+unix_client.UnixClient.put_stream.3 default None
 unix_client.UnixClient.put_stream.3 parameter metadata
 unix_client.UnixClient.put_stream.3 type Optional[Metadata]
 unix_client.UnixClient.remove_policy method

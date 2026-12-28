@@ -485,7 +485,10 @@ paths:
       tags:
         - lifecycle
       summary: Add lifecycle policy
-      description: Create a new lifecycle policy
+      description: >-
+        Create a lifecycle policy. A policy with an existing ID replaces the stored one.
+        Google Cloud Storage keeps no policy IDs: there the new policy replaces the rule
+        with the same prefix and retention.
       operationId: addPolicy
       requestBody:
         required: true
@@ -495,19 +498,13 @@ paths:
               $ref: '#/components/schemas/PolicyRequest'
       responses:
         '201':
-          description: Policy created successfully
+          description: Policy created or replaced
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: Policy already exists
           content:
             application/json:
               schema:
@@ -603,7 +600,7 @@ paths:
       tags:
         - replication
       summary: Add replication policy
-      description: Create a new replication policy
+      description: Create a replication policy. A policy with an existing ID replaces the stored one.
       operationId: addReplicationPolicy
       requestBody:
         required: true
@@ -613,19 +610,13 @@ paths:
               $ref: '#/components/schemas/ReplicationPolicyRequest'
       responses:
         '201':
-          description: Replication policy created successfully
+          description: Replication policy created or replaced
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: A policy with this ID exists already
           content:
             application/json:
               schema:
@@ -711,7 +702,7 @@ paths:
       tags:
         - replication
       summary: Trigger replication
-      description: Run one replication policy now, or every policy when the request names none
+      description: Run one replication policy now, or every enabled policy when the request names none
       operationId: triggerReplication
       parameters:
         - name: policy_id
@@ -1077,11 +1068,14 @@ components:
           type: integer
           format: int64
           minimum: 1
-          description: Time between two replication runs in seconds
+          description: >-
+            Interval of the policy in seconds. It is stored and returned, but it sets no
+            schedule: all enabled policies run together, on the interval of the server.
           example: 300
         enabled:
           type: boolean
-          description: Whether the policy is active
+          description: >-
+            Whether the policy is part of the runs of all policies; a trigger that names it runs it anyway
           default: false
           example: true
         replication_mode:
@@ -1160,7 +1154,9 @@ components:
         check_interval_seconds:
           type: integer
           format: int64
-          description: Time between two replication runs in seconds
+          description: >-
+            Interval of the policy in seconds. It is stored and returned, but it sets no
+            schedule: all enabled policies run together, on the interval of the server.
           example: 300
         last_sync_time:
           type: string
@@ -1169,7 +1165,8 @@ components:
           example: "2025-11-05T10:00:00Z"
         enabled:
           type: boolean
-          description: Whether the policy is active
+          description: >-
+            Whether the policy is part of the runs of all policies; a trigger that names it runs it anyway
           example: true
         replication_mode:
           type: string
@@ -1198,7 +1195,7 @@ components:
       properties:
         policy_id:
           type: string
-          description: Replication policy to run; without it every policy runs
+          description: Replication policy to run; without it every enabled policy runs
           example: "replicate-to-backup"
         parallel:
           type: boolean
@@ -1293,7 +1290,8 @@ components:
           example: "gcs"
         enabled:
           type: boolean
-          description: Whether the policy is active
+          description: >-
+            Whether the policy is part of the runs of all policies; a trigger that names it runs it anyway
           example: true
         total_objects_synced:
           type: integer

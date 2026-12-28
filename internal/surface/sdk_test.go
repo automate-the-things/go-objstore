@@ -78,6 +78,9 @@ func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
 			t.Fatal(err)
 		}
 	}
+	if data, err := fs.ReadFile(source, typescriptManifest); err == nil {
+		changed[typescriptManifest] = &fstest.MapFile{Data: data}
+	}
 	if changed[file] == nil || !strings.Contains(string(changed[file].Data), old) {
 		t.Fatalf("%s does not hold %q", file, old)
 	}
@@ -116,6 +119,16 @@ func TestSDKChanges(t *testing.T) {
 		{
 			"python", "changed type of an optional field", "objstore/models.py",
 			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field Dict[str, str]",
+		},
+		{
+			"python", "changed default of a field", "objstore/models.py",
+			"enabled: bool = Field(True, description=\"Whether policy is active\")", "enabled: bool = Field(False, description=\"Whether policy is active\")",
+			"models.ReplicationPolicy.enabled default True",
+		},
+		{
+			"python", "changed default of a parameter", "objstore/client.py",
+			"def get_policies(self, prefix: str = \"\")", "def get_policies(self, prefix: str = \"a\")",
+			"client.ObjectStoreClient.get_policies.1 default \"\"",
 		},
 		{
 			"python", "changed type of a parameter", "objstore/client.py",
@@ -164,10 +177,17 @@ func TestSDKChanges(t *testing.T) {
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
+		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
+		{"rust", "field only in tests", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "#[cfg(test)]\n    pub key: String,\n    pub metadata: Metadata,", "types.ObjectInfo.key required-field"},
 		{"rust", "added variant", "src/types.rs", "NotServing,", "NotServing,\n    Degraded,", "HealthStatus.Degraded required-variant"},
 		{"rust", "added field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    pub extra: u8,\n    pub metadata: Metadata,", "ObjectInfo.extra required-field"},
 		{"rust", "added private field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    extra: u8,\n    pub metadata: Metadata,", "types.ObjectInfo exhaustive"},
 		{"typescript", "removed export", "src/index.ts", "export { McpClient } from './clients/mcp-client';", "", "McpClient class"},
+		{"typescript", "class exported as a type", "src/index.ts", "export { McpClient } from", "export type { McpClient } from", "McpClient value-export import"},
+		{
+			"typescript", "class behind a type import", "src/index.ts", "export { McpClient } from './clients/mcp-client';",
+			"import type { McpClient } from './clients/mcp-client';\nexport { McpClient };", "McpClient value-export types",
+		},
 		{"typescript", "added class", "src/errors.ts", "export class ObjectStoreError", "export class NewError extends Error {}\nexport class ObjectStoreError", ""},
 		{
 			"csharp", "renamed parameter", "Clients/McpClient.cs", "public McpClient(string baseUrl",
@@ -207,6 +227,26 @@ func TestSDKChanges(t *testing.T) {
 // sdkEntry holds the file that each reader starts at.
 var sdkEntry = map[string]string{
 	"python": "objstore/a.py", "ruby": rubyEntry, "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
+}
+
+// typescriptPublished is a package.json with every entry point the guard reads.
+const typescriptPublished = `{
+  "main": "dist/cjs/index.js", "module": "dist/esm/index.js", "types": "dist/cjs/index.d.ts",
+  "exports": {".": {"types": "./dist/cjs/index.d.ts", "import": "./dist/esm/index.js", "require": "./dist/cjs/index.js"}},
+  "files": ["dist"]
+}`
+
+// typescriptLines reads a package whose src/index.ts holds index. files holds
+// its other files by their path.
+func typescriptLines(index string, files map[string]string) ([]string, error) {
+	source := fstest.MapFS{
+		typescriptManifest:     {Data: []byte(typescriptPublished)},
+		sdkEntry["typescript"]: {Data: []byte(index)},
+	}
+	for name, text := range files {
+		source[name] = &fstest.MapFile{Data: []byte(text)}
+	}
+	return SDKAPI(source, "typescript")
 }
 
 // TestSDKForms gives each reader one small source.
@@ -249,7 +289,7 @@ try:
     OK = True
 except ImportError:
     OK = False
-`, `a.A class; a.A extends Base; a.A.__init__ method; a.A.__init__.1 required-parameter n; a.A.last attribute; a.A.n attribute; a.A.typed attribute; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.either field str | None; a.A.joined field int; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: keyword-parameter; a.A.name required-field str; a.A.note required-field str; a.A.parts field Optional[List[str]]; a.A.size required-field int; a.A.tag field str; a.A.tags field Dict[str, int]; a.OK constant`},
+`, `a.A class; a.A extends Base; a.A.__init__ method; a.A.__init__.1 required-parameter n; a.A.last attribute; a.A.n attribute; a.A.typed attribute; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.either default None; a.A.either field str | None; a.A.joined default 1; a.A.joined field int; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: default 1; a.A.make.c: keyword-parameter; a.A.name required-field str; a.A.note required-field str; a.A.parts default None; a.A.parts field Optional[List[str]]; a.A.size required-field int; a.A.tag default None; a.A.tag field str; a.A.tags default-factory dict; a.A.tags field Dict[str, int]; a.OK constant`},
 		{"ruby", `
 # comment
 module M
@@ -306,7 +346,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; E enum; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -330,7 +370,10 @@ class Hidden { public int Z; }
 `, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
 	} {
 		t.Run(tc.sdk, func(t *testing.T) {
-			lines, err := SDKAPI(fstest.MapFS{sdkEntry[tc.sdk]: {Data: []byte(tc.source)}}, tc.sdk)
+			lines, err := SDKAPI(fstest.MapFS{
+				sdkEntry[tc.sdk]:   {Data: []byte(tc.source)},
+				typescriptManifest: {Data: []byte(typescriptPublished)},
+			}, tc.sdk)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -379,6 +422,20 @@ func TestPythonTypes(t *testing.T) {
 			"class A:\n    @property\n    def a(self) -> int: pass\n    @a.setter\n    def a(self, v) -> None: pass", same,
 		},
 		{"result of a constructor", "class A:\n    def __init__(self): pass", "class A:\n    def __init__(self) -> None: pass", same},
+		{"changed default of a parameter", "def f(a=1): pass", "def f(a=2): pass", refused},
+		{"changed default of a keyword", "def f(*, a=1): pass", "def f(*, a=2): pass", refused},
+		{"changed default of a method", "class A:\n    def f(self, a=None): pass", "class A:\n    def f(self, a=0): pass", refused},
+		{"added default", "def f(a): pass", "def f(a=1): pass", addition},
+		{"quotes and spaces of a default", "def f(a='x', b=[1,2]): pass", "def f(a=\"x\", b=[1, 2]): pass", same},
+		{"changed default of a field", "class A:\n    a: bool = Field(True)", "class A:\n    a: bool = Field(False)", refused},
+		{"changed named default of a field", "class A:\n    a: int = Field(ge=0, default=1)", "class A:\n    a: int = Field(ge=0, default=2)", refused},
+		{"changed member as the default", "class A:\n    a: B = Field(B.X)", "class A:\n    a: B = Field(B.Y)", refused},
+		{"changed plain default of a field", "class A:\n    a: int = 1", "class A:\n    a: int = 2", refused},
+		{"changed factory", "class A:\n    a: B = Field(default_factory=dict)", "class A:\n    a: B = Field(default_factory=list)", refused},
+		{"factory for a default", "class A:\n    a: B = Field(None)", "class A:\n    a: B = Field(default_factory=dict)", refused},
+		{"other ways to write a default", "class A:\n    a: int = 1", "class A:\n    a: int = Field(default=1, description='x')", same},
+		{"required field with a default", "class A:\n    a: int = Field(...)", "class A:\n    a: int = Field(b'x')", addition},
+		{"default of a private field", "class A:\n    b: int\n    _a: int = 1", "class A:\n    b: int\n    _a: int = 2", same},
 		{"added annotations", "def f(a, *b, c=1, **d): pass", "def f(a: int, *b: int, c: int=1, **d: int) -> int: pass", addition},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -610,6 +667,39 @@ func TestRustAsyncTrait(t *testing.T) {
 
 // TestRustConditionalAttributes reads an item with conditional attributes that
 // leave its API as it is.
+// TestRustTestOnlyMembers compares a source that has members only in a test
+// build with the same source without them, which is what a release build has.
+func TestRustTestOnlyMembers(t *testing.T) {
+	for _, tc := range []struct{ name, source, released string }{
+		{"variant", "pub enum A { B, #[cfg(test)] C, D }", "pub enum A { B, D }"},
+		{"variant with another attribute", "pub enum A { B, #[doc = \"x\"] #[cfg(test)] C(#[from] u8) }", "pub enum A { B }"},
+		{"value of a variant", "pub enum A { B(#[cfg(test)] #[from] u8, u16), C { #[cfg(test)] d: u8, e: u8 } }", "pub enum A { B(u16), C { e: u8 } }"},
+		{"field", "pub struct A { pub b: u8, #[cfg(test)] pub c: u8 }", "pub struct A { pub b: u8 }"},
+		{"private field", "pub struct A { pub b: u8, #[cfg(test)] c: u8 }", "pub struct A { pub b: u8 }"},
+		{"field with a conversion", "pub struct A { b: u8, #[cfg(test)] #[from] c: u8 }", "pub struct A { b: u8 }"},
+		{"field before another in a tuple", "pub struct A(#[cfg(test)] pub u8, pub u16);", "pub struct A(pub u16);"},
+		{"trait method", "pub trait A { fn b(&self); #[cfg(test)] fn c(&self, d: u8); }", "pub trait A { fn b(&self); }"},
+		{"trait method with a body", "pub trait A { fn b(&self); #[cfg(test)] fn c(&self) {} }", "pub trait A { fn b(&self); }"},
+		{"method in the file of a module", "pub struct A;\n#[cfg(test)]\nmod b;", "pub struct A;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(source string) string {
+				lines, err := SDKAPI(fstest.MapFS{
+					sdkEntry["rust"]: {Data: []byte(source + "\n")},
+					"src/b.rs":       {Data: []byte("impl A { pub fn helper(&self) {} }\n")},
+				}, "rust")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return strings.Join(lines, "; ")
+			}
+			if got, want := read(tc.source), read(tc.released); got != want {
+				t.Errorf("the lines are %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestRustConditionalAttributes(t *testing.T) {
 	const source = "#![cfg_attr(docsrs, feature(doc_cfg))]\n" +
 		"#[cfg_attr(all(unix, docsrs), doc = \"a, b\", doc(cfg(unix)), allow(dead_code),)]\npub struct A;\n"
@@ -633,7 +723,7 @@ func TestTypeScriptLocalExports(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			read := func(source string) []string {
-				lines, err := SDKAPI(fstest.MapFS{sdkEntry["typescript"]: {Data: []byte(source + "\n")}}, "typescript")
+				lines, err := typescriptLines(source+"\n", nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -649,22 +739,37 @@ func TestTypeScriptLocalExports(t *testing.T) {
 // TestTypeScriptImportedExports follows a name that a module imports and
 // exports to its declaration.
 func TestTypeScriptImportedExports(t *testing.T) {
-	const want = "c function void; c.1 required-parameter x: string"
-	for _, tc := range []struct{ name, source string }{
-		{"name", "import { c } from './b';\nexport { c };\n"},
-		{"renamed import", "import { c as d } from './b';\nexport { d as c };\n"},
-		{"type import", "import type { c } from './b';\nexport { c };\n"},
-		{"type in the list", "import { type c } from './b';\nexport { c };\n"},
-		{"export before the import", "export { c };\nimport { c } from './b';\n"},
+	const (
+		typeOnly = "c function void; c.1 required-parameter x: string"
+		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string"
+	)
+	for _, tc := range []struct{ name, source, want string }{
+		{"name", "import { c } from './b';\nexport { c };\n", value},
+		{"renamed import", "import { c as d } from './b';\nexport { d as c };\n", value},
+		{"export before the import", "export { c };\nimport { c } from './b';\n", value},
+		{"export from", "export { c } from './b';\n", value},
+		{"export of everything", "export * from './b';\n", value},
+		{"type import", "import type { c } from './b';\nexport { c };\n", typeOnly},
+		{"type in the import list", "import { type c } from './b';\nexport { c };\n", typeOnly},
+		{"type in the export list", "import { c } from './b';\nexport { type c };\n", typeOnly},
+		{"type export", "import { c } from './b';\nexport type { c };\n", typeOnly},
+		{"type export of a declaration", "function c(x: string): void {}\nexport type { c };\n", typeOnly},
+		{"type export from", "export type { c } from './b';\n", typeOnly},
+		{"type in the list of an export from", "export { type c as c } from './b';\n", typeOnly},
+		{"type export of everything", "export type * from './b';\n", typeOnly},
+		{"type export in another module", "export { c } from './d';\n", typeOnly},
+		{"type export before an export of everything", "export type { c } from './b';\nexport * from './b';\n", typeOnly},
+		{"declared function", "export declare function c(x: string): void;\n", typeOnly},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lines, err := SDKAPI(fstest.MapFS{
-				sdkEntry["typescript"]: {Data: []byte(tc.source)},
-				"src/b.ts":             {Data: []byte("export function c(x: string): void {}\n")},
-			}, "typescript")
+			lines, err := typescriptLines(tc.source, map[string]string{
+				"src/b.ts": "export function c(x: string): void {}\n",
+				"src/d.ts": "export type { c } from './b';\n",
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
+			want := tc.want
 			if got := strings.Join(lines, "; "); got != want {
 				t.Errorf("the lines are %q, want %q", got, want)
 			}
@@ -674,6 +779,72 @@ func TestTypeScriptImportedExports(t *testing.T) {
 
 // TestSDKUnreadable gives each reader forms that it must refuse, because a
 // public name could be in them.
+// TestTypeScriptEntryPoints changes only the package.json of the SDK.
+func TestTypeScriptEntryPoints(t *testing.T) {
+	const (
+		types   = `"types": "./dist/cjs/index.d.ts"`
+		imports = `"import": "./dist/esm/index.js"`
+		require = `"require": "./dist/cjs/index.js"`
+	)
+	manifest := string(sdkWith(t, "typescript", typescriptManifest, "", "")[typescriptManifest].Data)
+	for _, tc := range []struct {
+		name string
+		// changes holds each old text and the new one.
+		changes []string
+		// refused holds a line that the change takes away, unreadable the text
+		// of an error. Without both, the change leaves the API as it is.
+		refused, unreadable string
+	}{
+		{"import and module", []string{imports, `"import": "./dist/esm/types.js"`, `"dist/esm/index.js"`, `"dist/esm/types.js"`}, "RestClient value-export import", ""},
+		{"require and main", []string{require, `"require": "./dist/cjs/types.js"`, `"dist/cjs/index.js"`, `"dist/cjs/types.js"`}, "RestClient value-export require", ""},
+		{"types", []string{types, `"types": "./dist/cjs/errors.d.ts"`, `"dist/cjs/index.d.ts"`, `"dist/cjs/errors.d.ts"`}, "RestClient class", ""},
+		{"types of the other build", []string{types, `"types": "./dist/esm/index.d.ts"`}, "", ""},
+		{"only import", []string{imports, `"import": "./dist/esm/types.js"`}, "", "the field module leads to src/index.ts"},
+		{"only require", []string{require, `"require": "./dist/cjs/types.js"`}, "", "the field main leads to src/index.ts"},
+		{"only types", []string{types, `"types": "./dist/cjs/types.d.ts"`}, "", "the field types leads to src/index.ts"},
+		{"only main", []string{`"dist/cjs/index.js"`, `"dist/cjs/types.js"`}, "", "the field main leads to src/types.ts"},
+		{"only module", []string{`"dist/esm/index.js"`, `"dist/esm/types.js"`}, "", "the field module leads to src/types.ts"},
+		{"no import", []string{imports + ",", ""}, "", "the entry point import"},
+		{"no module of the package", []string{imports, `"import": "./dist/esm/a.js"`, `"dist/esm/index.js"`, `"dist/esm/a.js"`}, "", "src/a.ts"},
+		{"build of the other kind", []string{require, `"require": "./dist/esm/index.js"`}, "", "the entry point require"},
+		{"source", []string{types, `"types": "./src/index.ts"`}, "", "the entry point types"},
+		{"another condition", []string{imports, `"node": "./dist/esm/types.js", ` + imports}, "", "the field exports"},
+		{"another path", []string{`".": {`, `"./a": {}, ".": {`}, "", "the field exports"},
+		{"other types for old compilers", []string{`"main":`, `"typesVersions": {"*": {"*": ["a"]}}, "main":`}, "", "typesVersions"},
+		{"build that is not published", []string{"\"files\": [\n    \"dist\"", "\"files\": [\n    \"dist/cjs\""}, "", "the field files leaves out"},
+		{"no JSON", []string{`"main":`, `main:`}, "", "package.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			changed := manifest
+			for i := 0; i < len(tc.changes); i += 2 {
+				if !strings.Contains(changed, tc.changes[i]) {
+					t.Fatalf("package.json does not hold %q", tc.changes[i])
+				}
+				changed = strings.Replace(changed, tc.changes[i], tc.changes[i+1], 1)
+			}
+			lines, err := SDKAPI(sdkWith(t, "typescript", typescriptManifest, manifest, changed), "typescript")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile("typescript"), lines).Run("../..", false)
+			if tc.refused == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, tc.refused)
+		})
+	}
+}
+
 func TestSDKUnreadable(t *testing.T) {
 	for _, tc := range []struct{ sdk, source, want string }{
 		{"python", "@dataclass\nclass A:\n    x: int\n", "a decorated class"},
@@ -685,6 +856,8 @@ func TestSDKUnreadable(t *testing.T) {
 		{"python", "class A:\n    x: int = Field(1, alias='y')\n", "a field"},
 		{"python", "class A:\n    def __init__(self, a):\n        self.a, self.b = a\n", "a field"},
 		{"python", "class A:\n    def __init__(self, a):\n        setattr(self, 'a', a)\n", "a field set by its name"},
+		{"python", "def f(a=LIMIT): pass\n", "a default"},
+		{"python", "class A:\n    x: int = Field(2 * LIMIT)\n", "a default"},
 		{"python", "def f(a,\n", "has no end"},
 		{"python", "x = '''a\n", "a string has no end"},
 		{"python", "_x = 1\n", "declares no public name"},
@@ -703,6 +876,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"rust", "#[cfg_attr(all(unix, windows), cfg(test))]\npub struct A;\n", "a condition"},
 		{"rust", "#[cfg_attr(unix, cfg_attr(windows, non_exhaustive))]\npub struct A;\n", "a condition"},
 		{"rust", "pub enum A { #[cfg_attr(windows, non_exhaustive)] B { c: u8 } }\n", "a condition"},
+		{"rust", "#![cfg(test)]\npub struct A;\npub struct B;\n", "a condition"},
 		{"rust", "mod a { pub struct B; }\npub use a::B;\n", "not public"},
 		{"rust", "pub mod a;\n", "src/a.rs"},
 		{"rust", "pub fn a() {\n", "has no end"},
@@ -722,7 +896,10 @@ func TestSDKUnreadable(t *testing.T) {
 		{"csharp", "public partial class A { }\npartial class A { public A(int x) { } }\n", "a part of a type"},
 		{"csharp", "public class A { public int this[int i] { get; } }\n", "unknown form"},
 	} {
-		lines, err := SDKAPI(fstest.MapFS{sdkEntry[tc.sdk]: {Data: []byte(tc.source)}}, tc.sdk)
+		lines, err := SDKAPI(fstest.MapFS{
+			sdkEntry[tc.sdk]:   {Data: []byte(tc.source)},
+			typescriptManifest: {Data: []byte(typescriptPublished)},
+		}, tc.sdk)
 		if err == nil {
 			t.Errorf("%s: %q is read as %q", tc.sdk, tc.source, lines)
 			continue
