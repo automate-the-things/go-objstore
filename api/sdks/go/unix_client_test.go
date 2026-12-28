@@ -17,8 +17,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -867,10 +869,8 @@ func TestUnixClient_ResponseIDMismatch(t *testing.T) {
 	assert.Contains(t, err.Error(), "does not match request id")
 
 	// The poisoned connection must have been dropped.
-	client.mu.Lock()
 	assert.Nil(t, client.conn)
 	assert.Nil(t, client.reader)
-	client.mu.Unlock()
 }
 
 // TestUnixClient_ReconnectsAfterConnectionLoss verifies the client re-dials
@@ -944,6 +944,233 @@ func TestUnixClient_Close(t *testing.T) {
 	_, err := client.Health(context.Background())
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrConnectionFailed)
+}
+
+// newStalledUnixServer starts a server that answers a get only once release is
+// called, and every other method at once. entered receives one value for each
+// get that arrived.
+func newStalledUnixServer(t *testing.T) (sockPath string, entered <-chan struct{}, release func()) {
+	t.Helper()
+	arrived := make(chan struct{}, 4)
+	gate := make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+
+	_, sockPath = newUnixTestServer(t, func(method string, _ json.RawMessage) (any, error) {
+		switch method {
+		case "get":
+			arrived <- struct{}{}
+			<-gate
+			return map[string]any{"data": base64.StdEncoding.EncodeToString([]byte("late"))}, nil
+		case "get_policies":
+			return []any{}, nil
+		default:
+			return map[string]any{"status": "healthy"}, nil
+		}
+	})
+	return sockPath, arrived, release
+}
+
+// inBackground runs fn and returns the channel that receives its error.
+func inBackground(fn func() error) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- fn() }()
+	return done
+}
+
+// receive returns the next value of ch and fails the test when none comes.
+func receive[T any](t *testing.T, ch <-chan T, what string) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		require.FailNow(t, "still waiting for "+what)
+		panic("unreachable")
+	}
+}
+
+// unixCallEnds lists the ways in which a call ends before its answer comes.
+var unixCallEnds = []struct {
+	name           string
+	requestTimeout time.Duration
+	context        func() (context.Context, context.CancelFunc)
+	want           error
+}{
+	{
+		name: "deadline",
+		context: func() (context.Context, context.CancelFunc) {
+			return context.WithTimeout(context.Background(), 250*time.Millisecond)
+		},
+		want: context.DeadlineExceeded,
+	},
+	{
+		name:           "request timeout",
+		requestTimeout: 250 * time.Millisecond,
+		context: func() (context.Context, context.CancelFunc) {
+			return context.WithCancel(context.Background())
+		},
+		want: context.DeadlineExceeded,
+	},
+	{
+		name: "canceled",
+		context: func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			time.AfterFunc(250*time.Millisecond, cancel)
+			return ctx, cancel
+		},
+		want: context.Canceled,
+	},
+}
+
+// TestUnixClient_WaitEndsWithContext checks that a call queued behind a stalled
+// request ends with its context, and that the stalled request still gets its
+// own answer.
+func TestUnixClient_WaitEndsWithContext(t *testing.T) {
+	for _, tc := range unixCallEnds {
+		t.Run(tc.name, func(t *testing.T) {
+			sockPath, entered, release := newStalledUnixServer(t)
+			client, err := newUnixClient(&ClientConfig{Protocol: ProtocolUnix, Address: sockPath, RequestTimeout: tc.requestTimeout})
+			require.NoError(t, err)
+
+			var got *GetResult
+			stalled := inBackground(func() error {
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				var err error
+				got, err = client.Get(ctx, "slow")
+				return err
+			})
+			receive(t, entered, "the stalled request")
+
+			ctx, cancel := tc.context()
+			defer cancel()
+			queued := inBackground(func() error {
+				_, err := client.GetPolicies(ctx, "")
+				return err
+			})
+			require.ErrorIs(t, receive(t, queued, "the queued call"), tc.want)
+
+			release()
+			require.NoError(t, receive(t, stalled, "the stalled call"))
+			assert.Equal(t, "late", string(got.Data))
+			later, cancelLater := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelLater()
+			_, err = client.GetPolicies(later, "")
+			require.NoError(t, err)
+			require.NoError(t, client.Close())
+		})
+	}
+}
+
+// TestUnixClient_DialEndsWithContext checks that a call that has to dial again
+// ends with its context when the dial does not get through.
+func TestUnixClient_DialEndsWithContext(t *testing.T) {
+	for _, tc := range unixCallEnds {
+		t.Run(tc.name, func(t *testing.T) {
+			sockPath, _, _ := newStalledUnixServer(t)
+			client, err := newUnixClient(&ClientConfig{
+				Protocol: ProtocolUnix, Address: sockPath,
+				ConnectionTimeout: time.Minute, RequestTimeout: tc.requestTimeout,
+			})
+			require.NoError(t, err)
+			client.dropConn()
+			working := client.connect
+			client.connect = func(ctx context.Context, _, _ string) (net.Conn, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+
+			ctx, cancel := tc.context()
+			defer cancel()
+			dialling := inBackground(func() error {
+				_, err := client.GetPolicies(ctx, "")
+				return err
+			})
+			require.ErrorIs(t, receive(t, dialling, "the call that dials"), tc.want)
+
+			client.connect = working
+			later, cancelLater := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelLater()
+			_, err = client.GetPolicies(later, "")
+			require.NoError(t, err)
+			require.NoError(t, client.Close())
+		})
+	}
+}
+
+// TestUnixClient_RequestEndsWithContext checks that a call without an answer
+// ends with its context, and that its connection is not used again.
+func TestUnixClient_RequestEndsWithContext(t *testing.T) {
+	for _, tc := range unixCallEnds {
+		t.Run(tc.name, func(t *testing.T) {
+			sockPath, entered, _ := newStalledUnixServer(t)
+			client, err := newUnixClient(&ClientConfig{Protocol: ProtocolUnix, Address: sockPath, RequestTimeout: tc.requestTimeout})
+			require.NoError(t, err)
+
+			ctx, cancel := tc.context()
+			defer cancel()
+			stalled := inBackground(func() error {
+				_, err := client.Get(ctx, "slow")
+				return err
+			})
+			receive(t, entered, "the stalled request")
+			require.ErrorIs(t, receive(t, stalled, "the stalled call"), tc.want)
+			assert.Nil(t, client.conn)
+
+			// The server still holds the old connection: only a new one answers.
+			later, cancelLater := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelLater()
+			health, err := client.Health(later)
+			require.NoError(t, err)
+			assert.Equal(t, "healthy", health.Status)
+			require.NoError(t, client.Close())
+		})
+	}
+}
+
+// TestUnixClient_EndedContextSendsNothing checks that a call whose context has
+// already ended sends no request and leaves the connection in use.
+func TestUnixClient_EndedContextSendsNothing(t *testing.T) {
+	var requests atomic.Int64
+	_, sockPath := newUnixTestServer(t, func(_ string, _ json.RawMessage) (any, error) {
+		requests.Add(1)
+		return map[string]any{"status": "healthy"}, nil
+	})
+	client := newUnixClientForTest(t, sockPath)
+	defer client.Close()
+	conn := client.conn
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, client.Delete(ctx, "k"), context.Canceled)
+
+	_, err := client.Health(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), requests.Load())
+	assert.Same(t, conn, client.conn)
+}
+
+// TestUnixClient_CloseEndsCalls checks that Close does not wait for a stalled
+// request, and that it ends that request and the call queued behind it.
+func TestUnixClient_CloseEndsCalls(t *testing.T) {
+	sockPath, entered, _ := newStalledUnixServer(t)
+	client := newUnixClientForTest(t, sockPath)
+
+	stalled := inBackground(func() error {
+		_, err := client.Get(context.Background(), "slow")
+		return err
+	})
+	receive(t, entered, "the stalled request")
+	queued := inBackground(func() error {
+		_, err := client.GetPolicies(context.Background(), "")
+		return err
+	})
+
+	require.NoError(t, receive(t, inBackground(client.Close), "Close"))
+	require.ErrorIs(t, receive(t, stalled, "the stalled call"), ErrConnectionFailed)
+	require.ErrorIs(t, receive(t, queued, "the queued call"), ErrConnectionFailed)
+	assert.Nil(t, client.conn)
 }
 
 // TestNewClient_Unix verifies the factory dispatches to UnixClient.
