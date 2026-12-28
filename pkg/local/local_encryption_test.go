@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -914,6 +915,200 @@ func TestLocalUpdateMetadataKeepsAtRestKey(t *testing.T) {
 		checkAtRestKey(t, storage, "k", "")
 		checkBody(t, storage, "k", "body")
 	})
+}
+
+// newKeyedPair returns two handles on one directory. Both can read the keys "a"
+// and "b"; the first encrypts with "a" and the second with "b".
+func newKeyedPair(t *testing.T) (a, b *Local, dir string) {
+	t.Helper()
+	a, dir = newKeyedStorage(t)
+	a.SetAtRestEncrypterFactory(keyedFactory("a", "b"))
+	b = New().(*Local)
+	if err := b.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	b.SetAtRestEncrypterFactory(keyedFactory("b", "a"))
+	return a, b, dir
+}
+
+// atOnce runs the calls at the same time and reports their errors, except those
+// that ignore accepts.
+func atOnce(t *testing.T, ignore error, calls ...func() error) {
+	t.Helper()
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errs := make([]error, len(calls))
+	for i, call := range calls {
+		wg.Go(func() {
+			<-start
+			errs[i] = call()
+		})
+	}
+	close(start)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil && (ignore == nil || !errors.Is(err, ignore)) {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+}
+
+// updateWhile updates the metadata of "k" again and again while write runs.
+func updateWhile(t *testing.T, s *Local, write func() error) {
+	t.Helper()
+	done := make(chan struct{})
+	atOnce(t, nil, func() error {
+		for {
+			select {
+			case <-done:
+				return nil
+			default:
+			}
+			if err := s.UpdateMetadata(context.Background(), "k", nil); err != nil {
+				return err
+			}
+		}
+	}, func() error {
+		defer close(done)
+		return write()
+	})
+}
+
+// raceRounds is how often a test repeats two calls that race. The window of a
+// wrong order spans the flush of a file, so a few rounds meet it.
+const raceRounds = 60
+
+// TestLocalAtRestKeyOfRacingWrites replaces an object through one handle while
+// another handle on the directory changes the same object. The sidecar then
+// names the key of the body that is left.
+func TestLocalAtRestKeyOfRacingWrites(t *testing.T) {
+	put := func(s *Local) error { return s.Put("k", strings.NewReader("body")) }
+	for name, race := range map[string]func(t *testing.T, a, b *Local){
+		"metadata update": func(t *testing.T, a, b *Local) {
+			updateWhile(t, a, func() error { return put(b) })
+		},
+		"overwrite": func(t *testing.T, a, b *Local) {
+			atOnce(t, nil, func() error { return put(a) }, func() error { return put(b) })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b, _ := newKeyedPair(t)
+			for range raceRounds {
+				if err := put(a); err != nil {
+					t.Fatal(err)
+				}
+				race(t, a, b)
+				checkBody(t, a, "k", "body")
+				if t.Failed() {
+					return
+				}
+			}
+		})
+	}
+}
+
+// TestLocalAtRestKeyOfRacingRead reads an object through one handle while the
+// other one replaces it with a body of another key.
+func TestLocalAtRestKeyOfRacingRead(t *testing.T) {
+	a, b, _ := newKeyedPair(t)
+	if err := a.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer close(done)
+		for i := range raceRounds {
+			if err := []*Local{b, a}[i%2].Put("k", strings.NewReader("body")); err != nil {
+				t.Errorf("Put: %v", err)
+				return
+			}
+		}
+	})
+	defer wg.Wait()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			checkBody(t, a, "k", "body")
+			if t.Failed() {
+				return
+			}
+		}
+	}
+}
+
+// TestLocalAtRestKeyOfRacingUpload completes an upload while another handle
+// updates the metadata of the object that the upload replaces.
+func TestLocalAtRestKeyOfRacingUpload(t *testing.T) {
+	a, b, _ := newKeyedPair(t)
+	ctx := t.Context()
+	for range raceRounds {
+		if err := a.Put("k", strings.NewReader("body")); err != nil {
+			t.Fatal(err)
+		}
+		id, err := b.InitiateMultipartUpload(ctx, "k", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		part, err := b.UploadPart(ctx, "k", id, 1, strings.NewReader("upload"), 6)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts := []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}
+		updateWhile(t, a, func() error { return b.CompleteMultipartUpload(ctx, "k", id, parts) })
+		checkBody(t, a, "k", "upload")
+		if t.Failed() {
+			return
+		}
+	}
+}
+
+// TestLocalRacingDeleteLeavesNoSidecar deletes an object while another handle
+// writes it or its metadata. The body and the sidecar stay or go together.
+func TestLocalRacingDeleteLeavesNoSidecar(t *testing.T) {
+	for name, write := range map[string]func(*Local) error{
+		"overwrite":       func(s *Local) error { return s.Put("k", strings.NewReader("body")) },
+		"metadata update": func(s *Local) error { return s.UpdateMetadata(context.Background(), "k", nil) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, b, dir := newKeyedPair(t)
+			for range raceRounds {
+				if err := a.Put("k", strings.NewReader("body")); err != nil {
+					t.Fatal(err)
+				}
+				atOnce(t, common.ErrKeyNotFound, func() error { return write(b) }, func() error { return a.Delete("k") })
+				_, bodyErr := os.Stat(filepath.Join(dir, "k"))
+				_, sidecarErr := os.Stat(filepath.Join(dir, "k"+metadataSuffix))
+				if (bodyErr == nil) != (sidecarErr == nil) {
+					t.Fatalf("body: %v; sidecar: %v; want both or neither", bodyErr, sidecarErr)
+				}
+			}
+		})
+	}
+}
+
+// TestLocalFailedOverwriteKeepsObject overwrites an object with metadata that is
+// not valid. The call fails, and the stored object stays readable.
+func TestLocalFailedOverwriteKeepsObject(t *testing.T) {
+	a, b, dir := newKeyedPair(t)
+	if err := a.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	invalid := &common.Metadata{Custom: map[string]string{"": "value"}}
+	if err := b.PutWithMetadata(t.Context(), "k", strings.NewReader("other"), invalid); err == nil {
+		t.Fatal("PutWithMetadata accepts an empty metadata key")
+	}
+	checkBody(t, a, "k", "body")
+	checkAtRestKey(t, a, "k", "a")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Errorf("the directory holds %v, want the object and its sidecar", entries)
+	}
 }
 
 func TestLocalEncryptionLargeFile(t *testing.T) {

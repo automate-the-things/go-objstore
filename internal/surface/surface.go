@@ -84,15 +84,13 @@ var word = regexp.MustCompile(`[A-Za-z0-9_-]+`)
 type Source struct {
 	File string `json:"file"`
 	// Pattern is a regular expression matched line by line. Its one group is
-	// the version, unless Implicit or Unversioned is set: then it finds the
-	// code that defines the form.
+	// the version, unless Implicit is set: then it finds the code that defines
+	// the form.
 	Pattern string `json:"pattern,omitempty"`
 	// Constant is the name of a package-level Go constant in File.
 	Constant string `json:"constant,omitempty"`
 	// Implicit is the version of a form that has no version field.
 	Implicit string `json:"implicit,omitempty"`
-	// Unversioned marks a form that has no version at all.
-	Unversioned bool `json:"unversioned,omitempty"`
 }
 
 // Surface is one entry of the list.
@@ -144,17 +142,12 @@ func decodeStrict(data []byte, v any) error {
 	return nil
 }
 
-// Read returns the version the source records in fsys. It is empty only for
-// an unversioned source.
+// Read returns the version the source records in fsys, which is never empty.
 func (s Source) Read(fsys fs.FS) (string, error) {
-	if s.Implicit != "" && s.Unversioned {
-		return "", fmt.Errorf("%s: %w: implicit and unversioned are both set", s.File, errSourceForm)
-	}
-	fieldless := s.Implicit != "" || s.Unversioned
-	if s.Constant != "" && (s.Pattern != "" || fieldless) {
+	if s.Constant != "" && (s.Pattern != "" || s.Implicit != "") {
 		return "", fmt.Errorf("%s: %w: constant is set with another source", s.File, errSourceForm)
 	}
-	if fieldless && s.Pattern == "" {
+	if s.Implicit != "" && s.Pattern == "" {
 		return "", fmt.Errorf("%s: %w", s.File, errNoPattern)
 	}
 	data, err := fs.ReadFile(fsys, s.File)
@@ -162,7 +155,11 @@ func (s Source) Read(fsys fs.FS) (string, error) {
 		return "", err
 	}
 	if s.Constant != "" {
-		return readConstant(s.File, data, s.Constant)
+		v, err := readConstant(s.File, data, s.Constant)
+		if err == nil && v == "" {
+			err = fmt.Errorf("%s: constant %s: %w", s.File, s.Constant, errNotOneVersion)
+		}
+		return v, err
 	}
 	if s.Pattern == "" {
 		v := strings.TrimSpace(string(data))
@@ -179,7 +176,7 @@ func (s Source) Read(fsys fs.FS) (string, error) {
 	if m == nil {
 		return "", fmt.Errorf("%s: %w %q", s.File, errNoMatch, s.Pattern)
 	}
-	if fieldless {
+	if s.Implicit != "" {
 		return s.Implicit, nil
 	}
 	if len(m) != 2 || len(m[1]) == 0 {
@@ -257,7 +254,7 @@ func CheckListed(l *List, fsys fs.FS, specRow string) error {
 		if s.BeforeFreeze == "" || s.AfterFreeze == "" {
 			fail(errNoRule)
 		}
-		if (s.VersionSource.Implicit != "" || s.VersionSource.Unversioned) && s.Note == "" {
+		if s.VersionSource.Implicit != "" && s.Note == "" {
 			fail(errNoNote)
 		}
 		if s.Baseline != "" && !fs.ValidPath(s.Baseline) {
