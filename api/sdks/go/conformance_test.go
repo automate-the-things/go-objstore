@@ -15,6 +15,7 @@ package objstore
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -49,7 +50,8 @@ var (
 	errUpgradeData   = errors.New("differs from what the release wrote")
 )
 
-var majorVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.\d+\.\d+(?:[-+].+)?$`)
+// semanticVersion has the three numbers and the pre-release of a version.
+var semanticVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.+)?$`)
 
 // gitRepoVariables is the output of `git rev-parse --local-env-vars`. A git
 // hook sets some of them, and they win over the directory git runs in.
@@ -396,22 +398,25 @@ func upgradeReplicationPolicy() *ReplicationPolicy {
 	}
 }
 
-// upgradeReleases returns the data directories in the repository at root whose
-// release has the major version of the VERSION file. A new major version may
-// change the stored forms, so it does not have to read the data of the last.
+// upgradeReleases returns the data directories in the repository at root that the
+// current server must read: those of the major version of the VERSION file. The
+// first release of a major version has none, and the release before it belongs to
+// an earlier one. That release is returned then, as previousRelease in
+// internal/surface requires its data. An alpha of a new major version may still
+// change the stored forms, so it does not have to read them.
 func upgradeReleases(root string) ([]string, error) {
-	major := func(version string) (string, error) {
-		m := majorVersion.FindStringSubmatch(version)
+	parse := func(version string) ([]string, error) {
+		m := semanticVersion.FindStringSubmatch(version)
 		if m == nil {
-			return "", fmt.Errorf("%q: %w", version, errNotAVersion)
+			return nil, fmt.Errorf("%q: %w", version, errNotAVersion)
 		}
-		return m[1], nil
+		return m[1:], nil
 	}
 	version, err := os.ReadFile(filepath.Join(root, "VERSION"))
 	if err != nil {
 		return nil, err
 	}
-	current, err := major(strings.TrimSpace(string(version)))
+	current, err := parse(strings.TrimSpace(string(version)))
 	if err != nil {
 		return nil, fmt.Errorf("VERSION: %w", err)
 	}
@@ -419,20 +424,56 @@ func upgradeReleases(root string) ([]string, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	var releases []string
+	var releases, previous []string
+	var latest []string // the version of previous
 	for _, e := range entries {
 		if !e.IsDir() { // the .commit files
 			continue
 		}
-		release, err := major(e.Name())
+		release, err := parse(e.Name())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", upgradeDir, err)
 		}
-		if release == current {
-			releases = append(releases, filepath.Join(root, upgradeDir, e.Name()))
+		dir := filepath.Join(root, upgradeDir, e.Name())
+		switch c := compareNumbers(release[0], current[0]); {
+		case c == 0:
+			releases = append(releases, dir)
+		case c < 0 && (latest == nil || compareReleases(release, latest) > 0):
+			previous, latest = []string{dir}, release
 		}
 	}
+	if len(releases) == 0 && !slices.Contains(strings.Split(current[3], "."), "alpha") {
+		return previous, nil
+	}
 	return releases, nil
+}
+
+// compareReleases orders two versions, split by semanticVersion, as Semantic
+// Versioning does.
+func compareReleases(a, b []string) int {
+	if c := slices.CompareFunc(a[:3], b[:3], compareNumbers); c != 0 {
+		return c
+	}
+	if a[3] == "" || b[3] == "" { // A release comes after its pre-releases.
+		return cmp.Compare(len(b[3]), len(a[3]))
+	}
+	return slices.CompareFunc(strings.Split(a[3], "."), strings.Split(b[3], "."), func(a, b string) int {
+		aNumber, bNumber := strings.Trim(a, "0123456789") == "", strings.Trim(b, "0123456789") == ""
+		switch {
+		case aNumber && bNumber:
+			return compareNumbers(a, b)
+		case aNumber:
+			return -1
+		case bNumber:
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+}
+
+// compareNumbers orders two decimal numbers without leading zeros.
+func compareNumbers(a, b string) int {
+	return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
 }
 
 // checkUpgradeRecord checks the form of the .commit file of a data directory.
@@ -472,7 +513,7 @@ func TestConformanceUpgradeMajor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"0.9.2-alpha", "1.0.0-rc.1", "1.0.0", "1.4.0", "2.0.0-alpha", "10.0.0"} {
+	for _, name := range []string{"0.9.2-alpha", "1.0.0-rc.1", "1.0.0", "1.4.0", "2.0.0-alpha", "10.0.0", "12.9.0", "12.10.0-rc.9", "12.10.0-rc.10", "12.10.0-beta.11", "14.0.0-rc.1", "14.0.0"} {
 		mkdir(name)
 	}
 	if err := os.WriteFile(filepath.Join(root, upgradeDir, "1.0.0.commit"), nil, 0o600); err != nil {
@@ -484,6 +525,14 @@ func TestConformanceUpgradeMajor(t *testing.T) {
 		"2.0.0":       {"2.0.0-alpha"},
 		"3.0.0-alpha": nil,
 		"10.1.0":      {"10.0.0"},
+		// The first release of a major version follows one of an earlier one.
+		"3.0.0-rc.1":     {"2.0.0-alpha"},
+		"4.0.0":          {"2.0.0-alpha"},
+		"11.0.0-beta":    {"10.0.0"},
+		"13.0.0":         {"12.10.0-rc.10"},
+		"13.0.0-alpha":   nil,
+		"15.0.0-rc.1":    {"14.0.0"},
+		"15.0.0-alpha.2": nil,
 	} {
 		setVersion(version)
 		releases, err := upgradeReleases(root)
@@ -507,8 +556,8 @@ func TestConformanceUpgradeMajor(t *testing.T) {
 }
 
 // TestConformanceUpgrade starts the current server on a copy of the data
-// directory each earlier release of the major version wrote. Every transport
-// must read, list, change and delete what is in it. A copy with damaged files
+// directory each earlier release of the major version wrote, or the last release
+// before the major version when it has none yet. Every transport must read, list, change and delete what is in it. A copy with damaged files
 // must not pass.
 func TestConformanceUpgrade(t *testing.T) {
 	root := conformanceRoot(t)
@@ -522,8 +571,8 @@ func TestConformanceUpgrade(t *testing.T) {
 	}
 	if len(releases) == 0 {
 		// Under the freeze, TestUpgradeData in internal/surface fails when the
-		// previous release of the major version has none.
-		t.Skipf("NOT TESTED: no release of this major version has a data directory in %s", upgradeDir)
+		// previous release has none.
+		t.Skipf("NOT TESTED: no release before this version has a data directory in %s", upgradeDir)
 	}
 	binPath := buildServer(t, root)
 	for _, release := range releases {
