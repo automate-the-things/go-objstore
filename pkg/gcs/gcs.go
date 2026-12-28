@@ -111,7 +111,12 @@ func (o objectWrapper) NewWriter(ctx context.Context) io.WriteCloser {
 func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
 }
-func (o objectWrapper) Delete(ctx context.Context) error { return gcsDeleteFn(o.ObjectHandle, ctx) }
+
+// Delete removes the object. A missing object is an error that wraps
+// common.ErrKeyNotFound.
+func (o objectWrapper) Delete(ctx context.Context) error {
+	return objectError(gcsDeleteFn(o.ObjectHandle, ctx), o.ObjectName())
+}
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	return gcsAttrsFn(o.ObjectHandle, ctx)
 }
@@ -226,7 +231,8 @@ func objectError(err error, key string) error {
 	return err
 }
 
-// Delete removes an object from the backend.
+// Delete removes an object from the backend. A missing key returns an error
+// that wraps common.ErrKeyNotFound.
 func (g *GCS) Delete(key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err

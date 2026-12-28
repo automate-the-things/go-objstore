@@ -156,8 +156,14 @@ func (b blobWrapper) UploadFromReader(ctx context.Context, r io.Reader) error {
 func (b blobWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return azureDownloadFn(ctx, b.BlockBlobURL)
 }
+
+// Delete removes the blob. A missing blob is an error that wraps
+// common.ErrKeyNotFound.
 func (b blobWrapper) Delete(ctx context.Context) error {
-	return azureDeleteFn(ctx, b.BlockBlobURL)
+	if err := azureDeleteFn(ctx, b.BlockBlobURL); err != nil {
+		return mapNotFound(err, azblob.NewBlobURLParts(b.URL()).BlobName)
+	}
+	return nil
 }
 func (b blobWrapper) GetProperties(ctx context.Context) (*BlobProperties, error) {
 	return azureGetPropertiesFn(ctx, b.BlockBlobURL)
@@ -338,7 +344,8 @@ func (a *Azure) Get(key string) (io.ReadCloser, error) {
 	return r, nil
 }
 
-// Delete removes an object from the backend.
+// Delete removes an object from the backend. A missing key returns an error
+// that wraps common.ErrKeyNotFound.
 func (a *Azure) Delete(key string) error {
 	if a.container == nil {
 		return common.ErrNotConfigured
