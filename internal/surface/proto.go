@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -107,6 +108,21 @@ func protoGuard(current *descriptorpb.FileDescriptorSet) (Guard, error) {
 			return CompareProto(old, current)
 		},
 	}, nil
+}
+
+// RecordProto records the contract in the generated code in ProtoFile, and the
+// checksum of its source in ProtoSumFile. A refused contract changes neither.
+func RecordProto(ctx context.Context, root string) error {
+	guard, err := ProtoGuard()
+	if err != nil {
+		return err
+	}
+	return recordProto(guard, root, func(root string) error { return RecordProtoSource(ctx, root) })
+}
+
+func recordProto(guard Guard, root string, source func(root string) error) error {
+	guard.before = source
+	return guard.Run(root, true)
 }
 
 // checkRegistered compares the services of a .proto file with the ones that a

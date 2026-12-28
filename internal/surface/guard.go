@@ -94,6 +94,9 @@ type Guard struct {
 	// Record is the command that writes the baseline. Empty stands for
 	// `make surface-update`.
 	Record string
+	// before runs in an update that is accepted, before the baseline is
+	// written. Its error leaves the baseline as it is.
+	before func(root string) error
 }
 
 // Run records the current surface in the repository at root when update is
@@ -173,6 +176,11 @@ func (g Guard) record(root, version string, freeze Freeze) error {
 }
 
 func (g Guard) write(root string) error {
+	if g.before != nil {
+		if err := g.before(root); err != nil {
+			return err
+		}
+	}
 	return os.WriteFile(filepath.Join(root, g.File), g.Current, 0o600)
 }
 
