@@ -131,17 +131,14 @@ func TestMetricsPublic_MutualTLSStillNeedsClientCertificate(t *testing.T) {
 	trusted, clientCAFile := newClientCertificate(t)
 	untrusted, _ := newClientCertificate(t)
 
-	// Start does not report the port it listens on, so the test picks a free one.
+	// The listener stays open and the server serves on it, so no other process
+	// can take the port in between.
 	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	address, ok := listener.Addr().(*net.TCPAddr)
-	require.True(t, ok)
-	require.NoError(t, listener.Close())
+	address := listener.Addr().String()
 
 	config := DefaultServerConfig()
 	config.Mode = gin.TestMode
-	config.Host = "127.0.0.1"
-	config.Port = address.Port
 	config.MetricsPublic = true
 	config.Authenticator = denyAllAuthenticator{}
 	config.TLSConfig = &adapters.TLSConfig{
@@ -152,7 +149,10 @@ func TestMetricsPublic_MutualTLSStillNeedsClientCertificate(t *testing.T) {
 		ClientAuth:     tls.RequireAndVerifyClientCert,
 	}
 	server := newRESTServer(t, config)
-	stopped := startServing(t, server)
+	server.httpServer.TLSConfig, err = config.TLSConfig.Build()
+	require.NoError(t, err)
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.httpServer.ServeTLS(listener, "", "") }()
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -178,7 +178,7 @@ func TestMetricsPublic_MutualTLSStillNeedsClientCertificate(t *testing.T) {
 			},
 		}}
 		defer transport.CloseIdleConnections()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+address.String()+path, http.NoBody)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+address+path, http.NoBody)
 		require.NoError(t, err)
 		resp, err := (&http.Client{Transport: transport, Timeout: 10 * time.Second}).Do(req)
 		if err != nil {
@@ -188,14 +188,8 @@ func TestMetricsPublic_MutualTLSStillNeedsClientCertificate(t *testing.T) {
 		return resp.StatusCode, nil
 	}
 
-	// The server is about to listen when startServing returns.
-	var code int
-	for range 100 {
-		if code, err = get("/metrics", trusted); err == nil {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// The listener accepts connections before the server serves them.
+	code, err := get("/metrics", trusted)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, code)
 	code, err = get("/api/v1/objects", trusted)
