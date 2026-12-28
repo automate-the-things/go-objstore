@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -49,6 +50,10 @@ var errPolicyIDInvalid = errors.New("policy id is not valid UTF-8")
 // errPoliciesDamaged refuses a list of policies that can lack one of them: the
 // rotation would not wait for that policy.
 var errPoliciesDamaged = errors.New("the policies of the change log are not a JSON array of ids")
+
+// errChangeEventRotated is the error for an event that was applied but has left
+// the log before it could be marked as processed.
+var errChangeEventRotated = errors.New("the event is no longer in the change log, which was rotated after the event was read")
 
 // maxEventSize is how many bytes an event has at most when it is recorded. An
 // object key has at most 1024, so no event comes near it.
@@ -547,19 +552,6 @@ type loggedEvent struct {
 	line []byte
 }
 
-// readLog reads all events of the log (must be called with the log locked). The
-// fragment and the error are those of scanLog.
-func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err error) {
-	fragment, err = cl.scanLog(func(event loggedEvent) {
-		event.line = bytes.Clone(event.line)
-		events = append(events, event)
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	return events, fragment, nil
-}
-
 // scanLog reads the log one line at a time and hands each event to use (must be
 // called with the log locked). The line of the event is valid only until use
 // returns, so the memory for a scan does not grow with the log.
@@ -696,18 +688,14 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 	}
 	defer unlock()
 
-	events, fragment, err := cl.readLog()
-	if err != nil {
-		return err
-	}
-	return cl.markEvents(events, fragment, key, policyID, len(events))
+	return cl.markEvents(key, policyID, nil)
 }
 
 // acknowledge marks an event from pending as processed by the policy, and with
 // it the earlier events of the same key: the policy has read them too, and this
 // event replaces what they have done to the object. A later event stays pending.
-// When Rotate was called since the event was read, nothing is marked, because its
-// line is now in a backup.
+// When the log was rotated since the event was read, its line is in a backup. Then
+// nothing is marked and the error is errChangeEventRotated.
 func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -718,17 +706,7 @@ func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error
 	}
 	defer unlock()
 
-	events, fragment, err := cl.readLog()
-	if err != nil {
-		return err
-	}
-	if event.line > len(events) {
-		return nil
-	}
-	if found := events[event.line-1]; found.id != event.id || !sameChange(found.ChangeEvent, event.ChangeEvent) {
-		return nil
-	}
-	return cl.markEvents(events, fragment, event.Key, policyID, event.line)
+	return cl.markEvents(event.Key, policyID, &event)
 }
 
 // sameChange tells whether the fields of two events are the same apart from who
@@ -739,61 +717,120 @@ func sameChange(a, b ChangeEvent) bool {
 		a.ETag == b.ETag && a.Size == b.Size
 }
 
-// markEvents rewrites the log with the events of the key in its first lines
-// marked as processed by the policy (must be called with the log locked). Then it
-// rotates the log when that is due.
-func (cl *JSONLChangeLog) markEvents(events []loggedEvent, fragment []byte, key, policyID string, lines int) error {
+// markEvents rewrites the log with the events of the key marked as processed by
+// the policy (must be called with the log locked). It marks them up to the event
+// last, or all of them when last is nil. Then it rotates the log when that is due.
+// The new log is written line by line to a file beside the old one and replaces it
+// only when the whole log was read and last was found in its line. After any error
+// before that the log is as it was.
+func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) error {
 	if err := cl.addPolicy(policyID); err != nil {
 		return err
 	}
-	var content []byte
-	for i, event := range events {
-		line := event.line
-		if i < lines && event.Key == key {
-			processed := event.Processed
-			if processed == nil {
-				processed = make(map[string]bool)
-			}
-			processed[policyID] = true
-			events[i].Processed = processed
-			marked, err := setProcessed(line, processed)
-			if err != nil {
-				return fmt.Errorf("failed to mark event: %w", err)
-			}
-			if len(marked) > maxLineSize {
-				return fmt.Errorf("failed to mark event: %w", errChangeEventTooLong)
-			}
-			line = marked
+	rewrite := logRewrite{key: key, policyID: policyID, last: last}
+	cut := false
+	tmpName, err := cl.createTemp(func(out *bufio.Writer) error {
+		rewrite.out = out
+		fragment, err := cl.scanLog(rewrite.add)
+		if err != nil {
+			return err
 		}
-		content = append(content, line...)
-		content = append(content, '\n')
-	}
-	content = append(content, fragment...)
-	if err := cl.replaceFile(content); err != nil {
+		cut = len(fragment) > 0
+		return rewrite.finish(fragment)
+	})
+	if err != nil {
 		return err
 	}
-	if int64(len(content)) < cl.maxSize || len(fragment) > 0 {
+	if err := cl.replaceLog(tmpName); err != nil {
+		return err
+	}
+	if rewrite.size < cl.maxSize || cut {
 		return nil
 	}
-	if err := cl.rotateProcessed(events); err != nil {
+	if err := cl.rotateProcessed(&rewrite); err != nil {
 		// The events are marked. An error would say that they are not.
 		slog.Warn("The change log is not rotated", "error", err)
 	}
 	return nil
 }
 
-// rotateProcessed rotates the log unless one of its events is still pending for
-// a policy that reads the log (must be called with the log locked).
-func (cl *JSONLChangeLog) rotateProcessed(events []loggedEvent) error {
+// logRewrite writes the lines of the log to out, with the events that markEvents
+// has to mark changed. It keeps no event, so its memory does not grow with the log.
+// A failed write needs no check here: out keeps the error and returns it from Flush.
+type logRewrite struct {
+	key, policyID string
+	last          *pendingEvent
+	out           *bufio.Writer
+
+	lines int
+	size  int64
+	// processedBy has the policies that have processed every event so far.
+	processedBy map[string]bool
+	err         error
+}
+
+// add takes the next event of the log. After an error it writes nothing more.
+func (r *logRewrite) add(event loggedEvent) {
+	r.lines++
+	if r.last != nil && r.lines == r.last.line &&
+		(event.id != r.last.id || !sameChange(event.ChangeEvent, r.last.ChangeEvent)) {
+		r.err = errChangeEventRotated
+	}
+	if r.err != nil {
+		return
+	}
+
+	line := event.line
+	if event.Key == r.key && (r.last == nil || r.lines <= r.last.line) {
+		if event.Processed == nil {
+			event.Processed = make(map[string]bool)
+		}
+		event.Processed[r.policyID] = true
+		marked, err := setProcessed(line, event.Processed)
+		if err == nil && len(marked) > maxLineSize {
+			err = errChangeEventTooLong
+		}
+		if err != nil {
+			r.err = fmt.Errorf("failed to mark event: %w", err)
+			return
+		}
+		line = marked
+	}
+	if r.lines == 1 {
+		r.processedBy = event.Processed
+	}
+	maps.DeleteFunc(r.processedBy, func(policyID string, _ bool) bool { return !event.Processed[policyID] })
+
+	_, _ = r.out.Write(line)
+	_ = r.out.WriteByte('\n')
+	r.size += int64(len(line)) + 1
+}
+
+// finish ends the rewrite after the last event with the cut-off last line, if the
+// log has one. The error says why the new log must not replace the old one.
+func (r *logRewrite) finish(fragment []byte) error {
+	if r.last != nil && r.lines < r.last.line {
+		return errChangeEventRotated
+	}
+	if r.err != nil {
+		return r.err
+	}
+	_, _ = r.out.Write(fragment)
+	r.size += int64(len(fragment))
+	return nil
+}
+
+// rotateProcessed rotates the log that was just rewritten unless one of its events
+// is still pending for a policy that reads the log (must be called with the log
+// locked).
+func (cl *JSONLChangeLog) rotateProcessed(rewrite *logRewrite) error {
 	policies, err := cl.readPolicies()
 	if err != nil {
 		return err
 	}
-	for _, event := range events {
-		for _, policyID := range policies {
-			if !event.Processed[policyID] {
-				return nil
-			}
+	for _, policyID := range policies {
+		if rewrite.lines > 0 && !rewrite.processedBy[policyID] {
+			return nil
 		}
 	}
 	return cl.rotate()
@@ -973,16 +1010,11 @@ func (cl *JSONLChangeLog) freeBackupPath() (string, error) {
 	}
 }
 
-// replaceFile gives the log file new content atomically (must be called with
-// the log locked). It writes to a sibling temp file, fsyncs it, closes the
-// log file, renames the temp file over it, then reopens it for appending. A crash between write
-// and rename leaves the original file intact.
-func (cl *JSONLChangeLog) replaceFile(content []byte) error {
-	tmpName, err := cl.writeTemp(content)
-	if err != nil {
-		return err
-	}
-
+// replaceLog puts a file from createTemp in the place of the log file atomically
+// (must be called with the log locked), then opens it for appending. A crash before
+// the rename leaves the original file intact, and so does an error of the rename,
+// which also removes the temp file.
+func (cl *JSONLChangeLog) replaceLog(tmpName string) error {
 	// Atomic replace. The log file is closed first, because Windows does not
 	// rename a file over an open one. On failure it stays closed and the next
 	// operation opens it again via ensureFile.
@@ -994,9 +1026,20 @@ func (cl *JSONLChangeLog) replaceFile(content []byte) error {
 	return cl.ensureFile()
 }
 
-// writeTemp writes content to a new file beside the log, syncs it and returns its
-// name. No file is left behind on an error.
+// tempBufferSize is how much createTemp collects before it writes to the file.
+const tempBufferSize = 64 << 10
+
+// writeTemp is createTemp for content that is in memory.
 func (cl *JSONLChangeLog) writeTemp(content []byte) (name string, err error) {
+	return cl.createTemp(func(out *bufio.Writer) error {
+		_, _ = out.Write(content) // Flush returns the error
+		return nil
+	})
+}
+
+// createTemp creates a file beside the log with what write puts out, syncs it and
+// returns its name. No file is left behind on an error.
+func (cl *JSONLChangeLog) createTemp(write func(out *bufio.Writer) error) (name string, err error) {
 	tmp, err := os.CreateTemp(filepath.Dir(cl.filePath), ".changelog-tmp-*")
 	if err != nil {
 		return "", fmt.Errorf("failed to create temp file: %w", err)
@@ -1008,7 +1051,11 @@ func (cl *JSONLChangeLog) writeTemp(content []byte) (name string, err error) {
 		}
 	}()
 
-	if _, err := tmp.Write(content); err != nil {
+	out := bufio.NewWriterSize(tmp, tempBufferSize)
+	if err := write(out); err != nil {
+		return "", err
+	}
+	if err := out.Flush(); err != nil {
 		return "", fmt.Errorf("failed to write temp file: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {

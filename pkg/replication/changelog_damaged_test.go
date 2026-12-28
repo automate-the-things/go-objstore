@@ -57,6 +57,24 @@ func assertContent(t *testing.T, path, want string) {
 	assert.Equal(t, want, string(got))
 }
 
+// readLog returns all events of the log and its cut-off last line.
+func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err error) {
+	fragment, err = cl.scanLog(func(event loggedEvent) {
+		event.line = bytes.Clone(event.line)
+		events = append(events, event)
+	})
+	return events, fragment, err
+}
+
+// replaceFile gives the log new content, in the way that marking an event does.
+func (cl *JSONLChangeLog) replaceFile(content []byte) error {
+	tmpName, err := cl.writeTemp(content)
+	if err != nil {
+		return err
+	}
+	return cl.replaceLog(tmpName)
+}
+
 // allocatedBy returns the number of bytes that call allocates in total, no
 // matter when the garbage collector runs.
 func allocatedBy(call func()) uint64 {

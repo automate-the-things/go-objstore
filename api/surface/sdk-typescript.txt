@@ -9,6 +9,9 @@ AddReplicationPolicyResponse interface
 AddReplicationPolicyResponse.message field optional string
 AddReplicationPolicyResponse.success required-field boolean
 AlreadyExistsError class extends ObjectStoreError
+AlreadyExistsError value-export import
+AlreadyExistsError value-export require
+AlreadyExistsError value-export types
 AlreadyExistsError.constructor method
 AlreadyExistsError.constructor.1 required-parameter message: string
 ApplyPoliciesRequest interface
@@ -29,15 +32,24 @@ AuthConfig.headers field optional Record<string, string>
 AuthConfig.tenantId field optional string
 AuthConfig.token field optional string
 AuthenticationError class extends ObjectStoreError
+AuthenticationError value-export import
+AuthenticationError value-export require
+AuthenticationError value-export types
 AuthenticationError.constructor method
 AuthenticationError.constructor.1 required-parameter message: string
 AuthorizationError class extends ObjectStoreError
+AuthorizationError value-export import
+AuthorizationError value-export require
+AuthorizationError value-export types
 AuthorizationError.constructor method
 AuthorizationError.constructor.1 required-parameter message: string
 ClientConfig interface extends AuthConfig
 ClientConfig.baseUrl required-field string
 ClientConfig.timeout field optional number
 ConnectionError class extends ObjectStoreError
+ConnectionError value-export import
+ConnectionError value-export require
+ConnectionError value-export types
 ConnectionError.constructor method
 ConnectionError.constructor.1 required-parameter message: string
 ConnectionError.constructor.2 parameter statusCode: number
@@ -85,6 +97,9 @@ GetResponse interface
 GetResponse.data required-field Buffer
 GetResponse.metadata field optional Metadata
 GrpcClient class implements IObjectStoreClient
+GrpcClient value-export import
+GrpcClient value-export require
+GrpcClient value-export types
 GrpcClient.addPolicy method Promise<AddPolicyResponse>
 GrpcClient.addPolicy.1 required-parameter request: AddPolicyRequest
 GrpcClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
@@ -142,6 +157,9 @@ HealthResponse interface
 HealthResponse.message field optional string
 HealthResponse.status required-field HealthStatus
 HealthStatus enum
+HealthStatus value-export import
+HealthStatus value-export require
+HealthStatus value-export types
 HealthStatus.NOT_SERVING value = 2
 HealthStatus.SERVING value = 1
 HealthStatus.UNKNOWN value = 0
@@ -203,6 +221,9 @@ ListResponse.nextToken field optional string
 ListResponse.objects required-field ObjectInfo[]
 ListResponse.truncated required-field boolean
 McpClient class implements IObjectStoreClient
+McpClient value-export import
+McpClient value-export require
+McpClient value-export types
 McpClient.addPolicy method Promise<AddPolicyResponse>
 McpClient.addPolicy.1 required-parameter request: AddPolicyRequest
 McpClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
@@ -262,9 +283,15 @@ ObjectInfo interface
 ObjectInfo.key required-field string
 ObjectInfo.metadata field optional Metadata
 ObjectNotFoundError class extends ObjectStoreError
+ObjectNotFoundError value-export import
+ObjectNotFoundError value-export require
+ObjectNotFoundError value-export types
 ObjectNotFoundError.constructor method
 ObjectNotFoundError.constructor.1 required-parameter key: string
 ObjectStoreClient class implements IObjectStoreClient
+ObjectStoreClient value-export import
+ObjectStoreClient value-export require
+ObjectStoreClient value-export types
 ObjectStoreClient.addPolicy method Promise<AddPolicyResponse>
 ObjectStoreClient.addPolicy.1 required-parameter request: AddPolicyRequest
 ObjectStoreClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
@@ -314,6 +341,9 @@ ObjectStoreClientConfig.quic field optional QuicClientConfig
 ObjectStoreClientConfig.rest field optional ClientConfig
 ObjectStoreClientConfig.unix field optional UnixClientConfig
 ObjectStoreError class extends Error
+ObjectStoreError value-export import
+ObjectStoreError value-export require
+ObjectStoreError value-export types
 ObjectStoreError.code readonly-field string
 ObjectStoreError.constructor method
 ObjectStoreError.constructor.1 required-parameter message: string
@@ -321,6 +351,9 @@ ObjectStoreError.constructor.2 required-parameter code: string
 ObjectStoreError.constructor.3 parameter statusCode: number
 ObjectStoreError.statusCode readonly-field optional number
 PolicyNotFoundError class extends ObjectStoreError
+PolicyNotFoundError value-export import
+PolicyNotFoundError value-export require
+PolicyNotFoundError value-export types
 PolicyNotFoundError.constructor method
 PolicyNotFoundError.constructor.1 required-parameter policyId: string
 ProtocolType type = 'rest' | 'grpc' | 'quic' | 'mcp' | 'unix'
@@ -333,6 +366,9 @@ PutResponse.etag field optional string
 PutResponse.message field optional string
 PutResponse.success required-field boolean
 QuicClient class implements IObjectStoreClient
+QuicClient value-export import
+QuicClient value-export require
+QuicClient value-export types
 QuicClient.addPolicy method Promise<AddPolicyResponse>
 QuicClient.addPolicy.1 required-parameter request: AddPolicyRequest
 QuicClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
@@ -384,6 +420,9 @@ QuicClientConfig.address required-field string
 QuicClientConfig.certificates field optional {ca?: Buffer; cert?: Buffer; key?: Buffer; }
 QuicClientConfig.secure field optional boolean
 RateLimitError class extends ObjectStoreError
+RateLimitError value-export import
+RateLimitError value-export require
+RateLimitError value-export types
 RateLimitError.constructor method
 RateLimitError.constructor.1 required-parameter message: string
 RemovePolicyRequest interface
@@ -397,6 +436,9 @@ RemoveReplicationPolicyResponse interface
 RemoveReplicationPolicyResponse.message field optional string
 RemoveReplicationPolicyResponse.success required-field boolean
 ReplicationMode enum
+ReplicationMode value-export import
+ReplicationMode value-export require
+ReplicationMode value-export types
 ReplicationMode.OPAQUE value = 1
 ReplicationMode.TRANSPARENT value = 0
 ReplicationPolicy interface
@@ -424,6 +466,9 @@ ReplicationStatus.totalErrors required-field number
 ReplicationStatus.totalObjectsDeleted required-field number
 ReplicationStatus.totalObjectsSynced required-field number
 RestClient class implements IObjectStoreClient
+RestClient value-export import
+RestClient value-export require
+RestClient value-export types
 RestClient.addPolicy method Promise<AddPolicyResponse>
 RestClient.addPolicy.1 required-parameter request: AddPolicyRequest
 RestClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
@@ -471,6 +516,9 @@ RestClient.triggerReplication.1 required-parameter request: TriggerReplicationRe
 RestClient.updateMetadata method Promise<UpdateMetadataResponse>
 RestClient.updateMetadata.1 required-parameter request: UpdateMetadataRequest
 ServerError class extends ObjectStoreError
+ServerError value-export import
+ServerError value-export require
+ServerError value-export types
 ServerError.constructor method
 ServerError.constructor.1 required-parameter message: string
 ServerError.constructor.2 parameter statusCode: number
@@ -483,6 +531,9 @@ SyncResult.failed required-field number
 SyncResult.policyId required-field string
 SyncResult.synced required-field number
 TimeoutError class extends ObjectStoreError
+TimeoutError value-export import
+TimeoutError value-export require
+TimeoutError value-export types
 TimeoutError.constructor method
 TimeoutError.constructor.1 required-parameter message: string
 TriggerReplicationRequest interface
@@ -494,6 +545,9 @@ TriggerReplicationResponse.message field optional string
 TriggerReplicationResponse.result field optional SyncResult
 TriggerReplicationResponse.success required-field boolean
 UnixClient class implements IObjectStoreClient
+UnixClient value-export import
+UnixClient value-export require
+UnixClient value-export types
 UnixClient._socketPath getter string
 UnixClient.addPolicy method Promise<AddPolicyResponse>
 UnixClient.addPolicy.1 required-parameter request: AddPolicyRequest
@@ -546,9 +600,18 @@ UpdateMetadataResponse interface
 UpdateMetadataResponse.message field optional string
 UpdateMetadataResponse.success required-field boolean
 ValidationError class extends ObjectStoreError
+ValidationError value-export import
+ValidationError value-export require
+ValidationError value-export types
 ValidationError.constructor method
 ValidationError.constructor.1 required-parameter message: string
 replicationModeToString function string
+replicationModeToString value-export import
+replicationModeToString value-export require
+replicationModeToString value-export types
 replicationModeToString.1 required-parameter mode: ReplicationMode
 stringToReplicationMode function ReplicationMode
+stringToReplicationMode value-export import
+stringToReplicationMode value-export require
+stringToReplicationMode value-export types
 stringToReplicationMode.1 required-parameter mode: string | number
