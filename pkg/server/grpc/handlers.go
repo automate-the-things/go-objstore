@@ -39,6 +39,9 @@ import (
 // Constants
 const (
 	principalUnknown = "unknown"
+
+	actionDelete  = "delete"
+	actionArchive = "archive"
 )
 
 // Error variables
@@ -380,6 +383,13 @@ func (s *Server) AddPolicy(ctx context.Context, req *objstorepb.AddPolicyRequest
 
 	if req.Policy.Id == "" {
 		return nil, status.Error(codes.InvalidArgument, "policy ID is required")
+	}
+
+	if req.Policy.Action == "" {
+		return nil, status.Error(codes.InvalidArgument, "action is required")
+	}
+	if req.Policy.Action != actionDelete && req.Policy.Action != actionArchive {
+		return nil, status.Error(codes.InvalidArgument, "action must be 'delete' or 'archive'")
 	}
 
 	// Convert proto policy to common.LifecyclePolicy
