@@ -113,6 +113,27 @@ paths:
         - {name: q, in: query, schema: {enum: [1, 2]}}
         - {name: r, in: query, schema: {enum: ['', a]}}
 `
+	const enums = `
+paths:
+  /a:
+    post:
+      parameters:
+        - {name: q, in: query, schema: {type: string, enum: [p]}}
+        - {name: r, in: query, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {a: {enum: [b]}, m: {$ref: '#/components/schemas/Mode'}}}
+      responses:
+        200:
+          headers: {X-A: {schema: {enum: [h]}}}
+          content:
+            application/json:
+              schema: {type: object, properties: {c: {enum: [d]}, m: {$ref: '#/components/schemas/Mode'}}}
+components:
+  schemas:
+    Mode: {type: string, enum: [s]}
+`
 	const headers = `
 paths:
   /a:
@@ -188,6 +209,17 @@ components:
 		{"actions of a policy joined to one", "", "enum: [delete, archive]", "enum: ['archive|delete']", true},
 		{"number to text in an enum", numbers, "enum: [1, 2]", "enum: ['1', 2]", true},
 		{"empty text to no value in an enum", numbers, "enum: ['', a]", "enum: [null, a]", true},
+		{"further value of a body field", "", "            - opaque\n", "            - opaque\n            - both\n", false},
+		{"lost value of a body field", "", "            - opaque\n", "", true},
+		{"further value of a parameter", enums, "enum: [p]", "enum: [o, p]", false},
+		{"further item of a parameter", values, "enum: [a, b]", "enum: [a, b, c]", false},
+		{"another value of a request", enums, "enum: [b]", "enum: [e]", true},
+		{"first enum of a parameter", enums, "name: r, in: query, schema: {type: string}", "name: r, in: query, schema: {type: string, enum: [p]}", true},
+		{"further value in a response", enums, "enum: [d]", "enum: [d, e]", true},
+		{"further value of a header", enums, "enum: [h]", "enum: [h, i]", true},
+		{"lost value in a response", enums, "enum: [d]", "enum: []", true},
+		{"further value in a request and a response", enums, "enum: [s]", "enum: [s, t]", true},
+		{"lost value in a request and a response", enums, "enum: [s]", "enum: []", true},
 		{"other type of a parameter property", values, "b: {type: number}", "b: {type: string}", true},
 		{"parameter property made required", values, "Filter: {type: object,", "Filter: {type: object, required: [a],", true},
 		{"added parameter property", values, "properties: {a:", "properties: {d: {type: string}, a:", false},
@@ -312,7 +344,7 @@ paths:
       requestBody:
         content:
           application/json:
-            schema: {type: object, required: [a], properties: {a: {type: string}}}
+            schema: {type: object, required: [a], properties: {a: {type: string}, b: {enum: [x, y]}}}
 components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 `
 	guard := func(document string) Guard {
@@ -326,6 +358,8 @@ components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 	for _, tc := range []struct{ name, old, text, want string }{
 		{"credentials for every operation", "\npaths:", "\nsecurity: [{Key: []}]\npaths:", "/a.post no-security"},
 		{"required name without a property", "required: [a]", "required: [a, e]", "/a.post.request.application/json.schema.e required-property any"},
+		{"further value of an enum", "enum: [x, y]", "enum: [w, x, y]", ""},
+		{"lost value of an enum", "enum: [x, y]", "enum: [x]", `/a.post.request.application/json.schema.b accepts "y"`},
 		{"optional credentials", "\npaths:", "\nsecurity: [{}, {Key: []}]\npaths:", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -375,7 +409,8 @@ components:
 	for _, want := range []string{
 		"components.schemas.Unused component",
 		"/a.get.query:q ref Name",
-		`/a.get.query:q parameter string enum=["a","b"]`,
+		"/a.get.query:q parameter string enum",
+		`/a.get.query:q accepts "a"`,
 		response + ".header:X-Name ref Label",
 		response + ".header:X-Name header string",
 		response + ".application/json.schema ref Node",
