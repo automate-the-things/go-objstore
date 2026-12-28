@@ -67,7 +67,7 @@ func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
 			if err != nil || d.IsDir() {
 				return err
 			}
-			if !strings.Contains(".py .rb .rs .ts .csproj", path.Ext(name)) || path.Ext(name) == "" {
+			if !strings.Contains(".py .pyi .rb .rs .ts .csproj", path.Ext(name)) || path.Ext(name) == "" {
 				return nil
 			}
 			data, err := fs.ReadFile(source, name)
