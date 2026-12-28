@@ -22,6 +22,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 )
 
 // Resource represents an MCP resource
@@ -94,7 +95,7 @@ func (m *ResourceManager) ReadResource(ctx context.Context, uri string) (string,
 	key := m.uriToObjectKey(uri)
 
 	// Get metadata first to determine MIME type
-	metadata, err := objstore.GetMetadata(ctx, m.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, m.keyRef(key)))
 	if err != nil {
 		return "", "", metadataError(ctx, m.keyRef(key), err)
 	}
