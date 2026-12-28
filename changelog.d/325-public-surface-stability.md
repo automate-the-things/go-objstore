@@ -2,6 +2,8 @@
 
 - surfaces: `api/surface/surfaces.json` lists every public surface with the source of its version. Tests compare the exported Go API, the gRPC contract, the OpenAPI document, the MCP tools, the C header and the `objstore` command tree with a committed baseline or with the code. `make surface-update` records an intended change. A version without `-alpha` is frozen: from then on it records additions only, and a deprecated name stays until the next major version. See `docs/architecture/surfaces.md` (#325)
 - surfaces: the guard of the SDKs refuses a changed default in the Python SDK, a public member of the Rust SDK that moves behind `cfg(test)`, and an entry point or a class of the TypeScript SDK that no longer offers its value (#325)
+- surfaces: the guard of the SDKs compares the classes of each entry point of the TypeScript SDK with the declared types, and records the modifiers of parameter properties. For the Python SDK it records the constraints, the configuration and the validators of each model. It refuses a Rust module file, or a rule for the compiled files of the C# project, that it cannot read (#325)
+- surfaces: the baselines record a response header that is always there, a flag that hides the one of a parent command, and the methods and fields that a Go type gets from its embedded types (#325)
 - surfaces: the baseline of the Go API records the struct tags of exported fields, because a tag decides the name of a field in the serialized form. The first frozen release of a major version is tested for the upgrade from the release before it (#325)
 
 ### Changed
@@ -18,4 +20,5 @@
 - replication: a sync reports an error when the change log was rotated before an applied change could be marked as processed (#325)
 - replication: marking a change as processed no longer loads the whole change log into memory (#325)
 - replication: the name of `<log>.partial` is on disk before the cut-off last line leaves the change log (#325)
+- gcs: a lifecycle policy with a retention below one day replaces its rule when it is added again with another action. Before, the first rule stayed in the bucket beside the new one (#325)
 - openapi: the document says that a policy with an existing ID replaces the stored one, for replication and for lifecycle policies. It also says that the interval of a replication policy is stored and returned but sets no schedule: all enabled policies run together, on the interval of the server (#325)
