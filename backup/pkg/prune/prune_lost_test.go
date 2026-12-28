@@ -433,6 +433,75 @@ func TestUnusedChunkWithoutGoodCopy(t *testing.T) {
 	}
 }
 
+// TestKeptChunkWithoutGoodCopy has one pack of a chunk that the kept snapshot uses go,
+// and the other one is damaged. Every run stops, also after the missing pack has been
+// marked for the grace period: it forgets no snapshot, and the index entries of the
+// pack stay. When the pack is back, the kept snapshot restores and prune goes on.
+func TestKeptChunkWithoutGoodCopy(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a, older := map[string][]byte{"a": small}, map[string][]byte{"c": fileC}
+	for name, lose := range map[string]func(t *testing.T, fx *fixture, gone seal.ID){
+		"gone when read": func(_ *testing.T, fx *fixture, gone seal.ID) {
+			fx.failGet(map[seal.ID]error{gone: store.ErrNotFound})
+		},
+		"not listed": func(t *testing.T, fx *fixture, gone seal.ID) {
+			t.Helper()
+			fx.lose(t, map[seal.ID]bool{gone: true})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fx := newFixture(t)
+			old := fx.backupOf(t, "h1", "h1", t0, older)
+			_, _, packs1, packs2 := fx.twoCopies(t, small)
+			gone, goneName := packs1[0], fx.r.Layout().Name(repo.KindPack, packs1[0])
+			id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+			fx.damage(t, packs2)
+			good, err := fx.mem.Get(ctx, goneName)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			good = bytes.Clone(good)
+			lose(t, fx, gone)
+			before, named := contents(fx.mem), len(fx.indexed(t, gone))
+			if named == 0 {
+				t.Fatalf("no index entry names the pack %s", gone)
+			}
+
+			for _, at := range []time.Time{mark, sweep, sweep.Add(DefaultGrace)} {
+				_, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return at }})
+				if e := assertPruneError(t, err, ErrNoGoodCopy); !strings.Contains(e.Object, goneName) {
+					t.Fatalf("error %v does not name the pack %s", e, goneName)
+				}
+				fx.onlyMarksAdded(t, before)
+				if got, err := fx.r.Condemned(ctx); err != nil || !maps.Equal(got, map[seal.ID]bool{gone: true}) {
+					t.Fatalf("marked packs %v, %v; want only %s", got, err, gone)
+				}
+				if left := len(fx.indexed(t, gone)); left != named {
+					t.Fatalf("%d index entries name the missing pack, want %d", left, named)
+				}
+			}
+			fx.restored(t, old, older)
+
+			fx.st.fail = nil
+			fx.mem.Replace(goneName, good)
+			rep := fx.run(t, Policy{Last: 1}, sweep.Add(DefaultGrace))
+			if !slices.Equal(rep.Forgotten, []seal.ID{old}) {
+				t.Fatalf("forgotten %v, want %s", rep.Forgotten, old)
+			}
+			fx.restored(t, id, a)
+			// One run marks the damaged pack, and the next one removes it.
+			for _, at := range []time.Time{sweep.Add(2 * DefaultGrace), sweep.Add(3 * DefaultGrace)} {
+				fx.run(t, Policy{Last: 1}, at)
+				fx.restored(t, id, a)
+			}
+			fx.verify(t, false)
+		})
+	}
+}
+
 // TestGoodCopyMarkedDuringBackup prunes while a backup refers to the only good copy
 // of a chunk and has not stored its snapshot, and the read does not find the pack of
 // that copy. The run marks the pack, and it stays in use: the snapshot restores then
