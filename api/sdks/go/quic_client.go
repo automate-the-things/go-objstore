@@ -226,7 +226,7 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 		Objects   json.RawMessage `json:"objects"`
 		Prefixes  []string        `json:"prefixes,omitempty"`
 		NextToken string          `json:"next_token,omitempty"`
-		Truncated bool            `json:"truncated"`
+		Truncated *bool           `json:"truncated"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -236,6 +236,9 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	// without the field has no list.
 	if result.Objects == nil {
 		return nil, errNoObjectList
+	}
+	if result.Truncated == nil {
+		return nil, errNoCompletionFlag
 	}
 
 	var listed []struct {
@@ -273,7 +276,7 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 		Objects:        objects,
 		CommonPrefixes: result.Prefixes,
 		NextToken:      result.NextToken,
-		Truncated:      result.Truncated,
+		Truncated:      *result.Truncated,
 	}, nil
 }
 

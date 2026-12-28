@@ -338,7 +338,7 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 			ETag         string `json:"etag"`
 		} `json:"objects"`
 		NextCursor  string `json:"next_cursor"`
-		IsTruncated bool   `json:"is_truncated"`
+		IsTruncated *bool  `json:"is_truncated"`
 	}
 
 	if err := c.call(ctx, "list", params, &result); err != nil {
@@ -347,6 +347,9 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	// An empty page has an empty list of objects.
 	if result.Objects == nil {
 		return nil, errNoObjectList
+	}
+	if result.IsTruncated == nil {
+		return nil, errNoCompletionFlag
 	}
 
 	objects := make([]*ObjectInfo, len(result.Objects))
@@ -369,7 +372,7 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	return &ListResult{
 		Objects:   objects,
 		NextToken: result.NextCursor,
-		Truncated: result.IsTruncated,
+		Truncated: *result.IsTruncated,
 	}, nil
 }
 

@@ -281,17 +281,20 @@ func TestMCPClient_List(t *testing.T) {
 }
 
 // TestMCPClient_List_Page tells an empty page, which has an empty list of
-// keys, from an answer without that list.
+// keys, from an answer without that list or without the completion flag.
 func TestMCPClient_List_Page(t *testing.T) {
 	for name, tc := range map[string]struct {
 		result string
 		valid  bool
 	}{
-		"empty page": {`{"keys":[],"truncated":false}`, true},
-		"no keys":    {`{"truncated":false}`, false},
-		"null keys":  {`{"keys":null,"truncated":false}`, false},
-		"null":       {`null`, false},
-		"no text":    {``, false},
+		"empty page":       {`{"keys":[],"truncated":false}`, true},
+		"no keys":          {`{"truncated":false}`, false},
+		"null keys":        {`{"keys":null,"truncated":false}`, false},
+		"null":             {`null`, false},
+		"no text":          {``, false},
+		"no flag":          {`{"keys":[]}`, false},
+		"no flag, token":   {`{"keys":["a"],"next_token":"t"}`, false},
+		"null flag, token": {`{"keys":["a"],"next_token":"t","truncated":null}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := httptest.NewServer(mcpTestHandler(t, "objstore_list", tc.result, ""))

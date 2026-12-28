@@ -108,10 +108,13 @@ func TestRESTClient_List_Page(t *testing.T) {
 		body  string
 		valid bool
 	}{
-		"empty page":   {`{"objects":[],"truncated":false}`, true},
-		"no objects":   {`{"truncated":false}`, false},
-		"null objects": {`{"objects":null,"truncated":false}`, false},
-		"null":         {`null`, false},
+		"empty page":       {`{"objects":[],"truncated":false}`, true},
+		"no objects":       {`{"truncated":false}`, false},
+		"null objects":     {`{"objects":null,"truncated":false}`, false},
+		"null":             {`null`, false},
+		"no flag":          {`{"objects":[]}`, false},
+		"no flag, token":   {`{"objects":[{"key":"a"}],"next_token":"t"}`, false},
+		"null flag, token": {`{"objects":[{"key":"a"}],"next_token":"t","truncated":null}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			page, err := restServer(t, answer(tc.body)).List(context.Background(), nil)
