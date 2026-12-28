@@ -78,6 +78,10 @@ func TestAzure_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
 			if !strings.Contains(err.Error(), "logs/missing") {
 				t.Errorf("the error does not name the key: %v", err)
 			}
+			var provider azblob.StorageError
+			if !errors.As(err, &provider) || provider.ServiceCode() != azblob.ServiceCodeBlobNotFound {
+				t.Errorf("the error does not hold the storage error: %v", err)
+			}
 
 			answer = &fakeStorageError{code: azblob.ServiceCodeContainerNotFound}
 			if err := remove("logs/missing"); !errors.Is(err, answer) || errors.Is(err, common.ErrKeyNotFound) {
