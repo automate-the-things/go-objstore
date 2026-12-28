@@ -38,6 +38,8 @@ For `local` and `memory`, each policy is compared with the objects under its pre
 
 Archiving on `local` moves the object: the pass copies it to `Destination`, reads the copy back, and removes the source only when the copy is the same. A policy without a destination, or with one that cannot be read back (`glacier`, `azurearchive`), is left out and its objects stay.
 
+The destination must be another store. A pass compares the directories when the destination is a `local` store, also behind the client-side encryption. It cannot see which store another wrapper forwards to, so after each copy to such a destination it looks for the copy in the store it archives from. When the copy is there, the pass removes that copy, keeps the source, and leaves the policy out. When the store had an object with the name of the copy before, and the destination has all the store has, the pass writes nothing and the source stays.
+
 Application happens in three ways:
 
 - The scheduled pass of the `local` backend. The `runLifecycle` setting starts it, with the in-memory or the persistent policy manager, and `lifecycleInterval` sets the time between passes, one hour by default. The first pass runs one interval after the start. It also removes expired [multipart uploads](../buckets/README.md). No other backend has a scheduled pass that a setting starts.
