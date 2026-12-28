@@ -22,6 +22,7 @@ import (
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -593,6 +594,9 @@ func protoToLifecyclePolicy(p *objstorepb.LifecyclePolicy, opts factory.WireOpti
 	if p == nil {
 		return nil, common.ErrPolicyNil
 	}
+	if p.ProviderOnly {
+		return nil, common.ErrProviderOnlyPolicy
+	}
 
 	retention, err := lifecycle.RetentionFromSeconds(p.RetentionSeconds)
 	if err != nil {
@@ -631,6 +635,7 @@ func lifecyclePolicyToProto(p *common.LifecyclePolicy) *objstorepb.LifecyclePoli
 		Prefix:           p.Prefix,
 		RetentionSeconds: int64(p.Retention.Seconds()),
 		Action:           p.Action,
+		ProviderOnly:     providerrule.Marked(p),
 	}
 
 	return proto
