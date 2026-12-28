@@ -568,6 +568,20 @@ func replicationPolicyToProto(policy common.ReplicationPolicy) *objstorepb.Repli
 		lastSyncTime = timestamppb.New(policy.LastSyncTime)
 	}
 
+	mode := objstorepb.ReplicationMode_TRANSPARENT
+	if policy.ReplicationMode == common.ReplicationModeOpaque {
+		mode = objstorepb.ReplicationMode_OPAQUE
+	}
+
+	var encryption *objstorepb.EncryptionPolicy
+	if policy.Encryption != nil {
+		encryption = &objstorepb.EncryptionPolicy{
+			Backend:     encryptionConfigToProto(policy.Encryption.Backend),
+			Source:      encryptionConfigToProto(policy.Encryption.Source),
+			Destination: encryptionConfigToProto(policy.Encryption.Destination),
+		}
+	}
+
 	return &objstorepb.ReplicationPolicy{
 		Id:                   policy.ID,
 		SourceBackend:        policy.SourceBackend,
@@ -578,6 +592,19 @@ func replicationPolicyToProto(policy common.ReplicationPolicy) *objstorepb.Repli
 		CheckIntervalSeconds: int64(policy.CheckInterval.Seconds()),
 		LastSyncTime:         lastSyncTime,
 		Enabled:              policy.Enabled,
+		Encryption:           encryption,
+		ReplicationMode:      mode,
+	}
+}
+
+func encryptionConfigToProto(config *common.EncryptionConfig) *objstorepb.EncryptionConfig {
+	if config == nil {
+		return nil
+	}
+	return &objstorepb.EncryptionConfig{
+		Enabled:    config.Enabled,
+		Provider:   config.Provider,
+		DefaultKey: config.DefaultKey,
 	}
 }
 
@@ -585,6 +612,20 @@ func protoToReplicationPolicy(pb *objstorepb.ReplicationPolicy) common.Replicati
 	var lastSyncTime time.Time
 	if pb.LastSyncTime != nil {
 		lastSyncTime = pb.LastSyncTime.AsTime()
+	}
+
+	mode := common.ReplicationModeTransparent
+	if pb.ReplicationMode == objstorepb.ReplicationMode_OPAQUE {
+		mode = common.ReplicationModeOpaque
+	}
+
+	var encryption *common.EncryptionPolicy
+	if pb.Encryption != nil {
+		encryption = &common.EncryptionPolicy{
+			Backend:     protoToEncryptionConfig(pb.Encryption.Backend),
+			Source:      protoToEncryptionConfig(pb.Encryption.Source),
+			Destination: protoToEncryptionConfig(pb.Encryption.Destination),
+		}
 	}
 
 	return common.ReplicationPolicy{
@@ -597,5 +638,18 @@ func protoToReplicationPolicy(pb *objstorepb.ReplicationPolicy) common.Replicati
 		CheckInterval:       time.Duration(pb.CheckIntervalSeconds) * time.Second,
 		LastSyncTime:        lastSyncTime,
 		Enabled:             pb.Enabled,
+		ReplicationMode:     mode,
+		Encryption:          encryption,
+	}
+}
+
+func protoToEncryptionConfig(pb *objstorepb.EncryptionConfig) *common.EncryptionConfig {
+	if pb == nil {
+		return nil
+	}
+	return &common.EncryptionConfig{
+		Enabled:    pb.Enabled,
+		Provider:   pb.Provider,
+		DefaultKey: pb.DefaultKey,
 	}
 }
