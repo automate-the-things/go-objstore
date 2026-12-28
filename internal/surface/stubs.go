@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -29,7 +30,8 @@ import (
 // messages of the descriptor inside the generated code, and the RPCs of the
 // generated client. A Python RPC also names the stub method that calls it. The
 // methods of a Ruby client have the names of the RPCs, so there the constant
-// that holds the client is listed.
+// that holds the client is listed. So is each constant of a Ruby message or
+// enum, because the serialized descriptor does not hold it.
 
 var (
 	pythonDescriptor = regexp.MustCompile(`AddSerializedFile\(\s*b(['"])`)
@@ -44,6 +46,12 @@ var (
 	rubyRPC     = regexp.MustCompile(`^\s*rpc :(\w+), ([\w:]+|stream\([\w:]+\)), ([\w:]+|stream\([\w:]+\))$`)
 	rubyModule  = regexp.MustCompile(`^(\s*)(?:module|class) (\w+)`)
 	rubyStub    = regexp.MustCompile(`^(\s*)(\w+) = (\w+)\.rpc_stub_class$`)
+	rubyClass   = regexp.MustCompile(`^([A-Z][\w:]*) = ::Google::Protobuf::DescriptorPool\.generated_pool` +
+		`\.lookup\("([\w.]+)"\)\.(msgclass|enummodule)$`)
+	rubyModuleLine = regexp.MustCompile(`^module [A-Z]\w*$`)
+	// rubyPreamble matches what loads the descriptor, before the first module.
+	rubyPreamble = regexp.MustCompile(`^(require '[\w/]+'|descriptor_data = ".*"|` +
+		`pool = ::Google::Protobuf::DescriptorPool\.generated_pool|pool\.add_serialized_file\(descriptor_data\))$`)
 )
 
 // pythonStubs lists the generated code of the Python SDK.
@@ -86,7 +94,8 @@ func rubyStubs(fsys fs.FS) []string {
 	for _, file := range stubFiles(fsys, "lib/objstore/proto/*_pb.rb") {
 		source := sdkRead(fsys, file)
 		if !strings.HasSuffix(path.Base(file), "_services_pb.rb") {
-			lines = append(lines, descriptorLines(file, source, rubyDescriptor)...)
+			declared := descriptorLines(file, source, rubyDescriptor)
+			lines = append(append(lines, declared...), rubyClasses(file, source, declared)...)
 			continue
 		}
 		service := ""
@@ -121,6 +130,42 @@ func rubyStubs(fsys fs.FS) []string {
 				sdkFail(file, 0, "the reader does not know the RPC %q", strings.TrimSpace(line))
 			}
 			lines = append(lines, "proto."+service+"."+m[1]+" rpc "+m[2]+" "+m[3])
+		}
+	}
+	return lines
+}
+
+// rubyClasses lists the constants that hold the message classes and the enum
+// modules of a generated file, each with the type of the descriptor that it is
+// looked up by. A client reaches a type only by its constant. declared holds
+// the lines of the descriptor.
+func rubyClasses(file, source string, declared []string) []string {
+	var lines []string
+	var scopes []rubyNamespace
+	for _, line := range strings.Split(source, "\n") {
+		text := strings.TrimSpace(line)
+		if text == "" || strings.HasPrefix(text, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " "))
+		m := rubyClass.FindStringSubmatch(text)
+		switch {
+		case m != nil:
+			kind, constant := "message", "message-class"
+			if m[3] == "enummodule" {
+				kind, constant = "enum", "enum-module"
+			}
+			if !slices.Contains(declared, "proto."+m[2]+" "+kind) {
+				sdkFail(file, 0, "the constant %s is of the %s %s, which the descriptor does not declare", m[1], kind, m[2])
+			}
+			name := strings.ReplaceAll(m[1], "::", ".")
+			lines = append(lines, qualified(enclosing(scopes, indent), name)+" "+constant+" "+m[2])
+		case text == "end" && len(scopes) > 0:
+			scopes = enclosing(scopes, indent)
+		case rubyModuleLine.MatchString(text):
+			scopes = append(enclosing(scopes, indent), rubyNamespace{indent, strings.TrimPrefix(text, "module ")})
+		case len(scopes) > 0 || !rubyPreamble.MatchString(text):
+			sdkFail(file, 0, "the reader does not know the line %q", text)
 		}
 	}
 	return lines
