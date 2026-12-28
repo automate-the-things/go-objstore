@@ -99,7 +99,7 @@ func readAPIDocument(t *testing.T) apiDocument {
 		}
 	}
 	for name, node := range doc.Components.Schemas {
-		if !strings.Contains(name, "Replication") {
+		if !strings.Contains(name, "Replication") && name != "ErrorResponse" {
 			continue
 		}
 		var schema apiSchema
@@ -119,7 +119,7 @@ func (d apiDocument) resolve(t *testing.T, schema apiSchema) apiSchema {
 	}
 	target, ok := d.schemas[strings.TrimPrefix(schema.Ref, "#/components/schemas/")]
 	if !ok {
-		t.Fatalf("%s is not a replication schema of %s", schema.Ref, openAPIFile)
+		t.Fatalf("%s is not a schema that is read from %s", schema.Ref, openAPIFile)
 	}
 	return target
 }
@@ -391,19 +391,21 @@ func persistentReplication(t *testing.T, interval time.Duration) (common.Storage
 	return &realReplicationStorage{MockStorageWithReplication: NewMockStorageWithReplication(), mgr: manager}, manager
 }
 
-// checkReplaced checks that the document says what a second policy with the
-// same ID does, and that it names no conflict.
-func (d apiDocument) checkReplaced(t *testing.T, path string) {
+// checkSameID checks that the document says what a second policy with the same
+// ID does with a backend that replaces the first and with one that refuses the
+// second.
+func (d apiDocument) checkSameID(t *testing.T, path string) {
 	t.Helper()
 	op := d.paths[path]["post"]
-	if !strings.Contains(op.Description, "replaces the stored one") {
-		t.Errorf("POST %s replaces a policy with the same ID, the document says %q", path, op.Description)
+	for _, want := range []string{"replaces the stored one and the answer is 201", "the answer is 409 and the stored one stays"} {
+		if !strings.Contains(op.Description, want) {
+			t.Errorf("the description of POST %s does not say %q: %q", path, want, op.Description)
+		}
 	}
-	if _, ok := op.Responses["201"]; !ok {
-		t.Errorf("POST %s answers 201, which is not in the document", path)
-	}
-	if _, ok := op.Responses["409"]; ok {
-		t.Errorf("POST %s never answers 409, which is in the document", path)
+	for _, code := range []string{"201", "409"} {
+		if _, ok := op.Responses[code]; !ok {
+			t.Errorf("POST %s answers %s, which is not in the document", path, code)
+		}
 	}
 }
 
@@ -427,7 +429,7 @@ func TestOpenAPIReplicationPolicyReplaced(t *testing.T) {
 	if len(policies) != 1 || policies[0].DestinationSettings["bucket"] != "second" {
 		t.Errorf("the policies are %+v, want only the second one", policies)
 	}
-	readAPIDocument(t).checkReplaced(t, path)
+	readAPIDocument(t).checkSameID(t, path)
 }
 
 // TestOpenAPIReplicationRuns lets the manager run policies whose own interval
@@ -526,5 +528,46 @@ func TestOpenAPILifecyclePolicyReplaced(t *testing.T) {
 	if len(policies) != 1 || policies[0].Prefix != "second/" {
 		t.Errorf("the policies are %+v, want only the second one", policies)
 	}
-	readAPIDocument(t).checkReplaced(t, path)
+	readAPIDocument(t).checkSameID(t, path)
+}
+
+// TestOpenAPIPolicyRefused adds two policies with the same ID to backends that
+// refuse the second one, and compares the answer with the document.
+func TestOpenAPIPolicyRefused(t *testing.T) {
+	d := readAPIDocument(t)
+	lifecycle, replicated := newMockLifecycleStorage(), NewMockStorageWithReplication()
+	for _, tc := range []struct {
+		path          string
+		storage       common.Storage
+		first, second any
+		stored        func() string // the destination or the prefix of the policy that is stored
+	}{
+		{
+			"/policies", lifecycle,
+			AddPolicyRequest{ID: "p", Prefix: "first", RetentionSeconds: 60, Action: "delete"},
+			AddPolicyRequest{ID: "p", Prefix: "second", RetentionSeconds: 60, Action: "delete"},
+			func() string { return lifecycle.policies[0].Prefix },
+		},
+		{
+			"/replication/policies", replicated,
+			AddReplicationPolicyRequest{ID: "p", SourceBackend: "memory", DestinationBackend: "first", CheckIntervalSeconds: 300},
+			AddReplicationPolicyRequest{ID: "p", SourceBackend: "memory", DestinationBackend: "second", CheckIntervalSeconds: 300},
+			func() string { return replicated.replicationMgr.policies["p"].DestinationBackend },
+		},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			if w := serve(t, tc.storage, http.MethodPost, tc.path, tc.first); w.Code != http.StatusCreated {
+				t.Fatalf("the first policy: %d %s", w.Code, w.Body)
+			}
+			w := serve(t, tc.storage, http.MethodPost, tc.path, tc.second)
+			if w.Code != http.StatusConflict {
+				t.Fatalf("the second policy: %d %s, want 409", w.Code, w.Body)
+			}
+			if got := tc.stored(); got != "first" {
+				t.Errorf("the stored policy is the one of %q, want the first", got)
+			}
+			d.checkSameID(t, tc.path)
+			d.compare(t, "POST "+tc.path, d.response(t, "post", tc.path, "409"), decodeJSON(t, w.Body.Bytes()), true)
+		})
+	}
 }
