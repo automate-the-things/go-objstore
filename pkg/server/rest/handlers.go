@@ -29,7 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/validation"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
@@ -532,7 +532,7 @@ func (p *policyPrefix) UnmarshalJSON(data []byte) error {
 
 // AddPolicy handles adding a new lifecycle policy
 func (h *Handler) AddPolicy(c *gin.Context) {
-	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
 		RespondWithBackendError(c, err)
 		return
 	}
@@ -599,7 +599,7 @@ func (h *Handler) AddPolicy(c *gin.Context) {
 
 // RemovePolicy handles removing a lifecycle policy
 func (h *Handler) RemovePolicy(c *gin.Context) {
-	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
 		RespondWithBackendError(c, err)
 		return
 	}
@@ -633,7 +633,7 @@ func (h *Handler) RemovePolicy(c *gin.Context) {
 
 // GetPolicies handles listing all lifecycle policies
 func (h *Handler) GetPolicies(c *gin.Context) {
-	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
 		RespondWithBackendError(c, err)
 		return
 	}
@@ -689,14 +689,14 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 
 // ApplyPolicies handles POST /api/v1/policies/apply - executes all lifecycle policies.
 func (h *Handler) ApplyPolicies(c *gin.Context) {
-	if err := servererrors.RefusePolicyBucketRequest(c.Request); err != nil {
+	if err := policyrequest.RefuseBucketRequest(c.Request); err != nil {
 		RespondWithBackendError(c, err)
 		return
 	}
 
 	// The facade pages through the whole listing.
 	ctx := c.Request.Context()
-	result, err := objstore.ApplyPolicies(ctx, h.backend, servererrors.PolicyErrorLogger(ctx, h.logger))
+	result, err := objstore.ApplyPolicies(ctx, h.backend, policyrequest.ErrorLogger(ctx, h.logger))
 	// A pass that left policies out returns a result next to its error. The text
 	// of that error is the facade's own: the backend label and the policy IDs.
 	// Any other error, also one that stopped the pass, keeps the generic text.

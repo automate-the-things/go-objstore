@@ -15,13 +15,13 @@ package errors
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -100,111 +100,8 @@ func TestNilError(t *testing.T) {
 // TestHTTPStatus_BodyTooLarge: a body over the limit is 413, also inside the
 // error of the reader that met it.
 func TestHTTPStatus_BodyTooLarge(t *testing.T) {
-	err := fmt.Errorf("%w: %w", ErrPolicyRequestMalformed, &http.MaxBytesError{Limit: 1})
+	err := fmt.Errorf("%w: %w", policyrequest.ErrMalformed, &http.MaxBytesError{Limit: 1})
 	if code, message := HTTPStatus(err); code != http.StatusRequestEntityTooLarge || message != "request body too large" {
 		t.Errorf("HTTPStatus = %d %q, want 413 request body too large", code, message)
-	}
-}
-
-// TestRefusePolicyBucket: an empty body names no bucket, and a body that cannot
-// be decoded in full is refused instead of read as one without a bucket.
-func TestRefusePolicyBucket(t *testing.T) {
-	for body, want := range map[string]error{
-		"":                                  nil,
-		" \n":                               nil,
-		"null":                              ErrPolicyRequestMalformed,
-		" null\n":                           ErrPolicyRequestMalformed,
-		"{}":                                nil,
-		`{"bucket":""}`:                     nil,
-		`{"bucket":null}`:                   nil,
-		`{"bucket":"photos"}`:               ErrPolicyNamesBucket,
-		`{"bucket":7}`:                      ErrPolicyNamesBucket,
-		`{"bucket":"photos","bucket":""}`:   ErrPolicyNamesBucket,
-		`{"bucket":"","bucket":"photos"}`:   ErrPolicyNamesBucket,
-		`{"bucket":"photos","bucket":null}`: ErrPolicyNamesBucket,
-		`{"bucket":`:                        ErrPolicyRequestMalformed,
-		`[{"bucket":"photos"}]`:             ErrPolicyRequestMalformed,
-		`{}{"bucket":"photos"}`:             ErrPolicyRequestMalformed,
-		"bucket=photos":                     ErrPolicyRequestMalformed,
-	} {
-		if err := RefusePolicyBucket([]byte(body)); !errors.Is(err, want) {
-			t.Errorf("RefusePolicyBucket(%q) = %v, want %v", body, err, want)
-		}
-	}
-}
-
-// TestRefusePolicyBucketRequest_RepeatedParameter: a bucket parameter given more
-// than once is refused whatever the order and the values, so no value is ignored.
-func TestRefusePolicyBucketRequest_RepeatedParameter(t *testing.T) {
-	for query, want := range map[string]error{
-		"":                      nil,
-		"bucket=":               nil,
-		"bucket=photos":         ErrPolicyNamesBucket,
-		"bucket=&bucket=photos": ErrPolicyNamesBucket,
-		"bucket=photos&bucket=": ErrPolicyNamesBucket,
-		"bucket=&bucket=":       ErrPolicyNamesBucket,
-	} {
-		r, err := http.NewRequestWithContext(context.Background(), http.MethodGet, "/policies?"+query, http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := RefusePolicyBucketRequest(r); !errors.Is(err, want) {
-			t.Errorf("RefusePolicyBucketRequest(%q) = %v, want %v", query, err, want)
-		}
-	}
-}
-
-// TestRefusePolicyBucketRequest_MalformedQuery: a query pair that cannot be
-// decoded is refused, since it could name a bucket.
-func TestRefusePolicyBucketRequest_MalformedQuery(t *testing.T) {
-	for _, query := range []string{"bucket=%zz", "bucket=photos%", "%zz=photos", "bucket=&bucket=%zz", "prefix=a;bucket=photos"} {
-		r, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "/policies/apply?"+query, http.NoBody)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := RefusePolicyBucketRequest(r); !errors.Is(err, ErrPolicyQueryMalformed) {
-			t.Errorf("RefusePolicyBucketRequest(%q) = %v, want %v", query, err, ErrPolicyQueryMalformed)
-		}
-	}
-}
-
-// endlessSpaces is a body without an end. It counts the bytes that were read.
-type endlessSpaces struct{ read int }
-
-func (e *endlessSpaces) Read(p []byte) (int, error) {
-	if e.read > 4*maxPolicyRequestBody {
-		return 0, errors.New("read past every limit")
-	}
-	for i := range p {
-		p[i] = ' '
-	}
-	e.read += len(p)
-	return len(p), nil
-}
-
-// TestRefusePolicyBucketRequest_BodyLimit: the body is read up to a limit of
-// this package, and up to a lower one that the caller has set.
-func TestRefusePolicyBucketRequest_BodyLimit(t *testing.T) {
-	for _, tc := range []struct{ callerLimit, want int64 }{
-		{0, maxPolicyRequestBody},
-		{64, 64},
-		{2 * maxPolicyRequestBody, maxPolicyRequestBody},
-	} {
-		body := &endlessSpaces{}
-		r, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "/policies/apply", body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tc.callerLimit > 0 {
-			r.Body = http.MaxBytesReader(nil, r.Body, tc.callerLimit)
-		}
-		err = RefusePolicyBucketRequest(r)
-		var tooLarge *http.MaxBytesError
-		if !errors.As(err, &tooLarge) || tooLarge.Limit != tc.want {
-			t.Errorf("caller limit %d: error %v, want a limit of %d", tc.callerLimit, err, tc.want)
-		}
-		if body.read > 2*maxPolicyRequestBody {
-			t.Errorf("caller limit %d: %d bytes were read", tc.callerLimit, body.read)
-		}
 	}
 }
