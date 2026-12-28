@@ -16,6 +16,7 @@ package replication
 import (
 	"context"
 	"fmt"
+	"io"
 	"testing"
 	"time"
 
@@ -533,6 +534,110 @@ func TestSyncIncremental_UnknownOperation(t *testing.T) {
 	unprocessed, err := changeLog.GetUnprocessed("test-policy")
 	require.NoError(t, err)
 	assert.Len(t, unprocessed, 1)
+}
+
+// sourceReplacedDuringRead is a store whose object is replaced by one of the
+// same size each time its data was opened, for the given number of times.
+type sourceReplacedDuringRead struct {
+	*extendedMockStorage
+	replacements int
+}
+
+func (s *sourceReplacedDuringRead) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	reader, err := s.extendedMockStorage.GetWithContext(ctx, key)
+	if err == nil && s.replacements > 0 {
+		s.replacements--
+		s.replace(key, fmt.Sprintf("rev %d", s.replacements))
+	}
+	return reader, err
+}
+
+// replace stores data under a new ETag and an unchanged time, as Blob Storage
+// does for two writes in one second.
+func (s *sourceReplacedDuringRead) replace(key, data string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.data[key] = []byte(data)
+	s.objects[key] = &common.Metadata{
+		Size:         int64(len(data)),
+		ETag:         "etag of " + data,
+		LastModified: time.Date(2026, 12, 23, 10, 0, 7, 0, time.UTC),
+	}
+}
+
+func syncerBetween(source, dest common.Storage, sourceBackend, destBackend string) *Syncer {
+	return &Syncer{
+		policy: common.ReplicationPolicy{
+			ID:                 "test-policy",
+			SourceBackend:      sourceBackend,
+			DestinationBackend: destBackend,
+			ReplicationMode:    common.ReplicationModeTransparent,
+		},
+		source:   source,
+		dest:     dest,
+		logger:   &mockLogger{},
+		auditLog: &mockAuditLogger{},
+		metrics:  NewReplicationMetrics(),
+	}
+}
+
+// TestSyncIncremental_SourceReplacedDuringCopy: the destination gets the object
+// that replaced the source while it was copied. A source that is replaced
+// during every copy is an error, and its change stays unprocessed.
+func TestSyncIncremental_SourceReplacedDuringCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		replacements int
+		failed       int
+	}{
+		{"once", 1, 0},
+		{"every time", 100, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := &sourceReplacedDuringRead{newExtendedMockStorage(), tc.replacements}
+			source.replace("file1.txt", "rev 9")
+			dest := newExtendedMockStorage()
+			changeLog := newMockChangeLog()
+			require.NoError(t, changeLog.RecordChange(ChangeEvent{Key: "file1.txt", Operation: "put"}))
+
+			result, err := syncerBetween(source, dest, "azure", "local").SyncIncremental(t.Context(), changeLog)
+			require.NoError(t, err)
+			assert.Equal(t, tc.failed, result.Failed, "errors: %v", result.Errors)
+			unprocessed, err := changeLog.GetUnprocessed("test-policy")
+			require.NoError(t, err)
+			assert.Len(t, unprocessed, tc.failed)
+			if tc.failed == 0 {
+				assert.Equal(t, "rev 0", string(dest.data["file1.txt"]))
+			}
+		})
+	}
+}
+
+// TestSyncAll_ETagsOfTwoProviders: stores of one provider are compared by ETag,
+// stores of two providers are not, as their ETags always differ.
+func TestSyncAll_ETagsOfTwoProviders(t *testing.T) {
+	copied := time.Date(2026, 12, 23, 10, 0, 9, 0, time.UTC)
+	for _, tc := range []struct {
+		destBackend string
+		synced      int
+	}{{"azure", 1}, {"local", 0}} {
+		t.Run(tc.destBackend, func(t *testing.T) {
+			source := &sourceReplacedDuringRead{newExtendedMockStorage(), 0}
+			source.replace("file1.txt", "rev 1")
+			dest := newExtendedMockStorage()
+			dest.data["file1.txt"] = []byte("rev 1")
+
+			for name, sync := range map[string]func(*Syncer) (*common.SyncResult, error){
+				"SyncAll":         func(s *Syncer) (*common.SyncResult, error) { return s.SyncAll(t.Context()) },
+				"SyncAllParallel": func(s *Syncer) (*common.SyncResult, error) { return s.SyncAllParallel(t.Context(), 1) },
+			} {
+				dest.objects["file1.txt"] = &common.Metadata{Size: 5, ETag: "etag of the copy", LastModified: copied}
+				result, err := sync(syncerBetween(source, dest, "azure", tc.destBackend))
+				require.NoError(t, err)
+				assert.Equal(t, tc.synced, result.Synced, name)
+			}
+		})
+	}
 }
 
 func TestSyncIncremental_LargeChangeLog(t *testing.T) {
