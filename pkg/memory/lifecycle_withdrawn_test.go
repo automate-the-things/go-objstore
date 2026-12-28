@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -177,6 +178,30 @@ func TestMemory_PassOverHidingWrapper(t *testing.T) {
 	}
 }
 
+// ownPolicies is a wrapper that keeps the policies itself.
+type ownPolicies struct{ hidingStore }
+
+func (*ownPolicies) GetPolicies() ([]common.LifecyclePolicy, error) {
+	return []common.LifecyclePolicy{expireAll}, nil
+}
+
+// TestMemory_PassByPoliciesOfWrapper: a pass acts by the policies a wrapper keeps
+// itself, over a store that never had one.
+func TestMemory_PassByPoliciesOfWrapper(t *testing.T) {
+	store := New()
+	if err := store.Put("a", strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	deleter, ok := store.(common.ConditionalDeleter)
+	if !ok {
+		t.Fatal("the store has no conditional delete")
+	}
+	result, err := applyOnce(t, &ownPolicies{hidingStore{Storage: store, deleter: deleter}})
+	if err != nil || result.ObjectsProcessed != 1 {
+		t.Errorf("deleted %d, %v, want 1", result.ObjectsProcessed, err)
+	}
+}
+
 // TestMemory_PolicyChangeWaitsForDelete: the policy cannot change while a
 // removal it authorized is under way.
 func TestMemory_PolicyChangeWaitsForDelete(t *testing.T) {
@@ -222,10 +247,10 @@ func TestMemory_DeleteKeepsObjectWithoutPolicyRead(t *testing.T) {
 			t.Fatal(err)
 		}
 		ctx, cancel := context.WithCancel(t.Context())
-		store.beforeDelete = func() {
+		store.beforeDelete = sync.OnceFunc(func() {
 			manager.mutex.Lock()
 			time.AfterFunc(20*time.Millisecond, cancel)
-		}
+		})
 		_, err = lifecycle.Apply(ctx, pass, rules, lifecycle.Options{Backend: "memory", PageSize: 10})
 		manager.mutex.Unlock()
 		cancel()
