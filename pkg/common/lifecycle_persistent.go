@@ -94,6 +94,11 @@ type PersistentLifecycleManager struct {
 	// waiters, and is never held during a file operation.
 	acquiring *policyLockCall
 	acquire   sync.Mutex
+	// locking and reading are each held by the one file operation of that kind
+	// a pass has under way, also when the pass no longer waits for it. A lock
+	// can wait for a pass that reads, so the two are apart.
+	locking sync.Mutex
+	reading sync.Mutex
 }
 
 // registeredDestination is the destination of a policy added here, and the
@@ -183,15 +188,20 @@ type directory interface {
 // file holds a file with that name in another letter case. Earlier releases
 // opened the name as configured, so two processes could keep two such files.
 // Which of the policies hold is for the operator to say, so neither file is
-// read. A FileSystem that opens no directory, such as an object store, is not
-// looked through, and neither is one that ignores letter case.
+// read. A FileSystem that has no directories, such as an object store, is not
+// looked through, and neither is one that ignores letter case. A directory that
+// exists and cannot be opened or listed is an error, since such a file may be in
+// it.
 func (lm *PersistentLifecycleManager) refuseOtherCase() error {
 	if lm.policyFile != LifecyclePolicyFile || lm.writesInPlace() {
 		return nil
 	}
 	root, err := lm.fs.OpenFile(".", os.O_RDONLY, 0)
-	if err != nil {
-		return nil //nolint:nilerr // no directory to look through
+	switch {
+	case hasNoDirectory(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("looking for the lifecycle policy file: %w", err)
 	}
 	defer func() { _ = root.Close() }() // read-only
 	dir, ok := root.(directory)
@@ -230,6 +240,16 @@ func (lm *PersistentLifecycleManager) refuseOtherCase() error {
 	}
 	return fmt.Errorf("%w: the lifecycle policy file is %q, but %q exists too: keep the policies that hold in the first and remove the second",
 		ErrInvalidArgument, LifecyclePolicyFile, other)
+}
+
+// hasNoDirectory reports whether err, of opening the directory of the policy
+// file, says that there is none: the name does not exist, or the FileSystem
+// refuses it or the call.
+func hasNoDirectory(err error) bool {
+	var refused *ValidationError
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrInvalid) ||
+		errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrInvalidArgument) || errors.As(err, &refused) ||
+		errors.Is(err, errors.ErrUnsupported) || errors.Is(err, ErrNotSupported)
 }
 
 // fileSystemAdapter adapts any filesystem interface with standard OpenFile/Remove/Rename
@@ -487,16 +507,63 @@ func (lm *PersistentLifecycleManager) revisionHolder() policyrev.Holder[Lifecycl
 // persistentHolder gives a lifecycle pass the revisions of the policy file.
 type persistentHolder struct{ lm *PersistentLifecycleManager }
 
-// policyLockWait bounds the wait of a pass for the mutex and the lock of the
-// policy file together. A removal waits with the store locked, so the limit is
+// policyLockWait bounds the wait of a pass for the mutex, the lock of the policy
+// file and the read of it together. A removal waits with the store locked, so the limit is
 // well below the time a writer waits for the store.
 var policyLockWait = 3 * time.Second
 
 // errPolicyLockBusy is the answer when that wait was too long.
-var errPolicyLockBusy = fmt.Errorf("%w: the lifecycle policies are locked by another call or process", ErrUnavailable)
+var errPolicyLockBusy = fmt.Errorf("%w: the lifecycle policies are locked by another call or process, or their file gives no answer", ErrUnavailable)
+
+// awaitCall calls call, a file operation that may not end with ctx, and returns
+// at the end of ctx also when call has not. It holds running until call has
+// returned, and first waits for an earlier call that does, so a file system that
+// gives no answer has one call at a time. An answer that nobody waits for any
+// more goes to drop, when that is not nil. A panic of call goes on in the caller.
+func awaitCall[T any](ctx context.Context, running *sync.Mutex, call func() (T, error), drop func(T)) (T, error) {
+	var none T
+	if err := policyrev.Poll(ctx, running.TryLock); err != nil {
+		return none, err
+	}
+	type answer struct {
+		value    T
+		err      error
+		panicked any
+	}
+	answers := make(chan answer)
+	left := make(chan struct{})
+	go func() {
+		defer running.Unlock()
+		var got answer
+		func() {
+			defer func() { got.panicked = recover() }()
+			got.value, got.err = call()
+		}()
+		select {
+		case answers <- got:
+		case <-left:
+			if drop != nil && got.err == nil && got.panicked == nil {
+				drop(got.value)
+			}
+		}
+	}()
+	select {
+	case got := <-answers:
+		if got.panicked != nil {
+			panic(got.panicked)
+		}
+		return got.value, got.err
+	case <-ctx.Done():
+		close(left)
+		return none, context.Cause(ctx)
+	}
+}
 
 // locked calls read with the committed policies, while neither this manager nor,
-// on a policyLockFileSystem, another process can change them.
+// on a policyLockFileSystem, another process can change them. It returns when ctx
+// ends or after policyLockWait, also when the file system gives no answer. A
+// read that ended later is dropped: read is not called with it, and the locks
+// are free by then.
 func (h persistentHolder) locked(ctx context.Context, read func(held []heldPolicy)) error {
 	ctx, cancel := context.WithTimeoutCause(ctx, policyLockWait, errPolicyLockBusy)
 	defer cancel()
@@ -509,9 +576,12 @@ func (h persistentHolder) locked(ctx context.Context, read func(held []heldPolic
 		return err
 	}
 	defer unlock()
-	stored, err := h.lm.committed()
+	stored, err := awaitCall(ctx, &h.lm.reading, h.lm.committed, nil)
 	if err != nil {
 		return err
+	}
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
 	}
 	h.lm.dropDestinations(stored)
 	read(h.lm.withDestinations(stored))
@@ -544,7 +614,10 @@ func (lm *PersistentLifecycleManager) lockPolicyFileContext(ctx context.Context)
 	if locker, ok := lm.fs.(interface {
 		LockPolicyFileContext(ctx context.Context, name string) (unlock func(), err error)
 	}); ok {
-		unlock, err = locker.LockPolicyFileContext(ctx, policyLockName(lm.policyFile))
+		// The wait for the lock ends with ctx, but the open of its file may not.
+		unlock, err = awaitCall(ctx, &lm.locking, func() (func(), error) {
+			return locker.LockPolicyFileContext(ctx, policyLockName(lm.policyFile))
+		}, func(late func()) { late() })
 		if err != nil {
 			return nil, fmt.Errorf("lock lifecycle policy file %s: %w", lm.policyFile, err)
 		}
