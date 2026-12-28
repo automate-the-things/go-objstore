@@ -138,6 +138,8 @@ type run struct {
 	asked  map[seal.ID]bool
 	// checked holds the packs read, by check.
 	checked map[seal.ID]checked
+	// livePacks are the packs that an index names for a chunk of a kept snapshot.
+	livePacks map[seal.ID]bool
 	// indexes are the index objects read and their entries, without those
 	// the run drops.
 	indexes []seal.ID
@@ -268,6 +270,7 @@ func (ru *run) run(pol Policy) error {
 			indexed[e.Chunk] = true
 		}
 	}
+	ru.livePacks = livePacks
 	for c := range live {
 		if !indexed[c] {
 			return newError("check index", "", ErrUnindexed, nil)
@@ -323,19 +326,19 @@ func (ru *run) run(pol Policy) error {
 	// still stop the run.
 	indexes, named, err := ru.plan(live, marked, removed)
 	if err != nil {
-		return err
+		return ru.stopped(err)
 	}
 	if !ru.opts.DryRun {
 		if err := ru.keepMarks(named, marked); err != nil {
-			return err
+			return ru.stopped(err)
 		}
 		if err := ru.recheck(live, marked); err != nil {
-			return err
+			return ru.stopped(err)
 		}
 	}
 	ru.account(live, livePacks, removed)
 	if err := ru.reindex(indexes); err != nil {
-		return err
+		return ru.stopped(err)
 	}
 	if ru.opts.DryRun {
 		return nil
@@ -810,30 +813,48 @@ func (ru *run) writeMark(marked map[seal.ID]bool) (seal.ID, error) {
 	return id, nil
 }
 
+// stopped returns err, the error of a run that ends before it writes its mark. The
+// missing packs get their mark first, as in noGoodCopy, which has marked them when
+// err is ErrNoGoodCopy. The caller needs err, so a mark that fails too is left to
+// the next run. A dry run marks nothing.
+func (ru *run) stopped(err error) error {
+	if !ru.opts.DryRun && !errors.Is(err, ErrNoGoodCopy) {
+		_ = ru.markMissing()
+	}
+	return err
+}
+
 // markMissing marks the missing packs that the store does not return, for a run
-// that stops before it writes its mark. Without one the next backup would try to
+// that stops before it writes its mark: those reported as missing, and those with
+// a chunk of a kept snapshot that a read of the run did not find. A pack that
+// cannot be read keeps no other from its mark, and its error is returned after
+// that. Without a mark the next backup would try to
 // reuse such a pack and fail, although the source still has its chunks. The mark
 // takes nothing away: the indexes stay, so a pack that a running backup has just
 // written stays in use. A pack that an earlier mark names keeps that one.
 func (ru *run) markMissing() error {
-	missing := make(map[seal.ID]bool)
+	var readErr error
 	for _, id := range ru.rep.Missing {
 		if _, ok := ru.since[id]; ok {
 			continue
 		}
-		k, err := ru.check(id, nil)
-		if err != nil {
-			return err
+		if _, err := ru.check(id, nil); err != nil && readErr == nil {
+			readErr = err
 		}
-		if k.absent {
+	}
+	missing := make(map[seal.ID]bool)
+	for id, k := range ru.checked {
+		if _, ok := ru.since[id]; k.absent && !ok && (ru.livePacks[id] || ru.missing(id)) {
 			missing[id] = true
 		}
 	}
 	if len(missing) == 0 {
-		return nil
+		return readErr
 	}
-	_, err := ru.writeMark(missing)
-	return err
+	if _, err := ru.writeMark(missing); err != nil {
+		return err
+	}
+	return readErr
 }
 
 // remove deletes each object of kind k. An object already gone counts as
