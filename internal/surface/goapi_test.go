@@ -397,17 +397,53 @@ type S struct { `+fields+" }")
 	}
 }
 
-// TestGoAPIGenerated adds an RPC to the generated client, which the gRPC
-// contract allows, and removes one.
+// TestGoAPIGenerated adds an RPC to the generated interfaces. The gRPC contract
+// allows that. The Go interface of the client does not, because a type that
+// implements it stops compiling. Nobody can implement that of the server
+// without embedding the generated type, which gets the new method.
 func TestGoAPIGenerated(t *testing.T) {
-	const start = "package p\n\ntype Client interface { Get()"
-	one, two := listSource(t, protoPath, start+" }"), listSource(t, protoPath, start+"; Put() }")
-	if d := CompareLines(one, two); d.Incompatible() || d.Empty() {
-		t.Errorf("a new RPC:\n%swant a compatible addition", d)
+	const (
+		client    = "package p\n\ntype Client interface { Get() }\n"
+		server    = "package p\n\ntype Server interface { Get(); mustEmbed() }\ntype Embedded struct{}\nfunc (Embedded) Get() {}\nfunc (Embedded) mustEmbed() {}\n"
+		stub      = "type stub struct{}\nfunc (stub) Get() {}\nvar _ Client = stub{}\n"
+		embedding = "type own struct{ Embedded }\nfunc (own) Get() {}\nvar _ Server = own{}\n"
+	)
+	for _, tc := range []struct {
+		name, source, user, old, text string
+		incompatible                  bool
+	}{
+		{"client", client, stub, "Get() }", "Get(); Put() }", true},
+		{"server", server, embedding, "mustEmbed() }\n", "mustEmbed(); Put() }\nfunc (Embedded) Put() {}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			added := strings.Replace(tc.source, tc.old, tc.text, 1)
+			if err := checkSource(t, tc.source+tc.user); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkSource(t, added+tc.user); (err != nil) != tc.incompatible {
+				t.Errorf("an existing implementation with the new method: got the error %v, want one: %t", err, tc.incompatible)
+			}
+			one, two := listSource(t, protoPath, tc.source), listSource(t, protoPath, added)
+			if d := CompareLines(one, two); d.Incompatible() != tc.incompatible || d.Empty() {
+				t.Errorf("a new RPC:\n%swant incompatible %t", d, tc.incompatible)
+			}
+			if d := CompareLines(two, one); !d.Incompatible() {
+				t.Errorf("a removed RPC:\n%swant an incompatible change", d)
+			}
+		})
 	}
-	if d := CompareLines(two, one); !d.Incompatible() {
-		t.Errorf("a removed RPC:\n%swant an incompatible change", d)
+}
+
+// checkSource compiles one file as far as its types.
+func checkSource(t *testing.T, src string) error {
+	t.Helper()
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "p.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
 	}
+	_, err = new(types.Config).Check("p", fset, []*ast.File{file}, nil)
+	return err
 }
 
 // writeModules writes the modules of goModules under root. Each has the source

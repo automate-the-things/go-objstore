@@ -20,12 +20,14 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 // TestRustModuleFiles gives the reader crates where the compiler takes another
 // file than the one the reader opens.
 func TestRustModuleFiles(t *testing.T) {
-	const generated = "pub mod pb { include!(\"proto/objstore.v1.rs\"); }\n"
 	for _, tc := range []struct {
 		name, source, manifest string
 		// refused holds the text of an error. Without it, lines has the API.
@@ -45,8 +47,12 @@ func TestRustModuleFiles(t *testing.T) {
 		{"library as a value", "pub mod a;\n", "lib = { path = \"src/b.rs\" }\n", "Cargo.toml:1", ""},
 
 		{"module of the tests", "pub mod a;\n#[cfg(test)]\n#[path = \"b.rs\"]\nmod c;\n", "", "", "a module; a.A struct"},
-		{"generated module", "pub mod a;\n" + generated, "", "", "a module; a.A struct; pb generated-module"},
-		{"usual library file", "pub mod a;\n", "[lib]\npath = \"src/lib.rs\"\n\n[[example]]\npath = \"examples/a.rs\"\n", "", "a module; a.A struct"},
+		{"usual library file", "pub mod a;\n", "[package]\nname = \"a-b\"\n[lib]\npath = \"src/lib.rs\"\n\n[[example]]\nname = \"c\"\npath = \"examples/a.rs\"\n", "", "a module; a.A struct; crate name a_b; crate package a-b"},
+		{"library with its own name", "pub mod a;\n", "lib.name = 'c' # x\n[package]\nname = \"a-b\"\n", "", "a module; a.A struct; crate name c; crate package a-b"},
+		{"no public name", "mod a;\n", "[package]\nname = \"a\"\n", "no public name", ""},
+		{"no name", "pub mod a;\n", "[package]\nversion = \"1\"\n", "the package has no name", ""},
+		{"package as a value", "pub mod a;\n", "package = { name = \"a\" }\n", "Cargo.toml:1", ""},
+		{"name with an escape", "pub mod a;\n", "[package]\nname = \"\\u0061\"\n", "Cargo.toml:2", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -64,6 +70,219 @@ func TestRustModuleFiles(t *testing.T) {
 			wantRead(t, source, "rust", tc.refused, tc.lines)
 		})
 	}
+}
+
+// TestRustCrateRenamed renames the crate under the freeze. Neither the check nor
+// the update of the baseline accepts that.
+func TestRustCrateRenamed(t *testing.T) {
+	lines := func(t *testing.T, manifest string) []string {
+		t.Helper()
+		got, err := SDKAPI(fstest.MapFS{
+			"src/lib.rs": {Data: []byte("pub struct A;\n")},
+			"Cargo.toml": {Data: []byte(manifest)},
+		}, "rust")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	const old = "[package]\nname = \"a-b\"\n[lib]\nname = \"b\"\n"
+	for _, tc := range []struct{ name, manifest, refused string }{
+		{"library", strings.Replace(old, "\"b\"", "\"c\"", 1), "crate name b"},
+		{"library that gets the name of the package", strings.Replace(old, "name = \"b\"\n", "", 1), "crate name b"},
+		{"package", strings.Replace(old, "a-b", "a-c", 1), "crate package a-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			committed := LineGuard("API", SDKFile("rust"), lines(t, old))
+			root := guardTree(t, "1.0.0", committed.File, committed.Current)
+			if err := committed.Run(root, true); err != nil {
+				t.Fatal(err)
+			}
+			for _, update := range []bool{false, true} {
+				err := LineGuard("API", SDKFile("rust"), lines(t, tc.manifest)).Run(root, update)
+				wantErr(t, err, errIncompatible.Error())
+				wantErr(t, err, tc.refused)
+			}
+		})
+	}
+}
+
+// TestRustDiscriminants reads the numbers that a cast of a variant gives.
+func TestRustDiscriminants(t *testing.T) {
+	for _, tc := range []struct{ name, variants, refused, lines string }{
+		{"counted", "A, B", "", "E.A required-variant = 0; E.B required-variant = 1"},
+		{"another order", "B, A", "", "E.A required-variant = 1; E.B required-variant = 0"},
+		{"after a value", "A = 0x1_0u8, B, C = -5, D, F = 010, G", "",
+			"E.A required-variant = 16; E.B required-variant = 17; E.C required-variant = -5; E.D required-variant = -4; E.F required-variant = 10; E.G required-variant = 11"},
+		{"empty fields", "A(), B {}, C", "", "E.A required-variant () = 0; E.B required-variant {} = 1; E.C required-variant = 2"},
+		{"variant of the tests", "#[cfg(test)] T, A", "", "E.A required-variant = 0"},
+		{"fields", "A, B(u8)", "", "E.A required-variant; E.B required-variant (u8)"},
+		{"constant", "A = X, B", "the value of a variant", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := fstest.MapFS{"src/lib.rs": {Data: []byte("pub enum E { " + tc.variants + " }\n")}}
+			wantRead(t, source, "rust", tc.refused, "E enum; E exhaustive; "+tc.lines)
+		})
+	}
+}
+
+// TestRustGenerated lists what a build generates from a small contract.
+func TestRustGenerated(t *testing.T) {
+	const contract = `file {
+  name: "p.proto" package: "p.v1" syntax: "proto3"
+  message_type {
+    name: "PutReq"
+    field { name: "key" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+    field { name: "tags" number: 2 label: LABEL_REPEATED type: TYPE_MESSAGE type_name: ".p.v1.PutReq.TagsEntry" }
+    field { name: "last_part" number: 3 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".p.v1.PutReq.Part" }
+    field { name: "at" number: 4 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".google.protobuf.Timestamp" }
+    field { name: "sizes" number: 5 label: LABEL_REPEATED type: TYPE_INT64 }
+    field { name: "size" number: 6 label: LABEL_OPTIONAL type: TYPE_UINT32 proto3_optional: true oneof_index: 1 }
+    field { name: "raw_data" number: 7 label: LABEL_OPTIONAL type: TYPE_BYTES oneof_index: 0 }
+    field { name: "part" number: 8 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".p.v1.PutReq.Part" oneof_index: 0 }
+    field { name: "mode" number: 9 label: LABEL_OPTIONAL type: TYPE_ENUM type_name: ".p.v1.Mode" }
+    oneof_decl { name: "body" }
+    oneof_decl { name: "_size" }
+    nested_type { name: "Part" }
+    nested_type {
+      name: "TagsEntry" options { map_entry: true }
+      field { name: "key" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+      field { name: "value" number: 2 label: LABEL_OPTIONAL type: TYPE_BOOL }
+    }
+  }
+  enum_type { name: "Mode" value { name: "MODE_FAST" number: 0 } value { name: "NOT_SAFE" number: 4 } }
+  service {
+    name: "Store"
+    method { name: "PutAll" input_type: ".p.v1.PutReq" output_type: ".p.v1.PutReq.Part" client_streaming: true }
+    method { name: "Get" input_type: ".p.v1.PutReq" output_type: ".p.v1.PutReq" server_streaming: true }
+  }
+}`
+	read := func(t *testing.T, text string) (lines []string, err error) {
+		t.Helper()
+		defer func() {
+			if failure, ok := recover().(sdkFailure); ok {
+				err = failure.err
+			}
+		}()
+		return rustProtoLines(parseProtoSet(t, text).GetFile()[0], "pb"), nil
+	}
+	got, err := read(t, contract)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Split(strings.TrimSpace(`
+pb.PutReq struct
+pb.PutReq exhaustive
+pb.put_req.Part struct
+pb.put_req.Part exhaustive
+pb.PutReq.key required-field String
+pb.PutReq.tags required-field HashMap<String, bool>
+pb.PutReq.last_part required-field Option<put_req::Part>
+pb.PutReq.at required-field Option<prost_types::Timestamp>
+pb.PutReq.sizes required-field Vec<i64>
+pb.PutReq.size required-field Option<u32>
+pb.PutReq.mode required-field i32
+pb.PutReq.body required-field Option<put_req::Body>
+pb.put_req.Body enum
+pb.put_req.Body exhaustive
+pb.put_req.Body.RawData required-variant (Vec<u8>)
+pb.put_req.Body.Part required-variant (put_req::Part)
+pb.Mode enum
+pb.Mode exhaustive
+pb.Mode.Fast required-variant = 0
+pb.Mode.NotSafe required-variant = 4
+pb.store_client.StoreClient struct <T>
+pb.store_client.StoreClient.put_all method async (&mut self) -> Result<Response<put_req::Part>, Status>
+pb.store_client.StoreClient.put_all.1 required-parameter request: impl IntoStreamingRequest<Message = PutReq>
+pb.store_client.StoreClient.get method async (&mut self) -> Result<Response<Streaming<PutReq>>, Status>
+pb.store_client.StoreClient.get.1 required-parameter request: impl IntoRequest<PutReq>`), "\n")
+	if !slices.Equal(got, want) {
+		t.Errorf("the generated types are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	for _, tc := range []struct{ name, old, text, refused string }{
+		{"keyword", `"key" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+    field { name: "tags"`, `"type" number: 1 label: LABEL_OPTIONAL type: TYPE_STRING }
+    field { name: "tags"`, `"type"`},
+		{"field in other letters", `"last_part"`, `"lastPart"`, `"lastPart"`},
+		{"message in other letters", `name: "Store"`, `name: "S3Store_"`, `"S3Store_"`},
+		{"value in other letters", `"NOT_SAFE"`, `"notSafe"`, `"notSafe"`},
+		{"group", "TYPE_UINT32", "TYPE_GROUP", `"size"`},
+		{"message of another package", ".google.protobuf.Timestamp", ".google.protobuf.Any", "Any"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := strings.Replace(contract, tc.old, tc.text, 1)
+			if text == contract {
+				t.Fatalf("the contract does not hold %q", tc.old)
+			}
+			_, err := read(t, text)
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, tc.refused)
+		})
+	}
+}
+
+// TestRustGeneratedChanges changes the gRPC contract in ways that it allows
+// itself, and compares the types that the Rust SDK then has.
+func TestRustGeneratedChanges(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		change       func(file *descriptorpb.FileDescriptorProto)
+		incompatible string
+	}{
+		{"added field", func(file *descriptorpb.FileDescriptorProto) {
+			put := file.GetMessageType()[2]
+			put.Field = append(put.Field, &descriptorpb.FieldDescriptorProto{
+				Name: proto.String("added"), Number: proto.Int32(99),
+				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+			})
+		}, "grpc_client.pb.PutRequest.added required-field String"},
+		{"added message", func(file *descriptorpb.FileDescriptorProto) {
+			file.MessageType = append(file.MessageType, &descriptorpb.DescriptorProto{Name: proto.String("Added")})
+		}, ""},
+		{"added RPC", func(file *descriptorpb.FileDescriptorProto) {
+			service := file.GetService()[0]
+			service.Method = append(service.Method, &descriptorpb.MethodDescriptorProto{
+				Name: proto.String("Added"), InputType: proto.String(".objstore.v1.PutRequest"), OutputType: proto.String(".objstore.v1.PutResponse"),
+			})
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before, err := ProtoSet()
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := proto.CloneOf(before)
+			file := after.GetFile()[len(after.GetFile())-1]
+			tc.change(file)
+			wire, err := CompareProto(before, after)
+			if err != nil || len(wire.Breaking) != 0 || len(wire.Added) == 0 {
+				t.Fatalf("the gRPC contract refuses the change: %+v, %v", wire, err)
+			}
+			d := CompareLines(rustProto(fstest.MapFS{}, "grpc_client.pb"), rustProtoLines(file, "grpc_client.pb"))
+			if d.Empty() || d.Incompatible() != (tc.incompatible != "") {
+				t.Errorf("the Rust types: %+v", d)
+			}
+			if tc.incompatible != "" && !slices.Contains(d.Required, tc.incompatible) {
+				t.Errorf("%+v does not refuse %q", d, tc.incompatible)
+			}
+		})
+	}
+	t.Run("in the SDK", func(t *testing.T) {
+		lines, err := SDKAPI(sdkWith(t, "rust", "src/lib.rs", "", ""), "rust")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "grpc_client.pb.PutRequest.key required-field String"; !slices.Contains(lines, want) {
+			t.Errorf("the API of the SDK has no line %q", want)
+		}
+	})
+	t.Run("other options of the build", func(t *testing.T) {
+		_, err := SDKAPI(sdkWith(t, "rust", rustBuildFile, ".build_server(false)", ".build_server(true)"), "rust")
+		wantErr(t, err, rustBuildFile)
+	})
 }
 
 // TestCSharpCompiledFiles gives the reader projects that compile other files
