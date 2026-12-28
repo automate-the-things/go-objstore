@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,6 +95,63 @@ func TestMissingMetadataIsNotAbsent(t *testing.T) {
 				if msg := status.Convert(callErr).Message(); strings.Contains(msg, "obj.bin") {
 					t.Errorf("%s: the answer names a path: %q", call, msg)
 				}
+			}
+		})
+	}
+}
+
+// unreadableData is a storage that reads the metadata of an object and fails
+// with err when it opens the data.
+type unreadableData struct {
+	common.Storage
+	err error
+}
+
+func (s unreadableData) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+	return nil, s.err
+}
+
+// storageWithObject returns a local storage that holds obj.bin.
+func storageWithObject(t *testing.T) common.Storage {
+	t.Helper()
+	storage := local.New()
+	if err := storage.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}); err != nil {
+		t.Fatalf("configure storage: %v", err)
+	}
+	if err := storage.Put("obj.bin", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	return storage
+}
+
+// TestGet_DataReadWithoutMetadata checks that Get answers a stored object as
+// absent only when it is gone, when the backend does not find the metadata as
+// it opens the data.
+func TestGet_DataReadWithoutMetadata(t *testing.T) {
+	storage := storageWithObject(t)
+
+	tests := []struct {
+		name    string
+		storage common.Storage
+		key     string
+		err     error
+		want    codes.Code
+	}{
+		{"object stored", storage, "obj.bin", common.ErrMetadataNotFound, codes.Internal},
+		{"no answer", existsFails{storage}, "obj.bin", common.ErrMetadataNotFound, codes.Unavailable},
+		{"object gone", storage, "absent", common.ErrMetadataNotFound, codes.NotFound},
+		{"key not found", storage, "absent", common.ErrKeyNotFound, codes.NotFound},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, err := newTestServer(t, unreadableData{tt.storage, tt.err})
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			err = srv.Get(&objstorepb.GetRequest{Key: tt.key}, &mockGetStream{ctx: context.Background()})
+			if got := status.Code(err); got != tt.want {
+				t.Errorf("code %v (%v), want %v", got, err, tt.want)
 			}
 		})
 	}

@@ -263,7 +263,8 @@ func (h *Handler) handleGet(ctx context.Context, req *Request) *Response {
 	// Get object using facade
 	reader, err := objstore.GetWithContext(ctx, h.keyRef(params.Key))
 	if err != nil {
-		return h.backendErrorResponse(req.ID, err)
+		// A backend can read the metadata to open the data.
+		return h.backendErrorResponse(req.ID, h.metadataError(ctx, params.Key, err))
 	}
 	defer reader.Close()
 

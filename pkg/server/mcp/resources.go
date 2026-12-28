@@ -108,7 +108,8 @@ func (m *ResourceManager) ReadResource(ctx context.Context, uri string) (string,
 	// Get the actual content
 	reader, err := objstore.GetWithContext(ctx, m.keyRef(key))
 	if err != nil {
-		return "", "", err
+		// A backend can read the metadata again to open the data.
+		return "", "", metadataError(ctx, m.keyRef(key), err)
 	}
 	defer func() { _ = reader.Close() }()
 
