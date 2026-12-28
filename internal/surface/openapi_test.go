@@ -96,6 +96,15 @@ components:
   schemas:
     Filter: {type: object, properties: {a: {type: string}, b: {type: number}}}
 `
+	const shared = `
+paths:
+  /a:
+    parameters:
+      - {name: q, in: query, schema: {type: string}}
+      - {name: X-Q, in: header, schema: {type: string}}
+    get:
+      parameters: [{name: r, in: query}]
+`
 	const numbers = `
 paths:
   /a:
@@ -147,6 +156,10 @@ components:
 		{"renamed operation ID", "", "operationId: listObjects\n", "operationId: findObjects\n", true},
 		{"added optional parameter", operations, "parameters: [", "parameters: [{name: r, in: query}, ", false},
 		{"added required parameter", operations, "parameters: [", "parameters: [{name: r, in: query, required: true}, ", true},
+		{"parameter of the path narrowed for an operation", shared, "parameters: [", "parameters: [{name: q, in: query, schema: {type: integer}}, ", true},
+		{"header of the path narrowed in other letters", shared, "parameters: [", "parameters: [{name: x-q, in: header, schema: {type: integer}}, ", true},
+		{"parameter of the path required for an operation", shared, "parameters: [", "parameters: [{name: q, in: query, required: true, schema: {type: string}}, ", true},
+		{"same name in another location", shared, "parameters: [", "parameters: [{name: q, in: header, schema: {type: integer}}, ", false},
 		{"parameter made required", operations, "name: q,", "name: q, required: true,", true},
 		{"request property made required", operations, "required: [a]", "required: [a, b]", true},
 		{"request property made optional", operations, "required: [a], ", "", false},
@@ -255,6 +268,36 @@ paths:
 	}
 	if d := CompareLines(old, current); !d.Empty() {
 		t.Errorf("the default of additionalProperties is a change:\n%s", d)
+	}
+}
+
+// TestOpenAPIEffectiveParameters checks that the list has the parameters that
+// hold for each operation: its own one, and that of the path only where the
+// operation does not replace it.
+func TestOpenAPIEffectiveParameters(t *testing.T) {
+	t.Parallel()
+	lines, err := openAPILines([]byte(`
+paths:
+  /a:
+    parameters: [{name: q, in: query, required: true, schema: {type: string, default: x}}]
+    get:
+      parameters: [{name: q, in: query, schema: {type: integer}}]
+    put: {}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/a.get no-security",
+		"/a.get operation",
+		"/a.get.query:q parameter integer",
+		"/a.put no-security",
+		"/a.put operation",
+		`/a.put.query:q default "x"`,
+		"/a.put.query:q required-parameter string",
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the lines are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -390,6 +433,8 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      security: [{Key: []}]\n" + schemes + "{type: http}}}\n", "no scheme"},
 		{op + "      security: [{Key: []}]\n" + schemes + "{type: http, scheme: basic, x-realm: a}}}\n", `"x-realm"`},
 		{op + "      parameters: [{$ref: x}]\n", `"$ref"`},
+		{op + "      parameters: [{name: q, in: query}, {name: q, in: query}]\n", "query:q twice"},
+		{op + "      parameters: [{name: X-Q, in: header}, {name: x-q, in: header}]\n", "header:x-q twice"},
 		{op + "      responses: {200: {content: {a/b: {schema: {allOf: []}}}}}\n", `"allOf"`},
 		{op + "      responses: {200: {content: {a/b: {encoding: {a: {contentType: text/plain}}}}}}\n", `"encoding"`},
 		{op + "      responses: {200: {headers: {X-A: {required: often}}}}\n", ".header:X-A"},

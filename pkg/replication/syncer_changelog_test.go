@@ -18,13 +18,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/stretchr/testify/assert"
@@ -217,29 +221,73 @@ func TestSyncIncrementalSettlesDeleteOnRetry(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			require.NoError(t, dest.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
 			require.NoError(t, dest.Put("a", strings.NewReader("content")))
-			cl, path := openLogWith(t, "", 1)
-			require.NoError(t, os.WriteFile(path+".policy", []byte(`["p"]`), 0o600))
-			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "delete"}))
-			sync := newChangeLogSync()
-			audit := &countingAudit{}
-			sync.dest, sync.auditLog = dest, audit
-
-			setRename(t, func(_, _ string) error { return errors.New("disk is gone") })
-			result := sync.run(t, cl)
-			assert.Equal(t, 1, result.Deleted)
-			require.Len(t, result.Errors, 1)
-			require.ErrorIs(t, dest.Delete("a"), common.ErrKeyNotFound)
-
-			setRename(t, os.Rename)
-			result = sync.run(t, cl)
-			assert.Equal(t, 1, result.Deleted)
-			assert.Zero(t, result.Failed)
-			assert.Empty(t, result.Errors)
-			assert.Empty(t, pendingOperations(t, cl))
-			assert.Len(t, backupsOf(t, path), 1)
-			assert.Equal(t, 1, audit.records)
+			assertDeleteSettlesOnRetry(t, dest)
 		})
 	}
+}
+
+// The same holds for a destination in GCS and in Azure, when the build has them.
+// Both services answer the second delete with status 404.
+func TestSyncIncrementalSettlesCloudDeleteOnRetry(t *testing.T) {
+	for _, backend := range []string{"gcs", "azure"} {
+		t.Run(backend, func(t *testing.T) {
+			var deletes atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method != http.MethodDelete:
+					w.WriteHeader(http.StatusBadRequest)
+				case deletes.Add(1) > 1:
+					w.Header().Set("x-ms-error-code", "BlobNotFound")
+					w.WriteHeader(http.StatusNotFound)
+				case backend == "azure":
+					w.WriteHeader(http.StatusAccepted)
+				default:
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+
+			dest, err := factory.NewStorage(backend, map[string]string{
+				"bucket":        "bucket",
+				"accountName":   "account",
+				"containerName": "container",
+				"endpoint":      server.URL + "/account",
+			}, common.Credentials{Secret: newHandle(t, "c2VjcmV0")})
+			if errors.Is(err, factory.ErrUnknownBackend) {
+				t.Skipf("the build has no %s backend", backend)
+			}
+			require.NoError(t, err)
+			assertDeleteSettlesOnRetry(t, dest)
+		})
+	}
+}
+
+// assertDeleteSettlesOnRetry deletes the object a, which dest has, in a sync that
+// cannot acknowledge the change, and checks that the next sync settles it.
+func assertDeleteSettlesOnRetry(t *testing.T, dest common.Storage) {
+	t.Helper()
+	cl, path := openLogWith(t, "", 1)
+	require.NoError(t, os.WriteFile(path+".policy", []byte(`["p"]`), 0o600))
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "delete"}))
+	sync := newChangeLogSync()
+	audit := &countingAudit{}
+	sync.dest, sync.auditLog = dest, audit
+
+	setRename(t, func(_, _ string) error { return errors.New("disk is gone") })
+	result := sync.run(t, cl)
+	assert.Equal(t, 1, result.Deleted)
+	require.Len(t, result.Errors, 1)
+	require.ErrorIs(t, dest.Delete("a"), common.ErrKeyNotFound)
+
+	setRename(t, os.Rename)
+	result = sync.run(t, cl)
+	assert.Equal(t, 1, result.Deleted)
+	assert.Zero(t, result.Failed)
+	assert.Empty(t, result.Errors)
+	assert.Empty(t, pendingOperations(t, cl))
+	assert.Len(t, backupsOf(t, path), 1)
+	assert.Equal(t, 1, audit.records)
 }
 
 // assertAppliedNotMarked checks that a sync counts its one change as synced and

@@ -197,8 +197,7 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 			r.add(symbol, "operation-id", id)
 		}
 		r.requirements(symbol, op)
-		r.parameters(symbol, item["parameters"])
-		r.parameters(symbol, op["parameters"])
+		r.parameters(symbol, item["parameters"], op["parameters"])
 		if body, ok := op["requestBody"]; ok {
 			at := symbol + ".request"
 			o := r.object(at, body, "required", "description", "content")
@@ -272,12 +271,31 @@ func (r *openAPIReader) securityScheme(name string) {
 	}
 }
 
-func (r *openAPIReader) parameters(operation string, list yaml.Node) {
-	var nodes []yaml.Node
-	r.decode(operation, list, &nodes)
-	for i := range nodes {
-		o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
-		at := operation + "." + r.text(operation, o["in"]) + ":" + r.text(operation, o["name"])
+// parameters adds the parameters that hold for an operation: those of its path
+// and its own. The location and the name identify a parameter, and the one of
+// the operation replaces that of the path.
+func (r *openAPIReader) parameters(operation string, shared, own yaml.Node) {
+	type parameter struct{ in, name string }
+	effective := map[parameter]openAPIObject{}
+	for _, list := range []*yaml.Node{&shared, &own} {
+		var nodes []yaml.Node
+		r.decode(operation, *list, &nodes)
+		listed := map[parameter]bool{}
+		for i := range nodes {
+			o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
+			id := parameter{r.text(operation, o["in"]), r.text(operation, o["name"])}
+			if id.in == "header" {
+				id.name = strings.ToLower(id.name) // HTTP does not tell them apart
+			}
+			if listed[id] {
+				r.fail("%s lists the parameter %s:%s twice", operation, id.in, id.name)
+			}
+			listed[id] = true
+			effective[id] = o
+		}
+	}
+	for id, o := range effective {
+		at := operation + "." + id.in + ":" + r.text(operation, o["name"])
 		r.walk(at, requiredIf(r.flag(at, o["required"]), "parameter"), o["schema"], true, nil)
 	}
 }

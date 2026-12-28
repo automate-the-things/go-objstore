@@ -51,7 +51,7 @@ var (
 )
 
 // semanticVersion has the three numbers and the pre-release of a version.
-var semanticVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.+)?$`)
+var semanticVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$`)
 
 // gitRepoVariables is the output of `git rev-parse --local-env-vars`. A git
 // hook sets some of them, and they win over the directory git runs in.
@@ -405,18 +405,11 @@ func upgradeReplicationPolicy() *ReplicationPolicy {
 // internal/surface requires its data. An alpha of a new major version may still
 // change the stored forms, so it does not have to read them.
 func upgradeReleases(root string) ([]string, error) {
-	parse := func(version string) ([]string, error) {
-		m := semanticVersion.FindStringSubmatch(version)
-		if m == nil {
-			return nil, fmt.Errorf("%q: %w", version, errNotAVersion)
-		}
-		return m[1:], nil
-	}
 	version, err := os.ReadFile(filepath.Join(root, "VERSION"))
 	if err != nil {
 		return nil, err
 	}
-	current, err := parse(strings.TrimSpace(string(version)))
+	current, err := parseVersion(strings.TrimSpace(string(version)))
 	if err != nil {
 		return nil, fmt.Errorf("VERSION: %w", err)
 	}
@@ -430,7 +423,7 @@ func upgradeReleases(root string) ([]string, error) {
 		if !e.IsDir() { // the .commit files
 			continue
 		}
-		release, err := parse(e.Name())
+		release, err := parseVersion(e.Name())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", upgradeDir, err)
 		}
@@ -446,6 +439,15 @@ func upgradeReleases(root string) ([]string, error) {
 		return previous, nil
 	}
 	return releases, nil
+}
+
+// parseVersion splits a version by semanticVersion.
+func parseVersion(version string) ([]string, error) {
+	m := semanticVersion.FindStringSubmatch(version)
+	if m == nil {
+		return nil, fmt.Errorf("%q: %w", version, errNotAVersion)
+	}
+	return m[1:], nil
 }
 
 // compareReleases orders two versions, split by semanticVersion, as Semantic
@@ -562,7 +564,9 @@ func TestConformanceUpgradeMajor(t *testing.T) {
 func TestConformanceUpgrade(t *testing.T) {
 	root := conformanceRoot(t)
 	if *upgradeFrom != "" {
-		writeUpgradeData(t, root, *upgradeFrom)
+		if err := writeUpgradeData(t, root, *upgradeFrom); err != nil {
+			t.Fatal(err)
+		}
 		return
 	}
 	releases, err := upgradeReleases(root)
@@ -821,7 +825,12 @@ func findUpgradeRelease(root, rev string) (upgradeRelease, error) {
 	if err != nil {
 		return upgradeRelease{}, err
 	}
-	tags := strings.Fields(out)
+	// The pattern also matches tags such as v1-experiment. upgradeReleases refuses
+	// a data directory with such a name, so none is written for it.
+	tags := slices.DeleteFunc(strings.Fields(out), func(tag string) bool {
+		_, err := parseVersion(upgradeRelease{tag: tag}.dir())
+		return err != nil
+	})
 	if slices.Contains(tags, rev) {
 		return upgradeRelease{tag: rev, commit: commit}, nil
 	}
@@ -908,9 +917,141 @@ func TestConformanceUpgradeRelease(t *testing.T) {
 	if got, err := findUpgradeRelease(root, "v9.9.9"); err == nil {
 		t.Errorf("a tag that does not exist: %+v", got)
 	}
+
+	// The reader of the data directories refuses these names.
+	for _, tag := range []string{"v1-experiment", "v1.0", "v1.0.0-rc/1", "v1.0.0-rc_1"} {
+		git("tag", tag, commits["untagged"])
+		if got, err := findUpgradeRelease(root, tag); !errors.Is(err, errNoReleaseTag) {
+			t.Errorf("the tag %s, which is not a release: %+v, %v", tag, got, err)
+		}
+		if err := writeUpgradeData(t, root, tag); !errors.Is(err, errNoReleaseTag) {
+			t.Errorf("write the data of %s: %v", tag, err)
+		}
+		git("tag", tag+"-beside", commits["v0.9.1-alpha"])
+	}
+	if _, err := os.Lstat(filepath.Join(root, "api")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a tag that is not a release changed the tree: %v", err)
+	}
+	want := upgradeRelease{"v0.9.1-alpha", commits["v0.9.1-alpha"]}
+	if got, err := findUpgradeRelease(root, want.commit); err != nil || got != want {
+		t.Errorf("a release beside tags that are none: %+v, %v; want %+v", got, err, want)
+	}
+
+	// A record without its data directory stops the writer before the build.
+	record := filepath.Join(root, upgradeDir, want.dir()+".commit")
+	if err := os.MkdirAll(filepath.Dir(record), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("elsewhere", record); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpgradeData(t, root, want.tag); !errors.Is(err, fs.ErrExist) {
+		t.Errorf("write the data beside a record: %v", err)
+	}
 	if after := callerState(); after != before {
 		t.Errorf("the repository in GIT_DIR changed:\n%s\nwant:\n%s", after, before)
 	}
+}
+
+// TestConformanceUpgradeStore checks that the writer replaces no file, follows
+// no link, and leaves nothing behind that stops the next attempt.
+func TestConformanceUpgradeStore(t *testing.T) {
+	release := upgradeRelease{"v1.2.3", strings.Repeat("a", 40)}
+	source := t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "object"), []byte("data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// tree lists what is under root: the files with their content, the links with
+	// their target.
+	tree := func(t *testing.T, root string) []string {
+		t.Helper()
+		var list []string
+		err := filepath.WalkDir(root, func(path string, e fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			var content string
+			switch {
+			case e.Type() == fs.ModeSymlink:
+				content, err = os.Readlink(path)
+			case !e.IsDir():
+				var data []byte
+				data, err = os.ReadFile(path)
+				content = string(data)
+			}
+			list = append(list, strings.TrimPrefix(path, root)+" "+content)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+	write := func(path string) error { return os.WriteFile(path, []byte("kept"), 0o600) }
+	for _, tc := range []struct {
+		name    string
+		prepare func(dest string) error
+	}{
+		{"record", func(dest string) error { return write(dest + ".commit") }},
+		{"record is a link", func(dest string) error {
+			target := filepath.Join(filepath.Dir(dest), "target")
+			return errors.Join(write(target), os.Symlink(target, dest+".commit"))
+		}},
+		{"record is a link to nothing", func(dest string) error { return os.Symlink("target", dest+".commit") }},
+		{"directory", func(dest string) error {
+			return errors.Join(os.Mkdir(dest, 0o750), write(filepath.Join(dest, "object")))
+		}},
+		{"empty directory", func(dest string) error { return os.Mkdir(dest, 0o750) }},
+		{"directory is a file", write},
+		{"directory is a link", func(dest string) error {
+			target := filepath.Join(filepath.Dir(dest), "target")
+			return errors.Join(os.Mkdir(target, 0o750), os.Symlink(target, dest))
+		}},
+		{"directory is a link to nothing", func(dest string) error { return os.Symlink("target", dest) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dest := filepath.Join(root, upgradeDir, release.dir())
+			if err := errors.Join(os.MkdirAll(filepath.Dir(dest), 0o750), tc.prepare(dest)); err != nil {
+				t.Fatal(err)
+			}
+			before := tree(t, root)
+			if err := storeUpgradeData(root, release, source); err == nil {
+				t.Error("no error")
+			}
+			if after := tree(t, root); !slices.Equal(after, before) {
+				t.Errorf("the tree is %q, want %q", after, before)
+			}
+		})
+	}
+
+	t.Run("retry", func(t *testing.T) {
+		root := t.TempDir()
+		// CopyFS copies the first file and then fails at the socket.
+		broken := t.TempDir()
+		if err := write(filepath.Join(broken, "a")); err != nil {
+			t.Fatal(err)
+		}
+		socket, err := new(net.ListenConfig).Listen(t.Context(), "unix", filepath.Join(broken, "b"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = socket.Close() })
+		if err := storeUpgradeData(root, release, broken); err == nil {
+			t.Error("a copy that fails: no error")
+		}
+		if err := storeUpgradeData(root, release, source); err != nil {
+			t.Fatal(err)
+		}
+		parent := filepath.Join(root, upgradeDir)
+		want := []string{" ", "/1.2.3 ", "/1.2.3/object data", "/1.2.3.commit " + release.tag + " " + release.commit + "\n"}
+		if got := tree(t, parent); !slices.Equal(got, want) {
+			t.Errorf("the tree is %q, want %q", got, want)
+		}
+		if err := checkUpgradeRecord(filepath.Join(parent, release.dir())); err != nil {
+			t.Error(err)
+		}
+	})
 }
 
 // TestConformanceGuardHistory checks that the CI jobs that run the guards of
@@ -964,29 +1105,34 @@ func TestConformanceGuardHistory(t *testing.T) {
 // writeUpgradeData builds the server of a release from its source in git and
 // lets it write the release's data directory. A directory that exists is left
 // alone: it is the record of what the release wrote.
-func writeUpgradeData(t *testing.T, root, rev string) {
+func writeUpgradeData(t *testing.T, root, rev string) error {
 	t.Helper()
 	release, err := findUpgradeRelease(root, rev)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
+	// storeUpgradeData refuses these too, but only after the build.
 	dest := filepath.Join(root, upgradeDir, release.dir())
-	if _, err := os.Stat(dest); !os.IsNotExist(err) {
-		t.Fatalf("%s exists or cannot be read: %v", dest, err)
+	for _, path := range []string{dest, dest + ".commit"} {
+		if _, err := os.Lstat(path); err == nil {
+			return fmt.Errorf("%s: %w", path, fs.ErrExist)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 
 	src := t.TempDir()
 	archive := filepath.Join(src, "source.tar")
 	tree := filepath.Join(src, "tree")
 	if err := os.Mkdir(tree, 0o750); err != nil {
-		t.Fatal(err)
+		return err
 	}
 	for _, cmd := range []*exec.Cmd{
 		gitCommand(root, "archive", "--format=tar", "--output="+archive, "--end-of-options", release.commit),
 		exec.Command("tar", "-xf", archive, "-C", tree),
 	} {
 		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", cmd.Args[0], err, out)
+			return fmt.Errorf("%s: %w\n%s", cmd.Args[0], err, out)
 		}
 	}
 
@@ -1004,14 +1150,46 @@ func writeUpgradeData(t *testing.T, root, rev string) {
 		}
 	})
 	if !written {
-		return
+		return nil // The subtest has failed this test.
 	}
-	if err := os.CopyFS(dest, os.DirFS(storageDir)); err != nil {
-		t.Fatal(err)
+	if err := storeUpgradeData(root, release, storageDir); err != nil {
+		return err
 	}
-	record := release.tag + " " + release.commit + "\n"
-	if err := os.WriteFile(dest+".commit", []byte(record), 0o600); err != nil {
-		t.Fatal(err)
+	t.Logf("written by %s %s: %s", release.tag, release.commit, dest)
+	return nil
+}
+
+// storeUpgradeData copies storageDir to the data directory of a release and
+// writes the .commit file beside it. It replaces nothing and follows no link at
+// either path. After an error neither is there, unless it was there before, so
+// the next attempt can write them.
+func storeUpgradeData(root string, release upgradeRelease, storageDir string) (err error) {
+	parent := filepath.Join(root, upgradeDir)
+	if err := os.MkdirAll(parent, 0o750); err != nil {
+		return err
 	}
-	t.Logf("written by %s: %s", strings.TrimSpace(record), dest)
+	staged, err := os.MkdirTemp(parent, ".staged-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(staged)) }()
+	data := filepath.Join(staged, "data")
+	if err := os.CopyFS(data, os.DirFS(storageDir)); err != nil {
+		return err
+	}
+
+	dest := filepath.Join(parent, release.dir())
+	record, err := os.OpenFile(dest+".commit", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = record.WriteString(release.tag + " " + release.commit + "\n")
+	err = errors.Join(err, record.Close())
+	if err == nil {
+		err = os.Rename(data, dest) // It refuses a path that exists.
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(record.Name()))
+	}
+	return nil
 }
