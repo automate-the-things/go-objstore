@@ -56,6 +56,30 @@ func TestQUICClient_Interface(t *testing.T) {
 	var _ Client = (*QUICClient)(nil)
 }
 
+// incompleteExists are existence answers, over QUIC, MCP or a Unix socket, that do
+// not say whether the object exists.
+var incompleteExists = map[string]string{
+	"no value":   `{}`,
+	"null value": `{"exists":null}`,
+	"null":       `null`,
+}
+
+func TestQUICClient_Exists_Incomplete(t *testing.T) {
+	for name, body := range incompleteExists {
+		t.Run(name, func(t *testing.T) {
+			exists, err := quicServer(t, answer(body)).Exists(context.Background(), "k")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.False(t, exists)
+		})
+	}
+}
+
+func TestQUICClient_Exists_NotFound(t *testing.T) {
+	exists, err := quicServer(t, answer(`{"exists":false}`)).Exists(context.Background(), "k")
+	require.NoError(t, err)
+	assert.False(t, exists)
+}
+
 func TestQUICClient_GetPolicies_Malformed(t *testing.T) {
 	for name, body := range malformedPolicyLists {
 		t.Run(name, func(t *testing.T) {

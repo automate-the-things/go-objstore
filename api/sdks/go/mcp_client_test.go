@@ -280,6 +280,24 @@ func TestMCPClient_List(t *testing.T) {
 	assert.False(t, res.Truncated)
 }
 
+func TestMCPClient_Exists_Incomplete(t *testing.T) {
+	answers := maps.Clone(incompleteExists)
+	answers["no text"] = ""
+	for name, result := range answers {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(mcpTestHandler(t, "objstore_exists", result, ""))
+			defer srv.Close()
+
+			client := newMCPClientForTest(t, srv.URL)
+			defer client.Close()
+
+			exists, err := client.Exists(context.Background(), "k")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.False(t, exists)
+		})
+	}
+}
+
 // TestMCPClient_Exists exercises the objstore_exists tool call.
 func TestMCPClient_Exists(t *testing.T) {
 	tests := []struct {

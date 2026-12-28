@@ -288,14 +288,12 @@ func (c *QUICClient) Exists(ctx context.Context, key string) (bool, error) {
 		return false, httpStatusError("EXISTS", resp.StatusCode)
 	}
 
-	var result struct {
-		Exists bool `json:"exists"`
-	}
+	var result existsAnswer
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return false, err
 	}
 
-	return result.Exists, nil
+	return result.exists()
 }
 
 // GetMetadata retrieves object metadata via HEAD /objects/{key}, reading headers.

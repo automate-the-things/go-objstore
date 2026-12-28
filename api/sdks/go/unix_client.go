@@ -310,15 +310,13 @@ func (c *UnixClient) Exists(ctx context.Context, key string) (bool, error) {
 
 	params := map[string]string{"key": key}
 
-	var result struct {
-		Exists bool `json:"exists"`
-	}
+	var result existsAnswer
 
 	if err := c.call(ctx, "exists", params, &result); err != nil {
 		return false, err
 	}
 
-	return result.Exists, nil
+	return result.exists()
 }
 
 // GetMetadata retrieves object metadata.
