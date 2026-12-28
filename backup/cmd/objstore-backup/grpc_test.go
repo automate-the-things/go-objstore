@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -35,9 +36,18 @@ type grpcStore struct {
 	policyErr error
 	// policyToken, if set, is the bearer token GetPolicies requires.
 	policyToken string
+	// policyHang makes GetPolicies wait until the call is canceled.
+	policyHang bool
 }
 
 func (s *grpcStore) GetPolicies(ctx context.Context, _ *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
+	s.mu.Lock()
+	hang := s.policyHang
+	s.mu.Unlock()
+	if hang {
+		<-ctx.Done()
+		return nil, status.FromContextError(ctx.Err()).Err()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.policyToken != "" && !slices.Contains(metadata.ValueFromIncomingContext(ctx, "authorization"), "Bearer "+s.policyToken) {
@@ -320,6 +330,50 @@ func TestServiceCheckPruneIdentity(t *testing.T) {
 
 // TestGRPCLargePacks backs up, restores and verifies through a gRPC server a
 // repository whose pack is larger than gRPC's default 4 MiB message limit.
+// TestPolicyTimeout runs the commands that read the policies against a server that
+// accepts the call and never answers it. Each ends at its request timeout.
+func TestPolicyTimeout(t *testing.T) {
+	t.Parallel()
+	srv, addr := newGRPCStore(t)
+	h := newHarness(t)
+	src := h.source(map[string]string{"a.txt": "alpha"})
+	repo := []string{"--repo", "hosts/a", "--passphrase-file", h.pass}
+	runSDK(t, exitOK, append([]string{"init", "--address", addr}, repo...)...)
+	runSDK(t, exitOK, append([]string{"backup", "--address", addr, src}, repo...)...)
+	before := srv.count()
+	srv.mu.Lock()
+	srv.policyHang = true
+	srv.mu.Unlock()
+	config := h.file("hang.json", fmt.Sprintf(`{"connection": {"address": %q, "timeout": "200ms"},
+  "repo": "hosts/a", "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"}}`, addr, h.pass, src), 0o600)
+	for name, args := range map[string][]string{
+		"service --check": {"service", "--check", "--config", config},
+		"prune":           append([]string{"prune", "--prune-address", addr, "--prune-timeout", "200ms", "--keep-last", "1"}, repo...),
+		"verify":          append([]string{"verify", "--address", addr, "--timeout", "200ms"}, repo...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The test's own limit ends a command that waits for ever.
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var stdout, stderr bytes.Buffer
+			e := &env{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, open: openSDK}
+			code := runWith(ctx, e, args)
+			if err := ctx.Err(); err != nil {
+				t.Fatalf("%s did not end at its request timeout: %v", name, err)
+			}
+			if code != exitFailure || !strings.Contains(stderr.String(), "check server policies") {
+				t.Errorf("%s = %d, %q, want the failed policy check", name, code, stderr.String())
+			}
+		})
+	}
+	t.Cleanup(func() {
+		if n := srv.count(); n != before {
+			t.Errorf("%d objects after the stopped runs, want %d", n, before)
+		}
+	})
+}
+
 func TestGRPCLargePacks(t *testing.T) {
 	t.Parallel()
 	srv, addr := newGRPCStore(t)

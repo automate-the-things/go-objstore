@@ -32,6 +32,7 @@ func openSDK(_ context.Context, cfg *objstore.ClientConfig) (store.PruneStore, f
 	if err != nil {
 		return nil, nil, errors.Join(err, c.Close())
 	}
+	st.SetPolicyTimeout(cfg.RequestTimeout)
 	return st, c.Close, nil
 }
 
