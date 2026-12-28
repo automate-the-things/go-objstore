@@ -15,6 +15,7 @@ package errors
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -54,6 +55,7 @@ func TestTaxonomyMatrix(t *testing.T) {
 		{"bucket exists", common.ErrBucketAlreadyExists, http.StatusConflict, codes.AlreadyExists, jsonrpc.CodeAlreadyExists},
 		{"canceled", context.Canceled, 499, codes.Canceled, jsonrpc.CodeInternal},
 		{"deadline", context.DeadlineExceeded, http.StatusGatewayTimeout, codes.DeadlineExceeded, jsonrpc.CodeInternal},
+		{"stored object without metadata", ErrObjectMetadataMissing, http.StatusInternalServerError, codes.Internal, jsonrpc.CodeInternal},
 		{"unclassified", fmt.Errorf("disk on fire"), http.StatusInternalServerError, codes.Internal, jsonrpc.CodeInternal},
 		{"raw fs not exist", fmt.Errorf("open: %w", fs.ErrNotExist), http.StatusNotFound, codes.NotFound, jsonrpc.CodeNotFound},
 		// Bare strings no longer classify: producers must wrap sentinels.
@@ -81,6 +83,45 @@ func TestTaxonomyMatrix(t *testing.T) {
 			}
 			if rpcMsg == "" {
 				t.Error("JSONRPCError message must not be empty")
+			}
+		})
+	}
+}
+
+// TestMetadataError checks which error stands for a failed metadata read, and
+// that the backend is asked about the object only when its metadata is absent.
+func TestMetadataError(t *testing.T) {
+	notFound := fmt.Errorf("%w: k", common.ErrMetadataNotFound)
+	errQuestion := errors.New("question failed")
+	errOther := errors.New("read failed")
+
+	tests := []struct {
+		name      string
+		err       error
+		exists    bool
+		existsErr error
+		want      error
+		wantAsked bool
+	}{
+		{"the object exists", notFound, true, nil, ErrObjectMetadataMissing, true},
+		{"the object is absent", notFound, false, nil, notFound, true},
+		{"the question fails", notFound, false, errQuestion, errQuestion, true},
+		{"another error", errOther, true, nil, errOther, false},
+		{"no error", nil, true, nil, nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			asked := false
+			got := MetadataError(tt.err, func() (bool, error) {
+				asked = true
+				return tt.exists, tt.existsErr
+			})
+			if !errors.Is(got, tt.want) {
+				t.Errorf("MetadataError = %v, want %v", got, tt.want)
+			}
+			if asked != tt.wantAsked {
+				t.Errorf("asked = %v, want %v", asked, tt.wantAsked)
 			}
 		})
 	}
