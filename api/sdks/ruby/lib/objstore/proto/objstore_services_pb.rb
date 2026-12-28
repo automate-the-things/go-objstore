@@ -18,6 +18,11 @@ module Objstore
 
         # Put stores an object in the backend.
         rpc :Put, ::Objstore::V1::PutRequest, ::Objstore::V1::PutResponse
+        # PutStream stores an object sent as a client stream. The first message
+        # carries the key and optional metadata (PutStreamHeader); every later
+        # message carries a chunk of object data. The object is stored when the
+        # client closes the stream; a cancelled stream stores nothing.
+        rpc :PutStream, stream(::Objstore::V1::PutStreamRequest), ::Objstore::V1::PutResponse
         # Get retrieves an object from the backend with streaming support for large files.
         rpc :Get, ::Objstore::V1::GetRequest, stream(::Objstore::V1::GetResponse)
         # Delete removes an object from the backend.
