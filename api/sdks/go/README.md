@@ -601,11 +601,21 @@ transmits the values without performing any auth logic itself.
 The go-objstore server binaries authenticate by client certificate (`CertFile`,
 `KeyFile`); a token needs a proxy or an embedded server that checks it.
 
-| Field | REST / QUIC / MCP | gRPC | Unix |
+| Field | REST / MCP, and QUIC calls that send it | gRPC | Unix |
 |-------|------------------|------|------|
 | `Token` | `Authorization: Bearer <token>` header | `authorization` metadata | ignored (OS peercred) |
 | `TenantID` | `X-Tenant-ID` header | `x-tenant-id` metadata | ignored |
 | `Headers` | added verbatim | added as metadata keys | ignored |
+
+Every REST, MCP and gRPC call sends the three fields. Over QUIC it depends on the call:
+
+| QUIC call | `Token`, `TenantID`, `Headers` |
+|-----------|--------------------------------|
+| `Put`, `Get`, `PutStream`, `GetStream` | sent |
+| `Delete`, `List`, `Exists`, `GetMetadata`, `UpdateMetadata`, `Health` | not sent |
+| `Archive` | sent |
+| `AddPolicy`, `RemovePolicy`, `GetPolicies`, `ApplyPolicies` | sent |
+| `AddReplicationPolicy`, `RemoveReplicationPolicy`, `GetReplicationPolicies`, `GetReplicationPolicy`, `TriggerReplication`, `GetReplicationStatus` | sent |
 
 ```go
 config := &objstore.ClientConfig{
@@ -627,7 +637,7 @@ config := &objstore.ClientConfig{
 | Replication | yes | yes | yes | yes | yes |
 | Archive | yes | yes | yes | yes | yes |
 | Streaming (GetStream/PutStream) | yes | yes | yes | no | no |
-| App-layer Auth (Token/TenantID) | yes | yes | yes | yes | no |
+| App-layer Auth (Token/TenantID) | yes | yes | [by call](#app-layer-auth) | yes | no |
 | TLS | yes | yes | required | yes | no |
 | HTTP/2 | yes | no | no | no | no |
 | HTTP/3 | no | no | yes | no | no |
@@ -635,7 +645,7 @@ config := &objstore.ClientConfig{
 
 ## Retry Configuration
 
-`Retry` applies to the gRPC client only; the REST, QUIC, MCP and Unix clients ignore it. `Health`, `Archive`, `GetPolicies`, `ApplyPolicies`, `GetReplicationPolicies`, `TriggerReplication`, `GetStream` and `PutStream` are never retried. Backoff is exponential, and retries are **disabled by default**.
+`Retry` applies to the gRPC client only; the REST, QUIC, MCP and Unix clients ignore it. `Health`, `Archive`, `GetPolicies`, `ApplyPolicies`, `GetReplicationPolicies`, `TriggerReplication`, `GetStream` and the streaming call of `PutStream` are never retried. If the server does not know the streaming call, `PutStream` sends the body with `Put`, and that `Put` follows the `Retry` setting. Backoff is exponential, and retries are **disabled by default**.
 
 ### Enable Retry with Default Settings
 
