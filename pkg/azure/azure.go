@@ -449,7 +449,33 @@ func isNoManagementPolicy(err error) bool {
 		respErr.ErrorCode == "ManagementPolicyNotFound"
 }
 
+// accountRuleLocks holds a lock for each storage account by its name.
+var accountRuleLocks = struct {
+	sync.Mutex
+	byName map[string]*sync.Mutex
+}{byName: map[string]*sync.Mutex{}}
+
+// lockAccountRules takes the lock on the management policy of a storage account
+// and returns the function that gives it back. Every container of the account
+// has its rules in that one policy, and a write replaces all of it, so a store
+// holds the lock from its read to its write. It is the same lock for every
+// store of the account in the process.
+func lockAccountRules(account string) (unlock func()) {
+	// The case of the letters does not make another account.
+	name := strings.ToLower(account)
+	accountRuleLocks.Lock()
+	lock := accountRuleLocks.byName[name]
+	if lock == nil {
+		lock = new(sync.Mutex)
+		accountRuleLocks.byName[name] = lock
+	}
+	accountRuleLocks.Unlock()
+	lock.Lock()
+	return lock.Unlock
+}
+
 // AddPolicy adds a new lifecycle policy by configuring Azure Blob lifecycle management.
+// The stores of one storage account in a process change its rules one at a time.
 func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
@@ -466,6 +492,7 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 		return ErrLifecycleNotAvailable
 	}
 
+	defer lockAccountRules(a.accountName)()
 	a.policiesMutex.Lock()
 	defer a.policiesMutex.Unlock()
 
@@ -557,13 +584,15 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 // RemovePolicy removes a lifecycle policy by updating Azure Blob lifecycle management.
 // The rules belong to the storage account, so a rule that can act on another
 // container too, such as one without a prefix, is refused with an error that
-// wraps common.ErrInvalidArgument, and every rule stays as it was.
+// wraps common.ErrInvalidArgument, and every rule stays as it was. The stores of
+// one storage account in a process change its rules one at a time.
 func (a *Azure) RemovePolicy(id string) error {
 	// Check if management client is available
 	if a.mgmtClient == nil {
 		return ErrLifecycleNotAvailable
 	}
 
+	defer lockAccountRules(a.accountName)()
 	a.policiesMutex.Lock()
 	defer a.policiesMutex.Unlock()
 
