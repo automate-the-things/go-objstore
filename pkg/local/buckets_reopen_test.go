@@ -140,3 +140,47 @@ func TestBuckets_ReplacedRootStaysApartFromStore(t *testing.T) {
 		})
 	}
 }
+
+// TestBuckets_HeldRootStaysApartFromStore: the root a manager has open is held
+// against the store too, when it comes to lie in the store without being
+// replaced, also when the store was made after the manager.
+func TestBuckets_HeldRootStaysApartFromStore(t *testing.T) {
+	for name, storeFirst := range map[string]bool{"store first": true, "store later": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if storeFirst {
+				if err := os.Mkdir("store", 0750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b, err := NewBuckets(map[string]string{"path": "store", settingBucketRoot: "buckets"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			if err := b.CreateBucket(ctx, "before"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll("store", 0750); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := b.Bucket(ctx, "before"); err != nil {
+				t.Fatalf("Bucket beside the store = %v", err)
+			}
+
+			if err := os.Rename("buckets", "store/buckets"); err != nil {
+				t.Fatal(err)
+			}
+			relink(t, "store/buckets", "buckets")
+			if _, err := b.Bucket(ctx, "before"); !errors.Is(err, common.ErrInvalidArgument) {
+				t.Errorf("Bucket = %v, want ErrInvalidArgument", err)
+			}
+			if err := b.CreateBucket(ctx, "after"); !errors.Is(err, common.ErrInvalidArgument) {
+				t.Errorf("CreateBucket = %v, want ErrInvalidArgument", err)
+			}
+			if _, err := os.Stat("store/buckets/after"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the refused call made a bucket in the store (stat: %v)", err)
+			}
+		})
+	}
+}
