@@ -114,8 +114,8 @@ Every command except `prune`, `service` and `help` takes these flags:
 | `--tls` | Connect over TLS. `quic` always does. For `grpc`, `rest` and `mcp`, `--ca-file`, `--cert-file` and `--key-file` have no effect without it. |
 | `--ca-file` | CA certificate that verifies the server |
 | `--cert-file`, `--key-file` | Client certificate and private key |
-| `--token-file` | File that holds a bearer token, under the passphrase file's permission rule |
-| `--tenant` | Tenant ID sent with each request |
+| `--token-file` | File that holds a bearer token, under the passphrase file's permission rule. Sent with each request over `grpc`, `rest` and `mcp`, with uploads and downloads only over `quic`, and never over `unix`. |
+| `--tenant` | Tenant ID. Sent with the same requests as the token. |
 | `--timeout` | Request timeout, as a Go duration such as `5m`. The default, 0, is the SDK's: 30 seconds for `rest` and `mcp`, no limit for `quic` and `unix`. `grpc` ignores it. |
 
 `prune` takes the same set under a `--prune-` prefix (`--prune-address`,
@@ -128,11 +128,19 @@ The server binaries in this repository do not accept bearer tokens. With the
 clients by client certificate: use `--tls`, `--ca-file`, `--cert-file` and
 `--key-file` with them. Without that section they serve every client
 unauthenticated, and the two identities have the same rights. `--token-file` and `--tenant` are for
-a server or proxy that reads those headers. Over the Unix socket the identity
+a server or proxy that reads those headers. Reach such a server or proxy over
+`rest` or `grpc`, not `quic`: see the warning below. Over the Unix socket the identity
 is the operating system user (read on Linux only; elsewhere a server with `auth`
 set refuses socket clients), and no certificate or token applies.
 [Server Authentication](../configuration/auth.md) shows matching roles for a
 backup and a prune identity.
+
+**Do not use `quic` where a proxy or server depends on the token or the tenant.**
+Over `quic` the agent sends both headers when it uploads or downloads an object,
+and neither when it checks that an object exists, lists objects or deletes one.
+It makes that check before each upload, and `prune` lists and deletes. A proxy
+that requires the headers refuses these requests. A proxy with a default tenant
+can send them to a different repository from the one that holds the uploads.
 
 ```sh
 objstore-backup backup --address objstore.example.com:50051 --tls \

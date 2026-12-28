@@ -9,6 +9,8 @@ package objstore
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -70,4 +72,51 @@ func TestReadmeCheckKey_AcceptsKeysOfTheServer(t *testing.T) {
 		key := "a" + string(c) + "b"
 		assert.Equal(t, strings.ContainsRune(allowed, c), checkKey(key) == nil, "key %q", key)
 	}
+}
+
+// headerRecorder answers every request and keeps the headers of the last one.
+type headerRecorder struct{ last http.Header }
+
+func (r *headerRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.last = req.Header.Clone()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{},
+		Body:       io.NopCloser(strings.NewReader("{}")),
+		Request:    req,
+	}, nil
+}
+
+// TestBackupGuide_QUICHeaders makes the calls of the backup agent's store with
+// the QUIC client: the token and the tenant go out with an upload and a
+// download only, as the guide of the agent says.
+func TestBackupGuide_QUICHeaders(t *testing.T) {
+	recorder := &headerRecorder{}
+	client := &QUICClient{
+		baseURL:    "https://objstore.example",
+		httpClient: &http.Client{Transport: recorder},
+		config:     &ClientConfig{Token: "token", TenantID: "acme"},
+	}
+	for name, tt := range map[string]struct {
+		call func() error
+		sent bool
+	}{
+		"put":    {func() error { _, err := client.Put(t.Context(), "a", []byte("x"), nil); return err }, true},
+		"get":    {func() error { _, err := client.Get(t.Context(), "a"); return err }, true},
+		"exists": {func() error { _, err := client.Exists(t.Context(), "a"); return err }, false},
+		"list":   {func() error { _, err := client.List(t.Context(), &ListOptions{}); return err }, false},
+		"delete": {func() error { return client.Delete(t.Context(), "a") }, false},
+	} {
+		recorder.last = nil
+		require.NoError(t, tt.call(), name)
+		require.NotNil(t, recorder.last, name)
+		assert.Equal(t, tt.sent, recorder.last.Get("Authorization") != "", "%s: token", name)
+		assert.Equal(t, tt.sent, recorder.last.Get("X-Tenant-ID") != "", "%s: tenant", name)
+	}
+
+	guide, err := os.ReadFile("../../../docs/backup-agent/README.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "with uploads and downloads only over `quic`")
+	assert.Contains(t, string(guide), "**Do not use `quic` where a proxy or server depends on the token or the tenant.**")
+	assert.NotContains(t, string(guide), "Tenant ID sent with each request")
 }
