@@ -249,6 +249,57 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 	}
 }
 
+// Earlier versions cut the retention to whole days. A policy whose cut rule is
+// still in the bucket is refused, because the old rule would go on acting beside
+// the new one. After the removal of the old rule the policy can be added.
+func TestGCS_AddPolicy_RefusesRuleOfCutRetention(t *testing.T) {
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	archive := storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}
+	for _, tc := range []struct {
+		name      string
+		old       storage.LifecycleAction
+		oldDays   int64
+		retention time.Duration
+		action    string
+	}{
+		{"delete to archive", remove, 1, 36 * time.Hour, "archive"},
+		{"archive to delete", archive, 1, 36 * time.Hour, "delete"},
+		{"the same action", remove, 1, 36 * time.Hour, "delete"},
+		{"several days", remove, 7, 7*24*time.Hour + time.Second, "archive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := []storage.LifecycleRule{
+				{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: tc.oldDays, MatchesPrefix: []string{"other/"}}},
+				{Action: tc.old, Condition: storage.LifecycleCondition{AgeInDays: tc.oldDays, MatchesPrefix: []string{"logs/"}}},
+			}
+			mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+				Lifecycle: storage.Lifecycle{Rules: slices.Clone(old)},
+			}}
+			g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: tc.retention, Action: tc.action}
+
+			err := g.AddPolicy(policy)
+			if !errors.Is(err, common.ErrAlreadyExists) || !strings.Contains(err.Error(), "rule-1") {
+				t.Errorf("AddPolicy = %v, want an ErrAlreadyExists that names rule-1", err)
+			}
+			if got := mockBucket.bucketAttrs.Lifecycle.Rules; !reflect.DeepEqual(got, old) {
+				t.Fatalf("rules after the refusal = %+v, want %+v", got, old)
+			}
+
+			if err := g.RemovePolicy("rule-1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			got := mockBucket.bucketAttrs.Lifecycle.Rules
+			if len(got) != 2 || !reflect.DeepEqual(got[0], old[0]) || got[1].Condition.AgeInDays != tc.oldDays+1 {
+				t.Errorf("rules after the removal and the add = %+v", got)
+			}
+		})
+	}
+}
+
 // foreignRules returns rules for logs/ and one day that AddPolicy does not write.
 func foreignRules() map[string]storage.LifecycleRule {
 	remove := storage.LifecycleAction{Type: storage.DeleteAction}
