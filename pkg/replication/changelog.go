@@ -917,7 +917,7 @@ func setProcessed(line []byte, processed map[string]bool) ([]byte, error) {
 // that cannot be read is an error and leaves the files as they are. A cut-off last
 // line stays in the file. A log that has reached its maximum size moves to a backup
 // when no event in it is left to process for this policy and for those that
-// SetPolicies has named, and to a segment when SetPolicies was not called.
+// SetPolicies has named, and to a segment while SetPolicies has named none.
 // Syncer.SyncIncremental does not use it for this change log: it marks only the
 // events that it has read, not one that was recorded in the meantime.
 func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
@@ -1006,7 +1006,7 @@ func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) e
 			return err
 		}
 	}
-	if err := cl.rotateMarked(rewrites, append(policies, policyID), policiesErr); err != nil {
+	if err := cl.rotateMarked(rewrites, policies, policyID, policiesErr); err != nil {
 		// The events are marked. An error would say that they are not.
 		slog.Warn("The change log is not rotated", "error", err)
 	}
@@ -1176,14 +1176,18 @@ func (r *logRewrite) finish(fragment []byte) error {
 // rotateMarked rotates the log when that is due after markEvents has replaced files
 // of it (must be called with the log locked). Without a list of policies nobody knows
 // who needs the events: a log from an earlier version has no list, and its events name
-// only the policies that have processed one of them. So a full log then moves to a
-// segment. With a list, a file moves to a backup when each of the policies has
-// processed every event in it and in the older files. The error policiesErr is that of
-// readPolicies.
-func (cl *JSONLChangeLog) rotateMarked(rewrites []*logRewrite, policies []string, policiesErr error) error {
+// only the policies that have processed one of them. An empty list says that the next
+// policy is not known yet, and that one needs every event. So in both cases a full log
+// moves to a segment, and no segment moves to a backup. With a policy in the list, a
+// file moves to a backup when each policy of the list and policyID, which has marked the
+// events, have processed every event in it and in the older files. The error policiesErr
+// is that of readPolicies.
+func (cl *JSONLChangeLog) rotateMarked(
+	rewrites []*logRewrite, policies []string, policyID string, policiesErr error,
+) error {
 	newest := rewrites[len(rewrites)-1]
 	full := newest.segment == 0 && newest.size >= cl.maxSize && !newest.cut
-	if errors.Is(policiesErr, os.ErrNotExist) {
+	if errors.Is(policiesErr, os.ErrNotExist) || (policiesErr == nil && len(policies) == 0) {
 		if !full || newest.lines == 0 {
 			return nil
 		}
@@ -1196,6 +1200,7 @@ func (cl *JSONLChangeLog) rotateMarked(rewrites []*logRewrite, policies []string
 		return policiesErr
 	}
 
+	policies = append(policies, policyID)
 	full = full && newest.done.by(policies...)
 	processed := slices.ContainsFunc(rewrites, func(rewrite *logRewrite) bool {
 		return rewrite.segment != 0 && rewrite.done.by(policies...)
