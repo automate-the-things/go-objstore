@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,6 +93,30 @@ func TestGoneWhenReadThenStops(t *testing.T) {
 				t.Fatalf("marked packs %v, %v; want %s", got, err, gone[0])
 			}
 		})
+	}
+}
+
+// TestStopsWithoutMark has the write of the mark fail after a store error stopped the
+// run. The run returns both errors, the one that stopped it first.
+func TestStopsWithoutMark(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	fx := newFixture(t)
+	_, _, other, gone := fx.twoCopies(t, small)
+	fx.markPacks(t, t0, other)
+	fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), map[string][]byte{"a": small})
+	fx.failGet(map[seal.ID]error{gone[0]: store.ErrNotFound, other[0]: errDown})
+	get, put := fx.st.fail, failOn("put", "/marks/")
+	fx.st.fail = func(op, name string) error {
+		if err := get(op, name); err != nil {
+			return err
+		}
+		return put(op, name)
+	}
+
+	_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+	if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "check pack" || !strings.Contains(err.Error(), "write mark") {
+		t.Fatalf("error %v; want the failed check of the pack and then the failed mark", err)
 	}
 }
 
