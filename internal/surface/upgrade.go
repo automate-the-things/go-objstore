@@ -49,9 +49,10 @@ var storedDirs = []string{
 	"backup/pkg/repo/testdata/golden",
 }
 
-// upgradeFiles are the files that a complete data directory holds: the objects
-// of upgradeObjects in api/sdks/go/conformance_test.go, each with its metadata,
-// and the replication policy.
+// upgradeFiles are the files that every complete data directory holds: the
+// objects of upgradeObjects in api/sdks/go/conformance_test.go, each with its
+// metadata, and the replication policy. The files that a release wrote beside
+// them are in releaseFiles in upgrade_test.go.
 var upgradeFiles = []string{
 	".replication-policies.json",
 	"upgrade/by/grpc",
