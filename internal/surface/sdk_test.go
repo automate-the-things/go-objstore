@@ -346,7 +346,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -839,6 +839,36 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 			}
 			wantErr(t, err, errIncompatible.Error())
 			wantErr(t, err, tc.refused)
+		})
+	}
+}
+
+// TestTypeScriptParameterProperties changes the parameter of a constructor that
+// is a field as well.
+func TestTypeScriptParameterProperties(t *testing.T) {
+	for _, tc := range []struct{ name, old, current, refused string }{
+		{"readonly", "public a: string", "public readonly a: string", "A.a field string"},
+		{"readonly protected", "protected a: string", "protected readonly a: string", "A.a protected-field string"},
+		{"protected", "public a: string", "protected a: string", "A.a field string"},
+		{"private after protected", "protected a: string", "private a: string", "A.a protected-field string"},
+		{"no field", "readonly a: string", "a: string", "A.a readonly-field string"},
+		{"field without a value", "public a: string", "public a?: string", "A.a field string"},
+		{"field with a default", "public a: string", "public a: string = 'x'", ""},
+		{"public by default", "readonly a: string", "public override readonly a: string", ""},
+		{"readonly private", "private a: string", "private readonly a: string", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(parameter string) []string {
+				lines, err := typescriptLines("export class A { constructor("+parameter+") {} }\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			diff := CompareLines(read(tc.old), read(tc.current))
+			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
+				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
+			}
 		})
 	}
 }
