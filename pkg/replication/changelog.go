@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -148,16 +149,20 @@ type JSONLChangeLog struct {
 	// works where the file lock cannot be taken.
 	singleProcess bool
 
-	// noPoliciesLogged says that the warning about a full log without a list of
-	// policies was logged, so that it does not come with each acknowledgement.
-	noPoliciesLogged bool
+	// known has what was found in the segments. It is a pointer, because a map
+	// would end that change logs can be compared with ==. It is nil until a segment
+	// was read.
+	known *knownSegments
 }
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
-// A log of maxSize bytes or more is rotated as soon as every policy that SetPolicies
-// has named has processed all its events. Until then it grows beyond maxSize, because
-// a policy does not look for events in a backup. Without a call of SetPolicies nobody
-// knows which policies need the log, so it is not rotated by its size at all.
+// A log of maxSize bytes or more is rotated. After a call of SetPolicies it moves to
+// a backup as soon as every policy that was named has processed all its events. Until
+// then it grows beyond maxSize, because a policy does not look for events in a backup.
+// Without a call of SetPolicies nobody knows which policies need the events. The log
+// then moves at once to a segment, the file <log>.seg000001 and so on. The segments
+// still belong to the log: GetUnprocessed and MarkProcessed also work on the events
+// in them, and they stay until SetPolicies names the policies or Rotate is called.
 // The path is resolved once, here: the change log and the files beside it stay
 // where they are when the process changes its working directory or somebody
 // changes a symbolic link in the path.
@@ -316,8 +321,10 @@ func (cl *JSONLChangeLog) refreshFile() error {
 
 // RecordChange records a new change event to the log and syncs it to disk.
 // An event without a key or an operation is an error, and so is one that takes
-// more than 4 MiB in the log. The new event is pending, so the log is not rotated
-// here but when the event is marked as processed. Safe for concurrent use.
+// more than 4 MiB in the log. A log that has reached its maximum size first moves to
+// a segment, unless SetPolicies was called. The new event is pending, so nothing
+// moves to a backup here but when the event is marked as processed. Safe for
+// concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	if event.Key == "" || event.Operation == "" {
 		return errChangeEventIncomplete
@@ -356,6 +363,14 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 
 	if err := cl.endLastLine(); err != nil {
 		return fmt.Errorf("failed to write event: %w", err)
+	}
+
+	if err := cl.rotateFull(); err != nil {
+		// The event can still be recorded in the full log.
+		slog.Warn("The change log is not rotated", "error", err)
+	}
+	if err := cl.ensureFile(); err != nil {
+		return err
 	}
 
 	// Write to file with newline
@@ -481,6 +496,8 @@ func appendLine(path string, line io.Reader) error {
 // without a word. The exception is a last line without a newline, which a
 // crash in the middle of RecordChange leaves: it is logged as a warning.
 // Only the returned events are kept in memory, not the whole log.
+// The events in the segments of the log come first, so the order is that in which
+// the events were recorded.
 // It only reads: the rotation by size does not wait for a policy because of it,
 // but for the policies that SetPolicies has named.
 // Safe for concurrent use.
@@ -495,13 +512,15 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 	return events, nil
 }
 
-// pendingEvent is an event that a policy has not processed yet, with its id and
-// the number of its line in the log. A line keeps its number until the log is
-// rotated. After that another event can have the number, but not the id.
+// pendingEvent is an event that a policy has not processed yet, with its id, the
+// number of its segment, which is 0 in the active log, and the number of its line in
+// that file. A line keeps its number when the active log moves to a segment. After a
+// rotation to a backup another event can have the numbers, but not the id.
 type pendingEvent struct {
 	ChangeEvent
-	id   string
-	line int
+	id      string
+	segment int
+	line    int
 }
 
 // pending is GetUnprocessed for a sync, with the place of each event for
@@ -539,13 +558,28 @@ func (cl *JSONLChangeLog) scanPending(policyID string, enroll bool, use func(eve
 		}
 	}
 
-	line := 0
-	fragment, err := cl.scanLog(func(event loggedEvent) {
-		line++
-		if !event.Processed[policyID] {
-			use(pendingEvent{ChangeEvent: event.ChangeEvent, id: event.id, line: line})
+	usePending := func(segment int) func(event loggedEvent) {
+		line := 0
+		return func(event loggedEvent) {
+			line++
+			if !event.Processed[policyID] {
+				use(pendingEvent{ChangeEvent: event.ChangeEvent, id: event.id, segment: segment, line: line})
+			}
 		}
-	})
+	}
+	segments, err := cl.segments()
+	if err != nil {
+		return err
+	}
+	for _, segment := range segments {
+		if done, ok := cl.knownSegment(segment); ok && done.by(policyID) {
+			continue
+		}
+		if err := cl.scanSegment(segment, usePending(segment)); err != nil {
+			return err
+		}
+	}
+	fragment, err := cl.scanLog(usePending(0))
 	if err != nil {
 		return err
 	}
@@ -565,25 +599,30 @@ type loggedEvent struct {
 	line []byte
 }
 
-// scanLog reads the log one line at a time and hands each event to use (must be
-// called with the log locked). The line of the event is valid only until use
+// scanLog is scanFile for the active log (must be called with the log locked).
+func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte, err error) {
+	return scanFile(cl.file, cl.filePath, use)
+}
+
+// scanFile reads a file of the log one line at a time and hands each event to use
+// (must be called with the log locked). The line of the event is valid only until use
 // returns, so the memory for a scan does not grow with the log.
 // The fragment is the last line when it has no newline and cannot be read. Any
 // other line that cannot be read is an error with the file and the line number.
 // The error leaves out the cause, because the messages of encoding/json quote
 // the content of the line. A line that is too long is damaged also without a
 // newline: no crash leaves one, and it can hold many changes.
-func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte, err error) {
-	if _, err := cl.file.Seek(0, io.SeekStart); err != nil {
+func scanFile(file *os.File, path string, use func(event loggedEvent)) (fragment []byte, err error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("failed to seek to start: %w", err)
 	}
 
-	reader := bufio.NewReader(cl.file)
+	reader := bufio.NewReader(file)
 	var line []byte
 	for number := 1; ; number++ {
 		line, err = readLine(reader, line[:0])
 		if errors.Is(err, errLineTooLong) {
-			return nil, fmt.Errorf("%w: %s: line %d is longer than %d bytes", errChangeLogDamaged, cl.filePath, number, maxLineSize)
+			return nil, fmt.Errorf("%w: %s: line %d is longer than %d bytes", errChangeLogDamaged, path, number, maxLineSize)
 		}
 		atEnd := errors.Is(err, io.EOF)
 		if err != nil && !atEnd {
@@ -601,7 +640,7 @@ func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte,
 		case atEnd:
 			return line, nil
 		default:
-			return nil, fmt.Errorf("%w: %s: line %d cannot be read", errChangeLogDamaged, cl.filePath, number)
+			return nil, fmt.Errorf("%w: %s: line %d cannot be read", errChangeLogDamaged, path, number)
 		}
 		if atEnd {
 			return nil, nil
@@ -648,6 +687,137 @@ func parseLine(line []byte) (event loggedEvent, ok bool) {
 	return event, true
 }
 
+// processedEvents collects which policies have processed every event of a file.
+type processedEvents struct {
+	events   int
+	policies map[string]bool
+}
+
+func (p *processedEvents) add(event ChangeEvent) {
+	p.events++
+	if p.events == 1 {
+		p.policies = maps.Clone(event.Processed)
+	}
+	maps.DeleteFunc(p.policies, func(policyID string, _ bool) bool { return !event.Processed[policyID] })
+}
+
+// by tells whether each of the policies has processed every event.
+func (p processedEvents) by(policyIDs ...string) bool {
+	return p.events == 0 || !slices.ContainsFunc(policyIDs, func(policyID string) bool { return !p.policies[policyID] })
+}
+
+// knownSegments keeps what was found in each segment, so that a segment is not
+// read again for a policy that has nothing left to do in it. The segments stay as
+// long as nobody has named the policies, so there can be many.
+type knownSegments struct {
+	states map[int]segmentState
+}
+
+// segmentState is what a segment had in it when it was the file that info names.
+type segmentState struct {
+	info os.FileInfo
+	done processedEvents
+}
+
+// segmentPath is the name of a segment. It is no longer than that of a backup, so
+// it asks for no shorter name of the log.
+func (cl *JSONLChangeLog) segmentPath(segment int) string {
+	return fmt.Sprintf("%s.seg%06d", cl.filePath, segment)
+}
+
+// segments returns the numbers of the segments, the oldest first (must be called
+// with the log locked). A segment is a full log that was moved out of the way while
+// nobody had named the policies that need its events. The segments and the active log
+// together have every event since the last rotation to a backup, without a gap: a
+// policy that found an old delete but not the later put would delete a live object.
+func (cl *JSONLChangeLog) segments() ([]int, error) {
+	entries, err := os.ReadDir(filepath.Dir(cl.filePath))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to look for the segments of the change log: %w", err)
+	}
+	var segments []int
+	for _, entry := range entries {
+		digits, ok := strings.CutPrefix(entry.Name(), filepath.Base(cl.filePath)+".seg")
+		if !ok {
+			continue
+		}
+		segment, err := strconv.Atoi(digits)
+		if err == nil && segment > 0 && entry.Name() == filepath.Base(cl.segmentPath(segment)) {
+			segments = append(segments, segment)
+		}
+	}
+	slices.Sort(segments)
+	return segments, nil
+}
+
+// scanSegment is scanFile for a segment. A log moves to a segment only with a whole
+// last line, so a cut-off one is damage.
+func (cl *JSONLChangeLog) scanSegment(segment int, use func(event loggedEvent)) error {
+	path := cl.segmentPath(segment)
+	file, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return fmt.Errorf("failed to open a segment of the change log: %w", err)
+	}
+	defer func() { _ = file.Close() }() // it was only read
+
+	var done processedEvents
+	fragment, err := scanFile(file, path, func(event loggedEvent) {
+		done.add(event.ChangeEvent)
+		use(event)
+	})
+	if err != nil {
+		return err
+	}
+	if len(fragment) > 0 {
+		return fmt.Errorf("%w: %s: the last line cannot be read", errChangeLogDamaged, path)
+	}
+	cl.rememberSegment(segment, done)
+	return nil
+}
+
+// rememberSegment keeps what was found in the segment.
+func (cl *JSONLChangeLog) rememberSegment(segment int, done processedEvents) {
+	info, err := os.Stat(cl.segmentPath(segment))
+	if err != nil {
+		return // it is read again
+	}
+	if cl.known == nil {
+		cl.known = &knownSegments{states: make(map[int]segmentState)}
+	}
+	cl.known.states[segment] = segmentState{info: info, done: done}
+}
+
+// knownSegment returns what an earlier look found in the segment. It is not ok when
+// the file was not read yet or has changed since, also by another process.
+func (cl *JSONLChangeLog) knownSegment(segment int) (done processedEvents, ok bool) {
+	if cl.known == nil {
+		return processedEvents{}, false
+	}
+	state, ok := cl.known.states[segment]
+	if !ok {
+		return processedEvents{}, false
+	}
+	info, err := os.Stat(cl.segmentPath(segment))
+	if err != nil || !os.SameFile(info, state.info) || info.Size() != state.info.Size() || !info.ModTime().Equal(state.info.ModTime()) {
+		delete(cl.known.states, segment)
+		return processedEvents{}, false
+	}
+	return state.done, true
+}
+
+// readSegment returns what is in the segment and reads it only when that is not known.
+func (cl *JSONLChangeLog) readSegment(segment int) (processedEvents, error) {
+	if done, ok := cl.knownSegment(segment); ok {
+		return done, nil
+	}
+	var done processedEvents
+	err := cl.scanSegment(segment, func(event loggedEvent) { done.add(event.ChangeEvent) })
+	return done, err
+}
+
 // setProcessed returns a line of the log with another value in its processed
 // field. All other bytes stay as they are, so a field that only a later version
 // knows is not lost.
@@ -685,11 +855,12 @@ func setProcessed(line []byte, processed map[string]bool) ([]byte, error) {
 
 // MarkProcessed marks every event of the key that is in the log now as processed
 // by the given policy.
-// Safe for concurrent use. It rewrites the entire file and changes nothing but
-// the processed field of the events. A line that cannot be read is an error and
-// leaves the file as it is. A cut-off last line stays in the file. A log that has
-// reached its maximum size is rotated when no event in it is left to process for
-// this policy and for those that SetPolicies has named.
+// Safe for concurrent use. It rewrites the active file, and each segment that has
+// such an event, and changes nothing but the processed field of the events. A line
+// that cannot be read is an error and leaves the files as they are. A cut-off last
+// line stays in the file. A log that has reached its maximum size moves to a backup
+// when no event in it is left to process for this policy and for those that
+// SetPolicies has named, and to a segment when SetPolicies was not called.
 // Syncer.SyncIncremental does not use it for this change log: it marks only the
 // events that it has read, not one that was recorded in the meantime.
 func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
@@ -708,8 +879,8 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 // acknowledge marks an event from pending as processed by the policy, and with
 // it the earlier events of the same key: the policy has read them too, and this
 // event replaces what they have done to the object. A later event stays pending.
-// When the log was rotated since the event was read, its line is in a backup. Then
-// nothing is marked and the error is errChangeEventRotated.
+// The event is also found when the log has moved to a segment since it was read. When
+// its line is in a backup, nothing is marked and the error is errChangeEventRotated.
 func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -734,55 +905,152 @@ func sameChange(a, b ChangeEvent) bool {
 // markEvents rewrites the log with the events of the key marked as processed by
 // the policy (must be called with the log locked). It marks them up to the event
 // last, or all of them when last is nil. Then it rotates the log when that is due.
-// The new log is written line by line to a file beside the old one and replaces it
-// only when the whole log was read and last was found in its line. After any error
-// before that the log is as it was.
+// Each new file is written line by line beside the old one. They replace the old ones
+// only when all of them were written and last was found in its line. After any error
+// before that the log is as it was. The oldest file is replaced first, so an error in
+// between leaves only later events pending, which the policy then processes again.
 func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) error {
 	if err := checkPolicyID(policyID); err != nil {
 		return err
 	}
 	policies, policiesErr := cl.readPolicies()
-	rewrite := logRewrite{key: key, policyID: policyID, last: last, policies: policies}
-	cut := false
-	tmpName, err := cl.createTemp(func(out *bufio.Writer) error {
-		rewrite.out = out
-		fragment, err := cl.scanLog(rewrite.add)
-		if err != nil {
-			return err
-		}
-		cut = len(fragment) > 0
-		return rewrite.finish(fragment)
-	})
+	segments, err := cl.segments()
 	if err != nil {
 		return err
 	}
-	if err := cl.replaceLog(tmpName); err != nil {
+	rewrites, err := cl.rewriteFiles(segments, logRewrite{key: key, policyID: policyID, last: last, policies: policies})
+	defer func() {
+		for _, rewrite := range rewrites {
+			if rewrite.tmpName != "" {
+				_ = os.Remove(rewrite.tmpName)
+			}
+		}
+	}()
+	if err != nil {
 		return err
 	}
-	if rewrite.size < cl.maxSize || cut {
-		return nil
+	for _, rewrite := range rewrites {
+		tmpName := rewrite.tmpName
+		rewrite.tmpName = "" // replaceLog and replaceSegment remove it
+		if rewrite.segment == 0 {
+			err = cl.replaceLog(tmpName)
+		} else {
+			err = cl.replaceSegment(rewrite.segment, tmpName, rewrite.done)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	if err := cl.rotateProcessed(&rewrite, policiesErr); err != nil {
+	if err := cl.rotateMarked(rewrites, append(policies, policyID), policiesErr); err != nil {
 		// The events are marked. An error would say that they are not.
 		slog.Warn("The change log is not rotated", "error", err)
 	}
 	return nil
 }
 
-// logRewrite writes the lines of the log to out, with the events that markEvents
+// rewriteFiles writes the new files for markEvents and returns them, the oldest
+// first, also when there is an error. It leaves out a segment without an event to
+// mark. The active log is always written when all events of the key are to be marked.
+func (cl *JSONLChangeLog) rewriteFiles(segments []int, mark logRewrite) ([]*logRewrite, error) {
+	newest, err := cl.rewriteNewest(segments, mark)
+	if err != nil {
+		return nil, err
+	}
+
+	mark.last = nil // everything in an older file is before the last event
+	var rewrites []*logRewrite
+	for _, segment := range segments {
+		if newest.segment != 0 && segment >= newest.segment {
+			break
+		}
+		if done, ok := cl.knownSegment(segment); ok && done.by(mark.policyID) {
+			continue
+		}
+		found := false
+		err := cl.scanSegment(segment, func(event loggedEvent) {
+			found = found || event.Key == mark.key && !event.Processed[mark.policyID]
+		})
+		if err != nil {
+			return append(rewrites, newest), err
+		}
+		if !found {
+			continue
+		}
+		rewrite, err := cl.writeMarked(segment, mark)
+		if err != nil {
+			return append(rewrites, newest), err
+		}
+		rewrites = append(rewrites, rewrite)
+	}
+	return append(rewrites, newest), nil
+}
+
+// rewriteNewest writes the new file for the last file that has an event to mark. For
+// an event from the active log that is the active log, or a segment when the log has
+// moved there since. The number of the segment is then not known to the event.
+func (cl *JSONLChangeLog) rewriteNewest(segments []int, mark logRewrite) (*logRewrite, error) {
+	if mark.last == nil {
+		return cl.writeMarked(0, mark)
+	}
+	if segment := mark.last.segment; segment != 0 {
+		if !slices.Contains(segments, segment) {
+			return nil, errChangeEventRotated
+		}
+		return cl.writeMarked(segment, mark)
+	}
+	rewrite, err := cl.writeMarked(0, mark)
+	for _, segment := range slices.Backward(segments) {
+		if !errors.Is(err, errChangeEventRotated) {
+			break
+		}
+		rewrite, err = cl.writeMarked(segment, mark)
+	}
+	return rewrite, err
+}
+
+// writeMarked writes the new file for a segment, or for the active log when the
+// number is 0, beside the old one.
+func (cl *JSONLChangeLog) writeMarked(segment int, mark logRewrite) (*logRewrite, error) {
+	rewrite := &mark
+	rewrite.segment = segment
+	tmpName, err := cl.createTemp(func(out *bufio.Writer) error {
+		rewrite.out = out
+		var fragment []byte
+		var err error
+		if segment == 0 {
+			fragment, err = cl.scanLog(rewrite.add)
+		} else {
+			err = cl.scanSegment(segment, rewrite.add)
+		}
+		if err != nil {
+			return err
+		}
+		rewrite.cut = len(fragment) > 0
+		return rewrite.finish(fragment)
+	})
+	if err != nil {
+		return nil, err
+	}
+	rewrite.tmpName = tmpName
+	return rewrite, nil
+}
+
+// logRewrite writes the lines of a file of the log to out, with the events that markEvents
 // has to mark changed. It keeps no event, so its memory does not grow with the log.
 // A failed write needs no check here: out keeps the error and returns it from Flush.
 type logRewrite struct {
 	key, policyID string
 	last          *pendingEvent
 	policies      []string // from readPolicies, nil without a list
+	segment       int      // 0 for the active log
+	tmpName       string   // from createTemp
 	out           *bufio.Writer
 
 	lines int
 	size  int64
-	// processedBy has the policies that have processed every event so far.
-	processedBy map[string]bool
-	err         error
+	cut   bool // the last line is cut off
+	done  processedEvents
+	err   error
 }
 
 // add takes the next event of the log. After an error it writes nothing more.
@@ -819,10 +1087,7 @@ func (r *logRewrite) add(event loggedEvent) {
 		}
 		line = marked
 	}
-	if r.lines == 1 {
-		r.processedBy = event.Processed
-	}
-	maps.DeleteFunc(r.processedBy, func(policyID string, _ bool) bool { return !event.Processed[policyID] })
+	r.done.add(event.ChangeEvent)
 
 	_, _ = r.out.Write(line)
 	_ = r.out.WriteByte('\n')
@@ -843,37 +1108,136 @@ func (r *logRewrite) finish(fragment []byte) error {
 	return nil
 }
 
-// rotateProcessed rotates the log that was just rewritten unless one of its events
-// is still pending for a policy that needs it (must be called with the log locked).
-// Without a list of policies it does not know who needs the events and keeps the
-// log: a log from an earlier version has no list, and its events name only the
-// policies that have processed one of them. The error policiesErr is that of
-// readPolicies for the policies in rewrite.
-func (cl *JSONLChangeLog) rotateProcessed(rewrite *logRewrite, policiesErr error) error {
+// rotateMarked rotates the log when that is due after markEvents has replaced files
+// of it (must be called with the log locked). Without a list of policies nobody knows
+// who needs the events: a log from an earlier version has no list, and its events name
+// only the policies that have processed one of them. So a full log then moves to a
+// segment. With a list, a file moves to a backup when each of the policies has
+// processed every event in it and in the older files. The error policiesErr is that of
+// readPolicies.
+func (cl *JSONLChangeLog) rotateMarked(rewrites []*logRewrite, policies []string, policiesErr error) error {
+	newest := rewrites[len(rewrites)-1]
+	full := newest.segment == 0 && newest.size >= cl.maxSize && !newest.cut
 	if errors.Is(policiesErr, os.ErrNotExist) {
-		if !cl.noPoliciesLogged {
-			cl.noPoliciesLogged = true
-			slog.Warn("The change log has reached its maximum size and is not rotated until SetPolicies names its policies",
-				"file", cl.filePath, "bytes", rewrite.size)
-		}
-		return nil
-	}
-	if policiesErr != nil {
-		return policiesErr
-	}
-	// The policy that has just marked an event may not be in the list.
-	for _, policyID := range append(rewrite.policies, rewrite.policyID) {
-		if rewrite.lines > 0 && !rewrite.processedBy[policyID] {
+		if !full || newest.lines == 0 {
 			return nil
 		}
+		return cl.rotateToSegment(newest.done)
+	}
+	if policiesErr != nil {
+		if !full {
+			return nil
+		}
+		return policiesErr
+	}
+
+	full = full && newest.done.by(policies...)
+	processed := slices.ContainsFunc(rewrites, func(rewrite *logRewrite) bool {
+		return rewrite.segment != 0 && rewrite.done.by(policies...)
+	})
+	if !full && !processed {
+		return nil
+	}
+	left, err := cl.retireSegments(policies)
+	if err != nil || left || !full {
+		return err
 	}
 	return cl.rotate()
 }
 
+// rotateFull moves the log to a segment before the next event is written, when it is
+// full and nobody has named the policies (must be called with the log locked). A log
+// with a line that cannot be read stays where it is.
+func (cl *JSONLChangeLog) rotateFull() error {
+	info, err := cl.file.Stat()
+	if err != nil {
+		return fmt.Errorf("failed to stat file: %w", err)
+	}
+	if info.Size() == 0 || info.Size() < cl.maxSize {
+		return nil
+	}
+	if _, err := os.Stat(cl.policiesPath()); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	var done processedEvents
+	if _, err := cl.scanLog(func(event loggedEvent) { done.add(event.ChangeEvent) }); err != nil {
+		return err
+	}
+	return cl.rotateToSegment(done)
+}
+
+// rotateToSegment moves the log to a new segment (must be called with the log locked).
+// The last line has to be a whole one. No event leaves the log by this.
+func (cl *JSONLChangeLog) rotateToSegment(done processedEvents) error {
+	segments, err := cl.segments()
+	if err != nil {
+		return err
+	}
+	next := 1
+	if len(segments) > 0 {
+		next = segments[len(segments)-1] + 1
+	}
+	if err := cl.moveLog(cl.segmentPath(next)); err != nil {
+		return err
+	}
+	cl.rememberSegment(next, done)
+	slog.Info("The full change log has moved to a segment, which stays until SetPolicies names the policies",
+		"file", cl.filePath, "segment", cl.segmentPath(next))
+	if err := cl.ensureFile(); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
+		return fmt.Errorf("failed to sync the directory of the change log: %w", err)
+	}
+	return nil
+}
+
+// retireSegments moves each segment to a backup in which every policy has processed
+// all events (must be called with the log locked). It begins with the oldest one and
+// ends at the first one that has to stay, so that the log keeps no gap. It tells
+// whether a segment is left.
+func (cl *JSONLChangeLog) retireSegments(policies []string) (left bool, err error) {
+	segments, err := cl.segments()
+	if err != nil {
+		return true, err
+	}
+	for _, segment := range segments {
+		done, err := cl.readSegment(segment)
+		if err != nil {
+			return true, err
+		}
+		if !done.by(policies...) {
+			return true, nil
+		}
+		if err := cl.retireSegment(segment); err != nil {
+			return true, err
+		}
+	}
+	return false, nil
+}
+
+// retireSegment moves the oldest segment to a backup. The name is on disk before
+// anything newer moves, so a power loss leaves no gap either.
+func (cl *JSONLChangeLog) retireSegment(segment int) error {
+	backupPath, err := cl.freeBackupPath()
+	if err != nil {
+		return fmt.Errorf("failed to find a name for the backup: %w", err)
+	}
+	if err := renameLog(cl.segmentPath(segment), backupPath); err != nil {
+		return fmt.Errorf("failed to rename a segment of the change log: %w", err)
+	}
+	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
+		return fmt.Errorf("failed to sync the directory of the change log: %w", err)
+	}
+	return nil
+}
+
 // SetPolicies names the policies that need the events of the log, in the file
-// <log>.policy, and replaces the names from an earlier call. The log is rotated by
-// its size only after such a call, and only when each of these policies has
-// processed every event. So name all policies that use the log, also those of
+// <log>.policy, and replaces the names from an earlier call. After such a call the log
+// moves to a backup by its size, and only when each of these policies has processed
+// every event. Without one it moves to segments, which stay and still belong to the
+// log. The call moves the segments to backups that these policies have processed, and
+// the others follow when that is done. So name all policies that use the log, also those of
 // other processes and those that did not run yet, before the first sync and after
 // each change of the policies. A policy that is left out holds up the rotation no
 // longer; end its syncs first, because Syncer.SyncIncremental adds its policy to
@@ -897,7 +1261,17 @@ func (cl *JSONLChangeLog) SetPolicies(policyIDs []string) error {
 		return err
 	}
 	defer unlock()
-	return cl.storePolicies(policies)
+	if err := cl.storePolicies(policies); err != nil {
+		return err
+	}
+	if len(policies) == 0 {
+		return nil // a policy can still be added by its sync
+	}
+	if _, err := cl.retireSegments(policies); err != nil {
+		// The names are stored. An error would say that they are not.
+		slog.Warn("The segments of the change log are not moved to backups", "error", err)
+	}
+	return nil
 }
 
 // policiesPath is the file with the ids of the policies that need the log, as a
@@ -1010,7 +1384,8 @@ func (cl *JSONLChangeLog) syncPolicies() error {
 	return nil
 }
 
-// Rotate moves the whole log to a backup now, whatever its size. Events that a
+// Rotate moves the whole log to a backup now, whatever its size, and each of its
+// segments to one of its own. Events that a
 // policy has not processed move with it, and no sync looks for them there. So
 // stop all writes to the source, sync every policy until GetUnprocessed returns
 // nothing for it, rotate, and only then allow writes again: an event recorded
@@ -1029,39 +1404,40 @@ func (cl *JSONLChangeLog) Rotate() error {
 	return cl.rotate()
 }
 
-// rotate performs the actual rotation (must be called with the log locked).
+// rotate moves the segments and the active log to backups (must be called with the log
+// locked).
 func (cl *JSONLChangeLog) rotate() error {
 	if err := cl.ensureFile(); err != nil {
 		return err
 	}
 
-	// The check only looks for damage and keeps no event.
+	// The check only looks for damage and keeps no event. Nothing moves before all
+	// files were checked.
+	segments, err := cl.segments()
+	if err != nil {
+		return err
+	}
+	for _, segment := range segments {
+		if _, err := cl.readSegment(segment); err != nil {
+			return err
+		}
+	}
 	fragment, err := cl.scanLog(func(loggedEvent) {})
 	if err != nil {
 		return err
+	}
+	for _, segment := range segments {
+		if err := cl.retireSegment(segment); err != nil {
+			return err
+		}
 	}
 
 	backupPath, err := cl.freeBackupPath()
 	if err != nil {
 		return fmt.Errorf("failed to find a name for the backup: %w", err)
 	}
-
-	// Close current file
-	if err := cl.file.Close(); err != nil {
-		return fmt.Errorf("failed to close file for rotation: %w", err)
-	}
-	cl.file = nil
-
-	// Rename current file to backup
-	if err := renameLog(cl.filePath, backupPath); err != nil {
-		// Try to reopen the original file to maintain consistency. On failure
-		// cl.file stays nil and the next operation retries via ensureFile.
-		file, openErr := os.OpenFile(cl.filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
-		if openErr != nil {
-			return fmt.Errorf("%w: rename: %v, reopen: %v", ErrChangeLogRenameReopen, err, openErr)
-		}
-		cl.file = file
-		return fmt.Errorf("failed to rename file: %w", err)
+	if err := cl.moveLog(backupPath); err != nil {
+		return err
 	}
 
 	if len(fragment) > 0 {
@@ -1077,6 +1453,28 @@ func (cl *JSONLChangeLog) rotate() error {
 	}
 
 	cl.file = file
+	return nil
+}
+
+// moveLog closes the active log and renames it (must be called with the log locked).
+// The caller opens the new one. After a failed rename the old one is open again.
+func (cl *JSONLChangeLog) moveLog(path string) error {
+	// Close current file
+	if err := cl.file.Close(); err != nil {
+		return fmt.Errorf("failed to close file for rotation: %w", err)
+	}
+	cl.file = nil
+
+	if err := renameLog(cl.filePath, path); err != nil {
+		// Try to reopen the original file to maintain consistency. On failure
+		// cl.file stays nil and the next operation retries via ensureFile.
+		file, openErr := os.OpenFile(cl.filePath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
+		if openErr != nil {
+			return fmt.Errorf("%w: rename: %v, reopen: %v", ErrChangeLogRenameReopen, err, openErr)
+		}
+		cl.file = file
+		return fmt.Errorf("failed to rename file: %w", err)
+	}
 	return nil
 }
 
@@ -1114,6 +1512,17 @@ func (cl *JSONLChangeLog) replaceLog(tmpName string) error {
 		return fmt.Errorf("failed to rename temp file: %w", err)
 	}
 	return cl.ensureFile()
+}
+
+// replaceSegment is replaceLog for a segment, which is not open. It keeps what is now
+// in the segment.
+func (cl *JSONLChangeLog) replaceSegment(segment int, tmpName string, done processedEvents) error {
+	if err := renameLog(tmpName, cl.segmentPath(segment)); err != nil {
+		_ = os.Remove(tmpName)
+		return fmt.Errorf("failed to rename temp file: %w", err)
+	}
+	cl.rememberSegment(segment, done)
+	return nil
 }
 
 // tempBufferSize is how much createTemp collects before it writes to the file.

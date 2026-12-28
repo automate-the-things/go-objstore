@@ -448,7 +448,7 @@ func (s *snapshot) addType(named *types.Named) {
 		if isComparable(named) {
 			s.add(symbol, "comparable")
 		}
-		s.addFields(symbol, "", named, u, map[*types.Struct]bool{})
+		s.addFields(symbol, "", "", named, u, map[*types.Struct]bool{})
 		s.addPromotedFields(symbol, named, u, map[*types.Struct]bool{})
 		if order := positional(u); len(order) > 0 {
 			s.add(symbol, "%s %s", kindFieldOrder, strings.Join(order, fieldSeparator))
@@ -519,8 +519,13 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 //
 // The line of a field ends with its tag, because the tag decides its name in
 // the serialized form. The tag of an embedded unexported struct does that for
-// all the fields in it, so within, the text of the tags around u, follows.
-func (s *snapshot) addFields(symbol, within string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
+// all the fields in it, so within, the text of the tags around u, follows. It
+// also says when a pointer leads to the fields: the zero value has none then.
+//
+// Another package cannot name a field of an embedded unexported struct in a
+// composite literal. The kind of such a field starts with promotion, which is
+// empty for the fields of named itself.
+func (s *snapshot) addFields(symbol, promotion, within string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
 	if seen[u] {
 		return
 	}
@@ -536,14 +541,17 @@ func (s *snapshot) addFields(symbol, within string, named *types.Named, u *types
 			if f.Embedded() {
 				kind = "embedded-field"
 			}
-			s.add(symbol+"."+f.Name(), "%s %s%s%s", kind, s.typeText(f.Type()), tag, within)
+			s.add(symbol+"."+f.Name(), "%s%s %s%s%s", promotion, kind, s.typeText(f.Type()), tag, within)
 		case f.Embedded():
 			if inner, ok := deref(f.Type()).Underlying().(*types.Struct); ok {
 				around := within
 				if tag != "" {
 					around = " in" + tag + within
 				}
-				s.addFields(symbol, around, named, inner, seen)
+				if _, pointer := types.Unalias(f.Type()).(*types.Pointer); pointer {
+					around += " through a pointer"
+				}
+				s.addFields(symbol, "promoted-", around, named, inner, seen)
 			}
 		}
 	}
