@@ -506,7 +506,37 @@ func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, 
 	default:
 	}
 
+	// The sidecar alone does not make an object: an earlier version could write
+	// one for a directory, and a sidecar can outlive its data.
+	if _, err := l.statObject(key); err != nil {
+		if errors.Is(err, common.ErrKeyNotFound) {
+			return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+		}
+		return nil, err
+	}
+
 	return l.loadMetadata(key)
+}
+
+// statObject returns the file information of the object key names. It returns
+// common.ErrKeyNotFound when nothing is stored under key, and for a directory,
+// which only holds nested keys and is not an object itself.
+func (l *Local) statObject(key string) (fs.FileInfo, error) {
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Stat(rootName(key))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+		}
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	return info, nil
 }
 
 // UpdateMetadata updates the metadata for an existing object.
@@ -522,15 +552,8 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	}
 
 	// Verify object exists
-	root, err := l.fsRoot()
+	info, err := l.statObject(key)
 	if err != nil {
-		return err
-	}
-	info, err := root.Stat(rootName(key))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
-		}
 		return err
 	}
 

@@ -16,6 +16,7 @@ package local
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -302,6 +303,60 @@ func TestLocal_UpdateMetadata(t *testing.T) {
 			t.Errorf("expected context.Canceled, got %v", err)
 		}
 	})
+}
+
+// newMetadataStore returns a local store and its directory, with an object
+// stored under photos/a.
+func newMetadataStore(t *testing.T) (storage common.Storage, dir string) {
+	t.Helper()
+	dir = t.TempDir()
+	storage = New()
+	if err := storage.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatalf("configure storage: %v", err)
+	}
+	if err := storage.Put("photos/a", bytes.NewReader([]byte("data"))); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	return storage, dir
+}
+
+// TestLocal_UpdateMetadataOfDirectory checks that a directory, which only holds
+// nested keys, gets no metadata.
+func TestLocal_UpdateMetadataOfDirectory(t *testing.T) {
+	storage, dir := newMetadataStore(t)
+
+	err := storage.UpdateMetadata(context.Background(), "photos", &common.Metadata{ContentType: "text/plain"})
+	if !errors.Is(err, common.ErrKeyNotFound) {
+		t.Errorf("UpdateMetadata of a directory: error %v, want %v", err, common.ErrKeyNotFound)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "photos"+metadataSuffix)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("sidecar of a directory: stat error %v, want %v", err, os.ErrNotExist)
+	}
+}
+
+// TestLocal_GetMetadataNeedsObject checks that a sidecar without an object, as
+// an earlier version left it, is not answered.
+func TestLocal_GetMetadataNeedsObject(t *testing.T) {
+	for name, key := range map[string]string{
+		"directory":   "photos",
+		"absent data": "photos/gone",
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage, dir := newMetadataStore(t)
+			sidecar := filepath.Join(dir, filepath.FromSlash(key)+metadataSuffix)
+			if err := os.WriteFile(sidecar, []byte(`{"content_type":"text/plain"}`), 0o600); err != nil {
+				t.Fatalf("write the sidecar: %v", err)
+			}
+
+			metadata, err := storage.GetMetadata(context.Background(), key)
+			if !errors.Is(err, common.ErrMetadataNotFound) {
+				t.Errorf("GetMetadata(%q): error %v, want %v", key, err, common.ErrMetadataNotFound)
+			}
+			if metadata != nil {
+				t.Errorf("GetMetadata(%q) = %+v, want nil", key, metadata)
+			}
+		})
+	}
 }
 
 func TestLocal_DeleteRemovesMetadata(t *testing.T) {
