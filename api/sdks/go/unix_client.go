@@ -434,6 +434,10 @@ func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 
 	policies := make([]*LifecyclePolicy, 0, len(result))
 	for i := range result {
+		// Before the filter: a null entry has no prefix to compare.
+		if err := checkPolicyAction(i, result[i].ID, result[i].Action); err != nil {
+			return nil, err
+		}
 		if prefix != "" && result[i].Prefix != prefix {
 			continue
 		}
