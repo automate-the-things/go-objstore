@@ -483,7 +483,7 @@ await client.addReplicationPolicy({
 
 The server refuses credentials in `sourceSettings` and `destinationSettings`. It must be built with the build tag of each backend the policy names, and it refuses a `local` backend unless `replication.allow_client_local_backends` is true.
 
-The server binaries have no key provider: they store `encryption`, but `triggerReplication` copies the objects without encrypting them. Over REST and MCP, the server also drops `defaultKey`.
+The server binaries do not set encrypter factories: they store `encryption`, but `triggerReplication` copies the objects without encrypting them. An enabled layer without a factory leaves the bytes of the objects unchanged, but it still changes the metadata of the copy: the destination layer, in `transparent` mode, replaces the copied `encryption_algorithm` with `none` and the copied `encryption_key_id` with an empty value, so the replica of an encrypted object no longer names its algorithm and key. Leave the layers disabled when a server runs the policy. Over REST and MCP, the server also drops `defaultKey`.
 
 The server stores `checkIntervalSeconds` but its binaries do not run replication on that interval; call `triggerReplication`.
 

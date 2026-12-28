@@ -357,6 +357,19 @@ func TestReplicationEncryptionSchema_NamesEncrypterFactory(t *testing.T) {
 	assert.Contains(t, layer.Properties["default_key"].Description, "the encrypter factory chooses the key")
 }
 
+// TestReplicationEncryption_SDKGuidesNameTheMetadataChange holds the same
+// condition in the SDK guides that describe the encryption block.
+func TestReplicationEncryption_SDKGuidesNameTheMetadataChange(t *testing.T) {
+	for _, sdk := range []string{"python", "typescript"} {
+		raw, err := os.ReadFile("../../../api/sdks/" + sdk + "/README.md")
+		require.NoError(t, err)
+		guide := string(raw)
+		assert.Contains(t, guide, "it still changes the metadata of the copy", sdk)
+		assert.Contains(t, guide, "replaces the copied `encryption_algorithm` with `none` and the copied `encryption_key_id` with an empty value", sdk)
+		assert.NotContains(t, guide, "store it without applying it", sdk)
+	}
+}
+
 // TestRetentionDays_GuidesNameTheRange adds policies through the CLI command:
 // the last number of days the guides allow is stored as it is, and one day more
 // is stored as a negative retention.
