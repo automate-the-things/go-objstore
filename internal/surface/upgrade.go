@@ -46,6 +46,31 @@ var storedDirs = []string{
 	"backup/pkg/repo/testdata/golden",
 }
 
+// upgradeFiles are the files that a complete data directory holds: the objects
+// of upgradeObjects in api/sdks/go/conformance_test.go, each with its metadata,
+// and the replication policy.
+var upgradeFiles = []string{
+	".replication-policies.json",
+	"upgrade/by/grpc",
+	"upgrade/by/grpc.metadata.json",
+	"upgrade/by/mcp",
+	"upgrade/by/mcp.metadata.json",
+	"upgrade/by/quic",
+	"upgrade/by/quic.metadata.json",
+	"upgrade/by/rest",
+	"upgrade/by/rest.metadata.json",
+	"upgrade/by/unix",
+	"upgrade/by/unix.metadata.json",
+	"upgrade/empty",
+	"upgrade/empty.metadata.json",
+	"upgrade/nested/deeply/object.txt",
+	"upgrade/nested/deeply/object.txt.metadata.json",
+}
+
+// errIncomplete refuses a data directory without all of its files. Under the
+// freeze the missing ones could not be added later.
+var errIncomplete = errors.New("is not complete")
+
 // errLinked refuses recorded data that is somewhere else: it can change there,
 // and TestConformanceUpgrade skips a release that is no real directory.
 var errLinked = errors.New("is a link or a special file, not the data itself")
@@ -57,8 +82,8 @@ var errMissingTags = errors.New("the release tags are incomplete")
 // fetchTags says how to get the tags that releaseTags reads.
 const fetchTags = "run `git fetch --tags`, with `--unshallow` in a shallow clone (`fetch-depth: 0` in a workflow)"
 
-// CheckUpgradeData reports a missing data directory of the previous release in
-// the repository at root. It is required once the current version is frozen, if
+// CheckUpgradeData reports missing or incomplete data of the previous release
+// in the repository at root. It is required once the current version is frozen, if
 // both have the same major version, whether the previous release was frozen or
 // not. The previous release is the latest one of the major version that HEAD
 // contains. While HEAD is still the release of the current version, it is the
@@ -82,24 +107,36 @@ func CheckUpgradeData(root string) error {
 	if release == "" {
 		return nil
 	}
-	dir := path.Join(UpgradeDir, release)
-	if !hasData(filepath.Join(root, dir)) {
-		return fmt.Errorf("version %s must read the data of release %s, and %s %w: "+
-			"run `make upgrade-data FROM=v%s` and commit it", version, release, dir, errNoUpgradeData, release)
+	if err := checkComplete(root, release); err != nil {
+		return fmt.Errorf("version %s must read the data of release %s, and %w", version, release, err)
 	}
 	return nil
 }
 
-// hasData reports whether dir is a directory with entries. A link to one is
-// not: upgradeReleases in api/sdks/go/conformance_test.go, which lists the data
-// that the conformance suite serves, skips it.
-func hasData(dir string) bool {
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		return false
+// checkComplete reports what the recorded data of release lacks: the directory,
+// one of upgradeFiles, or the record of the commit that wrote them. A link is
+// not the data: upgradeReleases in api/sdks/go/conformance_test.go, which lists
+// the directories that the conformance suite serves, skips one.
+func checkComplete(root, release string) error {
+	dir := path.Join(UpgradeDir, release)
+	record := "run `make upgrade-data FROM=v" + release + "` and commit " + dir + " and " + dir + ".commit"
+	if info, err := os.Lstat(filepath.Join(root, dir)); err != nil || !info.IsDir() {
+		return fmt.Errorf("%s %w: %s", dir, errNoUpgradeData, record)
 	}
-	entries, err := os.ReadDir(dir)
-	return err == nil && len(entries) > 0
+	var errs []error
+	files := []string{dir + ".commit"}
+	for _, file := range upgradeFiles {
+		files = append(files, path.Join(dir, file))
+	}
+	for _, file := range files {
+		if _, err := readUnlinked(root, file); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", file, err))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s %w: remove it, %s:\n%w", dir, errIncomplete, record, errors.Join(errs...))
+	}
+	return nil
 }
 
 // previousRelease returns the latest release of the major version of version
@@ -297,5 +334,5 @@ func readUnlinked(root, file string) ([]byte, error) {
 			return nil, fmt.Errorf("%s %w", name, errLinked)
 		}
 	}
-	return os.ReadFile(filepath.Join(root, file)) // #nosec G304 -- a file the main branch names
+	return os.ReadFile(filepath.Join(root, file)) // #nosec G304 -- a file the main branch or upgradeFiles names
 }
