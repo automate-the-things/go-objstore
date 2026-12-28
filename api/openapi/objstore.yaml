@@ -54,9 +54,13 @@ paths:
       summary: Prometheus metrics
       description: >
         Prometheus exposition endpoint. Served at the server root (not under
-        /api/v1). Requires authentication and authorization by default; set
-        the server's MetricsPublic configuration flag (--metrics-public) to
-        expose it anonymously for Prometheus scrapers.
+        /api/v1). The setting rest.metrics_public (--metrics-public) controls
+        only whether this route skips the configured authentication and
+        authorization. With false, the default, the route passes through
+        them, but without an auth section they allow every request, so anyone
+        who can reach the listener can read the metrics. On a listener that
+        requires a client certificate (mTLS), the TLS handshake asks for one
+        on every path, also when the metrics are public.
       operationId: metrics
       responses:
         '200':
@@ -66,9 +70,9 @@ paths:
               schema:
                 type: string
         '401':
-          description: Authentication required (MetricsPublic disabled)
+          description: Not authenticated. Sent only when the server has authentication configured and rest.metrics_public is false
         '403':
-          description: Authorization denied (MetricsPublic disabled)
+          description: Not permitted. Sent only when the server has authorization configured and rest.metrics_public is false
 
   /objects:
     get:
@@ -206,7 +210,10 @@ paths:
             Content-Length:
               schema:
                 type: integer
-              description: Size of the object in bytes
+              description: >-
+                Size of the stored object in bytes. When the application that
+                embeds the server encrypts the objects, this is the size of
+                the ciphertext, and a complete body can have another length
             ETag:
               schema:
                 type: string
@@ -290,7 +297,10 @@ paths:
             Content-Length:
               schema:
                 type: integer
-              description: Size of the object in bytes
+              description: >-
+                Size of the stored object in bytes. When the application that
+                embeds the server encrypts the objects, this is the size of
+                the ciphertext, and a complete body can have another length
             ETag:
               schema:
                 type: string
@@ -823,7 +833,10 @@ components:
         size:
           type: integer
           format: int64
-          description: Size in bytes
+          description: >-
+            Size of the stored object in bytes. When the application that
+            embeds the server encrypts the objects, this is the size of the
+            ciphertext
           example: 1048576
         last_modified:
           type: string
@@ -856,7 +869,10 @@ components:
         size:
           type: integer
           format: int64
-          description: Size in bytes
+          description: >-
+            Size of the stored object in bytes. When the application that
+            embeds the server encrypts the objects, this is the size of the
+            ciphertext
           example: 1048576
         modified:
           type: string
@@ -1053,7 +1069,11 @@ components:
           format: int64
           minimum: 1
           maximum: 9223372036
-          description: Check interval in whole seconds
+          description: >-
+            Check interval in whole seconds. The maximum is the largest value
+            that is safe to send, and the client must keep to it: the server
+            refuses zero and negative values only. It accepts a larger value
+            with 201 and stores a different interval, which can be negative.
           example: 300
         enabled:
           type: boolean
@@ -1070,11 +1090,17 @@ components:
     ReplicationEncryptionPolicy:
       type: object
       description: >-
-        Up to three encryption layers. The block takes effect only in a Go
-        application that sets an encrypter factory for each layer of the
-        policy. The server binaries do not set factories: they store the block
-        and replicate without it. To protect data replicated by a server, use
-        the encryption of the storage service.
+        Up to three encryption layers. A layer encrypts only in a Go
+        application that sets an encrypter factory for it. The server binaries
+        do not set factories. An enabled layer without a factory leaves the
+        bytes of the objects unchanged, but it still changes the metadata of
+        the copy: the destination layer, in transparent mode, sets
+        encryption_algorithm to "none" and encryption_key_id to an empty value,
+        and replaces the values copied from the source. The backend layer sets
+        at_rest_encryption_algorithm and at_rest_encryption_key_id in the same
+        way on a local destination. To protect data replicated by a server,
+        leave the layers disabled and use the encryption of the storage
+        service.
       properties:
         backend:
           $ref: '#/components/schemas/ReplicationEncryptionConfig'
@@ -1086,8 +1112,8 @@ components:
     ReplicationEncryptionConfig:
       type: object
       description: >-
-        One encryption layer. It has an effect only when an encrypter factory
-        is set for it, and the factory chooses the key.
+        One encryption layer. It encrypts only when an encrypter factory is set
+        for it, and the factory chooses the key.
       properties:
         enabled:
           type: boolean
@@ -1147,8 +1173,11 @@ components:
           example: true
         replication_mode:
           type: string
-          enum: [transparent, opaque]
-          description: How encrypted objects are copied
+          enum: [transparent, opaque, ""]
+          description: >-
+            How encrypted objects are copied. Empty for a policy that was added
+            over the Unix socket, which sets no mode; a sync of such a policy
+            fails.
           example: "transparent"
         encryption:
           $ref: '#/components/schemas/ReplicationEncryptionPolicy'
