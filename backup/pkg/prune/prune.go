@@ -815,11 +815,14 @@ func (ru *run) writeMark(marked map[seal.ID]bool) (seal.ID, error) {
 
 // stopped returns err, the error of a run that ends before it writes its mark. The
 // missing packs get their mark first, as in noGoodCopy, which has marked them when
-// err is ErrNoGoodCopy. The caller needs err, so a mark that fails too is left to
-// the next run. A dry run marks nothing.
+// err is ErrNoGoodCopy. When the mark fails too, the error it returns holds both. A
+// dry run marks nothing.
 func (ru *run) stopped(err error) error {
-	if !ru.opts.DryRun && !errors.Is(err, ErrNoGoodCopy) {
-		_ = ru.markMissing()
+	if ru.opts.DryRun || errors.Is(err, ErrNoGoodCopy) {
+		return err
+	}
+	if markErr := ru.markMissing(); markErr != nil {
+		return errors.Join(err, markErr)
 	}
 	return err
 }
