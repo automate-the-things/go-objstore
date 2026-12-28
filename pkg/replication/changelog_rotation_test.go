@@ -343,6 +343,7 @@ func TestAcknowledgeAfterMoveToSegment(t *testing.T) {
 	require.Len(t, events, 2)
 	other := openLog(t, path, 1)
 	recordKeys(t, other, "a", "b")
+	assert.FileExists(t, cl.segmentPath(2))
 
 	require.NoError(t, cl.acknowledge(events[1], "p"))
 	assert.Equal(t, []string{"a", "b"}, pendingKeys(t, cl, "p"))
@@ -367,6 +368,7 @@ func TestSegmentsAfterUpgrade(t *testing.T) {
 	events, err := cl.pending("p")
 	require.NoError(t, err)
 	recordKeys(t, cl, "c")
+	assertContent(t, cl.segmentPath(1), lineA+"\n"+lineB+"\n")
 
 	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
 	for _, event := range events {
