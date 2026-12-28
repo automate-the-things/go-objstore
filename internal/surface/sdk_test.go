@@ -174,6 +174,8 @@ func TestSDKChanges(t *testing.T) {
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
+		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
+		{"rust", "field only in tests", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "#[cfg(test)]\n    pub key: String,\n    pub metadata: Metadata,", "types.ObjectInfo.key required-field"},
 		{"rust", "added variant", "src/types.rs", "NotServing,", "NotServing,\n    Degraded,", "HealthStatus.Degraded required-variant"},
 		{"rust", "added field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    pub extra: u8,\n    pub metadata: Metadata,", "ObjectInfo.extra required-field"},
 		{"rust", "added private field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    extra: u8,\n    pub metadata: Metadata,", "types.ObjectInfo exhaustive"},
@@ -634,6 +636,39 @@ func TestRustAsyncTrait(t *testing.T) {
 
 // TestRustConditionalAttributes reads an item with conditional attributes that
 // leave its API as it is.
+// TestRustTestOnlyMembers compares a source that has members only in a test
+// build with the same source without them, which is what a release build has.
+func TestRustTestOnlyMembers(t *testing.T) {
+	for _, tc := range []struct{ name, source, released string }{
+		{"variant", "pub enum A { B, #[cfg(test)] C, D }", "pub enum A { B, D }"},
+		{"variant with another attribute", "pub enum A { B, #[doc = \"x\"] #[cfg(test)] C(#[from] u8) }", "pub enum A { B }"},
+		{"value of a variant", "pub enum A { B(#[cfg(test)] #[from] u8, u16), C { #[cfg(test)] d: u8, e: u8 } }", "pub enum A { B(u16), C { e: u8 } }"},
+		{"field", "pub struct A { pub b: u8, #[cfg(test)] pub c: u8 }", "pub struct A { pub b: u8 }"},
+		{"private field", "pub struct A { pub b: u8, #[cfg(test)] c: u8 }", "pub struct A { pub b: u8 }"},
+		{"field with a conversion", "pub struct A { b: u8, #[cfg(test)] #[from] c: u8 }", "pub struct A { b: u8 }"},
+		{"field before another in a tuple", "pub struct A(#[cfg(test)] pub u8, pub u16);", "pub struct A(pub u16);"},
+		{"trait method", "pub trait A { fn b(&self); #[cfg(test)] fn c(&self, d: u8); }", "pub trait A { fn b(&self); }"},
+		{"trait method with a body", "pub trait A { fn b(&self); #[cfg(test)] fn c(&self) {} }", "pub trait A { fn b(&self); }"},
+		{"method in the file of a module", "pub struct A;\n#[cfg(test)]\nmod b;", "pub struct A;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(source string) string {
+				lines, err := SDKAPI(fstest.MapFS{
+					sdkEntry["rust"]: {Data: []byte(source + "\n")},
+					"src/b.rs":       {Data: []byte("impl A { pub fn helper(&self) {} }\n")},
+				}, "rust")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return strings.Join(lines, "; ")
+			}
+			if got, want := read(tc.source), read(tc.released); got != want {
+				t.Errorf("the lines are %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestRustConditionalAttributes(t *testing.T) {
 	const source = "#![cfg_attr(docsrs, feature(doc_cfg))]\n" +
 		"#[cfg_attr(all(unix, docsrs), doc = \"a, b\", doc(cfg(unix)), allow(dead_code),)]\npub struct A;\n"
@@ -729,6 +764,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"rust", "#[cfg_attr(all(unix, windows), cfg(test))]\npub struct A;\n", "a condition"},
 		{"rust", "#[cfg_attr(unix, cfg_attr(windows, non_exhaustive))]\npub struct A;\n", "a condition"},
 		{"rust", "pub enum A { #[cfg_attr(windows, non_exhaustive)] B { c: u8 } }\n", "a condition"},
+		{"rust", "#![cfg(test)]\npub struct A;\npub struct B;\n", "a condition"},
 		{"rust", "mod a { pub struct B; }\npub use a::B;\n", "not public"},
 		{"rust", "pub mod a;\n", "src/a.rs"},
 		{"rust", "pub fn a() {\n", "has no end"},
