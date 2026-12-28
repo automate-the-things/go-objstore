@@ -17,4 +17,6 @@ read.
 
 `scripts/golden-objects.sh v0.9.2-alpha` writes the files again in a
 temporary directory; the files of this directory are in its `pkg/common`. The
-body is the same each time. The time and the ETag in the metadata are not.
+decrypted content and the key markers in the metadata are the same each time.
+The stored bytes are not, because each encryption uses a random nonce, and
+neither are the time and the ETag in the metadata.
