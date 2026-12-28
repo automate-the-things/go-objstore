@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -60,6 +61,41 @@ func TestS3_CopyMultipart_ConflictWithFailedAbort(t *testing.T) {
 			checkCleanupText(t, err)
 			if len(f.aborted) != 1 {
 				t.Errorf("aborted = %v, want one abort", f.aborted)
+			}
+		})
+	}
+}
+
+// An error without a class stays without one when the abort runs into its timeout:
+// the request itself did not time out.
+func TestS3_Multipart_AbortTimeoutGivesNoClass(t *testing.T) {
+	boom := errors.New("boom")
+	for name, run := range map[string]func() error{
+		"put": func() error {
+			r := newClassRecorder()
+			r.errs["UploadPart"] = boom
+			r.onAbort = func(ctx context.Context) error {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			s := &S3{svc: r, bucket: "bucket-one", multipartThreshold: 1, partSize: common.MinPartSize, abortTimeout: time.Millisecond}
+			return s.PutWithMetadata(context.Background(), "big", bytes.NewReader(patterned(common.MinPartSize+1)), nil)
+		},
+		"copy": func() error {
+			f := &selfCopyFake{etag: aws.String(`"read"`), completeErr: boom, abortErr: context.DeadlineExceeded}
+			return f.update()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := run()
+			if !errors.Is(err, boom) || !strings.Contains(err.Error(), "cleanup: abort of the upload timed out") {
+				t.Fatalf("err = %v, want the first error and the text of the abort timeout", err)
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("err = %v wraps context.DeadlineExceeded", err)
+			}
+			if got, want := common.Classify(err), common.Classify(boom); got != want {
+				t.Errorf("Classify = %v, want %v", got, want)
 			}
 		})
 	}

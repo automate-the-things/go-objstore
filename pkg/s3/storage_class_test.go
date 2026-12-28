@@ -409,8 +409,12 @@ func TestS3_Put_AutoMultipart_AbortIsBounded(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Errorf("Put returned after %v, want about the 20ms abort bound", elapsed)
 	}
-	if !errors.Is(err, boom) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("err = %v, want the part failure joined with the abort's deadline", err)
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "cleanup: abort of the upload timed out") {
+		t.Errorf("err = %v, want the part failure and the text of the abort timeout", err)
+	}
+	// The part failure has no class, and the cleanup must not give it one.
+	if errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v is classified as a deadline that ran out", err)
 	}
 	if r.aborts != 1 {
 		t.Errorf("aborts = %d, want 1", r.aborts)
