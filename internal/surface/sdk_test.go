@@ -608,6 +608,20 @@ func TestRustAsyncTrait(t *testing.T) {
 	}
 }
 
+// TestRustConditionalAttributes reads an item with conditional attributes that
+// leave its API as it is.
+func TestRustConditionalAttributes(t *testing.T) {
+	const source = "#![cfg_attr(docsrs, feature(doc_cfg))]\n" +
+		"#[cfg_attr(all(unix, docsrs), doc = \"a, b\", doc(cfg(unix)), allow(dead_code),)]\npub struct A;\n"
+	lines, err := SDKAPI(fstest.MapFS{sdkEntry["rust"]: {Data: []byte(source)}}, "rust")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(lines, "A struct") {
+		t.Errorf("the lines are %q", lines)
+	}
+}
+
 // TestTypeScriptLocalExports refuses a changed declaration that a module
 // exports by a list of names.
 func TestTypeScriptLocalExports(t *testing.T) {
@@ -684,6 +698,11 @@ func TestSDKUnreadable(t *testing.T) {
 		{"rust", "make_client!(A);\n", "unknown form"},
 		{"rust", "#[cfg(feature = \"x\")]\npub fn a() {}\n", "a condition"},
 		{"rust", "#[cfg_attr(x, async_trait(?Send))]\npub trait A {}\n", "a condition"},
+		{"rust", "#[cfg_attr(windows, non_exhaustive)]\npub enum A { B }\n", "a condition"},
+		{"rust", "#[cfg_attr(windows, doc = \"x\", derive(Clone))]\npub struct A;\n", "a condition"},
+		{"rust", "#[cfg_attr(all(unix, windows), cfg(test))]\npub struct A;\n", "a condition"},
+		{"rust", "#[cfg_attr(unix, cfg_attr(windows, non_exhaustive))]\npub struct A;\n", "a condition"},
+		{"rust", "pub enum A { #[cfg_attr(windows, non_exhaustive)] B { c: u8 } }\n", "a condition"},
 		{"rust", "mod a { pub struct B; }\npub use a::B;\n", "not public"},
 		{"rust", "pub mod a;\n", "src/a.rs"},
 		{"rust", "pub fn a() {\n", "has no end"},
