@@ -92,6 +92,11 @@ func OpenAPIGuard(root string) (Guard, error) {
 // to need credentials loses that line. The schemes that the requirements name
 // have a line each.
 //
+// The enum of a request has a line for each value, "accepts", so a further value
+// is an addition and a lost one is not. The enum of a response is one line,
+// because a client can fail on a value that it does not know. A schema that both
+// use is listed at both places, so the line of the response decides.
+//
 // A default has its own line, in JSON. It says what the server does for a client
 // that leaves the value out, so a changed or a removed default is incompatible.
 // A default where there was none is an addition: the document did not say before
@@ -355,8 +360,9 @@ func (r *openAPIReader) reference(at string, schema openAPIObject) (name string,
 	return name, target, true
 }
 
-// describe writes what limits the values of a schema.
-func (r *openAPIReader) describe(at string, schema openAPIObject) string {
+// describe writes what limits the values of a schema. In a request it says only
+// that an enum does: addValues has a line for each value.
+func (r *openAPIReader) describe(at string, schema openAPIObject, request bool) string {
 	kind := r.text(at, schema["type"])
 	if kind == "" {
 		kind = "any"
@@ -368,7 +374,10 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 		kind += ":" + format
 	}
 	if node, ok := schema["enum"]; ok {
-		kind += " enum=" + r.enum(at, node)
+		kind += " enum"
+		if !request {
+			kind += "=[" + strings.Join(r.enum(at, node), ",") + "]"
+		}
 	}
 	for _, limit := range []string{"maximum", "minimum"} {
 		if node, ok := schema[limit]; ok {
@@ -378,9 +387,18 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 	return kind
 }
 
-// enum writes the values of an enum as a sorted JSON array, which tells a value
+// addValues adds a line for each value that the enum of a request accepts.
+func (r *openAPIReader) addValues(at string, schema openAPIObject) {
+	if node, ok := schema["enum"]; ok {
+		for _, value := range r.enum(at, node) {
+			r.add(at, "accepts", value)
+		}
+	}
+}
+
+// enum returns the values of an enum, sorted and in JSON, which tells a value
 // with a separator in it from two values, and the text "1" from the number 1.
-func (r *openAPIReader) enum(at string, node yaml.Node) string {
+func (r *openAPIReader) enum(at string, node yaml.Node) []string {
 	var values []any
 	r.decode(at, node, &values)
 	texts := make([]string, 0, len(values))
@@ -388,7 +406,7 @@ func (r *openAPIReader) enum(at string, node yaml.Node) string {
 		texts = append(texts, r.json(at, "an enum", value))
 	}
 	slices.Sort(texts)
-	return "[" + strings.Join(texts, ",") + "]"
+	return texts
 }
 
 // json writes a value of the document, which is part of what.
@@ -448,12 +466,15 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 		r.walk(symbol, kind, target, request, append(slices.Clone(seen), name))
 		return
 	}
-	detail := r.describe(symbol, schema)
+	detail := r.describe(symbol, schema, request)
 	extra, hasExtra := schema["additionalProperties"]
 	if hasExtra {
 		detail += r.extraLimit(symbol, extra, request)
 	}
 	r.add(symbol, kind, detail)
+	if request {
+		r.addValues(symbol, schema)
+	}
 	r.addDefault(symbol, schema)
 	if items, ok := schema["items"]; ok {
 		r.walk(symbol+".[]", "items", items, request, seen)
