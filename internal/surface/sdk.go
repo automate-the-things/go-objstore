@@ -2261,12 +2261,7 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
-	prefix := ""
-	for _, m := range []string{keywordProtected, keywordStatic, keywordAbstract, keywordReadonly} {
-		if modifiers[m] {
-			prefix += m + "-"
-		}
-	}
+	prefix := typescriptPrefix(modifiers)
 	private := modifiers[keywordPrivate] || r.accept("#")
 	var lines []sdkLine
 	if inInterface && r.peek() == "[" {
@@ -2313,6 +2308,18 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	return lines
 }
 
+// typescriptPrefix returns the modifiers that a caller or a subclass depends
+// on, as the start of the kind of a member.
+func typescriptPrefix(modifiers map[string]bool) string {
+	prefix := ""
+	for _, m := range []string{keywordProtected, keywordStatic, keywordAbstract, keywordReadonly} {
+		if modifiers[m] {
+			prefix += m + "-"
+		}
+	}
+	return prefix
+}
+
 func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []sdkLine {
 	generics := ""
 	if r.peek() == "<" {
@@ -2330,22 +2337,19 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 	}
 	lines := []sdkLine{{suffix, kind, strings.TrimSpace(generics + " " + result)}}
 	for i, param := range parameters {
-		property := false
-		for constructor && slices.Contains([]string{keywordPublic, keywordReadonly, keywordPrivate, keywordProtected}, param.peek()) {
-			property = property || param.peek() == keywordPublic || param.peek() == keywordReadonly
-			if m := param.next(); m == keywordPrivate || m == keywordProtected {
-				property = false
-				param.accept(keywordReadonly)
-			}
+		// A modifier makes the parameter of a constructor a field as well.
+		modifiers := map[string]bool{}
+		for constructor && slices.Contains([]string{keywordPublic, keywordReadonly, keywordPrivate, keywordProtected, "override"}, param.peek()) {
+			modifiers[param.next()] = true
 		}
 		rest := param.accept("...")
 		name := param.name("a parameter")
-		optional := param.accept("?") || rest
+		undefined := param.accept("?")
 		typ := ""
 		if param.accept(":") {
 			typ = typeText(param.until(true, "="))
 		}
-		optional = param.accept("=") || optional
+		optional := param.accept("=") || undefined || rest
 		if !optional {
 			param.end("a parameter")
 		}
@@ -2354,8 +2358,11 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 			detail = "..." + detail
 		}
 		lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), requiredIf(!optional, "parameter"), detail})
-		if property {
-			lines = append(lines, sdkLine{"." + name, "field", typ})
+		if len(modifiers) > 0 && !modifiers[keywordPrivate] {
+			if undefined {
+				typ = strings.TrimSpace("optional " + typ)
+			}
+			lines = append(lines, sdkLine{"." + name, typescriptPrefix(modifiers) + "field", typ})
 		}
 	}
 	return lines
