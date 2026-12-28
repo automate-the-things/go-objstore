@@ -732,6 +732,11 @@ func TestCSharpDefaults(t *testing.T) {
 		{"constant", "public const int B = 1;", "public const int B = -2;", "A.B value 1"},
 		{"default without its type", "public void F(T b = default(T)) { }", "public void F(T b = default) { }\npublic int C;", ""},
 		{"parameter that gets a default", "public void F(int b) { }", "public void F(int b = 1) { }", ""},
+		{"first value", "public int B { get; set; } = 3;", "public int B { get; set; } = 4;", "A.B default 3"},
+		{"first value of a field", "public static readonly E B = E.X;", "public static readonly E B = E.Y;", "A.B default E.X"},
+		{"first value that is taken away", "public int B { get; set; } = 3;", "public int B { get; set; }", "A.B default 3"},
+		{"first value that is made", "public T B { get; } = new() { C = 1 };", "public T B { get; } = new() { C = 2 };", "A.B default new(){C = 1}"},
+		{"first value of a private property", "", "private int B { get; set; } = C; private const int C = 1; public int D;", ""},
 		{"private method", "", "private void F(int b = C) { } private const int C = 1; public int D;", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -743,14 +748,14 @@ func TestCSharpDefaults(t *testing.T) {
 			wantRead(t, source("public void F(int b = "+value+") { }"), "csharp", "a default", "")
 		})
 	}
+	for _, member := range []string{"public int B { get; } = C;", "public int B = C.D;"} {
+		t.Run(member, func(t *testing.T) { wantRead(t, source(member), "csharp", "a default", "") })
+	}
 	t.Run("attribute", func(t *testing.T) {
 		wantRead(t, source("public void F([Optional, DefaultParameterValue(1)] int b) { }"), "csharp", "a default", "")
 	})
 }
 
-// wantChange compares the API of two sources of an SDK. The guard has to
-// refuse the change with the line incompatible, or to take it as an addition
-// when that is empty.
 // TestCSharpJSONNames checks that the guard refuses a change of the names that
 // the types of the SDK have in JSON.
 func TestCSharpJSONNames(t *testing.T) {
@@ -791,6 +796,9 @@ func TestCSharpJSONNames(t *testing.T) {
 	}
 }
 
+// wantChange compares the API of two sources of an SDK. The guard has to
+// refuse the change with the line incompatible, or to take it as an addition
+// when that is empty.
 func wantChange(t *testing.T, sdk string, old, changed fstest.MapFS, incompatible string) {
 	t.Helper()
 	before, err := SDKAPI(old, sdk)

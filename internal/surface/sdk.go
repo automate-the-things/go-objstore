@@ -2751,7 +2751,7 @@ func (c *rustCrate) function(r *sdkReader, kind string) []sdkLine {
 func typescriptAPI(fsys fs.FS) []string {
 	p := &typescriptPackage{fsys: fsys, modules: map[string]map[string][]sdkLine{}}
 	var out []string
-	packageName, entries := typescriptEntries(fsys)
+	packageName, format, entries := typescriptEntries(fsys)
 	index := entries["types"]
 	exports := p.module(index)
 	for name, lines := range exports {
@@ -2761,6 +2761,9 @@ func typescriptAPI(fsys fs.FS) []string {
 			}
 			if l.kind == kindConstant && l.detail == "" {
 				sdkFail(index, 0, "the constant %s has no type", name)
+			}
+			if l.kind == kindDefault && typescriptNamed(l.detail) {
+				sdkFail(index, 0, "the guard cannot tell the value of the default %s of %s%s", l.detail, name, l.suffix)
 			}
 			if strings.HasSuffix(l.kind, keywordClass) || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
@@ -2786,7 +2789,54 @@ func typescriptAPI(fsys fs.FS) []string {
 	if len(out) == 0 { // a package alone is no API
 		return nil
 	}
-	return append(out, "package name "+packageName)
+	if format == typescriptModule {
+		typescriptResolves(fsys)
+	}
+	return append(out, "package name "+packageName, "package types-format "+format)
+}
+
+// typescriptModule is the directory of the build for import. A compiler takes
+// the declarations in it as ES modules, those in the other one as CommonJS.
+const typescriptModule = "esm"
+
+// typescriptResolves refuses declarations for ES modules whose imports a
+// compiler does not find. In an ES module the path of a file needs its
+// extension, and the build adds it to the code but not to the declarations.
+func typescriptResolves(fsys fs.FS) {
+	for _, file := range sdkFiles(fsys, "src", ".ts") {
+		for r := newReader(fsys, file, typescript); !r.done(); {
+			if word := r.next(); word != "from" && word != "import" {
+				continue
+			}
+			r.accept("(")
+			if r.done() || !r.tokens[0].quoted {
+				continue
+			}
+			line := r.tokens[0].line
+			module := strings.Trim(r.next(), "'\"`")
+			if strings.HasPrefix(module, ".") && !strings.HasSuffix(module, ".js") {
+				sdkFail(file, line, "the types are those of the build for import, where a compiler does not find %q without its extension", module)
+			}
+		}
+	}
+}
+
+// kindDefault is the kind of the value that a parameter has without an argument.
+const kindDefault = "default"
+
+var (
+	typescriptText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
+	typescriptWord = regexp.MustCompile(`[\w$]+\s*:?`)
+)
+
+// typescriptNamed reports whether a default takes its value from a name, or
+// from a template, which can hold one.
+func typescriptNamed(value string) bool {
+	value = typescriptText.ReplaceAllString(value, "0")
+	return strings.Contains(value, "`") || slices.ContainsFunc(typescriptWord.FindAllString(value, -1), func(word string) bool {
+		return !strings.HasSuffix(word, ":") && (word[0] < '0' || word[0] > '9') &&
+			!slices.Contains([]string{"null", "undefined", "true", "false"}, strings.TrimSpace(word))
+	})
 }
 
 // typescriptImplements refuses an entry point whose code lacks a part of what
@@ -2849,8 +2899,9 @@ var typescriptPackageName = regexp.MustCompile(`^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[
 // imports the package, and the module in src behind each entry point that it
 // publishes: for the compiler, for import and for require. A tool that does not
 // know the field exports reads an older field instead, which must lead to the
-// same module.
-func typescriptEntries(fsys fs.FS) (name string, entries map[string]string) {
+// same module. format is the directory of the build that the types come from,
+// which decides the kind of module that they describe.
+func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]string) {
 	fail := func(format string, args ...any) { sdkFail(typescriptManifest, 0, format, args...) }
 	var manifest struct {
 		Name, Main, Module, Types       string
@@ -2901,7 +2952,7 @@ func typescriptEntries(fsys fs.FS) (name string, entries map[string]string) {
 			fail("the field %s leads to %s, but the entry point %s to %s", e.oldName, old, e.name, entries[e.name])
 		}
 	}
-	return manifest.Name, entries
+	return manifest.Name, typescriptBuilt.FindStringSubmatch(exports.Root.Types)[1], entries
 }
 
 var typescriptName = regexp.MustCompile(`[\w$]+`)
@@ -3029,7 +3080,7 @@ func (r *sdkReader) imports(names map[string]typescriptImport) {
 
 // typescriptFile returns the file of a module by its path from another file.
 func typescriptFile(from, module string) string {
-	return path.Join(path.Dir(from), module) + ".ts"
+	return path.Join(path.Dir(from), strings.TrimSuffix(module, ".js")) + ".ts"
 }
 
 // from reads the module that the rest of an export statement names.
@@ -3230,7 +3281,8 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 		if param.accept(":") {
 			typ = typeText(param.until(true, "="))
 		}
-		optional := param.accept("=") || undefined || rest
+		value := param.accept("=")
+		optional := value || undefined || rest
 		if !optional {
 			param.end("a parameter")
 		}
@@ -3239,6 +3291,9 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 			detail = "..." + detail
 		}
 		lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), requiredIf(!optional, "parameter"), detail})
+		if value {
+			lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), kindDefault, typeText(param.tokens)})
+		}
 		if len(modifiers) > 0 && !modifiers[keywordPrivate] {
 			if undefined {
 				typ = strings.TrimSpace("optional " + typ)
@@ -3813,8 +3868,9 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			in.skip()
 		}
 		if r.accept("=") {
-			r.until(false, ";")
+			value := r.inside(r.until(false, ";"))
 			r.expect(";", "a property")
+			c.initial(public, symbol, value)
 		}
 	default:
 		value := r.inside(r.until(false, ";"))
@@ -3823,6 +3879,8 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 		if public && modifiers[keywordConst] {
 			value.expect("=", "a constant")
 			c.add(true, symbol, "value", c.constant(value))
+		} else if value.accept("=") {
+			c.initial(public, symbol, value)
 		}
 	}
 	c.json(symbol, attributes)
@@ -3833,6 +3891,27 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	if public && open && !modifiers["sealed"] {
 		c.open[symbol] = owner
 	}
+}
+
+// initial records the value that a property or a field has before a caller sets
+// it. A name in place of a value has to be a public value of the SDK, because
+// the baseline would not show a change of any other.
+func (c *csharpReader) initial(public bool, symbol string, r *sdkReader) {
+	if !public {
+		return
+	}
+	if r.done() {
+		r.fail("a first value")
+	}
+	name := !slices.Contains([]string{"string", "default", "null", "true", "false"}, r.peek())
+	for i, t := range r.tokens {
+		first, _ := utf8.DecodeRuneInString(t.text)
+		name = name && !t.quoted && (i%2 == 1 && t.text == "." || i%2 == 0 && (first == '_' || unicode.IsLetter(first)))
+	}
+	if name {
+		c.named = append(c.named, r)
+	}
+	c.add(true, symbol, "default", typeText(r.tokens))
 }
 
 // constant writes a value that the compiler copies into the code of a caller,
