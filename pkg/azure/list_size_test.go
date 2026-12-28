@@ -50,7 +50,7 @@ func TestAzure_ListWithOptions_Size(t *testing.T) {
 		"accountName":   "account",
 		"containerName": "container",
 		"endpoint":      srv.URL,
-	}, common.Credentials{Secret: credHandle(t, "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=")})
+	}, common.Credentials{Secret: credHandle(t, RandomAccountKey(t))})
 	if err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
