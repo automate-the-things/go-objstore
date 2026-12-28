@@ -45,6 +45,94 @@ func TestPythonStubNames(t *testing.T) {
 	}
 }
 
+// TestPythonStubEntryPoints changes what a program imports from the generated
+// Python code to call the RPCs without a stub and to serve them.
+func TestPythonStubEntryPoints(t *testing.T) {
+	const file = "objstore/proto/objstore_pb2_grpc.py"
+	const register = "add_ObjectStoreServicer_to_server"
+	const put = "proto.objstore.v1.ObjectStore.Put "
+	for _, tc := range []struct{ name, old, text, refused string }{
+		{"renamed client", "class ObjectStore(object)", "class Store(object)", "objstore_pb2_grpc.ObjectStore class"},
+		{"renamed servicer", "class ObjectStoreServicer(object)", "class Servicer(object)", "objstore_pb2_grpc.ObjectStoreServicer class"},
+		{"renamed registration", "def " + register, "def register", "objstore_pb2_grpc." + register + " function"},
+		{"renamed servicer method", "def Put(self, request, context)", "def Upload(self, request, context)", "objstore_pb2_grpc.ObjectStoreServicer.Put method"},
+		{"swapped servicer parameters", "def Put(self, request, context)", "def Put(self, context, request)", "objstore_pb2_grpc.ObjectStoreServicer.Put.1 required-parameter request"},
+		{"swapped registration parameters", "(servicer, server)", "(server, servicer)", "objstore_pb2_grpc." + register + ".1 required-parameter servicer"},
+		{"removed client parameter", "            timeout=None,\n", "", "objstore_pb2_grpc.ObjectStore.Put.9 parameter timeout"},
+		{"client parameter without a default", "            options=(),\n", "            options,\n", "objstore_pb2_grpc.ObjectStore.Put.3 parameter options"},
+		{"stub without a channel", "def __init__(self, channel)", "def __init__(self, channel, name)", "objstore_pb2_grpc.ObjectStoreStub.__init__.2 required-parameter name"},
+		{
+			"client method of another RPC", "'/objstore.v1.ObjectStore/Put',\n            objstore", "'/objstore.v1.ObjectStore/Get',\n            objstore",
+			put + "rpc unary_unary PutRequest PutResponse as objstore_pb2_grpc.ObjectStore.Put",
+		},
+		{
+			"handler of another method", "servicer.Put,", "servicer.Upload,",
+			put + "handler unary_unary PutRequest PutResponse as objstore_pb2_grpc." + register + ".Put",
+		},
+		{
+			"handler of another RPC", "'Put': grpc.", "'Upload': grpc.",
+			put + "handler unary_unary PutRequest PutResponse as objstore_pb2_grpc." + register + ".Put",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "python", file, tc.old, tc.text), "python")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile("python"), lines).Run("../..", false)
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, tc.refused)
+		})
+	}
+}
+
+// TestPythonStubModule gives the module of the messages another name.
+func TestPythonStubModule(t *testing.T) {
+	const file = "objstore/proto/objstore_pb2.py"
+	source := sdkWith(t, "python", file, "", "")
+	source["objstore/proto/store_pb2.py"] = source[file]
+	delete(source, file)
+	lines, err := SDKAPI(source, "python")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = LineGuard("API", SDKFile("python"), lines).Run("../..", false)
+	wantErr(t, err, errIncompatible.Error())
+	wantErr(t, err, "objstore_pb2 module")
+}
+
+// TestPythonStubUnreadable gives the reader calls and handlers that it cannot
+// bind to an RPC.
+func TestPythonStubUnreadable(t *testing.T) {
+	const handler = `def add(servicer, server):
+    rpc_method_handlers = {
+            'Put': grpc.unary_unary_rpc_method_handler(
+                    servicer.Put,
+                    request_deserializer=a__pb2.R.FromString,
+                    response_serializer=a__pb2.R.SerializeToString,
+            ),
+    }
+`
+	for _, tc := range []struct{ name, source, want string }{
+		{"handler of an unknown form", "def add(servicer, server):\n    h = grpc.unary_unary_rpc_method_handler(servicer.Put)\n", "a form the reader does not know"},
+		{"handler without a service", handler, "has no service"},
+		{"call of an unknown form", "class S(object):\n    def Put(request):\n        return grpc.experimental.unary_unary(request)\n", "a form the reader does not know"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{
+				sdkEntry["python"]:             {Data: []byte("def a():\n    pass\n")},
+				"objstore/proto/a_pb2_grpc.py": {Data: []byte(tc.source)},
+			}, "python")
+			if err == nil {
+				t.Fatalf("it is read as %q", lines)
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, tc.want)
+		})
+	}
+}
+
 // TestPythonStubOutsideClass gives the reader a call that no class holds, so
 // it cannot tell which name a caller uses.
 func TestPythonStubOutsideClass(t *testing.T) {

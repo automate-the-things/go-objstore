@@ -810,6 +810,455 @@ models.TriggerReplicationResponse.model_config required-configuration ConfigDict
 models.TriggerReplicationResponse.result default None
 models.TriggerReplicationResponse.result field Optional[SyncResult]
 models.TriggerReplicationResponse.success required-field bool
+objstore_pb2 module
+objstore_pb2_grpc.ObjectStore class
+objstore_pb2_grpc.ObjectStore extends object
+objstore_pb2_grpc.ObjectStore.AddPolicy static-method
+objstore_pb2_grpc.ObjectStore.AddPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.AddPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.AddPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.AddPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.AddPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.AddPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.AddPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.AddPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.AddPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.AddPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.AddPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.AddPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy static-method
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.ApplyPolicies static-method
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.10 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.3 default ()
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.3 parameter options
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.4 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.5 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.6 default False
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.7 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.7 parameter compression
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.8 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.9 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Archive static-method
+objstore_pb2_grpc.ObjectStore.Archive.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Archive.10 default None
+objstore_pb2_grpc.ObjectStore.Archive.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Archive.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Archive.3 default ()
+objstore_pb2_grpc.ObjectStore.Archive.3 parameter options
+objstore_pb2_grpc.ObjectStore.Archive.4 default None
+objstore_pb2_grpc.ObjectStore.Archive.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Archive.5 default None
+objstore_pb2_grpc.ObjectStore.Archive.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Archive.6 default False
+objstore_pb2_grpc.ObjectStore.Archive.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Archive.7 default None
+objstore_pb2_grpc.ObjectStore.Archive.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Archive.8 default None
+objstore_pb2_grpc.ObjectStore.Archive.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Archive.9 default None
+objstore_pb2_grpc.ObjectStore.Archive.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Delete static-method
+objstore_pb2_grpc.ObjectStore.Delete.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Delete.10 default None
+objstore_pb2_grpc.ObjectStore.Delete.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Delete.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Delete.3 default ()
+objstore_pb2_grpc.ObjectStore.Delete.3 parameter options
+objstore_pb2_grpc.ObjectStore.Delete.4 default None
+objstore_pb2_grpc.ObjectStore.Delete.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Delete.5 default None
+objstore_pb2_grpc.ObjectStore.Delete.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Delete.6 default False
+objstore_pb2_grpc.ObjectStore.Delete.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Delete.7 default None
+objstore_pb2_grpc.ObjectStore.Delete.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Delete.8 default None
+objstore_pb2_grpc.ObjectStore.Delete.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Delete.9 default None
+objstore_pb2_grpc.ObjectStore.Delete.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Exists static-method
+objstore_pb2_grpc.ObjectStore.Exists.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Exists.10 default None
+objstore_pb2_grpc.ObjectStore.Exists.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Exists.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Exists.3 default ()
+objstore_pb2_grpc.ObjectStore.Exists.3 parameter options
+objstore_pb2_grpc.ObjectStore.Exists.4 default None
+objstore_pb2_grpc.ObjectStore.Exists.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Exists.5 default None
+objstore_pb2_grpc.ObjectStore.Exists.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Exists.6 default False
+objstore_pb2_grpc.ObjectStore.Exists.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Exists.7 default None
+objstore_pb2_grpc.ObjectStore.Exists.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Exists.8 default None
+objstore_pb2_grpc.ObjectStore.Exists.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Exists.9 default None
+objstore_pb2_grpc.ObjectStore.Exists.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Get static-method
+objstore_pb2_grpc.ObjectStore.Get.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Get.10 default None
+objstore_pb2_grpc.ObjectStore.Get.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Get.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Get.3 default ()
+objstore_pb2_grpc.ObjectStore.Get.3 parameter options
+objstore_pb2_grpc.ObjectStore.Get.4 default None
+objstore_pb2_grpc.ObjectStore.Get.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Get.5 default None
+objstore_pb2_grpc.ObjectStore.Get.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Get.6 default False
+objstore_pb2_grpc.ObjectStore.Get.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Get.7 default None
+objstore_pb2_grpc.ObjectStore.Get.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Get.8 default None
+objstore_pb2_grpc.ObjectStore.Get.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Get.9 default None
+objstore_pb2_grpc.ObjectStore.Get.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetMetadata static-method
+objstore_pb2_grpc.ObjectStore.GetMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetMetadata.10 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetMetadata.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetMetadata.3 default ()
+objstore_pb2_grpc.ObjectStore.GetMetadata.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetMetadata.4 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetMetadata.5 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetMetadata.6 default False
+objstore_pb2_grpc.ObjectStore.GetMetadata.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetMetadata.7 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetMetadata.8 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetMetadata.9 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetPolicies static-method
+objstore_pb2_grpc.ObjectStore.GetPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetPolicies.10 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetPolicies.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetPolicies.3 default ()
+objstore_pb2_grpc.ObjectStore.GetPolicies.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetPolicies.4 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetPolicies.5 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetPolicies.6 default False
+objstore_pb2_grpc.ObjectStore.GetPolicies.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetPolicies.7 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetPolicies.8 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetPolicies.9 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies static-method
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.10 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.3 default ()
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.4 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.5 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.6 default False
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.7 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.8 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.9 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy static-method
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus static-method
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.10 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.3 default ()
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.4 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.5 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.6 default False
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.7 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.8 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.9 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Health static-method
+objstore_pb2_grpc.ObjectStore.Health.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Health.10 default None
+objstore_pb2_grpc.ObjectStore.Health.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Health.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Health.3 default ()
+objstore_pb2_grpc.ObjectStore.Health.3 parameter options
+objstore_pb2_grpc.ObjectStore.Health.4 default None
+objstore_pb2_grpc.ObjectStore.Health.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Health.5 default None
+objstore_pb2_grpc.ObjectStore.Health.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Health.6 default False
+objstore_pb2_grpc.ObjectStore.Health.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Health.7 default None
+objstore_pb2_grpc.ObjectStore.Health.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Health.8 default None
+objstore_pb2_grpc.ObjectStore.Health.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Health.9 default None
+objstore_pb2_grpc.ObjectStore.Health.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.List static-method
+objstore_pb2_grpc.ObjectStore.List.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.List.10 default None
+objstore_pb2_grpc.ObjectStore.List.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.List.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.List.3 default ()
+objstore_pb2_grpc.ObjectStore.List.3 parameter options
+objstore_pb2_grpc.ObjectStore.List.4 default None
+objstore_pb2_grpc.ObjectStore.List.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.List.5 default None
+objstore_pb2_grpc.ObjectStore.List.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.List.6 default False
+objstore_pb2_grpc.ObjectStore.List.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.List.7 default None
+objstore_pb2_grpc.ObjectStore.List.7 parameter compression
+objstore_pb2_grpc.ObjectStore.List.8 default None
+objstore_pb2_grpc.ObjectStore.List.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.List.9 default None
+objstore_pb2_grpc.ObjectStore.List.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Put static-method
+objstore_pb2_grpc.ObjectStore.Put.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Put.10 default None
+objstore_pb2_grpc.ObjectStore.Put.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Put.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Put.3 default ()
+objstore_pb2_grpc.ObjectStore.Put.3 parameter options
+objstore_pb2_grpc.ObjectStore.Put.4 default None
+objstore_pb2_grpc.ObjectStore.Put.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Put.5 default None
+objstore_pb2_grpc.ObjectStore.Put.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Put.6 default False
+objstore_pb2_grpc.ObjectStore.Put.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Put.7 default None
+objstore_pb2_grpc.ObjectStore.Put.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Put.8 default None
+objstore_pb2_grpc.ObjectStore.Put.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Put.9 default None
+objstore_pb2_grpc.ObjectStore.Put.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.RemovePolicy static-method
+objstore_pb2_grpc.ObjectStore.RemovePolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.RemovePolicy.10 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.RemovePolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.RemovePolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.RemovePolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.RemovePolicy.4 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.RemovePolicy.5 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.RemovePolicy.6 default False
+objstore_pb2_grpc.ObjectStore.RemovePolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.RemovePolicy.7 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.RemovePolicy.8 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.RemovePolicy.9 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy static-method
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.TriggerReplication static-method
+objstore_pb2_grpc.ObjectStore.TriggerReplication.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.TriggerReplication.10 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.TriggerReplication.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.TriggerReplication.3 default ()
+objstore_pb2_grpc.ObjectStore.TriggerReplication.3 parameter options
+objstore_pb2_grpc.ObjectStore.TriggerReplication.4 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.TriggerReplication.5 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.TriggerReplication.6 default False
+objstore_pb2_grpc.ObjectStore.TriggerReplication.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.TriggerReplication.7 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.7 parameter compression
+objstore_pb2_grpc.ObjectStore.TriggerReplication.8 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.TriggerReplication.9 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.UpdateMetadata static-method
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.10 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.3 default ()
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.3 parameter options
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.4 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.5 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.6 default False
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.7 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.7 parameter compression
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.8 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.9 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.9 parameter timeout
+objstore_pb2_grpc.ObjectStoreServicer class
+objstore_pb2_grpc.ObjectStoreServicer extends object
+objstore_pb2_grpc.ObjectStoreServicer.AddPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.AddPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.AddPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.AddReplicationPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.AddReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.AddReplicationPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.ApplyPolicies method
+objstore_pb2_grpc.ObjectStoreServicer.ApplyPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.ApplyPolicies.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Archive method
+objstore_pb2_grpc.ObjectStoreServicer.Archive.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Archive.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Delete method
+objstore_pb2_grpc.ObjectStoreServicer.Delete.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Delete.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Exists method
+objstore_pb2_grpc.ObjectStoreServicer.Exists.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Exists.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Get method
+objstore_pb2_grpc.ObjectStoreServicer.Get.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Get.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetMetadata method
+objstore_pb2_grpc.ObjectStoreServicer.GetMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetMetadata.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetPolicies method
+objstore_pb2_grpc.ObjectStoreServicer.GetPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetPolicies.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicies method
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicies.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationStatus method
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationStatus.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationStatus.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Health method
+objstore_pb2_grpc.ObjectStoreServicer.Health.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Health.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.List method
+objstore_pb2_grpc.ObjectStoreServicer.List.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.List.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Put method
+objstore_pb2_grpc.ObjectStoreServicer.Put.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Put.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.RemovePolicy method
+objstore_pb2_grpc.ObjectStoreServicer.RemovePolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.RemovePolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.RemoveReplicationPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.RemoveReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.RemoveReplicationPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.TriggerReplication method
+objstore_pb2_grpc.ObjectStoreServicer.TriggerReplication.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.TriggerReplication.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.UpdateMetadata method
+objstore_pb2_grpc.ObjectStoreServicer.UpdateMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.UpdateMetadata.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreStub class
+objstore_pb2_grpc.ObjectStoreStub extends object
+objstore_pb2_grpc.ObjectStoreStub.AddPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.AddReplicationPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.ApplyPolicies attribute
+objstore_pb2_grpc.ObjectStoreStub.Archive attribute
+objstore_pb2_grpc.ObjectStoreStub.Delete attribute
+objstore_pb2_grpc.ObjectStoreStub.Exists attribute
+objstore_pb2_grpc.ObjectStoreStub.Get attribute
+objstore_pb2_grpc.ObjectStoreStub.GetMetadata attribute
+objstore_pb2_grpc.ObjectStoreStub.GetPolicies attribute
+objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicies attribute
+objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.GetReplicationStatus attribute
+objstore_pb2_grpc.ObjectStoreStub.Health attribute
+objstore_pb2_grpc.ObjectStoreStub.List attribute
+objstore_pb2_grpc.ObjectStoreStub.Put attribute
+objstore_pb2_grpc.ObjectStoreStub.RemovePolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.RemoveReplicationPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.TriggerReplication attribute
+objstore_pb2_grpc.ObjectStoreStub.UpdateMetadata attribute
+objstore_pb2_grpc.ObjectStoreStub.__init__ method
+objstore_pb2_grpc.ObjectStoreStub.__init__.1 required-parameter channel
+objstore_pb2_grpc.add_ObjectStoreServicer_to_server function
+objstore_pb2_grpc.add_ObjectStoreServicer_to_server.1 required-parameter servicer
+objstore_pb2_grpc.add_ObjectStoreServicer_to_server.2 required-parameter server
 proto.objstore.v1.AddPolicyRequest message
 proto.objstore.v1.AddPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.LifecyclePolicy
 proto.objstore.v1.AddPolicyResponse message
@@ -926,24 +1375,62 @@ proto.objstore.v1.MetadataResponse.success field 2 TYPE_BOOL LABEL_OPTIONAL
 proto.objstore.v1.ObjectInfo message
 proto.objstore.v1.ObjectInfo.key field 1 TYPE_STRING LABEL_OPTIONAL
 proto.objstore.v1.ObjectInfo.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.ObjectStore.AddPolicy handler unary_unary AddPolicyRequest AddPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.AddPolicy
+proto.objstore.v1.ObjectStore.AddPolicy rpc unary_unary AddPolicyRequest AddPolicyResponse as objstore_pb2_grpc.ObjectStore.AddPolicy
 proto.objstore.v1.ObjectStore.AddPolicy rpc unary_unary AddPolicyRequest AddPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.AddPolicy
+proto.objstore.v1.ObjectStore.AddReplicationPolicy handler unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.AddReplicationPolicy
+proto.objstore.v1.ObjectStore.AddReplicationPolicy rpc unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse as objstore_pb2_grpc.ObjectStore.AddReplicationPolicy
 proto.objstore.v1.ObjectStore.AddReplicationPolicy rpc unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.AddReplicationPolicy
+proto.objstore.v1.ObjectStore.ApplyPolicies handler unary_unary ApplyPoliciesRequest ApplyPoliciesResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.ApplyPolicies
+proto.objstore.v1.ObjectStore.ApplyPolicies rpc unary_unary ApplyPoliciesRequest ApplyPoliciesResponse as objstore_pb2_grpc.ObjectStore.ApplyPolicies
 proto.objstore.v1.ObjectStore.ApplyPolicies rpc unary_unary ApplyPoliciesRequest ApplyPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.ApplyPolicies
+proto.objstore.v1.ObjectStore.Archive handler unary_unary ArchiveRequest ArchiveResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Archive
+proto.objstore.v1.ObjectStore.Archive rpc unary_unary ArchiveRequest ArchiveResponse as objstore_pb2_grpc.ObjectStore.Archive
 proto.objstore.v1.ObjectStore.Archive rpc unary_unary ArchiveRequest ArchiveResponse as objstore_pb2_grpc.ObjectStoreStub.Archive
+proto.objstore.v1.ObjectStore.Delete handler unary_unary DeleteRequest DeleteResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Delete
+proto.objstore.v1.ObjectStore.Delete rpc unary_unary DeleteRequest DeleteResponse as objstore_pb2_grpc.ObjectStore.Delete
 proto.objstore.v1.ObjectStore.Delete rpc unary_unary DeleteRequest DeleteResponse as objstore_pb2_grpc.ObjectStoreStub.Delete
+proto.objstore.v1.ObjectStore.Exists handler unary_unary ExistsRequest ExistsResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Exists
+proto.objstore.v1.ObjectStore.Exists rpc unary_unary ExistsRequest ExistsResponse as objstore_pb2_grpc.ObjectStore.Exists
 proto.objstore.v1.ObjectStore.Exists rpc unary_unary ExistsRequest ExistsResponse as objstore_pb2_grpc.ObjectStoreStub.Exists
+proto.objstore.v1.ObjectStore.Get handler unary_stream GetRequest GetResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Get
+proto.objstore.v1.ObjectStore.Get rpc unary_stream GetRequest GetResponse as objstore_pb2_grpc.ObjectStore.Get
 proto.objstore.v1.ObjectStore.Get rpc unary_stream GetRequest GetResponse as objstore_pb2_grpc.ObjectStoreStub.Get
+proto.objstore.v1.ObjectStore.GetMetadata handler unary_unary GetMetadataRequest MetadataResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetMetadata
+proto.objstore.v1.ObjectStore.GetMetadata rpc unary_unary GetMetadataRequest MetadataResponse as objstore_pb2_grpc.ObjectStore.GetMetadata
 proto.objstore.v1.ObjectStore.GetMetadata rpc unary_unary GetMetadataRequest MetadataResponse as objstore_pb2_grpc.ObjectStoreStub.GetMetadata
+proto.objstore.v1.ObjectStore.GetPolicies handler unary_unary GetPoliciesRequest GetPoliciesResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetPolicies
+proto.objstore.v1.ObjectStore.GetPolicies rpc unary_unary GetPoliciesRequest GetPoliciesResponse as objstore_pb2_grpc.ObjectStore.GetPolicies
 proto.objstore.v1.ObjectStore.GetPolicies rpc unary_unary GetPoliciesRequest GetPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.GetPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicies handler unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetReplicationPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicies rpc unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse as objstore_pb2_grpc.ObjectStore.GetReplicationPolicies
 proto.objstore.v1.ObjectStore.GetReplicationPolicies rpc unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicy handler unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetReplicationPolicy
+proto.objstore.v1.ObjectStore.GetReplicationPolicy rpc unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse as objstore_pb2_grpc.ObjectStore.GetReplicationPolicy
 proto.objstore.v1.ObjectStore.GetReplicationPolicy rpc unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicy
+proto.objstore.v1.ObjectStore.GetReplicationStatus handler unary_unary GetReplicationStatusRequest GetReplicationStatusResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetReplicationStatus
+proto.objstore.v1.ObjectStore.GetReplicationStatus rpc unary_unary GetReplicationStatusRequest GetReplicationStatusResponse as objstore_pb2_grpc.ObjectStore.GetReplicationStatus
 proto.objstore.v1.ObjectStore.GetReplicationStatus rpc unary_unary GetReplicationStatusRequest GetReplicationStatusResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationStatus
+proto.objstore.v1.ObjectStore.Health handler unary_unary HealthRequest HealthResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Health
+proto.objstore.v1.ObjectStore.Health rpc unary_unary HealthRequest HealthResponse as objstore_pb2_grpc.ObjectStore.Health
 proto.objstore.v1.ObjectStore.Health rpc unary_unary HealthRequest HealthResponse as objstore_pb2_grpc.ObjectStoreStub.Health
+proto.objstore.v1.ObjectStore.List handler unary_unary ListRequest ListResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.List
+proto.objstore.v1.ObjectStore.List rpc unary_unary ListRequest ListResponse as objstore_pb2_grpc.ObjectStore.List
 proto.objstore.v1.ObjectStore.List rpc unary_unary ListRequest ListResponse as objstore_pb2_grpc.ObjectStoreStub.List
+proto.objstore.v1.ObjectStore.Put handler unary_unary PutRequest PutResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Put
+proto.objstore.v1.ObjectStore.Put rpc unary_unary PutRequest PutResponse as objstore_pb2_grpc.ObjectStore.Put
 proto.objstore.v1.ObjectStore.Put rpc unary_unary PutRequest PutResponse as objstore_pb2_grpc.ObjectStoreStub.Put
+proto.objstore.v1.ObjectStore.RemovePolicy handler unary_unary RemovePolicyRequest RemovePolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.RemovePolicy
+proto.objstore.v1.ObjectStore.RemovePolicy rpc unary_unary RemovePolicyRequest RemovePolicyResponse as objstore_pb2_grpc.ObjectStore.RemovePolicy
 proto.objstore.v1.ObjectStore.RemovePolicy rpc unary_unary RemovePolicyRequest RemovePolicyResponse as objstore_pb2_grpc.ObjectStoreStub.RemovePolicy
+proto.objstore.v1.ObjectStore.RemoveReplicationPolicy handler unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.RemoveReplicationPolicy
+proto.objstore.v1.ObjectStore.RemoveReplicationPolicy rpc unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse as objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy
 proto.objstore.v1.ObjectStore.RemoveReplicationPolicy rpc unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.RemoveReplicationPolicy
+proto.objstore.v1.ObjectStore.TriggerReplication handler unary_unary TriggerReplicationRequest TriggerReplicationResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.TriggerReplication
+proto.objstore.v1.ObjectStore.TriggerReplication rpc unary_unary TriggerReplicationRequest TriggerReplicationResponse as objstore_pb2_grpc.ObjectStore.TriggerReplication
 proto.objstore.v1.ObjectStore.TriggerReplication rpc unary_unary TriggerReplicationRequest TriggerReplicationResponse as objstore_pb2_grpc.ObjectStoreStub.TriggerReplication
+proto.objstore.v1.ObjectStore.UpdateMetadata handler unary_unary UpdateMetadataRequest UpdateMetadataResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.UpdateMetadata
+proto.objstore.v1.ObjectStore.UpdateMetadata rpc unary_unary UpdateMetadataRequest UpdateMetadataResponse as objstore_pb2_grpc.ObjectStore.UpdateMetadata
 proto.objstore.v1.ObjectStore.UpdateMetadata rpc unary_unary UpdateMetadataRequest UpdateMetadataResponse as objstore_pb2_grpc.ObjectStoreStub.UpdateMetadata
 proto.objstore.v1.PutRequest message
 proto.objstore.v1.PutRequest.data field 2 TYPE_BYTES LABEL_OPTIONAL
