@@ -21,6 +21,7 @@ import (
 // TestOutputGuard changes the output of a command and its fixture together, as
 // a pull request does that writes the fixtures again.
 func TestOutputGuard(t *testing.T) {
+	t.Parallel()
 	const (
 		list  = `{"count": 2, "objects": [{"key": "a", "size": 1}, {"key": "b", "size": 2}]}` + "\n"
 		table = "+--+\n| Key: a |\n| Size: 1 |\n+--+\n"
@@ -48,6 +49,7 @@ func TestOutputGuard(t *testing.T) {
 		{"line added", "o.table", table, "+--+\n| Key: a |\n| ETag: e |\n| Size: 1 |\n+--+\n", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			guard, err := OutputGuard("output", tc.file, []byte(tc.current))
 			if err != nil {
 				t.Fatal(err)

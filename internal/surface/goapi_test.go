@@ -47,6 +47,8 @@ func runGuard(t *testing.T, g Guard, err error) {
 }
 
 // TestGoAPI compares the exported Go API of the tree with the committed list.
+// It uses all processors, and so do TestSDKs and TestSDKChanges: they are not
+// parallel, because next to each other they take longer.
 func TestGoAPI(t *testing.T) {
 	g, err := GoAPIGuard("../..")
 	runGuard(t, g, err)
@@ -285,6 +287,7 @@ func writeFile(t *testing.T, name, text string) {
 // TestGoAPILoad lists small modules, and proves that a tree that does not
 // load is an error and not a shorter list.
 func TestGoAPILoad(t *testing.T) {
+	t.Parallel()
 	const (
 		good  = "package p\n\nimport \"io\"\n\nfunc Copy(r io.Reader) error { _, err := io.ReadAll(r); return err }\n"
 		goMod = "go 1.27.0\n"
@@ -340,6 +343,7 @@ func TestGoAPILoad(t *testing.T) {
 // is an error in a workspace, whose module graph also needs modules that no
 // module of the repository downloads alone.
 func TestGoAPILoadOwnModule(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeModules(t, root,
 		"go 1.27.0\n\nrequire example.com/dep v0.0.0\n\nreplace example.com/dep => ./dep\n",
@@ -363,6 +367,7 @@ func TestGoAPILoadOwnModule(t *testing.T) {
 // TestGoAPIOneTarget changes a declaration in a Windows file alone. The guard
 // must see it and name the target, whatever the machine it runs on.
 func TestGoAPIOneTarget(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	writeModules(t, root, "go 1.27.0\n", "package p\n")
 	writeFile(t, filepath.Join(root, versionFile), "0.1.0-alpha\n")

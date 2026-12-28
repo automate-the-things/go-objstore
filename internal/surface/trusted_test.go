@@ -14,30 +14,115 @@
 package surface
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"testing/fstest"
 )
+
+// fixtureConfig is the git configuration of the repositories that the tests
+// make. Without the last setting each commit starts git two more times.
+const fixtureConfig = `[user]
+	name = t
+	email = t@example.com
+[commit]
+	gpgsign = false
+[core]
+	hooksPath = /dev/null
+[maintenance]
+	auto = false
+`
+
+// builtTree is a tree that treeOnce holds in memory.
+type builtTree struct {
+	once  sync.Once
+	files fstest.MapFS
+}
+
+// builtTrees holds the *builtTree of each name.
+var builtTrees sync.Map
+
+// treeOnce returns a new directory with the tree that build makes. The tests
+// need few different repositories, and git makes each one with several
+// processes, so build runs once for each name and every later call gets a copy.
+func treeOnce(t *testing.T, name string, build func(root string)) string {
+	t.Helper()
+	root := t.TempDir()
+	entry, _ := builtTrees.LoadOrStore(name, new(builtTree))
+	tree := entry.(*builtTree)
+	tree.once.Do(func() {
+		dir := t.TempDir()
+		build(dir)
+		files, err := readTree(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree.files = files
+	})
+	if tree.files == nil {
+		t.Fatalf("the test that built the tree %q failed", name)
+	}
+	if err := os.CopyFS(root, tree.files); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// readTree reads the directories and the regular files of root.
+func readTree(root string) (fstest.MapFS, error) {
+	files, source := fstest.MapFS{}, os.DirFS(root)
+	err := fs.WalkDir(source, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		file := &fstest.MapFile{Mode: info.Mode()}
+		if !d.IsDir() {
+			file.Data, err = fs.ReadFile(source, name)
+		}
+		files[name] = file
+		return err
+	})
+	return files, err
+}
 
 // commitAll commits the whole tree at root, and makes the commit the main
 // branch of origin when main is set.
 func commitAll(t *testing.T, root string, main bool) {
 	t.Helper()
-	commands := [][]string{
-		{"init", "--quiet"},
-		{"add", "--all"},
-		{
-			"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-			"-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "--message=t",
-		},
-	}
+	commitAs(t, root, "t")
 	if main {
-		commands = append(commands, []string{"update-ref", trustedRef, "HEAD"})
+		runGit(t, root, "update-ref", trustedRef, "HEAD")
 	}
-	for _, args := range commands {
-		if _, err := git(root, args...); err != nil {
+}
+
+// commitAs commits the whole tree at root with the message. It makes the
+// repository when there is none.
+func commitAs(t *testing.T, root, message string) {
+	t.Helper()
+	if _, err := os.Lstat(filepath.Join(root, ".git")); os.IsNotExist(err) {
+		empty := treeOnce(t, "empty repository", func(dir string) {
+			runGit(t, dir, "init", "--quiet", "--template=")
+			config := filepath.Join(dir, ".git", "config")
+			writeFile(t, config, readFile(t, config)+fixtureConfig)
+		})
+		if err := os.Rename(filepath.Join(empty, ".git"), filepath.Join(root, ".git")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	runGit(t, root, "add", "--all")
+	runGit(t, root, "commit", "--quiet", "--allow-empty", "--message="+message)
+}
+
+func runGit(t *testing.T, root string, args ...string) {
+	t.Helper()
+	if _, err := git(root, args...); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -61,6 +146,7 @@ func TestTrustedBaseline(t *testing.T) {
 	} {
 		for mode, update := range map[string]bool{"check": false, "update": true} {
 			t.Run(tc.name+", "+mode, func(t *testing.T) {
+				t.Parallel()
 				var trusted []byte
 				if tc.trusted != "" {
 					trusted = []byte(tc.trusted)
@@ -142,6 +228,7 @@ func TestTrustedBaseline(t *testing.T) {
 // version on the main branch, together with a removal in the code and the
 // baseline.
 func TestFrozenMajorIsNotReopened(t *testing.T) {
+	t.Parallel()
 	const run, stop = "m/p.Run func()\n", "m/p.Stop func()\n"
 	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
 	for _, tc := range []struct{ main, proposed, want string }{
@@ -160,6 +247,7 @@ func TestFrozenMajorIsNotReopened(t *testing.T) {
 	} {
 		for mode, update := range map[string]bool{"check": false, "update": true} {
 			t.Run(tc.main+" to "+tc.proposed+", "+mode, func(t *testing.T) {
+				t.Parallel()
 				root := guardTree(t, tc.main, GoAPIFile, []byte(run+stop))
 				writeFile(t, filepath.Join(root, versionFile), tc.proposed+"\n")
 				committed := run + stop
@@ -189,6 +277,7 @@ func TestFrozenMajorIsNotReopened(t *testing.T) {
 // on the main branch and changes nothing else, so that only the step between
 // the two versions can be refused.
 func TestVersionGoesBack(t *testing.T) {
+	t.Parallel()
 	const run = "m/p.Run func()\n"
 	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
 	for _, tc := range []struct {
@@ -215,6 +304,7 @@ func TestVersionGoesBack(t *testing.T) {
 	} {
 		for mode, update := range map[string]bool{"check": false, "update": true} {
 			t.Run(tc.main+" to "+tc.proposed+", "+mode, func(t *testing.T) {
+				t.Parallel()
 				root := guardTree(t, tc.main, GoAPIFile, []byte(run))
 				writeFile(t, filepath.Join(root, versionFile), tc.proposed+"\n")
 				err := guard.Run(root, update)
@@ -230,6 +320,7 @@ func TestVersionGoesBack(t *testing.T) {
 }
 
 func TestReleasedMajorStaysClosed(t *testing.T) {
+	t.Parallel()
 	const run, stop = "m/p.Run func()\n", "m/p.Stop func()\n"
 	guard := LineGuard("exported Go API", GoAPIFile, []string{"m/p.Run func()"})
 	root := guardTree(t, "1.0.0", GoAPIFile, []byte(run+stop))
