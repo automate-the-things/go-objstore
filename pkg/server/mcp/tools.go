@@ -25,7 +25,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -585,7 +585,7 @@ func (e *ToolExecutor) executeExists(ctx context.Context, args map[string]any) (
 // metadataError returns the error to report when reading the metadata of
 // keyRef failed with err. An object that exists is never reported as absent.
 func metadataError(ctx context.Context, keyRef string, err error) error {
-	return servererrors.MetadataError(err, func() (bool, error) {
+	return metaerr.MetadataError(err, func() (bool, error) {
 		return objstore.Exists(ctx, keyRef)
 	})
 }
