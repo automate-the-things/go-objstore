@@ -433,7 +433,8 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, key string) 
 	// Get object data using facade
 	reader, err := objstore.GetWithContext(ctx, h.keyRef(key))
 	if err != nil {
-		writeBackendError(ctx, w, err)
+		// A backend can read the metadata again to open the data.
+		writeBackendError(ctx, w, h.metadataError(ctx, key, err))
 		return
 	}
 	defer func() { _ = reader.Close() }()
