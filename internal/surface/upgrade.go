@@ -23,6 +23,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -258,8 +259,7 @@ func releaseTags(root string) ([]string, error) {
 	if strings.TrimSpace(string(shallow)) != "false" {
 		return nil, fmt.Errorf("%w in a shallow clone: %s", errMissingTags, fetchTags)
 	}
-	// The suffix sorts 1.0.0-rc.1 before 1.0.0.
-	tags, err := git(root, "-c", "versionsort.suffix=-", "tag", "--list", "--merged", "HEAD", "--sort=-version:refname")
+	tags, err := git(root, "tag", "--list", "--merged", "HEAD")
 	if err != nil {
 		return nil, fmt.Errorf("list the release tags: %w", err)
 	}
@@ -272,6 +272,8 @@ func releaseTags(root string) ([]string, error) {
 	if len(releases) == 0 {
 		return nil, fmt.Errorf("%w that HEAD contains: %s", errNoTags, fetchTags)
 	}
+	// The version sort of git puts rc10 after rc2, Semantic Versioning before it.
+	slices.SortFunc(releases, func(a, b string) int { return compareVersions(b, a) })
 	return releases, nil
 }
 
