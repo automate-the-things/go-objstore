@@ -102,10 +102,16 @@ func lockChangeLog(path string) (unlock func(), err error) {
 // absolutePath returns one absolute name for all spellings of the path of a log.
 // A symbolic link in the directory is followed before the path is cleaned,
 // because link/../log is not beside the link but beside the directory it names.
+// A directory that cannot be followed is an error: missing/../log names no file,
+// and cleaning it would name one in another directory.
 func absolutePath(path string) (string, error) {
 	dir, name := filepath.Split(path)
-	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = resolved
+	if dir == "" {
+		dir = "."
 	}
-	return filepath.Abs(filepath.Join(dir, name))
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(filepath.Join(resolved, name))
 }

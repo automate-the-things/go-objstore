@@ -471,3 +471,23 @@ func TestChangeLogRelativePathThroughLink(t *testing.T) {
 	}
 	assert.Equal(t, []string{"a"}, unprocessedKeys(t, openLog(t, relative, 1<<20)))
 }
+
+// A path through a directory that does not exist names no file, also when ".."
+// follows it. No log is opened in the directory that is left after cleaning.
+func TestChangeLogMissingDirectory(t *testing.T) {
+	for _, closeIdle := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closeIdle=%t", closeIdle), func(t *testing.T) {
+			dir := t.TempDir()
+			t.Chdir(dir)
+			separator := string(filepath.Separator)
+			for _, parent := range []string{"", dir + separator} {
+				path := parent + "missing" + separator + ".." + separator + "changes.jsonl"
+				_, err := newJSONLChangeLog(path, 1<<20, closeIdle)
+				require.ErrorIs(t, err, os.ErrNotExist)
+			}
+			files, err := os.ReadDir(dir)
+			require.NoError(t, err)
+			assert.Empty(t, files)
+		})
+	}
+}

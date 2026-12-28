@@ -102,11 +102,11 @@ func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) 
 }
 
 func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLChangeLog, error) {
+	abs, err := absolutePath(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve change log file: %w", err)
+	}
 	if !filepath.IsAbs(filePath) {
-		abs, err := absolutePath(filePath)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve change log file: %w", err)
-		}
 		filePath = abs
 	}
 
