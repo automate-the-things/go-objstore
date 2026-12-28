@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -988,6 +989,52 @@ func TestReplicationPolicyConversion_ZeroTime(t *testing.T) {
 	converted := protoToReplicationPolicy(proto)
 	if !converted.LastSyncTime.IsZero() {
 		t.Error("expected zero LastSyncTime after conversion")
+	}
+}
+
+// TestReplicationPolicyConversion sends a policy through both conversions. The
+// mode is checked in the message too, because two conversions that both leave
+// it out agree with each other.
+func TestReplicationPolicyConversion(t *testing.T) {
+	config := func(key string) *common.EncryptionConfig {
+		return &common.EncryptionConfig{Enabled: true, Provider: "custom", DefaultKey: key}
+	}
+	for _, tt := range []struct {
+		name       string
+		mode       common.ReplicationMode
+		encryption *common.EncryptionPolicy
+		wantMode   objstorepb.ReplicationMode
+	}{
+		{"transparent", common.ReplicationModeTransparent, nil, objstorepb.ReplicationMode_TRANSPARENT},
+		{"opaque", common.ReplicationModeOpaque, nil, objstorepb.ReplicationMode_OPAQUE},
+		{
+			"one key", common.ReplicationModeTransparent,
+			&common.EncryptionPolicy{Source: config("source")}, objstorepb.ReplicationMode_TRANSPARENT,
+		},
+		{
+			"every key", common.ReplicationModeOpaque,
+			&common.EncryptionPolicy{
+				Backend: config("backend"), Source: config("source"), Destination: config("destination"),
+			},
+			objstorepb.ReplicationMode_OPAQUE,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			policy := common.ReplicationPolicy{
+				ID: "mirror", SourceBackend: "local", SourceSettings: map[string]string{"path": "/data"},
+				SourcePrefix: "reports/", DestinationBackend: "s3",
+				DestinationSettings: map[string]string{"bucket": "copy"}, CheckInterval: time.Hour,
+				LastSyncTime: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Enabled: true,
+				ReplicationMode: tt.mode, Encryption: tt.encryption,
+			}
+			message := replicationPolicyToProto(policy)
+			if message.ReplicationMode != tt.wantMode {
+				t.Errorf("mode in the message = %v, want %v", message.ReplicationMode, tt.wantMode)
+			}
+			if got := protoToReplicationPolicy(message); !reflect.DeepEqual(got, policy) {
+				t.Errorf("policy after both conversions = %+v, want %+v", got, policy)
+			}
+		})
 	}
 }
 

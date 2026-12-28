@@ -95,13 +95,26 @@ paths:
             example: "documents/"
         - name: limit
           in: query
-          description: Maximum number of results to return
+          description: >
+            Maximum number of results to return. It takes precedence over
+            max_results.
           required: false
           schema:
             type: integer
             minimum: 1
             maximum: 1000
             default: 100
+            example: 50
+        - name: max_results
+          in: query
+          description: >
+            Another name for limit. It is read only when limit is absent or
+            empty, and the default of limit applies when both are.
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
             example: 50
         - name: token
           in: query
@@ -145,6 +158,25 @@ paths:
           schema:
             type: string
             example: "documents/file.pdf"
+        - name: Content-Encoding
+          in: header
+          description: >
+            Encoding to store with the object. It is not read from a
+            multipart/form-data request.
+          required: false
+          schema:
+            type: string
+            example: "gzip"
+        - name: X-Object-Metadata
+          in: header
+          description: >
+            Custom metadata, as a JSON object whose values are strings. It is
+            not read from a multipart/form-data request, which has the metadata
+            field.
+          required: false
+          schema:
+            type: string
+            example: '{"author":"John Doe"}'
       requestBody:
         content:
           multipart/form-data:
@@ -166,6 +198,11 @@ paths:
       responses:
         '201':
           description: Object uploaded successfully
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: Entity tag of the stored object, when the backend has one
           content:
             application/json:
               schema:
@@ -223,6 +260,14 @@ paths:
               schema:
                 type: string
               description: Last modification timestamp
+            Content-Encoding:
+              schema:
+                type: string
+              description: Encoding stored with the object
+            X-Object-Metadata:
+              schema:
+                type: string
+              description: Custom metadata, as a JSON object whose values are strings
           content:
             application/octet-stream:
               schema:
@@ -307,6 +352,10 @@ paths:
               schema:
                 type: string
               description: Last modification timestamp
+            X-Object-Metadata:
+              schema:
+                type: string
+              description: Custom metadata, as a JSON object whose values are strings
         '404':
           description: Object not found
 

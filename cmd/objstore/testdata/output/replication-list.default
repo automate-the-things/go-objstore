@@ -4,7 +4,7 @@ ID: mirror
   Source: local
   Source Prefix: reports/
   Destination: s3
-  Mode: 
+  Mode: transparent
   Enabled: true
   Check Interval: 1h0m0s
   Last Sync: 2026-01-02T03:04:05Z
