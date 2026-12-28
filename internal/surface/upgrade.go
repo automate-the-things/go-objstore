@@ -214,20 +214,28 @@ func checkRecord(root, release string) error {
 }
 
 // previousRelease returns the latest release of the major version of version
-// that HEAD contains and is not the release of version itself. It is empty for
-// the first release of a major version.
+// that HEAD contains and is not the release of version itself. Before the first
+// release of a major version it is the latest one of an earlier major version:
+// the surfaces may change there, but the upgrade is tested. It is empty when
+// there is none either.
 func previousRelease(root, version string, current Freeze) (string, error) {
 	releases, err := releaseTags(root)
 	if err != nil {
 		return "", err
 	}
+	// 1.0.1 and 1.1.0 follow a release of version 1.
+	m := semver.FindStringSubmatch(version)
+	follows := current.next > 1 && (m[2] != "0" || m[3] != "0")
 	for _, release := range releases {
 		freeze, err := FreezeAt(release)
 		if err != nil {
 			return "", err
 		}
-		if freeze.next != current.next {
+		if freeze.next > current.next {
 			continue
+		}
+		if freeze.next < current.next && follows {
+			break
 		}
 		if release == version {
 			after, err := developmentAfter(root, version)
@@ -240,9 +248,7 @@ func previousRelease(root, version string, current Freeze) (string, error) {
 		}
 		return release, nil
 	}
-	// 1.0.1 and 1.1.0 follow a release of version 1.
-	m := semver.FindStringSubmatch(version)
-	if current.next > 1 && (m[2] != "0" || m[3] != "0") {
+	if follows {
 		return "", fmt.Errorf("%w: no earlier release of major version %s: %s", errMissingTags, m[1], fetchTags)
 	}
 	return "", nil
