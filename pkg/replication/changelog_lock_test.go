@@ -291,6 +291,27 @@ func TestRenameClosesOwnFile(t *testing.T) {
 	assert.Empty(t, unprocessedKeys(t, cl))
 }
 
+// A backup name that the system cannot look up is not taken for a free one. The
+// log stays as it is, and it still works.
+func TestRotateUnknownBackupName(t *testing.T) {
+	// The name has room for .lock, but not for the time of a backup.
+	path := filepath.Join(t.TempDir(), strings.Repeat("l", 248))
+	if _, err := os.Lstat(path + ".1700000000"); err == nil || errors.Is(err, os.ErrNotExist) {
+		t.Skipf("the system has no limit for the length of a name: %v", err)
+	}
+	cl := openLog(t, path, 1<<20)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+
+	renames := 0
+	setRename(t, func(_, _ string) error {
+		renames++
+		return nil
+	})
+	require.Error(t, cl.Rotate())
+	assert.Zero(t, renames)
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, cl))
+}
+
 // writeAll records changes and marks them, with a rotation now and then, and
 // returns the first error.
 func writeAll(cl *JSONLChangeLog, writer string) error {

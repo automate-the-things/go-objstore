@@ -597,13 +597,16 @@ func (cl *JSONLChangeLog) rotate() error {
 		return err
 	}
 
+	backupPath, err := cl.freeBackupPath()
+	if err != nil {
+		return fmt.Errorf("failed to find a name for the backup: %w", err)
+	}
+
 	// Close current file
 	if err := cl.file.Close(); err != nil {
 		return fmt.Errorf("failed to close file for rotation: %w", err)
 	}
 	cl.file = nil
-
-	backupPath := cl.freeBackupPath()
 
 	// Rename current file to backup
 	if err := renameLog(cl.filePath, backupPath); err != nil {
@@ -635,13 +638,19 @@ func (cl *JSONLChangeLog) rotate() error {
 
 // freeBackupPath returns the name for the next backup: the path of the log with
 // the time in seconds, and a number when a backup from the same second exists.
-// The rename would replace that backup and lose the changes in it.
-func (cl *JSONLChangeLog) freeBackupPath() string {
+// The rename would replace that backup and lose the changes in it, so a name is
+// free only when the system says that nothing has it. Any other answer is an
+// error.
+func (cl *JSONLChangeLog) freeBackupPath() (string, error) {
 	first := fmt.Sprintf("%s.%d", cl.filePath, time.Now().Unix())
 	path := first
 	for n := 1; ; n++ {
-		if _, err := os.Lstat(path); err != nil {
-			return path
+		_, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return path, nil
+		}
+		if err != nil {
+			return "", err
 		}
 		path = fmt.Sprintf("%s.%d", first, n)
 	}
