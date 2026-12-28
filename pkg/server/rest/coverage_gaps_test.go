@@ -158,8 +158,8 @@ func TestDeleteObjectBackendDeleteError(t *testing.T) {
 // GetObjectMetadata – nil metadata returned from backend
 // ---------------------------------------------------------------------------
 
-// nilMetadataStorage returns nil metadata (no error) so the handler's
-// explicit nil-check branch at line 480 is executed.
+// nilMetadataStorage returns nil metadata (no error) for a stored object, which
+// the handler answers as an internal error.
 type nilMetadataStorage struct {
 	*MockStorage
 }
@@ -184,9 +184,9 @@ func TestGetObjectMetadataNilMetadata(t *testing.T) {
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
-	if w.Code != http.StatusNotFound {
+	if w.Code != http.StatusInternalServerError {
 		t.Errorf("GetObjectMetadata() nil metadata = %d, want %d, body: %s",
-			w.Code, http.StatusNotFound, w.Body.String())
+			w.Code, http.StatusInternalServerError, w.Body.String())
 	}
 }
 

@@ -815,6 +815,37 @@ func TestLocal_Exists_InvalidKey(t *testing.T) {
 	}
 }
 
+// TestLocal_Exists_DirectoryIsNotAnObject checks that a key that names only the
+// directory of nested keys does not exist, and that an object whose metadata
+// file is missing still does.
+func TestLocal_Exists_DirectoryIsNotAnObject(t *testing.T) {
+	dir := t.TempDir()
+	storage := local.New()
+	if err := storage.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatalf("configure storage: %v", err)
+	}
+	if err := storage.Put("photos/2026/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "photos", "2026", "a.jpg"+common.MetadataSuffix)); err != nil {
+		t.Fatalf("remove the metadata file: %v", err)
+	}
+
+	for key, want := range map[string]bool{
+		"photos":            false,
+		"photos/2026":       false,
+		"photos/2026/a.jpg": true,
+	} {
+		got, err := storage.Exists(context.Background(), key)
+		if err != nil {
+			t.Errorf("Exists(%q): %v", key, err)
+		}
+		if got != want {
+			t.Errorf("Exists(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
 // Test metadata operations
 func TestLocal_PutWithMetadata_Success(t *testing.T) {
 	tempDir := createTempDir(t)
