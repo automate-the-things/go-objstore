@@ -19,7 +19,10 @@
 // because pkg/common imports this package.
 package policyname
 
-import "path/filepath"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // Dir ends the name of the directory, in the root of a local store, that holds
 // the lifecycle policy files with a custom name. The prefix comes before it.
@@ -32,6 +35,19 @@ const (
 	stagingSuffix = ".staging"
 	lockSuffix    = ".lock"
 )
+
+// Segments splits key into its path segments the way a file system would
+// resolve them: both separators count, and empty and "." segments vanish.
+func Segments(key string) []string {
+	parts := strings.FieldsFunc(key, func(r rune) bool { return r == '/' || r == '\\' })
+	out := parts[:0]
+	for _, p := range parts {
+		if p != "." {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 // Staging returns the name policyFile is written under before the file is
 // renamed over it.

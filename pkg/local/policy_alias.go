@@ -32,6 +32,15 @@ const policyDir = common.TempFilePrefix + policyname.Dir
 
 // policyAliasError refuses a key that a link in the store leads to a policy
 // file.
+// belowPolicyFile reports whether key lies below the name of one of the policy
+// files. common.ValidateKey accepts such a key, and a store without files takes
+// it. Here it would make a directory where the policy file belongs.
+func belowPolicyFile(key string) bool {
+	segments := policyname.Segments(key)
+	return len(segments) > 1 &&
+		(common.SameKey(segments[0], common.LifecyclePolicyFile) || common.SameKey(segments[0], common.ReplicationPolicyFile))
+}
+
 func policyAliasError(key string) error {
 	return &common.ValidationError{
 		Field:   fieldKey,
