@@ -16,6 +16,7 @@ package surface
 import (
 	"bytes"
 	"errors"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -34,15 +35,101 @@ import (
 // TestProto compares the contract in the generated code with the committed one,
 // and the .proto file with the one the generated code was compared with.
 func TestProto(t *testing.T) {
-	source := CheckProtoSource
 	if *update {
-		source = func(root string) error { return RecordProtoSource(t.Context(), root) }
+		if err := RecordProto(t.Context(), "../.."); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := source("../.."); err != nil {
+	if err := CheckProtoSource("../.."); err != nil {
 		t.Fatal(err)
 	}
 	g, err := ProtoGuard()
-	runGuard(t, g, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Run("../..", false); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestRecordProto updates the baseline and the checksum of a changed source. A
+// refused update must leave the bytes of both.
+func TestRecordProto(t *testing.T) {
+	t.Parallel()
+	current, err := ProtoSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// with returns the contract with a message more or an RPC less.
+	with := func(change func(file *descriptorpb.FileDescriptorProto)) string {
+		set, ok := proto.Clone(current).(*descriptorpb.FileDescriptorSet)
+		if !ok {
+			t.Fatal("the clone has another type")
+		}
+		change(set.GetFile()[len(set.GetFile())-1])
+		data, err := marshalProto(set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	larger := with(func(file *descriptorpb.FileDescriptorProto) {
+		file.MessageType = append(file.MessageType, &descriptorpb.DescriptorProto{Name: new("Removed")})
+	})
+	smaller := with(func(file *descriptorpb.FileDescriptorProto) {
+		service := file.GetService()[0]
+		service.Method = service.GetMethod()[1:]
+	})
+	accept := func(root string) error {
+		return recordProtoSource(root, func() (*descriptorpb.FileDescriptorProto, error) { return readProto(root) })
+	}
+	refuse := func(string) error { return errNotGenerated }
+
+	for _, tc := range []struct {
+		name, version, committed string
+		source                   func(root string) error
+		want                     string // the text of the refusal
+	}{
+		{"incompatible under the freeze", "1.0.0", larger, accept, "is frozen"},
+		{"unreadable baseline under the freeze", "1.0.0", "no descriptor", accept, "cannot be compared"},
+		{"version that is none", "one", larger, accept, versionFile},
+		{"source that was not generated", "0.9.0-alpha", larger, refuse, errNotGenerated.Error()},
+		{"incompatible before the freeze", "0.9.0-alpha", larger, accept, ""},
+		{"compatible under the freeze", "1.0.0", smaller, accept, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := protoTree(t)
+			const stale = "an old checksum\n"
+			writeFile(t, filepath.Join(root, versionFile), tc.version+"\n")
+			writeFile(t, filepath.Join(root, ProtoSumFile), stale)
+			writeFile(t, filepath.Join(root, ProtoFile), tc.committed)
+			commitAll(t, root, true)
+
+			guard, err := ProtoGuard()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = recordProto(guard, root, tc.source)
+			sum, set := readFile(t, filepath.Join(root, ProtoSumFile)), readFile(t, filepath.Join(root, ProtoFile))
+			if tc.want != "" {
+				wantErr(t, err, tc.want)
+				if sum != stale || set != tc.committed {
+					t.Errorf("the refused update writes the checksum: %t, the baseline: %t", sum != stale, set != tc.committed)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := checkProtoSum(root); err != nil {
+				t.Error(err)
+			}
+			if set != string(guard.Current) {
+				t.Error("the accepted update does not write the baseline")
+			}
+		})
+	}
 }
 
 func TestProtoCheck(t *testing.T) {
