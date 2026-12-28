@@ -1,0 +1,21 @@
+# Cloud Providers
+
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-28
+> Conflicts with this document are defects. Fix them here first.
+
+Three backends store objects in a cloud service. Each is compiled in by its build tag.
+
+| Type | Service | Build tag | Credentials |
+|---|---|---|---|
+| `s3` | Amazon S3, or an S3-compatible service through `endpoint` | `awss3` | `Key` and `Secret`, or the AWS default chain when both are unset |
+| `gcs` | Google Cloud Storage | `gcpstorage` | Application Default Credentials |
+| `azure` | Azure Blob Storage | `azureblob` | `Secret` holds the storage account key; there is no default chain |
+
+The server binaries cannot configure a cloud backend. Use the CLI or the Go library, or embed a server package.
+
+| Topic | Page |
+|---|---|
+| Settings and examples | [Using storage backends](../backends/user.md#settings) |
+| Passing credentials | [Credentials](../backends/README.md#credentials) |
+| Buckets | [Buckets](../buckets/README.md) |
+| Multipart upload | [Multipart upload](../provider-multipart/README.md) |

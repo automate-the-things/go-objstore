@@ -17,10 +17,14 @@ go-objstore puts one Go interface, `common.Storage`, in front of local disk, mem
 | Feature | Packages | Documents |
 |---|---|---|
 | Storage interface | `pkg/common` | [Architecture](storage-interface/architecture.md) |
-| Storage backends: local, memory, S3, Google Cloud Storage, Azure Blob, Glacier, Azure Archive | `pkg/factory`, `pkg/{local,memory,s3,gcs,azure,glacier,azurearchive}` | [Overview](backends/README.md) · [User guide and settings](backends/user.md) |
+| Local provider | `pkg/local` | [Local provider](local-provider/README.md) |
+| Cloud providers: S3, Google Cloud Storage, Azure Blob | `pkg/{s3,gcs,azure}` | [Cloud providers](cloud-providers/README.md) |
+| Archive providers: Glacier, Azure Archive | `pkg/{glacier,azurearchive}` | [Archive providers](archive-providers/README.md) |
+| All backends, `memory` included: choice, settings, credentials | `pkg/factory`, `pkg/memory` | [Overview](backends/README.md) · [User guide and settings](backends/user.md) |
 | Volume pool: picks one backend of a named pool for each new object (Go only) | `pkg/pool` | [Overview](backends/README.md) |
 | Facade: validation, routing by backend name, errors | `pkg/objstore`, `pkg/validation` | [User guide](facade/user.md) · [Architecture](facade/architecture.md) · [Engineering](facade/engineering.md) |
-| Buckets and multipart upload | `pkg/common`, `pkg/factory`, `pkg/objstore` | [Buckets](buckets/README.md) |
+| Buckets | `pkg/common`, `pkg/factory`, `pkg/objstore` | [Buckets](buckets/README.md) |
+| Multipart upload | `pkg/common`, `pkg/objstore` | [Multipart upload](provider-multipart/README.md) |
 | Servers: gRPC, REST, QUIC, MCP, Unix socket | `pkg/server/*`, `pkg/adapters` | [Settings](servers/README.md) · [User guide](servers/user.md) · [API on each transport](servers/api.md) · [Architecture](servers/architecture.md) · [Engineering](servers/engineering.md) · [Mutual TLS and roles](configuration/auth.md) |
 | StorageFS: filesystem operations over a backend | `pkg/storagefs` | [Overview](storagefs/README.md) · [Architecture](storagefs/architecture.md) · [Engineering](storagefs/engineering.md) |
 | Encryption hooks | `pkg/common` | [Architecture](encryption/architecture.md) · [Engineering](encryption/engineering.md) |
