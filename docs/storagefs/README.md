@@ -216,6 +216,7 @@ err := fs.RemoveAll("path/to/dir")
 - Delete the metadata too. `Stat` reads it first and still reports a deleted file while its metadata exists.
 - Refuse `.meta` and every path under it. `.meta/` holds the metadata of the whole filesystem, not a directory of it.
 - Refuse a path with a backslash. On Windows the `local` backend lists `.meta\logs` as `.meta/logs`.
+- Delete nothing when the key `logs` exists. Object storage can hold a regular file `logs` beside `logs/a.txt`, and an object that was not stored through `StorageFS` has no metadata that shows it.
 - Read `.meta/logs` before you delete it. A regular file named `logs` has its metadata at the same key, with `isDir` false.
 
 `removeTree` uses `encoding/json`, `slices` and `io/fs`, imported as `iofs`:
@@ -277,16 +278,27 @@ func removeTree(ctx context.Context, storage common.Storage, dir string) error {
         return fmt.Errorf("directory %q holds the metadata of the filesystem", dir)
     }
 
-    keys, err := keysUnder(ctx, storage, dir+"/")
+    // The two prefixes have no "/" at the end, so they also find dir itself, and
+    // neighbors such as "logs-old", which are left out here
+    dataKeys, err := keysUnder(ctx, storage, dir)
     if err != nil {
         return err
     }
-    // This prefix has no "/" at the end, so it also finds the metadata of dir
-    // itself, and of neighbors such as "logs-old", which are left out here
+    // An object that was not stored through StorageFS has no metadata, so only
+    // its data key shows that dir is a regular file
+    if slices.Contains(dataKeys, dir) {
+        return fmt.Errorf("%q is a regular file", dir)
+    }
     ownKey := ".meta/" + dir
     metaKeys, err := keysUnder(ctx, storage, ownKey)
     if err != nil {
         return err
+    }
+    var keys []string
+    for _, key := range dataKeys {
+        if strings.HasPrefix(key, dir+"/") {
+            keys = append(keys, key)
+        }
     }
     for _, key := range metaKeys {
         if strings.HasPrefix(key, ownKey+"/") {
@@ -552,7 +564,7 @@ if errors.Is(err, os.ErrExist) {
 
 ## Thread Safety
 
-A `StorageFS` and its files can be used from several goroutines when the storage backend allows it. A call that makes more than one storage request, such as `Close` or `Rename`, is not atomic. When two handles write the same file, the last one to flush wins.
+A `StorageFS` and its files can be used from several goroutines when the storage backend allows it. A call that makes more than one storage request, such as `Close` or `Rename`, is not atomic. `Sync` and `Close` of a file opened for writing store the content first and the metadata second. When two handles flush the same path at the same time, the file can end with the content of one and the size, mode and time of the other. Flush one handle of a path at a time: start the next `Sync` or `Close` only after the one before it has returned. The last flush then sets both.
 
 ## Complete Example
 
