@@ -511,6 +511,28 @@ func (c *RESTClient) RemovePolicy(ctx context.Context, policyID string) error {
 	return nil
 }
 
+// decodePolicies reads the answer to GET /policies, over HTTP or QUIC. An answer
+// without the list or its count, or with a count that does not match, is an error:
+// it can hide a policy, so it is never taken for a shorter or an empty list.
+func decodePolicies[T any](body io.Reader) ([]T, error) {
+	var result struct {
+		Policies []T  `json:"policies"`
+		Count    *int `json:"count"`
+	}
+	if err := json.NewDecoder(body).Decode(&result); err != nil {
+		return nil, err
+	}
+	switch {
+	case result.Policies == nil:
+		return nil, fmt.Errorf("%w: policy answer without a policy list", ErrOperationFailed)
+	case result.Count == nil:
+		return nil, fmt.Errorf("%w: policy answer without a count", ErrOperationFailed)
+	case *result.Count != len(result.Policies):
+		return nil, fmt.Errorf("%w: policy answer with %d policies and a count of %d", ErrOperationFailed, len(result.Policies), *result.Count)
+	}
+	return result.Policies, nil
+}
+
 // GetPolicies retrieves lifecycle policies via GET /policies.
 func (c *RESTClient) GetPolicies(ctx context.Context, prefix string) ([]*LifecyclePolicy, error) {
 	reqURL := c.baseURL + "/policies"
@@ -530,23 +552,20 @@ func (c *RESTClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 		return nil, httpStatusError("GET policies", resp.StatusCode)
 	}
 
-	var result struct {
-		Policies []struct {
-			ID               string `json:"id"`
-			Prefix           string `json:"prefix"`
-			RetentionSeconds int64  `json:"retention_seconds"`
-			Action           string `json:"action"`
-			DestinationType  string `json:"destination_type"`
-		} `json:"policies"`
-		Count int `json:"count"`
+	type policy struct {
+		ID               string `json:"id"`
+		Prefix           string `json:"prefix"`
+		RetentionSeconds int64  `json:"retention_seconds"`
+		Action           string `json:"action"`
+		DestinationType  string `json:"destination_type"`
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, err := decodePolicies[policy](resp.Body)
+	if err != nil {
 		return nil, err
 	}
 
-	policies := make([]*LifecyclePolicy, len(result.Policies))
-	for i, p := range result.Policies {
+	policies := make([]*LifecyclePolicy, len(result))
+	for i, p := range result {
 		policies[i] = &LifecyclePolicy{
 			ID:               p.ID,
 			Prefix:           p.Prefix,

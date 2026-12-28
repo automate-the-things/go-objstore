@@ -8,6 +8,8 @@
 package objstore
 
 import (
+	"context"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -61,4 +63,38 @@ func TestRESTClient_Close(t *testing.T) {
 func TestRESTClient_Interface(t *testing.T) {
 	// Verify RESTClient implements Client interface at compile time
 	var _ Client = (*RESTClient)(nil)
+}
+
+// malformedPolicyLists are answers to GET /policies that can hide a policy.
+var malformedPolicyLists = map[string]string{
+	"no list and no count": `{}`,
+	"no list":              `{"count":0}`,
+	"null list":            `{"policies":null,"count":0}`,
+	"no count":             `{"policies":[]}`,
+	"empty with a count":   `{"count":1,"policies":[]}`,
+	"shorter than count":   `{"count":2,"policies":[{"id":"p1","action":"delete"}]}`,
+	"longer than count":    `{"count":0,"policies":[{"id":"p1","action":"delete"}]}`,
+}
+
+func answer(body string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}
+}
+
+func TestRESTClient_GetPolicies_Malformed(t *testing.T) {
+	for name, body := range malformedPolicyLists {
+		t.Run(name, func(t *testing.T) {
+			policies, err := restServer(t, answer(body)).GetPolicies(context.Background(), "")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.Nil(t, policies)
+		})
+	}
+}
+
+func TestRESTClient_GetPolicies_Empty(t *testing.T) {
+	policies, err := restServer(t, answer(`{"count":0,"policies":[]}`)).GetPolicies(context.Background(), "")
+	require.NoError(t, err)
+	assert.Empty(t, policies)
 }

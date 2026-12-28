@@ -8,6 +8,7 @@
 package objstore
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -53,4 +54,20 @@ func TestQUICClient_Close(t *testing.T) {
 func TestQUICClient_Interface(t *testing.T) {
 	// Verify QUICClient implements Client interface at compile time
 	var _ Client = (*QUICClient)(nil)
+}
+
+func TestQUICClient_GetPolicies_Malformed(t *testing.T) {
+	for name, body := range malformedPolicyLists {
+		t.Run(name, func(t *testing.T) {
+			policies, err := quicServer(t, answer(body)).GetPolicies(context.Background(), "")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.Nil(t, policies)
+		})
+	}
+}
+
+func TestQUICClient_GetPolicies_Empty(t *testing.T) {
+	policies, err := quicServer(t, answer(`{"count":0,"policies":[]}`)).GetPolicies(context.Background(), "")
+	require.NoError(t, err)
+	assert.Empty(t, policies)
 }

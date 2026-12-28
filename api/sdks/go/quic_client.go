@@ -468,22 +468,19 @@ func (c *QUICClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 		return nil, httpStatusError("GET policies", resp.StatusCode)
 	}
 
-	var result struct {
-		Policies []struct {
-			ID               string `json:"id"`
-			Prefix           string `json:"prefix"`
-			RetentionSeconds int64  `json:"retention_seconds"`
-			Action           string `json:"action"`
-		} `json:"policies"`
-		Count int `json:"count"`
+	type policy struct {
+		ID               string `json:"id"`
+		Prefix           string `json:"prefix"`
+		RetentionSeconds int64  `json:"retention_seconds"`
+		Action           string `json:"action"`
 	}
-
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	result, err := decodePolicies[policy](resp.Body)
+	if err != nil {
 		return nil, err
 	}
 
-	policies := make([]*LifecyclePolicy, len(result.Policies))
-	for i, p := range result.Policies {
+	policies := make([]*LifecyclePolicy, len(result))
+	for i, p := range result {
 		policies[i] = &LifecyclePolicy{
 			ID:               p.ID,
 			Prefix:           p.Prefix,
