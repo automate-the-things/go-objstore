@@ -276,7 +276,7 @@ func TestPublishedNames(t *testing.T) {
 		{"python", "renamed without setup.py", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk", pythonSetup, "", ""}, python, ""},
 		{"python", "no pyproject.toml", []string{pythonManifest, "", ""}, python, ""},
 		{"python", "no setup.py", []string{pythonSetup, "", ""}, "", ""},
-		{"python", "table of the standard", []string{pythonManifest, poetry, "[ project ] # x\n'name' = 'go-objstore-sdk' # y\n"}, "", ""},
+		{"python", "table of the standard", []string{pythonManifest, poetry, "[ project ] # x\n'name' = 'go-objstore-sdk' # y\n[tool.poetry]\n"}, "", ""},
 		{"python", "name with its tables", []string{pythonManifest, poetry, "tool.poetry.name = \"go-objstore-sdk\"\n[tool.poetry]\n"}, "", ""},
 		{"python", "name of another table", []string{pythonManifest, "[tool.black]\n", "[[tool.poetry.source]]\nname = \"a\"\n[tool.black]\n"}, "", ""},
 		{"python", "renamed only in pyproject.toml", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk"}, "", "the name go-objstore-sdk, but objstore-sdk in pyproject.toml"},
@@ -342,6 +342,64 @@ func TestPublishedNames(t *testing.T) {
 }
 
 // TestPublishedNameAlone reads an SDK that has a name but no public code.
+// TestPythonPackaging changes only the files that decide which modules the
+// Python distribution holds.
+func TestPythonPackaging(t *testing.T) {
+	const (
+		packages = "packages = [{include = \"objstore\"}]\n"
+		backend  = "build-backend = \"poetry.core.masonry.api\"\n"
+		found    = "packages=find_packages(exclude=[\"tests\", \"tests.*\"]),\n"
+	)
+	for _, tc := range []struct{ name, file, old, text, unreadable string }{
+		{"excluded module", pythonManifest, packages, packages + "exclude = [\"objstore/models.py\"]\n", "tool.poetry.exclude"},
+		{"excluded module on its own line", pythonManifest, packages, packages + "exclude = [\n  \"objstore/models.py\",\n]\n", "tool.poetry.exclude"},
+		{"exclusion after a list of lists", pythonManifest, packages, packages + "classifiers = [\n  [\"a\"]\n]\nexclude = [\"objstore/models.py\"]\n", "tool.poetry.exclude"},
+		{"exclusion after a long text", pythonManifest, packages, packages + "description = \"\"\"\n[a]\n\"\"\"\nexclude = [\"objstore/models.py\"]\n", "three quotes"},
+		{"exclusion with the whole key", pythonManifest, "[tool.poetry]\n", "tool.poetry.exclude = [\"objstore/models.py\"]\n[tool.poetry]\n", "tool.poetry.exclude"},
+		{"further files", pythonManifest, packages, packages + "include = [\"a.py\"]\n", "tool.poetry.include"},
+		{"build script", pythonManifest, packages, packages + "build = \"build.py\"\n", "tool.poetry.build"},
+		{"no package", pythonManifest, packages, packages + "package-mode = false\n", "tool.poetry.package-mode"},
+		{"only one module", pythonManifest, packages, "packages = [{include = \"objstore/client.py\"}]\n", "tool.poetry.packages"},
+		{"only in the source archive", pythonManifest, packages, "packages = [{include = \"objstore\", format = \"sdist\"}]\n", "tool.poetry.packages"},
+		{"packages as tables", pythonManifest, "[build-system]\n", "[[tool.poetry.packages]]\ninclude = \"a\"\n[build-system]\n", "tool.poetry.packages.include"},
+		{"no packages", pythonManifest, packages, "", "tool.poetry.packages"},
+		{"another backend", pythonManifest, backend, "build-backend = \"setuptools.build_meta\"\n", "setuptools.build_meta"},
+		{"no backend", pythonManifest, backend, "", "the build backend"},
+		{"backend in the source", pythonManifest, backend, backend + "backend-path = [\".\"]\n", "build-system.backend-path"},
+		{"list without an end", pythonManifest, packages, "packages = [\n", "no end"},
+		{"text without an end", pythonManifest, packages, packages + "readme = \"a\n", "a text has no end"},
+		{"other lines and quotes", pythonManifest, packages, "packages = [ # x\n  { include = 'objstore' }, # ]\n]\n", ""},
+		{"setting that changes no module", pythonManifest, packages, packages + "keywords = [\"a#b\", \"c]\"]\n", ""},
+		{"setup.py with another exclusion", pythonSetup, "\"tests.*\"]", "\"tests.*\", \"objstore.proto\"]", "the modules of the distribution"},
+		{"setup.py with another directory", pythonSetup, found, found + "    package_dir={\"\": \"a\"},\n", "package_dir"},
+		{"setup.py with arguments from elsewhere", pythonSetup, found, found + "    **MORE,\n", "MORE"},
+		{"setup.py without packages", pythonSetup, found, "", "names no packages"},
+		{"setup.py with other quotes", pythonSetup, found, "packages=find_packages(\n        exclude=['tests', 'tests.*'],\n    ),\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "python", tc.file, tc.old, tc.text), "python")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("python"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Run("directory without its file", func(t *testing.T) {
+		source := sdkWith(t, "python", pythonSetup, "", "")
+		source["objstore/a/b.py"] = &fstest.MapFile{Data: []byte("x = 1\n")}
+		_, err := SDKAPI(source, "python")
+		wantErr(t, err, "objstore/a/__init__.py")
+	})
+}
+
 func TestPublishedNameAlone(t *testing.T) {
 	for sdk, source := range map[string]fstest.MapFS{
 		"python": {sdkEntry["python"]: {Data: []byte("_x = 1\n")}, pythonManifest: {Data: []byte("[project]\nname = \"a\"\n")}},
