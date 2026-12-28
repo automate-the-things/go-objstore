@@ -605,6 +605,88 @@ func TestCSharpIdentityForms(t *testing.T) {
 }
 
 // csharpSource returns an SDK with one class and a project with properties.
+// TestCSharpGenerated checks that the guard refuses a project that no longer
+// generates a public type from a .proto file.
+func TestCSharpGenerated(t *testing.T) {
+	const (
+		file   = `<Protobuf Include="../../proto/a.proto" `
+		client = file + `GrpcServices="Client" />`
+		line   = "assembly protobuf ../../proto/a.proto "
+	)
+	for _, tc := range []struct {
+		name, old, changed string
+		// incompatible holds the line that the guard refuses. Empty means that
+		// the change is an addition.
+		incompatible string
+	}{
+		{"hidden types", client, file + `GrpcServices="Client" Access="Internal" />`, line + "Access Public"},
+		{"hidden types by an element", client, file + `GrpcServices="Client"><Access>Internal</Access></Protobuf>`, line + "Access Public"},
+		{"hidden client", client, file + `GrpcServices="Client" Access="Internal" />`, line + "GrpcServices Client"},
+		{"no client", client, file + `GrpcServices="None" />`, line + "GrpcServices Client"},
+		{"server for the client", client, file + `GrpcServices="Server" />`, line + "GrpcServices Client"},
+		{"no server any more", file + "/>", client, line + "GrpcServices Server"},
+		{"no item", client, "", line + "Access Public"},
+		{"other file", client, strings.Replace(client, "a.proto", "b.proto", 1), line + "Access Public"},
+		{"server as well", client, file + "/>", ""},
+		{"client where there was none", file + `GrpcServices="None" />`, client, ""},
+		{"types that were hidden", file + `Access="Internal" />`, file + "/>", ""},
+		{"one more file", client, client + strings.Replace(client, "a.proto", "b.proto", 1), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantChange(t, "csharp", csharpProtobuf(tc.old), csharpProtobuf(tc.changed), tc.incompatible)
+		})
+	}
+}
+
+// TestCSharpGeneratedForms checks how the reader takes the settings of a
+// Protobuf item, and which it refuses.
+func TestCSharpGeneratedForms(t *testing.T) {
+	const (
+		start = `<Protobuf Include="../../proto/a.proto" `
+		class = "A class; A.new() constructor; assembly name A; assembly package A"
+		line  = "; assembly protobuf ../../proto/a.proto "
+		all   = class + line + "Access Public" + line + "GrpcServices Client" + line + "GrpcServices Server"
+	)
+	for _, tc := range []struct {
+		name, items string
+		// refused holds the text of an error. Without it, lines has the API.
+		refused, lines string
+	}{
+		{"defaults", start + "/>", "", all},
+		{"defaults written out", start + `Access="Public" GrpcServices="Both" />`, "", all},
+		{"elements", start + "><Access>Public</Access><GrpcServices>Both</GrpcServices></Protobuf>", "", all},
+		{"longer path", `<Protobuf Include="../../proto/./a.proto" />`, "", all},
+		{"hidden", start + `Access="Internal" />`, "", class},
+		{"access in other letters", start + `Access="internal" />`, `Access="internal"`, ""},
+		{"access from a property", start + `Access="$(A)" />`, `Access="$(A)"`, ""},
+		{"services in other letters", start + `GrpcServices="client" />`, `GrpcServices="client"`, ""},
+		{"options of the compiler", start + `OutputOptions="internal_access" />`, "OutputOptions=", ""},
+		{"options in an element", start + "><GrpcOutputOptions>no_client</GrpcOutputOptions></Protobuf>", "GrpcOutputOptions=", ""},
+		{"code that is not compiled", start + `CompileOutputs="false" />`, "CompileOutputs=", ""},
+		{"condition", start + `Condition="'$(A)' == ''" />`, "Condition=", ""},
+		{"condition of an element", start + `><Access Condition="'$(A)' == ''">Internal</Access></Protobuf>`, "<Access>", ""},
+		{"condition of the group", `</ItemGroup><ItemGroup Condition="'$(A)' == ''">` + start + "/>", "the group of a Protobuf item", ""},
+		{"setting given twice", start + `Access="Public"><Access>Internal</Access></Protobuf>`, `Access="Internal"`, ""},
+		{"item given twice", start + "/>" + start + `Access="Internal" />`, "two Protobuf items", ""},
+		{"changed later", start + `/><Protobuf Update="../../proto/a.proto" Access="Internal" />`, "Update=", ""},
+		{"removed later", start + `/><Protobuf Remove="../../proto/a.proto" />`, "Remove=", ""},
+		{"several files", `<Protobuf Include="../../proto/*.proto" />`, "*.proto", ""},
+		{"file that is not in the contract", `<Protobuf Include="a.proto" />`, `Include="a.proto"`, ""},
+		{"no file", "<Protobuf />", "without Include", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantRead(t, csharpProtobuf(tc.items), "csharp", tc.refused, tc.lines)
+		})
+	}
+}
+
+// csharpProtobuf returns an SDK with one class and a project with items.
+func csharpProtobuf(items string) fstest.MapFS {
+	return csharpSource("A.csproj", "</PropertyGroup><ItemGroup>"+items+"</ItemGroup><PropertyGroup>")
+}
+
 func csharpSource(project, properties string) fstest.MapFS {
 	return fstest.MapFS{
 		project: {Data: []byte("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>" + properties + "</PropertyGroup></Project>\n")},

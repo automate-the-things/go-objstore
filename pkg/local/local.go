@@ -22,6 +22,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,15 @@ import (
 )
 
 const metadataSuffix = common.MetadataSuffix
+
+// The custom metadata entries that name the at-rest cipher and key of an
+// object. The backend writes them and reads the object with the key they name.
+// They differ from the entries of the client-side encryption, which can wrap
+// this backend.
+const (
+	atRestAlgorithmEntry = "at_rest_encryption_algorithm"
+	atRestKeyIDEntry     = "at_rest_encryption_key_id"
+)
 
 // Local is a storage backend that stores files on the local disk.
 type Local struct {
@@ -371,13 +381,12 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	}
 
 	// Add at-rest encryption metadata if encrypted
-	// Use separate field names to avoid conflict with client-side DEK encryption
 	if encrypter != nil {
 		if metadata.Custom == nil {
 			metadata.Custom = make(map[string]string)
 		}
-		metadata.Custom["at_rest_encryption_algorithm"] = encrypter.Algorithm()
-		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
+		metadata.Custom[atRestAlgorithmEntry] = encrypter.Algorithm()
+		metadata.Custom[atRestKeyIDEntry] = encrypter.KeyID()
 	}
 
 	if err := l.saveMetadata(key, metadata); err != nil {
@@ -447,15 +456,10 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		return nil, err
 	}
 
-	// Get at-rest encrypter if factory is set
-	var encrypter common.Encrypter
-	if l.atRestEncrypterFactory != nil {
-		var err error
-		encrypter, err = l.atRestEncrypterFactory.GetEncrypter("")
-		if err != nil {
-			_ = file.Close()
-			return nil, fmt.Errorf("failed to get encrypter: %w", err)
-		}
+	encrypter, err := l.objectEncrypter(key)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
 	}
 
 	// Decrypt data if encrypter is available
@@ -536,8 +540,62 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
 	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
+	if err := l.keepAtRestEntries(key, metadata); err != nil {
+		return err
+	}
 
 	return l.saveMetadata(key, metadata)
+}
+
+// storedCustom returns the custom metadata stored for the key. An object
+// without a sidecar has none.
+func (l *Local) storedCustom(key string) (map[string]string, error) {
+	stored, err := l.loadMetadata(key)
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return stored.Custom, nil
+}
+
+// objectEncrypter returns the at-rest encrypter of the key the stored object
+// records, or nil when none is configured. An object that records no key uses
+// the default key.
+func (l *Local) objectEncrypter(key string) (common.Encrypter, error) {
+	if l.atRestEncrypterFactory == nil {
+		return nil, nil
+	}
+	custom, err := l.storedCustom(key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the at-rest key ID: %w", err)
+	}
+	return l.encrypterFor(custom[atRestKeyIDEntry])
+}
+
+// keepAtRestEntries gives metadata the at-rest entries of the stored object in
+// place of the caller's. A metadata update does not encrypt the object again,
+// so any other value would make it unreadable.
+func (l *Local) keepAtRestEntries(key string, metadata *common.Metadata) error {
+	stored, err := l.storedCustom(key)
+	if err != nil {
+		return fmt.Errorf("failed to read the at-rest key ID: %w", err)
+	}
+	custom := maps.Clone(metadata.Custom)
+	for _, entry := range []string{atRestAlgorithmEntry, atRestKeyIDEntry} {
+		value, ok := stored[entry]
+		if !ok {
+			delete(custom, entry)
+			continue
+		}
+		if custom == nil {
+			custom = make(map[string]string)
+		}
+		custom[entry] = value
+	}
+	metadata.Custom = custom
+	return nil
 }
 
 // Delete removes an object from the backend.

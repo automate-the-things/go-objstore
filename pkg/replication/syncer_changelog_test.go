@@ -267,6 +267,48 @@ func TestSyncIncrementalSettlesCloudDeleteOnRetry(t *testing.T) {
 	}
 }
 
+// A status 404 that does not name the object, such as that of a proxy, settles
+// no delete while the bucket still lists the object. The delete stays pending
+// until a sync finds that the object is gone.
+func TestSyncIncrementalKeepsDeleteOfListedObject(t *testing.T) {
+	var gone atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodDelete:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":404,"message":"Not Found"}}`))
+		case gone.Load():
+			_, _ = w.Write([]byte(`{"kind":"storage#objects"}`))
+		default:
+			_, _ = w.Write([]byte(`{"kind":"storage#objects","items":[{"name":"a"}]}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	dest, err := factory.NewStorage("gcs", map[string]string{"bucket": "bucket"}, common.Credentials{})
+	if errors.Is(err, factory.ErrUnknownBackend) {
+		t.Skip("the build has no gcs backend")
+	}
+	require.NoError(t, err)
+
+	cl, _ := openLogWith(t, "", 1<<20)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "delete"}))
+	sync := newChangeLogSync()
+	sync.dest = dest
+
+	result := sync.run(t, cl)
+	assert.Zero(t, result.Deleted)
+	assert.Equal(t, 1, result.Failed)
+	assert.Equal(t, []string{"delete"}, pendingOperations(t, cl))
+
+	gone.Store(true)
+	result = sync.run(t, cl)
+	assert.Equal(t, 1, result.Deleted)
+	assert.Zero(t, result.Failed)
+	assert.Empty(t, pendingOperations(t, cl))
+}
+
 // assertDeleteSettlesOnRetry deletes the object a, which dest has, in a sync that
 // cannot acknowledge the change, and checks that the next sync settles it.
 func assertDeleteSettlesOnRetry(t *testing.T, dest common.Storage) {

@@ -10,7 +10,7 @@ go-objstore encrypts through two interfaces and implements no cipher and no key 
 | Layer | Hook | Key identifier recorded in object metadata |
 |---|---|---|
 | Client side, any backend | `common.NewEncryptedStorage(storage, factory)` | `encryption_key_id`, `encryption_algorithm` |
-| At rest, `local` backend | `(*local.Local).SetAtRestEncrypterFactory(factory)` | `at_rest_encryption_key_id` |
+| At rest, `local` backend | `(*local.Local).SetAtRestEncrypterFactory(factory)` | `at_rest_encryption_key_id`, `at_rest_encryption_algorithm` |
 | Replication | `SetBackendEncrypterFactory`, `SetSourceEncrypterFactory`, `SetDestinationEncrypterFactory` on the replication manager | the fields of the layer it configures |
 
 The layers are independent and can be combined. Replication uses a no-op encrypter until a factory is set.
@@ -28,6 +28,15 @@ The layers are independent and can be combined. Replication uses a no-op encrypt
 The default key ID is read once, when the wrapper is built. A new default key needs a new wrapper. Old objects stay readable while the factory still returns their key.
 
 The wrapper offers neither `BucketManager` nor `MultipartUploader`, because the wrapped storage would receive plaintext parts. The facade reports `ErrNotSupported` for it.
+
+## At-rest encryption of the local backend
+
+- **Put** and a completed multipart upload encrypt with the default key and record its ID and algorithm in the object's custom metadata. They replace entries of the caller with the same names.
+- **Get** takes the encrypter of the recorded key. An object that records no key uses the default key. Metadata that cannot be read is an error.
+- **UpdateMetadata** keeps the stored `at_rest_encryption_*` entries and ignores those of the caller.
+- **Multipart parts** wait encrypted until the upload completes. The record of each part names its key, so the default key can change during an upload.
+
+After a change of the default key, old objects stay readable while the factory still returns their key.
 
 ## Not protected
 
