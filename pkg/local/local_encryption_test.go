@@ -19,6 +19,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -718,6 +719,203 @@ func TestLocalEncryptionContextCancellation(t *testing.T) {
 }
 
 // TestLocalEncryptionLargeFile tests encryption with a larger file
+// keyedEncrypter puts the key ID in front of the data and refuses data of
+// another key, so a read with the wrong key fails.
+type keyedEncrypter struct{ keyID string }
+
+func (e keyedEncrypter) Encrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(io.MultiReader(strings.NewReader(e.keyID+":"), data)), nil
+}
+
+func (e keyedEncrypter) Decrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	sealed, err := io.ReadAll(data)
+	if err != nil {
+		return nil, err
+	}
+	plain, ok := bytes.CutPrefix(sealed, []byte(e.keyID+":"))
+	if !ok {
+		return nil, errors.New("encrypted with another key")
+	}
+	return io.NopCloser(bytes.NewReader(plain)), nil
+}
+
+func (e keyedEncrypter) Algorithm() string { return "KEYED-TEST" }
+func (e keyedEncrypter) KeyID() string     { return e.keyID }
+
+// keyedFactory returns a factory for the key IDs; the first one is the default.
+func keyedFactory(keyIDs ...string) *mockEncrypterFactory {
+	factory := &mockEncrypterFactory{defaultKeyID: keyIDs[0], encrypters: map[string]common.Encrypter{}}
+	for _, id := range keyIDs {
+		factory.encrypters[id] = keyedEncrypter{keyID: id}
+	}
+	return factory
+}
+
+// newKeyedStorage returns a store that encrypts with the key "old", and its
+// directory.
+func newKeyedStorage(t *testing.T) (*Local, string) {
+	t.Helper()
+	dir := t.TempDir()
+	storage := New().(*Local)
+	if err := storage.Configure(map[string]string{"path": dir}, noCreds); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	storage.SetAtRestEncrypterFactory(keyedFactory("old"))
+	return storage, dir
+}
+
+func checkBody(t *testing.T, storage *Local, key, want string) {
+	t.Helper()
+	r, err := storage.Get(key)
+	if err != nil {
+		t.Errorf("Get(%q): %v", key, err)
+		return
+	}
+	defer func() { _ = r.Close() }()
+	if body, err := io.ReadAll(r); err != nil || string(body) != want {
+		t.Errorf("Get(%q) = %q, %v; want %q", key, body, err, want)
+	}
+}
+
+func checkAtRestKey(t *testing.T, storage *Local, key, want string) {
+	t.Helper()
+	md, err := storage.GetMetadata(t.Context(), key)
+	if err != nil {
+		t.Errorf("GetMetadata(%q): %v", key, err)
+		return
+	}
+	algorithm := ""
+	if want != "" {
+		algorithm = "KEYED-TEST"
+	}
+	if md.Custom[atRestKeyIDEntry] != want || md.Custom[atRestAlgorithmEntry] != algorithm {
+		t.Errorf("the at-rest entries of %q are %v, want the key %q", key, md.Custom, want)
+	}
+}
+
+// TestLocalAtRestKeyRotation makes another key the default and keeps the old
+// one: old objects stay readable and new ones use the new key.
+func TestLocalAtRestKeyRotation(t *testing.T) {
+	storage, _ := newKeyedStorage(t)
+	if err := storage.Put("before", strings.NewReader("first")); err != nil {
+		t.Fatal(err)
+	}
+	storage.SetAtRestEncrypterFactory(keyedFactory("new", "old"))
+	if err := storage.Put("after", strings.NewReader("second")); err != nil {
+		t.Fatal(err)
+	}
+	checkBody(t, storage, "before", "first")
+	checkAtRestKey(t, storage, "before", "old")
+	checkBody(t, storage, "after", "second")
+	checkAtRestKey(t, storage, "after", "new")
+
+	if err := storage.Put("before", strings.NewReader("third")); err != nil {
+		t.Fatal(err)
+	}
+	checkBody(t, storage, "before", "third")
+	checkAtRestKey(t, storage, "before", "new")
+}
+
+// TestLocalAtRestKeyRotationDuringUpload changes the default key between two
+// parts of an upload.
+func TestLocalAtRestKeyRotationDuringUpload(t *testing.T) {
+	storage, _ := newKeyedStorage(t)
+	ctx := t.Context()
+	id, err := storage.InitiateMultipartUpload(ctx, "big", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parts []common.CompletedPart
+	first := strings.Repeat("a", common.MinPartSize)
+	for i, body := range []string{first, "tail"} {
+		part, err := storage.UploadPart(ctx, "big", id, i+1, strings.NewReader(body), int64(len(body)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parts = append(parts, common.CompletedPart{PartNumber: i + 1, ETag: part.ETag})
+		storage.SetAtRestEncrypterFactory(keyedFactory("new", "old"))
+	}
+	if err := storage.CompleteMultipartUpload(ctx, "big", id, parts); err != nil {
+		t.Fatalf("CompleteMultipartUpload: %v", err)
+	}
+	checkAtRestKey(t, storage, "big", "new")
+	storage.SetAtRestEncrypterFactory(keyedFactory("newest", "new"))
+	checkBody(t, storage, "big", first+"tail")
+}
+
+// TestLocalAtRestKeyNotRecorded reads an object that has no sidecar with the
+// default key.
+func TestLocalAtRestKeyNotRecorded(t *testing.T) {
+	storage, dir := newKeyedStorage(t)
+	if err := storage.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "k"+metadataSuffix)); err != nil {
+		t.Fatal(err)
+	}
+	checkBody(t, storage, "k", "body")
+}
+
+// TestLocalAtRestKeyUnreadable damages the sidecar that names the key. The
+// store then reports an error and does not guess the key.
+func TestLocalAtRestKeyUnreadable(t *testing.T) {
+	storage, dir := newKeyedStorage(t)
+	if err := storage.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "k"+metadataSuffix), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := storage.Get("k"); err == nil {
+		_ = r.Close()
+		t.Error("Get reads an object whose key ID cannot be read")
+	}
+	if err := storage.UpdateMetadata(t.Context(), "k", nil); err == nil {
+		t.Error("UpdateMetadata drops a key ID that cannot be read")
+	}
+}
+
+// TestLocalUpdateMetadataKeepsAtRestKey updates the metadata of an object that
+// is encrypted with a key that is no longer the default.
+func TestLocalUpdateMetadataKeepsAtRestKey(t *testing.T) {
+	foreign := map[string]string{"author": "a", atRestKeyIDEntry: "new", atRestAlgorithmEntry: "other"}
+	for name, metadata := range map[string]*common.Metadata{
+		"no metadata":        nil,
+		"no custom metadata": {ContentType: "text/plain"},
+		"entries left out":   {Custom: map[string]string{"author": "a"}},
+		"other entries":      {Custom: foreign},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage, _ := newKeyedStorage(t)
+			if err := storage.Put("k", strings.NewReader("body")); err != nil {
+				t.Fatal(err)
+			}
+			storage.SetAtRestEncrypterFactory(keyedFactory("new", "old"))
+			if err := storage.UpdateMetadata(t.Context(), "k", metadata); err != nil {
+				t.Fatalf("UpdateMetadata: %v", err)
+			}
+			checkAtRestKey(t, storage, "k", "old")
+			checkBody(t, storage, "k", "body")
+		})
+	}
+	if foreign[atRestKeyIDEntry] != "new" {
+		t.Error("UpdateMetadata changes the map of the caller")
+	}
+
+	t.Run("object without a key", func(t *testing.T) {
+		storage, _ := newKeyedStorage(t)
+		storage.SetAtRestEncrypterFactory(nil)
+		if err := storage.Put("k", strings.NewReader("body")); err != nil {
+			t.Fatal(err)
+		}
+		if err := storage.UpdateMetadata(t.Context(), "k", &common.Metadata{Custom: foreign}); err != nil {
+			t.Fatalf("UpdateMetadata: %v", err)
+		}
+		checkAtRestKey(t, storage, "k", "")
+		checkBody(t, storage, "k", "body")
+	})
+}
+
 func TestLocalEncryptionLargeFile(t *testing.T) {
 	tmpDir := t.TempDir()
 	storage := New().(*Local)

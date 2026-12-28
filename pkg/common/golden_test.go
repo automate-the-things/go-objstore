@@ -39,9 +39,10 @@ const (
 	goldenContentType = "text/plain"
 	goldenAlgorithm   = "test-aes-256-gcm"
 
-	goldenKeyID    = "golden-object-key-1"
-	goldenNewKeyID = "golden-object-key-2"
-	goldenAtRestID = "golden-at-rest-key-1"
+	goldenKeyID       = "golden-object-key-1"
+	goldenNewKeyID    = "golden-object-key-2"
+	goldenAtRestID    = "golden-at-rest-key-1"
+	goldenNewAtRestID = "golden-at-rest-key-2"
 )
 
 var errGoldenUnknownKey = errors.New("golden test: unknown key ID")
@@ -112,13 +113,13 @@ func (k goldenKeys) Close() error         { return nil }
 
 // goldenStore opens dir as an encrypted store over a local store that also
 // encrypts at rest, so an object carries all four encryption fields.
-func goldenStore(t *testing.T, dir string, keys goldenKeys) common.Storage {
+func goldenStore(t *testing.T, dir string, keys, atRest goldenKeys) common.Storage {
 	t.Helper()
 	backend := local.New()
 	if err := backend.Configure(map[string]string{"path": dir}, common.Credentials{}); err != nil {
 		t.Fatalf("Configure: %v", err)
 	}
-	backend.(*local.Local).SetAtRestEncrypterFactory(goldenKeys{goldenAtRestID})
+	backend.(*local.Local).SetAtRestEncrypterFactory(atRest)
 	return common.NewEncryptedStorage(backend, keys)
 }
 
@@ -126,7 +127,8 @@ func goldenStore(t *testing.T, dir string, keys goldenKeys) common.Storage {
 // scripts/golden-objects.sh calls it with the code of a release.
 func writeGoldenObjects(t *testing.T, dir string) {
 	t.Helper()
-	err := goldenStore(t, dir, goldenKeys{goldenKeyID}).PutWithMetadata(context.Background(), goldenObject,
+	store := goldenStore(t, dir, goldenKeys{goldenKeyID}, goldenKeys{goldenAtRestID})
+	err := store.PutWithMetadata(context.Background(), goldenObject,
 		strings.NewReader(goldenBody), &common.Metadata{
 			ContentType: goldenContentType,
 			Custom:      map[string]string{"author": "golden"},
@@ -137,10 +139,11 @@ func writeGoldenObjects(t *testing.T, dir string) {
 }
 
 // readGoldenObject reads the golden object in dir with a store whose default
-// key has changed since, so the recorded key ID must be used.
+// keys of both layers have changed since, so the recorded key IDs must be used.
 func readGoldenObject(t *testing.T, dir string) (string, error) {
 	t.Helper()
-	r, err := goldenStore(t, dir, goldenKeys{goldenNewKeyID, goldenKeyID}).Get(goldenObject)
+	store := goldenStore(t, dir, goldenKeys{goldenNewKeyID, goldenKeyID}, goldenKeys{goldenNewAtRestID, goldenAtRestID})
+	r, err := store.Get(goldenObject)
 	if err != nil {
 		return "", err
 	}
@@ -171,7 +174,7 @@ func TestGoldenObjects(t *testing.T) {
 			if err != nil || body != goldenBody {
 				t.Fatalf("Get = %q, %v; want %q", body, err, goldenBody)
 			}
-			md, err := goldenStore(t, dir, goldenKeys{goldenKeyID}).GetMetadata(context.Background(), goldenObject)
+			md, err := goldenStore(t, dir, goldenKeys{goldenKeyID}, goldenKeys{goldenAtRestID}).GetMetadata(context.Background(), goldenObject)
 			if err != nil {
 				t.Fatalf("GetMetadata: %v", err)
 			}
@@ -239,6 +242,9 @@ func TestGoldenObjectsDamaged(t *testing.T) {
 		}},
 		"other key ID": {goldenObject + common.MetadataSuffix, func(_ *testing.T, b []byte) []byte {
 			return bytes.ReplaceAll(b, []byte(goldenKeyID), []byte(goldenNewKeyID))
+		}},
+		"other at-rest key ID": {goldenObject + common.MetadataSuffix, func(_ *testing.T, b []byte) []byte {
+			return bytes.ReplaceAll(b, []byte(goldenAtRestID), []byte(goldenNewAtRestID))
 		}},
 		"cut metadata": {goldenObject + common.MetadataSuffix, func(_ *testing.T, b []byte) []byte { return b[:len(b)/2] }},
 	} {

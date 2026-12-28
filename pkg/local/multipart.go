@@ -53,11 +53,14 @@ type uploadRecord struct {
 }
 
 // partRecord is the content of a part's record file. File names the file that
-// holds the part's bytes; Size is the size of the plaintext part.
+// holds the part's bytes; Size is the size of the plaintext part. KeyID names
+// the at-rest key of an encrypted part; a record without one means the default
+// key.
 type partRecord struct {
 	ETag      string `json:"etag"`
 	Size      int64  `json:"size"`
 	Encrypted bool   `json:"encrypted"`
+	KeyID     string `json:"key_id,omitempty"`
 	File      string `json:"file"`
 }
 
@@ -79,12 +82,19 @@ func (l *Local) stagingPath() string {
 	return stagingDir
 }
 
-// encrypter returns the at-rest encrypter, or nil when none is configured.
+// encrypter returns the at-rest encrypter of the default key, which every write
+// uses, or nil when none is configured.
 func (l *Local) encrypter() (common.Encrypter, error) {
+	return l.encrypterFor("")
+}
+
+// encrypterFor returns the at-rest encrypter of the key ID, or nil when none is
+// configured. An empty ID means the default key.
+func (l *Local) encrypterFor(keyID string) (common.Encrypter, error) {
 	if l.atRestEncrypterFactory == nil {
 		return nil, nil
 	}
-	enc, err := l.atRestEncrypterFactory.GetEncrypter("")
+	enc, err := l.atRestEncrypterFactory.GetEncrypter(keyID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get encrypter: %w", err)
 	}
@@ -258,6 +268,9 @@ func (l *Local) UploadPart(ctx context.Context, key, uploadID string, partNumber
 
 	previous, hadPrevious := loadPart(root, dir, partNumber)
 	rec := partRecord{ETag: etag, Size: size, Encrypted: enc != nil, File: file}
+	if enc != nil {
+		rec.KeyID = enc.KeyID()
+	}
 	if err := ctx.Err(); err != nil {
 		_ = root.Remove(filepath.Join(dir, file))
 		return common.PartInfo{}, err
@@ -299,7 +312,7 @@ type partStream struct {
 	root    *os.Root
 	dir     string
 	parts   []partRecord
-	enc     common.Encrypter
+	enc     func(keyID string) (common.Encrypter, error)
 	next    int
 	cur     io.Reader
 	closers []io.Closer
@@ -313,7 +326,11 @@ func (s *partStream) open(pr partRecord) error {
 	s.closers = append(s.closers, f)
 	s.cur = f
 	if pr.Encrypted {
-		rc, err := s.enc.Decrypt(s.ctx, f)
+		enc, err := s.enc(pr.KeyID)
+		if err != nil {
+			return err
+		}
+		rc, err := enc.Decrypt(s.ctx, f)
 		if err != nil {
 			return fmt.Errorf("decryption failed: %w", err)
 		}
@@ -398,7 +415,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		ordered = append(ordered, records[n])
 	}
 
-	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: enc}
+	stream := &partStream{ctx: ctx, root: root, dir: dir, parts: ordered, enc: l.encrypterFor}
 	defer stream.closeCurrent()
 	var in io.Reader = stream
 	if enc != nil {
@@ -430,8 +447,8 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		if md.Custom == nil {
 			md.Custom = make(map[string]string)
 		}
-		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
-		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
+		md.Custom[atRestAlgorithmEntry] = enc.Algorithm()
+		md.Custom[atRestKeyIDEntry] = enc.KeyID()
 	}
 	if err := l.saveMetadata(key, md); err != nil {
 		return err
