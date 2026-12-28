@@ -23,7 +23,7 @@ These affect StorageFS on every real backend, unless the entry names one.
 
 - **On `local`, a directory made with `Mkdir` cannot hold files.** The metadata of the directory `docs` is the file `.meta/docs`, so the metadata of `docs/a.txt` has no place. `Close` and `Sync` then return an error after they stored the content, and `Stat` reports size 0. `MkdirAll` with more than one level fails the same way. On `local`, write the file without creating its directory first; `Mkdir` for that directory then fails.
 - **Creating a new file fails.** `Create`, and `OpenFile` with `os.O_RDWR|os.O_CREATE`, first read the object. The backends return a wrapped "key not found" error that StorageFS does not recognize, so the call returns that error. `OpenFile` with `os.O_WRONLY|os.O_CREATE|os.O_TRUNC` skips the read.
-- **`RemoveAll` deletes nothing and returns `nil`.** It cannot list keys on any real backend. To delete a tree, list the prefix and delete each key through the storage backend.
+- **`RemoveAll` deletes nothing and returns `nil`.** It cannot list keys on any real backend. To delete a tree, use the storage backend as [Delete a directory tree](#delete-a-directory-tree) shows.
 - **Renaming a file fails on Amazon S3.** The `s3` backend needs a reader that can seek, and `Rename` passes it the download stream. The file keeps its old name.
 - **Renaming a path to itself deletes it.** `Rename` copies the object and then deletes the old key, which is the same key. It returns `nil`.
 - **Renaming a directory leaves its files behind.** `Rename` moves only the directory's marker object, so the files keep their old keys.
@@ -201,6 +201,59 @@ err := fs.Remove("file.txt")
 // Remove recursively; see Known gaps in engineering.md
 err := fs.RemoveAll("path/to/dir")
 ```
+
+#### Delete a Directory Tree
+
+`RemoveAll` deletes nothing on a real backend. Delete the keys through the storage backend instead. For the directory `logs` these are:
+
+| Keys | What they hold |
+|---|---|
+| Everything under `logs/` | The files, and the `.dir` markers of the directory and its subdirectories |
+| Everything under `.meta/logs/` | The metadata of the files and subdirectories |
+| `.meta/logs` | The metadata of the directory itself |
+
+- End each listed prefix with `/`. The prefix `logs` also matches `logs-old/c.txt`, which is outside the directory.
+- Delete the metadata too. `Stat` reads it first and still reports a deleted file while its metadata exists.
+
+```go
+// removeTree deletes the directory dir and everything in it.
+// dir is a clean relative path such as "logs" or "path/to/dir": not empty,
+// not ".", and without a slash at the start or the end.
+func removeTree(ctx context.Context, storage common.Storage, dir string) error {
+    for _, prefix := range []string{dir + "/", ".meta/" + dir + "/"} {
+        // Collect the keys of all pages first, then delete
+        var keys []string
+        opts := &common.ListOptions{Prefix: prefix}
+        for {
+            page, err := storage.ListWithOptions(ctx, opts)
+            if err != nil {
+                return err
+            }
+            for _, object := range page.Objects {
+                keys = append(keys, object.Key)
+            }
+            if page.NextToken == "" {
+                break
+            }
+            opts.ContinueFrom = page.NextToken
+        }
+        for _, key := range keys {
+            if err := storage.DeleteWithContext(ctx, key); err != nil {
+                return err
+            }
+        }
+    }
+
+    // The directory has its own metadata only when Mkdir or MkdirAll created it
+    exists, err := storage.Exists(ctx, ".meta/"+dir)
+    if err != nil || !exists {
+        return err
+    }
+    return storage.DeleteWithContext(ctx, ".meta/"+dir)
+}
+```
+
+The deletion is not atomic. Close all files in the directory first, because `Close` stores a written file again. After an error, call the function again.
 
 ### File Information
 
