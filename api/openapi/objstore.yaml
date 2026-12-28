@@ -1052,6 +1052,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 9223372036
           description: Check interval in whole seconds
           example: 300
         enabled:
