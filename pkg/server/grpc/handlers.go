@@ -36,6 +36,7 @@ import (
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -371,8 +372,13 @@ func (s *Server) Archive(ctx context.Context, req *objstorepb.ArchiveRequest) (*
 	}, nil
 }
 
-// AddPolicy adds a new lifecycle policy.
+// AddPolicy adds a new lifecycle policy. A message over the size limit of a
+// policy request is refused before the policy is read.
 func (s *Server) AddPolicy(ctx context.Context, req *objstorepb.AddPolicyRequest) (*objstorepb.AddPolicyResponse, error) {
+	if err := policyrequest.RefuseSize(proto.Size(req)); err != nil {
+		return nil, mapError(err)
+	}
+
 	if req.Policy == nil {
 		return nil, status.Error(codes.InvalidArgument, "policy is required")
 	}
