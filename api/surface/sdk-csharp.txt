@@ -204,6 +204,7 @@ ObjStore.SDK.Clients.McpClient.ListAsync(string?,string?,int?,string?,Cancellati
 ObjStore.SDK.Clients.McpClient.ListAsync(string?,string?,int?,string?,CancellationToken).4 parameter continueFrom
 ObjStore.SDK.Clients.McpClient.ListAsync(string?,string?,int?,string?,CancellationToken).5 default default
 ObjStore.SDK.Clients.McpClient.ListAsync(string?,string?,int?,string?,CancellationToken).5 parameter cancellationToken
+ObjStore.SDK.Clients.McpClient.MaxBufferSize default 64L*1024*1024
 ObjStore.SDK.Clients.McpClient.MaxBufferSize get
 ObjStore.SDK.Clients.McpClient.MaxBufferSize property long
 ObjStore.SDK.Clients.McpClient.MaxBufferSize set
@@ -599,6 +600,7 @@ ObjStore.SDK.Clients.UnixClient.ListAsync(string?,string?,int?,string?,Cancellat
 ObjStore.SDK.Clients.UnixClient.ListAsync(string?,string?,int?,string?,CancellationToken).4 parameter continueFrom
 ObjStore.SDK.Clients.UnixClient.ListAsync(string?,string?,int?,string?,CancellationToken).5 default default
 ObjStore.SDK.Clients.UnixClient.ListAsync(string?,string?,int?,string?,CancellationToken).5 parameter cancellationToken
+ObjStore.SDK.Clients.UnixClient.MaxBufferSize default 64L*1024*1024
 ObjStore.SDK.Clients.UnixClient.MaxBufferSize get
 ObjStore.SDK.Clients.UnixClient.MaxBufferSize property long
 ObjStore.SDK.Clients.UnixClient.MaxBufferSize set
@@ -772,6 +774,7 @@ ObjStore.SDK.Extensions.ObjectStoreClientOptions class
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.AllowInsecureTls get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.AllowInsecureTls property bool
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.AllowInsecureTls set
+ObjStore.SDK.Extensions.ObjectStoreClientOptions.BaseUrl default string.Empty
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.BaseUrl get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.BaseUrl property string
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.BaseUrl set
@@ -781,18 +784,22 @@ ObjStore.SDK.Extensions.ObjectStoreClientOptions.CaCertificatePath set
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Headers get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Headers property IDictionary<string, string>?
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Headers set
+ObjStore.SDK.Extensions.ObjectStoreClientOptions.MaxBufferSize default 64L*1024*1024
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.MaxBufferSize get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.MaxBufferSize property long
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.MaxBufferSize set
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.MaxMessageSize get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.MaxMessageSize property int?
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.MaxMessageSize set
+ObjStore.SDK.Extensions.ObjectStoreClientOptions.Protocol default Protocol.REST
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Protocol get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Protocol property Protocol
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Protocol set
+ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryCount default 3
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryCount get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryCount property int
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryCount set
+ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryDelay default TimeSpan.FromSeconds(1)
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryDelay get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryDelay property TimeSpan
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.RetryDelay set
@@ -805,6 +812,7 @@ ObjStore.SDK.Extensions.ObjectStoreClientOptions.Timeout set
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Token get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Token property string?
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.Token set
+ObjStore.SDK.Extensions.ObjectStoreClientOptions.UseExponentialBackoff default true
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.UseExponentialBackoff get
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.UseExponentialBackoff property bool
 ObjStore.SDK.Extensions.ObjectStoreClientOptions.UseExponentialBackoff set
@@ -977,6 +985,7 @@ ObjStore.SDK.IObjectStoreClient.UpdateMetadataAsync(string,ObjectMetadata,Cancel
 ObjStore.SDK.IObjectStoreClient.UpdateMetadataAsync(string,ObjectMetadata,CancellationToken).3 default default
 ObjStore.SDK.IObjectStoreClient.UpdateMetadataAsync(string,ObjectMetadata,CancellationToken).3 parameter cancellationToken
 ObjStore.SDK.Models.EncryptionConfig class
+ObjStore.SDK.Models.EncryptionConfig.DefaultKey default string.Empty
 ObjStore.SDK.Models.EncryptionConfig.DefaultKey get
 ObjStore.SDK.Models.EncryptionConfig.DefaultKey property string
 ObjStore.SDK.Models.EncryptionConfig.DefaultKey set
@@ -985,6 +994,7 @@ ObjStore.SDK.Models.EncryptionConfig.Enabled get
 ObjStore.SDK.Models.EncryptionConfig.Enabled property bool
 ObjStore.SDK.Models.EncryptionConfig.Enabled set
 ObjStore.SDK.Models.EncryptionConfig.Enabled.json required-JsonPropertyName ("enabled")
+ObjStore.SDK.Models.EncryptionConfig.Provider default string.Empty
 ObjStore.SDK.Models.EncryptionConfig.Provider get
 ObjStore.SDK.Models.EncryptionConfig.Provider property string
 ObjStore.SDK.Models.EncryptionConfig.Provider set
@@ -1017,6 +1027,7 @@ ObjStore.SDK.Models.HealthStatus.NotServing value 2
 ObjStore.SDK.Models.HealthStatus.Serving value 1
 ObjStore.SDK.Models.HealthStatus.Unknown value 0
 ObjStore.SDK.Models.LifecyclePolicy class
+ObjStore.SDK.Models.LifecyclePolicy.Action default string.Empty
 ObjStore.SDK.Models.LifecyclePolicy.Action get
 ObjStore.SDK.Models.LifecyclePolicy.Action property string
 ObjStore.SDK.Models.LifecyclePolicy.Action set
@@ -1029,10 +1040,12 @@ ObjStore.SDK.Models.LifecyclePolicy.DestinationType get
 ObjStore.SDK.Models.LifecyclePolicy.DestinationType property string?
 ObjStore.SDK.Models.LifecyclePolicy.DestinationType set
 ObjStore.SDK.Models.LifecyclePolicy.DestinationType.json required-JsonPropertyName ("destination_type")
+ObjStore.SDK.Models.LifecyclePolicy.Id default string.Empty
 ObjStore.SDK.Models.LifecyclePolicy.Id get
 ObjStore.SDK.Models.LifecyclePolicy.Id property string
 ObjStore.SDK.Models.LifecyclePolicy.Id set
 ObjStore.SDK.Models.LifecyclePolicy.Id.json required-JsonPropertyName ("id")
+ObjStore.SDK.Models.LifecyclePolicy.Prefix default string.Empty
 ObjStore.SDK.Models.LifecyclePolicy.Prefix get
 ObjStore.SDK.Models.LifecyclePolicy.Prefix property string
 ObjStore.SDK.Models.LifecyclePolicy.Prefix set
@@ -1043,6 +1056,7 @@ ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds set
 ObjStore.SDK.Models.LifecyclePolicy.RetentionSeconds.json required-JsonPropertyName ("retention_seconds")
 ObjStore.SDK.Models.LifecyclePolicy.new() constructor
 ObjStore.SDK.Models.ListObjectsResponse class
+ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes default new()
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes get
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes property List<string>
 ObjStore.SDK.Models.ListObjectsResponse.CommonPrefixes set
@@ -1051,6 +1065,7 @@ ObjStore.SDK.Models.ListObjectsResponse.NextToken get
 ObjStore.SDK.Models.ListObjectsResponse.NextToken property string?
 ObjStore.SDK.Models.ListObjectsResponse.NextToken set
 ObjStore.SDK.Models.ListObjectsResponse.NextToken.json required-JsonPropertyName ("next_token")
+ObjStore.SDK.Models.ListObjectsResponse.Objects default new()
 ObjStore.SDK.Models.ListObjectsResponse.Objects get
 ObjStore.SDK.Models.ListObjectsResponse.Objects property List<ObjectInfo>
 ObjStore.SDK.Models.ListObjectsResponse.Objects set
@@ -1061,6 +1076,7 @@ ObjStore.SDK.Models.ListObjectsResponse.Truncated set
 ObjStore.SDK.Models.ListObjectsResponse.Truncated.json required-JsonPropertyName ("truncated")
 ObjStore.SDK.Models.ListObjectsResponse.new() constructor
 ObjStore.SDK.Models.ObjectInfo class
+ObjStore.SDK.Models.ObjectInfo.Key default string.Empty
 ObjStore.SDK.Models.ObjectInfo.Key get
 ObjStore.SDK.Models.ObjectInfo.Key property string
 ObjStore.SDK.Models.ObjectInfo.Key set
@@ -1118,6 +1134,7 @@ ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds get
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds property long
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds set
 ObjStore.SDK.Models.ReplicationPolicy.CheckIntervalSeconds.json required-JsonPropertyName ("check_interval_seconds")
+ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend default string.Empty
 ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend get
 ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend property string
 ObjStore.SDK.Models.ReplicationPolicy.DestinationBackend set
@@ -1134,6 +1151,7 @@ ObjStore.SDK.Models.ReplicationPolicy.Encryption get
 ObjStore.SDK.Models.ReplicationPolicy.Encryption property EncryptionPolicy?
 ObjStore.SDK.Models.ReplicationPolicy.Encryption set
 ObjStore.SDK.Models.ReplicationPolicy.Encryption.json required-JsonPropertyName ("encryption")
+ObjStore.SDK.Models.ReplicationPolicy.Id default string.Empty
 ObjStore.SDK.Models.ReplicationPolicy.Id get
 ObjStore.SDK.Models.ReplicationPolicy.Id property string
 ObjStore.SDK.Models.ReplicationPolicy.Id set
@@ -1146,6 +1164,7 @@ ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode get
 ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode property ReplicationMode
 ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode set
 ObjStore.SDK.Models.ReplicationPolicy.ReplicationMode.json required-JsonPropertyName ("replication_mode")
+ObjStore.SDK.Models.ReplicationPolicy.SourceBackend default string.Empty
 ObjStore.SDK.Models.ReplicationPolicy.SourceBackend get
 ObjStore.SDK.Models.ReplicationPolicy.SourceBackend property string
 ObjStore.SDK.Models.ReplicationPolicy.SourceBackend set
@@ -1164,6 +1183,7 @@ ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs get
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs property long
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs set
 ObjStore.SDK.Models.ReplicationStatus.AverageSyncDurationMs.json required-JsonPropertyName ("average_sync_duration_ms")
+ObjStore.SDK.Models.ReplicationStatus.DestinationBackend default string.Empty
 ObjStore.SDK.Models.ReplicationStatus.DestinationBackend get
 ObjStore.SDK.Models.ReplicationStatus.DestinationBackend property string
 ObjStore.SDK.Models.ReplicationStatus.DestinationBackend set
@@ -1176,10 +1196,12 @@ ObjStore.SDK.Models.ReplicationStatus.LastSyncTime get
 ObjStore.SDK.Models.ReplicationStatus.LastSyncTime property DateTime?
 ObjStore.SDK.Models.ReplicationStatus.LastSyncTime set
 ObjStore.SDK.Models.ReplicationStatus.LastSyncTime.json required-JsonPropertyName ("last_sync_time")
+ObjStore.SDK.Models.ReplicationStatus.PolicyId default string.Empty
 ObjStore.SDK.Models.ReplicationStatus.PolicyId get
 ObjStore.SDK.Models.ReplicationStatus.PolicyId property string
 ObjStore.SDK.Models.ReplicationStatus.PolicyId set
 ObjStore.SDK.Models.ReplicationStatus.PolicyId.json required-JsonPropertyName ("policy_id")
+ObjStore.SDK.Models.ReplicationStatus.SourceBackend default string.Empty
 ObjStore.SDK.Models.ReplicationStatus.SourceBackend get
 ObjStore.SDK.Models.ReplicationStatus.SourceBackend property string
 ObjStore.SDK.Models.ReplicationStatus.SourceBackend set
@@ -1222,6 +1244,7 @@ ObjStore.SDK.Models.SyncResult.Failed get
 ObjStore.SDK.Models.SyncResult.Failed property int
 ObjStore.SDK.Models.SyncResult.Failed set
 ObjStore.SDK.Models.SyncResult.Failed.json required-JsonPropertyName ("failed")
+ObjStore.SDK.Models.SyncResult.PolicyId default string.Empty
 ObjStore.SDK.Models.SyncResult.PolicyId get
 ObjStore.SDK.Models.SyncResult.PolicyId property string
 ObjStore.SDK.Models.SyncResult.PolicyId set

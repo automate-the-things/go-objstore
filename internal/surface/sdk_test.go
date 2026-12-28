@@ -192,6 +192,7 @@ func TestSDKChanges(t *testing.T) {
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
 		{"typescript", "method that becomes optional", "src/types.ts", "  get(", "  get?(", "IObjectStoreClient.get required-method Promise<GetResponse>"},
+		{"typescript", "changed default", "src/errors.ts", "statusCode: number = 500", "statusCode: number = 503", "ServerError.constructor.2 default 500"},
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
 		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
 		{"rust", "field only in tests", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "#[cfg(test)]\n    pub key: String,\n    pub metadata: Metadata,", "types.ObjectInfo.key required-field"},
@@ -400,6 +401,53 @@ func TestPythonPackaging(t *testing.T) {
 	})
 }
 
+// TestTypeScriptDefaults changes the default of a parameter.
+func TestTypeScriptDefaults(t *testing.T) {
+	source := func(text string) fstest.MapFS {
+		return fstest.MapFS{"src/index.ts": {Data: []byte(text)}, typescriptManifest: {Data: []byte(typescriptPublished)}}
+	}
+	const readable = "export function f(a = 1, b: O = { c: 'd e', g: [-1.5e3, null] }): void {}\n"
+	for _, tc := range []struct{ name, old, changed, incompatible string }{
+		{"number", "a = 1", "a = 2", "f.1 default 1"},
+		{"part of an object", "'d e'", "'D'", "f.2 default {c: 'd e', g: [-1.5e3, null]}"},
+		{"default that is taken away", "a = 1", "a?: number", "f.1 default 1"},
+		{"private method", "export", "class C { private m(a = N): void {} }\nexport class D {}\nexport", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantChange(t, "typescript", source(readable), source(strings.Replace(readable, tc.old, tc.changed, 1)), tc.incompatible)
+		})
+	}
+	for _, value := range []string{"N", "E.X", "g()", "{ a: N }", "{ N }", "[1, N]", "`${N}`", "'a' + N"} {
+		t.Run(value, func(t *testing.T) {
+			wantRead(t, source(strings.Replace(readable, "a = 1", "a = "+value, 1)), "typescript", "the value of the default", "")
+		})
+	}
+}
+
+// TestTypeScriptModules reads declarations of the build for import, which a
+// compiler finds only when each path has its extension.
+func TestTypeScriptModules(t *testing.T) {
+	source := func(dir, index string) fstest.MapFS {
+		return fstest.MapFS{
+			"src/index.ts":     {Data: []byte(index)},
+			"src/a.ts":         {Data: []byte("export interface A { b: string }\n")},
+			typescriptManifest: {Data: []byte(strings.Replace(typescriptPublished, `"types": "./dist/cjs/`, `"types": "./dist/`+dir+`/`, 1))},
+		}
+	}
+	const found = "import x from 'y';\nexport * from './a.js';\n"
+	wantChange(t, "typescript", source("cjs", found), source("esm", found), "package types-format cjs")
+	wantChange(t, "typescript", source("esm", found), source("cjs", found), "package types-format esm")
+	for _, index := range []string{
+		"export * from './a';\n",
+		"import { A } from './a';\nexport { A };\n",
+		"import * as a from './a';\nexport interface B { b: string }\n",
+		"import './a';\nexport interface B { b: string }\n",
+		"export type B = import('./a').A;\n",
+	} {
+		t.Run(index, func(t *testing.T) { wantRead(t, source("esm", index), "typescript", "without its extension", "") })
+	}
+}
+
 func TestPublishedNameAlone(t *testing.T) {
 	for sdk, source := range map[string]fstest.MapFS{
 		"python": {sdkEntry["python"]: {Data: []byte("_x = 1\n")}, pythonManifest: {Data: []byte("[project]\nname = \"a\"\n")}},
@@ -531,7 +579,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 default 1; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; package types-format cjs; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -552,7 +600,7 @@ public sealed class A<T> : IDisposable where T : class
 public interface I { int P { get; } void M(string a); }
 public enum E { X, Y = 5 }
 class Hidden { public int Z; }
-`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 default 0; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.S value @"a""}"; N.A<T>.new(string) constructor; N.A<T>.new(string).1 default "{"; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
+`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 default 0; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P default (1, 2); N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.S value @"a""}"; N.A<T>.new(string) constructor; N.A<T>.new(string).1 default "{"; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
 	} {
 		t.Run(tc.sdk, func(t *testing.T) {
 			lines, err := SDKAPI(fstest.MapFS{
@@ -979,8 +1027,8 @@ func TestTypeScriptLocalExports(t *testing.T) {
 // exports to its declaration.
 func TestTypeScriptImportedExports(t *testing.T) {
 	const (
-		typeOnly = "c function void; c.1 required-parameter x: string; package name @a/b"
-		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string; package name @a/b"
+		typeOnly = "c function void; c.1 required-parameter x: string; package name @a/b; package types-format cjs"
+		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string; package name @a/b; package types-format cjs"
 	)
 	for _, tc := range []struct{ name, source, want string }{
 		{"name", "import { c } from './b';\nexport { c };\n", value},
@@ -1036,7 +1084,8 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 		{"import and module", []string{imports, `"import": "./dist/esm/types.js"`, `"dist/esm/index.js"`, `"dist/esm/types.js"`}, "RestClient value-export import", ""},
 		{"require and main", []string{require, `"require": "./dist/cjs/types.js"`, `"dist/cjs/index.js"`, `"dist/cjs/types.js"`}, "RestClient value-export require", ""},
 		{"types", []string{types, `"types": "./dist/cjs/errors.d.ts"`, `"dist/cjs/index.d.ts"`, `"dist/cjs/errors.d.ts"`}, "RestClient class", ""},
-		{"types of the other build", []string{types, `"types": "./dist/esm/index.d.ts"`}, "", ""},
+		{"types of the other build", []string{types, `"types": "./dist/esm/index.d.ts"`}, "", "without its extension"},
+		{"types of the other build for old compilers", []string{`"dist/cjs/index.d.ts"`, `"dist/esm/index.d.ts"`}, "", ""},
 		{"only import", []string{imports, `"import": "./dist/esm/types.js"`}, "", "the field module leads to src/index.ts"},
 		{"only require", []string{require, `"require": "./dist/cjs/types.js"`}, "", "the field main leads to src/index.ts"},
 		{"only types", []string{types, `"types": "./dist/cjs/types.d.ts"`}, "", "the field types leads to src/index.ts"},
