@@ -281,13 +281,19 @@ func TestMCPClient_List(t *testing.T) {
 }
 
 // TestMCPClient_List_Page tells an empty page, which has an empty list of
-// keys, from an answer without that list or without the completion flag.
+// keys, from an answer without that list or without the completion flag, or with
+// a count that is not the number of keys.
 func TestMCPClient_List_Page(t *testing.T) {
 	for name, tc := range map[string]struct {
 		result string
 		valid  bool
 	}{
 		"empty page":       {`{"keys":[],"truncated":false}`, true},
+		"empty, counted":   {`{"keys":[],"count":0,"truncated":false}`, true},
+		"empty, count 1":   {`{"keys":[],"count":1,"truncated":false}`, false},
+		"count too high":   {`{"keys":["a"],"count":2,"truncated":false}`, false},
+		"count too low":    {`{"keys":["a","b"],"count":1,"truncated":false}`, false},
+		"high, more pages": {`{"keys":["a"],"count":2,"truncated":true,"next_token":"t"}`, false},
 		"no keys":          {`{"truncated":false}`, false},
 		"null keys":        {`{"keys":null,"truncated":false}`, false},
 		"null":             {`null`, false},
