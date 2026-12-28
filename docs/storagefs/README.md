@@ -214,12 +214,23 @@ err := fs.RemoveAll("path/to/dir")
 
 - End each listed prefix with `/`. The prefix `logs` also matches `logs-old/c.txt`, which is outside the directory.
 - Delete the metadata too. `Stat` reads it first and still reports a deleted file while its metadata exists.
+- Refuse `.meta` and every path under it. `.meta/` holds the metadata of the whole filesystem, not a directory of it.
+
+`removeTree` uses `io/fs`, imported as `iofs`:
 
 ```go
 // removeTree deletes the directory dir and everything in it.
-// dir is a clean relative path such as "logs" or "path/to/dir": not empty,
-// not ".", and without a slash at the start or the end.
+// dir is a clean relative path such as "logs" or "path/to/dir". The function
+// refuses every other path, and ".meta" with all paths under it, before it
+// lists or deletes anything.
 func removeTree(ctx context.Context, storage common.Storage, dir string) error {
+    if !iofs.ValidPath(dir) || dir == "." {
+        return fmt.Errorf("directory %q is not a clean relative path", dir)
+    }
+    if dir == ".meta" || strings.HasPrefix(dir, ".meta/") {
+        return fmt.Errorf("directory %q holds the metadata of the filesystem", dir)
+    }
+
     for _, prefix := range []string{dir + "/", ".meta/" + dir + "/"} {
         // Collect the keys of all pages first, then delete
         var keys []string
