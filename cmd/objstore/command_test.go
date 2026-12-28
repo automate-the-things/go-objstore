@@ -200,6 +200,66 @@ const recordOutput = "go test -tags local -run TestCommandOutput ./cmd/objstore 
 // testdata/output. A replication fixture holds what the command prints, which
 // lacks the fields that its client drops. After an intended change, run recordOutput. Under
 // the freeze it records additions only.
+// sortHealthFields sorts the rows of the health fields, which the command
+// prints in random order. Every other line keeps its place, and so does a row
+// that such a line separates from the others.
+func sortHealthFields(output string) string {
+	lines := strings.SplitAfter(output, "\n")
+	field := func(line string) bool {
+		return strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "│") && strings.Count(line, "│") > 2
+	}
+	for start := 0; start < len(lines); start++ {
+		end := start
+		for end < len(lines) && field(lines[end]) {
+			end++
+		}
+		slices.Sort(lines[start:end])
+		start = end
+	}
+	return strings.Join(lines, "")
+}
+
+// TestHealthOutputFrame moves lines of the health output and compares the
+// result with the fixture, as TestCommandOutput does.
+func TestHealthOutputFrame(t *testing.T) {
+	const (
+		text  = "testdata/output/health-server.default"
+		table = "testdata/output/health-server.table"
+	)
+	for _, tc := range []struct {
+		name, file string
+		// from and to are the places of the line that moves.
+		from, to int
+		refused  bool
+	}{
+		{"field of the text", text, 1, 4, false},
+		{"heading of the text", text, 0, 5, true},
+		{"row of the table", table, 3, 6, false},
+		{"top border", table, 0, 1, true},
+		{"heading of the table", table, 1, 2, true},
+		{"separator", table, 2, 4, true},
+		{"bottom border", table, 8, 5, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := os.ReadFile(tc.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.SplitAfter(string(data), "\n")
+			line := lines[tc.from]
+			lines = slices.Insert(slices.Delete(lines, tc.from, tc.from+1), tc.to, line)
+			guard, err := surface.OutputGuard("health output", "cmd/objstore/"+tc.file,
+				[]byte(sortHealthFields(strings.Join(lines, ""))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := guard.Run("../..", false); (err != nil) != tc.refused {
+				t.Errorf("the guard returns %v, want a refusal: %v", err, tc.refused)
+			}
+		})
+	}
+}
+
 func TestCommandOutput(t *testing.T) {
 	address := startOutputServer(t)
 	exe, err := os.Executable()
@@ -267,10 +327,7 @@ func TestCommandOutput(t *testing.T) {
 				}
 				got := stable.Replace(stdout.String())
 				if format != "json" && strings.HasPrefix(name, "health") {
-					// The command prints these rows in random order.
-					lines := strings.SplitAfter(got, "\n")
-					slices.Sort(lines)
-					got = strings.Join(lines, "")
+					got = sortHealthFields(got)
 				}
 
 				guard, err := surface.OutputGuard("output of objstore "+strings.Join(args, " "),
