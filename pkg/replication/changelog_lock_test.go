@@ -20,7 +20,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -261,29 +260,37 @@ func TestSingleProcessPathAlias(t *testing.T) {
 	assert.Zero(t, registeredLocks(t, dir))
 }
 
+// waitForLockUsers waits until the entry of the key counts so many holders and
+// waiters, and ends the test when it never does.
+func waitForLockUsers(t *testing.T, key string, users int) {
+	t.Helper()
+	require.Eventually(t, func() bool { return lockUsers(key) == users }, 10*time.Second, time.Millisecond)
+}
+
 // A waiter keeps the entry when the holder leaves, so somebody who comes later
 // still waits for it.
 func TestLockRegistryKeepsWaiter(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "log")
 	unlockFirst := lockInProcess(key)
-	second := make(chan func())
+	second := make(chan func(), 1)
 	go func() { second <- lockInProcess(key) }()
-	for lockUsers(key) < 2 {
-		runtime.Gosched()
-	}
+	waitForLockUsers(t, key, 2)
 	unlockFirst()
 	unlockSecond := <-second
-	assert.Equal(t, 1, lockUsers(key))
-
-	third := make(chan func())
-	go func() { third <- lockInProcess(key) }()
-	for lockUsers(key) < 2 {
-		runtime.Gosched()
+	if users := lockUsers(key); users != 1 {
+		unlockSecond()
+		t.Fatalf("the entry of the holder counts %d users", users)
 	}
+
+	third := make(chan func(), 1)
+	go func() { third <- lockInProcess(key) }()
+	waitForLockUsers(t, key, 2)
 	select {
-	case <-third:
-		t.Error("two holders at the same time")
-	default:
+	case unlockThird := <-third:
+		unlockThird()
+		unlockSecond()
+		t.Fatal("two holders at the same time")
+	case <-time.After(200 * time.Millisecond):
 	}
 	unlockSecond()
 	(<-third)()
