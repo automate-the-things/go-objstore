@@ -39,7 +39,7 @@ func TestApplyPolicies_ArchivesToCurrentDestination(t *testing.T) {
 	if err := store.Put("logs/a", strings.NewReader("x")); err != nil {
 		t.Fatal(err)
 	}
-	before, after := &recordingArchiver{}, &recordingArchiver{}
+	before, after := newRecordingArchiver(t), newRecordingArchiver(t)
 	policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 1, Action: "archive", Destination: before}
 	if err := store.AddPolicy(policy); err != nil {
 		t.Fatal(err)

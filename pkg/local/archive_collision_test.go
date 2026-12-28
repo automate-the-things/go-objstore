@@ -142,8 +142,9 @@ func TestArchive_FileAgainstDirectory(t *testing.T) {
 }
 
 // TestArchive_SecondNameFoundAgain: when a pass ended before it removed the
-// source, the next one finds the copy under the second name. It makes a new one
-// only when the content or the metadata differ.
+// source, the next one replaces the copy under the second name. The destination
+// is of a type this module does not know, so a copy that is there does not show
+// where it is, also when it has the same content and metadata.
 func TestArchive_SecondNameFoundAgain(t *testing.T) {
 	const first = "logs/reports"
 	for name, tc := range map[string]struct {
@@ -151,7 +152,7 @@ func TestArchive_SecondNameFoundAgain(t *testing.T) {
 		metadata common.Metadata
 		copies   int
 	}{
-		"same":             {"old", common.Metadata{Custom: map[string]string{"owner": "a"}}, 0},
+		"same":             {"old", common.Metadata{Custom: map[string]string{"owner": "a"}}, 1},
 		"other content":    {"new", common.Metadata{Custom: map[string]string{"owner": "a"}}, 1},
 		"other entry":      {"old", common.Metadata{Custom: map[string]string{"owner": "b"}}, 1},
 		"entry removed":    {"old", common.Metadata{}, 1},
