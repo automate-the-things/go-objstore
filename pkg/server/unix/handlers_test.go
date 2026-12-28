@@ -1895,16 +1895,32 @@ func getMetadata(t *testing.T, handler *Handler, key string) *Response {
 }
 
 // TestDirectoryIsNotFound checks that a key that names only the directory of
-// nested keys has no metadata because it is absent.
+// nested keys is absent for a metadata request and for a read.
 func TestDirectoryIsNotFound(t *testing.T) {
 	storage := storageWithoutMetadata(t)
 	if err := storage.Put("photos/a.jpg", strings.NewReader("data")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
 
-	resp := getMetadata(t, createTestHandler(t, storage), "photos")
+	handler := createTestHandler(t, storage)
+
+	resp := getMetadata(t, handler, "photos")
 	if resp.Error == nil || resp.Error.Code != jsonrpc.CodeNotFound {
 		t.Errorf("get_metadata of a directory: error %+v, want code %d", resp.Error, jsonrpc.CodeNotFound)
+	}
+
+	params, err := json.Marshal(GetParams{Key: "photos"})
+	if err != nil {
+		t.Fatalf("marshal params: %v", err)
+	}
+	resp = handler.Handle(context.Background(), &Request{
+		JSONRPC: jsonRPCVersion,
+		Method:  MethodGet,
+		Params:  params,
+		ID:      1,
+	})
+	if resp.Error == nil || resp.Error.Code != jsonrpc.CodeNotFound {
+		t.Errorf("get of a directory: error %+v, want code %d", resp.Error, jsonrpc.CodeNotFound)
 	}
 }
 

@@ -14,6 +14,7 @@
 package grpc
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -554,6 +556,47 @@ func TestDirectoryIsNotFound(t *testing.T) {
 	_, metadataErr := srv.GetMetadata(ctx, &objstorepb.GetMetadataRequest{Key: "photos"})
 	if got := status.Code(metadataErr); got != codes.NotFound {
 		t.Errorf("GetMetadata: code %v (%v), want %v", got, metadataErr, codes.NotFound)
+	}
+}
+
+// readAllEncrypter is an at-rest encrypter, and the factory of itself, that
+// reads its whole input and keeps the bytes as they are.
+type readAllEncrypter struct{}
+
+func (e readAllEncrypter) GetEncrypter(string) (common.Encrypter, error) { return e, nil }
+func (readAllEncrypter) DefaultKeyID() string                            { return "key" }
+func (readAllEncrypter) Close() error                                    { return nil }
+func (readAllEncrypter) Algorithm() string                               { return "none" }
+func (readAllEncrypter) KeyID() string                                   { return "key" }
+
+func (e readAllEncrypter) Encrypt(ctx context.Context, plaintext io.Reader) (io.ReadCloser, error) {
+	return e.Decrypt(ctx, plaintext)
+}
+
+func (readAllEncrypter) Decrypt(_ context.Context, ciphertext io.Reader) (io.ReadCloser, error) {
+	data, err := io.ReadAll(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+// TestEncryptedDirectoryIsNotFound checks that a store with at-rest encryption
+// answers a key that names only the directory of nested keys as absent.
+func TestEncryptedDirectoryIsNotFound(t *testing.T) {
+	storage := storageWithoutMetadata(t)
+	storage.(*local.Local).SetAtRestEncrypterFactory(readAllEncrypter{})
+	if err := storage.Put("photos/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	srv, err := newTestServer(t, storage)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+
+	getErr := srv.Get(&objstorepb.GetRequest{Key: "photos"}, &mockGetStream{ctx: context.Background()})
+	if got := status.Code(getErr); got != codes.NotFound {
+		t.Errorf("Get: code %v (%v), want %v", got, getErr, codes.NotFound)
 	}
 }
 

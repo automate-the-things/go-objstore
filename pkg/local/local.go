@@ -446,6 +446,11 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		log.Printf("[LOCAL] ✗ GET '%s' failed: %v", key, err)
 		return nil, err
 	}
+	// A directory only holds nested keys: it is not an object itself.
+	if info, statErr := file.Stat(); statErr == nil && info.IsDir() {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
 
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
