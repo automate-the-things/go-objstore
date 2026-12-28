@@ -576,21 +576,56 @@ func TestProtoCompare(t *testing.T) {
 		})
 	}
 
-	t.Run("message moved to another file", func(t *testing.T) {
-		const resp = `message_type { name: "Resp" }`
-		moved := `file { name: "q.proto" package: "p.v1" syntax: "proto3" ` + protoOptions + resp + ` }` +
-			strings.Replace(protoFixture, resp, `dependency: "q.proto"`, 1)
-		got, err := CompareProto(parseProtoSet(t, protoFixture), parseProtoSet(t, moved))
-		if want := (ProtoDiff{Added: []string{"file q.proto"}}); err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("got %v and error %v, want %v", got, err, want)
+	t.Run("elements moved to another file", func(t *testing.T) {
+		const (
+			resp    = `message_type { name: "Resp" }`
+			store   = "service {\n    name: \"Store\""
+			state   = `enum_type { name: "Level" value { name: "LOW" number: 0 } }`
+			newFile = `file { name: "q.proto" package: "p.v1" syntax: "proto3" ` + protoOptions
+			private = `dependency: "q.proto"`
+			public  = private + ` public_dependency: 0`
+		)
+		moved := func(imports string) string {
+			return newFile + resp + ` }` + strings.Replace(protoFixture, resp, imports, 1)
 		}
-
-		// The first of the two paths is the one of q.proto.
-		moved = strings.Replace(moved, "example.com/api;pb", "example.com/other;pb", 1)
-		got, err = CompareProto(parseProtoSet(t, protoFixture), parseProtoSet(t, moved))
-		want := []string{`file p.proto, now q.proto: go_package changed from "example.com/api;pb" to "example.com/other;pb"`}
-		if err != nil || !slices.Equal(got.Breaking, want) {
-			t.Errorf("got %v and error %v, want %q", got, err, want)
+		withLevel := strings.Replace(protoFixture, resp, resp+state, 1)
+		// The first path is the one of q.proto.
+		otherPackage := strings.Replace(moved(private), "example.com/api;pb", "example.com/other;pb", 1)
+		const respMoved = "message p.v1.Resp: now in q.proto, which an import of p.proto does not include"
+		for _, tc := range []struct {
+			name, old, current string
+			want               ProtoDiff
+		}{
+			{"message", protoFixture, moved(private), ProtoDiff{Breaking: []string{respMoved}, Added: []string{"file q.proto"}}},
+			{
+				"enum", withLevel, newFile + state + ` }` + protoFixture,
+				ProtoDiff{
+					Breaking: []string{"enum p.v1.Level: now in q.proto, which an import of p.proto does not include"},
+					Added:    []string{"file q.proto"},
+				},
+			},
+			{
+				"service", protoFixture + `file { name: "q.proto" package: "p.v1" syntax: "proto3" ` + protoOptions + ` service { name: "Extra" } }`,
+				strings.Replace(protoFixture, store, "service { name: \"Extra\" }\n  "+store, 1) + newFile + ` }`,
+				ProtoDiff{Breaking: []string{"service p.v1.Extra: now in p.proto, which an import of q.proto does not include"}},
+			},
+			{"message with a public import", protoFixture, moved(public), ProtoDiff{Added: []string{"file q.proto"}}},
+			{"public import no longer public", moved(public), moved(private), ProtoDiff{Breaking: []string{respMoved}}},
+			{
+				"message with another Go import path", protoFixture, otherPackage,
+				ProtoDiff{
+					Breaking: []string{
+						`file p.proto, now q.proto: go_package changed from "example.com/api;pb" to "example.com/other;pb"`,
+						respMoved,
+					},
+					Added: []string{"file q.proto"},
+				},
+			},
+		} {
+			got, err := CompareProto(parseProtoSet(t, tc.old), parseProtoSet(t, tc.current))
+			if err != nil || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s: got error %v and:\n%swant:\n%s", tc.name, err, got, tc.want)
+			}
 		}
 	})
 
