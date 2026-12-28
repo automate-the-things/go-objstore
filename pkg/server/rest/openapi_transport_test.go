@@ -16,13 +16,23 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -89,41 +99,88 @@ func TestMetricsDescription_MatchesServer(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, get(denied))
 }
 
-// TestMetricsPublic_MutualTLSStillNeedsClientCertificate serves public metrics
-// with the TLS configuration of an mTLS listener: a client without a
-// certificate gets no answer, one with a certificate gets the metrics.
+// newClientCertificate returns a certificate for client authentication and the
+// file with the certificate that a server must trust to accept it.
+func newClientCertificate(t *testing.T) (tls.Certificate, string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "metrics client"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), "client.pem")
+	require.NoError(t, os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, path
+}
+
+// TestMetricsPublic_MutualTLSStillNeedsClientCertificate starts the REST server
+// with public metrics and mutual TLS configured together. The authenticator
+// refuses every request, so an answer shows that the metrics are public. Only
+// the client with a trusted certificate gets one: the TLS handshake refuses a
+// client without a certificate and one the server does not trust.
 func TestMetricsPublic_MutualTLSStillNeedsClientCertificate(t *testing.T) {
 	certFile, keyFile, cleanup := createTestTLSFiles(t)
 	defer cleanup()
-	tlsConfig, err := (&adapters.TLSConfig{
-		Mode:           adapters.TLSModeMutual,
-		ServerCertFile: certFile,
-		ServerKeyFile:  keyFile,
-		ClientCAFile:   certFile,
-		// The test certificate is not a client certificate, so the listener
-		// asks for one without checking its use.
-		ClientAuth: tls.RequireAnyClientCert,
-	}).Build()
+	trusted, clientCAFile := newClientCertificate(t)
+	untrusted, _ := newClientCertificate(t)
+
+	// Start does not report the port it listens on, so the test picks a free one.
+	listener, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	require.NoError(t, err)
+	address, ok := listener.Addr().(*net.TCPAddr)
+	require.True(t, ok)
+	require.NoError(t, listener.Close())
 
 	config := DefaultServerConfig()
 	config.Mode = gin.TestMode
+	config.Host = "127.0.0.1"
+	config.Port = address.Port
 	config.MetricsPublic = true
-	server := httptest.NewUnstartedServer(newRESTServer(t, config).Router())
-	server.TLS = tlsConfig
-	server.StartTLS()
-	defer server.Close()
+	config.Authenticator = denyAllAuthenticator{}
+	config.TLSConfig = &adapters.TLSConfig{
+		Mode:           adapters.TLSModeMutual,
+		ServerCertFile: certFile,
+		ServerKeyFile:  keyFile,
+		ClientCAFile:   clientCAFile,
+		ClientAuth:     tls.RequireAndVerifyClientCert,
+	}
+	server := newRESTServer(t, config)
+	stopped := startServing(t, server)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		assert.NoError(t, server.Shutdown(ctx))
+		assert.ErrorIs(t, <-stopped, http.ErrServerClosed)
+	}()
 
-	get := func(certificates ...tls.Certificate) (int, error) {
+	serverCert, err := os.ReadFile(certFile)
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	require.True(t, roots.AppendCertsFromPEM(serverCert))
+	get := func(path string, certificates ...tls.Certificate) (int, error) {
 		transport := &http.Transport{TLSClientConfig: &tls.Config{
-			MinVersion:         tls.VersionTLS13,
-			InsecureSkipVerify: true, // #nosec G402 -- test server with a self-signed certificate
-			Certificates:       certificates,
+			MinVersion: tls.VersionTLS13,
+			RootCAs:    roots,
+			ServerName: "localhost",
+			// Send the certificate also when the server does not name its issuer.
+			GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+				if len(certificates) == 0 {
+					return &tls.Certificate{}, nil
+				}
+				return &certificates[0], nil
+			},
 		}}
 		defer transport.CloseIdleConnections()
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/metrics", http.NoBody)
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+address.String()+path, http.NoBody)
 		require.NoError(t, err)
-		resp, err := (&http.Client{Transport: transport}).Do(req)
+		resp, err := (&http.Client{Transport: transport, Timeout: 10 * time.Second}).Do(req)
 		if err != nil {
 			return 0, err
 		}
@@ -131,12 +188,26 @@ func TestMetricsPublic_MutualTLSStillNeedsClientCertificate(t *testing.T) {
 		return resp.StatusCode, nil
 	}
 
-	_, err = get()
-	require.ErrorContains(t, err, "certificate required")
-
-	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+	// The server is about to listen when startServing returns.
+	var code int
+	for range 100 {
+		if code, err = get("/metrics", trusted); err == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	require.NoError(t, err)
-	code, err := get(certificate)
+	assert.Equal(t, http.StatusOK, code)
+	code, err = get("/api/v1/objects", trusted)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusUnauthorized, code)
+
+	_, err = get("/metrics")
+	require.Error(t, err, "a client without a certificate got an answer")
+	_, err = get("/metrics", untrusted)
+	require.Error(t, err, "a client with an untrusted certificate got an answer")
+	// The two errors are refusals: the server still answers.
+	code, err = get("/metrics", trusted)
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, code)
 }
