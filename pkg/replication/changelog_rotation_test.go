@@ -403,6 +403,49 @@ func TestSegmentsRetire(t *testing.T) {
 	assert.Empty(t, segments)
 }
 
+// After the last policy is retired, the active log stays bounded as it does before the
+// first one is named, also when it was full by then. A policy that is added later finds
+// every event, and the segments retire when it has processed them.
+func TestSegmentsWithoutPolicies(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		cl, err := newJSONLChangeLog(path, 300, closeIdle)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = cl.Close() })
+		added := newChangeLogSync()
+		var keys []string
+		record := func(count int) {
+			for range count {
+				key := fmt.Sprintf("key%02d", len(keys))
+				keys = append(keys, key)
+				added.store(key, "content")
+				recordKeys(t, cl, key)
+			}
+		}
+		require.NoError(t, cl.SetPolicies([]string{"retired"}))
+		record(5)
+		segments, err := cl.segments()
+		require.NoError(t, err)
+		assert.Empty(t, segments, "the full log waits for the policy")
+
+		require.NoError(t, cl.SetPolicies(nil))
+		for range 20 {
+			record(1)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Less(t, info.Size(), int64(600))
+		}
+		assert.Empty(t, backupsOf(t, path))
+
+		assert.Equal(t, keys, pendingKeys(t, cl, "p"))
+		assert.Equal(t, len(keys), added.run(t, cl).Synced)
+		segments, err = cl.segments()
+		require.NoError(t, err)
+		assert.Empty(t, segments)
+		assert.NotEmpty(t, backupsOf(t, path))
+	})
+}
+
 // SetPolicies moves what its policies have processed already.
 func TestSetPoliciesRetiresSegments(t *testing.T) {
 	cl, path := openLogWith(t, "", 1)

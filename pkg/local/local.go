@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io"
 	"io/fs"
 	"log"
@@ -73,6 +74,29 @@ type Local struct {
 	// root itself is safe for concurrent use.
 	rootMu sync.Mutex
 	root   *os.Root
+}
+
+// objectLocks hold an object body and its sidecar together. The sidecar names
+// the key the body is encrypted with, so a body must never be read with, or
+// left beside, the sidecar of another body. publishObject and removeObject hold
+// the write side while they change the two files, UpdateMetadata while it reads
+// the sidecar and writes it back, and openObject holds the read side.
+//
+// The locks belong to the process and not to a Local, because several handles
+// can be open on one directory: Buckets.Bucket returns a new one for each call.
+// They do not order the calls of two processes. Keys that share a lock only wait
+// for each other. No lock is held across a caller-supplied io.Reader or an
+// encrypter, and no call holds two of them.
+var (
+	objectLocks    [1024]sync.RWMutex
+	objectLockSeed = maphash.MakeSeed()
+)
+
+// objectLock returns the lock of the object with the key. Letter case is set
+// aside, for a file system that does the same.
+func objectLock(key string) *sync.RWMutex {
+	sum := maphash.String(objectLockSeed, strings.ToLower(rootName(key)))
+	return &objectLocks[sum%uint64(len(objectLocks))]
 }
 
 // fsRoot returns the store's root, opening it on first use for a Local built
@@ -357,45 +381,19 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		dataToWrite = encryptedData
 	}
 
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, dataToWrite)
-		size = n
+	if metadata == nil {
+		metadata = &common.Metadata{}
+	}
+	if err := l.replaceObject(root, key, metadata, encrypter, func(w io.Writer) error {
+		_, werr := io.Copy(w, dataToWrite)
 		return werr
 	}); err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
 
-	// Create or update metadata
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
-	metadata.Size = size
-	metadata.LastModified = time.Now()
-
-	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
-	if err == nil {
-		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
-	}
-
-	// Add at-rest encryption metadata if encrypted
-	if encrypter != nil {
-		if metadata.Custom == nil {
-			metadata.Custom = make(map[string]string)
-		}
-		metadata.Custom[atRestAlgorithmEntry] = encrypter.Algorithm()
-		metadata.Custom[atRestKeyIDEntry] = encrypter.KeyID()
-	}
-
-	if err := l.saveMetadata(key, metadata); err != nil {
-		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
-		return err
-	}
-
 	// Log successful operation with details
-	sizeStr := formatBytes(size)
+	sizeStr := formatBytes(metadata.Size)
 	log.Printf("[LOCAL] ✓ PUT '%s' → %s (%s)", key, path, sizeStr)
 	if metadata.ContentType != "" {
 		log.Printf("        Content-Type: %s", metadata.ContentType)
@@ -421,6 +419,55 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	return nil
 }
 
+// replaceObject writes the body and the sidecar of an object and puts them in
+// place together, under the lock of the object. Both files are complete before
+// either replaces the stored one, so an error while they are written, metadata
+// that is not valid included, leaves the stored object as it is. It sets the
+// size, the times, the ETag and the at-rest entries of metadata; encrypter is
+// the one that write's data is encrypted with, or nil.
+func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) error {
+	name := rootName(key)
+	body, err := stageFile(root, &l.pruneMu, name, 0644, true, write)
+	if err != nil {
+		return err
+	}
+	defer body.discard()
+
+	metadata.Size = body.info.Size()
+	metadata.LastModified = time.Now()
+	// The modification time serves as a simple ETag. The rename keeps it.
+	metadata.ETag = fmt.Sprintf("%d-%d", body.info.ModTime().Unix(), metadata.Size)
+	if encrypter != nil {
+		if metadata.Custom == nil {
+			metadata.Custom = make(map[string]string)
+		}
+		metadata.Custom[atRestAlgorithmEntry] = encrypter.Algorithm()
+		metadata.Custom[atRestKeyIDEntry] = encrypter.KeyID()
+	}
+	sidecar, err := l.stageMetadata(root, key, metadata)
+	if err != nil {
+		return err
+	}
+	defer sidecar.discard()
+
+	if err := publishObject(key, body, sidecar); err != nil {
+		return err
+	}
+	return syncDir(root, filepath.Dir(name))
+}
+
+// publishObject renames a staged body and its staged sidecar into place under
+// the lock of the object.
+func publishObject(key string, body, sidecar *stagedFile) error {
+	lock := objectLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	if err := body.publish(); err != nil {
+		return err
+	}
+	return sidecar.publish()
+}
+
 // Get retrieves an object from the backend.
 func (l *Local) Get(key string) (io.ReadCloser, error) {
 	return l.GetWithContext(context.Background(), key)
@@ -444,7 +491,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	}
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
-	file, err := root.Open(name)
+	file, keyID, err := l.openObject(root, key)
 	if err != nil {
 		// Don't log "not found" errors - these are expected during initialization
 		// and should be handled by the caller. Only return a wrapped error.
@@ -456,7 +503,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		return nil, err
 	}
 
-	encrypter, err := l.objectEncrypter(key)
+	encrypter, err := l.encrypterFor(keyID)
 	if err != nil {
 		_ = file.Close()
 		return nil, err
@@ -508,7 +555,10 @@ func (l *Local) GetMetadata(ctx context.Context, key string) (*common.Metadata, 
 	return l.loadMetadata(key)
 }
 
-// UpdateMetadata updates the metadata for an existing object.
+// UpdateMetadata updates the metadata for an existing object. The object keeps
+// the at-rest key ID of its body. That holds against every other call of this
+// process, also through another handle on the same directory. Two processes that
+// write to one directory must not change the same object at the same time.
 func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -525,6 +575,9 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err != nil {
 		return err
 	}
+	lock := objectLock(key)
+	lock.Lock()
+	defer lock.Unlock()
 	info, err := root.Stat(rootName(key))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -544,7 +597,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 		return err
 	}
 
-	return l.saveMetadata(key, metadata)
+	return l.writeMetadata(root, key, metadata)
 }
 
 // storedCustom returns the custom metadata stored for the key. An object
@@ -560,18 +613,26 @@ func (l *Local) storedCustom(key string) (map[string]string, error) {
 	return stored.Custom, nil
 }
 
-// objectEncrypter returns the at-rest encrypter of the key the stored object
-// records, or nil when none is configured. An object that records no key uses
-// the default key.
-func (l *Local) objectEncrypter(key string) (common.Encrypter, error) {
+// openObject opens the body of an object and returns the at-rest key ID that its
+// sidecar records. The ID is empty when no encrypter is configured, and for an
+// object that records no key, which uses the default key.
+func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) {
+	lock := objectLock(key)
+	lock.RLock()
+	defer lock.RUnlock()
+	file, err := root.Open(rootName(key))
+	if err != nil {
+		return nil, "", err
+	}
 	if l.atRestEncrypterFactory == nil {
-		return nil, nil
+		return file, "", nil
 	}
 	custom, err := l.storedCustom(key)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read the at-rest key ID: %w", err)
+		_ = file.Close()
+		return nil, "", fmt.Errorf("failed to read the at-rest key ID: %w", err)
 	}
-	return l.encrypterFor(custom[atRestKeyIDEntry])
+	return file, custom[atRestKeyIDEntry], nil
 }
 
 // keepAtRestEntries gives metadata the at-rest entries of the stored object in
@@ -622,22 +683,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
 
-	// Get file size before deletion for logging. A key that resolves
-	// outside the root is refused here rather than unlinked.
-	var sizeStr string
-	info, err := root.Stat(name)
-	switch {
-	case err == nil:
-		sizeStr = formatBytes(info.Size())
-	case !errors.Is(err, fs.ErrNotExist):
-		log.Printf("[LOCAL] ✗ DELETE '%s' failed: %v", key, err)
-		return err
-	}
-
-	// Delete metadata file if it exists
-	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
-
-	err = root.Remove(name)
+	size, err := removeObject(root, key)
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -651,11 +697,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 
 	l.pruneEmptyDirs(filepath.Dir(name))
 
-	if sizeStr != "" {
-		log.Printf("[LOCAL] ✓ DELETE '%s' ✗ %s (freed %s)", key, path, sizeStr)
-	} else {
-		log.Printf("[LOCAL] ✓ DELETE '%s' ✗ %s", key, path)
-	}
+	log.Printf("[LOCAL] ✓ DELETE '%s' ✗ %s (freed %s)", key, path, formatBytes(size))
 
 	// Record change in changelog if enabled
 	if l.changeLog != nil {
@@ -667,6 +709,26 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	}
 
 	return nil
+}
+
+// removeObject removes the body of an object and its sidecar, if it has one, and
+// returns the size of the body. A key that resolves outside the root is refused
+// here rather than unlinked.
+func removeObject(root *os.Root, key string) (int64, error) {
+	name := rootName(key)
+	lock := objectLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	var size int64
+	info, err := root.Stat(name)
+	switch {
+	case err == nil:
+		size = info.Size()
+	case !errors.Is(err, fs.ErrNotExist):
+		return 0, err
+	}
+	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
+	return size, root.Remove(name)
 }
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
@@ -929,38 +991,52 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
-// saveMetadata saves metadata to a sidecar file.
+// saveMetadata saves metadata to a sidecar file, under the lock of the object.
 func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
 	if err := l.validateKey(key); err != nil {
 		return err
 	}
-
 	if metadata == nil {
 		return nil
 	}
-
-	// Validate custom metadata if present
-	if metadata.Custom != nil {
-		if err := common.ValidateMetadata(metadata.Custom); err != nil {
-			return err
-		}
-	}
-
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
 	}
-	metadataName := rootName(key) + metadataSuffix
+	lock := objectLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	return l.writeMetadata(root, key, metadata)
+}
 
-	data, err := json.Marshal(metadata)
+// writeMetadata replaces the sidecar of an object. The caller holds the write
+// side of the lock of the object.
+func (l *Local) writeMetadata(root *os.Root, key string, metadata *common.Metadata) error {
+	sidecar, err := l.stageMetadata(root, key, metadata)
 	if err != nil {
 		return err
 	}
+	defer sidecar.discard()
+	if err := sidecar.publish(); err != nil {
+		return err
+	}
+	return syncDir(root, filepath.Dir(sidecar.name))
+}
 
-	// Write the sidecar atomically so a crash mid-write cannot leave a
-	// truncated or partial metadata file alongside the object. The parent
-	// directory is created under the prune lock.
-	return writeObjectAtomic(root, &l.pruneMu, metadataName, 0600, func(w io.Writer) error {
+// stageMetadata checks metadata and writes it to a temporary file next to the
+// sidecar of the object. The rename that follows is atomic, so a crash cannot
+// leave a truncated sidecar.
+func (l *Local) stageMetadata(root *os.Root, key string, metadata *common.Metadata) (*stagedFile, error) {
+	if metadata.Custom != nil {
+		if err := common.ValidateMetadata(metadata.Custom); err != nil {
+			return nil, err
+		}
+	}
+	data, err := json.Marshal(metadata)
+	if err != nil {
+		return nil, err
+	}
+	return stageFile(root, &l.pruneMu, rootName(key)+metadataSuffix, 0600, true, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
 	})
@@ -1167,53 +1243,95 @@ func mkdirAllPruneSafe(root *os.Root, dir string) error {
 }
 
 func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
-	// A target that is a symlink leading out of the root is refused. The
-	// rename below would only replace the link, but the caller asked to
-	// write through it, which the root forbids.
-	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-
-	dir := filepath.Dir(name)
-	tmp, tmpName, err := createObjectTemp(root, mu, dir, makeDirs)
+	staged, err := stageFile(root, mu, name, mode, makeDirs, write)
 	if err != nil {
 		return err
 	}
+	defer staged.discard()
+	if err := staged.publish(); err != nil {
+		return err
+	}
+	return syncDir(root, filepath.Dir(name))
+}
 
-	// Ensure the temp file is cleaned up unless it was successfully renamed.
-	committed := false
+// stagedFile is a complete temporary file, flushed to stable storage, that
+// waits to be renamed over its target.
+type stagedFile struct {
+	root      *os.Root
+	tmpName   string
+	name      string      // the target
+	info      os.FileInfo // of the temporary file; the rename keeps size and time
+	published bool
+}
+
+// publish renames the file over its target.
+func (f *stagedFile) publish() error {
+	if err := f.root.Rename(f.tmpName, f.name); err != nil {
+		return err
+	}
+	f.published = true
+	return nil
+}
+
+// discard removes the temporary file unless it was published.
+func (f *stagedFile) discard() {
+	if !f.published {
+		_ = f.root.Remove(f.tmpName)
+	}
+}
+
+// stageFile writes the temporary file for name in the directory of name.
+func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (*stagedFile, error) {
+	// A target that is a symlink leading out of the root is refused. The
+	// rename would only replace the link, but the caller asked to write
+	// through it, which the root forbids.
+	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	tmp, tmpName, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
+	if err != nil {
+		return nil, err
+	}
+
+	// Ensure the temp file is cleaned up unless it is returned.
+	complete := false
 	defer func() {
-		if !committed {
+		if !complete {
 			_ = tmp.Close()
 			_ = root.Remove(tmpName)
 		}
 	}()
 
 	if err := write(tmp); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return err
+		return nil, err
 	}
 
 	// Flush file contents to stable storage before the rename so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return err
+		return nil, err
+	}
+
+	info, err := tmp.Stat()
+	if err != nil {
+		return nil, err
 	}
 
 	if err := tmp.Close(); err != nil {
-		return err
+		return nil, err
 	}
+	complete = true
+	return &stagedFile{root: root, tmpName: tmpName, name: name, info: info}, nil
+}
 
-	if err := root.Rename(tmpName, name); err != nil {
-		return err
-	}
-	committed = true
-
-	// Fsync the parent directory so the rename is durable on the inode level.
+// syncDir flushes a directory, so that a rename in it is durable.
+func syncDir(root *os.Root, dir string) error {
 	d, err := root.Open(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		// A concurrent delete removed the renamed file and pruned the now
