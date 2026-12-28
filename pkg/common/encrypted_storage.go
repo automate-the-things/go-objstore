@@ -15,6 +15,7 @@ package common
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -122,17 +123,48 @@ func (e *encryptedStorage) Get(key string) (io.ReadCloser, error) {
 	return e.GetWithContext(context.Background(), key)
 }
 
+// storedMetadata reads the metadata record of an object. A backend that returns
+// neither a record nor an error is reported as ErrMetadataNotFound, because
+// without the record the key of the object is unknown.
+func (e *encryptedStorage) storedMetadata(ctx context.Context, key string) (*Metadata, error) {
+	metadata, err := e.underlying.GetMetadata(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if metadata == nil {
+		return nil, fmt.Errorf("%w: %s", ErrMetadataNotFound, key)
+	}
+	return metadata, nil
+}
+
+// metadataReadError returns the error of a read whose metadata lookup failed
+// with err. When the lookup found nothing, it opens the data too: an object
+// that is absent is then reported with the error of the data read, as the
+// underlying storage reports it.
+func (e *encryptedStorage) metadataReadError(ctx context.Context, key string, err error) error {
+	if Classify(err) != CodeNotFound {
+		return err
+	}
+	data, dataErr := e.underlying.GetWithContext(ctx, key)
+	if dataErr != nil {
+		return dataErr
+	}
+	_ = data.Close()
+	return err
+}
+
 // GetWithContext retrieves and decrypts data from the underlying storage with context support.
+// It fails when the metadata that names the key cannot be read.
 // The returned ReadCloser's Close method closes both the decrypted stream and the underlying
 // encrypted reader, so the caller must not close encryptedData independently.
 func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	// Get metadata to determine which key was used for encryption
-	metadata, err := e.underlying.GetMetadata(ctx, key)
-	var keyID string
-	if err == nil && metadata != nil && metadata.Custom != nil {
-		keyID = metadata.Custom["encryption_key_id"]
+	metadata, err := e.storedMetadata(ctx, key)
+	if err != nil {
+		return nil, e.metadataReadError(ctx, key, err)
 	}
-	// If no key ID found in metadata, use default
+	// An object stored without a key ID uses the default key.
+	keyID := metadata.Custom["encryption_key_id"]
 	if keyID == "" {
 		keyID = e.defaultKeyID
 	}
@@ -180,7 +212,7 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 	if metadata == nil {
 		return e.underlying.UpdateMetadata(ctx, key, metadata)
 	}
-	existing, err := e.underlying.GetMetadata(ctx, key)
+	existing, err := e.storedMetadata(ctx, key)
 	if err != nil {
 		return err
 	}
@@ -192,11 +224,9 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 			updated.Custom[k] = v
 		}
 	}
-	if existing != nil {
-		for k, v := range existing.Custom {
-			if isEncryptionField(k) {
-				updated.Custom[k] = v
-			}
+	for k, v := range existing.Custom {
+		if isEncryptionField(k) {
+			updated.Custom[k] = v
 		}
 	}
 	if len(updated.Custom) == 0 {
