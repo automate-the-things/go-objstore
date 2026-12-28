@@ -462,15 +462,17 @@ func (ru *run) unreadable(e repo.Entry) bool {
 
 // noGoodCopy returns the error of a run that stops because the store holds no
 // good copy of a chunk whose copies are at entries. The missing packs get their
-// mark first, so that the next backup stores their chunks again. A dry run marks
-// nothing.
+// mark first, so that the next backup stores their chunks again. When the mark fails
+// too, the error it returns holds both. A dry run marks nothing.
 func (ru *run) noGoodCopy(entries []repo.Entry) error {
-	if !ru.opts.DryRun {
-		if err := ru.markMissing(); err != nil {
-			return err
-		}
+	err := newError("check copies", ru.packNames(entries), ErrNoGoodCopy, nil)
+	if ru.opts.DryRun {
+		return err
 	}
-	return newError("check copies", ru.packNames(entries), ErrNoGoodCopy, nil)
+	if markErr := ru.markMissing(); markErr != nil {
+		return errors.Join(err, markErr)
+	}
+	return err
 }
 
 func (ru *run) sortMissing() {
@@ -853,7 +855,7 @@ func (ru *run) stopped(err error) error {
 // that stops before it writes its mark: those reported as missing, and those with
 // a chunk of a kept snapshot that a read of the run did not find. A pack that
 // cannot be read keeps no other from its mark, and its error is returned after
-// that. Without a mark the next backup would try to
+// that, with the error of the mark if that fails too. Without a mark the next backup would try to
 // reuse such a pack and fail, although the source still has its chunks. The mark
 // takes nothing away: the indexes stay, so a pack that a running backup has just
 // written stays in use. A pack that an earlier mark names keeps that one.
@@ -877,7 +879,7 @@ func (ru *run) markMissing() error {
 		return readErr
 	}
 	if _, err := ru.writeMark(missing); err != nil {
-		return err
+		return errors.Join(readErr, err)
 	}
 	return readErr
 }

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
@@ -87,6 +88,54 @@ func TestRunErrors(t *testing.T) {
 	_, err = fx.pr.Run(cctx, pol, opts)
 	assertPruneError(t, err, ErrCanceled)
 	fx.st.fail = nil
+}
+
+// TestNoGoodCopyWithoutMark has the write of the mark fail when a run stops because
+// no copy of a chunk that the kept snapshot uses is left. The error still names the
+// packs and matches ErrNoGoodCopy, and it holds the failure of the mark and that of a
+// pack that could not be read.
+func TestNoGoodCopyWithoutMark(t *testing.T) {
+	t.Parallel()
+	errMark := errors.New("mark refused")
+	for name, tc := range map[string]struct {
+		// lose is set when the packs are gone before the run starts.
+		lose   bool
+		first  error
+		wanted []error
+	}{
+		"not stored":              {lose: true, first: store.ErrNotFound},
+		"gone when read":          {first: store.ErrNotFound},
+		"not stored, read failed": {lose: true, first: errDown, wanted: []error{errDown}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			small := content(5, 2<<10)
+			fx := newFixture(t)
+			_, _, packs1, packs2 := fx.twoCopies(t, small)
+			fx.backupOf(t, "h1", "h1", t0, map[string][]byte{"a": small})
+			if tc.lose {
+				fx.lose(t, map[seal.ID]bool{packs1[0]: true, packs2[0]: true})
+			}
+			fx.failGet(map[seal.ID]error{packs1[0]: tc.first, packs2[0]: store.ErrNotFound})
+			get := fx.st.fail
+			fx.st.fail = func(op, name string) error {
+				if op == "put" && strings.Contains(name, "/marks/") {
+					return errMark
+				}
+				return get(op, name)
+			}
+			before := contents(fx.mem)
+
+			_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+			e := assertPruneError(t, err, append(tc.wanted, ErrNoGoodCopy, ErrRepository, errMark)...)
+			for _, id := range []seal.ID{packs1[0], packs2[0]} {
+				if n := fx.r.Layout().Name(repo.KindPack, id); !strings.Contains(e.Object, n) {
+					t.Fatalf("error %v does not name the pack %s", e, n)
+				}
+			}
+			sameContents(t, before, contents(fx.mem))
+		})
+	}
 }
 
 func TestCorruptRepository(t *testing.T) {
