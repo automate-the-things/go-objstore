@@ -29,11 +29,12 @@ import (
 
 // Structured log field keys used across the replication package.
 const (
-	fieldKey      = "key"
-	fieldError    = "error"
-	fieldPath     = "path"
-	fieldPolicyID = "policy_id"
-	fieldFailed   = "failed"
+	fieldKey       = "key"
+	fieldError     = "error"
+	fieldPath      = "path"
+	fieldOperation = "operation"
+	fieldPolicyID  = "policy_id"
+	fieldFailed    = "failed"
 )
 
 // FileSystem interface for testability (matches lifecycle_persistent.go pattern).

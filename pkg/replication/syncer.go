@@ -427,7 +427,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 			s.logger.Error(ctx, "Change has an invalid key",
 				adapters.Field{Key: fieldKey, Value: change.Key},
-				adapters.Field{Key: "operation", Value: change.Operation},
+				adapters.Field{Key: fieldOperation, Value: change.Operation},
 				adapters.Field{Key: fieldError, Value: err.Error()})
 			continue
 		}
@@ -450,7 +450,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 				s.logger.Error(ctx, "Object sync failed",
 					adapters.Field{Key: fieldKey, Value: change.Key},
-					adapters.Field{Key: "operation", Value: operationPut},
+					adapters.Field{Key: fieldOperation, Value: operationPut},
 					adapters.Field{Key: fieldError, Value: err.Error()})
 			} else {
 				result.Synced++
@@ -470,7 +470,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 				s.logger.Error(ctx, "Object delete failed",
 					adapters.Field{Key: fieldKey, Value: change.Key},
-					adapters.Field{Key: "operation", Value: operationDelete},
+					adapters.Field{Key: fieldOperation, Value: operationDelete},
 					adapters.Field{Key: fieldError, Value: err.Error()})
 			} else {
 				result.Deleted++
@@ -486,7 +486,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		default:
 			s.logger.Warn(ctx, "Unknown operation in change log",
 				adapters.Field{Key: fieldKey, Value: change.Key},
-				adapters.Field{Key: "operation", Value: change.Operation})
+				adapters.Field{Key: fieldOperation, Value: change.Operation})
 		}
 	}
 
