@@ -15,6 +15,7 @@ package replication
 
 import (
 	"context"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -23,6 +24,10 @@ import (
 type ChangeDetector struct {
 	source common.Storage
 	dest   common.Storage
+	// otherProvider says that source and dest are stores of different
+	// providers. An ETag means something only to the provider that made it, so
+	// theirs are not compared.
+	otherProvider bool
 }
 
 // NewChangeDetector creates a new ChangeDetector.
@@ -34,10 +39,16 @@ func NewChangeDetector(source, dest common.Storage) *ChangeDetector {
 }
 
 // DetectChanges compares source and destination to find objects that need syncing.
-// It uses ETag and LastModified metadata for comparison.
-// Returns a list of keys that have changed or are new.
+// It compares the size and the LastModified time, and the ETag when both stores
+// are of the same provider.
+// Returns a list of keys that have changed or are new, or for which the metadata
+// cannot tell.
 func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]string, error) {
 	var changedKeys []string
+	changed := hasChanged
+	if cd.otherProvider {
+		changed = differs
+	}
 
 	opts := &common.ListOptions{
 		Prefix:     prefix,
@@ -53,7 +64,7 @@ func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]s
 		for _, obj := range result.Objects {
 			destMeta, err := cd.dest.GetMetadata(ctx, obj.Key)
 			// If error occurs getting dest metadata, assume object doesn't exist or needs sync
-			if err != nil || hasChanged(obj.Metadata, destMeta) {
+			if err != nil || changed(obj.Metadata, destMeta) {
 				changedKeys = append(changedKeys, obj.Key)
 			}
 		}
@@ -67,29 +78,43 @@ func (cd *ChangeDetector) DetectChanges(ctx context.Context, prefix string) ([]s
 	return changedKeys, nil
 }
 
-// hasChanged compares source and destination metadata to determine if sync is needed.
+// hasChanged compares source and destination metadata of the same provider to
+// determine if sync is needed.
 func hasChanged(src, dest *common.Metadata) bool {
+	if src != nil && dest != nil && src.ETag != "" && dest.ETag != "" && src.ETag != dest.ETag {
+		return true
+	}
+	return differs(src, dest)
+}
+
+// differs compares what means the same at every provider: the size and the
+// time. It says true when these cannot tell whether the source was replaced
+// after the copy was made.
+func differs(src, dest *common.Metadata) bool {
 	if dest == nil {
 		return true // Object doesn't exist at destination
 	}
 	if src == nil {
 		return true // Source metadata is unknown: sync rather than miss a change
 	}
-
-	// Compare ETags (most reliable)
-	if src.ETag != "" && dest.ETag != "" && src.ETag != dest.ETag {
-		return true
-	}
-
-	// Fall back to size comparison
 	if src.Size != dest.Size {
 		return true
 	}
+	return !olderThan(src.LastModified, dest.LastModified)
+}
 
-	// Compare modification time (source is newer)
-	if src.LastModified.After(dest.LastModified) {
-		return true
+// olderThan reports whether an object last modified at src was surely in place
+// when its copy was written at dest. A store that cuts its times to seconds or
+// milliseconds gives a replacement made just after the copy a time at or before
+// that of the copy, so such a time must be of an earlier second or millisecond.
+func olderThan(src, dest time.Time) bool {
+	if src.IsZero() {
+		return dest.IsZero() // no store tells times, so the size decides
 	}
-
-	return false
+	for _, precision := range []time.Duration{time.Second, time.Millisecond} {
+		if src.Nanosecond()%int(precision) == 0 {
+			return src.Before(dest.Truncate(precision))
+		}
+	}
+	return !src.After(dest)
 }
