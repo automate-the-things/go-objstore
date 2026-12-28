@@ -449,6 +449,7 @@ func (s *snapshot) addType(named *types.Named) {
 			s.add(symbol, "comparable")
 		}
 		s.addFields(symbol, "", named, u, map[*types.Struct]bool{})
+		s.addPromotedFields(symbol, named, u, map[*types.Struct]bool{})
 		if order := positional(u); len(order) > 0 {
 			s.add(symbol, "%s %s", kindFieldOrder, strings.Join(order, fieldSeparator))
 		}
@@ -557,13 +558,36 @@ func tagText(tag string) string {
 	return " " + strconv.Quote(tag)
 }
 
-// addMethods lists the exported methods of named. The line of an exported
-// embedded field stands for the methods it brings.
+// addPromotedFields lists the exported fields that a selector on named reaches
+// through an exported embedded field in u. A new field or method of the outer
+// type can hide one. The line has no tag: the embedded type decides its name in
+// the serialized form.
+func (s *snapshot) addPromotedFields(symbol string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
+	if seen[u] {
+		return
+	}
+	seen[u] = true
+	for f := range u.Fields() {
+		if f.Exported() {
+			got, index, _ := types.LookupFieldOrMethod(named, true, f.Pkg(), f.Name())
+			if got == f && throughExportedField(named, index) {
+				s.add(symbol+"."+f.Name(), "promoted-field %s", s.typeText(f.Type()))
+			}
+		}
+		if inner, ok := deref(f.Type()).Underlying().(*types.Struct); ok && f.Embedded() {
+			s.addPromotedFields(symbol, named, inner, seen)
+		}
+	}
+}
+
+// addMethods lists the exported methods of named, those of its embedded fields
+// included: they decide which interfaces the type implements, and a new field or
+// method of the outer type can hide one.
 func (s *snapshot) addMethods(symbol string, named *types.Named) {
 	values := types.NewMethodSet(named)
 	for sel := range types.NewMethodSet(types.NewPointer(named)).Methods() {
 		m := sel.Obj()
-		if !m.Exported() || throughExportedField(named, sel.Index()) {
+		if !m.Exported() {
 			continue
 		}
 		kind := "pointer-method"
@@ -574,13 +598,13 @@ func (s *snapshot) addMethods(symbol string, named *types.Named) {
 	}
 }
 
-// throughExportedField reports whether the selection of a method, given by
-// its index path, passes an exported embedded field.
+// throughExportedField reports whether the selection of a field, given by its
+// index path, passes an exported embedded field.
 func throughExportedField(t types.Type, index []int) bool {
 	for _, i := range index[:len(index)-1] {
 		outer, ok := deref(t).Underlying().(*types.Struct)
 		if !ok {
-			// Only a struct has embedded fields. The method is listed then.
+			// Only a struct has embedded fields.
 			return false
 		}
 		f := outer.Field(i)
