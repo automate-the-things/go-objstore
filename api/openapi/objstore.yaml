@@ -485,7 +485,10 @@ paths:
       tags:
         - lifecycle
       summary: Add lifecycle policy
-      description: Create a new lifecycle policy
+      description: >-
+        Create a lifecycle policy. A policy with an existing ID replaces the stored one.
+        Google Cloud Storage keeps no policy IDs: there the new policy replaces the rule
+        with the same prefix and retention.
       operationId: addPolicy
       requestBody:
         required: true
@@ -495,19 +498,13 @@ paths:
               $ref: '#/components/schemas/PolicyRequest'
       responses:
         '201':
-          description: Policy created successfully
+          description: Policy created or replaced
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: Policy already exists
           content:
             application/json:
               schema:
@@ -603,7 +600,7 @@ paths:
       tags:
         - replication
       summary: Add replication policy
-      description: Create a new replication policy
+      description: Create a replication policy. A policy with an existing ID replaces the stored one.
       operationId: addReplicationPolicy
       requestBody:
         required: true
@@ -613,19 +610,13 @@ paths:
               $ref: '#/components/schemas/ReplicationPolicyRequest'
       responses:
         '201':
-          description: Replication policy created successfully
+          description: Replication policy created or replaced
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-        '409':
-          description: A policy with this ID exists already
           content:
             application/json:
               schema:
