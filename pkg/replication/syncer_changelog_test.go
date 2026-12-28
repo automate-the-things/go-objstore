@@ -115,6 +115,27 @@ func TestSyncIncrementalKeepsLaterChange(t *testing.T) {
 	}
 }
 
+// A delete that is recorded during the copy and takes the log over its maximum
+// size stays pending as well. The log is rotated when the delete is processed.
+func TestSyncIncrementalKeepsChangeThatFillsLog(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", int64(len(lineA))+2)
+	sync := newChangeLogSync()
+	sync.store("a", "content")
+	sync.afterCopy(func() {
+		delete(sync.from.data, "a")
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "delete"}))
+	})
+
+	assert.Equal(t, 1, sync.run(t, cl).Synced)
+	assert.Empty(t, backupsOf(t, path))
+	assert.Equal(t, []string{"delete"}, pendingOperations(t, cl))
+
+	assert.Equal(t, 1, sync.run(t, cl).Deleted)
+	assert.NotContains(t, sync.to.data, "a")
+	assert.Len(t, backupsOf(t, path), 1)
+	assertContent(t, path, "")
+}
+
 // A later change of the same key that was read but could not be applied is not
 // acknowledged together with the earlier one.
 func TestSyncIncrementalKeepsFailedChange(t *testing.T) {
@@ -143,6 +164,32 @@ func TestSyncIncrementalSettlesEarlierChange(t *testing.T) {
 	result := sync.run(t, cl)
 	assert.Equal(t, 1, result.Synced)
 	assert.Equal(t, 1, result.Failed)
+	assert.Empty(t, pendingOperations(t, cl))
+}
+
+// The result names each change that was applied but not acknowledged. It stays
+// pending, and the next sync applies it again.
+func TestSyncIncrementalReportsFailedAcknowledgement(t *testing.T) {
+	cl, _ := openLogWith(t, "", 1<<20)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "delete"}))
+	sync := newChangeLogSync()
+	sync.store("a", "content")
+	setRename(t, func(_, _ string) error { return errors.New("disk is gone") })
+
+	result := sync.run(t, cl)
+	assert.Equal(t, 1, result.Synced)
+	assert.Equal(t, 1, result.Deleted)
+	assert.Zero(t, result.Failed)
+	require.Len(t, result.Errors, 2)
+	for i, key := range []string{"a", "b"} {
+		assert.Contains(t, result.Errors[i], key+": applied but not marked as processed: ")
+		assert.Contains(t, result.Errors[i], "disk is gone")
+	}
+	assert.Equal(t, []string{"put", "delete"}, pendingOperations(t, cl))
+
+	setRename(t, os.Rename)
+	assert.Empty(t, sync.run(t, cl).Errors)
 	assert.Empty(t, pendingOperations(t, cl))
 }
 

@@ -230,11 +230,11 @@ func TestRecordChangeAfterLineWithoutEvent(t *testing.T) {
 // A new change is still stored in a damaged log that is due for rotation, and
 // the damage stays where the reader reports it.
 func TestRecordChangeDamagedLogNotRotated(t *testing.T) {
-	logged := captureLog(t)
 	cl, path := openLogWith(t, "damaged\n", 1)
 
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
-	assert.Contains(t, logged.String(), "not rotated")
+	require.ErrorIs(t, cl.MarkProcessed("new", "p"), errChangeLogDamaged)
+	assert.Empty(t, backupsOf(t, path))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "damaged\n{\"key\":\"new\"")
@@ -370,6 +370,47 @@ func TestRecordChangeFragmentNotSaved(t *testing.T) {
 	assertContent(t, path, content)
 }
 
+// setSyncDir replaces the sync of a directory during the test.
+func setSyncDir(t *testing.T, replacement func(path string) error) {
+	t.Helper()
+	previous := syncDir
+	t.Cleanup(func() { syncDir = previous })
+	syncDir = replacement
+}
+
+// The cut-off line leaves the log only after the name of the file that it moves
+// to is durable. Until then a power loss could take that file away. When the
+// directory cannot be synced, the log keeps the line, and the next change tries
+// again.
+func TestRecordChangePartialNameDurable(t *testing.T) {
+	captureLog(t)
+	content := lineA + "\n" + cutLine
+	cl, path := openLogWith(t, content, 1<<20)
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, cl)) // writes the list of the policies
+	failed := errors.New("sync failed")
+	var result error
+	synced := 0
+	setSyncDir(t, func(dir string) error {
+		synced++
+		assert.Equal(t, filepath.Dir(cl.filePath), dir)
+		assertContent(t, path, content)
+		assertContent(t, path+".partial", cutLine+"\n")
+		return result
+	})
+
+	result = failed
+	require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}), failed)
+	assert.Equal(t, 1, synced)
+	assertContent(t, path, content)
+	assertContent(t, path+".partial", "")
+
+	result = nil
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	assert.Equal(t, 2, synced)
+	assertContent(t, path+".partial", cutLine+"\n")
+	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
+}
+
 // A line that cannot be copied to its end leaves the file as it was.
 func TestAppendLineFails(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "partial")
@@ -396,7 +437,7 @@ func TestLostNewlinesMemory(t *testing.T) {
 				allocated := allocatedBy(func() { err = use(cl) })
 				require.ErrorIs(t, err, errChangeLogDamaged)
 				assert.ErrorContains(t, err, path+": line 2 ")
-				assert.Less(t, allocated, uint64(size/2))
+				assert.Less(t, allocated, uint64(size)) // the line as a whole takes more
 			})
 		}
 	}
@@ -415,8 +456,9 @@ func TestLostNewlinesMemory(t *testing.T) {
 	})
 }
 
-// The log takes no event that it could not read back, and marks none so that it
-// could not.
+// The log takes no event that it could not read back. The longest event that it
+// takes can still be acknowledged, and it leaves the policies as much room as
+// any other. No event is marked so that it could not be read back.
 func TestLongestEvent(t *testing.T) {
 	cl, path := openLogWith(t, "", 1<<30)
 	event := ChangeEvent{Key: "k", Operation: "put", Timestamp: time.Now().UTC()}
@@ -424,20 +466,32 @@ func TestLongestEvent(t *testing.T) {
 	short, err := os.Stat(path)
 	require.NoError(t, err)
 
-	event.Key = strings.Repeat("k", maxLineSize-int(short.Size())+2) // the size counts the newline
+	event.Key = strings.Repeat("k", maxEventSize-int(short.Size())+2) // the size counts the newline
 	require.NoError(t, cl.RecordChange(event))
 	full, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, int64(maxLineSize+1), full.Size()-short.Size())
+	require.Equal(t, int64(maxEventSize+1), full.Size()-short.Size())
 
 	tooLong := event
 	tooLong.Key += "k"
 	require.ErrorIs(t, cl.RecordChange(tooLong), errChangeEventTooLong)
-	require.ErrorIs(t, cl.MarkProcessed(event.Key, "p"), errChangeEventTooLong)
+	assert.Len(t, unprocessedKeys(t, cl), 2)
+
+	many := strings.Repeat("q", maxAckSize-100) // stands for the policies that fill the room
+	for _, policy := range []string{"p", many} {
+		require.NoError(t, cl.MarkProcessed(event.Key, policy))
+		events, err := cl.GetUnprocessed(policy)
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		assert.Equal(t, "k", events[0].Key)
+	}
+
+	marked, err := os.Stat(path)
+	require.NoError(t, err)
+	require.ErrorIs(t, cl.MarkProcessed(event.Key, strings.Repeat("r", 100)), errChangeEventTooLong)
 	after, err := os.Stat(path)
 	require.NoError(t, err)
-	assert.Equal(t, full.Size(), after.Size())
-	assert.Len(t, unprocessedKeys(t, cl), 2)
+	assert.Equal(t, marked.Size(), after.Size())
 }
 
 // A sync that meets a damaged line reports it. It copies nothing and marks
