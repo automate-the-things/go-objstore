@@ -399,8 +399,8 @@ type S struct { `+fields+" }")
 
 // TestGoAPIGenerated adds an RPC to the generated interfaces, which the gRPC
 // contract allows, and removes one. The new RPC is an addition for the client
-// too, although a type that implements its interface stops compiling. Nobody can
-// implement that of the server without embedding the generated type, which gets
+// too, although a type that implements its interface stops compiling. One that
+// implements the interface of the server through the embedded generated type gets
 // the new method.
 func TestGoAPIGenerated(t *testing.T) {
 	const (
