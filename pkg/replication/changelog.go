@@ -39,6 +39,15 @@ var errChangeLogDamaged = errors.New("change log is damaged")
 // errChangeEventIncomplete refuses an event that the log could not read back.
 var errChangeEventIncomplete = errors.New("change event has no key or no operation")
 
+// errChangeEventTooLong refuses an event for the same reason.
+var errChangeEventTooLong = errors.New("change event is too long")
+
+// maxLineSize is how many bytes a line of the log has at most, without its
+// newline. An object key has at most 1024, so no event comes near it. A longer
+// line is a log that has lost its newlines, and it can be as large as the log,
+// so it is never read into memory as a whole.
+const maxLineSize = 4 << 20
+
 // renameLog renames a file of the change log. Tests replace it. It is not a
 // field, because a function would end that change logs can be compared with ==.
 var renameLog = os.Rename
@@ -257,7 +266,8 @@ func (cl *JSONLChangeLog) refreshFile() error {
 }
 
 // RecordChange records a new change event to the log and syncs it to disk.
-// An event without a key or an operation is an error. Safe for concurrent use.
+// An event without a key or an operation is an error, and so is one that takes
+// more than 4 MiB in the log. Safe for concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	if event.Key == "" || event.Operation == "" {
 		return errChangeEventIncomplete
@@ -289,6 +299,9 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	}{event, rand.Text()})
 	if err != nil {
 		return fmt.Errorf("failed to marshal event: %w", err)
+	}
+	if len(data) > maxLineSize {
+		return errChangeEventTooLong
 	}
 
 	if err := cl.endLastLine(); err != nil {
@@ -329,7 +342,8 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 // called with the log locked). After a crash or a failed write the last line
 // can lack its newline. A whole event gets the newline. A fragment would turn
 // into a damaged line that stops the replication, so it moves to the file
-// <log>.partial, where it can still be looked at.
+// <log>.partial, where it can still be looked at. So does a last line that is
+// longer than any event.
 func (cl *JSONLChangeLog) endLastLine() error {
 	info, err := cl.file.Stat()
 	if err != nil {
@@ -351,19 +365,22 @@ func (cl *JSONLChangeLog) endLastLine() error {
 	if err != nil {
 		return fmt.Errorf("failed to read the last line: %w", err)
 	}
-	fragment := make([]byte, size-start)
-	if _, err := cl.file.ReadAt(fragment, start); err != nil {
-		return fmt.Errorf("failed to read the last line: %w", err)
-	}
-	if _, ok := parseLine(fragment); ok {
-		if _, err := cl.file.Write([]byte{'\n'}); err != nil {
-			return fmt.Errorf("failed to end the last line: %w", err)
+	length := size - start
+	if length <= maxLineSize {
+		line := make([]byte, length)
+		if _, err := cl.file.ReadAt(line, start); err != nil {
+			return fmt.Errorf("failed to read the last line: %w", err)
 		}
-		return nil
+		if _, ok := parseLine(line); ok {
+			if _, err := cl.file.Write([]byte{'\n'}); err != nil {
+				return fmt.Errorf("failed to end the last line: %w", err)
+			}
+			return nil
+		}
 	}
 
 	partialPath := cl.filePath + ".partial"
-	if err := appendLine(partialPath, fragment); err != nil {
+	if err := appendLine(partialPath, io.NewSectionReader(cl.file, start, length)); err != nil {
 		return fmt.Errorf("failed to save the cut-off last line: %w", err)
 	}
 	// Windows does not truncate through a handle that is open for appending.
@@ -372,7 +389,7 @@ func (cl *JSONLChangeLog) endLastLine() error {
 		return fmt.Errorf("failed to remove the cut-off last line: %w", err)
 	}
 	slog.Warn("The last line of the change log was cut off and is moved to another file",
-		"file", cl.filePath, "moved_to", partialPath, "bytes", len(fragment))
+		"file", cl.filePath, "moved_to", partialPath, "bytes", length)
 	return nil
 }
 
@@ -397,14 +414,26 @@ func (cl *JSONLChangeLog) lastLineStart(size int64) (int64, error) {
 	return 0, nil
 }
 
-// appendLine adds a line to the end of a file and syncs it to disk.
-func appendLine(path string, line []byte) error {
+// appendLine copies a line to the end of a file, adds the newline and syncs the
+// file to disk. When that fails, the file gets its old size back: the caller
+// tries again at the next change, and each try could leave a large part.
+func appendLine(path string, line io.Reader) error {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600) // #nosec G304 -- path from configuration
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(append(bytes.Clone(line), '\n'))
-	return errors.Join(err, file.Sync(), file.Close())
+	info, err := file.Stat()
+	if err != nil {
+		return errors.Join(err, file.Close())
+	}
+	if _, err = io.Copy(file, line); err == nil {
+		_, err = file.Write([]byte{'\n'})
+	}
+	err = errors.Join(err, file.Sync(), file.Close())
+	if err != nil {
+		return errors.Join(err, os.Truncate(path, info.Size()))
+	}
+	return nil
 }
 
 // GetUnprocessed returns all events not yet processed by the given policy.
@@ -502,7 +531,8 @@ func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err 
 // The fragment is the last line when it has no newline and cannot be read. Any
 // other line that cannot be read is an error with the file and the line number.
 // The error leaves out the cause, because the messages of encoding/json quote
-// the content of the line.
+// the content of the line. A line that is too long is damaged also without a
+// newline: no crash leaves one, and it can hold many changes.
 func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte, err error) {
 	if _, err := cl.file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("failed to seek to start: %w", err)
@@ -512,6 +542,9 @@ func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte,
 	var line []byte
 	for number := 1; ; number++ {
 		line, err = readLine(reader, line[:0])
+		if errors.Is(err, errLineTooLong) {
+			return nil, fmt.Errorf("%w: %s: line %d is longer than %d bytes", errChangeLogDamaged, cl.filePath, number, maxLineSize)
+		}
 		atEnd := errors.Is(err, io.EOF)
 		if err != nil && !atEnd {
 			return nil, fmt.Errorf("failed to read change log: %w", err)
@@ -536,12 +569,19 @@ func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte,
 	}
 }
 
+// errLineTooLong is the error of readLine for a line over maxLineSize.
+var errLineTooLong = errors.New("line is too long")
+
 // readLine appends the next line, with its newline, to buf. At the end of the
-// input the error is io.EOF, also for a last line without a newline.
+// input the error is io.EOF, also for a last line without a newline. A line that
+// is too long is not read to its end.
 func readLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
 	for {
 		part, err := reader.ReadSlice('\n')
 		buf = append(buf, part...)
+		if len(bytes.TrimSuffix(buf, []byte{'\n'})) > maxLineSize {
+			return buf, errLineTooLong
+		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			return buf, err
 		}
@@ -678,6 +718,9 @@ func (cl *JSONLChangeLog) markEvents(events []loggedEvent, fragment []byte, key,
 			marked, err := setProcessed(line, processed)
 			if err != nil {
 				return fmt.Errorf("failed to mark event: %w", err)
+			}
+			if len(marked) > maxLineSize {
+				return fmt.Errorf("failed to mark event: %w", errChangeEventTooLong)
 			}
 			line = marked
 		}

@@ -16,12 +16,16 @@ package replication
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/stretchr/testify/assert"
@@ -364,6 +368,76 @@ func TestRecordChangeFragmentNotSaved(t *testing.T) {
 
 	require.Error(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
 	assertContent(t, path, content)
+}
+
+// A line that cannot be copied to its end leaves the file as it was.
+func TestAppendLineFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial")
+	require.NoError(t, appendLine(path, strings.NewReader("first")))
+	failed := errors.New("read failed")
+	require.ErrorIs(t, appendLine(path, io.MultiReader(strings.NewReader("second"), iotest.ErrReader(failed))), failed)
+	assertContent(t, path, "first\n")
+}
+
+// A log that has lost its newlines is reported, and the last line moved out of
+// the way, without reading the line into memory.
+func TestLostNewlinesMemory(t *testing.T) {
+	const size = 64 << 20
+	long := strings.Repeat(lineA, size/len(lineA)+1)
+	for name, use := range map[string]func(*JSONLChangeLog) error{
+		"read":   func(cl *JSONLChangeLog) error { _, err := cl.GetUnprocessed("p"); return err },
+		"mark":   func(cl *JSONLChangeLog) error { return cl.MarkProcessed("a", "p") },
+		"rotate": (*JSONLChangeLog).Rotate,
+	} {
+		for end, newline := range map[string]string{"without newline": "", "with newline": "\n"} {
+			t.Run(name+" "+end, func(t *testing.T) {
+				cl, path := openLogWith(t, lineA+"\n"+long+newline, 1<<30)
+				var err error
+				allocated := allocatedBy(func() { err = use(cl) })
+				require.ErrorIs(t, err, errChangeLogDamaged)
+				assert.ErrorContains(t, err, path+": line 2 ")
+				assert.Less(t, allocated, uint64(size/2))
+			})
+		}
+	}
+
+	t.Run("record", func(t *testing.T) {
+		captureLog(t)
+		cl, path := openLogWith(t, lineA+"\n"+long, 1<<30)
+		var err error
+		allocated := allocatedBy(func() { err = cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}) })
+		require.NoError(t, err)
+		assert.Less(t, allocated, uint64(1<<20))
+		assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
+		moved, err := os.ReadFile(path + ".partial")
+		require.NoError(t, err)
+		assert.True(t, string(moved) == long+"\n", "the whole line is in the other file")
+	})
+}
+
+// The log takes no event that it could not read back, and marks none so that it
+// could not.
+func TestLongestEvent(t *testing.T) {
+	cl, path := openLogWith(t, "", 1<<30)
+	event := ChangeEvent{Key: "k", Operation: "put", Timestamp: time.Now().UTC()}
+	require.NoError(t, cl.RecordChange(event))
+	short, err := os.Stat(path)
+	require.NoError(t, err)
+
+	event.Key = strings.Repeat("k", maxLineSize-int(short.Size())+2) // the size counts the newline
+	require.NoError(t, cl.RecordChange(event))
+	full, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, int64(maxLineSize+1), full.Size()-short.Size())
+
+	tooLong := event
+	tooLong.Key += "k"
+	require.ErrorIs(t, cl.RecordChange(tooLong), errChangeEventTooLong)
+	require.ErrorIs(t, cl.MarkProcessed(event.Key, "p"), errChangeEventTooLong)
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, full.Size(), after.Size())
+	assert.Len(t, unprocessedKeys(t, cl), 2)
 }
 
 // A sync that meets a damaged line reports it. It copies nothing and marks
