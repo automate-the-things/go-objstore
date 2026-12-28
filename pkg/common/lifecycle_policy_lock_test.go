@@ -110,7 +110,7 @@ func TestPolicyLockName_NeverAStagingName(t *testing.T) {
 	names := []string{
 		LifecyclePolicyFile, "rules", "rules.lock", "rules.staging", "rules.lock.staging", "rules.staging.lock",
 		"conf/rules", "conf/rules.lock", "conf/rules.staging",
-		".lock", ".staging", "objstore", "objstore-archive", "objstore-archive-id",
+		".lock", ".staging", "objstore", "objstore-turn", "objstore-archive", "objstore-archive-id",
 	}
 	for _, locked := range names {
 		for _, saved := range names {
@@ -124,7 +124,10 @@ func TestPolicyLockName_NeverAStagingName(t *testing.T) {
 	}
 
 	// The store's own files, in the directory of the default policy file.
-	own := []string{StoreLockName, TempFilePrefix + "objstore-archive.lock", TempFilePrefix + "objstore-archive-id"}
+	own := []string{
+		StoreLockName, TempFilePrefix + "objstore-turn.lock",
+		TempFilePrefix + "objstore-archive.lock", TempFilePrefix + "objstore-archive-id",
+	}
 	for _, name := range []string{policyLockName(LifecyclePolicyFile), PolicyStagingName(LifecyclePolicyFile)} {
 		if slices.Contains(own, name) {
 			t.Errorf("the default policy file uses the store's file %q", name)
