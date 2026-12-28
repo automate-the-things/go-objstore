@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
 	"slices"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -289,6 +291,8 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 const archiveStorageClass = "ARCHIVE"
 
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
+// It changes nothing and returns an error that wraps common.ErrObjectChanged when
+// another client changed the bucket's metadata during the call.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
@@ -364,13 +368,27 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 
 	rules = append(rules, newRule)
 
-	// Update the bucket with the new lifecycle configuration
-	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
+	return replaceRules(ctx, bucket, attrs, rules)
+}
+
+// replaceRules writes rules as all the lifecycle rules of the bucket, if its
+// metadata still is what the caller read as attrs. Another client may have
+// changed the rules since, and the write would undo that. It then changes
+// nothing and returns an error that wraps common.ErrObjectChanged.
+func replaceRules(ctx context.Context, bucket gcsBucket, attrs *storage.BucketAttrs, rules []storage.LifecycleRule) error {
+	if handle, ok := bucket.(bucketWrapper); ok {
+		bucket = bucketWrapper{handle.If(storage.BucketConditions{MetagenerationMatch: attrs.MetaGeneration})}
+	}
+	_, err := bucket.Update(ctx, storage.BucketAttrsToUpdate{
 		Lifecycle: &storage.Lifecycle{
 			Rules: rules,
 		},
 	})
-
+	var refused *googleapi.Error
+	if errors.As(err, &refused) && refused.Code == http.StatusPreconditionFailed {
+		return fmt.Errorf("%w: the bucket was changed after its lifecycle rules were read, so they stay as they are: %w",
+			common.ErrObjectChanged, err)
+	}
 	return err
 }
 
@@ -378,7 +396,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // GCS lifecycle rules carry no identifiers, so the id must follow the
 // "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. Only the
 // rule with that index is removed. An id that does not resolve to an existing
-// rule yields an error wrapping common.ErrPolicyNotFound.
+// rule yields an error wrapping common.ErrPolicyNotFound. It changes nothing and
+// returns an error that wraps common.ErrObjectChanged when another client changed
+// the bucket's metadata during the call.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
@@ -408,13 +428,7 @@ func (g *GCS) RemovePolicy(id string) error {
 	// unfinished uploads. Only the rule the id names goes.
 	rules := slices.Delete(slices.Clone(attrs.Lifecycle.Rules), index, index+1)
 
-	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
-		Lifecycle: &storage.Lifecycle{
-			Rules: rules,
-		},
-	})
-
-	return err
+	return replaceRules(ctx, bucket, attrs, rules)
 }
 
 // rulePrefix returns the first prefix of a lifecycle rule condition, or the
