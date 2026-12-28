@@ -1553,11 +1553,65 @@ func rustAPI(fsys fs.FS) []string {
 		case len(symbols) == 0: // a private type
 		case len(symbols) > 1:
 			sdkFail(m.file, m.line, "%q names the types %s", m.owner, strings.Join(symbols, " and "))
+		case m.kind == "implements" && rustSerialized(m.detail):
+			sdkFail(m.file, m.line, "the code of %s for %q decides how it is written", m.detail, m.owner)
 		default:
 			c.out = append(c.out, m.at(symbols[0]))
 		}
 	}
 	return c.out
+}
+
+// rustSerialized reports whether a trait, as a derive or an impl names it, is
+// one of the two traits of serde.
+func rustSerialized(trait string) bool {
+	trait, _, _ = strings.Cut(trait, "<")
+	trait = trait[strings.LastIndex(trait, ":")+1:]
+	return trait == "Serialize" || trait == "Deserialize"
+}
+
+// serdeInert holds the arguments of #[serde] that change neither what is
+// written nor what is read, and serdeOptional those that only let more be read.
+// A type that gets one of serdeStrict no longer reads or writes what it did.
+// Any other argument is refused, as it names code that decides the text.
+var (
+	serdeInert    = []string{"borrow", "crate", "expecting"}
+	serdeOptional = []string{"alias", "default", "other"}
+	serdeStrict   = []string{
+		"content", "deny_unknown_fields", "flatten", "rename", "rename_all", "rename_all_fields", "skip", "skip_deserializing",
+		"skip_serializing", "skip_serializing_if", "tag", "transparent", "untagged",
+	}
+)
+
+// serde lists the arguments of the attributes #[serde] of a type, a variant or
+// a field. They set the names that a caller finds in the serialized text. A
+// field of a variant has no line, so its attributes are listed at the variant,
+// with the name of the field.
+func (c *rustCrate) serde(symbol, field string, attributes []*sdkReader) {
+	for _, in := range attributes {
+		in.next()
+		arguments := in.split(in.group("a serde attribute"), ",")
+		in.end("a serde attribute")
+		for _, argument := range arguments {
+			whole := *argument
+			name := argument.name("a serde attribute")
+			strict := slices.Contains(serdeStrict, name)
+			switch {
+			case slices.Contains(serdeInert, name):
+				continue
+			case !strict && !slices.Contains(serdeOptional, name):
+				whole.refuse("a serde attribute")
+			case argument.accept("="):
+				if len(argument.tokens) != 1 || !argument.tokens[0].quoted {
+					whole.refuse("a serde attribute")
+				}
+			case argument.peek() != "(":
+				argument.end("a serde attribute")
+			}
+			// The kind has the name, so the order of the arguments is free.
+			c.add(symbol+".serde", requiredIf(strict, name), strings.TrimSpace(field+" "+typeText(argument.tokens)))
+		}
+	}
 }
 
 type rustCrate struct {
@@ -1584,6 +1638,8 @@ type rustAttributes struct {
 	// asyncTrait holds the attribute async_trait as it is written. It decides
 	// whether the futures of the trait are Send.
 	asyncTrait string
+	// serde holds each attribute #[serde]. It is read only for a public type.
+	serde []*sdkReader
 	// path is at the attribute #[path], which gives a module another file. It
 	// is nil without one.
 	path *sdkReader
@@ -1635,6 +1691,8 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			for _, d := range in.split(in.group("a derive"), ",") {
 				a.derives = append(a.derives, typeText(d.tokens))
 			}
+		case "serde":
+			a.serde = append(a.serde, in)
 		case "macro_export":
 			a.exports = true
 		case "non_exhaustive":
@@ -1800,6 +1858,8 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	for _, derive := range a.derives {
 		c.add(symbol, "derives", derive)
 	}
+	c.serde(symbol, "", a.serde)
+	serialized := slices.ContainsFunc(a.derives, rustSerialized)
 	if r.accept(";") {
 		return
 	}
@@ -1831,21 +1891,32 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	for i, member := range members {
 		if item == keywordEnum {
 			variant := member.name("a variant")
-			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, member.sdkReader))
+			c.serde(symbol+"."+variant, "", member.serde)
+			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, variant, member.sdkReader))
 			continue
 		}
 		if member.from {
 			c.conversion(symbol, *member.sdkReader, !tuple)
 		}
-		if !member.accept("pub") || member.peek() == "(" && !tuple {
+		public := member.accept("pub") && (member.peek() != "(" || tuple)
+		if !public && !serialized {
 			continue
+		}
+		if !public && !tuple && member.peek() == "(" {
+			member.group("a visibility")
 		}
 		field := fmt.Sprint(i)
 		if !tuple {
 			field = member.name("a field")
 			member.expect(":", "a field")
 		}
-		c.add(symbol+"."+field, requiredIf(exhaustive, "field"), typeText(member.tokens))
+		c.serde(symbol+"."+field, "", member.serde)
+		if public {
+			c.add(symbol+"."+field, requiredIf(exhaustive, "field"), typeText(member.tokens))
+		} else {
+			// Its name is in the text that the type is written as.
+			c.add(symbol+"."+field, "serialized-field", typeText(member.tokens))
+		}
 	}
 }
 
@@ -1853,7 +1924,8 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 type rustField struct {
 	*sdkReader
 	// from is set for a field that has the attribute #[from].
-	from bool
+	from  bool
+	serde []*sdkReader
 }
 
 // fields reads the attributes of each field or variant in body, and drops
@@ -1862,7 +1934,7 @@ func (c *rustCrate) fields(r *sdkReader, body []sdkToken) []rustField {
 	var fields []rustField
 	for _, member := range r.split(body, ",") {
 		if a := c.attributes(member); !a.test {
-			fields = append(fields, rustField{member, a.from})
+			fields = append(fields, rustField{member, a.from, a.serde})
 		}
 	}
 	return fields
@@ -1893,9 +1965,9 @@ func (c *rustCrate) conversion(symbol string, field sdkReader, named bool) {
 	c.add(symbol, "implements", "From<"+typeText(field.tokens)+">")
 }
 
-// variant returns the values of a variant without their attributes, and lists
-// the conversions they generate for the enum symbol.
-func (c *rustCrate) variant(symbol string, member *sdkReader) string {
+// variant returns the values of the variant name without their attributes, and
+// lists the conversions they generate for the enum symbol.
+func (c *rustCrate) variant(symbol, name string, member *sdkReader) string {
 	if member.done() {
 		return ""
 	}
@@ -1904,7 +1976,12 @@ func (c *rustCrate) variant(symbol string, member *sdkReader) string {
 	}
 	open := member.peek()
 	var values []string
-	for _, value := range c.fields(member, member.group("a variant")) {
+	for i, value := range c.fields(member, member.group("a variant")) {
+		field := fmt.Sprint(i)
+		if open == "{" {
+			field = value.peek()
+		}
+		c.serde(symbol+"."+name, field, value.serde)
 		if value.from {
 			c.conversion(symbol, *value.sdkReader, open == "{")
 		}

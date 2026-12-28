@@ -478,6 +478,7 @@ types.ReplicationMode enum
 types.ReplicationMode exhaustive
 types.ReplicationMode.Opaque required-variant
 types.ReplicationMode.Transparent required-variant
+types.ReplicationMode.serde required-rename_all "lowercase"
 types.ReplicationPolicy derives Clone
 types.ReplicationPolicy derives Debug
 types.ReplicationPolicy derives Deserialize
