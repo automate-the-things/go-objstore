@@ -17,6 +17,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -40,6 +41,37 @@ func TestDamagedPolicies(t *testing.T) {
 			assert.Empty(t, backupsOf(t, path))
 		})
 	}
+}
+
+// A log from a version without the list of policies is also rotated when the
+// policy that resumes first is the one that its events name. The policies found
+// in the events are stored, whoever comes first.
+func TestUpgradeStoresPoliciesInEvents(t *testing.T) {
+	first := strings.Replace(lineA, "{}", `{"q":true}`, 1)
+	log := first + "\n" + lineB + "\n"
+
+	t.Run("only policy", func(t *testing.T) {
+		cl, path := openLogWith(t, log, 1)
+		assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "q"))
+		assertContent(t, path+".policy", `["q"]`+"\n")
+		require.NoError(t, cl.MarkProcessed("b", "q"))
+		assert.Len(t, backupsOf(t, path), 1)
+	})
+	t.Run("acknowledges first", func(t *testing.T) {
+		cl, path := openLogWith(t, log, 1)
+		require.NoError(t, cl.MarkProcessed("b", "q"))
+		assertContent(t, path+".policy", `["q"]`+"\n")
+		assert.Len(t, backupsOf(t, path), 1)
+	})
+	t.Run("another policy", func(t *testing.T) {
+		both := strings.Replace(lineB, "{}", `{"p":true}`, 1)
+		cl, path := openLogWith(t, first+"\n"+both+"\n", 1)
+		require.NoError(t, cl.MarkProcessed("b", "q"))
+		assertContent(t, path+".policy", `["q","p"]`+"\n")
+		assert.Empty(t, backupsOf(t, path))
+		require.NoError(t, cl.MarkProcessed("a", "p"))
+		assert.Len(t, backupsOf(t, path), 1)
+	})
 }
 
 // A policy is registered only when its name in the list is durable. When the

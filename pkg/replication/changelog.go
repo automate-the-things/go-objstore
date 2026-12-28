@@ -830,14 +830,16 @@ func (cl *JSONLChangeLog) readPolicies() ([]string, error) {
 }
 
 // addPolicy adds a policy to those that read the log (must be called with the
-// log locked). The first call also adds each policy that has processed an event
-// of the log, because an earlier version kept no list.
+// log locked). When there is no list, it also adds each policy that has processed
+// an event of the log, because an earlier version kept none. After an error the
+// policy is not registered, also when its id is already in the file.
 func (cl *JSONLChangeLog) addPolicy(policyID string) error {
 	if !utf8.ValidString(policyID) { // JSON would store another id
 		return errPolicyIDInvalid
 	}
 	policies, err := cl.readPolicies()
-	if errors.Is(err, os.ErrNotExist) {
+	missing := errors.Is(err, os.ErrNotExist)
+	if missing {
 		_, err = cl.scanLog(func(event loggedEvent) {
 			for processedBy := range event.Processed {
 				if !slices.Contains(policies, processedBy) {
@@ -849,19 +851,19 @@ func (cl *JSONLChangeLog) addPolicy(policyID string) error {
 	if err != nil {
 		return err
 	}
-	known := slices.Contains(policies, policyID)
-	if !known {
+	stored := !missing && slices.Contains(policies, policyID)
+	if !slices.Contains(policies, policyID) {
 		policies = append(policies, policyID)
 	}
 	data, err := json.Marshal(policies)
 	if err != nil {
 		return fmt.Errorf("failed to store the policies of the change log: %w", err)
 	}
-	if known && string(data) == cl.policiesSynced {
+	if stored && string(data) == cl.policiesSynced {
 		return nil
 	}
 	cl.policiesSynced = ""
-	if !known {
+	if !stored {
 		tmpName, err := cl.writeTemp(append(data, '\n'))
 		if err != nil {
 			return fmt.Errorf("failed to store the policies of the change log: %w", err)
@@ -870,7 +872,7 @@ func (cl *JSONLChangeLog) addPolicy(policyID string) error {
 			return errors.Join(fmt.Errorf("failed to store the policies of the change log: %w", err), os.Remove(tmpName))
 		}
 	}
-	// Also when the policy is in the list: the directory was not synced if that
+	// Also when the policy was in the file: the directory was not synced if that
 	// failed the last time, in this change log or in another one.
 	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
 		return fmt.Errorf("failed to store the policies of the change log: %w", err)
