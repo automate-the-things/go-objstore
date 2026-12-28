@@ -1385,6 +1385,8 @@ var (
 	rubyAlias     = regexp.MustCompile(`^alias(?:_method)?\s+:?([\w?!]+),?\s+:?([\w?!]+)$`)
 	rubyRequire   = regexp.MustCompile(`^require(_relative)?\s+["']([^"']+)["']$`)
 	rubyClause    = regexp.MustCompile(`^(rescue|ensure|else)\b`)
+	// rubyWords matches a list of words or symbols that needs no quotes.
+	rubyWords = regexp.MustCompile(`^%([wi])\[([^\[\]#\\]*)\](?:\.freeze)?\s*(?:#.*)?$`)
 )
 
 type rubyBlock struct {
@@ -1401,6 +1403,8 @@ const (
 	rubyEntry   = "lib/objstore.rb"
 	rubyStubDir = "lib/objstore/proto"
 	rubyGemspec = "objstore.gemspec"
+	// rubyVersion is the constant that every release changes.
+	rubyVersion = "ObjectStore.VERSION"
 )
 
 // rubyIdentity returns the line for the name under which a caller installs the
@@ -1583,7 +1587,7 @@ func rubyFile(fsys fs.FS, file string) (out, required []string) {
 		} else if m := rubyMixin.FindStringSubmatch(text); m != nil {
 			add("%s %s %s", strings.TrimSuffix(block.prefix, "."), m[1], m[2])
 		} else if m := rubyConstant.FindStringSubmatch(text); m != nil && !rubyTypeCall.MatchString(text) {
-			add("%s%s constant", block.prefix, m[1])
+			out = append(out, rubyContents(file, number, block.prefix+m[1], text)...)
 		} else if m := rubyAlias.FindStringSubmatch(text); m != nil {
 			if public {
 				add("%s%s alias %s", block.prefix, m[1], m[2])
@@ -1616,11 +1620,89 @@ func rubyContinues(tokens []sdkToken) bool {
 	return depth > 0 || len(tokens) > 0 && tokens[len(tokens)-1].text == ","
 }
 
-func rubyParameters(file string, line int, symbol, text string) []string {
-	var out []string
+// rubyTokens reads the text of a declaration that starts at line.
+func rubyTokens(file string, line int, text string) *sdkReader {
 	r := &sdkReader{file: file, lang: ruby, tokens: lex(file, text, ruby)}
 	for i := range r.tokens {
 		r.tokens[i].line = line
+	}
+	return r
+}
+
+// rubyContents returns the lines of a constant: its name, and what it holds. A
+// list has a line for each entry, because the code of a caller depends on the
+// entries that it uses. A new entry is an addition.
+func rubyContents(file string, line int, symbol, text string) []string {
+	lines := []string{symbol + " constant"}
+	if symbol == rubyVersion {
+		return lines
+	}
+	_, value, _ := strings.Cut(text, "=")
+	if m := rubyWords.FindStringSubmatch(strings.TrimSpace(value)); m != nil {
+		for word := range strings.FieldsSeq(m[2]) {
+			if m[1] == "i" {
+				word = ":" + word
+			} else {
+				word = `"` + word + `"`
+			}
+			lines = append(lines, symbol+" entry "+word)
+		}
+		return lines
+	}
+	const what = "a constant"
+	r := rubyTokens(file, line, value)
+	if n := len(r.tokens) - 2; n > 0 && r.tokens[n].text == "." && r.tokens[n+1].text == "freeze" {
+		r.tokens = r.tokens[:n]
+	}
+	if r.peek() != "[" && r.peek() != "{" {
+		return append(lines, symbol+" value "+rubyValue(r, what))
+	}
+	for _, entry := range r.split(r.group(what), ",") {
+		lines = append(lines, symbol+" entry "+rubyValue(entry, what))
+	}
+	r.end(what)
+	return lines
+}
+
+// rubyValue writes a value in one way, whatever its spaces and quotes are. It
+// refuses a value that calls a method or names a variable, because the result
+// can change without a change here. A constant has lines of its own.
+func rubyValue(r *sdkReader, what string) string {
+	if r.done() {
+		r.fail(what)
+	}
+	for _, t := range r.tokens {
+		if t.quoted && t.text[0] == '"' && strings.Contains(t.text, "#{") {
+			r.refuse(what)
+		}
+	}
+	var tokens []sdkToken
+	source := pythonQuotes(r.tokens)
+	for i := 0; i < len(source); i++ {
+		t := source[i]
+		first, _ := utf8.DecodeRuneInString(t.text)
+		name := !t.quoted && (first == '_' || unicode.IsLetter(first))
+		key := i+1 < len(source) && source[i+1].text == ":"
+		if t.text == ":" && !t.quoted && i+1 < len(source) && source[i+1].col == t.col+1 && source[i+1].word() &&
+			(i == 0 || !source[i-1].word()) { // a symbol
+			i++
+			t.text, t.quoted = ":"+source[i].text, true
+		} else if name && !key && !unicode.IsUpper(first) && !slices.Contains([]string{"nil", "true", "false"}, t.text) {
+			r.refuse(what)
+		}
+		tokens = append(tokens, t)
+	}
+	return typeText(tokens)
+}
+
+func rubyParameters(file string, line int, symbol, text string) []string {
+	var out []string
+	r := rubyTokens(file, line, text)
+	// A changed default changes what a caller gets that leaves the parameter out.
+	defaultOf := func(symbol string, value *sdkReader) {
+		if !value.done() {
+			out = append(out, symbol+" default "+rubyValue(value, "a default"))
+		}
 	}
 	position := 0
 	for _, param := range r.split(r.group("parameters"), ",") {
@@ -1635,14 +1717,18 @@ func rubyParameters(file string, line int, symbol, text string) []string {
 			name := param.name("a parameter")
 			switch {
 			case param.accept(":"):
-				out = append(out, fmt.Sprintf("%s.%s: %s", symbol, name, requiredIf(param.done(), "keyword-parameter")))
+				keyword := symbol + "." + name + ":"
+				out = append(out, keyword+" "+requiredIf(param.done(), "keyword-parameter"))
+				defaultOf(keyword, param)
 			default:
 				position++
 				required := !param.accept("=")
 				if required {
 					param.end("a parameter")
 				}
-				out = append(out, fmt.Sprintf("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name))
+				positional := fmt.Sprintf("%s.%d", symbol, position)
+				out = append(out, positional+" "+requiredIf(required, "parameter")+" "+name)
+				defaultOf(positional, param)
 			}
 		}
 	}

@@ -173,6 +173,15 @@ func TestSDKChanges(t *testing.T) {
 			"ruby", "generated code that the client no longer loads", "lib/objstore/clients/grpc_client.rb",
 			"require_relative \"../proto/objstore_services_pb\"\n", "", "proto.objstore.v1.ObjectStore.Put rpc",
 		},
+		{
+			"ruby", "removed protocol", "lib/objstore/client.rb", "%i[rest grpc quic mcp unix]", "%i[rest grpc quic mcp]",
+			"ObjectStore.Client.VALID_PROTOCOLS entry :unix",
+		},
+		{"ruby", "added protocol", "lib/objstore/client.rb", "%i[rest grpc quic mcp unix]", "%i[rest grpc quic mcp unix a]", ""},
+		{
+			"ruby", "changed default", "lib/objstore/client.rb", "def initialize(protocol: :rest", "def initialize(protocol: :grpc",
+			"ObjectStore.Client.initialize.protocol: default :rest",
+		},
 		{"ruby", "added method", "lib/objstore/client.rb", "    def close\n", "    def ping\n    end\n\n    def close\n", ""},
 		{"rust", "renamed method", "src/unix_client.rs", "pub fn new(", "pub fn open(", "unix_client.UnixClient.new method"},
 		{"rust", "removed conversion", "src/error.rs", "Io(#[from] std::io::Error)", "Io(std::io::Error)", "error.Error implements From<std::io::Error>"},
@@ -423,7 +432,7 @@ module M
     def hidden; end
   end
 end
-`, `M module; M.A class; M.A.initialize method; M.A.initialize.& block; M.A.initialize.* arguments; M.A.initialize.** keywords; M.A.initialize.1 required-parameter a; M.A.initialize.2 parameter b; M.A.initialize.c: required-keyword-parameter; M.A.initialize.d: keyword-parameter; M.A.x reader; M.A.y reader; M.E class; M.E extends StandardError; M.LIMIT constant`},
+`, `M module; M.A class; M.A.initialize method; M.A.initialize.& block; M.A.initialize.* arguments; M.A.initialize.** keywords; M.A.initialize.1 required-parameter a; M.A.initialize.2 default {}; M.A.initialize.2 parameter b; M.A.initialize.c: required-keyword-parameter; M.A.initialize.d: default 1; M.A.initialize.d: keyword-parameter; M.A.x reader; M.A.y reader; M.E class; M.E extends StandardError; M.LIMIT constant; M.LIMIT value 3`},
 		{"rust", `
 //! docs /* nested /* comment */ */
 #[derive(Clone, Debug)]
@@ -633,6 +642,45 @@ func TestRubyLoaded(t *testing.T) {
 	const want = "M module; One class; One.call method; Path class; Two class"
 	if got := strings.Join(lines, "; "); got != want {
 		t.Errorf("the lines are %q, want %q", got, want)
+	}
+}
+
+// TestRubyValues reads the contents of constants and the defaults of parameters.
+func TestRubyValues(t *testing.T) {
+	for _, tc := range []struct{ name, source, want, unreadable string }{
+		{"symbols", "A = %i[b c-d].freeze # x", "A constant; A entry :b; A entry :c-d", ""},
+		{"words on two lines", "A = %w[\n  b\n  c\n]", `A constant; A entry "b"; A entry "c"`, ""},
+		{"list", "A = [:b, 'c', \"d\", -1, nil].freeze", `A constant; A entry "c"; A entry "d"; A entry -1; A entry :b; A entry nil`, ""},
+		{"table", "A = { b: 1, 'c' => :d }", `A constant; A entry "c" => :d; A entry b: 1`, ""},
+		{"empty list", "A = []", "A constant", ""},
+		{"number", "A = 1.5", "A constant; A value 1.5", ""},
+		{"text", "A = 'b'.freeze", `A constant; A value "b"`, ""},
+		{"name of a constant", "A = B::C", "A constant; A value B::C", ""},
+		{"version", "module ObjectStore\n  VERSION = '1'\nend", "ObjectStore module; ObjectStore.VERSION constant", ""},
+		{"list with a condition", "A = [1] if b", "", "a constant"},
+		{"list and another", "A = %i[b] + C", "", "a constant"},
+		{"call", "A = b(1)", "", "a constant"},
+		{"method of a list", "A = [1].map(&:to_s)", "", "a constant"},
+		{"text with a value", "A = [\"b#{c}\"]", "", "a constant"},
+		{"words with a comment", "A = %w[\n  b # c\n]", "", "a constant"},
+		{"defaults", "def a(b = {}, c: \"d\", e: C::D)\nend", `a method; a.1 default {}; a.1 parameter b; a.c: default "d"; a.c: keyword-parameter; a.e: default C::D; a.e: keyword-parameter`, ""},
+		{"default from a method", "def a(b: c)\nend", "", "a default"},
+		{"default from another parameter", "def a(b, c = b)\nend", "", "a default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{rubyEntry: {Data: []byte(tc.source + "\n")}}, "ruby")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(lines, "; "); got != tc.want {
+				t.Errorf("the lines are %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
