@@ -272,6 +272,10 @@ func (ru *run) run(pol Policy) error {
 		}
 	}
 
+	lost, err := ru.checkStored(live)
+	if err != nil {
+		return err
+	}
 	expired := func(id seal.ID) bool {
 		t, ok := ru.since[id]
 		return ok && !t.After(start.Add(-ru.opts.Grace))
@@ -283,25 +287,23 @@ func (ru *run) run(pol Policy) error {
 			continue
 		}
 		marked[id] = true
-		if expired(id) {
+		switch {
+		case expired(id):
 			removed[id] = true
 			ru.rep.Removed = append(ru.rep.Removed, id)
-		} else {
+		case !ru.missing(id):
 			ru.rep.Marked++
 		}
 	}
 
-	lost, err := ru.checkStored(live)
-	if err != nil {
-		return err
-	}
 	// A missing pack is marked also when a kept snapshot uses it, because a
 	// backup that needs it would fail. Its entries stay for the grace period:
 	// the pack can be one that a running backup has just written and the
 	// listing does not show yet.
+	reported := make(map[seal.ID]bool)
 	for _, e := range ru.entries {
-		if ru.missing(e.Pack) && !marked[e.Pack] {
-			marked[e.Pack] = true
+		if ru.missing(e.Pack) && !reported[e.Pack] {
+			reported[e.Pack], marked[e.Pack] = true, true
 			ru.rep.Missing = append(ru.rep.Missing, e.Pack)
 		}
 	}
@@ -373,17 +375,17 @@ func (ru *run) readMarks() error {
 	return nil
 }
 
-// checkStored asks the store for a pack of each chunk in live, because a listing
-// can name a pack that is gone and can leave out one that is there. It returns one
-// entry for each pack of the chunks of which the store holds no pack. It asks for
-// a pack once and opens none, so a dry run makes the same check.
+// checkStored asks the store for every pack that an index names and the listing
+// shows, because a listing can name a pack that is gone. A listing can also leave
+// out a pack that is there: such a pack is asked for only when no other pack of a
+// chunk in live is stored. checkStored returns one entry for each pack of the
+// chunks in live of which the store holds no pack. It asks for a pack once and
+// opens none, so a dry run makes the same check.
 func (ru *run) checkStored(live map[seal.ID]bool) (lost []repo.Entry, err error) {
 	held := make(map[seal.ID]bool)
-	// The packs listed come first: a pack left out of the listing is asked for
-	// only when it is the last hope of a chunk.
 	for _, listed := range []bool{true, false} {
 		for _, e := range ru.entries {
-			if !live[e.Chunk] || held[e.Chunk] || ru.stored[e.Pack] != listed {
+			if ru.stored[e.Pack] != listed || (!listed && (!live[e.Chunk] || held[e.Chunk])) {
 				continue
 			}
 			ok, asked := ru.asked[e.Pack]
@@ -393,7 +395,7 @@ func (ru *run) checkStored(live map[seal.ID]bool) (lost []repo.Entry, err error)
 				}
 				ru.asked[e.Pack] = ok
 			}
-			held[e.Chunk] = ok
+			held[e.Chunk] = held[e.Chunk] || ok
 		}
 	}
 	seen := make(map[seal.ID]bool)
