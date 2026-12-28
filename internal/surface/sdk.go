@@ -2808,6 +2808,9 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 			kind = requiredPrefix + kind
 		}
 		lines = typescriptFunction(r, "."+name, prefix+kind, name == "constructor")
+		if optional { // a caller has to check that the method is there
+			lines[0].detail = strings.TrimSpace("optional " + lines[0].detail)
+		}
 	default:
 		typ := ""
 		if r.accept(":") {
