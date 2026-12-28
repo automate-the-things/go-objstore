@@ -213,6 +213,9 @@ func (s *Server) buildServerOptions() ([]grpc.ServerOption, error) {
 		grpc.MaxSendMsgSize(s.opts.MaxSendMessageSize),
 	)
 
+	// Keep the received size of a policy message for its own, lower limit
+	opts = append(opts, grpc.StatsHandler(policySizeHandler{}))
+
 	// Set keepalive parameters
 	opts = append(opts, grpc.KeepaliveParams(keepalive.ServerParameters{
 		Time:    s.opts.KeepAliveTime,
