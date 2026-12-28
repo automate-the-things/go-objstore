@@ -404,8 +404,6 @@ func TestS3_UpdateMetadata_OwnerKeepsFullControl(t *testing.T) {
 	}
 }
 
-// A copy could give back a grant that is revoked after the ACL was read, so an
-// object that grants anything beside the full control of its owner is refused.
 // bucketACLFake counts the ACL queries and answers them with err, if any.
 type bucketACLFake struct {
 	*grantedFake
@@ -453,6 +451,31 @@ func TestS3_UpdateMetadata_DirectoryBucket(t *testing.T) {
 	}
 }
 
+// The objects of a directory bucket have no tags and no annotations either, and S3
+// does not implement the queries for them there. A large object is copied without
+// asking.
+func TestS3_CopyMultipart_DirectoryBucket(t *testing.T) {
+	for _, bucket := range []string{"base--use1-az4--x-s3", "my-base--usw2-lax1-az1--x-s3", "point--use1-az4--xa-s3"} {
+		t.Run(bucket, func(t *testing.T) {
+			f := newLockedFake(maxCopyObjectSize + 1)
+			f.headObjectOutput.VersionId = nil // a directory bucket has no versions
+			f.tagErr, f.annotationErr = awsErr(codeNotImplemented), awsErr(codeNotImplemented)
+			st := &S3{svc: &bucketACLFake{grantedFake: &grantedFake{lockedFake: f}, err: awsErr(codeNotImplemented)}, bucket: bucket}
+			if err := st.UpdateMetadata(context.Background(), "key", &common.Metadata{ContentType: "text/plain"}); err != nil {
+				t.Fatalf("UpdateMetadata: %v", err)
+			}
+			if f.complete == nil {
+				t.Fatal("the upload was not completed")
+			}
+			if f.create.Tagging != nil {
+				t.Errorf("tags of the upload = %q, want none", *f.create.Tagging)
+			}
+		})
+	}
+}
+
+// A copy could give back a grant that is revoked after the ACL was read, so an
+// object that grants anything beside the full control of its owner is refused.
 func TestS3_UpdateMetadata_SharedObjectCopiesNothing(t *testing.T) {
 	const everyone = "http://acs.amazonaws.com/groups/global/AllUsers"
 	ownerOnly := func(owner string, g types.Grant) *s3.GetObjectAclOutput {
