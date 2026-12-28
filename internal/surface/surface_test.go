@@ -468,6 +468,28 @@ func TestStoredFormBaselines(t *testing.T) {
 	}
 }
 
+// TestStoredFormVersions reads the version of each stored form. One without a
+// version field has the version that the list gives it.
+func TestStoredFormVersions(t *testing.T) {
+	want := map[string]string{"encrypted-object": "1", "replication-changelog": "1"}
+	for _, s := range mustLoad(t).Surfaces {
+		if s.Kind != "stored-form" {
+			continue
+		}
+		got, err := s.VersionSource.Read(repoRoot())
+		if err != nil || got == "" {
+			t.Errorf("surface %q: version %q, %v", s.Name, got, err)
+		}
+		if version, ok := want[s.Name]; ok && got != version {
+			t.Errorf("surface %q: version %q, want %q", s.Name, got, version)
+		}
+		delete(want, s.Name)
+	}
+	if len(want) != 0 {
+		t.Errorf("no entry for %v", want)
+	}
+}
+
 func TestSurfaceVersions(t *testing.T) {
 	version := mustVersion(t)
 	if err := CheckVersions(mustLoad(t), repoRoot(), version); err != nil {
@@ -518,7 +540,7 @@ func TestSourceRead(t *testing.T) {
 		"v":     {Data: []byte("1.2.3\n")},
 		"empty": {Data: []byte("\n")},
 		"two":   {Data: []byte("1 2\n")},
-		"a.go":  {Data: []byte("package a\n\nvar x = 1\n\nconst (\n\tmagic, form = \"M\", 7\n\tsum = 1 + 1\n\tfirst = iota\n\tsecond\n)\n")},
+		"a.go":  {Data: []byte("package a\n\nvar x = 1\n\nconst (\n\tmagic, form = \"M\", 7\n\tsum = 1 + 1\n\tfirst = iota\n\tsecond\n\tnone = \"\"\n)\n")},
 		"bad":   {Data: []byte("not go")},
 	}
 	good := []struct {
@@ -528,7 +550,6 @@ func TestSourceRead(t *testing.T) {
 		{Source{File: "v"}, "1.2.3"},
 		{Source{File: "v", Pattern: `^(\d+)\.`}, "1"},
 		{Source{File: "v", Pattern: `^1`, Implicit: "4"}, "4"},
-		{Source{File: "v", Pattern: `^1`, Unversioned: true}, ""},
 		{Source{File: "a.go", Constant: "magic"}, "M"},
 		{Source{File: "a.go", Constant: "form"}, "7"},
 	}
@@ -550,12 +571,12 @@ func TestSourceRead(t *testing.T) {
 		{Source{File: "v", Pattern: "x"}, "nothing matches"},
 		{Source{File: "v", Pattern: "1"}, "must capture"},
 		{Source{File: "v", Implicit: "1"}, "needs a pattern"},
-		{Source{File: "v", Unversioned: true}, "needs a pattern"},
-		{Source{File: "v", Pattern: "1", Implicit: "1", Unversioned: true}, "both set"},
+		{Source{File: "v", Implicit: "1", Constant: "x"}, "another source"},
 		{Source{File: "a.go", Constant: "form", Pattern: "7"}, "another source"},
 		{Source{File: "a.go", Constant: "x"}, "no constant x"},
 		{Source{File: "a.go", Constant: "sum"}, "not a literal"},
 		{Source{File: "a.go", Constant: "second"}, "no value of its own"},
+		{Source{File: "a.go", Constant: "none"}, "not one version"},
 		{Source{File: "bad", Constant: "x"}, "expected 'package'"},
 	}
 	for _, tt := range bad {
@@ -568,8 +589,11 @@ func TestLoad(t *testing.T) {
 	tree := fstest.MapFS{
 		"unknown": {Data: []byte(`{"surfaces": [{"nam": "x"}]}`)},
 		"more":    {Data: []byte(`{"surfaces": []} {}`)},
+		"without": {Data: []byte(`{"surfaces": [{"version_source": {"file": "v", "pattern": "1", "unversioned": true}}]}`)},
 	}
-	for name, want := range map[string]string{"none": "not exist", "unknown": "nam", "more": "data after"} {
+	for name, want := range map[string]string{
+		"none": "not exist", "unknown": "nam", "more": "data after", "without": "unversioned",
+	} {
 		_, err := Load(tree, name)
 		wantErr(t, err, want)
 	}
