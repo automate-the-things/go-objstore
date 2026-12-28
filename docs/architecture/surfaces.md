@@ -1,6 +1,6 @@
 # Public surfaces
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 A public surface is anything a user of go-objstore builds on: Go symbols, wire protocols, the command, the C library, the client SDKs and the data the library stores. [`api/surface/surfaces.json`](../../api/surface/surfaces.json) lists every one of them for tools. This page explains the list.
@@ -22,11 +22,11 @@ A public surface is anything a user of go-objstore builds on: Go symbols, wire p
 | `objstore` command: verbs, flags, output | `objstore-command` | Release version |
 | C library's header | `c-library` | Release version; `make lib` generates the header, which is not committed |
 | Client SDKs | `sdk-go`, `sdk-python`, `sdk-ruby`, `sdk-rust`, `sdk-typescript`, `sdk-csharp` | Each SDK's own manifest, equal to the release version |
-| Encrypted object | `encrypted-object` | None: see below |
+| Encrypted object | `encrypted-object` | Version 1, implicit: the metadata has no version field, see below |
 | Replication changelog | `replication-changelog` | Version 1, implicit: the records have no version field |
 | Backup-agent snapshots | `backup-repository`, `backup-snapshot`, `backup-index`, `backup-pack`, `backup-prune-mark`, `backup-seal`, `backup-passphrase-key` | One constant for each stored form, in `backup/pkg/repo`, `backup/pkg/seal` and `backup/pkg/keyseam` |
 
-The library writes no ciphertext format of its own for an encrypted object: the injected `Encrypter` does. The library's part is the metadata fields `encryption_algorithm` and `encryption_key_id`, and the same two with the prefix `at_rest_`. They have no version. See [Encryption](encryption.md).
+The library writes no ciphertext format of its own for an encrypted object: the injected `Encrypter` does. The library's part is the metadata fields `encryption_algorithm` and `encryption_key_id`, and the same two with the prefix `at_rest_`. They have no version field, so their present form is version 1 by definition. See [Encryption](encryption.md).
 
 ## Compatibility rule
 
@@ -63,7 +63,7 @@ The `VERSION` file marks the freeze. No other value is committed.
 | `baseline` | The file or directory that a guard compares the surface with |
 | `note` | What a reader must know about the version |
 
-A form without a version field has a `pattern` that finds the code defining it, and either `implicit` (the version it has by definition) or `unversioned`.
+A form without a version field has a `pattern` that finds the code defining it, and `implicit`, the version it has by definition. Its `note` is then required.
 
 ## Checks
 
@@ -90,7 +90,7 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | MCP tools: names, arguments, types, allowed values, and the fields of their results with their types | `mcp-tools.txt` | `TestMCPTools` in `internal/surface` |
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
 | Client SDKs for Python, Ruby, Rust, TypeScript and C#: public types, functions, methods, fields, parameters | `sdk-<name>.txt` | `TestSDKs` in `internal/surface` |
-| `objstore` command: commands, arguments and how many each command accepts, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
+| `objstore` command: commands, arguments and how many each command accepts, flags, defaults, flag groups | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
 | REST: the method and path of every served operation, with the kind of each path parameter | `rest-routes.txt` | `TestRESTSurface` in `pkg/server/rest` |
 | QUIC: fixed requests, what the server reads from them and its responses | `quic.txt` | `TestWireSurface` in `pkg/server/quic` |
 | Unix socket: the same for its messages | `unix-socket.txt` | `TestWireSurface` in `pkg/server/unix` |
@@ -108,6 +108,14 @@ The two `TestWireSurface` tests send requests that are written out in `wire_test
 `TestWireRequestsAreComplete` fails when a route or method has no request. For a new one, or a new field, extend `wire_test.go` and run `make surface-update`, which writes these two baselines too.
 
 `TestOpenAPI` in `internal/surface` records what the document promises inside those operations in `openapi.txt`: every operation ID and the name of every component, because generated clients name their methods and types after them, and every parameter, request body, response, response header and schema property with its type, `enum` values, limits and default. The schema of a parameter or a response header is recorded as that of a body is: its `items`, `properties` and `additionalProperties` have lines of their own. A default has a line of its own. It says what the server does when a client leaves the value out, so a changed or removed default is incompatible; a default where there was none is an addition. Under the freeze the test refuses a removed or changed line, a new parameter, body or request property that is required, and a response property that is no longer always there. A request object whose `additionalProperties` is a schema says so in its own line, so a limit on names and values that were free before is an incompatible change; `additionalProperties: true` is the same as none. A name that a `required` list has and `properties` does not is recorded too, with the type that `additionalProperties` gives or `any`. Any change of an `enum` counts as incompatible. An operation also has a line for each security requirement that is enough to call it, or `no-security` when it needs none, whether the document sets the requirement for one operation or for all; the schemes that the requirements name have a line each. A further requirement to choose from is an addition, and an operation that starts to need credentials is an incompatible change. The reader knows the scheme types `apiKey` and `http` and fails at any other. A schema keyword that the reader does not know fails the test.
+
+A flag group is a rule about flags that a command takes together. `command.txt` has a line for each at every command that runs and has all the flags of the group:
+
+- `required-exclusion`: a call cannot have both flags.
+- `required-together`: a call that has one of the flags needs the other too.
+- `required-one-of`: a call needs at least one of the flags.
+
+The first two are pairs, so a larger group has a line for each of its pairs. A new group is incompatible when it refuses a call that ran before. A new flag can therefore exclude an existing one, and a group can be removed.
 
 `TestCommandOutput` in `cmd/objstore` compares the output in the default format, as JSON and as a table of the commands `put`, `get` to a file, `get --metadata`, `delete`, `list`, `exists`, `archive`, `config`, `health`, `policy add`, `list`, `remove` and `apply`, and `replication add`, `list`, `get`, `remove`, `status` and `trigger` with the files in `cmd/objstore/testdata/output`. In JSON a new field is an addition, and a field that is gone or has another value is an incompatible change. In the default format and in a table a new line is an addition, and every other change is incompatible. After an intended change, write the files again with `go test -tags local -run TestCommandOutput ./cmd/objstore -update`. The freeze applies to them as to every baseline. `TestGetToStdout` downloads a binary object with `get KEY` and `get KEY -` and compares stdout byte for byte with the object: a status line there would damage the file that a pipe writes.
 
@@ -144,11 +152,13 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 - A C# class that declares no instance constructor has a line for the one without parameters that the compiler supplies, and so has every public struct. A constructor with a parameter that replaces it is therefore incompatible.
 - The Python and Ruby files also list the messages, enums and RPCs of the generated gRPC code that those SDKs ship. That code can lag behind `api/proto/objstore.proto`, so the lines say what a user of the SDK has. A map field has a `map-entry` line and one line each for its key and its value. The Python file also has the classes and functions of the generated gRPC module with their parameters: the client `ObjectStoreStub`, `ObjectStoreServicer`, `ObjectStore` and the function that registers a servicer.
 - The limits, the configuration and the validators of a Python model have lines of their own, and so has the default value of a Python parameter or model field.
+- The default value of a Ruby, C# or TypeScript parameter has a line, and so have the value of a public C# constant and the first value of a public C# property or field. A changed or removed one is incompatible.
+- A Ruby constant that holds a list has an `entry` line for each element. A removed element is incompatible, and a new one is an addition.
 - A C# property or field that is `required` is marked, because a caller must set it. Each attribute that decides the JSON form of a C# type or member, such as `JsonPropertyName`, has a line, and so has each `#[serde]` argument of a public Rust type that changes what is written or read.
 - The `assembly` lines of the C# file hold the name of the assembly, the name of the package and each target framework, as the project file sets them. The build also generates public types from the `.proto` file, so an `assembly protobuf` line says that its messages are public (`Access Public`), and one more each that the client and the server are generated (`GrpcServices Client`, `GrpcServices Server`). An item without `Access` is public, and one without `GrpcServices` generates both. An item with the access `Internal` has no line, so the change to it is incompatible. The names of the types come from the gRPC contract, which `TestProto` guards with its `csharp_namespace`. The test refuses any other setting of a `Protobuf` item, and a file outside `api/proto`.
-- The `distribution` line of the Python file holds the name under which a caller installs the SDK. It comes from the table `project` or `tool.poetry` in `pyproject.toml`. The test refuses a file without the name, and a `setup.py` or a second table that gives another one.
+- The `distribution` line of the Python file holds the name under which a caller installs the SDK. It comes from the table `project` or `tool.poetry` in `pyproject.toml`. The test refuses a file without the name, and a `setup.py` or a second table that gives another one. It also refuses a setting of the build that can leave a module out of the wheel, because the guard lists the modules from the source.
 - The `gem` line of the Ruby file holds the name of the gem. The test refuses an `objstore.gemspec` that does not set `name` exactly once, as a string.
-- The `package` line of the TypeScript file holds the name of the package, which a caller installs and imports. The test refuses a `package.json` without a name, or with `private` set, because npm does not publish it.
+- The `package` line of the TypeScript file holds the name of the package, which a caller installs and imports. The test refuses a `package.json` without a name, or with `private` set, because npm does not publish it. The line `package types-format` holds the module format of the published types.
 - The `crate` lines of the Rust file hold the name of the library, which a caller writes in each path, and the name of the package. Without a `name` in `[lib]` the library has the name of the package, with `_` for each `-`.
 - The line of each variant of a Rust enum without fields holds its value, such as `= 1`, because a caller can cast the variant to an integer. Another order of the variants is therefore an incompatible change.
 - The lines of `grpc_client.pb` in the Rust file are the messages, enums and client that the build of the crate generates. The test derives them from the gRPC contract and refuses a `build.rs` with other options. A new message, message field or RPC is an addition there, as it is in the gRPC contract. The fields of the generated structs are public, so a new field can stop a struct literal of the message from compiling, and one in a `oneof` an exhaustive `match`. A removed or renamed one and a changed type are incompatible.
@@ -160,7 +170,7 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 
 The guards do not see:
 
-- in the SDKs: default values of parameters outside Python, types in Ruby, attributes that a Python method other than the constructor sets on `self`, and the JSON values that the C# `ReplicationModeConverter` writes in code;
+- in the SDKs: types in Ruby, attributes that a Python method other than the constructor sets on `self`, and the JSON values that the C# `ReplicationModeConverter` writes in code;
 - the output of the `objstore` commands that `TestCommandOutput` does not run, and values that a flag accepts;
 - a baseline edited by hand before the freeze, and a checksum of the `.proto` file edited by hand: only review stops that.
 
