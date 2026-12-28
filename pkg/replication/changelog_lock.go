@@ -16,7 +16,6 @@ package replication
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
@@ -60,14 +59,17 @@ func lockInProcess(key string) (unlock func()) {
 	}
 }
 
-// noFileLocks makes the warning about missing file locks appear once.
-var noFileLocks sync.Once
+// lockLogFile takes the lock on the open lock file. Tests replace it.
+var lockLogFile = lockFile
 
 // lockChangeLog waits until no other writer uses the log at path and keeps them
 // out until unlock is called. The file lock is on a file of its own, because a
 // rewrite and a rotation replace the log file. The lock file is never removed:
 // a writer that waits for it would then hold a lock that nobody else sees.
-func lockChangeLog(path string) (unlock func(), err error) {
+// Without the file lock another process could undo what this one stores, so a
+// lock that cannot be taken is an error. With singleProcess the caller has said
+// that there is no other process, and the lock inside this one is enough.
+func lockChangeLog(path string, singleProcess bool) (unlock func(), err error) {
 	key, err := absolutePath(path)
 	if err != nil {
 		return nil, err
@@ -85,18 +87,15 @@ func lockChangeLog(path string) (unlock func(), err error) {
 		unlockInProcess()
 	}
 
-	err = lockFile(file)
-	if errors.Is(err, errors.ErrUnsupported) {
-		noFileLocks.Do(func() {
-			slog.Warn("There are no file locks here: only one process may use the change log", "file", path)
-		})
+	err = lockLogFile(file)
+	if err == nil || singleProcess {
 		return unlock, nil
 	}
-	if err != nil {
-		unlock()
-		return nil, fmt.Errorf("%s: %w", file.Name(), err)
+	unlock()
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil, fmt.Errorf("%s: there are no file locks here, and the log is not opened for a single process: %w", file.Name(), err)
 	}
-	return unlock, nil
+	return nil, fmt.Errorf("%s: %w", file.Name(), err)
 }
 
 // absolutePath returns one absolute name for all spellings of the path of a log.
