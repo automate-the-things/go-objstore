@@ -1439,8 +1439,11 @@ type LifecyclePolicy struct {
 	DestinationType string `protobuf:"bytes,5,opt,name=destination_type,json=destinationType,proto3" json:"destination_type,omitempty"`
 	// Destination backend settings for archive action
 	DestinationSettings map[string]string `protobuf:"bytes,6,rep,name=destination_settings,json=destinationSettings,proto3" json:"destination_settings,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Set by the server on a policy that does not state its rule in full, so only
+	// the storage provider can apply it. AddPolicy refuses a policy with it set.
+	ProviderOnly  bool `protobuf:"varint,7,opt,name=provider_only,json=providerOnly,proto3" json:"provider_only,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LifecyclePolicy) Reset() {
@@ -1513,6 +1516,13 @@ func (x *LifecyclePolicy) GetDestinationSettings() map[string]string {
 		return x.DestinationSettings
 	}
 	return nil
+}
+
+func (x *LifecyclePolicy) GetProviderOnly() bool {
+	if x != nil {
+		return x.ProviderOnly
+	}
+	return false
 }
 
 // AddPolicyRequest represents a request to add a lifecycle policy.
@@ -3145,14 +3155,15 @@ const file_objstore_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"E\n" +
 	"\x0fArchiveResponse\x12\x18\n" +
 	"\asuccess\x18\x01 \x01(\bR\asuccess\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xdb\x02\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\x80\x03\n" +
 	"\x0fLifecyclePolicy\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06prefix\x18\x02 \x01(\tR\x06prefix\x12+\n" +
 	"\x11retention_seconds\x18\x03 \x01(\x03R\x10retentionSeconds\x12\x16\n" +
 	"\x06action\x18\x04 \x01(\tR\x06action\x12)\n" +
 	"\x10destination_type\x18\x05 \x01(\tR\x0fdestinationType\x12h\n" +
-	"\x14destination_settings\x18\x06 \x03(\v25.objstore.v1.LifecyclePolicy.DestinationSettingsEntryR\x13destinationSettings\x1aF\n" +
+	"\x14destination_settings\x18\x06 \x03(\v25.objstore.v1.LifecyclePolicy.DestinationSettingsEntryR\x13destinationSettings\x12#\n" +
+	"\rprovider_only\x18\a \x01(\bR\fproviderOnly\x1aF\n" +
 	"\x18DestinationSettingsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"H\n" +

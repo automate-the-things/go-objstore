@@ -64,6 +64,13 @@ class LifecyclePolicy(BaseModel):
         exclude=True  # Exclude from serialization
     )
     enabled: bool = Field(True, description="Whether policy is enabled")
+    provider_only: bool = Field(
+        False,
+        description=(
+            "Set by get_policies on a policy that does not state its rule in full, "
+            "so only the storage provider can apply it; add_policy refuses it"
+        ),
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Post-initialization to convert days_after_creation to retention_seconds."""

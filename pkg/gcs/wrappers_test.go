@@ -31,7 +31,7 @@ func (n nopCloser) Close() error { return nil }
 func TestGCS_Wrappers_Coverage(t *testing.T) {
 	// Stub SDK calls to avoid network
 	oldW, oldR, oldD := gcsNewWriterFn, gcsNewReaderFn, gcsDeleteFn
-	gcsNewWriterFn = func(_ *storage.ObjectHandle, _ context.Context) io.WriteCloser {
+	gcsNewWriterFn = func(_ *storage.ObjectHandle, _ context.Context, _ *storage.ObjectAttrs) io.WriteCloser {
 		return nopCloser{bytes.NewBuffer(nil)}
 	}
 	gcsNewReaderFn = func(_ *storage.ObjectHandle, _ context.Context) (io.ReadCloser, error) {
@@ -41,7 +41,7 @@ func TestGCS_Wrappers_Coverage(t *testing.T) {
 	defer func() { gcsNewWriterFn, gcsNewReaderFn, gcsDeleteFn = oldW, oldR, oldD }()
 
 	ow := objectWrapper{&storage.ObjectHandle{}} // zero value; stubs ignore it
-	w := ow.NewWriter(context.Background())
+	w := ow.NewWriter(context.Background(), nil)
 	_, _ = w.Write([]byte("x"))
 	_ = w.Close()
 	rc, err := ow.NewReader(context.Background())

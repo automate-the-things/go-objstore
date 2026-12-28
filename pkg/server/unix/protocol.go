@@ -112,13 +112,15 @@ type ArchiveParams struct {
 // expresses the retention with second granularity; when positive it takes
 // precedence over AfterDays in requests, and responses always populate it
 // (exact) alongside AfterDays (rounded down to whole days) for backward
-// compatibility.
+// compatibility. ProviderOnly is set in responses on a policy that does not
+// state its rule in full; add_policy refuses a request with it set.
 type PolicyParams struct {
 	ID               string `json:"id"`
 	Prefix           string `json:"prefix"`
 	Action           string `json:"action"` // delete, archive, transition
 	AfterDays        int    `json:"after_days"`
 	RetentionSeconds int64  `json:"retention_seconds,omitempty"`
+	ProviderOnly     bool   `json:"provider_only,omitempty"`
 }
 
 // RemovePolicyParams represents parameters for remove_policy

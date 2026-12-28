@@ -5,12 +5,19 @@ from io import BytesIO
 from typing import BinaryIO, Dict, Iterator, List, Optional, Union
 
 import requests
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import (
+    retry,
+    retry_if_not_exception_type,
+    stop_after_attempt,
+    wait_exponential,
+)
 
 from objstore._http import build_auth_headers, handle_http_error
+from objstore._policies import require_writable
 from objstore.exceptions import (
     ConnectionError,
     ObjectNotFoundError,
+    ProviderOnlyPolicyError,
     TimeoutError,
 )
 from objstore.models import (
@@ -679,6 +686,7 @@ class RestClient:
     @retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
+        retry=retry_if_not_exception_type(ProviderOnlyPolicyError),
         reraise=True,
     )
     def add_policy(self, policy: LifecyclePolicy) -> PolicyResponse:
@@ -691,8 +699,10 @@ class RestClient:
             PolicyResponse with operation result
 
         Raises:
+            ProviderOnlyPolicyError: If only the storage provider can apply the policy
             ObjectStoreError: On failure
         """
+        require_writable(policy)
         url = self._url("policies")
 
         try:
@@ -780,8 +790,10 @@ class RestClient:
 
             if response.status_code == 200:
                 data = response.json()
+                # The server leaves out an empty prefix, which covers the whole store.
                 policies = [
-                    LifecyclePolicy(**policy_data) for policy_data in data.get("policies", [])
+                    LifecyclePolicy(**{"prefix": "", **policy_data})
+                    for policy_data in data.get("policies", [])
                 ]
                 return GetPoliciesResponse(
                     policies=policies,

@@ -734,6 +734,9 @@ impl QuicClient {
 
     /// Add a lifecycle policy
     pub async fn add_policy(&self, policy: LifecyclePolicy) -> Result<()> {
+        if let Some(err) = policy.refusal() {
+            return Err(err);
+        }
         let mut body = serde_json::json!({
             "id": policy.id,
             "retention_seconds": policy.retention_seconds,
@@ -810,6 +813,8 @@ impl QuicClient {
             destination_type: Option<String>,
             #[serde(default)]
             destination_settings: Option<HashMap<String, String>>,
+            #[serde(default)]
+            provider_only: bool,
         }
 
         #[derive(Deserialize)]
@@ -829,6 +834,7 @@ impl QuicClient {
                 action: p.action,
                 destination_type: p.destination_type.filter(|s| !s.is_empty()),
                 destination_settings: p.destination_settings.unwrap_or_default(),
+                provider_only: p.provider_only,
             })
             .collect())
     }
@@ -1774,6 +1780,7 @@ mod tests {
             action: "archive".to_string(),
             destination_type: Some("glacier".to_string()),
             destination_settings,
+            provider_only: false,
         };
         client.add_policy(policy).await.unwrap();
     }
@@ -1789,6 +1796,7 @@ mod tests {
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
+            provider_only: false,
         };
         // 400 maps to InvalidArgument per the canonical table.
         assert!(matches!(
@@ -1846,6 +1854,35 @@ mod tests {
         assert_eq!(policies.len(), 2);
         assert_eq!(policies[0].destination_type.as_deref(), Some("glacier"));
         assert_eq!(policies[1].destination_type, None);
+    }
+
+    // A listed policy that only the provider can apply keeps its mark and is
+    // refused before a request is sent; a plain policy can be added again.
+    #[tokio::test]
+    async fn quic_provider_only_policy_round_trip() {
+        let server = MockH3Server::start(routes(vec![
+            (
+                "GET /policies",
+                MockResponse::new(200).body(
+                    r#"{"policies":[{"id":"tagged","prefix":"logs/","retention_seconds":3600,"action":"delete","provider_only":true},{"id":"plain","prefix":"tmp/","retention_seconds":3600,"action":"delete"}]}"#,
+                ),
+            ),
+            ("POST /policies", MockResponse::new(201)),
+        ]))
+        .await;
+        let client = server.client().await;
+        let policies = client.get_policies(None).await.unwrap();
+        let marks: Vec<bool> = policies.iter().map(|p| p.provider_only).collect();
+        assert_eq!(marks, [true, false]);
+        let mut policies = policies.into_iter();
+        let err = client
+            .add_policy(policies.next().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidArgument(m) if m.contains("only the storage provider"))
+        );
+        client.add_policy(policies.next().unwrap()).await.unwrap();
     }
 
     #[tokio::test]

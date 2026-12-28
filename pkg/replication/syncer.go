@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"time"
 
@@ -40,13 +41,17 @@ var (
 	ErrWorkerPoolCancelled = errors.New("worker pool context cancelled")
 )
 
-// Syncer handles synchronization of objects between source and destination backends.
 const (
 	backendLocal    = "local"
 	operationPut    = "put"
 	operationDelete = "delete"
 )
 
+// maxCopies is how often SyncObject copies an object whose source is replaced
+// during each copy before it gives up.
+const maxCopies = 5
+
+// Syncer handles synchronization of objects between source and destination backends.
 type Syncer struct {
 	policy   common.ReplicationPolicy
 	source   common.Storage
@@ -162,7 +167,7 @@ func newBackend(
 		}
 	}
 
-	storage, err := factory.NewStorage(backendType, settings, creds)
+	storage, err := factory.NewStorage(backendType, withoutLifecycleWorker(settings), creds)
 	if destroyErr := destroyCredentials(creds); destroyErr != nil && err == nil {
 		err = destroyErr
 	}
@@ -170,6 +175,24 @@ func newBackend(
 		return nil, fmt.Errorf("failed to create %s backend: %w", target.Side, err)
 	}
 	return storage, nil
+}
+
+// withoutLifecycleWorker returns a copy of settings that starts no scheduled
+// lifecycle pass: a replication backend only copies objects, and nobody would
+// stop that worker. The other lifecycle settings stay, so the backend still
+// refuses to open beside a policy file at its former place. The policy keeps
+// its own map unchanged.
+func withoutLifecycleWorker(settings map[string]string) map[string]string {
+	settings = maps.Clone(settings)
+	delete(settings, "runLifecycle")
+	return settings
+}
+
+// changeDetector returns the detector for the stores of the policy.
+func (s *Syncer) changeDetector() *ChangeDetector {
+	detector := NewChangeDetector(s.source, s.dest)
+	detector.otherProvider = s.policy.SourceBackend != s.policy.DestinationBackend
+	return detector
 }
 
 // SyncAll synchronizes all changed objects from source to destination.
@@ -180,8 +203,7 @@ func (s *Syncer) SyncAll(ctx context.Context) (*common.SyncResult, error) {
 	}
 
 	// Detect changes
-	detector := NewChangeDetector(s.source, s.dest)
-	changedKeys, err := detector.DetectChanges(ctx, s.policy.SourcePrefix)
+	changedKeys, err := s.changeDetector().DetectChanges(ctx, s.policy.SourcePrefix)
 	if err != nil {
 		return nil, fmt.Errorf("change detection failed: %w", err)
 	}
@@ -231,8 +253,7 @@ func (s *Syncer) SyncAllParallel(ctx context.Context, workerCount int) (*common.
 	}
 
 	// Detect changes
-	detector := NewChangeDetector(s.source, s.dest)
-	changedKeys, err := detector.DetectChanges(ctx, s.policy.SourcePrefix)
+	changedKeys, err := s.changeDetector().DetectChanges(ctx, s.policy.SourcePrefix)
 	if err != nil {
 		return nil, fmt.Errorf("change detection failed: %w", err)
 	}
@@ -322,41 +343,75 @@ func (s *Syncer) SyncAllParallel(ctx context.Context, workerCount int) (*common.
 
 // SyncObject synchronizes a single object from source to destination.
 // Returns the size of the object synced.
+//
+// The copy gets the time of its write, so a source replaced while it was read
+// would look older than the copy from then on. SyncObject therefore checks the
+// source again after the write, and copies it again when it was replaced.
 func (s *Syncer) SyncObject(ctx context.Context, key string) (int64, error) {
+	size, err := s.copyUnchanged(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+
+	// Audit log success
+	_ = s.auditLog.LogObjectMutation(ctx, "replication_success",
+		"", "", "", key, "", "", size, "success", nil)
+
+	s.logger.Debug(ctx, "Object synced",
+		adapters.Field{Key: fieldKey, Value: key},
+		adapters.Field{Key: "size", Value: size})
+
+	return size, nil
+}
+
+// copyUnchanged copies an object until the source is the same before and after
+// a copy, at most maxCopies times.
+func (s *Syncer) copyUnchanged(ctx context.Context, key string) (int64, error) {
+	for range maxCopies {
+		read, err := s.copyObject(ctx, key)
+		if err != nil {
+			return 0, err
+		}
+		after, err := s.source.GetMetadata(ctx, key)
+		if err != nil {
+			return 0, fmt.Errorf("failed to check the source after the copy: %w", err)
+		}
+		if after == nil || read.ETag == after.ETag && read.Size == after.Size && read.LastModified.Equal(after.LastModified) {
+			return read.Size, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: the source was replaced during each of %d copies", common.ErrObjectChanged, maxCopies)
+}
+
+// copyObject copies an object once. It returns the metadata that the source had
+// before its data was read.
+func (s *Syncer) copyObject(ctx context.Context, key string) (common.Metadata, error) {
+	srcMetadata, metadataErr := s.source.GetMetadata(ctx, key)
+
 	// Get from source (automatically decrypted if encrypted)
 	reader, err := s.source.GetWithContext(ctx, key)
 	if err != nil {
-		return 0, fmt.Errorf("failed to read source: %w", err)
+		return common.Metadata{}, fmt.Errorf("failed to read source: %w", err)
 	}
 	defer func() { _ = reader.Close() }()
 
-	// Get source metadata
-	srcMetadata, err := s.source.GetMetadata(ctx, key)
-	if err != nil {
-		return 0, fmt.Errorf("failed to get metadata: %w", err)
+	if metadataErr != nil {
+		return common.Metadata{}, fmt.Errorf("failed to get metadata: %w", metadataErr)
 	}
 	// Guard: backends may return nil on best-effort stub implementations.
 	if srcMetadata == nil {
 		srcMetadata = &common.Metadata{}
 	}
+	read := *srcMetadata // the destination may change what it is given
 
 	// Put to destination (automatically encrypted if enabled)
 	err = s.dest.PutWithMetadata(ctx, key, reader, srcMetadata)
 	if err != nil {
 		_ = s.auditLog.LogObjectMutation(ctx, "replication_failed",
 			"", "", "", key, "", "", 0, "failure", err)
-		return 0, fmt.Errorf("failed to write destination: %w", err)
+		return common.Metadata{}, fmt.Errorf("failed to write destination: %w", err)
 	}
-
-	// Audit log success
-	_ = s.auditLog.LogObjectMutation(ctx, "replication_success",
-		"", "", "", key, "", "", srcMetadata.Size, "success", nil)
-
-	s.logger.Debug(ctx, "Object synced",
-		adapters.Field{Key: fieldKey, Value: key},
-		adapters.Field{Key: "size", Value: srcMetadata.Size})
-
-	return srcMetadata.Size, nil
+	return read, nil
 }
 
 // GetMetrics returns the current replication metrics.

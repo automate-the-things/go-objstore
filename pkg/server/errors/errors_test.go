@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -93,5 +94,14 @@ func TestNilError(t *testing.T) {
 	}
 	if err := GRPCStatus(nil); err != nil {
 		t.Errorf("GRPCStatus(nil) = %v, want nil", err)
+	}
+}
+
+// TestHTTPStatus_BodyTooLarge: a body over the limit is 413, also inside the
+// error of the reader that met it.
+func TestHTTPStatus_BodyTooLarge(t *testing.T) {
+	err := fmt.Errorf("%w: %w", policyrequest.ErrMalformed, &http.MaxBytesError{Limit: 1})
+	if code, message := HTTPStatus(err); code != http.StatusRequestEntityTooLarge || message != "request body too large" {
+		t.Errorf("HTTPStatus = %d %q, want 413 request body too large", code, message)
 	}
 }

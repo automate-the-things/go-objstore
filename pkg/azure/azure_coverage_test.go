@@ -234,7 +234,7 @@ func TestAzure_AddPolicy_ShortRetention(t *testing.T) {
 	policy := common.LifecyclePolicy{
 		ID:        "short",
 		Prefix:    "tmp/",
-		Retention: 0, // zero -> rounded up to 1 day
+		Retention: time.Hour, // less than a day -> rounded up to 1 day
 		Action:    "delete",
 	}
 	if err := a.AddPolicy(policy); err != nil {

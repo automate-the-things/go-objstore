@@ -19,9 +19,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
-	"time"
+	"strconv"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -328,19 +328,19 @@ func (ctx *CommandContext) ArchiveCommandWithSettings(key, destinationBackend st
 // the storage backend region as the region fallback. See newPolicyArchiver
 // for the validation rules.
 func (ctx *CommandContext) AddPolicyCommand(id, prefix, retentionDays, action string) error {
-	// Parse retention days
-	var retentionSeconds int64
-	if _, err := fmt.Sscanf(retentionDays, "%d", &retentionSeconds); err != nil {
-		return err
+	days, err := strconv.ParseInt(retentionDays, 10, 64)
+	if err != nil {
+		return fmt.Errorf("invalid retention-days: %w", err)
 	}
-
-	// Convert days to seconds
-	retentionSeconds = retentionSeconds * 24 * 60 * 60
+	retention, err := lifecycle.RetentionFromDays(days)
+	if err != nil {
+		return fmt.Errorf("invalid retention-days %q: %w", retentionDays, err)
+	}
 
 	policy := common.LifecyclePolicy{
 		ID:        id,
 		Prefix:    prefix,
-		Retention: time.Duration(retentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    action,
 	}
 
@@ -432,12 +432,13 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 	}
 
 	// Get all policies
-	policies, err := ctx.Storage.GetPolicies()
+	rules, err := lifecycle.ReadRules(ctx.Storage)
 	if err != nil {
 		return err
 	}
 
-	if len(policies) == 0 {
+	// A rule that only the provider can apply may have no policy.
+	if len(rules.Policies) == 0 && len(rules.ProviderOnly) == 0 {
 		return nil // No policies to apply
 	}
 
@@ -445,63 +446,40 @@ func (ctx *CommandContext) ApplyPoliciesCommand() error {
 	switch ctx.Config.Backend {
 	case BackendLocal:
 		// For local backend, we can apply policies directly
-		return ctx.applyLocalPolicies(policies)
+		return ctx.applyLocalPolicies(rules)
 	default:
 		// For cloud backends, policies are managed by the cloud provider
+		if len(rules.ProviderOnly) > 0 {
+			return fmt.Errorf("%w: %s, which alone can apply these rules: %q",
+				ErrPolicyManagedByProvider, ctx.Config.Backend, rules.ProviderOnly)
+		}
 		return fmt.Errorf("%w: %s", ErrPolicyManagedByProvider, ctx.Config.Backend)
 	}
 }
 
-// applyLocalPolicies applies lifecycle policies to local storage.
-func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy) error {
-	ctxBg := context.Background()
+// localPoliciesPageSize is the page size applyLocalPolicies lists with. Tests
+// lower it.
+var localPoliciesPageSize = 1000
 
-	// List all objects
-	opts := &common.ListOptions{
-		Prefix: "",
+// applyLocalPolicies applies lifecycle rules to local storage by the pass the
+// servers run. An action that fails is printed and the next object follows. The
+// error names the policies that were not applied, also when the pass stopped.
+func (ctx *CommandContext) applyLocalPolicies(rules lifecycle.Rules) error {
+	result, err := lifecycle.Apply(context.Background(), ctx.Storage, rules, lifecycle.Options{
+		Backend:  ctx.Config.Backend,
+		PageSize: localPoliciesPageSize,
+		OnError: func(key, action string, err error) {
+			verb := "deleting"
+			if action == "archive" {
+				verb = "archiving"
+			}
+			fmt.Fprintf(os.Stderr, "Error %s %s: %v\n", verb, key, err)
+		},
+	})
+	if err != nil && !errors.Is(err, result.NotApplied) {
+		return errors.Join(err, result.NotApplied)
 	}
-	result, err := ctx.Storage.ListWithOptions(ctxBg, opts)
-	if err != nil {
-		return err
-	}
-
-	// Apply each policy
-	for _, policy := range policies {
-		for _, obj := range result.Objects {
-			// Check if object matches policy prefix
-			if !strings.HasPrefix(obj.Key, policy.Prefix) {
-				continue
-			}
-
-			// Get metadata to check last modified time
-			if obj.Metadata == nil {
-				continue // Skip objects without metadata
-			}
-
-			// Check if object is older than retention period
-			age := time.Since(obj.Metadata.LastModified)
-			if age <= policy.Retention {
-				continue
-			}
-
-			// Apply action
-			switch policy.Action {
-			case "delete":
-				if err := ctx.Storage.DeleteWithContext(ctxBg, obj.Key); err != nil {
-					// Log error but continue with other objects
-					fmt.Fprintf(os.Stderr, "Error deleting %s: %v\n", obj.Key, err)
-				}
-			case "archive":
-				if policy.Destination != nil {
-					if err := ctx.Storage.Archive(obj.Key, policy.Destination); err != nil {
-						fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
-					}
-				}
-			}
-		}
-	}
-
-	return nil
+	return err
 }
 
 // GetMetadataCommand retrieves metadata for an object.

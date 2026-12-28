@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,19 +103,14 @@ func TestHandleApplyPolicies_ErrorPaths(t *testing.T) {
 
 		handler.handleApplyPolicies(w, req)
 
-		if w.Code != http.StatusOK {
-			t.Errorf("expected status 200, got %d", w.Code)
+		if w.Code != http.StatusNotImplemented {
+			t.Fatalf("status = %d, want %d, body: %s", w.Code, http.StatusNotImplemented, w.Body.String())
 		}
-
-		var result map[string]any
-		if err := json.NewDecoder(w.Body).Decode(&result); err != nil {
-			t.Fatalf("failed to decode response: %v", err)
+		if message := w.Body.String(); !strings.Contains(message, `"archive-no-dest"`) {
+			t.Errorf("message %q does not name the policy", message)
 		}
-
-		// Should process 0 objects since archive has no destination
-		objectsProcessed := int(result["objects_processed"].(float64))
-		if objectsProcessed != 0 {
-			t.Errorf("expected 0 objects processed, got %d", objectsProcessed)
+		if _, ok := storage.data["data/old.csv"]; !ok {
+			t.Error("the object is gone from the store")
 		}
 	})
 

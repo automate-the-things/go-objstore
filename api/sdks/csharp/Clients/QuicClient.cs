@@ -548,6 +548,7 @@ public class QuicClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
+        policy.ThrowIfProviderOnly();
 
         _logger?.LogDebug("Adding lifecycle policy: {PolicyId} via HTTP/3", policy.Id);
 
@@ -598,11 +599,10 @@ public class QuicClient : IObjectStoreClient
 
         using var response = await _httpClient.SendAsync(request, cancellationToken);
 
-        if (!response.IsSuccessStatusCode)
-            return new List<LifecyclePolicy>();
+        await HttpErrorMapper.EnsureSuccessAsync(response, "GetPolicies", cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        var result = await response.Content.ReadFromJsonAsync<Dictionary<string, List<LifecyclePolicy>>>(_jsonOptions, cancellationToken);
-        return result?.GetValueOrDefault("policies") ?? new List<LifecyclePolicy>();
+        var result = await response.Content.ReadFromJsonAsync<LifecyclePolicyListing>(_jsonOptions, cancellationToken);
+        return result?.Policies ?? new List<LifecyclePolicy>();
     }
 
     public async Task<(bool Success, int PoliciesCount, int ObjectsProcessed)> ApplyPoliciesAsync(CancellationToken cancellationToken = default)

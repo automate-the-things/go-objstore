@@ -355,6 +355,12 @@ Settings: map[string]string{
 }
 ```
 
+A replication backend runs no lifecycle rules: a sync ignores `runLifecycle`, and
+no other setting. `lifecycleManagerType`, `lifecycleInterval` and
+`lifecyclePolicyFile` still take effect when the backend opens: a value the
+backend refuses fails the sync, and with `lifecycleManagerType` set to
+`persistent` the backend opens its policy file and reserves that name.
+
 Settings maps never carry credentials: `AddPolicy` refuses a policy whose source
 or destination settings hold a key such as `accessKey` or `accountKey`, with
 `*common.CredentialSettingError`, so no secret is written to the policy file.

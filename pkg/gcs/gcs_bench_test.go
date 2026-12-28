@@ -82,7 +82,7 @@ type mockGCSObject struct {
 	name   string
 }
 
-func (m *mockGCSObject) NewWriter(ctx context.Context) io.WriteCloser {
+func (m *mockGCSObject) NewWriter(ctx context.Context, _ *storage.ObjectAttrs) io.WriteCloser {
 	return &mockGCSWriter{
 		bucket: m.bucket,
 		name:   m.name,

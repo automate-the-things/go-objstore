@@ -18,13 +18,18 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
-	"strings"
-	"time"
+	"math"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -33,6 +38,16 @@ const (
 	actionDelete  = "delete"
 	actionArchive = "archive"
 )
+
+// policiesLeftOutError marks the error of a policy pass that left policies out.
+// Its text names only the backend and the policy IDs, so a client may see it.
+type policiesLeftOutError struct {
+	err error
+}
+
+func (e *policiesLeftOutError) Error() string { return e.err.Error() }
+
+func (e *policiesLeftOutError) Unwrap() error { return e.err }
 
 // Tool represents an MCP tool definition
 type Tool struct {
@@ -226,7 +241,7 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaType:        schemaString,
 					schemaDescription: "The storage key/path of the object to archive",
 				},
-				"destination_type": map[string]any{
+				fieldDestinationType: map[string]any{
 					schemaType:        schemaString,
 					schemaDescription: "Type of archival backend (e.g., 'glacier', 'azurearchive')",
 				},
@@ -235,12 +250,12 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaDescription: "Configuration settings for the archival backend",
 				},
 			},
-			schemaRequired: []string{fieldKey, "destination_type"},
+			schemaRequired: []string{fieldKey, fieldDestinationType},
 		},
 	}
 
-	r.tools["objstore_add_policy"] = Tool{
-		Name:        "objstore_add_policy",
+	r.tools[toolAddPolicy] = Tool{
+		Name:        toolAddPolicy,
 		Description: "Add a lifecycle policy for automatic object management. Policies can delete or archive objects after a retention period.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -262,7 +277,7 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaDescription: "Action to take: 'delete' or 'archive'",
 					"enum":            []string{"delete", "archive"},
 				},
-				"destination_type": map[string]any{
+				fieldDestinationType: map[string]any{
 					schemaType:        schemaString,
 					schemaDescription: "Required for 'archive' action. Type of archival backend.",
 				},
@@ -270,13 +285,17 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaType:        schemaObject,
 					schemaDescription: "Configuration settings for archival backend (for 'archive' action)",
 				},
+				fieldProviderOnly: map[string]any{
+					schemaType:        schemaBoolean,
+					schemaDescription: "Set on a listed policy that only the storage provider can apply. A policy with it set is refused.",
+				},
 			},
 			schemaRequired: []string{"id", "retention_seconds", "action"},
 		},
 	}
 
-	r.tools["objstore_remove_policy"] = Tool{
-		Name:        "objstore_remove_policy",
+	r.tools[toolRemovePolicy] = Tool{
+		Name:        toolRemovePolicy,
 		Description: "Remove an existing lifecycle policy by its ID. This stops the policy from being applied to objects.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -290,8 +309,8 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 		},
 	}
 
-	r.tools["objstore_get_policies"] = Tool{
-		Name:        "objstore_get_policies",
+	r.tools[toolGetPolicies] = Tool{
+		Name:        toolGetPolicies,
 		Description: "List all lifecycle policies with optional prefix filtering. Returns all configured policies and their settings.",
 		InputSchema: map[string]any{
 			schemaType: schemaObject,
@@ -304,8 +323,8 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 		},
 	}
 
-	r.tools["objstore_apply_policies"] = Tool{
-		Name:        "objstore_apply_policies",
+	r.tools[toolApplyPolicies] = Tool{
+		Name:        toolApplyPolicies,
 		Description: "Apply all lifecycle policies immediately. Executes deletion or archival actions based on configured retention periods.",
 		InputSchema: map[string]any{
 			schemaType:       schemaObject,
@@ -336,6 +355,7 @@ func (r *ToolRegistry) GetTool(name string) (Tool, bool) {
 type ToolExecutor struct {
 	backend  string              // Backend name (empty = default)
 	wireOpts factory.WireOptions // How client-supplied archive destinations are treated
+	logger   adapters.Logger     // nil uses slog
 }
 
 // NewToolExecutor creates a new tool executor
@@ -374,13 +394,13 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 		return e.executeHealth(ctx, args)
 	case "objstore_archive":
 		return e.executeArchive(ctx, args)
-	case "objstore_add_policy":
+	case toolAddPolicy:
 		return e.executeAddPolicy(ctx, args)
-	case "objstore_remove_policy":
+	case toolRemovePolicy:
 		return e.executeRemovePolicy(ctx, args)
-	case "objstore_get_policies":
+	case toolGetPolicies:
 		return e.executeGetPolicies(ctx, args)
-	case "objstore_apply_policies":
+	case toolApplyPolicies:
 		return e.executeApplyPolicies(ctx, args)
 	case "objstore_add_replication_policy":
 		return e.executeAddReplicationPolicy(ctx, args)
@@ -677,22 +697,15 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 		return "", ErrMissingParameter
 	}
 
-	destinationType, ok := args["destination_type"].(string)
+	destinationType, ok := args[fieldDestinationType].(string)
 	if !ok || destinationType == "" {
 		return "", ErrMissingParameter
 	}
 
 	// Extract destination settings
-	var destinationSettings map[string]string
-	if settingsRaw, ok := args[fieldDestinationSettings]; ok {
-		if settingsMap, ok := settingsRaw.(map[string]any); ok {
-			destinationSettings = make(map[string]string)
-			for k, v := range settingsMap {
-				if strVal, ok := v.(string); ok {
-					destinationSettings[k] = strVal
-				}
-			}
-		}
+	destinationSettings, err := settingsArg(args, fieldDestinationSettings)
+	if err != nil {
+		return "", err
 	}
 
 	// Create archiver from factory
@@ -720,14 +733,39 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 
 // executeAddPolicy executes the objstore_add_policy tool
 func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any) (string, error) {
-	id, ok := args["id"].(string)
-	if !ok || id == "" {
-		return "", ErrMissingParameter
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
+		return "", err
 	}
 
-	action, ok := args["action"].(string)
-	if !ok || action == "" {
-		return "", ErrMissingParameter
+	// An argument of the wrong type is refused, never read as absent: a prefix
+	// that is dropped makes a rule for every object of the store.
+	id, err := requiredStringArg(args, "id")
+	if err != nil {
+		return "", err
+	}
+	action, err := requiredStringArg(args, "action")
+	if err != nil {
+		return "", err
+	}
+	prefix, err := stringArg(args, fieldPrefix)
+	if err != nil {
+		return "", err
+	}
+	destinationType, err := stringArg(args, fieldDestinationType)
+	if err != nil {
+		return "", err
+	}
+	destinationSettings, err := settingsArg(args, fieldDestinationSettings)
+	if err != nil {
+		return "", err
+	}
+
+	providerOnly, err := boolArg(args, fieldProviderOnly)
+	if err != nil {
+		return "", err
+	}
+	if providerOnly {
+		return "", common.ErrProviderOnlyPolicy
 	}
 
 	if action != actionDelete && action != actionArchive {
@@ -743,46 +781,38 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	var retentionSeconds int64
 	switch v := retentionRaw.(type) {
 	case float64:
+		// A fraction would be truncated to a shorter retention.
+		if v != math.Trunc(v) {
+			return "", fmt.Errorf("invalid retention_seconds: %w", ErrRetentionMustNotBeNegative)
+		}
 		retentionSeconds = int64(v)
 	case int64:
 		retentionSeconds = v
 	case int:
 		retentionSeconds = int64(v)
 	default:
-		return "", ErrInvalidParameter
+		return "", fmt.Errorf("%w: retention_seconds must be a number", ErrInvalidParameter)
 	}
 
-	if retentionSeconds < 0 {
-		return "", ErrRetentionMustNotBeNegative
+	retention, err := lifecycle.RetentionFromSeconds(retentionSeconds)
+	if err != nil {
+		// RetentionFromSeconds only refuses with common.ErrInvalidRetention,
+		// which ErrRetentionMustNotBeNegative wraps.
+		return "", fmt.Errorf("invalid retention_seconds: %w", ErrRetentionMustNotBeNegative)
 	}
-
-	prefix, _ := args[fieldPrefix].(string)
 
 	// Build lifecycle policy
 	policy := common.LifecyclePolicy{
 		ID:        id,
 		Prefix:    prefix,
-		Retention: time.Duration(retentionSeconds) * time.Second,
+		Retention: retention,
 		Action:    action,
 	}
 
 	// Create archiver if action is "archive"
 	if action == "archive" {
-		destinationType, ok := args["destination_type"].(string)
-		if !ok || destinationType == "" {
+		if destinationType == "" {
 			return "", ErrDestinationTypeRequired
-		}
-
-		var destinationSettings map[string]string
-		if settingsRaw, ok := args[fieldDestinationSettings]; ok {
-			if settingsMap, ok := settingsRaw.(map[string]any); ok {
-				destinationSettings = make(map[string]string)
-				for k, v := range settingsMap {
-					if strVal, ok := v.(string); ok {
-						destinationSettings[k] = strVal
-					}
-				}
-			}
 		}
 
 		archiver, err := createArchiver(destinationType, destinationSettings, e.wireOpts)
@@ -793,7 +823,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 	}
 
 	// Add policy using facade
-	err := objstore.AddPolicy(e.backend, policy)
+	err = objstore.AddPolicy(e.backend, policy)
 	if err != nil {
 		return "", err
 	}
@@ -810,13 +840,17 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 
 // executeRemovePolicy executes the objstore_remove_policy tool
 func (e *ToolExecutor) executeRemovePolicy(ctx context.Context, args map[string]any) (string, error) {
-	id, ok := args["id"].(string)
-	if !ok || id == "" {
-		return "", ErrMissingParameter
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
+		return "", err
+	}
+
+	id, err := requiredStringArg(args, "id")
+	if err != nil {
+		return "", err
 	}
 
 	// Remove policy using facade
-	err := objstore.RemovePolicy(e.backend, id)
+	err = objstore.RemovePolicy(e.backend, id)
 	if err != nil {
 		return "", err
 	}
@@ -833,7 +867,14 @@ func (e *ToolExecutor) executeRemovePolicy(ctx context.Context, args map[string]
 
 // executeGetPolicies executes the objstore_get_policies tool
 func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]any) (string, error) {
-	prefix, _ := args[fieldPrefix].(string)
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
+		return "", err
+	}
+
+	prefix, err := stringArg(args, fieldPrefix)
+	if err != nil {
+		return "", err
+	}
 
 	// Get policies using facade
 	policies, err := objstore.GetPolicies(e.backend)
@@ -855,8 +896,11 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 		policyResults[i] = map[string]any{
 			"id":                policy.ID,
 			fieldPrefix:         policy.Prefix,
-			"retention_seconds": int64(policy.Retention),
+			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
+		}
+		if providerrule.Marked(&policy) {
+			policyResults[i][fieldProviderOnly] = true
 		}
 	}
 
@@ -871,13 +915,23 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 }
 
 func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string]any) (string, error) {
-	// Get policies using facade
-	policies, err := objstore.GetPolicies(e.backend)
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
+		return "", err
+	}
+
+	// The facade pages through the whole listing.
+	applied, err := objstore.ApplyPolicies(ctx, e.backend, policyrequest.ErrorLogger(ctx, e.logger))
+	// A pass that left policies out returns a result next to its error. The text
+	// of that error is the facade's own: the backend label and the policy IDs.
+	// Any other error, also one that stopped the pass, keeps the generic text.
+	if applied != nil && errors.Is(err, common.ErrNotSupported) && !errors.Is(err, common.ErrUnavailable) {
+		return "", &policiesLeftOutError{err: err}
+	}
 	if err != nil {
 		return "", err
 	}
 
-	if len(policies) == 0 {
+	if applied.PoliciesCount == 0 {
 		result := map[string]any{
 			fieldSuccess:        true,
 			fieldMessage:        "no lifecycle policies to apply",
@@ -888,64 +942,81 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 		return string(jsonResult), nil
 	}
 
-	// Apply policies by listing objects and checking retention
-	objectsProcessed := 0
-	opts := &common.ListOptions{
-		Prefix: "",
-	}
-	// List objects using facade
-	listResult, err := objstore.ListWithOptions(ctx, e.backend, opts)
-	if err != nil {
-		return "", err
-	}
-
-	for _, policy := range policies {
-		for _, obj := range listResult.Objects {
-			// Check if object matches policy prefix
-			if policy.Prefix != "" && !strings.HasPrefix(obj.Key, policy.Prefix) {
-				continue
-			}
-
-			// Get metadata to check last modified time
-			if obj.Metadata == nil {
-				continue
-			}
-
-			// Check if object is older than retention period
-			age := time.Since(obj.Metadata.LastModified)
-			if age <= policy.Retention {
-				continue
-			}
-
-			// Apply action using facade
-			switch policy.Action {
-			case "delete":
-				if err := objstore.DeleteWithContext(ctx, e.keyRef(obj.Key)); err != nil {
-					// Log error but continue
-					continue
-				}
-				objectsProcessed++
-			case "archive":
-				if policy.Destination != nil {
-					if err := objstore.Archive(e.keyRef(obj.Key), policy.Destination); err != nil {
-						// Log error but continue
-						continue
-					}
-					objectsProcessed++
-				}
-			}
-		}
-	}
-
 	result := map[string]any{
 		fieldSuccess:        true,
 		fieldMessage:        "lifecycle policies applied successfully",
-		"policies_count":    len(policies),
-		"objects_processed": objectsProcessed,
+		"policies_count":    applied.PoliciesCount,
+		"objects_processed": applied.ObjectsProcessed,
 	}
 
 	jsonResult, _ := json.MarshalIndent(result, "", "  ")
 	return string(jsonResult), nil
+}
+
+// stringArg returns the string argument name, and "" when it is absent. A
+// present argument of another type, null too, is refused.
+func stringArg(args map[string]any, name string) (string, error) {
+	raw, ok := args[name]
+	if !ok {
+		return "", nil
+	}
+	value, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%w: %s must be a string", ErrInvalidParameter, name)
+	}
+	return value, nil
+}
+
+// boolArg is stringArg for a boolean, with false when the argument is absent.
+func boolArg(args map[string]any, name string) (bool, error) {
+	raw, ok := args[name]
+	if !ok {
+		return false, nil
+	}
+	value, ok := raw.(bool)
+	if !ok {
+		return false, fmt.Errorf("%w: %s must be a boolean", ErrInvalidParameter, name)
+	}
+	return value, nil
+}
+
+// requiredStringArg is stringArg for an argument that must be there and not
+// be empty.
+func requiredStringArg(args map[string]any, name string) (string, error) {
+	value, err := stringArg(args, name)
+	if err == nil && value == "" {
+		return "", ErrMissingParameter
+	}
+	return value, err
+}
+
+// objectArg returns the object argument name, and nil when it is absent. A
+// present argument of another type, null too, is refused.
+func objectArg(args map[string]any, name string) (map[string]any, error) {
+	raw, ok := args[name]
+	if !ok {
+		return nil, nil
+	}
+	value, ok := raw.(map[string]any)
+	if !ok || value == nil {
+		return nil, fmt.Errorf("%w: %s must be an object", ErrInvalidParameter, name)
+	}
+	return value, nil
+}
+
+// settingsArg is objectArg for an object whose values are all strings.
+func settingsArg(args map[string]any, name string) (map[string]string, error) {
+	object, err := objectArg(args, name)
+	if object == nil || err != nil {
+		return nil, err
+	}
+	settings := make(map[string]string, len(object))
+	for key := range object {
+		if settings[key], err = stringArg(object, key); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return settings, nil
 }
 
 // createArchiver creates an archiver from factory based on destination type

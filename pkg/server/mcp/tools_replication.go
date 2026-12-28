@@ -60,7 +60,7 @@ func (r *ToolRegistry) RegisterReplicationTools() {
 					schemaDescription: "Check interval in seconds for periodic synchronization",
 				},
 				fieldEnabled: map[string]any{
-					schemaType:        "boolean",
+					schemaType:        schemaBoolean,
 					schemaDescription: "Whether the policy is enabled",
 				},
 				"replication_mode": map[string]any{
@@ -76,7 +76,7 @@ func (r *ToolRegistry) RegisterReplicationTools() {
 							schemaType:        schemaObject,
 							schemaDescription: "Layer 1: Backend at-rest encryption config",
 							schemaProperties: map[string]any{
-								fieldEnabled:  map[string]any{schemaType: "boolean"},
+								fieldEnabled:  map[string]any{schemaType: schemaBoolean},
 								"provider":    map[string]any{schemaType: schemaString},
 								"default_key": map[string]any{schemaType: schemaString},
 							},
@@ -85,7 +85,7 @@ func (r *ToolRegistry) RegisterReplicationTools() {
 							schemaType:        schemaObject,
 							schemaDescription: "Layer 2: Client-side source DEK config",
 							schemaProperties: map[string]any{
-								fieldEnabled:  map[string]any{schemaType: "boolean"},
+								fieldEnabled:  map[string]any{schemaType: schemaBoolean},
 								"provider":    map[string]any{schemaType: schemaString},
 								"default_key": map[string]any{schemaType: schemaString},
 							},
@@ -94,7 +94,7 @@ func (r *ToolRegistry) RegisterReplicationTools() {
 							schemaType:        schemaObject,
 							schemaDescription: "Layer 3: Client-side destination DEK config",
 							schemaProperties: map[string]any{
-								fieldEnabled:  map[string]any{schemaType: "boolean"},
+								fieldEnabled:  map[string]any{schemaType: schemaBoolean},
 								"provider":    map[string]any{schemaType: schemaString},
 								"default_key": map[string]any{schemaType: schemaString},
 							},

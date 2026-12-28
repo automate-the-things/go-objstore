@@ -377,6 +377,9 @@ impl RestClient {
 
     /// Add a lifecycle policy
     pub async fn add_policy(&self, policy: LifecyclePolicy) -> Result<()> {
+        if let Some(err) = policy.refusal() {
+            return Err(err);
+        }
         let url = format!("{}/policies", self.base_url);
 
         let mut body = serde_json::json!({
@@ -452,6 +455,8 @@ impl RestClient {
             destination_type: Option<String>,
             #[serde(default)]
             destination_settings: Option<HashMap<String, String>>,
+            #[serde(default)]
+            provider_only: bool,
         }
 
         #[derive(Deserialize)]
@@ -472,6 +477,7 @@ impl RestClient {
                 action: p.action,
                 destination_type: p.destination_type.filter(|s| !s.is_empty()),
                 destination_settings: p.destination_settings.unwrap_or_default(),
+                provider_only: p.provider_only,
             })
             .collect())
     }
@@ -1453,6 +1459,7 @@ mod tests {
             action: "delete".to_string(),
             destination_type: Some("glacier".to_string()),
             destination_settings,
+            provider_only: false,
         };
         let client = RestClient::new(server.url()).unwrap();
         client.add_policy(policy).await.unwrap();
@@ -1474,6 +1481,7 @@ mod tests {
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
+            provider_only: false,
         };
         let client = RestClient::new(server.url()).unwrap();
         let err = client.add_policy(policy).await.unwrap_err();
@@ -1548,6 +1556,40 @@ mod tests {
         assert_eq!(policies.len(), 2);
         assert_eq!(policies[0].destination_type.as_deref(), Some("glacier"));
         assert_eq!(policies[1].destination_type, None);
+    }
+
+    // A listed policy that only the provider can apply keeps its mark and is
+    // refused before a request is sent; a plain policy can be added again.
+    #[tokio::test]
+    async fn rest_provider_only_policy_round_trip() {
+        let mut server = Server::new_async().await;
+        let _list = server
+            .mock("GET", "/policies")
+            .with_body(
+                r#"{"policies":[{"id":"tagged","prefix":"logs/","retention_seconds":3600,"action":"delete","provider_only":true},{"id":"plain","prefix":"tmp/","retention_seconds":3600,"action":"delete"}]}"#,
+            )
+            .create_async()
+            .await;
+        let add = server
+            .mock("POST", "/policies")
+            .with_status(201)
+            .expect(1)
+            .create_async()
+            .await;
+        let client = RestClient::new(server.url()).unwrap();
+        let policies = client.get_policies(None).await.unwrap();
+        let marks: Vec<bool> = policies.iter().map(|p| p.provider_only).collect();
+        assert_eq!(marks, [true, false]);
+        let mut policies = policies.into_iter();
+        let err = client
+            .add_policy(policies.next().unwrap())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidArgument(m) if m.contains("only the storage provider"))
+        );
+        client.add_policy(policies.next().unwrap()).await.unwrap();
+        add.assert_async().await;
     }
 
     #[tokio::test]

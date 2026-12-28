@@ -30,7 +30,9 @@ func RegisterBucketManager(backendType string, creator BucketManagerCreator) {
 // NewBucketManager creates the bucket manager of a backend type. Archive-only
 // backends return ErrArchiveOnlyBackend and unknown types ErrUnknownBackend.
 // A registered backend that offers no bucket management returns
-// common.ErrNotSupported.
+// common.ErrNotSupported. With the "local" backend, a bucketRoot setting and a
+// path setting whose directories would share files are refused with
+// common.ErrInvalidArgument.
 func NewBucketManager(backendType string, settings map[string]string, creds common.Credentials) (common.BucketManager, error) {
 	if archiveOnlyTypes[backendType] {
 		return nil, ErrArchiveOnlyBackend
