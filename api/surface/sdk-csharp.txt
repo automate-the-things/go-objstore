@@ -647,80 +647,102 @@ ObjStore.SDK.Extensions.ServiceCollectionExtensions.AddObjectStoreUnixClient(thi
 ObjStore.SDK.Extensions.ServiceCollectionExtensions.AddObjectStoreUnixClient(this_IServiceCollection,IConfiguration).2 required-parameter configuration
 ObjStore.SDK.IObjectStoreClient extends IDisposable
 ObjStore.SDK.IObjectStoreClient interface
+ObjStore.SDK.IObjectStoreClient.AddPolicyAsync(LifecyclePolicy,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.AddPolicyAsync(LifecyclePolicy,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.AddPolicyAsync(LifecyclePolicy,CancellationToken).1 required-parameter policy
 ObjStore.SDK.IObjectStoreClient.AddPolicyAsync(LifecyclePolicy,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.AddReplicationPolicyAsync(ReplicationPolicy,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.AddReplicationPolicyAsync(ReplicationPolicy,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.AddReplicationPolicyAsync(ReplicationPolicy,CancellationToken).1 required-parameter policy
 ObjStore.SDK.IObjectStoreClient.AddReplicationPolicyAsync(ReplicationPolicy,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.ApplyPoliciesAsync(CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.ApplyPoliciesAsync(CancellationToken) required-method Task<(bool Success, int PoliciesCount, int ObjectsProcessed)>
 ObjStore.SDK.IObjectStoreClient.ApplyPoliciesAsync(CancellationToken).1 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.ArchiveAsync(string,string,Dictionary<string,_string>?,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.ArchiveAsync(string,string,Dictionary<string,_string>?,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.ArchiveAsync(string,string,Dictionary<string,_string>?,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.ArchiveAsync(string,string,Dictionary<string,_string>?,CancellationToken).2 required-parameter destinationType
 ObjStore.SDK.IObjectStoreClient.ArchiveAsync(string,string,Dictionary<string,_string>?,CancellationToken).3 parameter destinationSettings
 ObjStore.SDK.IObjectStoreClient.ArchiveAsync(string,string,Dictionary<string,_string>?,CancellationToken).4 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.DeleteAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.DeleteAsync(string,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.DeleteAsync(string,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.DeleteAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.ExistsAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.ExistsAsync(string,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.ExistsAsync(string,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.ExistsAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.GetAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.GetAsync(string,CancellationToken) required-method Task<(byte[] Data, ObjectMetadata? Metadata)>
 ObjStore.SDK.IObjectStoreClient.GetAsync(string,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.GetAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.GetMetadataAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.GetMetadataAsync(string,CancellationToken) required-method Task<ObjectMetadata?>
 ObjStore.SDK.IObjectStoreClient.GetMetadataAsync(string,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.GetMetadataAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.GetPoliciesAsync(string?,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.GetPoliciesAsync(string?,CancellationToken) required-method Task<List<LifecyclePolicy>>
 ObjStore.SDK.IObjectStoreClient.GetPoliciesAsync(string?,CancellationToken).1 parameter prefix
 ObjStore.SDK.IObjectStoreClient.GetPoliciesAsync(string?,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.GetReplicationPoliciesAsync(CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.GetReplicationPoliciesAsync(CancellationToken) required-method Task<List<ReplicationPolicy>>
 ObjStore.SDK.IObjectStoreClient.GetReplicationPoliciesAsync(CancellationToken).1 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.GetReplicationPolicyAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.GetReplicationPolicyAsync(string,CancellationToken) required-method Task<ReplicationPolicy?>
 ObjStore.SDK.IObjectStoreClient.GetReplicationPolicyAsync(string,CancellationToken).1 required-parameter id
 ObjStore.SDK.IObjectStoreClient.GetReplicationPolicyAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.GetReplicationStatusAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.GetReplicationStatusAsync(string,CancellationToken) required-method Task<ReplicationStatus?>
 ObjStore.SDK.IObjectStoreClient.GetReplicationStatusAsync(string,CancellationToken).1 required-parameter id
 ObjStore.SDK.IObjectStoreClient.GetReplicationStatusAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.GetStreamAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.GetStreamAsync(string,CancellationToken) required-method Task<(Stream Data, ObjectMetadata? Metadata)>
 ObjStore.SDK.IObjectStoreClient.GetStreamAsync(string,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.GetStreamAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.HealthAsync(string?,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.HealthAsync(string?,CancellationToken) required-method Task<HealthResponse>
 ObjStore.SDK.IObjectStoreClient.HealthAsync(string?,CancellationToken).1 parameter service
 ObjStore.SDK.IObjectStoreClient.HealthAsync(string?,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.ListAsync(string?,string?,int?,string?,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.ListAsync(string?,string?,int?,string?,CancellationToken) required-method Task<ListObjectsResponse>
 ObjStore.SDK.IObjectStoreClient.ListAsync(string?,string?,int?,string?,CancellationToken).1 parameter prefix
 ObjStore.SDK.IObjectStoreClient.ListAsync(string?,string?,int?,string?,CancellationToken).2 parameter delimiter
 ObjStore.SDK.IObjectStoreClient.ListAsync(string?,string?,int?,string?,CancellationToken).3 parameter maxResults
 ObjStore.SDK.IObjectStoreClient.ListAsync(string?,string?,int?,string?,CancellationToken).4 parameter continueFrom
 ObjStore.SDK.IObjectStoreClient.ListAsync(string?,string?,int?,string?,CancellationToken).5 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.PutAsync(string,byte[],ObjectMetadata?,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.PutAsync(string,byte[],ObjectMetadata?,CancellationToken) required-method Task<string?>
 ObjStore.SDK.IObjectStoreClient.PutAsync(string,byte[],ObjectMetadata?,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.PutAsync(string,byte[],ObjectMetadata?,CancellationToken).2 required-parameter data
 ObjStore.SDK.IObjectStoreClient.PutAsync(string,byte[],ObjectMetadata?,CancellationToken).3 parameter metadata
 ObjStore.SDK.IObjectStoreClient.PutAsync(string,byte[],ObjectMetadata?,CancellationToken).4 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.PutStreamAsync(string,Stream,ObjectMetadata?,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.PutStreamAsync(string,Stream,ObjectMetadata?,CancellationToken) required-method Task<string?>
 ObjStore.SDK.IObjectStoreClient.PutStreamAsync(string,Stream,ObjectMetadata?,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.PutStreamAsync(string,Stream,ObjectMetadata?,CancellationToken).2 required-parameter data
 ObjStore.SDK.IObjectStoreClient.PutStreamAsync(string,Stream,ObjectMetadata?,CancellationToken).3 parameter metadata
 ObjStore.SDK.IObjectStoreClient.PutStreamAsync(string,Stream,ObjectMetadata?,CancellationToken).4 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.PutWithMetadataAsync(string,byte[],ObjectMetadata,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.PutWithMetadataAsync(string,byte[],ObjectMetadata,CancellationToken) required-method Task<string?>
 ObjStore.SDK.IObjectStoreClient.PutWithMetadataAsync(string,byte[],ObjectMetadata,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.PutWithMetadataAsync(string,byte[],ObjectMetadata,CancellationToken).2 required-parameter data
 ObjStore.SDK.IObjectStoreClient.PutWithMetadataAsync(string,byte[],ObjectMetadata,CancellationToken).3 required-parameter metadata
 ObjStore.SDK.IObjectStoreClient.PutWithMetadataAsync(string,byte[],ObjectMetadata,CancellationToken).4 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.RemovePolicyAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.RemovePolicyAsync(string,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.RemovePolicyAsync(string,CancellationToken).1 required-parameter id
 ObjStore.SDK.IObjectStoreClient.RemovePolicyAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.RemoveReplicationPolicyAsync(string,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.RemoveReplicationPolicyAsync(string,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.RemoveReplicationPolicyAsync(string,CancellationToken).1 required-parameter id
 ObjStore.SDK.IObjectStoreClient.RemoveReplicationPolicyAsync(string,CancellationToken).2 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,CancellationToken) required-method Task<TriggerReplicationResult>
 ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,CancellationToken).1 parameter policyId
 ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,CancellationToken).2 parameter parallel
 ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,CancellationToken).3 parameter workerCount
 ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,CancellationToken).4 parameter cancellationToken
+ObjStore.SDK.IObjectStoreClient.UpdateMetadataAsync(string,ObjectMetadata,CancellationToken) overridable
 ObjStore.SDK.IObjectStoreClient.UpdateMetadataAsync(string,ObjectMetadata,CancellationToken) required-method Task<bool>
 ObjStore.SDK.IObjectStoreClient.UpdateMetadataAsync(string,ObjectMetadata,CancellationToken).1 required-parameter key
 ObjStore.SDK.IObjectStoreClient.UpdateMetadataAsync(string,ObjectMetadata,CancellationToken).2 required-parameter metadata
@@ -827,10 +849,12 @@ ObjStore.SDK.Models.ReplicationMode.Transparent value 0
 ObjStore.SDK.Models.ReplicationModeConverter class
 ObjStore.SDK.Models.ReplicationModeConverter extends JsonConverter<ReplicationMode>
 ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions) method ReplicationMode
+ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions) overridable
 ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions).1 required-parameter reader
 ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions).2 required-parameter typeToConvert
 ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions).3 required-parameter options
 ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions) method void
+ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions) overridable
 ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions).1 required-parameter writer
 ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions).2 required-parameter value
 ObjStore.SDK.Models.ReplicationModeConverter.Write(Utf8JsonWriter,ReplicationMode,JsonSerializerOptions).3 required-parameter options

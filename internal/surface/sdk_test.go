@@ -178,6 +178,11 @@ func TestSDKChanges(t *testing.T) {
 			"public class ObjectInfo\n{\n    public ObjectInfo(string key) { }", "ObjStore.SDK.Models.ObjectInfo.new() constructor",
 		},
 		{"csharp", "added constructor without arguments", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public ObjectInfo() { }\n    public int Added { get; set; }", ""},
+		{
+			"csharp", "sealed override", "Models/ReplicationPolicy.cs", "public override ReplicationMode Read", "public sealed override ReplicationMode Read",
+			"ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions) overridable",
+		},
+		{"csharp", "property that can be overridden", "Models/ObjectInfo.cs", "public string Key { get; set; }", "public virtual string Key { get; set; }", ""},
 		{"csharp", "added property", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public int Added { get; set; }", ""},
 	} {
 		t.Run(tc.sdk+", "+tc.name, func(t *testing.T) {
@@ -319,7 +324,7 @@ public sealed class A<T> : IDisposable where T : class
 public interface I { int P { get; } void M(string a); }
 public enum E { X, Y = 5 }
 class Hidden { public int Z; }
-`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P required-property int`},
+`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
 	} {
 		t.Run(tc.sdk, func(t *testing.T) {
 			lines, err := SDKAPI(fstest.MapFS{sdkEntry[tc.sdk]: {Data: []byte(tc.source)}}, tc.sdk)
@@ -509,6 +514,40 @@ func TestCSharpConstructors(t *testing.T) {
 			}
 			if text := strings.Join(got, "; "); text != tc.want {
 				t.Errorf("the constructors are %q, want %q", text, tc.want)
+			}
+		})
+	}
+}
+
+// TestCSharpOverridable reads whether a derived type can override a member.
+func TestCSharpOverridable(t *testing.T) {
+	for _, tc := range []struct{ name, source, want string }{
+		{"plain", "public class A { public int M() => 1; public int P { get; } public int F; }", ""},
+		{"virtual method", "public class A { public virtual int M(int x) => 1; }", "A.M(int) overridable"},
+		{"virtual property", "public class A { protected virtual int P { get; set; } }", "A.P overridable"},
+		{"virtual property with a body", "public class A { public virtual int P => 1; }", "A.P overridable"},
+		{"override", "public class A : B { public override int M() => 1; }", "A.M() overridable"},
+		{"sealed override", "public class A : B { public sealed override int M() => 1; }", ""},
+		{"sealed override, another order", "public class A : B { public override sealed int M() => 1; }", ""},
+		{"abstract", "public abstract class A { public abstract int M(); }", "A.M() overridable"},
+		{"not public", "public class A { internal virtual int M() => 1; private protected virtual int N() => 1; }", ""},
+		{"sealed class", "public sealed class A : B { public override int M() => 1; }", ""},
+		{"class sealed by another part", "public partial class A : B { public override int M() => 1; }\npublic sealed partial class A { }", ""},
+		{"nested in a sealed class", "public sealed class A { public class B { public virtual int M() => 1; } }", "A.B.M() overridable"},
+		{"struct", "public struct A { public override string ToString() => null; }", ""},
+		{
+			"interface", "public interface A { int M(); int N() => 1; int P { get; } sealed int O() => 1; static int S() => 1; static abstract int T(); }",
+			"A.M() overridable; A.N() overridable; A.P overridable; A.T() overridable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{sdkEntry["csharp"]: {Data: []byte(tc.source)}}, "csharp")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.DeleteFunc(lines, func(line string) bool { return kindOf(line) != "overridable" })
+			if text := strings.Join(got, "; "); text != tc.want {
+				t.Errorf("the members are %q, want %q", text, tc.want)
 			}
 		})
 	}

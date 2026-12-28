@@ -162,6 +162,7 @@ const (
 	keywordInterface = "interface"
 	keywordEnum      = "enum"
 	keywordClass     = "class"
+	keywordStruct    = "struct"
 	keywordAsync     = "async"
 )
 
@@ -1472,7 +1473,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 		case "mod":
 			r.next()
 			c.module(r, prefix, public)
-		case "struct", keywordEnum, "trait":
+		case keywordStruct, keywordEnum, "trait":
 			r.next()
 			if !public {
 				r.skip()
@@ -1602,7 +1603,7 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	// fields are all public, unless the type is non_exhaustive. A new variant
 	// or field then stops it from compiling.
 	members := r.split(body, ",")
-	exhaustive := !a.nonExhaustive && (item == keywordEnum || item == "struct" && allPublicFields(members, tuple))
+	exhaustive := !a.nonExhaustive && (item == keywordEnum || item == keywordStruct && allPublicFields(members, tuple))
 	if exhaustive {
 		c.add(symbol, "exhaustive", "")
 	}
@@ -2037,12 +2038,15 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 // csharpAPI lists the public types of the library. An overload has the types
 // of its parameters in its symbol.
 func csharpAPI(fsys fs.FS) []string {
-	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}}
+	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}, open: map[string]string{}, closed: map[string]bool{}}
 	for _, file := range sdkFiles(fsys, ".", ".cs", "Tests", "bin", "obj") {
 		c.namespace(newReader(fsys, file, csharp), "")
 	}
 	for name, kind := range c.implicit {
 		c.add(!c.constructed[name], name+".new()", kind, "")
+	}
+	for symbol, owner := range c.open {
+		c.add(!c.closed[owner], symbol, "overridable", "")
 	}
 	return c.out
 }
@@ -2053,6 +2057,10 @@ type csharpReader struct {
 	implicit map[string]string
 	// constructed holds the classes that C# supplies no constructor for.
 	constructed map[string]bool
+	// open holds the type of each member whose modifiers allow an override.
+	open map[string]string
+	// closed holds the types that no other type can derive from.
+	closed map[string]bool
 }
 
 const kindConstructor = "constructor"
@@ -2109,7 +2117,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 // typeItem reads a type when there is one at the start of r.
 func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
 	kind := r.peek()
-	if !slices.Contains([]string{keywordClass, "struct", keywordInterface, keywordEnum, "record", "delegate"}, kind) {
+	if !slices.Contains([]string{keywordClass, keywordStruct, keywordInterface, keywordEnum, "record", "delegate"}, kind) {
 		return false
 	}
 	if !public {
@@ -2160,6 +2168,8 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 		}
 		return true
 	}
+	// Any part of a class can seal it.
+	c.closed[name] = c.closed[name] || declared == keywordStruct || modifiers["sealed"]
 	c.implicitConstructor(name, declared, modifiers)
 	in := r.inside(body)
 	for !in.done() {
@@ -2173,7 +2183,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 // instance constructor, so csharpAPI writes it after the last file.
 func (c *csharpReader) implicitConstructor(name, kind string, modifiers map[string]bool) {
 	switch {
-	case kind == "struct":
+	case kind == keywordStruct:
 		c.add(true, name+".new()", kindConstructor, "")
 	case kind != keywordClass:
 	case modifiers[keywordStatic]:
@@ -2237,6 +2247,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	}
 	name := head[len(head)-1].text
 	typ := typeText(head[:len(head)-1])
+	symbol := owner + "." + name
 	switch {
 	case r.peek() == "(":
 		kind := "method"
@@ -2249,16 +2260,16 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 				c.constructed[owner] = true
 			}
 		}
-		c.method(r, public, owner+"."+name+generics, prefix+kind, typ, inInterface)
+		symbol = c.method(r, public, owner+"."+name+generics, prefix+kind, typ, inInterface)
 	case typ == "":
 		r.fail("a member")
 	case r.accept("=>"):
 		r.until(false, ";")
 		r.expect(";", "a property")
-		c.add(public, owner+"."+name, prefix+"property", typ)
-		c.add(public, owner+"."+name, "get", "")
+		c.add(public, symbol, prefix+"property", typ)
+		c.add(public, symbol, "get", "")
 	case r.peek() == "{":
-		c.add(public, owner+"."+name, requiredIf(modifiers["required"] || inInterface, prefix+"property"), typ)
+		c.add(public, symbol, requiredIf(modifiers["required"] || inInterface, prefix+"property"), typ)
 		in := r.inside(r.group("a property"))
 		for !in.done() {
 			limits := csharpHead(in)
@@ -2273,7 +2284,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			if protected {
 				accessor = keywordProtected + "-" + accessor
 			}
-			c.add(public && visible, owner+"."+name, accessor, "")
+			c.add(public && visible, symbol, accessor, "")
 			in.skip()
 		}
 		if r.accept("=") {
@@ -2283,11 +2294,19 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	default:
 		r.until(false, ";")
 		r.expect(";", "a field")
-		c.add(public, owner+"."+name, prefix+"field", typ)
+		c.add(public, symbol, prefix+"field", typ)
+	}
+	// Every member of an interface that is not static can be implemented again,
+	// also one with a body.
+	open := modifiers["virtual"] || modifiers[keywordAbstract] || modifiers["override"] ||
+		inInterface && !modifiers[keywordStatic]
+	if public && open && !modifiers["sealed"] {
+		c.open[symbol] = owner
 	}
 }
 
-func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result string, inInterface bool) {
+// method reads a method or a constructor and returns its symbol.
+func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result string, inInterface bool) string {
 	var types, lines []string
 	for i, param := range r.split(r.group("parameters"), ",") {
 		for param.peek() == "[" {
@@ -2321,4 +2340,5 @@ func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result st
 			c.out = append(c.out, symbol+l)
 		}
 	}
+	return symbol
 }
