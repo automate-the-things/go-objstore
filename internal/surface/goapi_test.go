@@ -119,6 +119,8 @@ type Bag[T any] struct{ items []T }
 		"P.Bag struct[T any]",
 		"P.Conf comparable",
 		"P.Conf struct",
+		"P.Conf.Anon promoted-field struct{A int; b int}",
+		"P.Conf.Close method func()",
 		"P.Conf.Load method func() error",
 		`P.Conf.Name field string "json:\"name\""`,
 		"P.Conf.Other embedded-field *P.Other",
@@ -211,6 +213,74 @@ func TestGoAPIComparable(t *testing.T) {
 				t.Errorf("S%s with the new field %q: incompatible = %v, want %v:\n%s", params, tc.field, d.Incompatible(), tc.incompatible, d)
 			}
 		}
+	}
+}
+
+// TestGoAPIPromoted changes what a struct with an unexported field gets from its
+// embedded fields. The embedded types and the lines of the fields stay.
+func TestGoAPIPromoted(t *testing.T) {
+	const embedded = "id int; *Other"
+	for _, tc := range []struct {
+		name, old, current string
+		incompatible       bool
+	}{
+		{"a field hides a method", embedded, embedded + "; Close bool", true},
+		{"a field hides a method of an embedded interface", "id int; Closer", "id int; Closer; Close bool", true},
+		{"a field hides a method at a greater depth", "id int; Outer", "id int; Outer; Close bool", true},
+		{"a second embedded field with the same method", embedded, embedded + "; Another", true},
+		{"a field hides a field", embedded, embedded + "; Name bool", true},
+		{"a field hides a field at a greater depth", "id int; Outer", "id int; Outer; Name bool", true},
+		{"a second embedded field with the same field", embedded, embedded + "; Named", true},
+		{"an unexported embedded struct hides a field", "id int; Outer", "id int; Outer; hiding", true},
+		{"a new field", embedded, embedded + "; Size int", false},
+		{"a new embedded field", "id int", embedded, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := func(fields string) []string {
+				return listSource(t, modulePath+"/p", `package p
+
+type Closer interface{ Close() }
+
+type Other struct{ Name string }
+
+func (o *Other) Close() {}
+
+type Outer struct{ *Other }
+
+type Another struct{ id int }
+
+func (a Another) Close() {}
+
+type Named struct{ Name string }
+
+type hiding struct{ Name bool }
+
+type S struct { `+fields+" }")
+			}
+			d := CompareLines(list(tc.old), list(tc.current))
+			if d.Incompatible() != tc.incompatible || d.Empty() {
+				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+		})
+	}
+}
+
+// TestGoAPIPromotedMethodSet embeds a type by value, whose pointer methods are
+// then no longer methods of the outer value.
+func TestGoAPIPromotedMethodSet(t *testing.T) {
+	list := func(field, method string) []string {
+		return listSource(t, modulePath+"/p", "package p\n\ntype Other struct{ id int }\n\nfunc (o *Other) Close() {}\n\n"+
+			"type S struct { id int; "+field+" }\n"+method)
+	}
+	pointer, value := list("*Other", ""), list("Other", "")
+	if want := "P.S.Close method func()"; !slices.Contains(pointer, want) {
+		t.Errorf("no line %q in %q", want, pointer)
+	}
+	if want := "P.S.Close pointer-method func()"; !slices.Contains(value, want) {
+		t.Errorf("no line %q in %q", want, value)
+	}
+	if d := CompareLines(value, list("Other", "\nfunc (s *S) Close() {}\n")); !d.Empty() {
+		t.Errorf("a method of the type in place of the same embedded one is a change:\n%s", d)
 	}
 }
 
