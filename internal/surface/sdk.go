@@ -3400,6 +3400,15 @@ func csharpAPI(fsys fs.FS) []string {
 	for symbol, owner := range c.open {
 		c.add(!c.closed[owner], symbol, "overridable", "")
 	}
+	for _, value := range c.named {
+		// The value of an enum or a constant of the SDK has a line of its own.
+		name := typeText(value.tokens)
+		if !slices.ContainsFunc(c.out, func(line string) bool {
+			return kindOf(line) == "value" && strings.HasSuffix("."+symbolOf(line), "."+name)
+		}) {
+			value.refuse("a default, which is no public value of the SDK")
+		}
+	}
 	if len(c.out) == 0 { // a project alone is no API
 		return nil
 	}
@@ -3416,6 +3425,8 @@ type csharpReader struct {
 	open map[string]string
 	// closed holds the types that no other type can derive from.
 	closed map[string]bool
+	// named holds each default that is the name of a value.
+	named []*sdkReader
 }
 
 const kindConstructor = "constructor"
@@ -3678,9 +3689,13 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			r.expect(";", "a property")
 		}
 	default:
-		r.until(false, ";")
+		value := r.inside(r.until(false, ";"))
 		r.expect(";", "a field")
 		c.add(public, symbol, requiredIf(modifiers["required"], prefix+"field"), typ)
+		if public && modifiers[keywordConst] {
+			value.expect("=", "a constant")
+			c.add(true, symbol, "value", c.constant(value))
+		}
 	}
 	c.json(symbol, attributes)
 	// Every member of an interface that is not static can be implemented again,
@@ -3692,12 +3707,57 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	}
 }
 
+// constant writes a value that the compiler copies into the code of a caller,
+// as it does with the default of a parameter. So a changed one is incompatible.
+func (c *csharpReader) constant(r *sdkReader) string {
+	const what = "a default"
+	if r.done() {
+		r.fail(what)
+	}
+	if r.peek() == "default" && len(r.tokens) > 1 { // default(T) is default
+		whole := *r
+		r.next()
+		if r.peek() != "(" || r.match(0, false) != len(r.tokens)-1 {
+			whole.refuse(what)
+		}
+		return "default"
+	}
+	names := 0
+	for i, t := range r.tokens {
+		first, _ := utf8.DecodeRuneInString(t.text)
+		switch {
+		case t.quoted && strings.HasPrefix(strings.TrimLeft(t.text, "@"), "$"):
+			r.refuse(what)
+		case t.quoted, first != '_' && !unicode.IsLetter(first):
+		case len(r.tokens) == 1 && slices.Contains([]string{"default", "null", "true", "false"}, t.text):
+		case i%2 != 0:
+			r.refuse(what)
+		default:
+			names++
+		}
+	}
+	if names > 0 {
+		for i, t := range r.tokens { // a type and its value, with dots between them
+			if len(r.tokens) < 3 || len(r.tokens)%2 == 0 || (i%2 == 1) != (t.text == ".") {
+				r.refuse(what)
+			}
+		}
+		c.named = append(c.named, r)
+	}
+	return typeText(r.tokens)
+}
+
 // method reads a method or a constructor and returns its symbol.
 func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result string, inInterface bool) string {
 	var types, lines []string
 	for i, param := range r.split(r.group("parameters"), ",") {
 		for param.peek() == "[" {
-			param.group("an attribute")
+			for _, attribute := range param.split(param.group("an attribute"), ",") {
+				whole := *attribute
+				if a := readCSharpAttribute(attribute); a.name == "Optional" || a.name == "DefaultParameterValue" {
+					whole.refuse("a default")
+				}
+			}
 		}
 		tokens := param.until(true, "=")
 		if len(tokens) < 2 {
@@ -3705,6 +3765,9 @@ func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result st
 		}
 		types = append(types, strings.ReplaceAll(typeText(tokens[:len(tokens)-1]), " ", "_"))
 		lines = append(lines, fmt.Sprintf(".%d %s %s", i+1, requiredIf(param.done(), "parameter"), tokens[len(tokens)-1].text))
+		if public && param.accept("=") {
+			lines = append(lines, fmt.Sprintf(".%d default %s", i+1, c.constant(param)))
+		}
 	}
 	constraint := typeText(r.until(true, "{", ";", "=>"))
 	if strings.HasPrefix(constraint, ":") { // the call of another constructor

@@ -720,6 +720,34 @@ func TestCSharpRequiredMembers(t *testing.T) {
 	}
 }
 
+// TestCSharpDefaults reads the values that the compiler copies into the code of
+// a caller: the defaults of parameters and the public constants.
+func TestCSharpDefaults(t *testing.T) {
+	source := func(member string) fstest.MapFS {
+		return fstest.MapFS{"A.cs": {Data: []byte("public class A { " + member + " }\npublic enum E { X, Y }\n")}}
+	}
+	for _, tc := range []struct{ name, old, changed, incompatible string }{
+		{"text", `public void F(string b = "x") { }`, `public void F(string b = "y") { }`, `A.F(string).1 default "x"`},
+		{"value of an enum", "public A(E e = E.X) { }", "public A(E e = E.Y) { }", "A.new(E).1 default E.X"},
+		{"constant", "public const int B = 1;", "public const int B = -2;", "A.B value 1"},
+		{"default without its type", "public void F(T b = default(T)) { }", "public void F(T b = default) { }\npublic int C;", ""},
+		{"parameter that gets a default", "public void F(int b) { }", "public void F(int b = 1) { }", ""},
+		{"private method", "", "private void F(int b = C) { } private const int C = 1; public int D;", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantChange(t, "csharp", source(tc.old), source(tc.changed), tc.incompatible)
+		})
+	}
+	for _, value := range []string{"C", "C.D", "(E)1", "1 + E.X", "E.X | E.Y", "nameof(A)", "default(T) + 1", `$"{C}"`} {
+		t.Run(value, func(t *testing.T) {
+			wantRead(t, source("public void F(int b = "+value+") { }"), "csharp", "a default", "")
+		})
+	}
+	t.Run("attribute", func(t *testing.T) {
+		wantRead(t, source("public void F([Optional, DefaultParameterValue(1)] int b) { }"), "csharp", "a default", "")
+	})
+}
+
 // wantChange compares the API of two sources of an SDK. The guard has to
 // refuse the change with the line incompatible, or to take it as an addition
 // when that is empty.
