@@ -165,6 +165,84 @@ func TestGetObjectErrorStatus(t *testing.T) {
 	}
 }
 
+// secondReadStorage answers the first metadata read of a request and fails the
+// later ones with err, as when the metadata is lost while a download starts.
+type secondReadStorage struct {
+	*MockStorage
+	err   error
+	reads int
+}
+
+func (s *secondReadStorage) GetMetadata(ctx context.Context, key string) (*common.Metadata, error) {
+	s.reads++
+	if s.reads > 1 && s.err != nil {
+		return nil, s.err
+	}
+	return s.MockStorage.GetMetadata(ctx, key)
+}
+
+// prefixEncrypter is a stand-in cipher that puts a prefix before the data. It
+// is also the factory of its only key.
+type prefixEncrypter struct{}
+
+const (
+	testCipherPrefix = "cipher:"
+	testCipherKeyID  = "default"
+)
+
+func (prefixEncrypter) Encrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(io.MultiReader(strings.NewReader(testCipherPrefix), data)), nil
+}
+
+func (prefixEncrypter) Decrypt(_ context.Context, data io.Reader) (io.ReadCloser, error) {
+	if _, err := io.CopyN(io.Discard, data, int64(len(testCipherPrefix))); err != nil {
+		return nil, err
+	}
+	return io.NopCloser(data), nil
+}
+
+func (prefixEncrypter) Algorithm() string                               { return "prefix" }
+func (prefixEncrypter) KeyID() string                                   { return testCipherKeyID }
+func (prefixEncrypter) DefaultKeyID() string                            { return testCipherKeyID }
+func (prefixEncrypter) Close() error                                    { return nil }
+func (e prefixEncrypter) GetEncrypter(string) (common.Encrypter, error) { return e, nil }
+
+// TestGetObjectEncryptedSecondMetadataRead checks a download from an encrypted
+// store. The handler reads the metadata for the headers and the store reads it
+// again for the key, so the download must fail when only the second read does.
+func TestGetObjectEncryptedSecondMetadataRead(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{
+		"metadata lost": {common.ErrMetadataNotFound, http.StatusInternalServerError},
+		"unavailable":   {common.ErrUnavailable, http.StatusServiceUnavailable},
+		"no key ID":     {nil, http.StatusOK},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The object is stored without a key ID, so the default key opens it.
+			storage := &secondReadStorage{MockStorage: NewMockStorage(), err: tc.err}
+			if err := storage.Put("test.txt", strings.NewReader(testCipherPrefix+"content")); err != nil {
+				t.Fatal(err)
+			}
+
+			router := gin.New()
+			router.GET("/objects/*key", newTestHandler(t, common.NewEncryptedStorage(storage, prefixEncrypter{})).GetObject)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/objects/test.txt", nil))
+			if w.Code != tc.want {
+				t.Errorf("status = %d, want %d, body: %s", w.Code, tc.want, w.Body.String())
+			}
+			if tc.want == http.StatusOK && w.Body.String() != "content" {
+				t.Errorf("body = %q, want content", w.Body.String())
+			}
+			if storage.reads != 2 {
+				t.Errorf("metadata reads = %d, want 2", storage.reads)
+			}
+		})
+	}
+}
+
 func TestDeleteObjectExistsError(t *testing.T) {
 	storage := &ErrorMockStorage{
 		MockStorage: NewMockStorage(),
