@@ -17,6 +17,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path"
@@ -27,6 +30,11 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/server/mcp"
+)
+
+var (
+	errNoFormatEntry = errors.New("backup format without an entry")
+	errNoFormat      = errors.New("the backup module has no version constant")
 )
 
 func repoRoot() fs.FS { return os.DirFS("../..") }
@@ -223,13 +231,99 @@ func TestSurfacesListed(t *testing.T) {
 		})
 	}
 
-	for _, spec := range []string{"`Storage` interface", "REST", "MCP", "client SDKs", "replication changelog", "backup-agent snapshots"} {
+	for _, spec := range []string{"`Storage` interface", "REST", "MCP", "client SDKs", "replication changelog", backupSpec} {
 		t.Run("no entry for "+spec, func(t *testing.T) {
 			l := mustLoad(t)
 			l.Surfaces = slices.DeleteFunc(l.Surfaces, func(s Surface) bool { return s.Spec == spec })
 			wantErr(t, CheckListed(l, repoRoot(), row), "without an entry")
 		})
 	}
+}
+
+// backupSpec is the text of the SPEC row that stands for all backup formats.
+const backupSpec = "backup-agent snapshots"
+
+// checkBackupFormats finds the version constants of the backup module. Each one
+// versions a stored form of its own, so each needs its own entry in the list.
+func checkBackupFormats(l *List, fsys fs.FS) error {
+	var errs []error
+	found := 0
+	err := fs.WalkDir(fsys, "backup", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path.Ext(name) != ".go" || strings.HasSuffix(name, "_test.go") {
+			return err
+		}
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), name, data, parser.SkipObjectResolution)
+		if err != nil {
+			return err
+		}
+		for _, constant := range versionConstants(file) {
+			found++
+			if !slices.ContainsFunc(l.Surfaces, func(s Surface) bool {
+				return s.Spec == backupSpec && s.VersionSource.File == name && s.VersionSource.Constant == constant
+			}) {
+				errs = append(errs, fmt.Errorf("%w: %s in %s", errNoFormatEntry, constant, name))
+			}
+		}
+		return nil
+	})
+	if found == 0 {
+		errs = append(errs, errNoFormat)
+	}
+	return errors.Join(append(errs, err)...)
+}
+
+// versionConstants returns the package-level constants of a file that hold a
+// version number.
+func versionConstants(file *ast.File) []string {
+	var names []string
+	for _, declaration := range file.Decls {
+		group, ok := declaration.(*ast.GenDecl)
+		if !ok || group.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range group.Specs {
+			constant, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for i, name := range constant.Names {
+				if !strings.HasSuffix(strings.ToLower(name.Name), "version") || i >= len(constant.Values) {
+					continue
+				}
+				if value, ok := constant.Values[i].(*ast.BasicLit); ok && value.Kind == token.INT {
+					names = append(names, name.Name)
+				}
+			}
+		}
+	}
+	return names
+}
+
+// TestBackupFormatsListed removes the entry of one backup format at a time. The
+// other entries have the same SPEC text and must not stand in for it.
+func TestBackupFormatsListed(t *testing.T) {
+	t.Parallel()
+	list := mustLoad(t)
+	if err := checkBackupFormats(list, repoRoot()); err != nil {
+		t.Fatal(err)
+	}
+	for i, removed := range list.Surfaces {
+		if removed.Spec != backupSpec {
+			continue
+		}
+		t.Run("no entry for "+removed.Name, func(t *testing.T) {
+			t.Parallel()
+			l := mustLoad(t)
+			l.Surfaces = slices.Delete(l.Surfaces, i, i+1)
+			err := checkBackupFormats(l, repoRoot())
+			wantErr(t, err, removed.VersionSource.Constant+" in "+removed.VersionSource.File)
+		})
+	}
+	wantErr(t, checkBackupFormats(list, fstest.MapFS{"backup/a.go": {Data: []byte("package a\n")}}), errNoFormat.Error())
 }
 
 // TestSDKsListed proves that every SDK needs its own entry.
