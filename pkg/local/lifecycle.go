@@ -747,7 +747,14 @@ func (l *Local) isStoreInside(dir fs.FileInfo) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	path, err := filepath.Abs(l.GetPath())
+	return isBelow(l.GetPath(), opened, dir)
+}
+
+// isBelow reports whether the file or directory path is somewhere below the
+// directory that dir describes. Links in path are followed first. The error is
+// errStoreMoved when path does not lead to what opened describes.
+func isBelow(path string, opened, dir fs.FileInfo) (bool, error) {
+	path, err := filepath.Abs(path)
 	if err != nil {
 		return false, err
 	}
@@ -772,6 +779,60 @@ func (l *Local) isStoreInside(dir fs.FileInfo) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// errCopyInStore reports a copy whose place at the destination is in the store
+// that archives, as behind a link in the destination. The policies of the store
+// would find it there. That is so for this object only: the place of another
+// copy can be elsewhere. The source stays.
+var errCopyInStore = errors.New("the place of the archived copy is in the store itself")
+
+// checkCopyPlace returns errCopyInStore when what this store has under name, a
+// path below its root, is in the directory of source or in one below it. Links
+// are followed. Where there is nothing under name yet, the answer is about the
+// closest directory above it that is there.
+func (l *Local) checkCopyPlace(source *Local, name string) error {
+	root, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	sourceRoot, err := source.fsRoot()
+	if err != nil {
+		return err
+	}
+	own, err := sourceRoot.Stat(".")
+	if err != nil {
+		return err
+	}
+	for {
+		inside := false
+		there, err := root.Stat(name)
+		if err == nil {
+			inside = os.SameFile(there, own)
+		}
+		if err == nil && !inside {
+			inside, err = isBelow(filepath.Join(l.GetPath(), name), there, own)
+		}
+		missing := errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+		switch {
+		case inside:
+			return errCopyInStore
+		case !missing || name == ".":
+			return err
+		}
+		name = filepath.Dir(name)
+	}
+}
+
+// checkStoredCopy is checkCopyPlace for the object this store has under name,
+// with the file of its metadata.
+func (l *Local) checkStoredCopy(source *Local, name string) error {
+	for _, file := range []string{rootName(name), rootName(name) + metadataSuffix} {
+		if err := l.checkCopyPlace(source, file); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // archiveReadBackOf returns the read side of destination for an archive that
@@ -898,7 +959,8 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
 // destination cannot be read back or is this store, or the platform has no
-// store lock; nothing is copied then. The error wraps common.ErrNotSupported
+// store lock; nothing is copied then. Nothing is copied either when a link in
+// the destination leads the copy back into this store. The error wraps common.ErrNotSupported
 // too, after a copy, when destination is of a type this module does not know and
 // no other local store reported that it took the copy: it may be a directory of
 // this store. After any error the object stays.
@@ -1106,7 +1168,7 @@ func copyMetadata(key, name string, source *common.Metadata, destination common.
 // key is stored as an object of its own, see keyRecordName, and read back. The
 // source may be removed only after nil. The caller has made the copy, so it is
 // known that destination is not this store.
-func keepKey(ctx context.Context, key, name string, source *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+func (l *Local) keepKey(ctx context.Context, key, name string, source *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	if _, tellsKey := copyMetadata(key, name, source, destination); tellsKey {
 		return nil
 	}
@@ -1120,6 +1182,9 @@ func keepKey(ctx context.Context, key, name string, source *common.Metadata, des
 		}
 		if !bytes.Equal(stored.Sum(nil), want[:]) {
 			return fmt.Errorf("%w: %s: the record of its key has other content", errArchiveNotVerified, key)
+		}
+		if store := localStoreOf(destination); store != nil {
+			return store.checkStoredCopy(l, record)
 		}
 		return nil
 	}
@@ -1429,7 +1494,7 @@ func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File
 		err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
 		var refused *refusedCopyError
 		if err == nil {
-			return keepKey(ctx, key, name, metadata, destination, readBack)
+			return l.keepKey(ctx, key, name, metadata, destination, readBack)
 		}
 		if second == name || !errors.As(err, &refused) || !nameTaken(ctx, name, destination, refused.cause) {
 			return err
@@ -1442,7 +1507,7 @@ func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File
 	if err != nil {
 		return err
 	}
-	return keepKey(ctx, key, second, metadata, destination, readBack)
+	return l.keepKey(ctx, key, second, metadata, destination, readBack)
 }
 
 // hasOnlySecond reports whether destination is a local store that has a copy
@@ -1511,6 +1576,11 @@ func (l *Local) holdsCopy(ctx context.Context, key, name string, file *os.File, 
 	sent, _ := copyMetadata(key, name, metadata, destination)
 	if !isApart(destination) {
 		return false, nil // only a copy on its way can show where it goes
+	}
+	if store := localStoreOf(destination); store != nil && store.checkStoredCopy(l, name) != nil {
+		// The new copy replaces a link to a file. Behind a link to a directory
+		// the destination refuses it.
+		return false, ctx.Err()
 	}
 	// A copy that cannot be read is made again.
 	if same, err := l.sameContent(ctx, key, file, metadata, name, readBack); err != nil || !same {
@@ -1593,8 +1663,10 @@ func (b *streamedBody) archiveOrigin() *archiveOrigin {
 
 // takeFromArchive is called before this store writes data under key. When data
 // is a copy that an archive makes of an object in this directory, or in one
-// above it, the error is errArchiveToSelf and nothing may be written. The origin
-// is nil when data is no copy. Its landed is called once the object is written.
+// above it, the error is errArchiveToSelf and nothing may be written. The same
+// for errCopyInStore, when only the directory for key is in the store of the
+// object. The origin is nil when data is no copy. copyLanded gets it once the
+// object is written.
 func (l *Local) takeFromArchive(ctx context.Context, key string, data io.Reader) (*archiveOrigin, error) {
 	origin := archiveOriginOf(ctx)
 	body, carries := data.(interface{ archiveOrigin() *archiveOrigin })
@@ -1604,16 +1676,40 @@ func (l *Local) takeFromArchive(ctx context.Context, key string, data io.Reader)
 	if origin == nil {
 		return nil, nil
 	}
-	if err := origin.source.checkArchiveToSelf(l); err != nil {
-		origin.mu.Lock()
-		defer origin.mu.Unlock()
-		origin.refused = err
+	err := origin.source.checkArchiveToSelf(l)
+	if err == nil {
+		err = l.checkCopyPlace(origin.source, filepath.Dir(rootName(key)))
+	}
+	if err != nil {
+		origin.refuse(err)
 		return nil, err
 	}
 	if !carries && key != origin.name {
 		return nil, nil // something else that a wrapper writes with the copy
 	}
 	return origin, nil
+}
+
+// copyLanded is called after this store wrote the copy of origin under key. A
+// directory can have been moved since takeFromArchive looked, so it looks again:
+// the source may be removed only when the copy is outside its store.
+func (l *Local) copyLanded(origin *archiveOrigin, key string) error {
+	if origin == nil {
+		return nil
+	}
+	if err := l.checkCopyPlace(origin.source, filepath.Dir(rootName(key))); err != nil {
+		origin.refuse(err)
+		return err
+	}
+	origin.landed()
+	return nil
+}
+
+// refuse records why a store does not take the copy.
+func (o *archiveOrigin) refuse(err error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.refused = err
 }
 
 // landed records that a store in another directory has the copy.

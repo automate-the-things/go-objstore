@@ -656,7 +656,6 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		log.Printf("[LOCAL] ✗ Failed to publish object '%s': %v", key, err)
 		return err
 	}
-	origin.landed()
 
 	// Log successful operation with details
 	sizeStr := formatBytes(size)
@@ -682,7 +681,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		})
 	}
 
-	return nil
+	return l.copyLanded(origin, key)
 }
 
 // Get retrieves an object from the backend.
