@@ -33,7 +33,8 @@ type UnixClient struct {
 	conn   net.Conn
 	reader *bufio.Reader // wraps conn; recreated together with it in dial
 
-	// life ends when Close calls shut, and every call in progress with it.
+	// life ends when Close calls shut. A call that waits for its turn or dials
+	// ends with it; an exchange in progress does not.
 	life context.Context
 	shut context.CancelFunc
 
@@ -90,17 +91,25 @@ func (c *UnixClient) dial(ctx context.Context) error {
 	return nil
 }
 
-// acquire waits until no other call uses the connection, or until ctx ends.
+// acquire waits until no other call uses the connection, until ctx ends or until
+// the client is closed.
 func (c *UnixClient) acquire(ctx context.Context) error {
+	const step = "wait for the connection"
 	select {
 	case c.turn <- struct{}{}:
+	case <-c.life.Done():
+		return errUnixClientClosed
 	case <-ctx.Done():
-		return c.failure(ctx, "wait for the connection", ctx.Err())
+		return c.failure(ctx, step, ctx.Err())
 	}
 	// The turn can come free at the moment the context or the client ends.
-	if c.life.Err() != nil || ctx.Err() != nil {
+	if c.life.Err() != nil {
 		c.release()
-		return c.failure(ctx, "wait for the connection", ctx.Err())
+		return errUnixClientClosed
+	}
+	if err := ctx.Err(); err != nil {
+		c.release()
+		return c.failure(ctx, step, err)
 	}
 	return nil
 }
@@ -110,12 +119,28 @@ func (c *UnixClient) release() {
 	<-c.turn
 }
 
-// failure returns the error of a step that failed with err. When the client was
-// closed or ctx ended, that is the reason, and not what the step made of it.
-func (c *UnixClient) failure(ctx context.Context, step string, err error) error {
+// redial replaces a connection that an earlier failure dropped. It fails when
+// the client is closed before the new connection is there. Callers must hold the
+// turn.
+func (c *UnixClient) redial(ctx context.Context) error {
+	dialCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(c.life, cancel)()
+
+	err := c.dial(dialCtx)
 	if c.life.Err() != nil {
+		// Close has yet to get the turn, and then it closes a new connection.
 		return errUnixClientClosed
 	}
+	if err != nil {
+		return c.failure(ctx, "dial", err)
+	}
+	return nil
+}
+
+// failure returns the error of a step that failed with err. When ctx ended, that
+// is the reason, and not what the step made of it.
+func (c *UnixClient) failure(ctx context.Context, step string, err error) error {
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		err = ctxErr
 	}
@@ -140,16 +165,14 @@ func (c *UnixClient) dropConn() {
 // Calls take turns on the connection, so multiple goroutines can share one
 // UnixClient safely. The whole call, with the wait for its turn and a new dial,
 // ends with ctx, or after the configured request timeout when ctx has no
-// deadline.
+// deadline. Close ends the wait and the dial, but not an exchange that has begun:
+// the server can have done what the request asks for, and the caller gets its answer.
 func (c *UnixClient) call(ctx context.Context, method string, params any, dest any) error {
 	if _, ok := ctx.Deadline(); !ok && c.config.RequestTimeout > 0 {
 		var cancelTimeout context.CancelFunc
 		ctx, cancelTimeout = context.WithTimeout(ctx, c.config.RequestTimeout)
 		defer cancelTimeout()
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer context.AfterFunc(c.life, cancel)()
 
 	if err := c.acquire(ctx); err != nil {
 		return err
@@ -158,8 +181,8 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 
 	// Re-dial lazily after a previous failure dropped the connection.
 	if c.conn == nil {
-		if err := c.dial(ctx); err != nil {
-			return c.failure(ctx, "dial", err)
+		if err := c.redial(ctx); err != nil {
+			return err
 		}
 	}
 
@@ -667,12 +690,15 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 	return status, nil
 }
 
-// Close ends every call in progress, closes the underlying connection and marks
-// the client closed; subsequent calls fail instead of re-dialling.  Idempotent.
+// Close marks the client closed and closes the connection. Calls that wait for
+// their turn or dial fail at once, and later calls fail instead of re-dialling. A
+// request that has been sent, or is being sent, still gets its answer: Close waits
+// for that call, until it ends or its context or request timeout ends it. A call
+// with neither can hold Close for as long as the server does not answer. Idempotent.
 func (c *UnixClient) Close() error {
 	c.shut()
 
-	// The call that has the turn, if any, ends now that the client is shut.
+	// Only the call whose exchange is in progress can still hold the turn for long.
 	c.turn <- struct{}{}
 	defer c.release()
 
