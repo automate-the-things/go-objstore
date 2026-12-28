@@ -15,11 +15,16 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -599,4 +604,127 @@ func TestSyncIncremental_LargeChangeLog(t *testing.T) {
 	unprocessed, err := changeLog.GetUnprocessed("test-policy")
 	require.NoError(t, err)
 	assert.Empty(t, unprocessed)
+}
+
+// scopedSync is a syncer for a policy with a source prefix. Its destination has the
+// object old under both prefixes of the tests.
+func scopedSync(id, prefix string) changeLogSync {
+	sync := newChangeLogSync()
+	sync.policy.ID, sync.policy.SourcePrefix = id, prefix
+	for _, key := range []string{"important-data/new", "logs/new"} {
+		sync.store(key, "content")
+	}
+	for _, key := range []string{"important-data/old", "logs/old"} {
+		sync.to.data[key] = []byte("content")
+	}
+	return sync
+}
+
+func keysOf(storage *extendedMockStorage) []string {
+	return slices.Sorted(maps.Keys(storage.data))
+}
+
+// Two policies with separate prefixes share a log. Each one applies only the puts and
+// the deletes under its prefix, and settles the others, so the full log is rotated.
+func TestSyncIncrementalSourcePrefix(t *testing.T) {
+	record := func(t *testing.T, cl ChangeLog) {
+		t.Helper()
+		for _, prefix := range []string{"important-data/", "logs/"} {
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: prefix + "new", Operation: "put"}))
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: prefix + "old", Operation: "delete"}))
+		}
+	}
+	check := func(t *testing.T, cl ChangeLog) {
+		t.Helper()
+		data, logs := scopedSync("data", "important-data/"), scopedSync("logs", "logs/")
+		for _, sync := range []changeLogSync{data, logs} {
+			result := sync.run(t, cl)
+			assert.Equal(t, 1, result.Synced)
+			assert.Equal(t, 1, result.Deleted)
+			assert.Zero(t, result.Failed)
+			assert.Empty(t, result.Errors)
+			assert.Equal(t, int64(len("content")), result.BytesTotal)
+
+			pending, err := cl.GetUnprocessed(sync.policy.ID)
+			require.NoError(t, err)
+			assert.Empty(t, pending)
+		}
+		assert.Equal(t, []string{"important-data/new", "logs/old"}, keysOf(data.to))
+		assert.Equal(t, []string{"important-data/old", "logs/new"}, keysOf(logs.to))
+	}
+
+	t.Run("JSONL change log", func(t *testing.T) {
+		cl, path := openLogWith(t, "", 1)
+		require.NoError(t, cl.SetPolicies([]string{"data", "logs"}))
+		record(t, cl)
+		check(t, cl)
+		assert.Len(t, backupsOf(t, path), 1)
+		assertContent(t, path, "")
+	})
+	t.Run("another change log", func(t *testing.T) {
+		cl := newMockChangeLog()
+		record(t, cl)
+		check(t, cl)
+	})
+}
+
+// A change outside the prefix that cannot be settled is named in the result and stays
+// pending. No counter includes it.
+func TestSyncIncrementalSourcePrefixNotSettled(t *testing.T) {
+	cl, _ := openLogWith(t, "", 1<<20)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "logs/old", Operation: "delete"}))
+	sync := scopedSync("p", "important-data/")
+	setRename(t, func(_, _ string) error { return errors.New("disk is gone") })
+
+	result := sync.run(t, cl)
+	assert.Zero(t, result.Synced+result.Deleted+result.Failed)
+	require.Len(t, result.Errors, 1)
+	assert.Contains(t, result.Errors[0], "logs/old: outside the source prefix but not marked as processed: ")
+	assert.Contains(t, result.Errors[0], "disk is gone")
+	assert.Equal(t, []string{"delete"}, pendingOperations(t, cl))
+	assert.Contains(t, sync.to.data, "logs/old")
+}
+
+// The incremental sync covers the keys that the full sync covers. The local backend
+// lists the cleaned path of a key and records the key as it was spelled. An object
+// store lists each key as it is.
+func TestSyncIncrementalSourcePrefixAsListed(t *testing.T) {
+	for _, test := range []struct {
+		backend, prefix, key string
+		covered              bool
+	}{
+		{"local", "", "a/b", true},
+		{"local", "a/", "a/b", true},
+		{"local", "a", "ab", true},
+		{"local", "a/", "ab", false},
+		{"local", "a/", "A/b", false},
+		{"local", "a/", "./a/b", true},
+		{"local", "a/b", "a/./b", true},
+		{"local", "./a/", "./a/b", false},
+		{"s3", "", "a/b", true},
+		{"s3", "a/", "a/b", true},
+		{"s3", "a/", "ab", false},
+		{"s3", "a/", "./a/b", false},
+		{"s3", "./a/", "./a/b", true},
+	} {
+		t.Run(test.backend+" "+test.prefix+" "+test.key, func(t *testing.T) {
+			sync := newChangeLogSync()
+			sync.policy.SourceBackend, sync.policy.SourcePrefix = test.backend, test.prefix
+			if test.backend == "local" {
+				source := local.New()
+				require.NoError(t, source.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+				require.NoError(t, source.Put(test.key, strings.NewReader("content")))
+				listed, err := source.ListWithOptions(t.Context(), &common.ListOptions{Prefix: test.prefix})
+				require.NoError(t, err)
+				assert.Equal(t, test.covered, len(listed.Objects) == 1, "the full sync")
+			}
+			sync.to.data[test.key] = []byte("content")
+			cl, _ := openLogWith(t, "", 1<<20)
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: test.key, Operation: "delete"}))
+
+			assert.Equal(t, test.covered, sync.run(t, cl).Deleted == 1)
+			assert.Equal(t, !test.covered, len(sync.to.data) == 1)
+			assert.Empty(t, pendingOperations(t, cl))
+		})
+	}
 }

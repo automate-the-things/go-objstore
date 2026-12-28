@@ -182,6 +182,7 @@ func TestSDKChanges(t *testing.T) {
 		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
+		{"typescript", "method that becomes optional", "src/types.ts", "  get(", "  get?(", "IObjectStoreClient.get required-method Promise<GetResponse>"},
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
 		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
 		{"rust", "field only in tests", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "#[cfg(test)]\n    pub key: String,\n    pub metadata: Metadata,", "types.ObjectInfo.key required-field"},
@@ -203,6 +204,10 @@ func TestSDKChanges(t *testing.T) {
 			"public McpClient(string url", "required-parameter baseUrl",
 		},
 		{"csharp", "hidden class", "Models/ObjectInfo.cs", "public class", "internal class", "ObjStore.SDK.Models.ObjectInfo class"},
+		{
+			"csharp", "hidden generated types", "ObjStore.SDK.csproj", `GrpcServices="Client"`, `GrpcServices="Client" Access="Internal"`,
+			"assembly protobuf ../../proto/objstore.proto Access Public",
+		},
 		{"csharp", "narrowed setter", "Models/ObjectInfo.cs", "Key { get; set; }", "Key { get; protected set; }", "ObjectInfo.Key set"},
 		{
 			"csharp", "added constructor with an argument", "Models/ObjectInfo.cs", "public class ObjectInfo\n{",
@@ -240,6 +245,7 @@ var sdkEntry = map[string]string{
 
 // typescriptPublished is a package.json with every entry point the guard reads.
 const typescriptPublished = `{
+  "name": "@a/b",
   "main": "dist/cjs/index.js", "module": "dist/esm/index.js", "types": "dist/cjs/index.d.ts",
   "exports": {".": {"types": "./dist/cjs/index.d.ts", "import": "./dist/esm/index.js", "require": "./dist/cjs/index.js"}},
   "files": ["dist"]
@@ -355,7 +361,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -764,8 +770,8 @@ func TestTypeScriptLocalExports(t *testing.T) {
 // exports to its declaration.
 func TestTypeScriptImportedExports(t *testing.T) {
 	const (
-		typeOnly = "c function void; c.1 required-parameter x: string"
-		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string"
+		typeOnly = "c function void; c.1 required-parameter x: string; package name @a/b"
+		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string; package name @a/b"
 	)
 	for _, tc := range []struct{ name, source, want string }{
 		{"name", "import { c } from './b';\nexport { c };\n", value},
@@ -804,6 +810,7 @@ func TestTypeScriptImportedExports(t *testing.T) {
 // TestTypeScriptEntryPoints changes only the package.json of the SDK.
 func TestTypeScriptEntryPoints(t *testing.T) {
 	const (
+		name    = `"name": "@go-objstore/client"`
 		types   = `"types": "./dist/cjs/index.d.ts"`
 		imports = `"import": "./dist/esm/index.js"`
 		require = `"require": "./dist/cjs/index.js"`
@@ -835,6 +842,12 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 		{"other types for old compilers", []string{`"main":`, `"typesVersions": {"*": {"*": ["a"]}}, "main":`}, "", "typesVersions"},
 		{"build that is not published", []string{"\"files\": [\n    \"dist\"", "\"files\": [\n    \"dist/cjs\""}, "", "the field files leaves out"},
 		{"no JSON", []string{`"main":`, `main:`}, "", "package.json"},
+		{"renamed package", []string{name, `"name": "@go-objstore/sdk"`}, "package name @go-objstore/client", ""},
+		{"package in another scope", []string{name, `"name": "client"`}, "package name @go-objstore/client", ""},
+		{"no name", []string{name + ",", ""}, "", `the name ""`},
+		{"name that npm refuses", []string{name, `"name": "@go-objstore/Client"`}, "", `the name "@go-objstore/Client"`},
+		{"package that is not published", []string{name, name + `, "private": true`}, "", "the field private"},
+		{"package that says that it is published", []string{name, name + `, "private": false`}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -869,6 +882,34 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 
 // TestTypeScriptParameterProperties changes the parameter of a constructor that
 // is a field as well.
+// TestTypeScriptOptionalMethods changes whether a method can be missing. A
+// caller can no longer call a method that becomes optional without a check, and
+// an implementer has to supply one that is no longer optional.
+func TestTypeScriptOptionalMethods(t *testing.T) {
+	for _, tc := range []struct{ name, old, current, refused string }{
+		{"method of an interface", "interface A { m(): void }", "interface A { m?(): void }", "A.m required-method void"},
+		{"method with a type parameter", "interface A { m<T>(): T }", "interface A { m?<T>(): T }", "A.m required-method <T> T"},
+		{"method without a result", "interface A { m() }", "interface A { m?() }", "A.m required-method"},
+		{"method of a class", "class A { m(): void {} }", "class A { m?(): void; }", "A.m method void"},
+		{"no longer optional", "interface A { m?(): void }", "interface A { m(): void }", "A.m method optional void"},
+		{"added", "interface A { }", "interface A { m?(): void }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(declaration string) []string {
+				lines, err := typescriptLines("export "+declaration+"\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			diff := CompareLines(read(tc.old), read(tc.current))
+			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
+				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
+			}
+		})
+	}
+}
+
 func TestTypeScriptParameterProperties(t *testing.T) {
 	for _, tc := range []struct{ name, old, current, refused string }{
 		{"readonly", "public a: string", "public readonly a: string", "A.a field string"},

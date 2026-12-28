@@ -17,6 +17,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -376,8 +379,13 @@ func (s *Syncer) Close() error {
 // A change that was applied but could not be marked as processed counts as synced
 // or deleted, and the errors of the result name it. The next sync applies it again
 // if it is still in the change log. If the log was rotated in the meantime, the
-// change is in a backup, where no sync looks for it, and is not applied again.
+// change is in a backup, where no sync looks for it, and is not applied again. Nor is
+// it when only the sync of the directory failed: the change is then marked, and the
+// next sync starts only when that is durable.
 // A delete of an object that the destination does not have counts as applied.
+// Only the changes under the source prefix of the policy are applied. Any other one
+// is marked as processed by the policy, so that it does not hold up the rotation of
+// the change log, and no counter of the result includes it.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -396,6 +404,11 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 
 	// Process each change
 	for _, change := range changes {
+		if !s.inScope(change.Key) {
+			s.settle(ctx, result, change, "outside the source prefix", acknowledge)
+			continue
+		}
+
 		var size int64
 		var err error
 
@@ -413,7 +426,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			} else {
 				result.Synced++
 				result.BytesTotal += size
-				s.settle(ctx, result, change, acknowledge)
+				s.settle(ctx, result, change, "applied", acknowledge)
 			}
 
 		case operationDelete:
@@ -437,7 +450,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 						"", "", "", change.Key, "", "", 0, "success", nil)
 				}
 
-				s.settle(ctx, result, change, acknowledge)
+				s.settle(ctx, result, change, "applied", acknowledge)
 			}
 
 		default:
@@ -466,16 +479,29 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	return result, nil
 }
 
-// settle acknowledges a change that was applied. When that fails, a change that is
-// still in the log stays pending, and the next sync applies it again. One that was
-// rotated away with the log is not applied again. The operation itself has
-// succeeded, so the result keeps counting it and only gets the error.
-func (s *Syncer) settle(ctx context.Context, result *common.SyncResult, change pendingEvent, acknowledge func(pendingEvent) error) {
+// inScope tells whether the policy covers a key of the change log. It compares the key
+// with the source prefix as the listing of the source does, which SyncAll uses. The
+// local backend records a key as the caller has spelled it, and lists the cleaned path.
+func (s *Syncer) inScope(key string) bool {
+	prefix := s.policy.SourcePrefix
+	if s.policy.SourceBackend == backendLocal {
+		key = strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(key)), "/")
+		prefix = filepath.ToSlash(prefix)
+	}
+	return strings.HasPrefix(key, prefix)
+}
+
+// settle acknowledges a change that was applied or that the policy does not cover, as
+// state says. When that fails, a change that is still in the log stays pending, and the
+// next sync handles it again. One that was rotated away with the log is not applied
+// again. An operation that was applied has succeeded, so the result keeps counting it
+// and only gets the error.
+func (s *Syncer) settle(ctx context.Context, result *common.SyncResult, change pendingEvent, state string, acknowledge func(pendingEvent) error) {
 	err := acknowledge(change)
 	if err == nil {
 		return
 	}
-	result.Errors = append(result.Errors, fmt.Sprintf("%s: applied but not marked as processed: %v", change.Key, err))
+	result.Errors = append(result.Errors, fmt.Sprintf("%s: %s but not marked as processed: %v", change.Key, state, err))
 	s.logger.Warn(ctx, "Failed to mark change as processed",
 		adapters.Field{Key: fieldKey, Value: change.Key},
 		adapters.Field{Key: fieldError, Value: err.Error()})
