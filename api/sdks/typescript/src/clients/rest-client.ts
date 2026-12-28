@@ -56,6 +56,7 @@ import {
   ServerError,
   ConnectionError,
 } from '../errors';
+import { validateWritablePolicy } from '../validation';
 
 export class RestClient implements IObjectStoreClient {
   private client: AxiosInstance;
@@ -277,6 +278,7 @@ export class RestClient implements IObjectStoreClient {
   }
 
   async addPolicy(request: AddPolicyRequest): Promise<AddPolicyResponse> {
+    validateWritablePolicy(request.policy);
     try {
       const response = await this.client.post('/policies', {
         id: request.policy.id,
@@ -322,6 +324,7 @@ export class RestClient implements IObjectStoreClient {
           action: p.action,
           destinationType: p.destination_type,
           destinationSettings: p.destination_settings,
+          providerOnly: p.provider_only ?? false,
         })),
         success: response.data.success || true,
         message: response.data.message,

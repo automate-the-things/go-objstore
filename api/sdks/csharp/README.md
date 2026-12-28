@@ -185,6 +185,10 @@ Console.WriteLine($"Applied {policiesCount} policies to {objectsProcessed} objec
 await client.RemovePolicyAsync("delete-old-logs");
 ```
 
+`GetPoliciesAsync` sets `ProviderOnly` on a policy that does not state its rule
+in full, such as one with a tag or size filter. Only the storage provider can
+apply it, and `AddPolicyAsync` refuses it with a `ValidationException`.
+
 ### Replication Policies
 
 ```csharp

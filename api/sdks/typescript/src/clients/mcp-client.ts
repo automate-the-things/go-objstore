@@ -292,6 +292,7 @@ export class McpClient implements IObjectStoreClient {
         retention_seconds?: number;
         destination_type?: string;
         destination_settings?: Record<string, string>;
+        provider_only?: boolean;
       }>;
     };
     return {
@@ -303,6 +304,7 @@ export class McpClient implements IObjectStoreClient {
         retentionSeconds: p.retention_seconds ?? 0,
         destinationType: p.destination_type,
         destinationSettings: p.destination_settings,
+        providerOnly: p.provider_only ?? false,
       })),
     };
   }

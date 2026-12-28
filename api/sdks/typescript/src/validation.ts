@@ -18,6 +18,7 @@ import {
   RemoveReplicationPolicyRequest,
   GetReplicationPolicyRequest,
   GetReplicationStatusRequest,
+  LifecyclePolicy,
 } from './types';
 
 /**
@@ -161,6 +162,16 @@ export function validateArchiveRequest(request: ArchiveRequest): void {
 }
 
 /**
+ * Refuses a policy that only the storage provider can apply. It does not state
+ * its rule in full, so the new rule would match more objects.
+ */
+export function validateWritablePolicy(policy: LifecyclePolicy): void {
+  if (policy.providerOnly) {
+    throw new ValidationError('only the storage provider can apply this lifecycle policy');
+  }
+}
+
+/**
  * Validates an AddPolicyRequest
  */
 export function validateAddPolicyRequest(request: AddPolicyRequest): void {
@@ -172,6 +183,7 @@ export function validateAddPolicyRequest(request: AddPolicyRequest): void {
   }
   const { policy } = request;
   validateKey(policy.id, 'policy.id');
+  validateWritablePolicy(policy);
   if (typeof policy.prefix !== 'string') {
     throw new ValidationError('policy.prefix must be a string');
   }
