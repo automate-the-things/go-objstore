@@ -26,8 +26,9 @@ import (
 	"testing/fstest"
 )
 
-// TestUpgradeData fails when the upgrade test has no data of the previous
-// release, although the freeze requires it.
+// TestUpgradeData fails when the upgrade test has no complete data of the
+// previous release, although the freeze requires it, and when recorded data
+// names another commit than its release tag.
 func TestUpgradeData(t *testing.T) {
 	t.Parallel()
 	if err := CheckUpgradeData("../.."); err != nil {
@@ -146,6 +147,72 @@ func TestUpgradeDataComplete(t *testing.T) {
 				wantErr(t, err, want)
 			}
 		})
+	}
+}
+
+// TestUpgradeDataRecord has a .commit file that does not name the commit of the
+// release tag. The freeze makes it permanent, so an alpha is checked too.
+func TestUpgradeDataRecord(t *testing.T) {
+	const file = UpgradeDir + "/0.9.2-alpha.commit"
+	const another, missing = "names another commit than the release tag", "the release tags are incomplete"
+	const form = "does not hold the tag and the commit"
+	wrong := strings.Repeat("0123456789", 4)
+	for _, tc := range []struct {
+		name string
+		// record is the content of the file. Empty means the right one.
+		record string
+		// destroy names the thing to remove from the repository.
+		destroy string
+		// local and ci are texts of the error. Empty means there is none.
+		local, ci string
+	}{
+		{"right commit", "", "", "", ""},
+		{"wrong commit", "v0.9.2-alpha " + wrong + "\n", "", another, another},
+		{"tag object", "v0.9.2-alpha TAG\n", "", another, another},
+		{"another tag", "v0.9.1-alpha " + wrong + "\n", "", form, form},
+		{"short id", "v0.9.2-alpha " + wrong[:12] + "\n", "", form, form},
+		{"no tag in the clone", "", "tag", "", missing},
+		{"no tag in the clone, short id", "v0.9.2-alpha " + wrong[:12] + "\n", "tag", form, form},
+		{"source archive", "", "repository", "", ""},
+		{"no record", "", "record", file, file},
+	} {
+		for ci, want := range map[string]string{"": tc.local, "true": tc.ci} {
+			t.Run(tc.name+", CI="+ci, func(t *testing.T) {
+				t.Setenv("CI", ci)
+				root := treeOnce(t, "alpha with data", func(root string) {
+					writeFile(t, filepath.Join(root, versionFile), "0.9.0-alpha\n")
+					commitAll(t, root, false)
+					runGit(t, root, "tag", "--annotate", "--message=t", "v0.9.2-alpha")
+					recordUpgrade(t, root, "0.9.2-alpha")
+				})
+				if tc.record != "" {
+					tag, err := git(root, "rev-parse", "refs/tags/v0.9.2-alpha")
+					if err != nil {
+						t.Fatal(err)
+					}
+					record := strings.Replace(tc.record, "TAG", strings.TrimSpace(string(tag)), 1)
+					writeFile(t, filepath.Join(root, file), record)
+				}
+				var err error
+				switch tc.destroy {
+				case "tag":
+					_, err = git(root, "tag", "--delete", "v0.9.2-alpha")
+				case "repository":
+					err = os.RemoveAll(filepath.Join(root, ".git"))
+				case "record":
+					err = os.Remove(filepath.Join(root, file))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = CheckUpgradeData(root)
+				if want != "" {
+					wantErr(t, err, want)
+				} else if err != nil {
+					t.Error(err)
+				}
+			})
+		}
 	}
 }
 

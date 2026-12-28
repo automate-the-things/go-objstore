@@ -435,7 +435,9 @@ func upgradeReleases(root string) ([]string, error) {
 	return releases, nil
 }
 
-// checkUpgradeRecord checks the .commit file of a data directory.
+// checkUpgradeRecord checks the form of the .commit file of a data directory.
+// TestUpgradeData in internal/surface, which runs with the whole history,
+// compares the commit with the release tag.
 func checkUpgradeRecord(release string) error {
 	record, err := os.ReadFile(release + ".commit")
 	if err != nil {

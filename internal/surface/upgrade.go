@@ -19,8 +19,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -71,6 +73,16 @@ var upgradeFiles = []string{
 // freeze the missing ones could not be added later.
 var errIncomplete = errors.New("is not complete")
 
+// upgradeRecord matches a .commit file: the release tag and the full id of its
+// commit.
+var upgradeRecord = regexp.MustCompile(`^(\S+) ([0-9a-f]{40})\n$`)
+
+// These refuse the .commit file of a data directory.
+var (
+	errRecordForm   = errors.New("does not hold the tag and the commit of the release")
+	errRecordCommit = errors.New("names another commit than the release tag")
+)
+
 // errLinked refuses recorded data that is somewhere else: it can change there,
 // and TestConformanceUpgrade skips a release that is no real directory.
 var errLinked = errors.New("is a link or a special file, not the data itself")
@@ -82,13 +94,20 @@ var errMissingTags = errors.New("the release tags are incomplete")
 // fetchTags says how to get the tags that releaseTags reads.
 const fetchTags = "run `git fetch --tags`, with `--unshallow` in a shallow clone (`fetch-depth: 0` in a workflow)"
 
-// CheckUpgradeData reports missing or incomplete data of the previous release
-// in the repository at root. It is required once the current version is frozen, if
+// CheckUpgradeData reports what is wrong with the recorded data in the
+// repository at root: missing or incomplete data of the previous release, and
+// before the freeze too, a record with another commit than that of the release
+// tag.
+func CheckUpgradeData(root string) error {
+	return errors.Join(checkPreviousData(root), checkRecords(root))
+}
+
+// checkPreviousData reports missing or incomplete data of the previous release. It is required once the current version is frozen, if
 // both have the same major version, whether the previous release was frozen or
 // not. The previous release is the latest one of the major version that HEAD
 // contains. While HEAD is still the release of the current version, it is the
 // one before that.
-func CheckUpgradeData(root string) error {
+func checkPreviousData(root string) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
 		return err
@@ -135,6 +154,58 @@ func checkComplete(root, release string) error {
 	}
 	if len(errs) > 0 {
 		return fmt.Errorf("%s %w: remove it, %s:\n%w", dir, errIncomplete, record, errors.Join(errs...))
+	}
+	return nil
+}
+
+// checkRecords compares the .commit file of each data directory with the
+// release tag.
+func checkRecords(root string) error {
+	entries, err := os.ReadDir(filepath.Join(root, UpgradeDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("list the recorded releases: %w", err)
+	}
+	var errs []error
+	for _, e := range entries {
+		if e.IsDir() {
+			errs = append(errs, checkRecord(root, e.Name()))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// checkRecord refuses a .commit file that does not hold the tag of release and
+// the commit that the tag names. Without the tag it checks the form only, which
+// is enough for a source archive and, outside CI, for a clone without tags.
+func checkRecord(root, release string) error {
+	file, tag := path.Join(UpgradeDir, release+".commit"), "v"+release
+	record, err := readUnlinked(root, file)
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	m := upgradeRecord.FindStringSubmatch(string(record))
+	if m == nil || m[1] != tag {
+		return fmt.Errorf("%s %w: %q", file, errRecordForm, record)
+	}
+	repository, err := findRepository(root)
+	if err != nil {
+		return fmt.Errorf("compare %s with the release: %w", file, err)
+	}
+	if !repository {
+		return nil
+	}
+	// An annotated tag is an object of its own: ^{commit} is what it names.
+	commit, err := git(root, "rev-parse", "--verify", "--quiet", "refs/tags/"+tag+"^{commit}")
+	if err != nil {
+		var exit *exec.ExitError
+		// --quiet exits with 1 and no message for a tag that does not exist.
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && os.Getenv("CI") == "" {
+			return nil
+		}
+		return fmt.Errorf("%w: compare %s with %s: %w: %s", errMissingTags, file, tag, err, fetchTags)
+	}
+	if want := strings.TrimSpace(string(commit)); m[2] != want {
+		return fmt.Errorf("%s %w: it has %s, and %s is %s", file, errRecordCommit, m[2], tag, want)
 	}
 	return nil
 }
