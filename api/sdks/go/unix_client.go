@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -25,12 +24,24 @@ import (
 type UnixClient struct {
 	socketPath string
 	config     *ClientConfig
-	conn       net.Conn
-	reader     *bufio.Reader // wraps conn; recreated together with it in dial
-	closed     bool
-	mu         sync.Mutex // serialises request/response pairs on the single conn
-	nextID     atomic.Int64
+	connect    func(ctx context.Context, network, address string) (net.Conn, error)
+
+	// turn holds one token while a call or Close owns conn and reader, so that
+	// requests and responses stay paired. Unlike a mutex, a call can stop
+	// waiting for it.
+	turn   chan struct{}
+	conn   net.Conn
+	reader *bufio.Reader // wraps conn; recreated together with it in dial
+
+	// life ends when Close calls shut, and every call in progress with it.
+	life context.Context
+	shut context.CancelFunc
+
+	nextID atomic.Int64
 }
+
+// errUnixClientClosed is what a call returns once Close has been called.
+var errUnixClientClosed = fmt.Errorf("%w: client is closed", ErrConnectionFailed)
 
 // newUnixClient creates a new Unix-socket client.
 func newUnixClient(config *ClientConfig) (*UnixClient, error) {
@@ -41,26 +52,35 @@ func newUnixClient(config *ClientConfig) (*UnixClient, error) {
 		return nil, fmt.Errorf("%w: socket path (Address) is required for unix protocol", ErrInvalidConfig)
 	}
 
+	life, shut := context.WithCancel(context.Background())
 	c := &UnixClient{
 		socketPath: config.Address,
 		config:     config,
+		connect:    (&net.Dialer{}).DialContext,
+		turn:       make(chan struct{}, 1),
+		life:       life,
+		shut:       shut,
 	}
 
-	if err := c.dial(); err != nil {
+	if err := c.dial(life); err != nil {
+		shut()
 		return nil, err
 	}
 
 	return c, nil
 }
 
-// dial establishes (or re-establishes) the connection.
-func (c *UnixClient) dial() error {
+// dial establishes (or re-establishes) the connection. It stops at the
+// connection timeout or when ctx ends, whichever comes first.
+func (c *UnixClient) dial(ctx context.Context) error {
 	timeout := 10 * time.Second
 	if c.config.ConnectionTimeout > 0 {
 		timeout = c.config.ConnectionTimeout
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 
-	conn, err := net.DialTimeout("unix", c.socketPath, timeout)
+	conn, err := c.connect(ctx, "unix", c.socketPath)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrConnectionFailed, err)
 	}
@@ -70,10 +90,42 @@ func (c *UnixClient) dial() error {
 	return nil
 }
 
+// acquire waits until no other call uses the connection, or until ctx ends.
+func (c *UnixClient) acquire(ctx context.Context) error {
+	select {
+	case c.turn <- struct{}{}:
+	case <-ctx.Done():
+		return c.failure(ctx, "wait for the connection", ctx.Err())
+	}
+	// The turn can come free at the moment the context or the client ends.
+	if c.life.Err() != nil || ctx.Err() != nil {
+		c.release()
+		return c.failure(ctx, "wait for the connection", ctx.Err())
+	}
+	return nil
+}
+
+// release hands the connection to the next call.
+func (c *UnixClient) release() {
+	<-c.turn
+}
+
+// failure returns the error of a step that failed with err. When the client was
+// closed or ctx ended, that is the reason, and not what the step made of it.
+func (c *UnixClient) failure(ctx context.Context, step string, err error) error {
+	if c.life.Err() != nil {
+		return errUnixClientClosed
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		err = ctxErr
+	}
+	return fmt.Errorf("%s: %w", step, err)
+}
+
 // dropConn closes the current connection and marks it nil so the next call
 // re-dials lazily.  The server closes idle connections (30s read deadline),
 // so any write/read failure or protocol violation must not poison the client
-// permanently.  Callers must hold c.mu.
+// permanently.  Callers must hold the turn.
 func (c *UnixClient) dropConn() {
 	if c.conn != nil {
 		// The connection is being dropped because it already failed; a
@@ -85,23 +137,47 @@ func (c *UnixClient) dropConn() {
 }
 
 // call sends a single JSON-RPC request and decodes the result into dest.
-// The connection is locked for the duration of each call so multiple
-// goroutines can share one UnixClient safely.
+// Calls take turns on the connection, so multiple goroutines can share one
+// UnixClient safely. The whole call, with the wait for its turn and a new dial,
+// ends with ctx, or after the configured request timeout when ctx has no
+// deadline.
 func (c *UnixClient) call(ctx context.Context, method string, params any, dest any) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.closed {
-		return fmt.Errorf("%w: client is closed", ErrConnectionFailed)
+	if _, ok := ctx.Deadline(); !ok && c.config.RequestTimeout > 0 {
+		var cancelTimeout context.CancelFunc
+		ctx, cancelTimeout = context.WithTimeout(ctx, c.config.RequestTimeout)
+		defer cancelTimeout()
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(c.life, cancel)()
+
+	if err := c.acquire(ctx); err != nil {
+		return err
+	}
+	defer c.release()
 
 	// Re-dial lazily after a previous failure dropped the connection.
 	if c.conn == nil {
-		if err := c.dial(); err != nil {
-			return err
+		if err := c.dial(ctx); err != nil {
+			return c.failure(ctx, "dial", err)
 		}
 	}
 
+	// A blocked read or write does not see ctx: closing the connection ends it.
+	conn := c.conn
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer func() {
+		if !stop() {
+			c.dropConn()
+		}
+	}()
+
+	return c.exchange(ctx, method, params, dest)
+}
+
+// exchange writes one request to the connection and reads its response. Callers
+// must hold the turn.
+func (c *UnixClient) exchange(ctx context.Context, method string, params any, dest any) error {
 	id := c.nextID.Add(1)
 
 	req := rpcRequest{
@@ -117,31 +193,16 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 	}
 	data = append(data, '\n')
 
-	// Apply the ctx deadline or configured request timeout; clear any stale
-	// deadline from a previous call otherwise. A failed SetDeadline would
-	// leave the request able to hang indefinitely, so surface it instead of
-	// ignoring it.
-	deadline := time.Time{}
-	if d, ok := ctx.Deadline(); ok {
-		deadline = d
-	} else if c.config.RequestTimeout > 0 {
-		deadline = time.Now().Add(c.config.RequestTimeout)
-	}
-	if err := c.conn.SetDeadline(deadline); err != nil {
-		c.dropConn()
-		return fmt.Errorf("set deadline: %w", err)
-	}
-
 	if _, err = c.conn.Write(data); err != nil {
 		c.dropConn()
-		return fmt.Errorf("write request: %w", err)
+		return c.failure(ctx, "write request", err)
 	}
 
 	// Read exactly one newline-delimited response.
 	line, err := c.reader.ReadBytes('\n')
 	if err != nil {
 		c.dropConn()
-		return fmt.Errorf("read response: %w", err)
+		return c.failure(ctx, "read response", err)
 	}
 
 	var resp rpcResponse
@@ -596,25 +657,22 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 	return status, nil
 }
 
-// Close closes the underlying connection and marks the client closed;
-// subsequent calls fail instead of re-dialling.  Idempotent.
+// Close ends every call in progress, closes the underlying connection and marks
+// the client closed; subsequent calls fail instead of re-dialling.  Idempotent.
 func (c *UnixClient) Close() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.shut()
 
-	if c.closed {
+	// The call that has the turn, if any, ends now that the client is shut.
+	c.turn <- struct{}{}
+	defer c.release()
+
+	if c.conn == nil {
 		return nil
 	}
-	c.closed = true
-
-	if c.conn != nil {
-		err := c.conn.Close()
-		c.conn = nil
-		c.reader = nil
-		return err
-	}
-
-	return nil
+	err := c.conn.Close()
+	c.conn = nil
+	c.reader = nil
+	return err
 }
 
 // unixLifecyclePolicy matches the unix protocol PolicyParams shape returned
