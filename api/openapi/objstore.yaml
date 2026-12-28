@@ -1139,7 +1139,7 @@ components:
         last_sync_time:
           type: string
           format: date-time
-          description: Time of the last sync; absent before the first one
+          description: Time of the last completed sync; absent before the first one
           example: "2025-11-05T10:00:00Z"
         enabled:
           type: boolean
