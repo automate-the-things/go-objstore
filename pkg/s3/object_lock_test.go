@@ -235,6 +235,32 @@ func TestS3_UpdateMetadata_UnreadableObjectLock(t *testing.T) {
 }
 
 // Objects and buckets without Object Lock have nothing to keep.
+// A hold with a value that is neither ON nor OFF may protect the object, and a
+// copy cannot repeat it, so nothing is written.
+func TestS3_UpdateMetadata_UnknownHold(t *testing.T) {
+	later := time.Now().Add(48 * time.Hour)
+	for name, setup := range map[string]func(*lockedFake){
+		"legal hold, from the query": func(f *lockedFake) { f.hold = "PENDING" },
+		"legal hold, from HEAD":      func(f *lockedFake) { f.headObjectOutput.ObjectLockLegalHoldStatus = "PENDING" },
+		"event hold, from the query": func(f *lockedFake) {
+			f.retention = &types.ObjectLockRetention{Mode: types.ObjectLockRetentionModeCompliance, RetainUntilDate: &later, EventHold: "PENDING"}
+		},
+		"event hold, from HEAD": func(f *lockedFake) { f.headObjectOutput.ObjectLockEventHold = "PENDING" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			bothCopies(t, func(t *testing.T, f *lockedFake) {
+				setup(f)
+				if err := f.update(); !errors.Is(err, common.ErrNotSupported) {
+					t.Errorf("err = %v, want ErrNotSupported", err)
+				}
+				if ok, _, _, _ := f.published(); ok || f.create != nil {
+					t.Errorf("published = %v, created = %v, want nothing sent", ok, f.create != nil)
+				}
+			})
+		})
+	}
+}
+
 func TestS3_UpdateMetadata_NoObjectLock(t *testing.T) {
 	for name, err := range map[string]error{
 		"object without a lock": awsErr("NoSuchObjectLockConfiguration"),
