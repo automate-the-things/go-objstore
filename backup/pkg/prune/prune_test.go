@@ -967,7 +967,8 @@ func TestMissingPackStoredAgain(t *testing.T) {
 
 // TestMissingPackOtherLayout has a marked pack that is good as a whole and whose
 // trailer does not list one chunk as the index does, as when it came back in its
-// other form. The mark stays, so the next backup stores the chunks again.
+// other form. No restore can read that chunk, so the run stops. The mark stays, so
+// the next backup stores the chunks again.
 func TestMissingPackOtherLayout(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -992,7 +993,8 @@ func TestMissingPackOtherLayout(t *testing.T) {
 			fx.mem.Delete(fx.r.Layout().Name(repo.KindIndex, index))
 			fx.markPacks(t, t0, packs)
 
-			fx.run(t, Policy{Last: 1}, mark)
+			_, err = fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+			assertPruneError(t, err, ErrNoGoodCopy)
 			if got, err := fx.r.Condemned(ctx); err != nil || !got[packs[0]] {
 				t.Fatalf("marked packs %v, %v; want %s still marked", got, err, packs[0])
 			}
@@ -1608,18 +1610,7 @@ func TestPackGoneWhenRead(t *testing.T) {
 			if e := assertPruneError(t, err, ErrNoGoodCopy); !strings.Contains(e.Object, goneName) {
 				t.Fatalf("error %v does not name the pack %s", e, goneName)
 			}
-			after := contents(fx.mem)
-			for name, data := range before {
-				if after[name] != data {
-					t.Fatalf("the stopped run removed or changed %s", name)
-				}
-				delete(after, name)
-			}
-			for name := range after {
-				if !strings.Contains(name, "/marks/") {
-					t.Fatalf("the stopped run wrote %s", name)
-				}
-			}
+			fx.onlyMarksAdded(t, before)
 			if got, err := fx.r.Condemned(ctx); err != nil || !got[gone] {
 				t.Fatalf("marked packs %v, %v; want %s", got, err, gone)
 			}
@@ -1819,12 +1810,8 @@ func TestOnlyCopyDamaged(t *testing.T) {
 			first := fx.backupOf(t, "h1", "h1", t0, a)
 			change(t, fx, packs[:1])
 			fx.markPacks(t, t0, packs[:1])
-			if name == "missing" {
-				_, err := fx.pr.Run(context.Background(), Policy{Last: 2}, Options{Now: func() time.Time { return mark }})
-				assertPruneError(t, err, ErrNoGoodCopy)
-			} else {
-				fx.run(t, Policy{Last: 2}, mark)
-			}
+			_, err := fx.pr.Run(context.Background(), Policy{Last: 2}, Options{Now: func() time.Time { return mark }})
+			assertPruneError(t, err, ErrNoGoodCopy)
 			second := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), a)
 			for i := range 4 {
 				fx.restored(t, first, a)
