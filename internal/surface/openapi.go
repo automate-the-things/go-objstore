@@ -445,7 +445,7 @@ func (r *openAPIReader) extraLimit(at string, extra yaml.Node, request bool) str
 		return ""
 	}
 	for key := range r.schema(at+".{}", extra) {
-		if !slices.Contains([]string{"default", "description", "example"}, key) {
+		if !slices.Contains([]string{"default", settingDescription, "example"}, key) {
 			return " additionalProperties=schema"
 		}
 	}

@@ -89,7 +89,7 @@ func pythonTypes(file, source string) []string {
 	p := &pythonReader{file: file}
 	aliases := map[string]string{}
 	for _, l := range pythonLines(file, source) {
-		if l.peek() == "from" {
+		if l.peek() == importFrom {
 			line := l.tokens[0].line
 			module, names := pythonImport(l)
 			for _, name := range names {
@@ -162,7 +162,7 @@ func (p *pythonReader) typedConstructor(prefix string, l *sdkReader) {
 	symbol := prefix + "__init__"
 	p.add("%s method", symbol)
 	parameters := l.split(l.group("a constructor"), ",")
-	for _, text := range []string{"->", "None", ":", "..."} {
+	for _, text := range []string{"->", "None", ":", ellipsis} {
 		l.expect(text, "a constructor")
 	}
 	l.end("a constructor")
@@ -175,7 +175,7 @@ func (p *pythonReader) typedConstructor(prefix string, l *sdkReader) {
 		annotation := p.typeOf(parameter.until(false, "="))
 		required := !parameter.accept("=")
 		if !required {
-			parameter.expect("...", "a default")
+			parameter.expect(ellipsis, "a default")
 		}
 		parameter.end("a parameter")
 		p.add("%s.%s: %s %s", symbol, name, requiredIf(required, "keyword-parameter"), annotation)
