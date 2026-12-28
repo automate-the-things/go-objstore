@@ -46,6 +46,10 @@ var errChangeEventTooLong = errors.New("change event is too long")
 // errPolicyIDInvalid refuses a policy whose marks the log could not read back.
 var errPolicyIDInvalid = errors.New("policy id is not valid UTF-8")
 
+// errChangeEventRotated is the error for an event that was applied but has left
+// the log before it could be marked as processed.
+var errChangeEventRotated = errors.New("the event is no longer in the change log, which was rotated after the event was read")
+
 // maxEventSize is how many bytes an event has at most when it is recorded. An
 // object key has at most 1024, so no event comes near it.
 const maxEventSize = 4 << 20
@@ -696,8 +700,8 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 // acknowledge marks an event from pending as processed by the policy, and with
 // it the earlier events of the same key: the policy has read them too, and this
 // event replaces what they have done to the object. A later event stays pending.
-// When Rotate was called since the event was read, nothing is marked, because its
-// line is now in a backup.
+// When the log was rotated since the event was read, its line is in a backup. Then
+// nothing is marked and the error is errChangeEventRotated.
 func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -713,10 +717,10 @@ func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error
 		return err
 	}
 	if event.line > len(events) {
-		return nil
+		return errChangeEventRotated
 	}
 	if found := events[event.line-1]; found.id != event.id || !sameChange(found.ChangeEvent, event.ChangeEvent) {
-		return nil
+		return errChangeEventRotated
 	}
 	return cl.markEvents(events, fragment, event.Key, policyID, event.line)
 }
