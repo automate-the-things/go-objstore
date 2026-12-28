@@ -42,6 +42,16 @@ const maxArguments = 8
 // accepted numbers from the command's validator, which is what refuses a call.
 // Hidden and deprecated entries are listed too: scripts can use
 // them. The help flag, which cobra adds to every command, is not.
+//
+// A subcommand takes the persistent flags of its parents too. What takes one
+// away from it has a line of its own, which counts as required:
+//
+//	objstore/get.--server required-override of objstore.--server
+//	objstore/get.flags required-as-arguments
+//
+// The first is a flag that hides the one of a parent and does not accept the
+// same calls, whichever of the two is the new one. The second is a command that
+// does not parse its flags.
 func Commands(root *cobra.Command) []string {
 	// cobra adds these when the command runs.
 	root.InitDefaultHelpCmd()
@@ -62,6 +72,25 @@ func acceptsArguments(cmd *cobra.Command, n int) bool {
 	return cmd.ValidateArgs(slices.Repeat([]string{argument}, n)) == nil
 }
 
+// overridden returns the nearest parent of cmd with a persistent flag that f
+// hides, when a call that uses the one of the parent can fail with f or mean
+// something else. It is empty when there is none.
+func overridden(cmd *cobra.Command, f *pflag.Flag) string {
+	for parent := cmd.Parent(); parent != nil; parent = parent.Parent() {
+		inherited := parent.PersistentFlags().Lookup(f.Name)
+		if inherited == nil {
+			continue
+		}
+		if f.Value.Type() == inherited.Value.Type() && f.DefValue == inherited.DefValue &&
+			f.NoOptDefVal == inherited.NoOptDefVal &&
+			(inherited.Shorthand == "" || f.Shorthand == inherited.Shorthand) {
+			return ""
+		}
+		return strings.ReplaceAll(parent.CommandPath(), " ", "/")
+	}
+	return ""
+}
+
 func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 	name := parent + cmd.Name()
 	add := func(format string, args ...any) {
@@ -77,6 +106,9 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 		}
 		if acceptsArguments(cmd, maxArguments+1) {
 			add(" accepts more arguments")
+		}
+		if cmd.DisableFlagParsing {
+			add(".flags %sas-arguments", requiredPrefix)
 		}
 	}
 	for _, alias := range cmd.Aliases {
@@ -106,6 +138,9 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 			}
 			if f.Shorthand != "" {
 				add(".-%s shorthand --%s", f.Shorthand, f.Name)
+			}
+			if owner := overridden(cmd, f); owner != "" {
+				add(".--%s %soverride of %s.--%s", f.Name, requiredPrefix, owner, f.Name)
 			}
 		})
 	}
