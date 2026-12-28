@@ -51,6 +51,10 @@ type Local struct {
 	now                    func() time.Time   // time source for upload expiry; nil means time.Now
 	buckets                *Buckets           // set when the bucketRoot setting is present
 
+	// statFile reads the file information of an opened object; nil means the
+	// Stat method of the file.
+	statFile func(*os.File) (os.FileInfo, error)
+
 	// pruneMu orders directory pruning against writers. A writer holds the
 	// read side from the moment it creates a parent directory until its
 	// temporary file exists in it; pruneEmptyDirs holds the write side while
@@ -446,11 +450,22 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		log.Printf("[LOCAL] ✗ GET '%s' failed: %v", key, err)
 		return nil, err
 	}
+	stat := l.statFile
+	if stat == nil {
+		stat = (*os.File).Stat
+	}
+	info, err := stat(file)
+	if err != nil {
+		_ = file.Close()
+		log.Printf("[LOCAL] ✗ GET '%s' failed: %v", key, err)
+		return nil, err
+	}
 	// A directory only holds nested keys: it is not an object itself.
-	if info, statErr := file.Stat(); statErr == nil && info.IsDir() {
+	if info.IsDir() {
 		_ = file.Close()
 		return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
+	sizeStr := formatBytes(info.Size())
 
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
@@ -471,26 +486,11 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 			return nil, fmt.Errorf("decryption failed: %w", err)
 		}
 		// Note: file will be closed when decryptedData is closed
-		// Get file size for logging
-		info, err := root.Stat(name)
-		if err == nil {
-			sizeStr := formatBytes(info.Size())
-			log.Printf("[LOCAL] ✓ GET '%s' ← %s (%s, decrypted)", key, path, sizeStr)
-		} else {
-			log.Printf("[LOCAL] ✓ GET '%s' ← %s (decrypted)", key, path)
-		}
+		log.Printf("[LOCAL] ✓ GET '%s' ← %s (%s, decrypted)", key, path, sizeStr)
 		return decryptedData, nil
 	}
 
-	// Get file size for logging
-	info, err := file.Stat()
-	if err == nil {
-		sizeStr := formatBytes(info.Size())
-		log.Printf("[LOCAL] ✓ GET '%s' ← %s (%s)", key, path, sizeStr)
-	} else {
-		log.Printf("[LOCAL] ✓ GET '%s' ← %s", key, path)
-	}
-
+	log.Printf("[LOCAL] ✓ GET '%s' ← %s (%s)", key, path, sizeStr)
 	return file, nil
 }
 

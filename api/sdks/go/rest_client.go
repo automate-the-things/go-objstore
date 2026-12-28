@@ -330,11 +330,12 @@ func (c *RESTClient) Exists(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
-// GetMetadata retrieves object metadata using HEAD request.
+// GetMetadata retrieves object metadata via GET /metadata/{key}. A HEAD request
+// only tells that the object exists, not that its metadata is missing.
 func (c *RESTClient) GetMetadata(ctx context.Context, key string) (*Metadata, error) {
-	url := fmt.Sprintf("%s/objects/%s", c.baseURL, url.PathEscape(key))
+	reqURL := fmt.Sprintf("%s/metadata/%s", c.baseURL, url.PathEscape(key))
 
-	req, err := http.NewRequestWithContext(ctx, "HEAD", url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -350,35 +351,7 @@ func (c *RESTClient) GetMetadata(ctx context.Context, key string) (*Metadata, er
 		return nil, httpStatusError("GET metadata", resp.StatusCode)
 	}
 
-	// Parse metadata from headers
-	metadata := &Metadata{
-		ETag:        resp.Header.Get("ETag"),
-		ContentType: resp.Header.Get("Content-Type"),
-	}
-
-	// Parse content length
-	if contentLength := resp.Header.Get("Content-Length"); contentLength != "" {
-		if size, err := strconv.ParseInt(contentLength, 10, 64); err == nil {
-			metadata.Size = size
-		}
-	}
-
-	// Parse Last-Modified
-	if lastMod := resp.Header.Get("Last-Modified"); lastMod != "" {
-		if t, err := time.Parse(time.RFC1123, lastMod); err == nil {
-			metadata.LastModified = t
-		}
-	}
-
-	// Parse custom metadata from X-Object-Metadata header if present
-	if customMetadata := resp.Header.Get("X-Object-Metadata"); customMetadata != "" {
-		var custom map[string]string
-		if err := json.Unmarshal([]byte(customMetadata), &custom); err == nil {
-			metadata.Custom = custom
-		}
-	}
-
-	return metadata, nil
+	return decodeRESTMetadata(resp.Body)
 }
 
 // UpdateMetadata updates object metadata via PUT /metadata/{key}.
