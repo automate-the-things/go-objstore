@@ -17,6 +17,7 @@ package replication
 
 import (
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -27,6 +28,47 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
+
+// TestSyncer_SourceLayerRemovesSeek reads a local source as a sync does. The s3
+// backend needs a reader that can seek, and the enabled source layer returns one
+// that cannot, although the no-op decrypter hands on the file itself.
+func TestSyncer_SourceLayerRemovesSeek(t *testing.T) {
+	layer := &common.EncryptionConfig{Enabled: true}
+	for name, tt := range map[string]struct {
+		mode       common.ReplicationMode
+		encryption *common.EncryptionPolicy
+		seeks      bool
+	}{
+		"no layer":            {common.ReplicationModeTransparent, nil, true},
+		"source, transparent": {common.ReplicationModeTransparent, &common.EncryptionPolicy{Source: layer}, false},
+		"source, opaque":      {common.ReplicationModeOpaque, &common.EncryptionPolicy{Source: layer}, true},
+		"backend":             {common.ReplicationModeTransparent, &common.EncryptionPolicy{Backend: layer}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noop := NewNoopEncrypterFactory()
+			syncer, err := NewSyncer(common.ReplicationPolicy{
+				ID:                  "seek",
+				SourceBackend:       "local",
+				SourceSettings:      map[string]string{"path": t.TempDir()},
+				DestinationBackend:  "local",
+				DestinationSettings: map[string]string{"path": t.TempDir()},
+				ReplicationMode:     tt.mode,
+				Encryption:          tt.encryption,
+			}, noop, noop, noop, adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger())
+			require.NoError(t, err)
+			require.NoError(t, syncer.source.PutWithMetadata(t.Context(), "a.bin", strings.NewReader("data"), &common.Metadata{}))
+			reader, err := syncer.source.GetWithContext(t.Context(), "a.bin")
+			require.NoError(t, err)
+			defer func() { _ = reader.Close() }()
+			_, seeks := reader.(io.Seeker)
+			assert.Equal(t, tt.seeks, seeks)
+		})
+	}
+
+	guide, err := os.ReadFile("../../docs/replication/README.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "**Leave the `source` [encryption](#encryption) layer disabled for a `transparent` copy from `local` to `s3`.**")
+}
 
 // TestSyncObject_LayersWithoutFactory copies an object that names its
 // algorithm and key through enabled layers for which nobody set a factory, as

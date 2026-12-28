@@ -64,7 +64,9 @@ To run policies on a schedule with the server binaries, trigger them from a sche
 | `replication_mode` | `transparent` (default) or `opaque` ([Encryption](#encryption)). |
 | `encryption` | Optional ([Encryption](#encryption)). |
 
-**An `s3` destination needs a `local` source.** The `s3` backend can upload only from a reader that can seek, and a sync passes it the reader of the source. The readers of `s3`, `gcs` and `azure` cannot seek, so Amazon S3 refuses the copies and the objects count as failed. This includes a policy from `s3` to `s3`; use the replication of the storage service for that. In a Go application, an [encryption](#encryption) layer replaces the reader of a `local` source, and the new reader must be able to seek too.
+**An `s3` destination needs a `local` source.** The `s3` backend can upload only from a reader that can seek, and a sync passes it the reader of the source. The readers of `s3`, `gcs` and `azure` cannot seek, so Amazon S3 refuses the copies and the objects count as failed. This includes a policy from `s3` to `s3`; use the replication of the storage service for that.
+
+**Leave the `source` [encryption](#encryption) layer disabled for a `transparent` copy from `local` to `s3`.** The enabled layer replaces the reader of the file with one that cannot seek, so Amazon S3 refuses every object that is not empty. This holds without an encrypter factory, as on a server, and with a factory whose decrypted reader can seek. The factory of a `backend` or `destination` layer replaces the reader too, and its reader must be able to seek.
 
 The servers use the default credential chain of the provider for `s3` and `gcs`. The `azure` backend has no such chain: it needs a storage account key, and the servers have no way to supply one, so a sync of a policy that names `azure` fails on them. Replication from or to Azure needs a Go program that embeds the library and sets a `replication.CredentialProvider`, which supplies credentials per policy and side.
 
@@ -140,7 +142,8 @@ curl -X DELETE http://127.0.0.1:8080/api/v1/replication/policies/to-dr
 
 A trigger takes the policy ID from the JSON body, and from the query parameter `policy_id` when the body gives none. It runs every enabled policy only when both are empty. The server reports no error for a body it cannot decode:
 
-- A body that is not valid JSON gives no value, so the query parameter selects the policy.
+- The server decodes the first JSON value of the body and ignores what follows it. `{"policy_id": "to-dr"} trailing` runs `to-dr`, also when the query parameter names another policy.
+- A first value that is cut off or malformed gives no policy ID, so the query parameter selects the policy.
 - A body with a value of the wrong type still gives its other values. `{"policy_id": "to-dr", "parallel": "yes"}` runs `to-dr`, one object at a time.
 
 ### Go
@@ -211,7 +214,7 @@ Compare with `errors.Is`. A failed object is not an error of the sync: `SyncPoli
 
 A policy can carry an `encryption` block with up to three layers: `backend`, `source` and `destination`. A layer encrypts only in a Go application that sets an encrypter factory for it. The CLI and the server binaries do not set factories. To protect data replicated by a server, leave the layers disabled and use the encryption of the storage service.
 
-An enabled layer without a factory leaves the bytes of the objects unchanged, but it can still change the metadata of the copy:
+An enabled layer without a factory leaves the bytes of the objects unchanged, but it still has effects. The `source` layer, in `transparent` mode, makes copies from `local` to `s3` fail ([Policy fields](#policy-fields)). The other two change the metadata of the copy:
 
 - `destination`, in `transparent` mode, sets `encryption_algorithm` to `none` and `encryption_key_id` to an empty value on a `local` or `s3` destination. These replace the values copied from the source, so the metadata of an encrypted object no longer names its algorithm and key.
 - `backend` sets `at_rest_encryption_algorithm` and `at_rest_encryption_key_id` in the same way on a `local` destination.

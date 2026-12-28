@@ -711,8 +711,12 @@ paths:
         Run one replication policy, or every enabled policy. The policy_id of
         the JSON body selects the policy, and the policy_id of the query when
         the body gives none. Every enabled policy runs only when both are
-        empty. An error in the body is not reported: a body that is not valid
-        JSON counts as empty, and a value of the wrong type counts as absent.
+        empty. An error in the body is not reported. The server decodes the
+        first JSON value of the body and ignores what follows it, so the
+        policy_id of a complete object selects the policy even when trailing
+        data makes the body invalid JSON. A first value that is cut off or
+        malformed counts as empty, and a field of the wrong type counts as
+        absent.
       operationId: triggerReplication
       parameters:
         - name: policy_id
@@ -985,12 +989,15 @@ components:
           maximum: 9223372036
           default: 0
           description: >-
-            Retention period in whole seconds. A missing value counts as zero,
-            and the next apply then acts on every object under the prefix. The
-            maximum is the largest value that is safe to send, and the client
-            must keep to it: the server refuses negative values only. It
-            accepts a larger value with 201 and stores a different period,
-            which can be negative and then acts like zero.
+            Retention period in whole seconds. A missing value counts as zero.
+            Zero removes the age requirement; it does not mean that an apply
+            reaches every object under the prefix. An apply reads one listing
+            page of the whole store, at most 1000 objects across all prefixes,
+            and then selects by prefix. It skips an object that is listed
+            without metadata. The maximum is the largest value that is safe to
+            send, and the client must keep to it: the server refuses negative
+            values only. It accepts a larger value with 201 and stores a
+            different period, which can be negative and then acts like zero.
           example: 2592000
         action:
           type: string
@@ -1286,8 +1293,10 @@ components:
           example: 150
         deleted:
           type: integer
-          description: Number of objects deleted from the destination
-          example: 5
+          description: >-
+            Number of objects deleted from the destination. Always 0 in the
+            reply to a trigger, which copies objects and deletes none.
+          example: 0
         failed:
           type: integer
           description: Number of failures
@@ -1299,7 +1308,9 @@ components:
           example: 1048576
         duration:
           type: string
-          description: Duration of the sync as a Go duration
+          description: >-
+            Duration of the sync of one policy as a Go duration. Always "0s"
+            when every enabled policy ran, because that result is not timed.
           example: "5.2s"
         errors:
           type: array
@@ -1345,8 +1356,10 @@ components:
         total_objects_deleted:
           type: integer
           format: int64
-          description: Number of objects deleted from the destination since the server started
-          example: 50
+          description: >-
+            Number of objects deleted from the destination since the server
+            started. A trigger deletes none, so it leaves this at 0.
+          example: 0
         total_bytes_synced:
           type: integer
           format: int64

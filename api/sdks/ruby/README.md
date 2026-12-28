@@ -205,7 +205,26 @@ end
 
 ### Object Operations
 
-A key has at most 1024 bytes and contains only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/`. It has no `..` path component. The server refuses any other key, one with a space included.
+A key has at most 1024 bytes and contains only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/`. It has no `..` path component.
+
+**Check every key before you pass it to an object call.** The client refuses only an empty or blank key, and the server does not refuse every other key that breaks these rules. It reads a colon as the end of a backend name: with the default backend, `client.delete("default:report")` deletes the object `report`, and a `put` overwrites it. Refuse such a key in your program:
+
+```ruby
+KEY_PATTERN = %r{\A[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*\z}
+
+def check_key(key)
+  valid = key.is_a?(String) && key.bytesize <= 1024 && KEY_PATTERN.match?(key) &&
+          key.split("/").none? { |part| [".", ".."].include?(part) }
+  raise ArgumentError, "invalid object key: #{key.inspect}" unless valid
+
+  key
+end
+
+client.put(check_key("documents/report.pdf"), pdf_data)
+client.delete(check_key("documents/old.pdf"))
+```
+
+The example is stricter than the server: it also refuses a `.` component, an empty component and a `/` at the start or end. The examples below use fixed keys that pass this check.
 
 #### Put Object
 
@@ -604,7 +623,7 @@ end
 
 ### Input Validation
 
-Inputs are validated before the call is sent. A key or policy ID of only spaces counts as empty:
+Inputs are checked for presence before the call is sent. A key or policy ID of only spaces counts as empty. The client does not check the characters of a key; [check them yourself](#object-operations):
 
 ```ruby
 # Invalid key - raises ArgumentError

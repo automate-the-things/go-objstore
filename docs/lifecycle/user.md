@@ -41,9 +41,9 @@ objstore policy remove cleanup-old-logs
 - With the `local` backend, policies are kept in `.lifecycle-policies.json` in the storage path.
 - `policy apply` with a cloud backend returns an error when the bucket has a policy: the provider applies it.
 - A local `archive` policy needs a CLI built with the `glacier` tag and the `archive-vault-name` setting. `archive-region` is the region of the vault; without it the backend region is used. The destination is not saved with the policy, so a later `policy apply` skips it without an error. Use `objstore archive` instead ([CLI](../cli/cli.md#archive)).
-- `<retention-days>` is a whole number from 1 through 106751. The CLI does not refuse `0` or a larger number. With `0`, the next `policy apply` acts on every object under the prefix. A larger number is stored as a different age, which can be negative and then acts like `0`. It also ignores what follows the first digits: `0.5` counts as `0`, and `12h` as 12 days.
+- `<retention-days>` is a whole number from 1 through 106751. The CLI does not refuse `0` or a larger number. With `0` there is no age requirement: the next `policy apply` acts on the objects under the prefix that it reaches ([one listing page](#applying-on-a-schedule)), however new they are. A larger number is stored as a different age, which can be negative and then acts like `0`. It also ignores what follows the first digits: `0.5` counts as `0`, and `12h` as 12 days.
 - Add `--server` to manage a running server's policies.
-- **To add a policy to a server, also set `--server-protocol grpc` or `quic`.** Over `rest`, the default, the CLI does not send the age. The server stores zero, and the next `policy apply` acts on every object under the prefix ([CLI](../cli/cli.md#policy)).
+- **To add a policy to a server, also set `--server-protocol grpc` or `quic`.** Over `rest`, the default, the CLI does not send the age. The server stores zero, and the next `policy apply` has no age requirement ([CLI](../cli/cli.md#policy)).
 - The CLI cannot add an `archive` policy to a server: it does not send a destination.
 
 ## REST
@@ -58,7 +58,7 @@ curl -X POST http://localhost:8080/api/v1/policies/apply
 curl -X DELETE http://localhost:8080/api/v1/policies/cleanup-logs
 ```
 
-Adding a policy returns `201`. A missing `id` or `action`, a negative `retention_seconds`, or an `archive` policy without a usable destination returns `400`. A missing `retention_seconds` counts as zero: the next apply acts on every object under the prefix.
+Adding a policy returns `201`. A missing `id` or `action`, a negative `retention_seconds`, or an `archive` policy without a usable destination returns `400`. A missing `retention_seconds` counts as zero: the next apply has no age requirement and acts on new objects too.
 
 The largest safe `retention_seconds` is 9223372036. Callers must not send more: the server accepts a larger value with `201` and stores a different age, which can be negative and then acts like zero.
 
