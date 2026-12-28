@@ -195,6 +195,30 @@ config := &objstore.ClientConfig{
 
 ## Examples
 
+### Check Keys First
+
+Over QUIC the server cleans the key of an object operation before it uses it, and does not report the change: `client.Delete(ctx, "a/../b")` deletes `b`. The client sends the key as you give it. When a key comes from user input or another system, split it at `/` and refuse it before the call if a component is one of these:
+
+- `..`, as in `a/../b`
+- `.`, as in `a/./b`
+- empty, as in `a//b`, `/a` and `a/b/`
+
+This applies to every call that takes an object key, on the client and in `PutStream` and `GetStream`:
+
+```go
+// checkKey refuses a key that the server could change to another key.
+func checkKey(key string) error {
+    for _, component := range strings.Split(key, "/") {
+        if component == "" || component == "." || component == ".." {
+            return fmt.Errorf("key %q has the path component %q", key, component)
+        }
+    }
+    return nil
+}
+```
+
+`ErrInvalidKey` does not cover these keys: the client returns it only for an empty or blank key. The rules of the server are in [Streaming and validation](../../../docs/servers/api.md#streaming-and-validation).
+
 ### List Objects
 
 ```go
@@ -414,7 +438,7 @@ Available error constants:
 - `ErrPolicyNotFound` - Declared, not returned by any client
 - `ErrOperationFailed` - The server answered a gRPC call without success
 - `ErrNotSupported` - Declared, not returned by any client
-- `ErrInvalidKey` - Key is empty or blank. REST and QUIC check it only in `Get`, `Put`, `GetStream` and `PutStream`; no client checks it in `Archive`
+- `ErrInvalidKey` - Key is empty or blank. REST and QUIC check it only in `Get`, `Put`, `GetStream` and `PutStream`; no client checks it in `Archive`. For path components see [Check Keys First](#check-keys-first)
 - `ErrInvalidData` - Data is nil in `Put` (gRPC, MCP, Unix)
 - `ErrInvalidPolicyID` - Policy ID is empty or blank (gRPC, MCP, Unix)
 - `ErrInvalidPolicy` - Policy is nil (gRPC, MCP, Unix)
