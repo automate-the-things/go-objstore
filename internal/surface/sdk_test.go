@@ -241,6 +241,7 @@ var sdkEntry = map[string]string{
 
 // typescriptPublished is a package.json with every entry point the guard reads.
 const typescriptPublished = `{
+  "name": "@a/b",
   "main": "dist/cjs/index.js", "module": "dist/esm/index.js", "types": "dist/cjs/index.d.ts",
   "exports": {".": {"types": "./dist/cjs/index.d.ts", "import": "./dist/esm/index.js", "require": "./dist/cjs/index.js"}},
   "files": ["dist"]
@@ -356,7 +357,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -765,8 +766,8 @@ func TestTypeScriptLocalExports(t *testing.T) {
 // exports to its declaration.
 func TestTypeScriptImportedExports(t *testing.T) {
 	const (
-		typeOnly = "c function void; c.1 required-parameter x: string"
-		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string"
+		typeOnly = "c function void; c.1 required-parameter x: string; package name @a/b"
+		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string; package name @a/b"
 	)
 	for _, tc := range []struct{ name, source, want string }{
 		{"name", "import { c } from './b';\nexport { c };\n", value},
@@ -805,6 +806,7 @@ func TestTypeScriptImportedExports(t *testing.T) {
 // TestTypeScriptEntryPoints changes only the package.json of the SDK.
 func TestTypeScriptEntryPoints(t *testing.T) {
 	const (
+		name    = `"name": "@go-objstore/client"`
 		types   = `"types": "./dist/cjs/index.d.ts"`
 		imports = `"import": "./dist/esm/index.js"`
 		require = `"require": "./dist/cjs/index.js"`
@@ -836,6 +838,12 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 		{"other types for old compilers", []string{`"main":`, `"typesVersions": {"*": {"*": ["a"]}}, "main":`}, "", "typesVersions"},
 		{"build that is not published", []string{"\"files\": [\n    \"dist\"", "\"files\": [\n    \"dist/cjs\""}, "", "the field files leaves out"},
 		{"no JSON", []string{`"main":`, `main:`}, "", "package.json"},
+		{"renamed package", []string{name, `"name": "@go-objstore/sdk"`}, "package name @go-objstore/client", ""},
+		{"package in another scope", []string{name, `"name": "client"`}, "package name @go-objstore/client", ""},
+		{"no name", []string{name + ",", ""}, "", `the name ""`},
+		{"name that npm refuses", []string{name, `"name": "@go-objstore/Client"`}, "", `the name "@go-objstore/Client"`},
+		{"package that is not published", []string{name, name + `, "private": true`}, "", "the field private"},
+		{"package that says that it is published", []string{name, name + `, "private": false`}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

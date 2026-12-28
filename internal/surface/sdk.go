@@ -2405,11 +2405,11 @@ func (c *rustCrate) function(r *sdkReader, kind string) []sdkLine {
 
 // TypeScript.
 
-// typescriptAPI lists what the entry points of the package export.
+// typescriptAPI lists the name of the package and what its entry points export.
 func typescriptAPI(fsys fs.FS) []string {
 	p := &typescriptPackage{fsys: fsys, modules: map[string]map[string][]sdkLine{}}
 	var out []string
-	entries := typescriptEntries(fsys)
+	packageName, entries := typescriptEntries(fsys)
 	index := entries["types"]
 	exports := p.module(index)
 	for name, lines := range exports {
@@ -2441,7 +2441,10 @@ func typescriptAPI(fsys fs.FS) []string {
 			typescriptImplements(entry, file, exports, offered)
 		}
 	}
-	return out
+	if len(out) == 0 { // a package alone is no API
+		return nil
+	}
+	return append(out, "package name "+packageName)
 }
 
 // typescriptImplements refuses an entry point whose code lacks a part of what
@@ -2497,14 +2500,19 @@ const typescriptManifest = "package.json"
 // typescriptBuilt matches a file that the build writes for a module in src.
 var typescriptBuilt = regexp.MustCompile(`^(?:\./)?dist/(cjs|esm)/([\w/-]+)(\.js|\.d\.ts)$`)
 
-// typescriptEntries returns the module in src behind each entry point that the
-// package publishes: for the compiler, for import and for require. A tool that
-// does not know the field exports reads an older field instead, which must lead
-// to the same module.
-func typescriptEntries(fsys fs.FS) map[string]string {
+// typescriptPackageName matches a name that npm accepts for a new package.
+var typescriptPackageName = regexp.MustCompile(`^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$`)
+
+// typescriptEntries returns the name under which a caller installs and
+// imports the package, and the module in src behind each entry point that it
+// publishes: for the compiler, for import and for require. A tool that does not
+// know the field exports reads an older field instead, which must lead to the
+// same module.
+func typescriptEntries(fsys fs.FS) (name string, entries map[string]string) {
 	fail := func(format string, args ...any) { sdkFail(typescriptManifest, 0, format, args...) }
 	var manifest struct {
-		Main, Module, Types             string
+		Name, Main, Module, Types       string
+		Private                         bool
 		Files                           []string
 		Exports                         json.RawMessage
 		Typings, TypesVersions, Browser json.RawMessage
@@ -2515,6 +2523,12 @@ func typescriptEntries(fsys fs.FS) map[string]string {
 	if manifest.Typings != nil || manifest.TypesVersions != nil || manifest.Browser != nil {
 		fail("typings, typesVersions or browser gives an entry point")
 	}
+	if !typescriptPackageName.MatchString(manifest.Name) {
+		fail("the guard cannot tell the name %q of the package", manifest.Name)
+	}
+	if manifest.Private {
+		fail("the field private keeps the package from being published")
+	}
 	var exports struct {
 		Root struct{ Types, Import, Require string } `json:"."`
 	}
@@ -2523,7 +2537,7 @@ func typescriptEntries(fsys fs.FS) map[string]string {
 	if err := decoder.Decode(&exports); err != nil {
 		fail("the field exports: %v", err)
 	}
-	entries := map[string]string{}
+	entries = map[string]string{}
 	for _, e := range []struct{ name, file, oldName, old, dir, ext string }{
 		{"types", exports.Root.Types, "types", manifest.Types, "", ".d.ts"},
 		{"import", exports.Root.Import, "module", manifest.Module, "esm", ".js"},
@@ -2545,7 +2559,7 @@ func typescriptEntries(fsys fs.FS) map[string]string {
 			fail("the field %s leads to %s, but the entry point %s to %s", e.oldName, old, e.name, entries[e.name])
 		}
 	}
-	return entries
+	return manifest.Name, entries
 }
 
 var typescriptName = regexp.MustCompile(`[\w$]+`)
