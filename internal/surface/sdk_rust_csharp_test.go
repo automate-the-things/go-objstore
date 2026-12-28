@@ -14,6 +14,8 @@
 package surface
 
 import (
+	"path"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -60,6 +62,93 @@ func TestRustModuleFiles(t *testing.T) {
 			}
 			wantRead(t, source, "rust", tc.refused, tc.lines)
 		})
+	}
+}
+
+// TestCSharpCompiledFiles gives the reader projects that compile other files
+// than all those in the directory of the SDK.
+func TestCSharpCompiledFiles(t *testing.T) {
+	const (
+		start = "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
+		tests = "<ItemGroup><Compile Remove=\"Tests/**\" /></ItemGroup>\n"
+		all   = "A class; A.new() constructor; b.B class; b.B.new() constructor"
+	)
+	group := func(items string) string { return start + tests + "<ItemGroup>" + items + "</ItemGroup>\n</Project>\n" }
+	property := func(text string) string {
+		return start + tests + "<PropertyGroup>" + text + "</PropertyGroup>\n</Project>\n"
+	}
+	for _, tc := range []struct {
+		name, project string
+		// extra is the name of one more file.
+		extra string
+		// refused holds the text of an error. Without it, lines has the API.
+		refused, lines string
+	}{
+		{"file left out", group(`<Compile Remove="b/B.cs" />`), "", `A.csproj:3: `, ""},
+		{"file left out names the rule", group(`<Compile Remove="b/B.cs" />`), "", `<Project/ItemGroup/Compile Remove="b/B.cs">`, ""},
+		{"file from another place", group(`<Compile Include="../C.cs" />`), "", `Include="../C.cs"`, ""},
+		{"file changed", group(`<Compile Update="b/B.cs"><Link>C.cs</Link></Compile>`), "", `Update="b/B.cs"`, ""},
+		{"tests left out on a condition", start + `<ItemGroup><Compile Remove="Tests/**" Condition="'$(A)' == ''" /></ItemGroup></Project>`, "", "Condition=", ""},
+		{"tests left out in a group with a condition", start + `<ItemGroup Condition="'$(A)' == ''"><Compile Remove="Tests/**" /></ItemGroup></Project>`, "", "ItemGroup/Compile", ""},
+		{"no files by default", property("<EnableDefaultCompileItems>false</EnableDefaultCompileItems>"), "", "EnableDefaultCompileItems", ""},
+		{"more files left out by default", property("<DefaultItemExcludes>b/**</DefaultItemExcludes>"), "", "DefaultItemExcludes", ""},
+		{"name in other letters", property("<defaultitemexcludes>b/**</defaultitemexcludes>"), "", "defaultitemexcludes", ""},
+		{"other build directory", property("<BaseOutputPath>b/</BaseOutputPath>"), "", "BaseOutputPath", ""},
+		{"import", start + tests + "<Import Project=\"b.targets\" /></Project>", "", `Import Project="b.targets"`, ""},
+		{"target", start + tests + "<Target Name=\"X\"><ItemGroup><Compile Remove=\"b/B.cs\" /></ItemGroup></Target></Project>", "", "Project/Target", ""},
+		{"choice", start + tests + "<Choose><When Condition=\"true\"><ItemGroup><Compile Remove=\"b/B.cs\" /></ItemGroup></When></Choose></Project>", "", "Project/Choose", ""},
+		{"no SDK", "<Project></Project>", "", "<Project>", ""},
+		{"other SDK", "<Project Sdk=\"Other\"></Project>", "", `Sdk="Other"`, ""},
+		{"no end", start, "", "A.csproj:2: ", ""},
+		{"imported properties", start + tests + "</Project>", "Directory.Build.props", "Directory.Build.props", ""},
+		{"imported targets", start + tests + "</Project>", "Directory.Build.targets", "Directory.Build.targets", ""},
+		{"imported arguments", start + tests + "</Project>", "Directory.Build.rsp", "Directory.Build.rsp", ""},
+		{"imported versions", start + tests + "</Project>", "Directory.Packages.props", "Directory.Packages.props", ""},
+		{"imported settings of a user", start + tests + "</Project>", "A.csproj.user", "A.csproj.user", ""},
+		{"second project", start + tests + "</Project>", "B.csproj", "B.csproj", ""},
+		{"project in a directory", start + tests + "</Project>", "b/B.csproj", "b/B.csproj", ""},
+		{"tests in the library", start + "</Project>", "", "", "A class; A.new() constructor; T class; T.new() constructor; b.B class; b.B.new() constructor"},
+		{"directory with a dot", start + tests + "</Project>", ".b/C.cs", "", all},
+		{"directory with a dot in another", start + tests + "</Project>", "b/.c/C.cs", "", all},
+
+		{"file with a dot", start + tests + "</Project>", ".C.cs", "", "A class; A.new() constructor; C class; C.new() constructor; b.B class; b.B.new() constructor"},
+		{"other items and properties", start + tests + "<PropertyGroup><Version>1</Version></PropertyGroup><ItemGroup><None Include=\"b\"><Pack>true</Pack></None></ItemGroup></Project>", "", "", all},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := fstest.MapFS{
+				"A.csproj":   {Data: []byte(tc.project)},
+				"A.cs":       {Data: []byte("public class A { }\n")},
+				"b/B.cs":     {Data: []byte("namespace b { public class B { } }\n")},
+				"Tests/T.cs": {Data: []byte("public class T { }\n")},
+				"obj/O.cs":   {Data: []byte("public class O { }\n")},
+			}
+			if tc.extra != "" {
+				source[tc.extra] = &fstest.MapFile{Data: []byte("public class C { }\n")}
+			}
+			wantRead(t, source, "csharp", tc.refused, tc.lines)
+		})
+	}
+}
+
+// TestCSharpImportedAbove puts a file that the build imports in each directory
+// above the SDK.
+func TestCSharpImportedAbove(t *testing.T) {
+	for _, dir := range []string{".", "api", "api/sdks"} {
+		root := t.TempDir()
+		for file, text := range map[string]string{
+			"api/sdks/csharp/A.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+			"api/sdks/csharp/A.cs":     "public class A { }\n",
+		} {
+			writeFile(t, filepath.Join(root, file), text)
+		}
+		if _, err := SDKGuard(root, "csharp"); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(root, dir, "Directory.Build.props"), "<Project />")
+		_, err := SDKGuard(root, "csharp")
+		wantErr(t, err, errSDKSourceForm.Error())
+		wantErr(t, err, path.Join(dir, "Directory.Build.props")+": ")
 	}
 }
 
