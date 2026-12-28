@@ -355,7 +355,10 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
 // GCS counts whole days, so the retention is rounded up to whole days: the rule
 // never acts before the retention has passed. Two retentions that round up to
-// the same day count are one rule.
+// the same day count are one rule. Earlier versions cut the retention to whole
+// days. When the bucket has a rule for the prefix and the cut age, it can be the
+// earlier rule of this policy or a rule of its own, so AddPolicy returns an error
+// and leaves the bucket as it is.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
@@ -377,7 +380,13 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	}
 
 	// Create new lifecycle rule based on action
-	newRule := storage.LifecycleRule{Condition: policyCondition(retentionDays(policy.Retention), policy.Prefix)}
+	days := retentionDays(policy.Retention)
+	newRule := storage.LifecycleRule{Condition: policyCondition(days, policy.Prefix)}
+	if cut := max(int64(policy.Retention/day), 1); cut != days {
+		if err := refuseCutRule(attrs.Lifecycle.Rules, cut, policy); err != nil {
+			return err
+		}
+	}
 
 	// Copy the existing rules, without the one that an earlier AddPolicy wrote
 	// for this prefix and age. A rule that covers more, or less, stays.
@@ -419,8 +428,8 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // GCS lifecycle rules carry no identifiers, so the id must follow the
 // "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
 // identified rule is removed. When it is one that AddPolicy writes, each further
-// such rule for the same prefix and age is removed with it. An id that does not resolve to an existing rule yields an error
-// wrapping common.ErrPolicyNotFound.
+// such rule for the same prefix and age is removed with it. An id that does not
+// resolve to an existing rule yields an error wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
@@ -505,6 +514,21 @@ func isPolicyRule(rule *storage.LifecycleRule, condition *storage.LifecycleCondi
 	default:
 		return false
 	}
+}
+
+// refuseCutRule returns an error when the rules hold one that a policy has
+// written for the prefix of the given policy and its retention cut to days.
+func refuseCutRule(rules []storage.LifecycleRule, days int64, policy common.LifecyclePolicy) error {
+	condition := policyCondition(days, policy.Prefix)
+	for i := range rules {
+		if isPolicyRule(&rules[i], &condition) {
+			return fmt.Errorf("%w: lifecycle policy rule-%d for the prefix %q and an age of %d days, "+
+				"which an earlier version can have written for the retention %v: "+
+				"remove that policy first, or use a retention of whole days",
+				common.ErrAlreadyExists, i, policy.Prefix, days, policy.Retention)
+		}
+	}
+	return nil
 }
 
 // rulePrefix returns the first prefix of a lifecycle rule condition, or the
