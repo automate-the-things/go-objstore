@@ -373,6 +373,8 @@ func (s *Syncer) Close() error {
 // SyncIncremental synchronizes only unprocessed changes from the change log.
 // This provides efficient incremental replication by processing only new changes
 // since the last sync, rather than scanning all objects.
+// A change that was applied but could not be marked as processed counts as synced
+// or deleted, and the errors of the result name it. The next sync applies it again.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -408,12 +410,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			} else {
 				result.Synced++
 				result.BytesTotal += size
-				// Mark as processed
-				if markErr := acknowledge(change); markErr != nil {
-					s.logger.Warn(ctx, "Failed to mark change as processed",
-						adapters.Field{Key: fieldKey, Value: change.Key},
-						adapters.Field{Key: fieldError, Value: markErr.Error()})
-				}
+				s.settle(ctx, result, change, acknowledge)
 			}
 
 		case operationDelete:
@@ -432,12 +429,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 				_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
 					"", "", "", change.Key, "", "", 0, "success", nil)
 
-				// Mark as processed
-				if markErr := acknowledge(change); markErr != nil {
-					s.logger.Warn(ctx, "Failed to mark change as processed",
-						adapters.Field{Key: fieldKey, Value: change.Key},
-						adapters.Field{Key: fieldError, Value: markErr.Error()})
-				}
+				s.settle(ctx, result, change, acknowledge)
 			}
 
 		default:
@@ -464,6 +456,20 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		adapters.Field{Key: "duration", Value: result.Duration.String()})
 
 	return result, nil
+}
+
+// settle acknowledges a change that was applied. When that fails, the change
+// stays pending and the next sync applies it again. The operation itself has
+// succeeded, so the result keeps counting it and only gets the error.
+func (s *Syncer) settle(ctx context.Context, result *common.SyncResult, change pendingEvent, acknowledge func(pendingEvent) error) {
+	err := acknowledge(change)
+	if err == nil {
+		return
+	}
+	result.Errors = append(result.Errors, fmt.Sprintf("%s: applied but not marked as processed: %v", change.Key, err))
+	s.logger.Warn(ctx, "Failed to mark change as processed",
+		adapters.Field{Key: fieldKey, Value: change.Key},
+		adapters.Field{Key: fieldError, Value: err.Error()})
 }
 
 // pendingChanges returns the changes that the policy has not processed yet and

@@ -146,6 +146,32 @@ func TestSyncIncrementalSettlesEarlierChange(t *testing.T) {
 	assert.Empty(t, pendingOperations(t, cl))
 }
 
+// The result names each change that was applied but not acknowledged. It stays
+// pending, and the next sync applies it again.
+func TestSyncIncrementalReportsFailedAcknowledgement(t *testing.T) {
+	cl, _ := openLogWith(t, "", 1<<20)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "delete"}))
+	sync := newChangeLogSync()
+	sync.store("a", "content")
+	setRename(t, func(_, _ string) error { return errors.New("disk is gone") })
+
+	result := sync.run(t, cl)
+	assert.Equal(t, 1, result.Synced)
+	assert.Equal(t, 1, result.Deleted)
+	assert.Zero(t, result.Failed)
+	require.Len(t, result.Errors, 2)
+	for i, key := range []string{"a", "b"} {
+		assert.Contains(t, result.Errors[i], key+": applied but not marked as processed: ")
+		assert.Contains(t, result.Errors[i], "disk is gone")
+	}
+	assert.Equal(t, []string{"put", "delete"}, pendingOperations(t, cl))
+
+	setRename(t, os.Rename)
+	assert.Empty(t, sync.run(t, cl).Errors)
+	assert.Empty(t, pendingOperations(t, cl))
+}
+
 // When the log is rotated during the copy, the line of the copied change can
 // belong to another change of the same key, which stays pending.
 func TestSyncIncrementalAfterRotation(t *testing.T) {
