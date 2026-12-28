@@ -661,6 +661,9 @@ var pythonTypeCall = regexp.MustCompile(`^([\w.]+\.)?(namedtuple|NamedTuple|Type
 // the name of its module, whose arguments nothing would read.
 var pythonLimitedType = regexp.MustCompile(`^([\w.]+\.)?(Annotated\[|con(bytes|date|decimal|float|frozenset|int|list|set|str)\()|^[\w.]+\.Field\(`)
 
+// pythonFieldAlias matches an import that gives Field another name.
+var pythonFieldAlias = regexp.MustCompile(`^from .*\bField as `)
+
 // pythonInert holds the arguments of Field that change neither what a model
 // accepts nor what it holds.
 var pythonInert = []string{"deprecated", "description", "examples", "json_schema_extra", "title"}
@@ -859,7 +862,7 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 		p.lines = p.lines[1:]
 		declares := scope != pythonBranch
 		switch first := l.peek(); {
-		case first == "from" && strings.Contains(typeText(l.tokens)+" ", " Field as "):
+		case pythonFieldAlias.MatchString(typeText(l.tokens)):
 			l.fail("an import of Field")
 		case l.tokens[0].quoted, first == "import", first == "from", first == "pass", first == "...":
 		case first == "@" && declares:
