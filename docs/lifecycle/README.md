@@ -1,6 +1,6 @@
 # Lifecycle Policies
 
-> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Scope: go-objstore · Last verified: 2026-12-28
 > Conflicts with this document are defects. Fix them here first.
 
 Lifecycle policies define rules for automatic deletion or archival of objects based on age or other criteria.
@@ -69,6 +69,8 @@ err := storage.AddPolicy(policy)
 ## Backend-Specific Behavior
 
 ### Local Storage
+
+The process must be allowed to list the root directory of the store, which is the read permission on Unix. Without it the store does not open: `Configure` returns the permission error, with either lifecycle manager.
 
 Local storage supports **two types of lifecycle managers**:
 
@@ -386,6 +388,8 @@ err := storage.RemovePolicy("policy-id")
 
 Azure keeps the rules of all containers in one list of the storage account. `RemovePolicy` of an Azure store removes only a rule whose prefixes all lie in the container of the store. A rule that also covers another container, such as one without a prefix, stays, and the call returns `common.ErrInvalidArgument`: remove such a rule in the lifecycle management of the storage account.
 
+**Known limit on Azure**: `AddPolicy` and `RemovePolicy` read the whole list, change it and write all of it back. The stores of one process take turns for each storage account, so none of them loses the rule of another. Nothing does this between processes, because the Azure SDK offers no precondition for the write. When a second process, or a person in the Azure portal, changes the rules between the read and the write, that change is lost without an error. Let only one process change the rules of a storage account, and do not change them in the portal at the same time.
+
 ### List Policies
 
 ```go
@@ -396,13 +400,21 @@ for _, p := range policies {
 }
 ```
 
-### Policy requests over REST and QUIC
+### Policy requests to a server
 
-These rules hold for every policy request: list, add, remove and apply.
+A policy request may have 1 MiB at most, on every transport. A larger one is refused before the policy is read, and nothing is stored. When the request size limit of the server is lower than 1 MiB, that limit applies, with the error the server gives for any request over it.
 
-- The body may have 1 MiB at most, or less when the request size limit of the server is lower. A larger body is refused (413), with and without a `Content-Length`.
-- A body that is not empty must be one complete JSON object (400). List, apply and remove need no body.
-- The request cannot name a bucket, in its query or in its body (400): it acts on the store the server is bound to.
+| Transport | Requests with the 1 MiB limit | What is measured | Error above 1 MiB |
+|---|---|---|---|
+| REST, QUIC | List, add, remove, apply | The body, with and without a `Content-Length` | 413, `request body too large` |
+| Unix socket | List, add, remove, apply | The `params` | `-32602` (invalid params), `... must be one JSON object of at most 1 MiB` |
+| MCP | List, add, remove, apply | The `arguments` of the tool | `-32602` (invalid params), `... must be one JSON object of at most 1 MiB` |
+| gRPC | Add | The encoded `AddPolicyRequest` message | `InvalidArgument`, with the message of the Unix socket |
+
+These rules hold on REST, QUIC, the Unix socket and MCP for all four requests. An error is 400 on REST and QUIC, and `-32602` on the other two.
+
+- On REST and QUIC, a body that is not empty must be one complete JSON object. List, apply and remove need no body. On the Unix socket the `params`, and on MCP the `arguments`, must be an object when they are present.
+- The request cannot name a bucket, also not in the query of REST and QUIC: it acts on the store the server is bound to.
 
 ## Archive Destinations
 
