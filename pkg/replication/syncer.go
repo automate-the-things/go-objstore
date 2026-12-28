@@ -391,7 +391,9 @@ func (s *Syncer) Close() error {
 // waits for its turn until the context ends. Writers do not wait for a sync. With any
 // other ChangeLog the caller has to run one sync of a policy at a time.
 // An object has the name at the destination under which the source lists it, as after
-// SyncAll, also when a change spells its key in another way.
+// SyncAll, also when a change spells its key in another way. A change whose key the
+// local backend refuses, such as an absolute path, names no object of the source. It
+// counts as failed and stays pending, until MarkProcessed is called for its key.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -420,6 +422,15 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	// Process each change
 	unsettled := map[string][]pendingEvent{}
 	for _, change := range changes {
+		if err := s.validateRecordedKey(change.Key); err != nil {
+			result.Failed++
+			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
+			s.logger.Error(ctx, "Change has an invalid key",
+				adapters.Field{Key: fieldKey, Value: change.Key},
+				adapters.Field{Key: "operation", Value: change.Operation},
+				adapters.Field{Key: fieldError, Value: err.Error()})
+			continue
+		}
 		name := s.listedName(change.Key)
 		if !s.inScope(name) {
 			_ = s.settle(ctx, result, change, "outside the source prefix", acknowledge)
@@ -496,6 +507,16 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		adapters.Field{Key: "duration", Value: result.Duration.String()})
 
 	return result, nil
+}
+
+// validateRecordedKey returns an error for a key in the change log that the source cannot
+// have stored. listedName cleans the key of a local source, so without this check
+// /reports/x would name the object reports/x.
+func (s *Syncer) validateRecordedKey(key string) error {
+	if s.policy.SourceBackend != backendLocal {
+		return nil
+	}
+	return common.ValidateKey(key)
 }
 
 // listedName returns the name under which the source lists the object of a key in the

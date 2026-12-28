@@ -375,6 +375,36 @@ func TestSyncIncrementalReportsFailedAcknowledgement(t *testing.T) {
 	assert.Empty(t, pendingOperations(t, cl))
 }
 
+// A change of a local source whose key the local backend refuses is not applied to the
+// object that the cleaned key names. It stays pending with an error, and the changes
+// after it are applied.
+func TestSyncIncrementalKeepsInvalidLocalKey(t *testing.T) {
+	for _, key := range []string{"/a", "../a", "b/../a", "b//../a", "//a", "a/../../a"} {
+		for _, operation := range []string{operationPut, operationDelete} {
+			t.Run(operation+" "+key, func(t *testing.T) {
+				cl, _ := openLogWith(t, "", 1<<20)
+				require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: operation}))
+				require.NoError(t, cl.RecordChange(ChangeEvent{Key: "./later", Operation: operationPut}))
+				sync := newChangeLogSync()
+				sync.policy.SourceBackend = backendLocal
+				sync.store("a", "source")
+				sync.store("later", "content")
+				sync.to.data["a"] = []byte("replica")
+
+				result := sync.run(t, cl)
+				assert.Equal(t, 1, result.Failed)
+				assert.Equal(t, 1, result.Synced)
+				assert.Zero(t, result.Deleted)
+				require.Len(t, result.Errors, 1)
+				assert.Contains(t, result.Errors[0], key+": ")
+				assert.Equal(t, "replica", string(sync.to.data["a"]))
+				assert.Contains(t, sync.to.data, "later")
+				assert.Equal(t, []string{operation}, pendingOperations(t, cl))
+			})
+		}
+	}
+}
+
 // countingAudit counts the audit records.
 type countingAudit struct {
 	mockAuditLogger
