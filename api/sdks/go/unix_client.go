@@ -175,8 +175,9 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 	return c.exchange(ctx, method, params, dest)
 }
 
-// exchange writes one request to the connection and reads its response. Callers
-// must hold the turn.
+// exchange writes one request to the connection and reads its response. A
+// response without a result is an error unless dest is nil. Callers must hold
+// the turn.
 func (c *UnixClient) exchange(ctx context.Context, method string, params any, dest any) error {
 	id := c.nextID.Add(1)
 
@@ -223,12 +224,17 @@ func (c *UnixClient) exchange(ctx context.Context, method string, params any, de
 		return resp.Error.asSDKError("rpc")
 	}
 
-	if dest != nil && len(resp.Result) > 0 {
-		if err = json.Unmarshal(resp.Result, dest); err != nil {
-			return fmt.Errorf("unmarshal result: %w", err)
-		}
+	if dest == nil {
+		return nil
 	}
-
+	// Without a result, dest would keep its zero value, which reads like an
+	// answer: an empty and complete list, for example.
+	if len(resp.Result) == 0 || string(resp.Result) == "null" {
+		return fmt.Errorf("%w: %s answer without a result", ErrOperationFailed, method)
+	}
+	if err = json.Unmarshal(resp.Result, dest); err != nil {
+		return fmt.Errorf("unmarshal result: %w", err)
+	}
 	return nil
 }
 
@@ -337,6 +343,10 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 
 	if err := c.call(ctx, "list", params, &result); err != nil {
 		return nil, err
+	}
+	// An empty page has an empty list of objects.
+	if result.Objects == nil {
+		return nil, fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
 	}
 
 	objects := make([]*ObjectInfo, len(result.Objects))
@@ -486,9 +496,6 @@ func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 	var result []unixLifecyclePolicy
 	if err := c.call(ctx, "get_policies", map[string]any{}, &result); err != nil {
 		return nil, err
-	}
-	if result == nil {
-		return nil, errNoPolicyList
 	}
 
 	policies := make([]*LifecyclePolicy, 0, len(result))
