@@ -356,3 +356,119 @@ func TestMissingPackNotReadable(t *testing.T) {
 		t.Fatalf("marked packs %v, %v; want %s", got, err, last)
 	}
 }
+
+// TestUnusedChunkWithoutGoodCopy has a pack go as the run reads it, while the store
+// still lists it and says that it holds it. The pack has a chunk that no kept snapshot
+// uses, and the other copy of that chunk is damaged. A run stops and marks the pack,
+// and its entries stay for the grace period. After that the run forgets the older
+// snapshot, and no index names the pack.
+func TestUnusedChunkWithoutGoodCopy(t *testing.T) {
+	t.Parallel()
+	small, b := content(5, 2<<10), content(6, 1<<10)
+	for name, tc := range map[string]struct {
+		kept map[string][]byte
+		// packs stores the two packs that share the unused chunk. It is the first
+		// chunk of the damaged one.
+		packs func(t *testing.T, fx *fixture) (gone, damaged seal.ID)
+	}{
+		"pack that nothing uses": {
+			kept: map[string][]byte{"d": fileB},
+			packs: func(t *testing.T, fx *fixture) (gone, damaged seal.ID) {
+				_, _, packs1, packs2 := fx.twoCopies(t, small)
+				return packs1[0], packs2[0]
+			},
+		},
+		"pack with a chunk of the kept snapshot": {
+			kept: map[string][]byte{"a": small},
+			packs: func(t *testing.T, fx *fixture) (gone, damaged seal.ID) {
+				var second, third []seal.ID
+				fx.hook.on = "/packs/"
+				fx.hook.before = func() {
+					fx.hook.before = func() {
+						_, third = fx.stopped(t, "h3", map[string][]byte{"b": b, "c": content(7, 1<<10)})
+					}
+					_, second = fx.stopped(t, "h2", map[string][]byte{"a": small, "b": b})
+				}
+				fx.stopped(t, "h1", map[string][]byte{"a": small})
+				return second[0], third[0]
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fx := newFixture(t)
+			old := fx.backupOf(t, "h1", "h1", t0, map[string][]byte{"c": fileC})
+			gone, damaged := tc.packs(t, fx)
+			id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), tc.kept)
+			fx.damage(t, []seal.ID{damaged})
+			fx.failGet(map[seal.ID]error{gone: store.ErrNotFound})
+			before, named := contents(fx.mem), len(fx.indexed(t, gone))
+
+			// The second run stops too, and it does not start the period again.
+			for _, at := range []time.Time{mark, mark.Add(DefaultGrace / 2)} {
+				_, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return at }})
+				assertPruneError(t, err, ErrNoGoodCopy)
+				fx.onlyMarksAdded(t, before)
+				if got, err := fx.r.Condemned(ctx); err != nil || !maps.Equal(got, map[seal.ID]bool{gone: true}) {
+					t.Fatalf("marked packs %v, %v; want only %s", got, err, gone)
+				}
+				if left := len(fx.indexed(t, gone)); left != named {
+					t.Fatalf("%d index entries name the missing pack, want %d", left, named)
+				}
+			}
+
+			rep := fx.run(t, Policy{Last: 1}, sweep)
+			if !slices.Equal(rep.Forgotten, []seal.ID{old}) {
+				t.Fatalf("forgotten %v, want %s", rep.Forgotten, old)
+			}
+			if left := fx.indexed(t, gone); len(left) != 0 {
+				t.Fatalf("%d index entries name the missing pack, want none", len(left))
+			}
+			fx.restored(t, id, tc.kept)
+			fx.run(t, Policy{Last: 1}, sweep.Add(2*DefaultGrace))
+			fx.verify(t, false)
+			fx.restored(t, id, tc.kept)
+		})
+	}
+}
+
+// TestGoodCopyMarkedDuringBackup prunes while a backup refers to the only good copy
+// of a chunk and has not stored its snapshot, and the read does not find the pack of
+// that copy. The run marks the pack, and it stays in use: the snapshot restores then
+// and after every later run.
+func TestGoodCopyMarkedDuringBackup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	fx := newFixture(t)
+	fx.backup(t, t0, map[string][]byte{"c": fileC})
+	_, _, packs1, packs2 := fx.twoCopies(t, small)
+	fx.hook.on = "/snapshots/"
+	fx.hook.before = func() {
+		// The backup refers to the copy that the index prefers.
+		p, err := fx.r.LoadPack(ctx, packs1[0])
+		if err != nil {
+			t.Fatalf("LoadPack: %v", err)
+		}
+		good, bad := packs1, packs2
+		if !fx.packsOf(t, map[seal.ID]bool{p.Entries[0].Chunk: true})[good[0]] {
+			good, bad = bad, good
+		}
+		fx.damage(t, bad)
+		fx.failGet(map[seal.ID]error{good[0]: store.ErrNotFound})
+		before := contents(fx.mem)
+		_, err = fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+		assertPruneError(t, err, ErrNoGoodCopy)
+		fx.onlyMarksAdded(t, before)
+		if got, err := fx.r.Condemned(ctx); err != nil || !maps.Equal(got, map[seal.ID]bool{good[0]: true}) {
+			t.Fatalf("marked packs %v, %v; want only %s", got, err, good[0])
+		}
+		fx.st.fail = nil
+	}
+	id := fx.backupOf(t, "h1", "h1", mark, a)
+	fx.restored(t, id, a)
+	fx.pruneAll(t, func() { fx.restored(t, id, a) })
+	fx.verify(t, false)
+}
