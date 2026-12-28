@@ -410,29 +410,62 @@ func appendLine(path string, line []byte) error {
 // Only the returned events are kept in memory, not the whole log.
 // Safe for concurrent use.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
+	var events []ChangeEvent
+	err := cl.scanPending(policyID, func(event pendingEvent) {
+		events = append(events, event.ChangeEvent)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// pendingEvent is an event that a policy has not processed yet, with the number
+// of its line in the log. A line keeps its number until the log is rotated.
+type pendingEvent struct {
+	ChangeEvent
+	line int
+}
+
+// pending is GetUnprocessed with the place of each event, for acknowledge.
+func (cl *JSONLChangeLog) pending(policyID string) ([]pendingEvent, error) {
+	var events []pendingEvent
+	err := cl.scanPending(policyID, func(event pendingEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
+}
+
+// scanPending locks the log and hands each event that the policy has not
+// processed yet to use.
+func (cl *JSONLChangeLog) scanPending(policyID string, use func(event pendingEvent)) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
 	unlock, err := cl.lockLog()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer unlock()
 
-	var events []ChangeEvent
+	line := 0
 	fragment, err := cl.scanLog(func(event ChangeEvent, _ []byte) {
+		line++
 		if !event.Processed[policyID] {
-			events = append(events, event)
+			use(pendingEvent{ChangeEvent: event, line: line})
 		}
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if len(fragment) > 0 {
 		slog.Warn("The last line of the change log is cut off and is not used",
 			"file", cl.filePath, "bytes", len(fragment))
 	}
-	return events, nil
+	return nil
 }
 
 // loggedEvent is an event with its line in the log, without the newline.
@@ -558,10 +591,13 @@ func setProcessed(line []byte, processed map[string]bool) ([]byte, error) {
 	return append(changed, line[copied:]...), nil
 }
 
-// MarkProcessed marks an event as processed by the given policy.
+// MarkProcessed marks every event of the key that is in the log now as processed
+// by the given policy.
 // Safe for concurrent use. It rewrites the entire file and changes nothing but
-// the processed field of the event. A line that cannot be read is an error and
+// the processed field of the events. A line that cannot be read is an error and
 // leaves the file as it is. A cut-off last line stays in the file.
+// Syncer.SyncIncremental does not use it for this change log: it marks only the
+// events that it has read, not one that was recorded in the meantime.
 func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
@@ -576,19 +612,58 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 	if err != nil {
 		return err
 	}
+	return cl.markEvents(events, fragment, key, policyID, len(events))
+}
 
+// acknowledge marks an event from pending as processed by the policy, and with
+// it the earlier events of the same key: the policy has read them too, and this
+// event replaces what they have done to the object. A later event stays pending.
+// When the log was rotated since the event was read, nothing is marked, because
+// its line is now in a backup.
+func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error {
+	cl.mutex.Lock()
+	defer cl.mutex.Unlock()
+
+	unlock, err := cl.lockLog()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	events, fragment, err := cl.readLog()
+	if err != nil {
+		return err
+	}
+	if event.line > len(events) || !sameChange(events[event.line-1].ChangeEvent, event.ChangeEvent) {
+		return nil
+	}
+	return cl.markEvents(events, fragment, event.Key, policyID, event.line)
+}
+
+// sameChange tells whether two events are the same apart from who has processed
+// them.
+func sameChange(a, b ChangeEvent) bool {
+	return a.Key == b.Key && a.Operation == b.Operation && a.Timestamp.Equal(b.Timestamp) &&
+		a.ETag == b.ETag && a.Size == b.Size
+}
+
+// markEvents rewrites the log with the events of the key in its first lines
+// marked as processed by the policy (must be called with the log locked).
+func (cl *JSONLChangeLog) markEvents(events []loggedEvent, fragment []byte, key, policyID string, lines int) error {
 	var content []byte
-	for _, event := range events {
+	for i, event := range events {
 		line := event.line
-		if event.Key == key {
+		if i < lines && event.Key == key {
 			processed := event.Processed
 			if processed == nil {
 				processed = make(map[string]bool)
 			}
 			processed[policyID] = true
-			if line, err = setProcessed(line, processed); err != nil {
+			marked, err := setProcessed(line, processed)
+			if err != nil {
 				return fmt.Errorf("failed to mark event: %w", err)
 			}
+			line = marked
 		}
 		content = append(content, line...)
 		content = append(content, '\n')
