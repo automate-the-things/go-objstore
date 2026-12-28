@@ -13,7 +13,7 @@ Three backends store objects in a cloud service. Each is compiled in by its buil
 
 `Key` and `Secret` are go-enclave handles in the `common.Credentials` passed to `Configure`. A credential in the settings map is refused.
 
-The server binaries cannot configure a cloud backend. Use the CLI or the Go library, or embed a server package.
+The server binaries cannot configure a cloud backend. For `s3` and `gcs`, use the CLI or the Go library, or embed a server package. For `azure`, use the Go library or embed a server package: the CLI has no flag for the account name, so it cannot open an `azure` store.
 
 | Topic | Page |
 |---|---|
