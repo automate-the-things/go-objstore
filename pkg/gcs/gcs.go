@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"sync"
 	"time"
 
@@ -38,6 +39,9 @@ const (
 
 const (
 	lifecycleActionArchive = "archive"
+
+	// storageClassArchive is the storage class that an archive policy sets.
+	storageClassArchive = "ARCHIVE"
 )
 
 // Small internal interfaces to enable unit tests without real GCS.
@@ -303,27 +307,23 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		days = 1
 	}
 
-	// Copy existing lifecycle rules, removing any with the same ID
-	var rules []storage.LifecycleRule
-	if attrs.Lifecycle.Rules != nil {
-		for i := range attrs.Lifecycle.Rules {
-			rule := &attrs.Lifecycle.Rules[i]
-			// Skip rules with the same name/condition prefix (our policy ID goes in condition)
-			if len(rule.Condition.MatchesPrefix) > 0 &&
-				rule.Condition.MatchesPrefix[0] == policy.Prefix &&
-				rule.Condition.AgeInDays == days {
-				continue
-			}
-			rules = append(rules, *rule)
-		}
-	}
-
 	// Create new lifecycle rule based on action
 	newRule := storage.LifecycleRule{
 		Condition: storage.LifecycleCondition{
 			AgeInDays:     days,
 			MatchesPrefix: []string{policy.Prefix},
 		},
+	}
+
+	// Copy the existing rules, without the one that an earlier AddPolicy wrote
+	// for this prefix and age. A rule that covers more, or less, stays.
+	var rules []storage.LifecycleRule
+	for i := range attrs.Lifecycle.Rules {
+		rule := &attrs.Lifecycle.Rules[i]
+		if isPolicyRule(rule, &newRule.Condition) {
+			continue
+		}
+		rules = append(rules, *rule)
 	}
 
 	switch policy.Action {
@@ -335,7 +335,7 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		// Transition to Archive storage class
 		newRule.Action = storage.LifecycleAction{
 			Type:         storage.SetStorageClassAction,
-			StorageClass: "ARCHIVE",
+			StorageClass: storageClassArchive,
 		}
 	}
 
@@ -354,9 +354,9 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // RemovePolicy removes a lifecycle policy by updating GCS bucket lifecycle rules.
 // GCS lifecycle rules carry no identifiers, so the id must follow the
 // "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
-// identified rule's translated condition (prefix + age, the same condition
-// AddPolicy writes) determines which rule(s) are removed. An id that does not
-// resolve to an existing rule yields an error wrapping common.ErrPolicyNotFound.
+// identified rule is removed, and with it each policy rule that has the same
+// condition. An id that does not resolve to an existing rule yields an error
+// wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
@@ -382,16 +382,14 @@ func (g *GCS) RemovePolicy(id string) error {
 		return fmt.Errorf("%w: %s", common.ErrPolicyNotFound, id)
 	}
 
-	// Remove every rule matching the resolved rule's condition (prefix + age),
-	// mirroring the condition AddPolicy uses to translate a policy into a rule.
-	target := &attrs.Lifecycle.Rules[index]
-	prefix := rulePrefix(target)
-	age := target.Condition.AgeInDays
+	// Remove the resolved rule and the policy rules with the same condition,
+	// which AddPolicy replaces together as well.
+	condition := &attrs.Lifecycle.Rules[index].Condition
 
 	rules := make([]storage.LifecycleRule, 0, len(attrs.Lifecycle.Rules))
 	for i := range attrs.Lifecycle.Rules {
 		rule := &attrs.Lifecycle.Rules[i]
-		if rulePrefix(rule) == prefix && rule.Condition.AgeInDays == age {
+		if i == index || isPolicyRule(rule, condition) {
 			continue
 		}
 		rules = append(rules, *rule)
@@ -404,6 +402,18 @@ func (g *GCS) RemovePolicy(id string) error {
 	})
 
 	return err
+}
+
+// isPolicyRule reports whether a rule has an action that AddPolicy writes and
+// exactly the given condition, with no further prefix and no further test.
+func isPolicyRule(rule *storage.LifecycleRule, condition *storage.LifecycleCondition) bool {
+	switch rule.Action {
+	case storage.LifecycleAction{Type: storage.DeleteAction},
+		storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: storageClassArchive}:
+		return reflect.DeepEqual(&rule.Condition, condition)
+	default:
+		return false
+	}
 }
 
 // rulePrefix returns the first prefix of a lifecycle rule condition, or the
@@ -440,12 +450,8 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 		rule := &attrs.Lifecycle.Rules[i]
 		policy := common.LifecyclePolicy{
 			// GCS doesn't have rule IDs, so we use index as ID
-			ID: fmt.Sprintf("rule-%d", i),
-		}
-
-		// Extract prefix from condition
-		if len(rule.Condition.MatchesPrefix) > 0 {
-			policy.Prefix = rule.Condition.MatchesPrefix[0]
+			ID:     fmt.Sprintf("rule-%d", i),
+			Prefix: rulePrefix(rule),
 		}
 
 		// Extract retention from age condition
