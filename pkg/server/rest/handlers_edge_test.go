@@ -28,7 +28,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	grpcserver "github.com/jeremyhahn/go-objstore/pkg/server/grpc"
 )
 
 // Test error variables
@@ -455,6 +460,54 @@ func TestUpdateObjectMetadataUpdateError(t *testing.T) {
 
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("UpdateObjectMetadata() with update error status = %v, want %v", w.Code, http.StatusInternalServerError)
+	}
+}
+
+// TestUpdateMetadataEncryptedWithoutRecord updates the metadata of an object in
+// an encrypted store through REST and gRPC. The object that is stored without a
+// metadata record is a backend fault, and only an absent one is not found.
+func TestUpdateMetadataEncryptedWithoutRecord(t *testing.T) {
+	for name, tc := range map[string]struct {
+		key      string
+		lose     func(*MockStorage)
+		wantHTTP int
+		wantGRPC codes.Code
+	}{
+		"no record":        {"test.txt", func(m *MockStorage) { m.metadata["test.txt"] = nil }, http.StatusInternalServerError, codes.Internal},
+		"record not found": {"test.txt", func(m *MockStorage) { delete(m.metadata, "test.txt") }, http.StatusInternalServerError, codes.Internal},
+		"record stored":    {"test.txt", func(*MockStorage) {}, http.StatusOK, codes.OK},
+		"object absent":    {"absent.txt", func(*MockStorage) {}, http.StatusNotFound, codes.NotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mock := NewMockStorage()
+			storage := common.NewEncryptedStorage(mock, prefixEncrypter{})
+			if err := storage.Put("test.txt", strings.NewReader("content")); err != nil {
+				t.Fatal(err)
+			}
+			tc.lose(mock)
+
+			router := gin.New()
+			router.PUT("/metadata/:key", newTestHandler(t, storage).UpdateObjectMetadata)
+			req := httptest.NewRequest(http.MethodPut, "/metadata/"+tc.key, strings.NewReader(`{"content_type":"text/plain"}`))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tc.wantHTTP {
+				t.Errorf("REST status = %d, want %d, body: %s", w.Code, tc.wantHTTP, w.Body.String())
+			}
+
+			srv, err := grpcserver.NewServer()
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = srv.UpdateMetadata(context.Background(), &objstorepb.UpdateMetadataRequest{
+				Key:      tc.key,
+				Metadata: &objstorepb.Metadata{ContentType: "text/plain"},
+			})
+			if got := status.Code(err); got != tc.wantGRPC {
+				t.Errorf("gRPC code = %v (%v), want %v", got, err, tc.wantGRPC)
+			}
+		})
 	}
 }
 

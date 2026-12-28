@@ -442,21 +442,54 @@ func TestEncryptedStorage_GetWithContext_AbsentObject(t *testing.T) {
 	}
 }
 
+// existsErrStorage is a Storage whose Exists fails.
+type existsErrStorage struct {
+	Storage
+	err error
+}
+
+func (s *existsErrStorage) Exists(context.Context, string) (bool, error) {
+	return false, s.err
+}
+
 // TestEncryptedStorage_UpdateMetadata_NoRecord checks that an update fails when
-// the backend returns no stored record: the new one would lose the key ID.
+// the stored record cannot be read: the new one would lose the key ID. Only an
+// absent object is reported as not found.
 func TestEncryptedStorage_UpdateMetadata_NoRecord(t *testing.T) {
 	ctx := context.Background()
-	underlying := newMockUnderlyingStorage()
-	if err := NewEncryptedStorage(underlying, newKeyedFactory("keyA")).Put("obj", strings.NewReader("secret")); err != nil {
-		t.Fatalf("Put() failed: %v", err)
-	}
+	errLookup := errors.New("metadata lookup failed")
+	errExists := errors.New("exists failed")
+	for name, tc := range map[string]struct {
+		key    string
+		lookup error
+		exists error
+		want   error
+		code   ErrorCode
+	}{
+		"stored, no record":        {"obj", nil, nil, ErrInternal, CodeInternal},
+		"stored, record not found": {"obj", ErrMetadataNotFound, nil, ErrInternal, CodeInternal},
+		"stored, lookup failed":    {"obj", errLookup, errExists, errLookup, CodeInternal},
+		"absent, no record":        {"absent", nil, nil, ErrMetadataNotFound, CodeNotFound},
+		"absent, key not found":    {"absent", ErrKeyNotFound, nil, ErrKeyNotFound, CodeNotFound},
+		"no answer":                {"obj", nil, errExists, errExists, CodeInternal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			underlying := newMockUnderlyingStorage()
+			if err := NewEncryptedStorage(underlying, newKeyedFactory("keyA")).Put("obj", strings.NewReader("secret")); err != nil {
+				t.Fatalf("Put() failed: %v", err)
+			}
+			var backend Storage = &lookupStorage{underlying, nil, tc.lookup}
+			if tc.exists != nil {
+				backend = &existsErrStorage{backend, tc.exists}
+			}
 
-	storage := NewEncryptedStorage(&lookupStorage{underlying, nil, nil}, newKeyedFactory("keyA"))
-	err := storage.UpdateMetadata(ctx, "obj", &Metadata{ContentType: "text/plain"})
-	if !errors.Is(err, ErrMetadataNotFound) {
-		t.Errorf("UpdateMetadata() error = %v, want %v", err, ErrMetadataNotFound)
-	}
-	if got := underlying.metadata["obj"].Custom["encryption_key_id"]; got != "keyA" {
-		t.Errorf("stored encryption_key_id = %q, want keyA", got)
+			err := NewEncryptedStorage(backend, newKeyedFactory("keyA")).UpdateMetadata(ctx, tc.key, &Metadata{ContentType: "text/plain"})
+			if !errors.Is(err, tc.want) || Classify(err) != tc.code {
+				t.Errorf("UpdateMetadata() error = %v with code %d, want %v with code %d", err, Classify(err), tc.want, tc.code)
+			}
+			if got := underlying.metadata["obj"].Custom["encryption_key_id"]; got != "keyA" {
+				t.Errorf("stored encryption_key_id = %q, want keyA", got)
+			}
+		})
 	}
 }
