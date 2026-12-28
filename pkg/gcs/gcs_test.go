@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -190,7 +191,7 @@ func TestGCS_AddPolicy_Archive(t *testing.T) {
 }
 
 // A policy added again with another action replaces its rule. GCS counts whole
-// days, so a shorter retention is one day in the rule and in the search for it.
+// days, so the retention is rounded up in the rule and in the search for it.
 func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -200,8 +201,10 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 		{"60 seconds", 60 * time.Second, 1},
 		{"just below a day", 24*time.Hour - time.Second, 1},
 		{"one day", 24 * time.Hour, 1},
-		{"a day and a half", 36 * time.Hour, 1},
+		{"just above a day", 24*time.Hour + time.Nanosecond, 2},
+		{"a day and a half", 36 * time.Hour, 2},
 		{"seven days", 7 * 24 * time.Hour, 7},
+		{"the longest duration", math.MaxInt64, 106752},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockBucket := &mockGCSBucket{objects: make(map[string][]byte)}
