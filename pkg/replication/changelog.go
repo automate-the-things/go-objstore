@@ -470,6 +470,8 @@ func appendLine(path string, line io.Reader) error {
 // Only the returned events are kept in memory, not the whole log.
 // The first call for a policy adds it to the file <log>.policy. From then on
 // the log is not rotated by its size while the policy has an unprocessed event.
+// So call it for a new policy before its first full sync: an event recorded
+// during that sync then stays in the log.
 // Safe for concurrent use.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
 	var events []ChangeEvent
@@ -882,9 +884,11 @@ func (cl *JSONLChangeLog) addPolicy(policyID string) error {
 }
 
 // Rotate moves the whole log to a backup now, whatever its size. Events that a
-// policy has not processed move with it, and no sync looks for them there, so
-// sync first or use it to set the log aside. The rotation by size never moves
-// such an event. A log with a line that cannot be read is not rotated, because
+// policy has not processed move with it, and no sync looks for them there. So
+// stop all writes to the source, sync every policy until GetUnprocessed returns
+// nothing for it, rotate, and only then allow writes again: an event recorded
+// between the last sync and Rotate would be lost. The rotation by size never
+// moves such an event. A log with a line that cannot be read is not rotated, because
 // the damage would then be out of sight.
 func (cl *JSONLChangeLog) Rotate() error {
 	cl.mutex.Lock()
