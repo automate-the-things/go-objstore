@@ -319,8 +319,45 @@ func nameOption(options protoreflect.Message, name protoreflect.Name) string {
 	}
 }
 
+// fileImport is a path that both sets have, with the paths of the files whose
+// elements an import of it gives in each set.
+type fileImport struct {
+	path         string
+	old, current map[string]bool
+}
+
+// importedFiles returns the path of f and those of its public imports, which
+// pass their elements on to a client that imports f.
+func importedFiles(f protoreflect.FileDescriptor) map[string]bool {
+	paths := map[string]bool{f.Path(): true}
+	for i := range f.Imports().Len() {
+		if next := f.Imports().Get(i); next.IsPublic {
+			maps.Copy(paths, importedFiles(next.FileDescriptor))
+		}
+	}
+	return paths
+}
+
+// compareImports reports each element that both sets have and that a client no
+// longer gets with an import it already has.
+func compareImports[D protoreflect.Descriptor](d *ProtoDiff, kind string, old, current byName[D], imports []fileImport) {
+	for name, was := range old {
+		now, ok := current[name]
+		if !ok {
+			continue
+		}
+		from, to := was.ParentFile().Path(), now.ParentFile().Path()
+		for _, i := range imports {
+			if i.old[from] && !i.current[to] {
+				d.breaking("%s %s: now in %s, which an import of %s does not include", kind, name, to, i.path)
+			}
+		}
+	}
+}
+
 // CompareProto compares two sets of .proto files, each with all its imports. The
-// path of a file is part of the contract, because clients import it.
+// path of a file is part of the contract, because clients import it, and so is
+// what a client gets with that import.
 // Of the options it compares nameOptions, and it compares no extensions.
 func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, error) {
 	oldFiles, err := protodesc.NewFiles(old)
@@ -337,6 +374,7 @@ func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, erro
 	// so the file's content is left out.
 	renamed := map[string]bool{}
 	pairs := map[filePair]bool{}
+	var imports []fileImport
 	oldFiles.RangeFiles(func(f protoreflect.FileDescriptor) bool {
 		now, err := currentFiles.FindFileByPath(f.Path())
 		if err != nil {
@@ -345,6 +383,7 @@ func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, erro
 			return true
 		}
 		pairs[filePair{f, now}] = true
+		imports = append(imports, fileImport{f.Path(), importedFiles(f), importedFiles(now)})
 		if now.Package() != f.Package() {
 			renamed[f.Path()] = true
 			d.changed("file "+f.Path(), "package", string(f.Package()), string(now.Package()))
@@ -364,6 +403,9 @@ func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, erro
 	for files := range pairs {
 		d.compareNameOptions(files)
 	}
+	compareImports(&d, "message", was.messages, now.messages, imports)
+	compareImports(&d, "enum", was.enums, now.enums, imports)
+	compareImports(&d, "service", was.services, now.services, imports)
 	compareNamed(&d, "message", was.messages, now.messages, d.compareMessage)
 	compareNamed(&d, "enum", was.enums, now.enums, d.compareEnum)
 	compareNamed(&d, "service", was.services, now.services, d.compareService)
@@ -374,9 +416,8 @@ func CompareProto(old, current *descriptorpb.FileDescriptorSet) (ProtoDiff, erro
 
 type byName[D protoreflect.Descriptor] map[protoreflect.FullName]D
 
-// protoElements holds the top-level elements of a set. The file an element is
-// in is not part of the contract, but the path and the nameOptions of that file
-// are.
+// protoElements holds the top-level elements of a set. compareImports compares
+// the files they are in.
 type protoElements struct {
 	messages byName[protoreflect.MessageDescriptor]
 	enums    byName[protoreflect.EnumDescriptor]
