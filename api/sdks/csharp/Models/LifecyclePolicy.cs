@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ObjStore.SDK.Exceptions;
 
 namespace ObjStore.SDK.Models;
 
@@ -42,4 +43,23 @@ public class LifecyclePolicy
     /// </summary>
     [JsonPropertyName("destination_settings")]
     public Dictionary<string, string>? DestinationSettings { get; set; }
+
+    /// <summary>
+    /// Set by GetPoliciesAsync on a policy that does not state its rule in full, for example one
+    /// with a tag or size filter. Only the storage provider can apply it. AddPolicyAsync refuses
+    /// such a policy with a <see cref="ValidationException"/>.
+    /// </summary>
+    [JsonPropertyName("provider_only")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ProviderOnly { get; set; }
+
+    /// <summary>
+    /// Refuses a policy that only the storage provider can apply: the new rule would match more
+    /// objects.
+    /// </summary>
+    internal void ThrowIfProviderOnly()
+    {
+        if (ProviderOnly)
+            throw new ValidationException("only the storage provider can apply this lifecycle policy");
+    }
 }
