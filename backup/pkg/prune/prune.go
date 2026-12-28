@@ -24,7 +24,8 @@
 // A run also stops when the store holds no pack of a chunk that a kept snapshot
 // uses, with one index entry for the chunk or several: an older snapshot can be
 // the only one that still restores. It removes nothing then, and marks the
-// missing packs.
+// missing packs. A listing is no proof that a pack is there, so the run asks the
+// store for a pack of each such chunk before it replaces or removes anything.
 package prune
 
 import (
@@ -83,7 +84,7 @@ type Report struct {
 	Partial     int
 	UnusedBytes int64
 	// Missing lists the packs that the indexes name and the store does not
-	// list. The run marks them.
+	// list, or lists and does not hold. The run marks them.
 	Missing []seal.ID
 	// Dropped counts the index entries dropped because their pack has been
 	// missing for the grace period and no kept snapshot uses the chunk.
@@ -131,8 +132,10 @@ type run struct {
 	// latest time any of them gives it, which can only delay its removal.
 	marks []seal.ID
 	since map[seal.ID]time.Time
-	// stored are the packs listed.
+	// stored are the packs listed. asked holds what the store said of each pack
+	// that checkStored asked it for.
 	stored map[seal.ID]bool
+	asked  map[seal.ID]bool
 	// checked holds the packs read, by check.
 	checked map[seal.ID]checked
 	// indexes are the index objects read and their entries, without those
@@ -168,6 +171,7 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 		p: p, ctx: ctx, opts: opts, now: opts.Now,
 		since:   map[seal.ID]time.Time{},
 		stored:  map[seal.ID]bool{},
+		asked:   map[seal.ID]bool{},
 		checked: map[seal.ID]checked{},
 	}
 	if ru.now == nil {
@@ -286,22 +290,33 @@ func (ru *run) run(pol Policy) error {
 			ru.rep.Marked++
 		}
 	}
-	ru.account(live, livePacks, removed)
 
+	lost, err := ru.checkStored(live)
+	if err != nil {
+		return err
+	}
 	// A missing pack is marked also when a kept snapshot uses it, because a
 	// backup that needs it would fail. Its entries stay for the grace period:
 	// the pack can be one that a running backup has just written and the
 	// listing does not show yet.
 	for _, e := range ru.entries {
-		if !ru.stored[e.Pack] && !marked[e.Pack] {
+		if ru.missing(e.Pack) && !marked[e.Pack] {
 			marked[e.Pack] = true
 			ru.rep.Missing = append(ru.rep.Missing, e.Pack)
 		}
 	}
 	slices.SortFunc(ru.rep.Missing, func(a, b seal.ID) int { return bytes.Compare(a[:], b[:]) })
-	if err := ru.checkStored(live); err != nil {
-		return err
+	if len(lost) > 0 {
+		// The missing packs get their mark first, so that the next backup stores
+		// their chunks again.
+		if !ru.opts.DryRun {
+			if err := ru.markMissing(); err != nil {
+				return err
+			}
+		}
+		return newError("check copies", ru.packNames(lost), ErrNoGoodCopy, nil)
 	}
+	ru.account(live, livePacks, removed)
 	read := len(ru.entries)
 	ru.entries = slices.DeleteFunc(ru.entries, func(e repo.Entry) bool {
 		return !ru.stored[e.Pack] && !live[e.Chunk] && expired(e.Pack)
@@ -358,37 +373,29 @@ func (ru *run) readMarks() error {
 	return nil
 }
 
-// checkStored fails when the store holds no pack of a chunk in live. It asks the
-// store only for packs that the listing left out, and it opens none, so a dry run
-// makes the same check. The missing packs get their mark first, except in a dry
-// run, so that the next backup stores their chunks again.
-func (ru *run) checkStored(live map[seal.ID]bool) error {
+// checkStored asks the store for a pack of each chunk in live, because a listing
+// can name a pack that is gone and can leave out one that is there. It returns one
+// entry for each pack of the chunks of which the store holds no pack. It asks for
+// a pack once and opens none, so a dry run makes the same check.
+func (ru *run) checkStored(live map[seal.ID]bool) (lost []repo.Entry, err error) {
 	held := make(map[seal.ID]bool)
-	for _, e := range ru.entries {
-		if live[e.Chunk] && ru.stored[e.Pack] {
-			held[e.Chunk] = true
-		}
-	}
-	// exists holds what the store said of each pack it was asked for.
-	exists := make(map[seal.ID]bool)
-	for _, e := range ru.entries {
-		if !live[e.Chunk] || held[e.Chunk] {
-			continue
-		}
-		ok, asked := exists[e.Pack]
-		if !asked {
-			var err error
-			if ok, err = ru.p.st.Exists(ru.ctx, ru.p.r.Layout().Name(repo.KindPack, e.Pack)); err != nil {
-				return fromRepo("check pack", err)
+	// The packs listed come first: a pack left out of the listing is asked for
+	// only when it is the last hope of a chunk.
+	for _, listed := range []bool{true, false} {
+		for _, e := range ru.entries {
+			if !live[e.Chunk] || held[e.Chunk] || ru.stored[e.Pack] != listed {
+				continue
 			}
-			exists[e.Pack] = ok
-		}
-		if ok {
-			held[e.Chunk] = true
+			ok, asked := ru.asked[e.Pack]
+			if !asked {
+				if ok, err = ru.p.st.Exists(ru.ctx, ru.p.r.Layout().Name(repo.KindPack, e.Pack)); err != nil {
+					return nil, fromRepo("check pack", err)
+				}
+				ru.asked[e.Pack] = ok
+			}
+			held[e.Chunk] = ok
 		}
 	}
-	// lost has one entry for each missing pack of a chunk that no pack holds.
-	var lost []repo.Entry
 	seen := make(map[seal.ID]bool)
 	for _, e := range ru.entries {
 		if live[e.Chunk] && !held[e.Chunk] && !seen[e.Pack] {
@@ -396,15 +403,14 @@ func (ru *run) checkStored(live map[seal.ID]bool) error {
 			lost = append(lost, e)
 		}
 	}
-	if len(lost) == 0 {
-		return nil
-	}
-	if !ru.opts.DryRun {
-		if err := ru.markMissing(); err != nil {
-			return err
-		}
-	}
-	return newError("check copies", ru.packNames(lost), ErrNoGoodCopy, nil)
+	return lost, nil
+}
+
+// missing reports whether the listing left out the pack id or the store answered
+// that it does not hold it.
+func (ru *run) missing(id seal.ID) bool {
+	ok, asked := ru.asked[id]
+	return !ru.stored[id] || (asked && !ok)
 }
 
 // account adds the bytes the run removes and the bytes kept packs hold for
@@ -416,7 +422,7 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 	named := make(map[seal.ID]bool)
 	for _, e := range ru.entries {
 		k := key{e.Pack, e.Chunk}
-		if !ru.stored[e.Pack] || seen[k] {
+		if ru.missing(e.Pack) || seen[k] {
 			continue
 		}
 		seen[k] = true
@@ -735,7 +741,7 @@ func (ru *run) writeMark(marked map[seal.ID]bool) (seal.ID, error) {
 	return id, nil
 }
 
-// markMissing marks the packs that the store neither lists nor returns, for a run
+// markMissing marks the missing packs that the store does not return, for a run
 // that stops before it writes its mark. Without one the next backup would try to
 // reuse such a pack and fail, although the source still has its chunks. The mark
 // takes nothing away: the indexes stay, so a pack that a running backup has just
