@@ -138,6 +138,44 @@ func TestNoGoodCopyWithoutMark(t *testing.T) {
 	}
 }
 
+// TestExistsFailsAfterRead has a listed pack go as the run reads it, while the listing
+// leaves out the pack of the other copy. The run asks the store for that pack only
+// after the reads, and the store does not answer. The run returns that error and
+// changes nothing. Once the store answers, the next run marks the pack that is gone.
+func TestExistsFailsAfterRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	a := map[string][]byte{"a": content(5, 2<<10)}
+	fx := newFixture(t)
+	_, _, gone, other := fx.twoCopies(t, a["a"])
+	id := fx.backupOf(t, "h1", "h1", t0, a)
+	otherName := fx.r.Layout().Name(repo.KindPack, other[0])
+	fx.st.hide = map[string]bool{otherName: true}
+	fx.failGet(map[seal.ID]error{gone[0]: store.ErrNotFound})
+	get, exists := fx.st.fail, failOn("exists", otherName)
+	fx.st.fail = func(op, name string) error {
+		if err := get(op, name); err != nil {
+			return err
+		}
+		return exists(op, name)
+	}
+	before := contents(fx.mem)
+
+	opts := Options{Now: func() time.Time { return mark }}
+	_, err := fx.pr.Run(ctx, Policy{Last: 1}, opts)
+	if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "check pack" {
+		t.Fatalf("op %q, want the check of a pack", e.Op)
+	}
+	sameContents(t, before, contents(fx.mem))
+
+	fx.st.fail = get
+	fx.run(t, Policy{Last: 1}, mark)
+	if got, err := fx.r.Condemned(ctx); err != nil || !got[gone[0]] {
+		t.Fatalf("marked packs %v, %v; want %s", got, err, gone[0])
+	}
+	fx.restored(t, id, a)
+}
+
 func TestCorruptRepository(t *testing.T) {
 	ctx := context.Background()
 	opts := Options{Now: func() time.Time { return mark }}
