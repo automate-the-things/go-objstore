@@ -355,16 +355,19 @@ func TestRotate_RenameFailure(t *testing.T) {
 	// The file has to be open, or the rotation fails before the rename
 	require.NoError(t, cl.ensureFile())
 
-	// Make directory read-only to cause rename failure
-	err = os.Chmod(tmpDir, 0444)
-	require.NoError(t, err)
+	// The directory loses its permissions just before the rename, so the rename
+	// and the reopen fail, but not the search for a backup name.
 	defer os.Chmod(tmpDir, 0755)
+	setRename(t, func(oldPath, newPath string) error {
+		require.NoError(t, os.Chmod(tmpDir, 0444))
+		return os.Rename(oldPath, newPath)
+	})
 
 	// Try to rotate - should fail on rename
 	cl.mutex.Lock()
 	err = cl.rotate()
 	cl.mutex.Unlock()
-	require.ErrorContains(t, err, "rename")
+	require.ErrorIs(t, err, ErrChangeLogRenameReopen)
 
 	// The reopen also fails in the read-only directory, so no closed handle is
 	// left behind: cl.file is nil and the next operation lazily recovers once
@@ -766,15 +769,18 @@ func TestRotate_RenameFailure_Reopen(t *testing.T) {
 	require.NoError(t, err)
 	defer os.Remove(backupPath)
 
-	// Make directory read-only
-	err = os.Chmod(tmpDir, 0444)
-	require.NoError(t, err)
+	// The directory loses its permissions just before the rename, so the rename
+	// and the reopen fail, but not the search for a backup name.
 	defer os.Chmod(tmpDir, 0755)
+	setRename(t, func(oldPath, newPath string) error {
+		require.NoError(t, os.Chmod(tmpDir, 0444))
+		return os.Rename(oldPath, newPath)
+	})
 
 	cl.mutex.Lock()
 	err = cl.rotate()
 	cl.mutex.Unlock()
-	assert.Error(t, err)
+	require.ErrorIs(t, err, ErrChangeLogRenameReopen)
 
 	// Reopen also fails in the read-only directory; the handle is cleared and
 	// the changelog recovers lazily once permissions are restored.
