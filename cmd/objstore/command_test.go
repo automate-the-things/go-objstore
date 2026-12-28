@@ -207,9 +207,8 @@ const recordOutput = "go test -tags local -run TestCommandOutput ./cmd/objstore 
 
 // TestCommandOutput runs the commands that print data, each in its own process,
 // and compares the output in the default format, as JSON and as a table with
-// testdata/output. A replication fixture holds what the command prints, which
-// lacks the fields that its client drops. After an intended change, run recordOutput. Under
-// the freeze it records additions only.
+// testdata/output. After an intended change, run recordOutput. Under the freeze
+// it records additions only.
 // sortHealthFields sorts the rows of the health fields, which the command
 // prints in random order. Every other line keeps its place, and so does a row
 // that such a line separates from the others.
