@@ -16,8 +16,10 @@ package surface
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -41,8 +43,10 @@ var sdkReaders = map[string]func(fs.FS) []string{
 	"ruby":       rubyAPI,
 	"rust":       rustAPI,
 	"typescript": typescriptAPI,
-	"csharp":     csharpAPI,
+	sdkCSharp:    csharpAPI,
 }
+
+const sdkCSharp = "csharp"
 
 // SDKFile returns the path of an SDK's baseline from the repository root.
 func SDKFile(name string) string { return "api/surface/sdk-" + name + ".txt" }
@@ -53,6 +57,17 @@ func SDKGuard(root, name string) (Guard, error) {
 	lines, err := SDKAPI(os.DirFS(filepath.Join(root, sdkDir, name)), name)
 	if err != nil {
 		return Guard{}, err
+	}
+	if name == sdkCSharp {
+		// The build looks for these files in the directories above, too.
+		for dir := sdkDir; ; dir = path.Dir(dir) {
+			if err := csharpImported(os.DirFS(root), dir); err != nil {
+				return Guard{}, err
+			}
+			if dir == "." {
+				break
+			}
+		}
 	}
 	return LineGuard("public API of the "+name+" SDK", SDKFile(name), lines), nil
 }
@@ -2375,11 +2390,118 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 
 // C#.
 
+// csharpTests is the directory that the project takes out of the library, and
+// csharpTestFiles the pattern it does that with.
+const (
+	csharpTests     = "Tests"
+	csharpTestFiles = csharpTests + "/**"
+)
+
+// csharpProperties and csharpItems hold what a project can set without a change
+// of the files that it compiles. Any other property or item is refused.
+var (
+	csharpProperties = []string{
+		"AssemblyName", "Authors", "Company", "Copyright", "Description", "GenerateDocumentationFile", "ImplicitUsings",
+		"LangVersion", "Nullable", "PackageIcon", "PackageId", "PackageLicenseExpression", "PackageProjectUrl",
+		"PackageReadmeFile", "PackageReleaseNotes", "PackageTags", "Product", "RepositoryType", "RepositoryUrl",
+		"RootNamespace", "TargetFramework", "Version", "VersionPrefix", "VersionSuffix",
+	}
+	csharpItems = []string{"Content", "EmbeddedResource", "None", "PackageReference", "Protobuf"}
+)
+
+// csharpImported returns an error for a file in dir that the build reads
+// without a word about it in the project. It can change the compiled files.
+func csharpImported(fsys fs.FS, dir string) error {
+	for _, name := range []string{"Directory.Build.props", "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props"} {
+		file := path.Join(dir, name)
+		if _, err := fs.Stat(fsys, file); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s: %w: the build of the C# SDK imports it", file, errSDKSourceForm)
+		}
+	}
+	return nil
+}
+
+// csharpFiles returns the source files that the project compiles.
+func csharpFiles(fsys fs.FS) []string {
+	skip := []string{"bin", "obj", csharpTests}
+	if err := csharpImported(fsys, "."); err != nil {
+		panic(sdkFailure{err})
+	}
+	for i, project := range sdkFiles(fsys, ".", ".csproj", skip...) {
+		if i > 0 || path.Dir(project) != "." {
+			sdkFail(project, 0, "the SDK has another project than the one in its directory")
+		}
+		if _, err := fs.Stat(fsys, project+".user"); !errors.Is(err, fs.ErrNotExist) {
+			sdkFail(project+".user", 0, "the project imports it")
+		}
+		if !csharpProject(fsys, project) {
+			skip = skip[:2]
+		}
+	}
+	return slices.DeleteFunc(sdkFiles(fsys, ".", ".cs", skip...), func(file string) bool {
+		// The build leaves out each directory whose name starts with a dot.
+		return strings.HasPrefix(file, ".") && strings.Contains(file, "/") || strings.Contains(path.Dir(file), "/.")
+	})
+}
+
+// csharpProject refuses a project with a rule that can change the compiled
+// files, and reports whether the project leaves out the tests. That is the one
+// such rule that it knows.
+func csharpProject(fsys fs.FS, file string) bool {
+	tests := false
+	var open []string // the elements around the current one
+	var group xml.StartElement
+	for d := xml.NewDecoder(strings.NewReader(sdkRead(fsys, file))); ; {
+		token, err := d.Token()
+		line, _ := d.InputPos()
+		if errors.Is(err, io.EOF) {
+			return tests
+		}
+		if err != nil {
+			sdkFail(file, line, "%v", err)
+		}
+		if _, ok := token.(xml.EndElement); ok {
+			open = open[:len(open)-1]
+			continue
+		}
+		e, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		open = append(open, e.Name.Local)
+		known := true
+		switch len(open) {
+		case 1:
+			known = slices.ContainsFunc(e.Attr, func(a xml.Attr) bool { return a.Name.Local == "Sdk" && a.Value == "Microsoft.NET.Sdk" })
+		case 2:
+			group = e
+			known = e.Name.Local == "PropertyGroup" || e.Name.Local == "ItemGroup"
+		case 3:
+			switch {
+			case group.Name.Local == "PropertyGroup":
+				known = slices.Contains(csharpProperties, e.Name.Local)
+			case e.Name.Local == "Compile":
+				known = len(group.Attr) == 0 && len(e.Attr) == 1 && e.Attr[0].Name.Local == "Remove" && e.Attr[0].Value == csharpTestFiles
+				tests = true
+			default:
+				known = slices.Contains(csharpItems, e.Name.Local)
+			}
+		}
+		if !known {
+			var text strings.Builder
+			for _, a := range e.Attr {
+				fmt.Fprintf(&text, " %s=%q", a.Name.Local, a.Value)
+			}
+			sdkFail(file, line, "the guard cannot tell which files <%s%s> compiles", strings.Join(open, "/"), text.String())
+		}
+	}
+}
+
 // csharpAPI lists the public types of the library. An overload has the types
 // of its parameters in its symbol.
 func csharpAPI(fsys fs.FS) []string {
 	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}, open: map[string]string{}, closed: map[string]bool{}}
-	for _, file := range sdkFiles(fsys, ".", ".cs", "Tests", "bin", "obj") {
+	for _, file := range csharpFiles(fsys) {
 		c.namespace(newReader(fsys, file, csharp), "")
 	}
 	for name, kind := range c.implicit {
