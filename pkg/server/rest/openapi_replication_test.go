@@ -16,12 +16,14 @@ package rest
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin/binding"
 	"github.com/stretchr/testify/assert"
@@ -34,6 +36,7 @@ type openAPIProperty struct {
 	Description string `yaml:"description"`
 	MinLength   int    `yaml:"minLength"`
 	Minimum     int    `yaml:"minimum"`
+	Maximum     int64  `yaml:"maximum"`
 	Default     any    `yaml:"default"`
 	Example     any    `yaml:"example"`
 }
@@ -61,7 +64,12 @@ func openAPISchemaNamed(t *testing.T, name string) openAPISchema {
 
 func postReplicationPolicy(t *testing.T, body map[string]any) int {
 	t.Helper()
-	router, _ := setupTestRouter(t, NewMockStorageWithReplication())
+	return postReplicationPolicyTo(t, NewMockStorageWithReplication(), body)
+}
+
+func postReplicationPolicyTo(t *testing.T, storage *MockStorageWithReplication, body map[string]any) int {
+	t.Helper()
+	router, _ := setupTestRouter(t, storage)
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/replication/policies", bytes.NewReader(raw))
@@ -125,6 +133,24 @@ func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusBadRequest, postReplicationPolicy(t, body), "with an empty or zero %s", name)
 	}
+}
+
+// TestReplicationPolicySchema_IntervalMaximum holds the published maximum at
+// the last whole second a time.Duration can carry, and stores a policy with it.
+func TestReplicationPolicySchema_IntervalMaximum(t *testing.T) {
+	maximum := openAPISchemaNamed(t, "ReplicationPolicyRequest").Properties["check_interval_seconds"].Maximum
+	require.Equal(t, int64(math.MaxInt64/time.Second), maximum)
+
+	storage := NewMockStorageWithReplication()
+	require.Equal(t, http.StatusCreated, postReplicationPolicyTo(t, storage, map[string]any{
+		"id":                     "longest-interval",
+		"source_backend":         "local",
+		"destination_backend":    "s3",
+		"check_interval_seconds": maximum,
+	}))
+	stored := storage.replicationMgr.policies["longest-interval"].CheckInterval
+	assert.Equal(t, time.Duration(maximum)*time.Second, stored)
+	assert.Positive(t, stored)
 }
 
 // TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of
