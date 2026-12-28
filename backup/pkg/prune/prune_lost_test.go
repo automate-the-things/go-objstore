@@ -647,6 +647,78 @@ func (fx *fixture) follow(name string, data []byte, says answers) (settle func()
 // holds no good copy, and removes nothing then. Otherwise the kept snapshot restores
 // after the run and after the later ones, and the drops, the missing packs and the
 // unused bytes are those of the last answer about the pack.
+// TestConfirmingReadFindsPack checks what a run does when the store answers that it
+// holds no pack of a chunk in use, and a read then finds one.
+func TestConfirmingReadFindsPack(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		dry, damaged, otherDown bool
+		want                    error
+	}{
+		"good":                             {},
+		"good, other copy cannot be read":  {otherDown: true},
+		"damaged":                          {damaged: true, want: ErrNoGoodCopy},
+		"damaged, other copy not readable": {damaged: true, otherDown: true, want: errDown},
+		"dry run":                          {dry: true, want: ErrNoGoodCopy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			small := content(5, 2<<10)
+			a := map[string][]byte{"a": small}
+			fx := newFixture(t)
+			_, _, others, packs := fx.twoCopies(t, small)
+			kept := fx.backupOf(t, "h1", "h1", t0, a)
+			if tc.damaged {
+				fx.damage(t, packs)
+			}
+			packName := fx.r.Layout().Name(repo.KindPack, packs[0])
+			otherName := fx.r.Layout().Name(repo.KindPack, others[0])
+			fx.loseListed(t, map[seal.ID]bool{others[0]: true})
+			held := fx.lose(t, map[seal.ID]bool{packs[0]: true})
+			fx.st.stale = append(fx.st.stale, packName)
+			before := contents(fx.mem)
+			reads := 0
+			fx.st.fail = func(op, object string) error {
+				if op != "get" {
+					return nil
+				}
+				switch object {
+				case packName:
+					reads++
+					fx.mem.Replace(packName, held[packName])
+				case otherName:
+					reads++
+					if tc.otherDown {
+						return errDown
+					}
+				}
+				return nil
+			}
+
+			_, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{DryRun: tc.dry, Now: func() time.Time { return mark }})
+			fx.st.fail, fx.st.stale = nil, nil
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if got, err := fx.r.Condemned(ctx); err != nil || got[packs[0]] {
+					t.Fatalf("marked packs %v, %v; want none of the pack that was read", got, err)
+				}
+				fx.restored(t, kept, a)
+				fx.pruneAll(t, func() { fx.restored(t, kept, a) })
+				return
+			}
+			assertPruneError(t, err, ErrNoGoodCopy, tc.want)
+			if tc.dry && (reads != 0 || !maps.Equal(contents(fx.mem), before)) {
+				t.Fatalf("a dry run read a pack %d times or changed the store", reads)
+			}
+			fx.mem.Delete(packName)
+			fx.onlyMarksAdded(t, before)
+		})
+	}
+}
+
 func TestOrdersOfAnswers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -730,8 +802,8 @@ func TestOrdersOfAnswers(t *testing.T) {
 					rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return sweep }})
 					held, read := settle()
 					fx.st.fail, fx.st.hide, fx.st.stale = nil, nil, nil
-					// The run stops without a read when the store says that it holds neither pack.
-					if (state == gone && !says.before) || (!held && (state == gone || state == damaged)) {
+					// The run stops only when the read of the pack does not find it either.
+					if !held && (state == gone || state == damaged) {
 						assertPruneError(t, err, ErrNoGoodCopy)
 						fx.mem.Delete(packName)
 						fx.onlyMarksAdded(t, before)
