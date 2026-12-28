@@ -377,6 +377,7 @@ func (s *Syncer) Close() error {
 // or deleted, and the errors of the result name it. The next sync applies it again
 // if it is still in the change log. If the log was rotated in the meantime, the
 // change is in a backup, where no sync looks for it, and is not applied again.
+// A delete of an object that the destination does not have counts as applied.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -416,9 +417,12 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			}
 
 		case operationDelete:
-			// Delete from destination
+			// Delete from destination. An object that is not there needs no
+			// delete: an earlier sync can have deleted it without marking the
+			// change as processed.
 			err = s.dest.DeleteWithContext(ctx, change.Key)
-			if err != nil {
+			absent := errors.Is(err, common.ErrKeyNotFound)
+			if err != nil && !absent {
 				result.Failed++
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 				s.logger.Error(ctx, "Object delete failed",
@@ -427,9 +431,11 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 					adapters.Field{Key: fieldError, Value: err.Error()})
 			} else {
 				result.Deleted++
-				// Audit log
-				_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
-					"", "", "", change.Key, "", "", 0, "success", nil)
+				if !absent {
+					// Audit log
+					_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
+						"", "", "", change.Key, "", "", 0, "success", nil)
+				}
 
 				s.settle(ctx, result, change, acknowledge)
 			}

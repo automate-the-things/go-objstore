@@ -16,8 +16,10 @@ package surface
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -41,8 +43,10 @@ var sdkReaders = map[string]func(fs.FS) []string{
 	"ruby":       rubyAPI,
 	"rust":       rustAPI,
 	"typescript": typescriptAPI,
-	"csharp":     csharpAPI,
+	sdkCSharp:    csharpAPI,
 }
+
+const sdkCSharp = "csharp"
 
 // SDKFile returns the path of an SDK's baseline from the repository root.
 func SDKFile(name string) string { return "api/surface/sdk-" + name + ".txt" }
@@ -53,6 +57,17 @@ func SDKGuard(root, name string) (Guard, error) {
 	lines, err := SDKAPI(os.DirFS(filepath.Join(root, sdkDir, name)), name)
 	if err != nil {
 		return Guard{}, err
+	}
+	if name == sdkCSharp {
+		// The build looks for these files in the directories above, too.
+		for dir := sdkDir; ; dir = path.Dir(dir) {
+			if err := csharpImported(os.DirFS(root), dir); err != nil {
+				return Guard{}, err
+			}
+			if dir == "." {
+				break
+			}
+		}
 	}
 	return LineGuard("public API of the "+name+" SDK", SDKFile(name), lines), nil
 }
@@ -496,6 +511,11 @@ func (r *sdkReader) fail(what string) {
 	sdkFail(r.file, line, "unknown form of %s at %q", what, r.peek())
 }
 
+// refuse fails as fail does, and gives the whole text of r.
+func (r *sdkReader) refuse(what string) {
+	sdkFail(r.file, r.tokens[0].line, "unknown form of %s: %s", what, typeText(r.tokens))
+}
+
 func (r *sdkReader) accept(text string) bool {
 	if r.done() || r.tokens[0].quoted || r.peek() != text {
 		return false
@@ -655,6 +675,26 @@ const (
 
 // pythonTypeCall matches a call that makes a class, whose names are values.
 var pythonTypeCall = regexp.MustCompile(`^([\w.]+\.)?(namedtuple|NamedTuple|TypedDict|Enum|type|make_dataclass|create_model)\(`)
+
+// pythonLimitedType matches a value that is a type with constraints. A field
+// shows only the name of such a type. The other form is a call of Field under
+// the name of its module, whose arguments nothing would read.
+var pythonLimitedType = regexp.MustCompile(`^([\w.]+\.)?(Annotated\[|con(bytes|date|decimal|float|frozenset|int|list|set|str)\()|^[\w.]+\.Field\(`)
+
+// pythonFieldAlias matches an import that gives Field another name.
+var pythonFieldAlias = regexp.MustCompile(`^from .*\bField as `)
+
+// pythonInert holds the arguments of Field that change neither what a model
+// accepts nor what it holds.
+var pythonInert = []string{"deprecated", "description", "examples", "json_schema_extra", "title"}
+
+// pythonModelConfig is the name that holds the configuration of a model.
+const pythonModelConfig = "model_config"
+
+type pythonDecorator struct {
+	name      string
+	arguments *sdkReader
+}
 
 type pythonReader struct {
 	file  string
@@ -830,7 +870,7 @@ func (p *pythonReader) skipBody(indent int) {
 }
 
 func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
-	var decorators []string
+	var decorators []pythonDecorator
 	for len(p.lines) > 0 {
 		l := p.lines[0]
 		switch col := l.tokens[0].col; {
@@ -842,14 +882,19 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 		p.lines = p.lines[1:]
 		declares := scope != pythonBranch
 		switch first := l.peek(); {
+		case pythonFieldAlias.MatchString(typeText(l.tokens)):
+			l.fail("an import of Field")
 		case l.tokens[0].quoted, first == "import", first == "from", first == "pass", first == "...":
 		case first == "@" && declares:
 			l.next()
-			decorators = append(decorators, typeText(l.until(false, "(")))
+			decorators = append(decorators, pythonDecorator{typeText(l.until(false, "(")), l})
 			continue
 		case first == keywordClass && declares:
 			if decorators != nil {
 				l.fail("a decorated class")
+			}
+			if scope == pythonClass && len(l.tokens) > 1 && l.tokens[1].text == "Config" {
+				l.fail("a model configuration")
 			}
 			p.class(prefix, indent, l)
 		case (first == "def" || first == keywordAsync) && declares:
@@ -874,6 +919,9 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 	var bases []string
 	if l.peek() == "(" {
 		for _, base := range l.split(l.group("a class"), ",") {
+			if len(base.tokens) > 1 && base.tokens[1].text == "=" && base.peek() != "metaclass" {
+				base.fail("a class") // it configures a model
+			}
 			bases = append(bases, typeText(base.tokens))
 		}
 	}
@@ -908,7 +956,7 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 	p.block(prefix+name+".", p.lines[0].tokens[0].col, scope)
 }
 
-func (p *pythonReader) function(prefix string, indent int, scope pythonScope, decorators []string, l *sdkReader) {
+func (p *pythonReader) function(prefix string, indent int, scope pythonScope, decorators []pythonDecorator, l *sdkReader) {
 	kind := "function"
 	if scope != pythonModule {
 		kind = "method"
@@ -918,8 +966,11 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 	l.expect("def", "a function")
 	name := l.name("a function")
 	for _, decorator := range decorators {
-		switch decorator {
-		case "retry", "model_validator", "field_validator": // they keep the parameters
+		switch decorator.name {
+		case "retry": // it keeps the parameters
+		case "model_validator", "field_validator": // a model with it can refuse more values
+			p.known("a validator", decorator.arguments)
+			p.add("%s%s required-validator %s %s", prefix, decorator.name, name, pythonValue(decorator.arguments.tokens))
 		case "property":
 			kind = "property"
 		case "staticmethod":
@@ -929,7 +980,7 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 		case name + ".setter":
 			kind = "setter"
 		default:
-			sdkFail(p.file, l.tokens[0].line, "unknown decorator %q", decorator)
+			sdkFail(p.file, l.tokens[0].line, "unknown decorator %q", decorator.name)
 		}
 	}
 	if async {
@@ -1007,12 +1058,19 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 
 // defaultOf adds the line of the default that value holds. It says what a
 // caller gets that leaves the parameter or field out, so a changed default is
-// incompatible. A name can stand for another value without a change here, so
-// only the members of a class or module and the results of a call are read.
+// incompatible.
 func (p *pythonReader) defaultOf(symbol string, value *sdkReader) {
 	if value.done() {
 		return
 	}
+	p.known("a default", value)
+	p.add("%s default %s", symbol, pythonValue(value.tokens))
+}
+
+// known refuses a value that holds a plain name, which can stand for another
+// value without a change here. Only the members of a class or module and the
+// results of a call are read.
+func (p *pythonReader) known(what string, value *sdkReader) {
 	text := func(i int) string {
 		if i < 0 || i >= len(value.tokens) || value.tokens[i].quoted {
 			return ""
@@ -1024,10 +1082,9 @@ func (p *pythonReader) defaultOf(symbol string, value *sdkReader) {
 		prefix := i+1 < len(value.tokens) && value.tokens[i+1].quoted // of a string
 		if (first == '_' || unicode.IsLetter(first)) && !prefix && !slices.Contains([]string{"None", "True", "False"}, text(i)) &&
 			text(i-1) != "." && !slices.Contains([]string{".", "(", "="}, text(i+1)) {
-			value.fail("a default")
+			value.fail(what)
 		}
 	}
-	p.add("%s default %s", symbol, pythonValue(value.tokens))
 }
 
 // pythonValue writes a value in one way, whatever its line breaks, spaces and
@@ -1146,14 +1203,19 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	if !pythonPrivate(name) && pythonTypeCall.MatchString(value) {
 		l.fail("a type")
 	}
+	if pythonLimitedType.MatchString(value) {
+		l.fail("a type with constraints")
+	}
+	var constraints []string
 	if l.accept("Field") {
 		arguments := l.split(l.group("a field"), ",")
+		l.end("a field")
 		required = true
 		given = l.inside(nil)
 		for i, argument := range arguments {
 			keyword := len(argument.tokens) > 1 && argument.tokens[1].text == "="
 			switch {
-			case keyword && strings.HasSuffix(argument.peek(), "alias"):
+			case strings.HasPrefix(argument.peek(), "*"), keyword && strings.HasSuffix(argument.peek(), "alias"):
 				argument.fail("a field")
 			case keyword && argument.peek() == "default_factory":
 				required = false
@@ -1164,6 +1226,12 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 			case i == 0 && !keyword:
 				given = argument
 				required = pythonNoDefault(given.tokens)
+			case !keyword:
+				argument.fail("a field")
+			case !slices.Contains(pythonInert, argument.peek()):
+				limit := l.inside(argument.tokens[2:])
+				p.known("a constraint", limit)
+				constraints = append(constraints, argument.peek()+" required-constraint "+pythonValue(limit.tokens))
 			}
 		}
 	}
@@ -1171,7 +1239,14 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	case pythonPrivate(name):
 	case scope == pythonEnum:
 		p.add("%s%s value %s", prefix, name, value)
+	case scope == pythonClass && name == pythonModelConfig:
+		p.known("a model configuration", given)
+		p.add("%s%s constant", prefix, name)
+		p.add("%s%s required-configuration %s", prefix, name, pythonValue(given.tokens))
 	case scope == pythonClass && annotated:
+		for _, constraint := range constraints {
+			p.add("%s%s.%s", prefix, name, constraint)
+		}
 		p.add("%s%s %s %s", prefix, name, requiredIf(required, "field"), fieldType)
 		switch {
 		case factory != "":
@@ -1434,10 +1509,44 @@ func rubyParameters(file string, line int, symbol, text string) []string {
 
 // Rust.
 
+const (
+	rustManifest = "Cargo.toml"
+	rustEntry    = "src/lib.rs"
+)
+
+// rustGenerated is the body of a module that build.rs generates from the gRPC
+// contract. Any other file could declare what the baseline does not list.
+const rustGenerated = `include!("proto/objstore.v1.rs");`
+
+// checkRustEntry refuses a Cargo.toml that builds the library from another
+// file than src/lib.rs. Without a path, Cargo takes that file.
+func checkRustEntry(fsys fs.FS) {
+	if _, err := fs.Stat(fsys, rustManifest); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	table := ""
+	for i, line := range strings.Split(sdkRead(fsys, rustManifest), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		line = strings.NewReplacer(" ", "", "\t", "", "\r", "", `"`, "", "'", "").Replace(line)
+		if strings.HasPrefix(line, "[") {
+			table = strings.Trim(line, "[]")
+			continue
+		}
+		key, value, _ := strings.Cut(line, "=")
+		if table != "" {
+			key = table + "." + key
+		}
+		if key == "lib" || key == "lib.path" && value != rustEntry {
+			sdkFail(rustManifest, i+1, "the library is not built from %s: %s", rustEntry, line)
+		}
+	}
+}
+
 // rustAPI lists the public modules of the crate, from src/lib.rs on.
 func rustAPI(fsys fs.FS) []string {
+	checkRustEntry(fsys)
 	c := &rustCrate{fsys: fsys, types: map[string][]string{}}
-	c.items(newReader(fsys, "src/lib.rs", rust), "")
+	c.items(newReader(fsys, rustEntry, rust), "")
 	// An impl block can be in another module than its type.
 	for _, m := range c.members {
 		switch symbols := c.types[m.owner]; {
@@ -1475,6 +1584,9 @@ type rustAttributes struct {
 	// asyncTrait holds the attribute async_trait as it is written. It decides
 	// whether the futures of the trait are Send.
 	asyncTrait string
+	// path is at the attribute #[path], which gives a module another file. It
+	// is nil without one.
+	path *sdkReader
 }
 
 // rustInert holds the attributes that a condition can add, because they change
@@ -1498,6 +1610,13 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			continue
 		}
 		switch in.peek() {
+		case "r": // r#path is another way to write path
+			in.refuse("an attribute")
+		case "path":
+			if inner { // for the modules in this one
+				in.refuse("a module file")
+			}
+			a.path = in
 		case "cfg_attr":
 			in.next()
 			for i, conditional := range in.split(in.group("a condition"), ",") {
@@ -1560,6 +1679,9 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 			c.simple(r, prefix, item, public)
 		case "mod":
 			r.next()
+			if a.path != nil && !a.test {
+				a.path.refuse("a module file")
+			}
 			c.module(r, prefix, public, a.test)
 		case keywordStruct, keywordEnum, "trait":
 			r.next()
@@ -1655,7 +1777,10 @@ func (c *rustCrate) module(r *sdkReader, prefix string, public, test bool) {
 	in := r.inside(r.group("a module"))
 	switch {
 	case !public:
-	case in.peek() == "include": // generated from the gRPC contract
+	case in.peek() == "include":
+		if typeText(in.tokens) != rustGenerated {
+			in.refuse("a generated module")
+		}
 		c.add(symbol, "generated-module", "")
 	default:
 		c.add(symbol, "module", "")
@@ -1895,6 +2020,9 @@ func typescriptAPI(fsys fs.FS) []string {
 			if l.kind == kindValueExport {
 				continue
 			}
+			if l.kind == kindConstant && l.detail == "" {
+				sdkFail(index, 0, "the constant %s has no type", name)
+			}
 			if strings.HasSuffix(l.kind, keywordClass) || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
 					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
@@ -1906,14 +2034,54 @@ func typescriptAPI(fsys fs.FS) []string {
 		}
 	}
 	for entry, file := range entries {
-		for name, lines := range p.module(file) {
+		offered := p.module(file)
+		for name, lines := range offered {
 			if slices.Contains(lines, typescriptValue) {
 				out = append(out, sdkLine{"", kindValueExport, entry}.at(name))
 			}
 		}
+		if file != index {
+			typescriptImplements(entry, file, exports, offered)
+		}
 	}
 	return out
 }
+
+// typescriptImplements refuses an entry point whose code lacks a part of what
+// the types declare. The compiler reads only the types, so a caller would find
+// out when the program runs. A name that the entry point does not offer has no
+// line for it in the baseline.
+func typescriptImplements(entry, file string, declared, offered map[string][]sdkLine) {
+	at := func(name string, lines []sdkLine) []string {
+		var out []string
+		for _, l := range typesOnly(lines) {
+			out = append(out, l.at(name))
+		}
+		return out
+	}
+	for name, lines := range declared {
+		isClass := func(l sdkLine) bool { return strings.HasSuffix(l.kind, keywordClass) }
+		if offered[name] == nil || !slices.Contains(lines, typescriptValue) && !slices.ContainsFunc(lines, isClass) {
+			continue
+		}
+		if diff := CompareLines(at(name, lines), at(name, offered[name])); diff.Incompatible() {
+			sdkFail(file, 0, "the entry point %s offers another %s than the types declare:\n%s", entry, name, diff)
+		}
+		for _, l := range offered[name] {
+			for _, base := range typescriptBase.FindAllStringSubmatch(l.detail, -1) {
+				if isClass(l) && offered[base[1]] == nil && base[1] != "Error" {
+					sdkFail(file, 0, "%s has the base %s, which the entry point %s does not export", name, base[1], entry)
+				}
+			}
+		}
+	}
+}
+
+// typescriptBase matches the base of a class, and the bound of a type parameter.
+var typescriptBase = regexp.MustCompile(`\bextends ([\w$]+)`)
+
+// kindConstant is the kind of a constant. Its detail is its type.
+const kindConstant = "constant"
 
 // kindValueExport is the kind of a name that code can use as a value, and not
 // only as a type. Its detail is the entry point that offers it.
@@ -2198,7 +2366,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		if in.accept(":") {
 			typ = typeText(in.until(true, "="))
 		}
-		lines = append(lines, sdkLine{"", "constant", typ})
+		lines = append(lines, sdkLine{"", kindConstant, typ})
 	case keywordType:
 		name = r.name("a type")
 		lines = append(lines, sdkLine{"", kind, typeText(r.statement())})
@@ -2218,12 +2386,7 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
-	prefix := ""
-	for _, m := range []string{keywordProtected, keywordStatic, keywordAbstract, keywordReadonly} {
-		if modifiers[m] {
-			prefix += m + "-"
-		}
-	}
+	prefix := typescriptPrefix(modifiers)
 	private := modifiers[keywordPrivate] || r.accept("#")
 	var lines []sdkLine
 	if inInterface && r.peek() == "[" {
@@ -2270,6 +2433,18 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	return lines
 }
 
+// typescriptPrefix returns the modifiers that a caller or a subclass depends
+// on, as the start of the kind of a member.
+func typescriptPrefix(modifiers map[string]bool) string {
+	prefix := ""
+	for _, m := range []string{keywordProtected, keywordStatic, keywordAbstract, keywordReadonly} {
+		if modifiers[m] {
+			prefix += m + "-"
+		}
+	}
+	return prefix
+}
+
 func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []sdkLine {
 	generics := ""
 	if r.peek() == "<" {
@@ -2287,22 +2462,19 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 	}
 	lines := []sdkLine{{suffix, kind, strings.TrimSpace(generics + " " + result)}}
 	for i, param := range parameters {
-		property := false
-		for constructor && slices.Contains([]string{keywordPublic, keywordReadonly, keywordPrivate, keywordProtected}, param.peek()) {
-			property = property || param.peek() == keywordPublic || param.peek() == keywordReadonly
-			if m := param.next(); m == keywordPrivate || m == keywordProtected {
-				property = false
-				param.accept(keywordReadonly)
-			}
+		// A modifier makes the parameter of a constructor a field as well.
+		modifiers := map[string]bool{}
+		for constructor && slices.Contains([]string{keywordPublic, keywordReadonly, keywordPrivate, keywordProtected, "override"}, param.peek()) {
+			modifiers[param.next()] = true
 		}
 		rest := param.accept("...")
 		name := param.name("a parameter")
-		optional := param.accept("?") || rest
+		undefined := param.accept("?")
 		typ := ""
 		if param.accept(":") {
 			typ = typeText(param.until(true, "="))
 		}
-		optional = param.accept("=") || optional
+		optional := param.accept("=") || undefined || rest
 		if !optional {
 			param.end("a parameter")
 		}
@@ -2311,8 +2483,11 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 			detail = "..." + detail
 		}
 		lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), requiredIf(!optional, "parameter"), detail})
-		if property {
-			lines = append(lines, sdkLine{"." + name, "field", typ})
+		if len(modifiers) > 0 && !modifiers[keywordPrivate] {
+			if undefined {
+				typ = strings.TrimSpace("optional " + typ)
+			}
+			lines = append(lines, sdkLine{"." + name, typescriptPrefix(modifiers) + "field", typ})
 		}
 	}
 	return lines
@@ -2320,11 +2495,118 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 
 // C#.
 
+// csharpTests is the directory that the project takes out of the library, and
+// csharpTestFiles the pattern it does that with.
+const (
+	csharpTests     = "Tests"
+	csharpTestFiles = csharpTests + "/**"
+)
+
+// csharpProperties and csharpItems hold what a project can set without a change
+// of the files that it compiles. Any other property or item is refused.
+var (
+	csharpProperties = []string{
+		"AssemblyName", "Authors", "Company", "Copyright", "Description", "GenerateDocumentationFile", "ImplicitUsings",
+		"LangVersion", "Nullable", "PackageIcon", "PackageId", "PackageLicenseExpression", "PackageProjectUrl",
+		"PackageReadmeFile", "PackageReleaseNotes", "PackageTags", "Product", "RepositoryType", "RepositoryUrl",
+		"RootNamespace", "TargetFramework", "Version", "VersionPrefix", "VersionSuffix",
+	}
+	csharpItems = []string{"Content", "EmbeddedResource", "None", "PackageReference", "Protobuf"}
+)
+
+// csharpImported returns an error for a file in dir that the build reads
+// without a word about it in the project. It can change the compiled files.
+func csharpImported(fsys fs.FS, dir string) error {
+	for _, name := range []string{"Directory.Build.props", "Directory.Build.targets", "Directory.Build.rsp", "Directory.Packages.props"} {
+		file := path.Join(dir, name)
+		if _, err := fs.Stat(fsys, file); !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s: %w: the build of the C# SDK imports it", file, errSDKSourceForm)
+		}
+	}
+	return nil
+}
+
+// csharpFiles returns the source files that the project compiles.
+func csharpFiles(fsys fs.FS) []string {
+	skip := []string{"bin", "obj", csharpTests}
+	if err := csharpImported(fsys, "."); err != nil {
+		panic(sdkFailure{err})
+	}
+	for i, project := range sdkFiles(fsys, ".", ".csproj", skip...) {
+		if i > 0 || path.Dir(project) != "." {
+			sdkFail(project, 0, "the SDK has another project than the one in its directory")
+		}
+		if _, err := fs.Stat(fsys, project+".user"); !errors.Is(err, fs.ErrNotExist) {
+			sdkFail(project+".user", 0, "the project imports it")
+		}
+		if !csharpProject(fsys, project) {
+			skip = skip[:2]
+		}
+	}
+	return slices.DeleteFunc(sdkFiles(fsys, ".", ".cs", skip...), func(file string) bool {
+		// The build leaves out each directory whose name starts with a dot.
+		return strings.HasPrefix(file, ".") && strings.Contains(file, "/") || strings.Contains(path.Dir(file), "/.")
+	})
+}
+
+// csharpProject refuses a project with a rule that can change the compiled
+// files, and reports whether the project leaves out the tests. That is the one
+// such rule that it knows.
+func csharpProject(fsys fs.FS, file string) bool {
+	tests := false
+	var open []string // the elements around the current one
+	var group xml.StartElement
+	for d := xml.NewDecoder(strings.NewReader(sdkRead(fsys, file))); ; {
+		token, err := d.Token()
+		line, _ := d.InputPos()
+		if errors.Is(err, io.EOF) {
+			return tests
+		}
+		if err != nil {
+			sdkFail(file, line, "%v", err)
+		}
+		if _, ok := token.(xml.EndElement); ok {
+			open = open[:len(open)-1]
+			continue
+		}
+		e, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		open = append(open, e.Name.Local)
+		known := true
+		switch len(open) {
+		case 1:
+			known = slices.ContainsFunc(e.Attr, func(a xml.Attr) bool { return a.Name.Local == "Sdk" && a.Value == "Microsoft.NET.Sdk" })
+		case 2:
+			group = e
+			known = e.Name.Local == "PropertyGroup" || e.Name.Local == "ItemGroup"
+		case 3:
+			switch {
+			case group.Name.Local == "PropertyGroup":
+				known = slices.Contains(csharpProperties, e.Name.Local)
+			case e.Name.Local == "Compile":
+				known = len(group.Attr) == 0 && len(e.Attr) == 1 && e.Attr[0].Name.Local == "Remove" && e.Attr[0].Value == csharpTestFiles
+				tests = true
+			default:
+				known = slices.Contains(csharpItems, e.Name.Local)
+			}
+		}
+		if !known {
+			var text strings.Builder
+			for _, a := range e.Attr {
+				fmt.Fprintf(&text, " %s=%q", a.Name.Local, a.Value)
+			}
+			sdkFail(file, line, "the guard cannot tell which files <%s%s> compiles", strings.Join(open, "/"), text.String())
+		}
+	}
+}
+
 // csharpAPI lists the public types of the library. An overload has the types
 // of its parameters in its symbol.
 func csharpAPI(fsys fs.FS) []string {
 	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}, open: map[string]string{}, closed: map[string]bool{}}
-	for _, file := range sdkFiles(fsys, ".", ".cs", "Tests", "bin", "obj") {
+	for _, file := range csharpFiles(fsys) {
 		c.namespace(newReader(fsys, file, csharp), "")
 	}
 	for name, kind := range c.implicit {

@@ -117,6 +117,10 @@ func TestSDKChanges(t *testing.T) {
 			"    key: str = Field(...", "    key: int = Field(...", "models.ObjectInfo.key required-field str",
 		},
 		{
+			"python", "added constraint of a field", "objstore/models.py",
+			"    key: str = Field(...", "    key: str = Field(..., min_length=10", "models.ObjectInfo.key.min_length required-constraint 10",
+		},
+		{
 			"python", "changed type of an optional field", "objstore/models.py",
 			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field Dict[str, str]",
 		},
@@ -346,7 +350,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -435,6 +439,21 @@ func TestPythonTypes(t *testing.T) {
 		{"factory for a default", "class A:\n    a: B = Field(None)", "class A:\n    a: B = Field(default_factory=dict)", refused},
 		{"other ways to write a default", "class A:\n    a: int = 1", "class A:\n    a: int = Field(default=1, description='x')", same},
 		{"required field with a default", "class A:\n    a: int = Field(...)", "class A:\n    a: int = Field(b'x')", addition},
+		{"added constraint", "class A:\n    a: str = Field(...)", "class A:\n    a: str = Field(..., min_length=10)", refused},
+		{"added constraint after a default", "class A:\n    a: int = Field(1)", "class A:\n    a: int = Field(1, ge=0)", refused},
+		{"added constraint to a plain field", "class A:\n    a: str", "class A:\n    a: str = Field(pattern='x')", refused},
+		{"changed constraint", "class A:\n    a: int = Field(ge=0)", "class A:\n    a: int = Field(ge=1)", refused},
+		{"other ways to write a constraint", "class A:\n    a: str = Field(..., pattern='x', max_length=3)", "class A:\n    a: str = Field(max_length = 3, pattern=\"x\")", same},
+		{"arguments that refuse nothing", "class A:\n    a: str = Field(...)", "class A:\n    a: str = Field(..., title='x', description='y', examples=['z'])", same},
+		{"added field with a constraint", "class A:\n    b: int", "class A:\n    b: int\n    a: int = Field(1, ge=0)", addition},
+		{"constraint of a private field", "class A:\n    b: int\n    _a: int = Field(1)", "class A:\n    b: int\n    _a: int = Field(1, ge=0)", same},
+		{"added configuration", "class A:\n    a: int", "class A:\n    model_config = ConfigDict(extra='forbid')\n    a: int", refused},
+		{"changed configuration", "class A:\n    model_config = ConfigDict(title='x')", "class A:\n    model_config = ConfigDict(title='x', strict=True)", refused},
+		{"changed configuration with a type", "class A:\n    model_config: ClassVar[ConfigDict] = {'extra': 'ignore'}", "class A:\n    model_config: ClassVar[ConfigDict] = {'extra': 'forbid'}", refused},
+		{"added validator", "class A:\n    a: int", "class A:\n    a: int\n    @field_validator('a')\n    @classmethod\n    def _check(cls, v): pass", refused},
+		{"second validator", "class A:\n    a: int\n    @model_validator(mode='after')\n    def _b(self): pass", "class A:\n    a: int\n    @model_validator(mode='after')\n    def _b(self): pass\n    @model_validator(mode='after')\n    def _c(self): pass", refused},
+		{"validator of another field", "class A:\n    @field_validator('a')\n    def f(cls, v): pass", "class A:\n    @field_validator('b')\n    def f(cls, v): pass", refused},
+		{"added model with a validator", "class A:\n    a: int", "class A:\n    a: int\nclass B:\n    model_config = ConfigDict(strict=True)\n    @model_validator(mode='after')\n    def _b(self): pass", addition},
 		{"default of a private field", "class A:\n    b: int\n    _a: int = 1", "class A:\n    b: int\n    _a: int = 2", same},
 		{"added annotations", "def f(a, *b, c=1, **d): pass", "def f(a: int, *b: int, c: int=1, **d: int) -> int: pass", addition},
 	} {
@@ -777,8 +796,6 @@ func TestTypeScriptImportedExports(t *testing.T) {
 	}
 }
 
-// TestSDKUnreadable gives each reader forms that it must refuse, because a
-// public name could be in them.
 // TestTypeScriptEntryPoints changes only the package.json of the SDK.
 func TestTypeScriptEntryPoints(t *testing.T) {
 	const (
@@ -845,6 +862,80 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 	}
 }
 
+// TestTypeScriptParameterProperties changes the parameter of a constructor that
+// is a field as well.
+func TestTypeScriptParameterProperties(t *testing.T) {
+	for _, tc := range []struct{ name, old, current, refused string }{
+		{"readonly", "public a: string", "public readonly a: string", "A.a field string"},
+		{"readonly protected", "protected a: string", "protected readonly a: string", "A.a protected-field string"},
+		{"protected", "public a: string", "protected a: string", "A.a field string"},
+		{"private after protected", "protected a: string", "private a: string", "A.a protected-field string"},
+		{"no field", "readonly a: string", "a: string", "A.a readonly-field string"},
+		{"field without a value", "public a: string", "public a?: string", "A.a field string"},
+		{"field with a default", "public a: string", "public a: string = 'x'", ""},
+		{"public by default", "readonly a: string", "public override readonly a: string", ""},
+		{"readonly private", "private a: string", "private readonly a: string", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(parameter string) []string {
+				lines, err := typescriptLines("export class A { constructor("+parameter+") {} }\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			diff := CompareLines(read(tc.old), read(tc.current))
+			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
+				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
+			}
+		})
+	}
+}
+
+// TestTypeScriptRuntimeClasses gives the entry point import a module of its
+// own. The types and the entry point require stay with src/index.ts.
+func TestTypeScriptRuntimeClasses(t *testing.T) {
+	const (
+		class = "export class A { go(x?: string): void {} }\n"
+		based = "export class B { go(): void {} }\nexport class A extends B {}\n"
+	)
+	for _, tc := range []struct{ name, types, module, want string }{
+		{"same class", class, class, ""},
+		{"more members", class, "export class A { go(x?: string, y?: string): void {} stop(): void {} }\n", ""},
+		{"other interface", class + "export interface I { a: string }\n", class + "export interface I { b: string }\n", ""},
+		{"removed method", class, "export class A {}\n", "A.go method"},
+		{"private method", class, "export class A { private go(x?: string): void {} }\n", "A.go method"},
+		{"method with another parameter", class, "export class A { go(x?: number): void {} }\n", "A.go.1 parameter x: string"},
+		{"method with one more required parameter", class, "export class A { go(x?: string, y: string): void {} }\n", "A.go.2 required-parameter y"},
+		{"removed method behind an export list", class, "class C {}\nexport { C as A };\n", "A.go method"},
+		{"function for a class", class, "export function A(): void {}\n", "A class"},
+		{"removed value of an enum", "export enum E { X = 'x', Y = 'y' }\n", "export enum E { X = 'x' }\n", "E.Y value"},
+		{"function with another parameter", "export function f(x: string): void {}\n", "export function f(x: number): void {}\n", "f.1 required-parameter x: string"},
+		{"removed method of the base", based, "export class B {}\nexport class A extends B {}\n", "B.go method"},
+		{"base that is not exported", based, "class B {}\nexport class A extends B {}\n", "A has the base B"},
+		{"base exported as a type", based, "class B {}\nexport class A extends B {}\nexport type { B };\n", "B.go method"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := SDKAPI(fstest.MapFS{
+				typescriptManifest:     {Data: []byte(strings.ReplaceAll(typescriptPublished, "dist/esm/index.js", "dist/esm/module.js"))},
+				sdkEntry["typescript"]: {Data: []byte(tc.types)},
+				"src/module.ts":        {Data: []byte(tc.module)},
+			}, "typescript")
+			if tc.want == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, "src/module.ts")
+			wantErr(t, err, tc.want)
+		})
+	}
+}
+
+// TestSDKUnreadable gives each reader forms that it must refuse, because a
+// public name could be in them.
 func TestSDKUnreadable(t *testing.T) {
 	for _, tc := range []struct{ sdk, source, want string }{
 		{"python", "@dataclass\nclass A:\n    x: int\n", "a decorated class"},
@@ -854,6 +945,19 @@ func TestSDKUnreadable(t *testing.T) {
 		{"python", "if X:\n    def f(): pass\n", "unknown form"},
 		{"python", "for x in y: pass\n", "unknown form"},
 		{"python", "class A:\n    x: int = Field(1, alias='y')\n", "a field"},
+		{"python", "class A:\n    x: int = Field(1, **LIMITS)\n", "a field"},
+		{"python", "class A:\n    x: int = Field(**{'ge': 1})\n", "a field"},
+		{"python", "class A:\n    x: int = Field(1, 2)\n", "a field"},
+		{"python", "class A:\n    x: int = Field(1) + y\n", "a field"},
+		{"python", "class A:\n    x: int = Field(1, ge=LIMIT)\n", "a constraint"},
+		{"python", "class A:\n    x: str = pydantic.Field(..., min_length=1)\n", "a type with constraints"},
+		{"python", "from pydantic import BaseModel, Field as F\nclass A:\n    x: str = F(...)\n", "an import of Field"},
+		{"python", "Key = Annotated[str, Field(min_length=1)]\n", "a type with constraints"},
+		{"python", "_Key = pydantic.constr(min_length=1)\nclass A:\n    x: _Key\n", "a type with constraints"},
+		{"python", "class A:\n    model_config = CONFIG\n", "a model configuration"},
+		{"python", "class A:\n    class Config:\n        extra = 'forbid'\n", "a model configuration"},
+		{"python", "class A(BaseModel, extra='forbid'):\n    x: int\n", "a class"},
+		{"python", "class A:\n    @field_validator(*NAMES)\n    def _f(cls, v): pass\n", "a validator"},
 		{"python", "class A:\n    def __init__(self, a):\n        self.a, self.b = a\n", "a field"},
 		{"python", "class A:\n    def __init__(self, a):\n        setattr(self, 'a', a)\n", "a field set by its name"},
 		{"python", "def f(a=LIMIT): pass\n", "a default"},
@@ -888,6 +992,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"typescript", "import * as B from './b';\nexport { B };\n", "no module of the package declares it"},
 		{"typescript", "import { B } from './b';\nexport { B };\n", "src/b.ts"},
 		{"typescript", "class B {}\nexport class A extends B {}\n", "base B, which is not exported"},
+		{"typescript", "export const a = { go() {} };\n", "the constant a has no type"},
 		{"typescript", "export const a = 1\nexport const b = 2;\n", "without a semicolon"},
 		{"csharp", "#if NET\npublic class A { }\n#endif\n", "unknown directive"},
 		{"csharp", "public record A(int X);\n", "unknown form"},

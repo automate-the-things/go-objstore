@@ -575,6 +575,7 @@ models.ApplyPoliciesResponse extends BaseModel
 models.ApplyPoliciesResponse.message default None
 models.ApplyPoliciesResponse.message field Optional[str]
 models.ApplyPoliciesResponse.model_config constant
+models.ApplyPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.ApplyPoliciesResponse.objects_processed required-field int
 models.ApplyPoliciesResponse.policies_count required-field int
 models.ApplyPoliciesResponse.success required-field bool
@@ -583,12 +584,14 @@ models.ArchiveResponse extends BaseModel
 models.ArchiveResponse.message default None
 models.ArchiveResponse.message field Optional[str]
 models.ArchiveResponse.model_config constant
+models.ArchiveResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.ArchiveResponse.success required-field bool
 models.DeleteResponse class
 models.DeleteResponse extends BaseModel
 models.DeleteResponse.message default None
 models.DeleteResponse.message field Optional[str]
 models.DeleteResponse.model_config constant
+models.DeleteResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.DeleteResponse.success required-field bool
 models.EncryptionConfig class
 models.EncryptionConfig extends BaseModel
@@ -597,6 +600,7 @@ models.EncryptionConfig.default_key field Optional[str]
 models.EncryptionConfig.enabled default False
 models.EncryptionConfig.enabled field bool
 models.EncryptionConfig.model_config constant
+models.EncryptionConfig.model_config required-configuration ConfigDict(populate_by_name = True)
 models.EncryptionConfig.provider default "noop"
 models.EncryptionConfig.provider field str
 models.EncryptionPolicy class
@@ -606,23 +610,27 @@ models.EncryptionPolicy.backend field Optional[EncryptionConfig]
 models.EncryptionPolicy.destination default None
 models.EncryptionPolicy.destination field Optional[EncryptionConfig]
 models.EncryptionPolicy.model_config constant
+models.EncryptionPolicy.model_config required-configuration ConfigDict(populate_by_name = True)
 models.EncryptionPolicy.source default None
 models.EncryptionPolicy.source field Optional[EncryptionConfig]
 models.ExistsResponse class
 models.ExistsResponse extends BaseModel
 models.ExistsResponse.exists required-field bool
 models.ExistsResponse.model_config constant
+models.ExistsResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.GetPoliciesResponse class
 models.GetPoliciesResponse extends BaseModel
 models.GetPoliciesResponse.message default None
 models.GetPoliciesResponse.message field Optional[str]
 models.GetPoliciesResponse.model_config constant
+models.GetPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.GetPoliciesResponse.policies default-factory list
 models.GetPoliciesResponse.policies field List[LifecyclePolicy]
 models.GetPoliciesResponse.success required-field bool
 models.GetReplicationPoliciesResponse class
 models.GetReplicationPoliciesResponse extends BaseModel
 models.GetReplicationPoliciesResponse.model_config constant
+models.GetReplicationPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.GetReplicationPoliciesResponse.policies default-factory list
 models.GetReplicationPoliciesResponse.policies field List[ReplicationPolicy]
 models.GetReplicationStatusResponse class
@@ -630,6 +638,7 @@ models.GetReplicationStatusResponse extends BaseModel
 models.GetReplicationStatusResponse.message default None
 models.GetReplicationStatusResponse.message field Optional[str]
 models.GetReplicationStatusResponse.model_config constant
+models.GetReplicationStatusResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.GetReplicationStatusResponse.status default None
 models.GetReplicationStatusResponse.status field Optional[ReplicationStatus]
 models.GetReplicationStatusResponse.success required-field bool
@@ -638,6 +647,7 @@ models.HealthResponse extends BaseModel
 models.HealthResponse.message default None
 models.HealthResponse.message field Optional[str]
 models.HealthResponse.model_config constant
+models.HealthResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.HealthResponse.status required-field HealthStatus
 models.HealthStatus class
 models.HealthStatus extends Enum
@@ -650,6 +660,7 @@ models.LifecyclePolicy extends BaseModel
 models.LifecyclePolicy.action required-field str
 models.LifecyclePolicy.days_after_creation default None
 models.LifecyclePolicy.days_after_creation field Optional[int]
+models.LifecyclePolicy.days_after_creation.exclude required-constraint True
 models.LifecyclePolicy.destination_settings default-factory dict
 models.LifecyclePolicy.destination_settings field Dict[str, str]
 models.LifecyclePolicy.destination_type default None
@@ -658,6 +669,7 @@ models.LifecyclePolicy.enabled default True
 models.LifecyclePolicy.enabled field bool
 models.LifecyclePolicy.id required-field str
 models.LifecyclePolicy.model_config constant
+models.LifecyclePolicy.model_config required-configuration ConfigDict(populate_by_name = True)
 models.LifecyclePolicy.model_post_init method
 models.LifecyclePolicy.model_post_init returns None
 models.LifecyclePolicy.model_post_init.1 required-parameter __context
@@ -670,6 +682,7 @@ models.ListResponse extends BaseModel
 models.ListResponse.common_prefixes default-factory list
 models.ListResponse.common_prefixes field List[str]
 models.ListResponse.model_config constant
+models.ListResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.ListResponse.next_token default None
 models.ListResponse.next_token field Optional[str]
 models.ListResponse.objects default-factory list
@@ -689,6 +702,7 @@ models.Metadata.etag field Optional[str]
 models.Metadata.last_modified default None
 models.Metadata.last_modified field Optional[datetime]
 models.Metadata.model_config constant
+models.Metadata.model_config required-configuration ConfigDict(populate_by_name = True)
 models.Metadata.size default None
 models.Metadata.size field Optional[int]
 models.ObjectInfo class
@@ -697,11 +711,13 @@ models.ObjectInfo.key required-field str
 models.ObjectInfo.metadata default None
 models.ObjectInfo.metadata field Optional[Metadata]
 models.ObjectInfo.model_config constant
+models.ObjectInfo.model_config required-configuration ConfigDict(populate_by_name = True)
 models.PolicyResponse class
 models.PolicyResponse extends BaseModel
 models.PolicyResponse.message default None
 models.PolicyResponse.message field Optional[str]
 models.PolicyResponse.model_config constant
+models.PolicyResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.PolicyResponse.success required-field bool
 models.PutResponse class
 models.PutResponse extends BaseModel
@@ -710,6 +726,7 @@ models.PutResponse.etag field Optional[str]
 models.PutResponse.message default None
 models.PutResponse.message field Optional[str]
 models.PutResponse.model_config constant
+models.PutResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.PutResponse.success required-field bool
 models.ReplicationMode class
 models.ReplicationMode extends Enum
@@ -731,6 +748,7 @@ models.ReplicationPolicy.id required-field str
 models.ReplicationPolicy.last_sync_time default None
 models.ReplicationPolicy.last_sync_time field Optional[datetime]
 models.ReplicationPolicy.model_config constant
+models.ReplicationPolicy.model_config required-configuration ConfigDict(populate_by_name = True)
 models.ReplicationPolicy.replication_mode default ReplicationMode.TRANSPARENT
 models.ReplicationPolicy.replication_mode field ReplicationMode
 models.ReplicationPolicy.source_backend required-field str
@@ -749,6 +767,8 @@ models.ReplicationStatus.enabled required-field bool
 models.ReplicationStatus.last_sync_time default None
 models.ReplicationStatus.last_sync_time field Optional[datetime]
 models.ReplicationStatus.model_config constant
+models.ReplicationStatus.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ReplicationStatus.model_validator required-validator _normalise_avg_duration (mode = "after")
 models.ReplicationStatus.policy_id required-field str
 models.ReplicationStatus.source_backend required-field str
 models.ReplicationStatus.sync_count required-field int
@@ -768,11 +788,14 @@ models.SyncResult.errors default-factory list
 models.SyncResult.errors field List[str]
 models.SyncResult.failed required-field int
 models.SyncResult.model_config constant
+models.SyncResult.model_config required-configuration ConfigDict(populate_by_name = True)
+models.SyncResult.model_validator required-validator _normalise_duration (mode = "after")
 models.SyncResult.policy_id required-field str
 models.SyncResult.synced required-field int
 models.TriggerReplicationOptions class
 models.TriggerReplicationOptions extends BaseModel
 models.TriggerReplicationOptions.model_config constant
+models.TriggerReplicationOptions.model_config required-configuration ConfigDict(populate_by_name = True)
 models.TriggerReplicationOptions.parallel default False
 models.TriggerReplicationOptions.parallel field bool
 models.TriggerReplicationOptions.policy_id required-field str
@@ -783,6 +806,7 @@ models.TriggerReplicationResponse extends BaseModel
 models.TriggerReplicationResponse.message default None
 models.TriggerReplicationResponse.message field Optional[str]
 models.TriggerReplicationResponse.model_config constant
+models.TriggerReplicationResponse.model_config required-configuration ConfigDict(populate_by_name = True)
 models.TriggerReplicationResponse.result default None
 models.TriggerReplicationResponse.result field Optional[SyncResult]
 models.TriggerReplicationResponse.success required-field bool

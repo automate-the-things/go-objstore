@@ -19,10 +19,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -119,6 +123,7 @@ func TestSyncIncrementalKeepsLaterChange(t *testing.T) {
 // size stays pending as well. The log is rotated when the delete is processed.
 func TestSyncIncrementalKeepsChangeThatFillsLog(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", int64(len(lineA))+2)
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 	sync := newChangeLogSync()
 	sync.store("a", "content")
 	sync.afterCopy(func() {
@@ -191,6 +196,50 @@ func TestSyncIncrementalReportsFailedAcknowledgement(t *testing.T) {
 	setRename(t, os.Rename)
 	assert.Empty(t, sync.run(t, cl).Errors)
 	assert.Empty(t, pendingOperations(t, cl))
+}
+
+// countingAudit counts the audit records.
+type countingAudit struct {
+	mockAuditLogger
+	records int
+}
+
+func (a *countingAudit) LogObjectMutation(context.Context, auditlog.EventType, string, string, string, string, string, string, int64, auditlog.Result, error) error {
+	a.records++
+	return nil
+}
+
+// A delete that was applied but not acknowledged is acknowledged by the next sync,
+// although the local and the memory backend then return an error for the missing
+// object. The log is rotated after it, and the audit log has the delete once.
+func TestSyncIncrementalSettlesDeleteOnRetry(t *testing.T) {
+	for name, dest := range map[string]common.Storage{"local": local.New(), "memory": memory.New()} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, dest.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+			require.NoError(t, dest.Put("a", strings.NewReader("content")))
+			cl, path := openLogWith(t, "", 1)
+			require.NoError(t, os.WriteFile(path+".policy", []byte(`["p"]`), 0o600))
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "delete"}))
+			sync := newChangeLogSync()
+			audit := &countingAudit{}
+			sync.dest, sync.auditLog = dest, audit
+
+			setRename(t, func(_, _ string) error { return errors.New("disk is gone") })
+			result := sync.run(t, cl)
+			assert.Equal(t, 1, result.Deleted)
+			require.Len(t, result.Errors, 1)
+			require.ErrorIs(t, dest.Delete("a"), common.ErrKeyNotFound)
+
+			setRename(t, os.Rename)
+			result = sync.run(t, cl)
+			assert.Equal(t, 1, result.Deleted)
+			assert.Zero(t, result.Failed)
+			assert.Empty(t, result.Errors)
+			assert.Empty(t, pendingOperations(t, cl))
+			assert.Len(t, backupsOf(t, path), 1)
+			assert.Equal(t, 1, audit.records)
+		})
+	}
 }
 
 // assertAppliedNotMarked checks that a sync counts its one change as synced and
