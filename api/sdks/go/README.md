@@ -197,17 +197,24 @@ config := &objstore.ClientConfig{
 
 ### Check Keys First
 
-Over QUIC the server cleans the key of an object operation before it uses it, and does not report the change: `client.Delete(ctx, "a/../b")` deletes `b`. The client sends the key as you give it. When a key comes from user input or another system, split it at `/` and refuse it before the call if a component is one of these:
+Over QUIC the server cleans the key of an object operation before it uses it, and does not report the change: `client.Delete(ctx, "a/../b")` deletes `b`. The client sends the key as you give it. A colon changes the object as well, on every transport: a server that runs with its default backend reads `default:report` as the key `report` on the backend `default`. When a key comes from user input or another system, refuse it before the call if one of these is true:
 
-- `..`, as in `a/../b`
-- `.`, as in `a/./b`
-- empty, as in `a//b`, `/a` and `a/b/`
+- It has a character other than `a`-`z`, `A`-`Z`, `0`-`9`, `-`, `_`, `.` and `/`. The server allows only these in a key.
+- One of its components, split at `/`, is `..`, as in `a/../b`.
+- A component is `.`, as in `a/./b`.
+- A component is empty, as in `a//b`, `/a` and `a/b/`.
 
 This applies to every call that takes an object key, on the client and in `PutStream` and `GetStream`:
 
 ```go
-// checkKey refuses a key that the server could change to another key.
+// keyCharacters matches a key that has only characters the server allows.
+var keyCharacters = regexp.MustCompile(`^[a-zA-Z0-9_./-]+$`)
+
+// checkKey refuses a key that the server could read as another key.
 func checkKey(key string) error {
+    if !keyCharacters.MatchString(key) {
+        return fmt.Errorf("key %q is empty or has a character that is not allowed", key)
+    }
     for _, component := range strings.Split(key, "/") {
         if component == "" || component == "." || component == ".." {
             return fmt.Errorf("key %q has the path component %q", key, component)
