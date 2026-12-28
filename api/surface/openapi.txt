@@ -148,6 +148,7 @@
 /objects.get.query:delimiter parameter string
 /objects.get.query:limit default 100
 /objects.get.query:limit parameter integer maximum=1000 minimum=1
+/objects.get.query:max_results parameter integer maximum=1000 minimum=1
 /objects.get.query:prefix parameter string
 /objects.get.query:token parameter string
 /objects.get.responses.200 response
@@ -211,10 +212,12 @@
 /objects/{key}.get.responses.200 response
 /objects/{key}.get.responses.200.application/octet-stream media
 /objects/{key}.get.responses.200.application/octet-stream.schema schema string:binary
+/objects/{key}.get.responses.200.header:Content-Encoding header string
 /objects/{key}.get.responses.200.header:Content-Length header integer
 /objects/{key}.get.responses.200.header:Content-Type header string
 /objects/{key}.get.responses.200.header:ETag header string
 /objects/{key}.get.responses.200.header:Last-Modified header string
+/objects/{key}.get.responses.200.header:X-Object-Metadata header string
 /objects/{key}.get.responses.404 response
 /objects/{key}.get.responses.404.application/json media
 /objects/{key}.get.responses.404.application/json.schema ref ErrorResponse
@@ -242,10 +245,13 @@
 /objects/{key}.head.responses.200.header:Content-Type header string
 /objects/{key}.head.responses.200.header:ETag header string
 /objects/{key}.head.responses.200.header:Last-Modified header string
+/objects/{key}.head.responses.200.header:X-Object-Metadata header string
 /objects/{key}.head.responses.404 response
 /objects/{key}.put no-security
 /objects/{key}.put operation
 /objects/{key}.put operation-id putObject
+/objects/{key}.put.header:Content-Encoding parameter string
+/objects/{key}.put.header:X-Object-Metadata parameter string
 /objects/{key}.put.path:key required-parameter string
 /objects/{key}.put.request body
 /objects/{key}.put.request.application/octet-stream media
@@ -261,6 +267,7 @@
 /objects/{key}.put.responses.201.application/json.schema.data property object additionalProperties=true
 /objects/{key}.put.responses.201.application/json.schema.message present
 /objects/{key}.put.responses.201.application/json.schema.message property string
+/objects/{key}.put.responses.201.header:ETag header string
 /objects/{key}.put.responses.400 response
 /objects/{key}.put.responses.400.application/json media
 /objects/{key}.put.responses.400.application/json.schema ref ErrorResponse
