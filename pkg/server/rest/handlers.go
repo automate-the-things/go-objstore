@@ -207,7 +207,9 @@ func (h *Handler) GetObject(c *gin.Context) {
 	// Get the object using facade
 	reader, err := objstore.GetWithContext(c.Request.Context(), h.keyRef(key))
 	if err != nil {
-		RespondWithBackendError(c, err)
+		// A backend reads the metadata for the data too, so its failure here is
+		// told apart from an absent object in the same way.
+		RespondWithBackendError(c, h.metadataError(c.Request.Context(), key, err))
 		return
 	}
 	defer func() { _ = reader.Close() }()
