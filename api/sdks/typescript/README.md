@@ -352,6 +352,10 @@ for (const policy of response.policies) {
 }
 ```
 
+`getPolicies` sets `providerOnly` on a policy that does not state its rule in
+full, such as one with a tag or size filter. Only the storage provider can apply
+it, and `addPolicy` refuses it with a `ValidationError`.
+
 #### Apply Policies
 
 ```typescript
