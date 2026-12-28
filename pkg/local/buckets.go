@@ -46,6 +46,7 @@ type Buckets struct {
 	root     string
 	dirMu    sync.Mutex
 	dir      *os.Root          // root opened as an os.Root; bucket directories are reached only through it (see openDir)
+	realRoot string            // absolute name without symbolic links that root had when dir was opened
 	store    *heldStore        // the directory store beside the buckets; nil means there is none
 	settings map[string]string // settings handed to each bucket's Local
 	now      func() time.Time  // handed to each bucket; nil means time.Now
@@ -63,8 +64,9 @@ func (b *Buckets) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
 // NewBuckets returns a bucket manager for the settings. The bucketRoot
 // setting is required; the multipartExpiry setting and the settings that
 // configure a Local, other than path, apply to every bucket. When the path
-// setting names a directory, that is the directory store beside the buckets:
-// a bucket root that replaces the first one must not overlap it.
+// setting names a directory, that is the directory store beside the buckets.
+// A bucket root that overlaps it is an error, and nothing is created for it.
+// The same holds for a root that replaces the first one later.
 func NewBuckets(settings map[string]string) (*Buckets, error) {
 	root := settings[settingBucketRoot]
 	if root == "" {
@@ -74,13 +76,6 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 		return nil, err
 	}
 	store, err := holdStore(settings["path"])
-	if err != nil {
-		return nil, err
-	}
-	if err := makeRootDir(root); err != nil {
-		return nil, err
-	}
-	dir, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +89,11 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	// Each Bucket call returns a new Local; none of them runs a background
 	// goroutine of its own.
 	delete(child, "runLifecycle")
-	return &Buckets{root: root, dir: dir, store: store, settings: child}, nil
+	b := &Buckets{root: root, store: store, settings: child}
+	if _, err := b.openDir(true); err != nil {
+		return nil, err
+	}
+	return b, nil
 }
 
 // heldStore is the directory of the path setting as it was when the buckets
@@ -102,10 +101,11 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 // elsewhere later does not change where the store is.
 type heldStore struct {
 	dir  string      // absolute name without symbolic links
-	info fs.FileInfo // tells the directory from another one under that name
+	info fs.FileInfo // tells the directory from another one under that name; nil when it did not exist
 }
 
-// holdStore returns the directory store at path, nil when there is none.
+// holdStore returns the directory store at path, nil when path is empty. The
+// directory does not have to exist: another manager may make it later.
 func holdStore(path string) (*heldStore, error) {
 	if path == "" {
 		return nil, nil
@@ -118,7 +118,7 @@ func holdStore(path string) (*heldStore, error) {
 	// name again when it is compared.
 	root, err := os.OpenRoot(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return &heldStore{dir: dir}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -137,10 +137,12 @@ func (s *heldStore) requireApart(bucketRoot string) error {
 	if s == nil {
 		return nil
 	}
-	info, err := os.Stat(s.dir)
-	if err != nil || !os.SameFile(info, s.info) {
-		return fmt.Errorf("%w: the directory %q of the path setting was moved or replaced, so %s %q is not opened again",
-			common.ErrUnavailable, s.dir, settingBucketRoot, bucketRoot)
+	if s.info != nil {
+		info, err := os.Stat(s.dir)
+		if err != nil || !os.SameFile(info, s.info) {
+			return fmt.Errorf("%w: the directory %q of the path setting was moved or replaced, so %s %q is not opened",
+				common.ErrUnavailable, s.dir, settingBucketRoot, bucketRoot)
+		}
 	}
 	return requireApart(s.dir, bucketRoot)
 }
@@ -499,8 +501,8 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 }
 
 // openDir returns the bucket root as an os.Root. The handle held in b.dir is
-// reused while it still names the directory at b.root. Once that directory
-// has been removed or replaced, the path is opened again, after creating it
+// reused while it still names the directory at b.root. At first, and once that
+// directory has been moved, removed or replaced, the path is opened, after creating it
 // when create is set, so the buckets follow the root rather than a directory
 // that is gone. The new directory is used only when it does not overlap the
 // directory store beside the buckets, and nothing is created in that store. A
@@ -513,7 +515,11 @@ func (b *Buckets) openDir(create bool) (*os.Root, error) {
 		held, herr := b.dir.Stat(".")
 		cur, cerr := os.Stat(b.root)
 		if herr == nil && cerr == nil && os.SameFile(held, cur) {
-			return b.dir, nil
+			// The directory may have been moved into the store, with a link
+			// left in its place.
+			if real, err := realDir(b.root); err == nil && real == b.realRoot {
+				return b.dir, nil
+			}
 		}
 	}
 	if create {
@@ -541,7 +547,7 @@ func (b *Buckets) openDir(create bool) (*os.Root, error) {
 		_ = dir.Close()
 		return nil, err
 	}
-	b.dir = dir
+	b.dir, b.realRoot = dir, real
 	return dir, nil
 }
 
