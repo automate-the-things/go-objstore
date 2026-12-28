@@ -213,7 +213,7 @@ with open("downloaded-file.bin", "wb") as f:
         f.write(chunk)
 ```
 
-REST does not encode the key in the URL. Percent-encode a key that contains `?`, `#` or `%` yourself.
+A key may contain only letters, digits, `-`, `_`, `.` and `/`. The server decodes the URL before it checks the key, so it refuses `?`, `#`, `%` or a space also when you percent-encode them. The full rules are in [Validation](../../../docs/facade/engineering.md#validation).
 
 REST streams in both directions. gRPC streams downloads and buffers uploads. MCP and the Unix socket hold the whole object in memory.
 
@@ -413,7 +413,8 @@ A replication policy copies objects from one backend to another. The server refu
 
 Not every client sends every field, and a dropped field raises no error:
 
-- `encryption` and `replication_mode` take effect only over REST. The other clients do not send them.
+- `replication_mode` takes effect only over REST. The other clients do not send it.
+- `encryption` is sent only over REST, and the server binaries store it without applying it: it takes effect only in a Go application that sets an encrypter factory for each layer of the policy. See [Encryption](../../../docs/replication/README.md#encryption).
 - `parallel` and `worker_count` take effect only over REST.
 - The Unix client does not send `source_backend`, `source_settings` or `check_interval_seconds`. Add replication policies over another protocol.
 
