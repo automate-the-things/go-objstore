@@ -504,6 +504,7 @@ which avoids buffering the entire object body in memory.  Use a type assertion
 to obtain it:
 
 ```go
+// client is a REST or QUIC client. Over gRPC, GetStream has a data race; see below.
 if streamer, ok := client.(objstore.Streamer); ok {
     meta, err := client.GetMetadata(ctx, "large-file.bin")
     if err != nil {
@@ -537,7 +538,11 @@ if streamer, ok := client.(objstore.Streamer); ok {
 }
 ```
 
-The example reads the size with `GetMetadata`, which works on every transport. Do not use the metadata that `GetStream` returns over gRPC: the client receives it in the background without synchronization, so it is usually `nil`, and reading it when it is not is a data race. Over gRPC, a server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
+The example reads the size with `GetMetadata`. It is set over REST, QUIC, gRPC and MCP; over the Unix socket `Size` is always 0.
+
+**Do not use `GetStream` over gRPC in a program that must be free of data races.** The call itself is the race: it returns the metadata while a goroutine that it started can still write it. To ignore the returned metadata does not help. Use REST or QUIC to stream a download. Over gRPC, `Get` has no such race, but it holds the whole object in memory.
+
+If you do use `GetStream` over gRPC, the returned metadata is usually `nil`. A server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
 
 Pass the exact size to `PutStream` whenever you know it. A size of `-1` means unknown, and the request then declares no length:
 
