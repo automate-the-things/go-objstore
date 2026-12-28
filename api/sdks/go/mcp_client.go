@@ -269,15 +269,13 @@ func (c *MCPClient) Exists(ctx context.Context, key string) (bool, error) {
 
 	args := map[string]any{"key": key}
 
-	var result struct {
-		Exists bool `json:"exists"`
-	}
+	var result existsAnswer
 
 	if err := c.callTool(ctx, "objstore_exists", args, &result); err != nil {
 		return false, err
 	}
 
-	return result.Exists, nil
+	return result.exists()
 }
 
 // GetMetadata retrieves object metadata.

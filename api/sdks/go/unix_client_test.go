@@ -285,6 +285,24 @@ func TestUnixClient_Delete_EmptyKey(t *testing.T) {
 	assert.Equal(t, ErrInvalidKey, err)
 }
 
+func TestUnixClient_Exists_Incomplete(t *testing.T) {
+	results := map[string]any{"no result": nil}
+	for name, body := range incompleteExists {
+		results[name] = json.RawMessage(body)
+	}
+	for name, result := range results {
+		t.Run(name, func(t *testing.T) {
+			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) { return result, nil })
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+
+			exists, err := client.Exists(context.Background(), "k")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.False(t, exists)
+		})
+	}
+}
+
 // TestUnixClient_Exists exercises the exists call.
 func TestUnixClient_Exists(t *testing.T) {
 	tests := []struct {

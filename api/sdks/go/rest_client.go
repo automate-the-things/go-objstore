@@ -330,6 +330,20 @@ func (c *RESTClient) Exists(ctx context.Context, key string) (bool, error) {
 	return true, nil
 }
 
+// existsAnswer is the answer to an existence check over QUIC, MCP or a Unix socket.
+type existsAnswer struct {
+	Exists *bool `json:"exists"`
+}
+
+// exists returns what the answer says. An answer that says nothing is an error, so
+// that no caller takes it for a missing object.
+func (a *existsAnswer) exists() (bool, error) {
+	if a.Exists == nil {
+		return false, fmt.Errorf("%w: existence answer without a value", ErrOperationFailed)
+	}
+	return *a.Exists, nil
+}
+
 // GetMetadata retrieves object metadata via GET /metadata/{key}. A HEAD request
 // only tells that the object exists, not that its metadata is missing.
 func (c *RESTClient) GetMetadata(ctx context.Context, key string) (*Metadata, error) {
