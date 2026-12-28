@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/chunker"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/internal/index"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
 )
@@ -83,7 +84,7 @@ type Result struct {
 // run is the state of one backup run.
 type run struct {
 	r      *repo.Repository
-	index  *repo.Index
+	index  *index.Index
 	packer *repo.Packer
 	snap   repo.Snapshot
 	stats  Stats
@@ -127,13 +128,13 @@ func Run(ctx context.Context, r *repo.Repository, root string, opts Options) (*R
 	if err != nil {
 		return nil, newError("load marks", "", ErrRepository, err)
 	}
-	index, err := r.LoadIndex(ctx)
+	ix, err := loadIndex(ctx, r, condemned)
 	if err != nil {
 		return nil, newError("load index", "", ErrRepository, err)
 	}
 	b := &run{
 		r:      r,
-		index:  index,
+		index:  ix,
 		packer: r.NewPacker(),
 		snap:   repo.Snapshot{Time: now().UTC(), Host: host, Root: abs},
 	}
@@ -160,6 +161,25 @@ func Run(ctx context.Context, r *repo.Repository, root string, opts Options) (*R
 		return nil, err
 	}
 	return b.finish(ctx)
+}
+
+// loadIndex reads every index object and merges them, with the copies in a pack
+// in condemned last. It is the LoadIndex of the repository for a caller that has
+// read the marks: read condemned before the indexes, as LoadIndex does.
+func loadIndex(ctx context.Context, r *repo.Repository, condemned map[seal.ID]bool) (*index.Index, error) {
+	ids, err := r.ListIndexes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ix := index.New(condemned)
+	for _, id := range ids {
+		entries, err := r.ReadIndex(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		ix.Merge(entries)
+	}
+	return ix, nil
 }
 
 // visit backs up one entry of the tree.
