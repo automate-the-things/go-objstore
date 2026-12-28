@@ -65,16 +65,15 @@ func (f *foldingStore) GetWithContext(ctx context.Context, name string) (io.Read
 }
 
 // keysAndBodies returns what the destination has, with the key each copy tells
-// by its name alone.
-func (f *foldingStore) keysAndBodies(t *testing.T) map[string]string {
+// when the destination lists its name as spelled by spell.
+func (f *foldingStore) keysAndBodies(t *testing.T, spell func(string) string) map[string]string {
 	t.Helper()
 	found := make(map[string]string)
 	for folded, name := range f.names {
-		_, key, _ := strings.Cut(name, "/")
-		if dir, rest, ok := strings.Cut(key, "/"); ok && dir == fmt.Sprintf("key-sha256-%x", sha256.Sum256([]byte(rest))) {
-			key = rest
+		read := func(name string) string { return f.bodies[foldName(name)] }
+		if key, isCopy := keyOfCopy(t, spell(name), nil, read); isCopy {
+			found[key] = f.bodies[folded]
 		}
-		found[key] = f.bodies[folded]
 	}
 	return found
 }
@@ -120,8 +119,13 @@ func TestArchive_DestinationFoldsNames(t *testing.T) {
 				}
 				requireSource(t, l, key, false)
 				archived[key] = bodies[key]
-				if got := destination.keysAndBodies(t); !maps.Equal(got, archived) {
-					t.Fatalf("after the archive of %q the destination has %q, want %q", key, got, archived)
+				for spelling, spell := range map[string]func(string) string{
+					"as given": func(name string) string { return name },
+					"folded":   foldName,
+				} {
+					if got := destination.keysAndBodies(t, spell); !maps.Equal(got, archived) {
+						t.Fatalf("after the archive of %q the destination, with names %s, has %q, want %q", key, spelling, got, archived)
+					}
 				}
 			}
 		})
@@ -130,6 +134,67 @@ func TestArchive_DestinationFoldsNames(t *testing.T) {
 
 // TestArchive_NameTellsWhichKeysFold: a key that stays itself in every file
 // system is the rest of the name, every other key follows its digest.
+// foldedListing is a destination with metadata that finds an object under every
+// spelling of its name and lists the folded one.
+type foldedListing struct{ common.Storage }
+
+func (f *foldedListing) List(prefix string) ([]string, error) {
+	names, err := f.Storage.List(prefix)
+	for i, name := range names {
+		id, rest, _ := strings.Cut(name, "/")
+		names[i] = id + "/" + foldName(rest)
+	}
+	return names, err
+}
+
+func (f *foldedListing) stored(name string) string {
+	names, err := f.Storage.List("")
+	if err != nil {
+		return name
+	}
+	for _, stored := range names {
+		if foldName(stored) == foldName(name) {
+			return stored
+		}
+	}
+	return name
+}
+
+func (f *foldedListing) GetWithContext(ctx context.Context, name string) (io.ReadCloser, error) {
+	return f.Storage.GetWithContext(ctx, f.stored(name))
+}
+
+func (f *foldedListing) GetMetadata(ctx context.Context, name string) (*common.Metadata, error) {
+	return f.Storage.GetMetadata(ctx, f.stored(name))
+}
+
+// TestArchive_KeyOfAFoldedName: the key of a copy that the destination lists in
+// another spelling comes back byte for byte, with all the metadata of the
+// object.
+func TestArchive_KeyOfAFoldedName(t *testing.T) {
+	for name, custom := range map[string]map[string]string{
+		"no entries":        nil,
+		"some entries":      {"owner": "a"},
+		"all entries":       fullMetadata(),
+		"entry of the user": {"archived_key_base64": "bG9ncy9h"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, key := range []string{"logs/A", "logs/e\u0301", "logs/\u00c9", "logs/a. "} {
+				l, files := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
+				destination := &foldedListing{Storage: files}
+				if err := l.PutWithMetadata(t.Context(), key, strings.NewReader(oldBody), &common.Metadata{Custom: maps.Clone(custom)}); err != nil {
+					t.Fatal(err)
+				}
+				if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); err != nil {
+					t.Fatal(err)
+				}
+				requireSource(t, l, key, false)
+				wantRestorable(t, destination, map[string]string{key: oldBody}, custom)
+			}
+		})
+	}
+}
+
 func TestArchive_NameTellsWhichKeysFold(t *testing.T) {
 	l := openStores(t, t.TempDir(), 1)[0]
 	id, err := l.archiveID()

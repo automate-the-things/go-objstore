@@ -923,7 +923,8 @@ const (
 	keyRecordSuffix = ".key"
 	// foldedKeyMarker starts the directory of a copy whose key a destination
 	// may take for another key, see mayFold. The SHA-256 of the key follows, in
-	// hexadecimal, and the key is the rest of the name.
+	// hexadecimal, and the rest of the name is the key as the destination spells
+	// it.
 	foldedKeyMarker = "key-sha256-"
 )
 
@@ -992,8 +993,8 @@ func addKeyEntry(custom map[string]string, key string) bool {
 // archiveName returns the name at a destination of the copy of key: the store's
 // archive ID, "/" and key. A key for which mayFold is true has a directory with
 // its digest before it, so the names of two keys differ also where the keys do
-// not, and the key can be read from the name without any metadata. For
-// archivedByDigest the digest of key takes its place. A copy that cannot have
+// not. For archivedByDigest the digest of key takes its place. Both digests tell
+// whether a key found for the copy is the right one, see nameTellsKey. A copy that cannot have
 // this name at the destination gets another, see archiveCopy. Stores that archive equal
 // keys to one destination so never replace one another's copies. The ID is made when the store has
 // none. The file is read on every call, so the stores on one directory always
@@ -1033,10 +1034,13 @@ func keyRecordName(id, key string) string {
 	return fmt.Sprintf("%s/%s%x%s", id, foldedKeyMarker, sha256.Sum256([]byte(key)), keyRecordSuffix)
 }
 
-// nameTellsKey reports whether the key of a copy can be read from its name.
-func nameTellsKey(name string) bool {
+// nameTellsKey reports whether the key of a copy can be read from its name, also
+// from the name a destination lists. A name with the digest alone does not tell
+// it. Nor does one with a key for which mayFold is true: a destination may take
+// the name as it was given and list it in another spelling.
+func nameTellsKey(key, name string) bool {
 	// No key that is in the name of its copy starts like this.
-	return !strings.HasPrefix(name[archiveIDLength+len("/"):], longKeyMarker)
+	return !strings.HasPrefix(name[archiveIDLength+len("/"):], longKeyMarker) && !mayFold(key)
 }
 
 // copyMetadata returns the metadata the copy of key gets under name, from that
@@ -1045,7 +1049,7 @@ func nameTellsKey(name string) bool {
 // and addKeyEntry finds room. Otherwise the key needs a record, see keepKey.
 func copyMetadata(key, name string, source *common.Metadata, destination common.Archiver) (metadata *common.Metadata, tellsKey bool) {
 	metadata = archivedMetadata(source)
-	if nameTellsKey(name) {
+	if nameTellsKey(key, name) {
 		return metadata, true
 	}
 	_, writes := destination.(metadataWriter)
