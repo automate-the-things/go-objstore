@@ -21,6 +21,10 @@ package policyname
 
 import "path/filepath"
 
+// Dir ends the name of the directory, in the root of a local store, that holds
+// the lifecycle policy files with a custom name. The prefix comes before it.
+const Dir = "lifecycle"
+
 // The endings of the names. Neither is the end of the other, so the staging
 // name of one policy file is never the lock name of another, whatever the two
 // are called.

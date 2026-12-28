@@ -40,7 +40,7 @@ const (
 	// lifecycle policy file with a name other than LifecyclePolicyFile.
 	// TempFilePrefix reserves it in every instance, so one with other
 	// settings does not offer the file as an object.
-	policyDir = TempFilePrefix + "lifecycle"
+	policyDir = TempFilePrefix + policyname.Dir
 
 	// ReplicationPolicyFile is the default name of the file that persists
 	// the replication policies.
