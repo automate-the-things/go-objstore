@@ -380,8 +380,8 @@ func (s *Syncer) Close() error {
 // or deleted, and the errors of the result name it. The next sync applies it again
 // if it is still in the change log. If the log was rotated in the meantime, the
 // change is in a backup, where no sync looks for it, and is not applied again. Nor is
-// it when only the sync of the directory failed: the change is then marked, and the
-// next sync starts only when that is durable.
+// it when the change was marked and only the sync of the directory failed after that.
+// The next sync starts only when the mark is durable.
 // A delete of an object that the destination does not have counts as applied.
 // Only the changes under the source prefix of the policy are applied. Any other one
 // is marked as processed by the policy, so that it does not hold up the rotation of
