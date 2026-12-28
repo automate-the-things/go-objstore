@@ -693,6 +693,7 @@ Objstore.V1.TriggerReplicationRequest message-class objstore.v1.TriggerReplicati
 Objstore.V1.TriggerReplicationResponse message-class objstore.v1.TriggerReplicationResponse
 Objstore.V1.UpdateMetadataRequest message-class objstore.v1.UpdateMetadataRequest
 Objstore.V1.UpdateMetadataResponse message-class objstore.v1.UpdateMetadataResponse
+gem name objstore
 proto.objstore.v1.AddPolicyRequest message
 proto.objstore.v1.AddPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.LifecyclePolicy
 proto.objstore.v1.AddPolicyResponse message

@@ -52,6 +52,7 @@ func TestRustModuleFiles(t *testing.T) {
 		{"no public name", "mod a;\n", "[package]\nname = \"a\"\n", "no public name", ""},
 		{"no name", "pub mod a;\n", "[package]\nversion = \"1\"\n", "the package has no name", ""},
 		{"package as a value", "pub mod a;\n", "package = { name = \"a\" }\n", "Cargo.toml:1", ""},
+		{"name with a space", "pub mod a;\n", "[package]\nname = \"a b\"\n", "Cargo.toml:2", ""},
 		{"name with an escape", "pub mod a;\n", "[package]\nname = \"\\u0061\"\n", "Cargo.toml:2", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
