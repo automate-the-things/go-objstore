@@ -625,6 +625,28 @@ func (fx *fixture) twoCopies(t *testing.T, a []byte) (ix1, ix2 seal.ID, packs1, 
 	return ix1, ix2, packs1, packs2
 }
 
+// damageLast damages the last chunk of pack id, which must not be one of chunks.
+// After twoCopies the last chunk of the second pack is one of the file b.
+func (fx *fixture) damageLast(t *testing.T, id seal.ID, chunks map[seal.ID]bool) {
+	t.Helper()
+	p, err := fx.r.LoadPack(context.Background(), id)
+	if err != nil {
+		t.Fatalf("LoadPack: %v", err)
+	}
+	last := p.Entries[len(p.Entries)-1]
+	if chunks[last.Chunk] {
+		t.Fatal("the last chunk of the pack is one of the file a")
+	}
+	name := fx.r.Layout().Name(repo.KindPack, id)
+	data, err := fx.mem.Get(context.Background(), name)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	data = bytes.Clone(data)
+	data[last.Offset] ^= 1
+	fx.mem.Replace(name, data)
+}
+
 // TestPruneDuringReuse prunes while a backup refers to the good copy of a
 // chunk, before its snapshot is stored. No snapshot refers to the good or to the
 // damaged pack yet, and only the damaged one has a mark.
@@ -701,23 +723,7 @@ func TestNeighborDamaged(t *testing.T) {
 		ix1, ix2, good, bad := fx.twoCopies(t, small)
 		id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
 		chunks := fx.chunksOf(t, id)
-		// The last chunk of the bad pack is one of the file b.
-		p, err := fx.r.LoadPack(context.Background(), bad[0])
-		if err != nil {
-			t.Fatalf("LoadPack: %v", err)
-		}
-		last := p.Entries[len(p.Entries)-1]
-		if chunks[last.Chunk] {
-			t.Fatal("the last chunk of the pack is one of the file a")
-		}
-		name := fx.r.Layout().Name(repo.KindPack, bad[0])
-		data, err := fx.mem.Get(context.Background(), name)
-		if err != nil {
-			t.Fatalf("Get: %v", err)
-		}
-		data = bytes.Clone(data)
-		data[last.Offset] ^= 1
-		fx.mem.Replace(name, data)
+		fx.damageLast(t, bad[0], chunks)
 
 		fx.run(t, Policy{Last: 1}, mark)
 		if got := fx.packsOf(t, chunks); len(got) != 1 || !got[good[0]] {
@@ -1258,6 +1264,41 @@ func TestGoodCopyNotListedDuringBackup(t *testing.T) {
 	})
 }
 
+// TestGoodCopyOfUsedChunkNotListed prunes while the store does not show the sound
+// copy of a chunk that a kept snapshot uses. The copy it shows opens, but its pack
+// has a damaged chunk, so the index has to name both until the sound one is back.
+func TestGoodCopyOfUsedChunkNotListed(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	bothOrders(t, 1, func() []bool {
+		fx := newFixture(t)
+		ix1, ix2, good, bad := fx.twoCopies(t, small)
+		id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+		fx.damageLast(t, bad[0], fx.chunksOf(t, id))
+		held := fx.lose(t, map[seal.ID]bool{good[0]: true})
+		for _, at := range []time.Time{mark, mark.Add(time.Hour)} {
+			if rep := fx.run(t, Policy{Last: 1}, at); !slices.Equal(rep.Missing, good) {
+				t.Fatalf("missing %v, want %v", rep.Missing, good)
+			}
+			fx.restored(t, id, a)
+		}
+		for name, data := range held {
+			if err := fx.mem.Put(context.Background(), name, data); err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+		}
+		fx.pruneAll(t, func() { fx.restored(t, id, a) })
+		if got := fx.packsOf(t, fx.chunksOf(t, id)); len(got) != 1 || !got[good[0]] {
+			t.Fatalf("the index names packs %v, want only the sound one %s", got, good[0])
+		}
+		again := fx.backupOf(t, "h1", "h1", mark.Add(9*DefaultGrace), a)
+		fx.restored(t, again, a)
+		fx.verify(t, false)
+		return []bool{less(ix1, ix2)}
+	})
+}
+
 // TestGoodCopyNeverListed is TestGoodCopyNotListedDuringBackup with a backup that
 // never finishes and a pack that never comes. The missing copy goes when it has
 // been marked for the grace period, so prune does not keep it for ever.
@@ -1550,7 +1591,7 @@ func TestSecondCopyListedNotStored(t *testing.T) {
 				if err != nil || !slices.Equal(rep.Forgotten, []seal.ID{older}) {
 					t.Fatalf("run %+v, %v; want %s forgotten", rep, err, older)
 				}
-				if first && !slices.Equal(rep.Missing, []seal.ID{gone}) {
+				if !slices.Equal(rep.Missing, []seal.ID{gone}) {
 					t.Fatalf("missing %v, want %s", rep.Missing, gone)
 				}
 				for name, n := range asked {
@@ -1559,13 +1600,42 @@ func TestSecondCopyListedNotStored(t *testing.T) {
 					}
 				}
 			}
-			if got, err := fx.r.Condemned(ctx); err != nil || (first && !got[gone]) {
+			if got, err := fx.r.Condemned(ctx); err != nil || !got[gone] {
 				t.Fatalf("marked packs %v, %v; want %s", got, err, gone)
 			}
 			fx.restored(t, newest, a)
+			// Only the second pack holds b. A backup stores it again when that pack
+			// is gone.
+			b := map[string][]byte{"b": content(6, 1<<10)}
+			fx.restored(t, fx.backupOf(t, "h2", "h2", mark.Add(time.Hour), b), b)
 			fx.pruneAll(t, func() { fx.restored(t, newest, a) })
 		})
 	}
+}
+
+// TestUnusedPackListedNotStored prunes with a pack listed and gone that no kept
+// snapshot uses. The run reports it as missing, not as a pack it keeps, and a run
+// after the grace period clears it away.
+func TestUnusedPackListedNotStored(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	id := fx.backup(t, t0, map[string][]byte{"c": fileC})
+	_, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
+	fx.loseListed(t, map[seal.ID]bool{packs[0]: true})
+	rep := fx.run(t, Policy{Last: 1}, mark)
+	if !slices.Equal(rep.Missing, packs) || rep.Marked != 0 || len(rep.Removed) != 0 {
+		t.Fatalf("missing %v, %d marked, removed %v; want only %v missing", rep.Missing, rep.Marked, rep.Removed, packs)
+	}
+	if got, err := fx.r.Condemned(context.Background()); err != nil || !maps.Equal(got, map[seal.ID]bool{packs[0]: true}) {
+		t.Fatalf("marked packs %v, %v; want %v", got, err, packs)
+	}
+	rep = fx.run(t, Policy{Last: 1}, mark.Add(2*DefaultGrace))
+	if !slices.Equal(rep.Missing, packs) || !slices.Equal(rep.Removed, packs) || rep.RemovedBytes != 0 {
+		t.Fatalf("missing %v, removed %v with %d bytes; want %v with none", rep.Missing, rep.Removed, rep.RemovedBytes, packs)
+	}
+	fx.st.stale = nil
+	fx.restored(t, id, map[string][]byte{"c": fileC})
+	fx.verify(t, false)
 }
 
 func TestMarksOnlyMissing(t *testing.T) {
