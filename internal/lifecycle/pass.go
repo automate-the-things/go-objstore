@@ -113,8 +113,8 @@ var errPolicyReadBusy = fmt.Errorf("%w: the lifecycle policies are still being r
 //
 // The read ends with ctx, and after policyReadWait with an error that wraps
 // common.ErrUnavailable. A cloud store with a providerrule.Source gets the
-// context in its calls. A call that takes no context runs on after the answer,
-// and its result is dropped.
+// context in its calls, also behind the client-side encryption. A call that takes
+// no context runs on after the answer, and its result is dropped.
 //
 // The registered providerrule.Reader of a storage names the rules in force, and
 // those only the provider can apply. Without one, such as for a wrapper that
@@ -144,7 +144,7 @@ func readRules(ctx context.Context, storage common.Storage) (Rules, error) {
 	source := providerrule.SourceOf[common.LifecyclePolicy](storage)
 	var err error
 	if source != nil && source.Store == any(storage) {
-		// No wrapper is in between, so one read tells all.
+		// Nothing in between can give other rules, so one read tells all.
 		rules.Policies, rules.ProviderOnly, err = source.Read(ctx)
 		return rules, err
 	}

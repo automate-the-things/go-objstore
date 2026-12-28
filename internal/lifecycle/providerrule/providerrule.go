@@ -36,8 +36,9 @@ type Reader[P any] func() (policies []P, providerOnly []string, err error)
 
 // Source is a store whose rules can be read with a context.
 type Source[P any] struct {
-	// Store is the store the rules belong to. A value that is not Store itself,
-	// such as a type that embeds it, can give other policies than Read does.
+	// Store is the value whose GetPolicies gives the policies Read does: the
+	// store the rules belong to, or a wrapper that forwards the call unchanged.
+	// Any other value, such as a type that embeds the store, can give others.
 	Store any
 	// Read returns what a Reader does. The wait for a lock and the call of the
 	// provider end with ctx.
