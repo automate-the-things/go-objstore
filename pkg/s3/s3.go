@@ -18,6 +18,7 @@
 package s3
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"reflect"
@@ -28,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/aws/aws-sdk-go/aws"                  //nolint:staticcheck // Using v1 SDK, migration to v2 planned
@@ -361,6 +363,8 @@ func (s *S3) RemovePolicy(id string) error {
 }
 
 // GetPolicies returns all lifecycle policies by fetching S3 bucket lifecycle rules.
+// The read ends with context.DeadlineExceeded when S3 gives no answer within a
+// minute.
 func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
 	policies, _, err := s.lifecycleRules()
 	return policies, err
@@ -376,19 +380,41 @@ func init() {
 		}
 		return nil
 	})
+	providerrule.RegisterSource(func(v any) *providerrule.Source[common.LifecyclePolicy] {
+		if source, ok := v.(interface {
+			ruleSource() *providerrule.Source[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleSource()
+		}
+		return nil
+	})
 }
 
 func (s *S3) ruleReader() providerrule.Reader[common.LifecyclePolicy] { return s.lifecycleRules }
 
-// lifecycleRules returns what GetPolicies does, and the IDs of the enabled
-// rules only S3 can apply: those a policy does not state in full, and those
-// with no action a policy can name, which are not among the policies.
+func (s *S3) ruleSource() *providerrule.Source[common.LifecyclePolicy] {
+	return &providerrule.Source[common.LifecyclePolicy]{Store: s, Read: s.lifecycleRulesContext}
+}
+
+// lifecycleRules is lifecycleRulesContext with a limit of its own.
 func (s *S3) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
-	s.policiesMutex.RLock()
+	ctx, cancel := context.WithTimeout(context.Background(), providerrule.ReadLimit)
+	defer cancel()
+	return s.lifecycleRulesContext(ctx)
+}
+
+// lifecycleRulesContext returns what GetPolicies does, and the IDs of the
+// enabled rules only S3 can apply: those a policy does not state in full, and
+// those with no action a policy can name, which are not among the policies. The
+// wait for the lock and the call of S3 end with ctx.
+func (s *S3) lifecycleRulesContext(ctx context.Context) (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	if err := policyrev.Poll(ctx, s.policiesMutex.TryRLock); err != nil {
+		return nil, nil, err
+	}
 	defer s.policiesMutex.RUnlock()
 
 	// Get lifecycle configuration from S3
-	lifecycleConfig, err := s.svc.GetBucketLifecycleConfiguration(&s3.GetBucketLifecycleConfigurationInput{
+	lifecycleConfig, err := s.svc.GetBucketLifecycleConfigurationWithContext(ctx, &s3.GetBucketLifecycleConfigurationInput{
 		Bucket: aws.String(s.bucket),
 	})
 
@@ -396,6 +422,10 @@ func (s *S3) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly [
 		// If no lifecycle configuration exists, return empty list
 		if isNoSuchLifecycleConfiguration(err) {
 			return []common.LifecyclePolicy{}, nil, nil
+		}
+		if ctx.Err() != nil {
+			// The SDK's error does not wrap that of the context.
+			return nil, nil, context.Cause(ctx)
 		}
 		return nil, nil, err
 	}
