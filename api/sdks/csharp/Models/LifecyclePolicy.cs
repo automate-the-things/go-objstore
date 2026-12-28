@@ -63,3 +63,15 @@ public class LifecyclePolicy
             throw new ValidationException("only the storage provider can apply this lifecycle policy");
     }
 }
+
+/// <summary>
+/// The server's answer to a request for the lifecycle policies
+/// </summary>
+internal sealed class LifecyclePolicyListing
+{
+    /// <summary>
+    /// The listed policies
+    /// </summary>
+    [JsonPropertyName("policies")]
+    public List<LifecyclePolicy>? Policies { get; set; }
+}

@@ -39,14 +39,13 @@ var policyAliases = map[string]struct {
 	target  string // what it leads to, relative to the link
 	key     string // the second name of the policy file
 }{
-	"default file, link to the root":               {"", "alias", ".", "alias/.lifecycle-policies.json"},
-	"default file, other letter case":              {"", "alias", ".", "alias/.Lifecycle-Policies.json"},
-	"default file, link below a directory":         {"", "sub/alias", "..", "sub/alias/.lifecycle-policies.json"},
-	"custom file, link to its directory":           {"conf/policies.json", "alias", ".tmp-lifecycle/conf", "alias/policies.json"},
-	"custom file, link above its directory":        {"conf/policies.json", "alias", ".tmp-lifecycle", "alias/conf/policies.json"},
-	"custom file, its directory is a link":         {"conf/policies.json", ".tmp-lifecycle", "config", "config/conf/policies.json"},
-	"custom file, a directory of its is a link":    {"conf/policies.json", ".tmp-lifecycle/conf", "../config", "config/policies.json"},
-	"custom file, its directory leads to the root": {"policies.json", ".tmp-lifecycle", ".", "policies.json"},
+	"default file, link to the root":            {"", "alias", ".", "alias/.lifecycle-policies.json"},
+	"default file, other letter case":           {"", "alias", ".", "alias/.Lifecycle-Policies.json"},
+	"default file, link below a directory":      {"", "sub/alias", "..", "sub/alias/.lifecycle-policies.json"},
+	"custom file, link to its directory":        {"conf/policies.json", "alias", ".tmp-lifecycle/conf", "alias/policies.json"},
+	"custom file, link above its directory":     {"conf/policies.json", "alias", ".tmp-lifecycle", "alias/conf/policies.json"},
+	"custom file, its directory is a link":      {"conf/policies.json", ".tmp-lifecycle", "config", "config/conf/policies.json"},
+	"custom file, a directory of its is a link": {"conf/policies.json", ".tmp-lifecycle/conf", "../config", "config/policies.json"},
 }
 
 // makeLink makes the link name below dir, and what it leads to when that is
@@ -106,12 +105,7 @@ func TestPolicyAlias_ObjectCallsRefused(t *testing.T) {
 			owner := openPolicyStore(t, dir, alias.setting)
 			wantKept := addKept(t, owner, dir)
 
-			stores := map[string]*Local{"owner": owner}
-			if alias.target != "." || alias.setting == "" {
-				// Where the policy directory is the root itself, only the
-				// store with the setting can know the file.
-				stores["other settings"] = newMemoryStore(t, dir)
-			}
+			stores := map[string]*Local{"owner": owner, "other settings": newMemoryStore(t, dir)}
 			ctx := t.Context()
 			for who, l := range stores {
 				for call, do := range map[string]func() error{
@@ -138,6 +132,95 @@ func TestPolicyAlias_ObjectCallsRefused(t *testing.T) {
 				t.Errorf("sidecar beside the policy file: %v, want none", err)
 			}
 		})
+	}
+}
+
+// TestPolicyAlias_DirectoryLeadsToTheRoot: no store takes a policy file whose
+// directory is the store's root itself, because its name there is that of an
+// object. A store with other settings, which cannot know the file, takes no
+// object either.
+func TestPolicyAlias_DirectoryLeadsToTheRoot(t *testing.T) {
+	for name, tt := range map[string]struct {
+		setting string      // lifecyclePolicyFile
+		links   [][2]string // name and target of each link
+		key     string      // the name the policy file would have
+	}{
+		"the directory":            {"policies.json", [][2]string{{policyDir, "."}}, "policies.json"},
+		"a directory in it":        {"conf/policies.json", [][2]string{{policyDir + "/conf", ".."}}, "policies.json"},
+		"a directory it leads to":  {"conf/policies.json", [][2]string{{policyDir, "config"}, {"config/conf", ".."}}, "policies.json"},
+		"a directory of the root":  {"conf/policies.json", [][2]string{{policyDir, "."}}, "conf/policies.json"},
+		"for another policy file":  {"policies.json", [][2]string{{policyDir + "/conf", ".."}}, "policies.json"},
+		"for the default file too": {"", [][2]string{{policyDir, "."}}, "policies.json"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, link := range tt.links {
+				makeLink(t, dir, link[0], link[1])
+			}
+			owner := new(Local)
+			t.Cleanup(owner.Close)
+			if err := owner.Configure(policySettings(dir, tt.setting), noCreds); !errors.Is(err, common.ErrInvalidArgument) || !strings.Contains(err.Error(), policyDir) {
+				t.Errorf("Configure() = %v, want ErrInvalidArgument that names %s", err, policyDir)
+			}
+
+			other := newMemoryStore(t, dir)
+			ctx := t.Context()
+			for call, do := range map[string]func() error{
+				"Put":    func() error { return other.Put(tt.key, strings.NewReader(forgedPolicies)) },
+				"Delete": func() error { return other.Delete(tt.key) },
+				"InitiateMultipartUpload": func() error {
+					_, err := other.InitiateMultipartUpload(ctx, tt.key, nil)
+					return err
+				},
+			} {
+				if err := do(); !errors.Is(err, common.ErrInvalidArgument) {
+					t.Errorf("%s(%q) = %v, want ErrInvalidArgument", call, tt.key, err)
+				}
+			}
+			if _, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(tt.key))); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("a refused call made %s (lstat: %v)", tt.key, err)
+			}
+		})
+	}
+}
+
+// TestPolicyAlias_DirectoryLeadsToTheRootLater: an object does not become the
+// policy file of a store that is open when its policy directory becomes a link
+// to the root. No pass acts on it.
+func TestPolicyAlias_DirectoryLeadsToTheRootLater(t *testing.T) {
+	const key = "logs/a"
+	dir := t.TempDir()
+	owner := openPolicyStore(t, dir, "policies.json")
+	addKept(t, owner, dir)
+	other := newMemoryStore(t, dir)
+	if err := other.Put("policies.json", strings.NewReader(forgedPolicies)); err != nil {
+		t.Fatal(err)
+	}
+	putOldObject(t, other, key)
+
+	if err := os.Rename(filepath.Join(dir, policyDir), filepath.Join(dir, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	makeLink(t, dir, policyDir, ".")
+	if got, err := owner.GetPolicies(); !errors.Is(err, common.ErrInvalidArgument) {
+		t.Errorf("GetPolicies() = %+v, %v, want ErrInvalidArgument", got, err)
+	}
+	if err := owner.AddPolicy(common.LifecyclePolicy{ID: "new", Prefix: "x/", Retention: time.Hour, Action: "delete"}); !errors.Is(err, common.ErrInvalidArgument) {
+		t.Errorf("AddPolicy() = %v, want ErrInvalidArgument", err)
+	}
+	owner.processLifecycle(t.Context())
+	if _, err := os.Stat(filepath.Join(dir, "logs", "a")); err != nil {
+		t.Errorf("the pass acted on the object's bytes: %v", err)
+	}
+	if now, err := os.ReadFile(filepath.Join(dir, "policies.json")); err != nil || string(now) != forgedPolicies {
+		t.Errorf("the object = %q, %v; want it unchanged", now, err)
+	}
+
+	if err := os.Remove(filepath.Join(dir, policyDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Put("policies.json", strings.NewReader("an object")); err != nil {
+		t.Errorf("Put() without the link = %v", err)
 	}
 }
 
