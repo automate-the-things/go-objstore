@@ -327,6 +327,7 @@ module ObjectStore
     #
     # @return [Hash] Response with :success and :message keys
     #
+    # @raise [ProviderOnlyPolicyError] if only the storage provider can apply the policy
     # @raise [ValidationError] if policy is invalid
     # @raise [ServerError] if server encounters an error
     #
