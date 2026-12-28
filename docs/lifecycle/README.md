@@ -254,7 +254,7 @@ azure.AddPolicy(policy)
 
 A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
 
-An object whose listing has no modification time is skipped, and a warning names its key. If a policy is removed or changed during a pass on the local backend, the pass stops applying it, and its other objects stay. So when a policy gets another archive destination during a pass, the rest of its objects go to the new destination on the next pass.
+An object whose listing has no modification time is skipped, and a warning names its key. If the scheduled pass of the local backend cannot read a directory, the objects in it stay. The pass logs one error with the name of the directory and goes on with the other directories. At its end it logs that it is not complete. If a policy is removed or changed during a pass on the local backend, the pass stops applying it, and its other objects stay. So when a policy gets another archive destination during a pass, the rest of its objects go to the new destination on the next pass.
 
 ### How a pass archives
 
@@ -270,17 +270,42 @@ The copy goes below the store's own prefix at the destination. Its name is `<arc
 A key has at most 1024 bytes, so a key of more than 997 bytes does not fit behind the prefix. Its copy has the name `<archive ID>/long-key-sha256-<digest>`. The digest is the SHA-256 of the key, in hexadecimal. A key that itself starts with `long-key-sha256-`, in upper or lower case, gets such a name too.
 
 - To find the copy of a known key, compute the digest: `printf %s "$key" | sha256sum`.
-- To find the key of a copy, read its custom metadata. The entry `archived_key_base64` holds the full key in base64. Only copies with a `long-key-sha256-` name have it.
-- The destination must store metadata and give it back. If it cannot, such an object is not archived and stays. An object that already has another value in an entry of that name stays too.
+- The name does not hold the key, so the pass keeps the key at the destination too; see [Find the key of a copy](#find-the-key-of-a-copy).
 
-Some file systems take two keys for one name, for example `logs/A` and `logs/a`. A key with capital letters, characters not in ASCII, a backslash, `~` or `:$`, or with a path part that ends in a dot, a space or a colon, has a directory of its own: `<archive ID>/key-sha256-<digest>/<key>`. A key that starts with `key-sha256-` has one too. The digest is the SHA-256 of the key, in hexadecimal. The key is the rest of the name. Such a key of more than 921 bytes gets the `long-key-sha256-` name.
+Some file systems take two keys for one name, for example `logs/A` and `logs/a`. A key with capital letters, characters not in ASCII, a backslash, `~` or `:$`, or with a path part that ends in a dot, a space or a colon, has a directory of its own: `<archive ID>/key-sha256-<digest>/<key>`. A key that starts with `key-sha256-` has one too. The digest is the SHA-256 of the key, in hexadecimal. The destination may list the rest of the name in another spelling, so the pass keeps the key of such a copy too. Such a key of more than 921 bytes gets the `long-key-sha256-` name.
 
 A destination that keeps objects as files cannot hold a file and a directory with one name, as the copies of `reports` and `reports/january` need. The copy that comes later, in either order, gets a second name: the one with the digest, `<archive ID>/key-sha256-<digest>/<key>`, or the `long-key-sha256-` name when that is too long. The earlier copy stays as it is.
 
 - No other key can have the second name, because a key that itself starts with `key-sha256-` or `long-key-sha256-` is always copied under its own digest.
 - When a later pass archives the key again and the copy under the second name has the same content and metadata, the pass keeps that copy and writes no other.
-- To restore from a listing, take the key from the entry `archived_key_base64` when the copy has one. Otherwise the key is the part of the name after `<archive ID>/key-sha256-<digest>/`, or after `<archive ID>/`.
 - When a key has a copy under both names, the one named `<archive ID>/<key>` is the later one.
+
+#### Find the key of a copy
+
+The name of the copy says where its key is. Look at the name first, never at the metadata: an object can have an entry `archived_key_base64` of its own, with any value.
+
+| Name at the destination | Key |
+|-------------------------|-----|
+| `<archive ID>/key-sha256-<digest>.key` | This is no copy. Its content is the key that has this digest |
+| `<archive ID>/key-sha256-<digest>/<rest>` | Test `<rest>`, then the kept key |
+| `<archive ID>/long-key-sha256-<digest>` | Test the kept key |
+| `<archive ID>/<rest>`, any other | `<rest>` is the key |
+
+The kept key is in one of two places. Test both:
+
+1. the content of the object `<archive ID>/key-sha256-<digest>.key`, which is the key and nothing else;
+2. the entry `archived_key_base64` in the custom metadata of the copy, which is the key in base64.
+
+To test a key, compute its SHA-256. If it is the digest in the name of the copy, this is the key. If not, do not use it: a restore under that key could replace another object. For example, for the entry:
+
+```bash
+printf %s "$entry" | base64 -d | sha256sum
+```
+
+- The pass uses the metadata entry when the destination keeps metadata and the entry fits. It writes the `.key` object when the object has 100 entries already, when its metadata would have more than 2048 bytes with the entry, when it has an entry of that name (in upper or lower case), or when the destination keeps no metadata.
+- The entries of the object itself always stay as they are in the copy.
+- The pass reads a `.key` object back before it removes the source. If that fails, the object stays and the next pass tries again.
+- Do not delete a `.key` object while the copy with its digest exists.
 
 About the archive ID:
 
@@ -299,11 +324,12 @@ What follows from this:
 - The destination must have the method `GetWithContext`. Every storage backend has it. `glacier`, `azurearchive` and any other archiver that has only `Put` do not. A pass copies nothing to them and the objects stay. The scheduled pass logs one warning for each such policy. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
 - A pass does not copy an object with custom metadata to a destination that cannot store metadata and give it back, and the object stays. The metadata would be lost with the source. The ID of the key of an object of the client-side encryption is custom metadata too. The objects of the policy without custom metadata are archived. The scheduled pass logs one warning for each such policy. A direct `Archive` keeps the source, so it refuses only an object with a key ID.
 - The policy file does not keep the destination. After a restart, and in `objstore policy apply` without a server, an archive policy has none until it is added again. A pass archives nothing for it and its objects stay. `ApplyPolicies` and `objstore policy apply` name the policy in their error, also when none of its objects is due. The scheduled pass leaves it out and logs one warning.
-- The destination must not be the store itself. A pass and a direct `Archive` refuse a destination that is the same store or another `local` store on the same directory or below it, and the objects stay. They also refuse a `local` store whose path now leads to another directory than the one it opened, for example after a change of a symbolic link. Open that store again to archive to it. The scheduled pass leaves the policy out and logs one warning. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
+- The destination must not be the store itself. A pass and a direct `Archive` refuse a destination that is the same store or another `local` store on the same directory or below it, and the objects stay. They also refuse a `local` store whose path now leads to another directory than the one it opened, for example after a change of a symbolic link. Open that store again to archive to it. Such a store behind a wrapper of your own refuses the copy itself, before it writes, when the wrapper passes on the context or the reader it was given. The scheduled pass leaves the policy out and logs one warning. `ApplyPolicies` and `objstore policy apply` name the policy in their error.
+- A destination of a type this module does not know, with no `local` store that reports the copy, must be shown to be another store. After each copy the pass looks through the whole store directory for a name with the archive ID. If it finds one, the object stays, and the error names what was found. The pass does not remove that copy, because another writer may have replaced it: look at it and remove it yourself. The search costs one walk of the store directory for each copy. It is not made for a `local` store, `memory`, `s3`, `gcs` and `azure`, also when they are wrapped for client-side encryption.
 - One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
 - The destination holds one copy for a key of a store below its prefix: the last revision archived.
 
-A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. When the destination turns out to forward to the store itself, the call returns `common.ErrNotSupported` and the object stays. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock, or when the process may only read the store directory, it copies without it.
+A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. When a wrapper passes the context or the reader on to the store itself or to a `local` store below it, that store writes nothing and the call returns `common.ErrNotSupported`. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock, or when the process may only read the store directory, it copies without it.
 
 ### Several processes on one directory
 
