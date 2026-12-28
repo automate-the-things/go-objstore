@@ -143,7 +143,7 @@ The server limits the size of an upload:
 
 The server also ends a REST or MCP request that takes more than 60 seconds to read or to answer, whatever `timeout` is.
 
-When REST `get_stream` fails part way, it requests the object again and passes it to the block from the start, so the block can receive data twice. An error that the block itself raises has the same effect. The body of an error response also reaches the block. Compare the received size with the returned metadata. Over MCP and the Unix socket an error that the block raises arrives as `ObjectStore::ConnectionError`. Over MCP and the Unix socket the block gets the whole object as one chunk, and the returned metadata has no size: use `get_metadata`.
+When REST `get_stream` fails part way, it requests the object again and passes it to the block from the start, so the block can receive data twice. An error that the block itself raises has the same effect. The body of an error response also reaches the block. Compare the received size with the returned metadata. Over MCP and the Unix socket an error that the block raises arrives as `ObjectStore::ConnectionError`. Over MCP and the Unix socket the block gets the whole object as one chunk, and the returned metadata has no size. Over MCP, `get_metadata` returns the size. Over the Unix socket it does not, and `size` is `nil`: count the bytes received, or use a size that you already know.
 
 #### Streaming Upload
 
@@ -177,7 +177,7 @@ File.open("output.mp4", "wb") do |file|
   metadata = client.get_stream("videos/large_video.mp4") do |chunk|
     file.write(chunk)
   end
-  puts "Downloaded #{metadata.size} bytes"
+  puts "Downloaded #{file.pos} bytes"
 end
 
 # Process chunks without saving to disk
@@ -188,14 +188,18 @@ client.get_stream("videos/large_video.mp4") do |chunk|
 end
 puts "Total size: #{total_size} bytes"
 
-# Progress tracking
+# Progress tracking. The size is nil over the Unix socket: the example then
+# shows the bytes received.
 downloaded = 0
 expected_size = client.get_metadata("videos/large_video.mp4").metadata.size
 
 client.get_stream("videos/large_video.mp4") do |chunk|
   downloaded += chunk.bytesize
-  progress = (downloaded.to_f / expected_size * 100).to_i
-  puts "Progress: #{progress}%"
+  if expected_size&.positive?
+    puts "Progress: #{(downloaded.to_f / expected_size * 100).to_i}%"
+  else
+    puts "Received: #{downloaded} bytes"
+  end
 end
 ```
 
