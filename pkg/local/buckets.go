@@ -69,7 +69,7 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	if _, err := multipart.ParseExpiry(settings); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0750); err != nil {
+	if err := makeRootDir(root); err != nil {
 		return nil, err
 	}
 	dir, err := os.OpenRoot(root)
@@ -203,13 +203,20 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := dir.Mkdir(name, 0750); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: %s", common.ErrBucketAlreadyExists, name)
-		}
+	made := false
+	err = changeParent(dir, ".", func() error {
+		err := dir.Mkdir(name, 0750)
+		made = err == nil
 		return err
+	})
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s", common.ErrBucketAlreadyExists, name)
 	}
-	return nil
+	if err != nil && made {
+		// The bucket may not survive a power failure, so there is none.
+		_ = dir.Remove(name)
+	}
+	return err
 }
 
 // DeleteBucket removes an empty bucket. A bucket that holds objects or
@@ -394,6 +401,10 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 	if err := requireDir(root, name); err != nil {
 		return nil, err
 	}
+	// The call that made the bucket may still be at work.
+	if err := syncDirsAbove(root, name); err != nil {
+		return nil, err
+	}
 
 	settings := make(map[string]string, len(b.settings)+1)
 	for k, v := range b.settings {
@@ -438,7 +449,7 @@ func (b *Buckets) openDir(create bool) (*os.Root, error) {
 		}
 	}
 	if create {
-		if err := os.MkdirAll(b.root, 0750); err != nil {
+		if err := makeRootDir(b.root); err != nil {
 			return nil, err
 		}
 	}
