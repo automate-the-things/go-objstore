@@ -240,6 +240,7 @@ func (c *MCPClient) List(ctx context.Context, opts *ListOptions) (*ListResult, e
 	}
 
 	var result struct {
+		Count     *int     `json:"count"`
 		Keys      []string `json:"keys"`
 		Truncated *bool    `json:"truncated"`
 		NextToken string   `json:"next_token"`
@@ -255,6 +256,10 @@ func (c *MCPClient) List(ctx context.Context, opts *ListOptions) (*ListResult, e
 	}
 	if result.Truncated == nil {
 		return nil, errNoCompletionFlag
+	}
+	// The server counts the keys of the page, so another count means lost keys.
+	if result.Count != nil && *result.Count != len(result.Keys) {
+		return nil, fmt.Errorf("%w: list answer with %d keys and a count of %d", ErrOperationFailed, len(result.Keys), *result.Count)
 	}
 
 	objects := make([]*ObjectInfo, len(result.Keys))
