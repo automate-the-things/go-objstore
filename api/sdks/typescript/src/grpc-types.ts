@@ -189,6 +189,7 @@ export interface ProtoLifecyclePolicy {
   action: string;
   destinationType: string;
   destinationSettings: Record<string, string>;
+  providerOnly: boolean;
 }
 
 /**

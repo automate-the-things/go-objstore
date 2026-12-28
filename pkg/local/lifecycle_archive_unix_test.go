@@ -36,7 +36,8 @@ import (
 
 // archiveStore is an archive destination that keeps what Put gives it and
 // returns it from GetWithContext. onPut and onGet, when set, replace a call
-// for the keys they handle.
+// for the keys they handle. Like a local store in another directory it reports
+// that it took the copy.
 type archiveStore struct {
 	mu     sync.Mutex
 	bodies map[string]string
@@ -71,6 +72,9 @@ func (a *archiveStore) Put(key string, r io.Reader) error {
 		a.bodies = make(map[string]string)
 	}
 	a.bodies[key] = body
+	if sent, ok := r.(interface{ archiveOrigin() *archiveOrigin }); ok {
+		sent.archiveOrigin().landed()
+	}
 	return nil
 }
 

@@ -55,7 +55,7 @@ func TestApplyPolicies_WithoutStoreLock(t *testing.T) {
 	for name, wrap := range stores {
 		for _, encrypted := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/encrypted=%v", name, encrypted), func(t *testing.T) {
-				backend, archiver := wrap(openLocal(t, t.TempDir())), &metadataArchiver{}
+				backend, archiver := wrap(openLocal(t, t.TempDir())), newMetadataArchiver(t)
 				if encrypted {
 					backend = common.NewEncryptedStorage(backend, flipFactory{})
 				}

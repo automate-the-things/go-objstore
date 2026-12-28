@@ -20,8 +20,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
@@ -114,7 +116,9 @@ var errPolicyReadBusy = fmt.Errorf("%w: the lifecycle policies are still being r
 // The read ends with ctx, and after policyReadWait with an error that wraps
 // common.ErrUnavailable. A cloud store with a providerrule.Source gets the
 // context in its calls, also behind the client-side encryption. A call that takes
-// no context runs on after the answer, and its result is dropped.
+// no context runs on after the answer, and its result is dropped. The next read
+// of that storage waits for it to end, so a storage that gives no answer has one
+// such call at a time.
 //
 // The registered providerrule.Reader of a storage names the rules in force, and
 // those only the provider can apply. Without one, such as for a wrapper that
@@ -148,7 +152,7 @@ func readRules(ctx context.Context, storage common.Storage) (Rules, error) {
 		rules.Policies, rules.ProviderOnly, err = source.Read(ctx)
 		return rules, err
 	}
-	rules.Policies, _, err = readUntilDone(ctx, func() ([]common.LifecyclePolicy, []string, error) {
+	rules.Policies, _, err = readUntilDone(ctx, storage, func() ([]common.LifecyclePolicy, []string, error) {
 		policies, err := storage.GetPolicies()
 		return policies, nil, err
 	})
@@ -160,7 +164,7 @@ func readRules(ctx context.Context, storage common.Storage) (Rules, error) {
 	if source != nil {
 		inForce, providerOnly, err = source.Read(ctx)
 	} else if read := providerrule.Of[common.LifecyclePolicy](storage); read != nil {
-		inForce, providerOnly, err = readUntilDone(ctx, read)
+		inForce, providerOnly, err = readUntilDone(ctx, storage, read)
 	} else {
 		rules.ProviderOnly = markedIDs(rules.Policies)
 		return rules, nil
@@ -172,12 +176,32 @@ func readRules(ctx context.Context, storage common.Storage) (Rules, error) {
 	return rules, nil
 }
 
+// pendingReads has the pendingKey of each storage with a call of readUntilDone
+// under way, also when nobody waits for its answer any more.
+var pendingReads sync.Map
+
+// pendingKey is what stands for storage in pendingReads. A value Go cannot
+// compare cannot be told from others of its type, so they share the type.
+func pendingKey(storage common.Storage) any {
+	if reflect.ValueOf(storage).Comparable() {
+		return storage
+	}
+	return reflect.TypeOf(storage)
+}
+
 // readUntilDone calls read, which takes no context, and returns at the end of
-// ctx also when read has not. No call is made when ctx has ended before. A panic
-// of read goes on in the caller, where a server recovers it.
-func readUntilDone(ctx context.Context, read providerrule.Reader[common.LifecyclePolicy]) ([]common.LifecyclePolicy, []string, error) {
-	if ctx.Err() != nil {
-		return nil, nil, context.Cause(ctx)
+// ctx also when read has not. It first waits until no earlier call for storage
+// is under way. It does not take the answer of that one, which may be older than
+// a change of the policies. No call is made when ctx has ended before, and an
+// answer that comes after the end of ctx is dropped. A panic of read goes on in
+// the caller, where a server recovers it.
+func readUntilDone(ctx context.Context, storage common.Storage, read providerrule.Reader[common.LifecyclePolicy]) ([]common.LifecyclePolicy, []string, error) {
+	key := pendingKey(storage)
+	if err := policyrev.Poll(ctx, func() bool {
+		_, pending := pendingReads.LoadOrStore(key, struct{}{})
+		return !pending
+	}); err != nil {
+		return nil, nil, err
 	}
 	type answer struct {
 		policies     []common.LifecyclePolicy
@@ -190,6 +214,7 @@ func readUntilDone(ctx context.Context, read providerrule.Reader[common.Lifecycl
 		var got answer
 		defer func() {
 			got.panicked = recover()
+			pendingReads.Delete(key)
 			answers <- got
 		}()
 		got.policies, got.providerOnly, got.err = read()
@@ -198,6 +223,9 @@ func readUntilDone(ctx context.Context, read providerrule.Reader[common.Lifecycl
 	case got := <-answers:
 		if got.panicked != nil {
 			panic(got.panicked)
+		}
+		if ctx.Err() != nil {
+			return nil, nil, context.Cause(ctx)
 		}
 		return got.policies, got.providerOnly, got.err
 	case <-ctx.Done():

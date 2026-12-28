@@ -63,7 +63,7 @@ func TestApplyPolicies_SkipsObjectWithoutAge(t *testing.T) {
 	if err := mem.Put("logs/a", strings.NewReader("x")); err != nil {
 		t.Fatal(err)
 	}
-	archiver := &recordingArchiver{}
+	archiver := newRecordingArchiver(t)
 	for _, p := range []common.LifecyclePolicy{
 		{ID: "archive", Prefix: "logs/", Retention: time.Hour, Action: "archive", Destination: archiver},
 		{ID: "delete", Prefix: "logs/", Retention: time.Hour, Action: "delete"},

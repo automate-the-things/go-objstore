@@ -33,22 +33,28 @@ import (
 var ErrNamesBucket = fmt.Errorf("%w: a lifecycle policy request cannot name a bucket", common.ErrInvalidArgument)
 
 // ErrMalformed refuses a lifecycle policy request whose body is not one JSON
-// object.
-var ErrMalformed = fmt.Errorf("%w: the body of a lifecycle policy request must be one JSON object", common.ErrInvalidArgument)
+// object, or is larger than maxBody.
+var ErrMalformed = fmt.Errorf("%w: the body of a lifecycle policy request must be one JSON object of at most 1 MiB", common.ErrInvalidArgument)
 
 // ErrQueryMalformed refuses a lifecycle policy request whose query cannot be
 // decoded: the part that is lost could name a bucket.
 var ErrQueryMalformed = fmt.Errorf("%w: the query of a lifecycle policy request cannot be decoded", common.ErrInvalidArgument)
 
-// maxBody is the largest body of a lifecycle policy request that is read, 1 MiB,
-// also when the server sets no limit or a higher one.
+// maxBody is the largest body of a lifecycle policy request that is accepted,
+// 1 MiB, also when the server sets no limit or a higher one. For the Unix socket
+// the body is the params of the request, for MCP the arguments of the tool.
 const maxBody = 1 << 20
 
 // RefuseBucket returns ErrNamesBucket when the JSON object of a lifecycle policy
 // request names a bucket, or has more than one bucket entry. A single null or
 // empty name names none. An empty body is accepted. Any other body that is not
-// one JSON object, null among them, is refused with ErrMalformed.
+// one JSON object, null among them, is refused with ErrMalformed. A body over
+// maxBody is refused before it is decoded, with an error that wraps ErrMalformed
+// and an *http.MaxBytesError.
 func RefuseBucket(body []byte) error {
+	if len(body) > maxBody {
+		return fmt.Errorf("%w: %w", ErrMalformed, &http.MaxBytesError{Limit: maxBody})
+	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
 	}

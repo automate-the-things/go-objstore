@@ -429,9 +429,10 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			l.logLifecycle(slog.LevelError, "lifecycle: expired objects kept, the store lock was not obtained", unlocked.err,
 				adapters.Field{Key: fieldKey, Value: unlocked.key})
 			return
-		case errors.As(err, &noReadBack), errors.Is(err, errNoArchiveDestination), errors.Is(err, errArchiveToSelf):
+		case errors.As(err, &noReadBack), errors.Is(err, errNoArchiveDestination), errors.Is(err, errArchiveToSelf),
+			errors.Is(err, errArchiveUnknown):
 			// The policy got this destination, or lost its own, after the
-			// pass began.
+			// pass began, or the first copy showed that it is unknown.
 			l.logNoReadBack(policy.ID, err)
 		}
 	}
@@ -543,7 +544,7 @@ func (l *Local) expireToArchive(ctx context.Context, key string, judged time.Tim
 	var unread *policyReadError
 	switch {
 	case errors.As(err, &unread), errors.Is(err, errPolicyChanged),
-		errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchiveToSelf),
+		errors.As(err, &unlocked), errors.As(err, &noReadBack), errors.Is(err, errArchiveToSelf), errors.Is(err, errArchiveUnknown),
 		errors.Is(err, errArchivePrefix), errors.Is(err, errArchiveMetadata):
 		return err
 	case errors.As(err, &unreadable):
@@ -694,7 +695,7 @@ var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itse
 // are in the directory of this store or in one below it. The answer is nil for a
 // destination that localStoreOf finds no local store in: it may be one of a
 // remote service, or a wrapper that does not tell what it forwards to. For such
-// a destination copyApart looks where the copy went.
+// a destination copyApart waits for a store to report the copy.
 func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 	other := localStoreOf(destination)
 	if other == nil {
@@ -841,7 +842,8 @@ func archivedMetadata(metadata *common.Metadata) *common.Metadata {
 var errNoArchiveDestination = fmt.Errorf("%w: the archive policy has no destination", common.ErrNotSupported)
 
 // logNoReadBack reports an archive policy the pass leaves out, because it has
-// no destination, one that cannot be read back, or the store itself.
+// no destination, one that cannot be read back, one that does not show that it
+// is another store, or the store itself.
 func (l *Local) logNoReadBack(policyID string, err error) {
 	l.logLifecycle(slog.LevelWarn, "lifecycle: archive policy left out, its objects stay in the store", err,
 		adapters.Field{Key: "policy_id", Value: policyID})
@@ -896,7 +898,10 @@ func (c *contextReader) Read(p []byte) (int, error) {
 // common.ErrObjectChanged when the object was replaced or updated since,
 // common.ErrKeyNotFound when it is gone, and common.ErrNotSupported when
 // destination cannot be read back or is this store, or the platform has no
-// store lock; nothing is copied then. After any error the object stays.
+// store lock; nothing is copied then. The error wraps common.ErrNotSupported
+// too, after a copy, when destination is of a type this module does not know and
+// no other local store reported that it took the copy: it may be a directory of
+// this store. After any error the object stays.
 //
 // While the destination works only the archive lock is held, which keeps other
 // archives of the store waiting and nothing else. When another archive keeps
@@ -1499,10 +1504,14 @@ func firstBelow(ctx context.Context, prefix string, lister copyLister) string {
 }
 
 // holdsCopy reports whether destination has the copy of the open file under name
-// already, with the same content and metadata. An error is the end of ctx, or
-// wraps errArchiveNotApart.
+// already, with the same content and metadata. The answer is false for a
+// destination that isApart does not know: a copy it has may be in this store. An
+// error is the end of ctx.
 func (l *Local) holdsCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) (bool, error) {
 	sent, _ := copyMetadata(key, name, metadata, destination)
+	if !isApart(destination) {
+		return false, nil // only a copy on its way can show where it goes
+	}
 	// A copy that cannot be read is made again.
 	if same, err := l.sameContent(ctx, key, file, metadata, name, readBack); err != nil || !same {
 		return false, ctx.Err()
@@ -1513,14 +1522,6 @@ func (l *Local) holdsCopy(ctx context.Context, key, name string, file *os.File, 
 		}
 	} else if hasMetadata(sent) {
 		return false, nil
-	}
-	if !isApart(destination) {
-		if _, err := l.knownApart(ctx, key, name, readBack); err != nil {
-			return false, err
-		}
-		if err := l.checkNoCopyHere(ctx, key, name); err != nil {
-			return false, err
-		}
 	}
 	return true, nil
 }
@@ -1548,6 +1549,12 @@ func holdsMetadata(ctx context.Context, key, name string, sent *common.Metadata,
 // errArchiveNotApart reports a destination of which nobody can say whether it is
 // the store itself or a directory in it. The source stays.
 var errArchiveNotApart = errors.New("cannot tell the archive destination from the store itself")
+
+// errArchiveUnknown is errArchiveNotApart for a destination that took a copy
+// and did not show where it is. That is so for every object, so it wraps
+// common.ErrNotSupported too, and a pass leaves the policy out.
+var errArchiveUnknown = fmt.Errorf("%w: archive destination did not show that it is another store: %w",
+	common.ErrNotSupported, errArchiveNotApart)
 
 // archiveOrigin tells a Local that takes a copy which store the copy is from. It
 // goes with the copy in the context and in the body, so it also gets through a
@@ -1655,9 +1662,10 @@ func isApart(destination common.Archiver) bool {
 // copyApart is copyRevision for a destination that may forward to this store, or
 // to a directory in it, without telling. The error is errArchiveToSelf when it
 // does, and then nothing was written. It wraps errArchiveNotApart when nobody
-// can tell where the copy went. A copy that is in this store then stays there:
-// nothing tells it from an object that another writer put in its place. The
-// source may be removed only after nil.
+// can tell where the copy went: the destination is none that isApart knows, and
+// no other store reported that it took the copy. That the copy is not found in
+// this store shows nothing, since a wrapper may change its name and its content.
+// The copy stays where it is. The source may be removed only after nil.
 func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	apart := isApart(destination)
 	if !apart {
@@ -1674,43 +1682,7 @@ func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, 
 	if err != nil || apart || stored {
 		return err
 	}
-	return l.checkNoCopyHere(ctx, key, name)
-}
-
-// checkNoCopyHere looks for a copy with name in the whole directory of this
-// store, also below another directory and with more before or after the archive
-// ID, as a destination in a directory of the store leaves it. The error wraps
-// errArchiveNotApart when there is one, or when a directory cannot be read.
-func (l *Local) checkNoCopyHere(ctx context.Context, key, name string) error {
-	root, err := l.fsRoot()
-	if err != nil {
-		return err
-	}
-	id := strings.ToLower(name[:archiveIDLength])
-	found := ""
-	err = fs.WalkDir(root.FS(), ".", func(at string, entry fs.DirEntry, err error) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-		if entry != nil && strings.Contains(strings.ToLower(entry.Name()), id) {
-			found = at
-			return fs.SkipAll
-		}
-		return nil
-	})
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	if err != nil {
-		return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
-	}
-	if found != "" {
-		return fmt.Errorf("%w: %s: the store has %s", errArchiveNotApart, key, found)
-	}
-	return nil
+	return fmt.Errorf("%w: %s: %T", errArchiveUnknown, key, destination)
 }
 
 // knownApart is called before a copy of key is written under name. It reports
