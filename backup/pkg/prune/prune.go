@@ -558,11 +558,12 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]
 // can refer to that copy. The missing packs get their mark first, so that the next
 // backup stores their chunks again.
 //
-// A pack that was not found and is not listed can be one that a running backup has
-// just written. No snapshot needs its chunk yet, and its entries are here only
-// until it has been marked for the grace period. When no copy of such a chunk is
-// in a sound pack, confirm returns the copies that best does not name, each map
-// with one for a chunk, so that none is lost before the pack can be read.
+// A pack that was not found can be one that a running backup has just written, and
+// its copy can be the only good one, also of a chunk that a kept snapshot uses.
+// When no copy of such a chunk is in a sound pack, confirm returns the copies that
+// best does not name, each map with one for a chunk, so that none is lost before
+// the pack can be read. The entries of a missing pack are here until it has been
+// marked for the grace period and no kept snapshot uses the chunk.
 func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copies map[seal.ID][]repo.Entry) ([]map[seal.ID]repo.Entry, error) {
 	byPack := make(map[seal.ID][]repo.Entry)
 	for _, of := range copies {
@@ -595,7 +596,7 @@ func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copie
 			}
 			return nil, newError("check copies", ru.packNames(of), ErrNoGoodCopy, nil)
 		}
-		if whole || live[c] || !absent {
+		if whole || !absent {
 			continue
 		}
 		rest := slices.DeleteFunc(slices.Clone(of), func(e repo.Entry) bool { return e == best[c] })
