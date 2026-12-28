@@ -427,30 +427,11 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		in = sealed
 	}
 
-	name := rootName(key)
-	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
-		n, werr := io.Copy(w, in)
-		size = n
+	md := multipart.CloneMetadata(rec.Metadata)
+	if err := l.replaceObject(root, key, md, enc, func(w io.Writer) error {
+		_, werr := io.Copy(w, in)
 		return werr
 	}); err != nil {
-		return err
-	}
-
-	md := multipart.CloneMetadata(rec.Metadata)
-	md.Size = size
-	md.LastModified = time.Now()
-	if info, err := root.Stat(name); err == nil {
-		md.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
-	}
-	if enc != nil {
-		if md.Custom == nil {
-			md.Custom = make(map[string]string)
-		}
-		md.Custom[atRestAlgorithmEntry] = enc.Algorithm()
-		md.Custom[atRestKeyIDEntry] = enc.KeyID()
-	}
-	if err := l.saveMetadata(key, md); err != nil {
 		return err
 	}
 
