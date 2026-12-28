@@ -599,8 +599,7 @@ public class QuicClient : IObjectStoreClient
 
         using var response = await _httpClient.SendAsync(request, cancellationToken);
 
-        if (!response.IsSuccessStatusCode)
-            return new List<LifecyclePolicy>();
+        await HttpErrorMapper.EnsureSuccessAsync(response, "GetPolicies", cancellationToken: cancellationToken).ConfigureAwait(false);
 
         var result = await response.Content.ReadFromJsonAsync<LifecyclePolicyListing>(_jsonOptions, cancellationToken);
         return result?.Policies ?? new List<LifecyclePolicy>();
