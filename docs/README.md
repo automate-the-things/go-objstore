@@ -28,7 +28,8 @@ go-objstore puts one Go interface, `common.Storage`, in front of local disk, mem
 | Servers: gRPC, REST, QUIC, MCP, Unix socket | `pkg/server/*`, `pkg/adapters` | [Settings](servers/README.md) · [User guide](servers/user.md) · [API on each transport](servers/api.md) · [Architecture](servers/architecture.md) · [Engineering](servers/engineering.md) · [Mutual TLS and roles](configuration/auth.md) |
 | StorageFS: filesystem operations over a backend | `pkg/storagefs` | [Overview](storagefs/README.md) · [Architecture](storagefs/architecture.md) · [Engineering](storagefs/engineering.md) |
 | Encryption hooks | `pkg/common` | [Architecture](encryption/architecture.md) · [Engineering](encryption/engineering.md) |
-| Protected memory for credentials and keys | `common.Credentials`, go-enclave handles | [Architecture](protected-memory/architecture.md) |
+| Credential handle of `Configure` | `pkg/common`, each backend | [Credential handle](configure-credential-handle/README.md) |
+| Protected memory for credentials and keys | `pkg/cli`, `pkg/adapters`, go-enclave | [Architecture](protected-memory/architecture.md) |
 | Lifecycle policies | `pkg/common`, each backend | [Overview](lifecycle/README.md) · [User guide](lifecycle/user.md) · [Architecture](lifecycle/architecture.md) |
 | Replication | `pkg/replication` | [Overview](replication/README.md) · [Filesystem watcher](replication/engineering.md) |
 | Audit logging | `pkg/auditlog`, `pkg/audit` | [Architecture](audit/architecture.md) |
