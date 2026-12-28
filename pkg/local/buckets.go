@@ -305,7 +305,13 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := removeStoreLock(dir, name, locks); err != nil {
+	release, err := lockPoliciesToRemove(dir, name, locks)
+	if err != nil {
+		return err
+	}
+	err = removeStoreLock(dir, name, locks)
+	release()
+	if err != nil {
 		return err
 	}
 	// The lock file of a policy file with a name of its own had a directory.
