@@ -16,33 +16,43 @@ package rest
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin/binding"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 // openAPIProperty is the part of a schema property that these tests read.
 type openAPIProperty struct {
-	Type      string `yaml:"type"`
-	MinLength int    `yaml:"minLength"`
-	Minimum   int    `yaml:"minimum"`
-	Default   any    `yaml:"default"`
-	Example   any    `yaml:"example"`
+	Ref         string `yaml:"$ref"`
+	Type        string `yaml:"type"`
+	Description string `yaml:"description"`
+	MinLength   int    `yaml:"minLength"`
+	Minimum     int    `yaml:"minimum"`
+	Maximum     int64  `yaml:"maximum"`
+	Default     any    `yaml:"default"`
+	Example     any    `yaml:"example"`
 }
 
 type openAPISchema struct {
-	Required   []string                   `yaml:"required"`
-	Properties map[string]openAPIProperty `yaml:"properties"`
+	Description string                     `yaml:"description"`
+	Required    []string                   `yaml:"required"`
+	Properties  map[string]openAPIProperty `yaml:"properties"`
 }
 
-func replicationPolicySchema(t *testing.T) openAPISchema {
+func openAPISchemaNamed(t *testing.T, name string) openAPISchema {
 	t.Helper()
 	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
 	require.NoError(t, err)
@@ -52,14 +62,19 @@ func replicationPolicySchema(t *testing.T) openAPISchema {
 		} `yaml:"components"`
 	}
 	require.NoError(t, binding.YAML.BindBody(raw, &doc))
-	schema, ok := doc.Components.Schemas["ReplicationPolicyRequest"]
-	require.True(t, ok, "schema ReplicationPolicyRequest is missing")
+	schema, ok := doc.Components.Schemas[name]
+	require.True(t, ok, "schema %s is missing", name)
 	return schema
 }
 
 func postReplicationPolicy(t *testing.T, body map[string]any) int {
 	t.Helper()
-	router, _ := setupTestRouter(t, NewMockStorageWithReplication())
+	return postReplicationPolicyTo(t, NewMockStorageWithReplication(), body)
+}
+
+func postReplicationPolicyTo(t *testing.T, storage *MockStorageWithReplication, body map[string]any) int {
+	t.Helper()
+	router, _ := setupTestRouter(t, storage)
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/replication/policies", bytes.NewReader(raw))
@@ -72,7 +87,7 @@ func postReplicationPolicy(t *testing.T, body map[string]any) int {
 // TestReplicationPolicySchema_MatchesRequest compares the published schema
 // with the type the handler decodes: the same fields, the same required ones.
 func TestReplicationPolicySchema_MatchesRequest(t *testing.T) {
-	schema := replicationPolicySchema(t)
+	schema := openAPISchemaNamed(t, "ReplicationPolicyRequest")
 
 	var fields, required []string
 	typ := reflect.TypeFor[AddReplicationPolicyRequest]()
@@ -97,7 +112,7 @@ func TestReplicationPolicySchema_MatchesRequest(t *testing.T) {
 // generated from the schema sends: the required fields alone are accepted, and
 // a request that breaks one of the published constraints answers 400.
 func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
-	schema := replicationPolicySchema(t)
+	schema := openAPISchemaNamed(t, "ReplicationPolicyRequest")
 	valid := func() map[string]any {
 		body := map[string]any{}
 		for _, name := range schema.Required {
@@ -123,4 +138,106 @@ func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusBadRequest, postReplicationPolicy(t, body), "with an empty or zero %s", name)
 	}
+}
+
+// TestReplicationPolicySchema_IntervalMaximum holds the published maximum at
+// the last whole second a time.Duration can carry, and stores a policy with it.
+func TestReplicationPolicySchema_IntervalMaximum(t *testing.T) {
+	maximum := openAPISchemaNamed(t, "ReplicationPolicyRequest").Properties["check_interval_seconds"].Maximum
+	require.Equal(t, int64(math.MaxInt64/time.Second), maximum)
+
+	storage := NewMockStorageWithReplication()
+	require.Equal(t, http.StatusCreated, postReplicationPolicyTo(t, storage, map[string]any{
+		"id":                     "longest-interval",
+		"source_backend":         "local",
+		"destination_backend":    "s3",
+		"check_interval_seconds": maximum,
+	}))
+	stored := storage.replicationMgr.policies["longest-interval"].CheckInterval
+	assert.Equal(t, time.Duration(maximum)*time.Second, stored)
+	assert.Positive(t, stored)
+}
+
+// assertMatchesSchema compares a decoded JSON object that has every field set
+// with the named schema: the same fields, each of the published type. It
+// follows references, so the encryption layers are compared as well.
+func assertMatchesSchema(t *testing.T, name string, object map[string]any) {
+	t.Helper()
+	schema := openAPISchemaNamed(t, name)
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(object)), slices.Collect(maps.Keys(schema.Properties)), "fields of %s", name)
+	for field, value := range object {
+		property := schema.Properties[field]
+		if ref, ok := strings.CutPrefix(property.Ref, "#/components/schemas/"); ok {
+			nested, isObject := value.(map[string]any)
+			require.True(t, isObject, "%s.%s is not an object", name, field)
+			assertMatchesSchema(t, ref, nested)
+			continue
+		}
+		var want string
+		switch value.(type) {
+		case string:
+			want = "string"
+		case bool:
+			want = "boolean"
+		case float64:
+			want = "integer"
+		case map[string]any:
+			want = "object"
+		}
+		assert.Equal(t, want, property.Type, "type of %s.%s", name, field)
+	}
+}
+
+// TestReplicationPolicyResponseSchema_MatchesResponse compares the published
+// schema with what both read handlers send for a policy that has every field.
+func TestReplicationPolicyResponseSchema_MatchesResponse(t *testing.T) {
+	layer := &common.EncryptionConfig{Enabled: true, Provider: "custom", DefaultKey: "key-1"}
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies["full"] = common.ReplicationPolicy{
+		ID:                  "full",
+		SourceBackend:       "local",
+		SourceSettings:      map[string]string{"path": "/data"},
+		SourcePrefix:        "data/",
+		DestinationBackend:  "s3",
+		DestinationSettings: map[string]string{"bucket": "backup"},
+		CheckInterval:       5 * time.Minute,
+		LastSyncTime:        time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC),
+		Enabled:             true,
+		ReplicationMode:     common.ReplicationModeTransparent,
+		Encryption:          &common.EncryptionPolicy{Backend: layer, Source: layer, Destination: layer},
+	}
+	router, _ := setupTestRouter(t, storage)
+	get := func(path string, into any) {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+		require.Equal(t, http.StatusOK, w.Code, path)
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), into), path)
+	}
+
+	var one map[string]any
+	get("/api/v1/replication/policies/full", &one)
+	assertMatchesSchema(t, "ReplicationPolicyResponse", one)
+
+	var list struct {
+		Policies []map[string]any `json:"policies"`
+	}
+	get("/api/v1/replication/policies", &list)
+	require.Len(t, list.Policies, 1)
+	assertMatchesSchema(t, "ReplicationPolicyResponse", list.Policies[0])
+
+	// A field added to the Go type must be set above, or omitempty hides it.
+	assert.Len(t, one, reflect.TypeFor[ReplicationPolicyResponse]().NumField())
+}
+
+// TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of
+// the encryption block in the API reference: a server accepts the block, but
+// only an encrypter factory set by a Go application makes it encrypt.
+func TestReplicationEncryptionSchema_NamesEncrypterFactory(t *testing.T) {
+	policy := openAPISchemaNamed(t, "ReplicationEncryptionPolicy")
+	assert.Contains(t, policy.Description, "only in a Go application that sets an encrypter factory")
+	assert.Contains(t, policy.Description, "server binaries do not set factories")
+
+	layer := openAPISchemaNamed(t, "ReplicationEncryptionConfig")
+	assert.Contains(t, layer.Description, "the factory chooses the key")
+	assert.Contains(t, layer.Properties["default_key"].Description, "the encrypter factory chooses the key")
 }
