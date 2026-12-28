@@ -15,11 +15,13 @@ package replication
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -170,7 +172,7 @@ func setLockFile(t *testing.T, lock func(*os.File) error) {
 	t.Helper()
 	previous := lockLogFile
 	t.Cleanup(func() { lockLogFile = previous })
-	lockLogFile = lock
+	lockLogFile = func(file *os.File, _ bool) error { return lock(file) }
 }
 
 // Where the lock against other processes cannot be taken, a change log is
@@ -220,7 +222,7 @@ func TestSingleProcessHandles(t *testing.T) {
 		writers.Go(func() { assert.NoError(t, writeAll(cl, name)) })
 	}
 	writers.Wait()
-	setLockFile(t, lockFile)
+	setLockFile(t, func(file *os.File) error { return lockFile(file, true) })
 	assert.ElementsMatch(t, keysOfWriters(names...), storedKeys(t, path))
 }
 
@@ -267,13 +269,104 @@ func waitForLockUsers(t *testing.T, key string, users int) {
 	require.Eventually(t, func() bool { return lockUsers(key) == users }, 10*time.Second, time.Millisecond)
 }
 
+// holdInProcess takes the lock for key and returns the function that releases it.
+func holdInProcess(t *testing.T, key string) (unlock func()) {
+	t.Helper()
+	unlock, err := lockInProcess(t.Context(), key)
+	assert.NoError(t, err)
+	return unlock
+}
+
+// A sync that gives up its wait for the lock of its policy leaves nothing behind, however
+// often it is tried while the owner keeps the lock: no entry in the registry counts it,
+// and no goroutine waits. The owner can be in this process, have another path that names
+// the same lock file, or be another process, for which a second open file stands in.
+func TestLockDeliveryTimeouts(t *testing.T) {
+	const attempts = 20
+	inProcess := func(t *testing.T, path string) func() {
+		unlock, err := lockDelivery(t.Context(), path, "p", false)
+		require.NoError(t, err)
+		return unlock
+	}
+	for name, hold := range map[string]func(t *testing.T, path string) func(){
+		"same path": inProcess,
+		"other path": func(t *testing.T, path string) func() {
+			alias := filepath.Join(filepath.Dir(path), "alias")
+			lockFile := deliveryLockPath(path, "p")
+			require.NoError(t, os.WriteFile(lockFile, nil, 0o600))
+			if err := os.Link(lockFile, deliveryLockPath(alias, "p")); err != nil {
+				t.Skipf("needs hard links: %v", err)
+			}
+			return inProcess(t, alias)
+		},
+		"other process": func(t *testing.T, path string) func() {
+			file, err := os.Create(deliveryLockPath(path, "p"))
+			require.NoError(t, err)
+			if err := lockLogFile(file, true); err != nil {
+				_ = file.Close()
+				t.Skipf("no file locks: %v", err)
+			}
+			return func() { assert.NoError(t, file.Close()) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "log")
+			release := hold(t, path)
+			key, err := absolutePath(deliveryLockPath(path, "p"))
+			require.NoError(t, err)
+			entries, users, goroutines := registeredLocks(t, dir), lockUsers(key), runtime.NumGoroutine()
+
+			for range attempts {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Millisecond)
+				_, err := lockDelivery(ctx, path, "p", false)
+				cancel()
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			}
+			assert.Equal(t, entries, registeredLocks(t, dir))
+			assert.Equal(t, users, lockUsers(key))
+			assert.Less(t, runtime.NumGoroutine(), goroutines+attempts)
+
+			acquired := make(chan error, 1)
+			go func() {
+				unlock, err := lockDelivery(t.Context(), path, "p", false)
+				if err == nil {
+					unlock()
+				}
+				acquired <- err
+			}()
+			select {
+			case err := <-acquired:
+				t.Errorf("a second holder while the owner has the lock: %v", err)
+				release()
+			case <-time.After(100 * time.Millisecond):
+				release()
+				require.NoError(t, <-acquired)
+			}
+			assert.Zero(t, registeredLocks(t, dir))
+		})
+	}
+}
+
+// With a log for a single process, the end of the context is an error too: it does not
+// count as a file lock that cannot be taken.
+func TestLockDeliveryTimeoutSingleProcess(t *testing.T) {
+	dir := t.TempDir()
+	setLockFile(t, func(*os.File) error { return errFileLocked })
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err := lockDelivery(ctx, filepath.Join(dir, "log"), "p", true)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Zero(t, registeredLocks(t, dir))
+}
+
 // A waiter keeps the entry when the holder leaves, so somebody who comes later
 // still waits for it.
 func TestLockRegistryKeepsWaiter(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "log")
-	unlockFirst := lockInProcess(key)
+	unlockFirst := holdInProcess(t, key)
 	second := make(chan func(), 1)
-	go func() { second <- lockInProcess(key) }()
+	go func() { second <- holdInProcess(t, key) }()
 	waitForLockUsers(t, key, 2)
 	unlockFirst()
 	unlockSecond := <-second
@@ -283,7 +376,7 @@ func TestLockRegistryKeepsWaiter(t *testing.T) {
 	}
 
 	third := make(chan func(), 1)
-	go func() { third <- lockInProcess(key) }()
+	go func() { third <- holdInProcess(t, key) }()
 	waitForLockUsers(t, key, 2)
 	select {
 	case unlockThird := <-third:
@@ -308,7 +401,7 @@ func TestLockRegistryExcludes(t *testing.T) {
 	for range holders {
 		group.Go(func() {
 			for range rounds {
-				unlock := lockInProcess(key)
+				unlock := holdInProcess(t, key)
 				counter++
 				if lockUsers(key) == 1 {
 					removed++ // nobody waits, so unlock may remove the entry
@@ -467,7 +560,7 @@ func TestOtherProcesses(t *testing.T) {
 	probe, err := os.Create(filepath.Join(t.TempDir(), "probe"))
 	require.NoError(t, err)
 	defer func() { _ = probe.Close() }()
-	if err := lockFile(probe); err != nil {
+	if err := lockFile(probe, true); err != nil {
 		t.Skipf("no file locks: %v", err)
 	}
 
