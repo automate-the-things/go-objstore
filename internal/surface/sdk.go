@@ -644,12 +644,113 @@ func typeText(tokens []sdkToken) string {
 	return b.String()
 }
 
+// The names under which the SDKs are published.
+
+// publishedName matches a name that PyPI and RubyGems accept.
+var publishedName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$`)
+
+// tomlSetting is a key of a TOML file with the names of its tables before it,
+// such as package.name. The value has no quotes around it.
+type tomlSetting struct {
+	line       int
+	key, value string
+}
+
+// tomlSettings returns the settings of a TOML file that are on one line. The
+// value of a table or a list is its text.
+func tomlSettings(src string) []tomlSetting {
+	var settings []tomlSetting
+	table := ""
+	plain := strings.NewReplacer(" ", "", "\t", "", "\r", "", `"`, "", "'", "")
+	for i, line := range strings.Split(src, "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		key, value, _ := strings.Cut(line, "=")
+		key, value = plain.Replace(key), strings.TrimSpace(value)
+		if strings.HasPrefix(key, "[") {
+			table = strings.Trim(key, "[]")
+			continue
+		}
+		if table != "" {
+			key = table + "." + key
+		}
+		if n := len(value) - 1; n > 0 && value[0] == value[n] && (value[0] == '"' || value[0] == '\'') {
+			value = value[1:n]
+		}
+		settings = append(settings, tomlSetting{i + 1, key, value})
+	}
+	return settings
+}
+
 // Python.
 
+const (
+	pythonManifest = "pyproject.toml"
+	pythonSetup    = "setup.py"
+)
+
+// pythonIdentity returns the line for the name under which a caller installs
+// the distribution. A build reads it from the table project or tool.poetry of
+// pyproject.toml, and an older tool from setup.py, so all of them must agree.
+func pythonIdentity(fsys fs.FS) []string {
+	if _, err := fs.Stat(fsys, pythonManifest); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	name := ""
+	for _, setting := range tomlSettings(sdkRead(fsys, pythonManifest)) {
+		key, value := setting.key, setting.value
+		named := key == "project.name" || key == "tool.poetry.name"
+		switch {
+		case slices.Contains([]string{"project", "tool", "tool.poetry"}, key),
+			strings.HasPrefix(key, "project.name."), strings.HasPrefix(key, "tool.poetry.name."),
+			named && !publishedName.MatchString(value):
+			sdkFail(pythonManifest, setting.line, "the guard cannot tell the name of the distribution: %s = %s", key, value)
+		case named && name != "" && name != value:
+			sdkFail(pythonManifest, setting.line, "the distribution has the names %s and %s", name, value)
+		case named:
+			name = value
+		}
+	}
+	if name == "" {
+		sdkFail(pythonManifest, 0, "the distribution has no name")
+	}
+	if _, err := fs.Stat(fsys, pythonSetup); !errors.Is(err, fs.ErrNotExist) {
+		if other := pythonSetupName(fsys); other != name {
+			sdkFail(pythonSetup, 0, "the distribution has the name %s, but %s in %s", other, name, pythonManifest)
+		}
+	}
+	return []string{"distribution name " + name}
+}
+
+// pythonSetupName returns the name that setup.py gives to the one call of setup.
+func pythonSetupName(fsys fs.FS) string {
+	var names []string
+	for r := newReader(fsys, pythonSetup, python); !r.done(); {
+		if r.next() != "setup" || r.peek() != "(" {
+			continue
+		}
+		for _, argument := range r.split(r.group("a call of setup"), ",") {
+			whole := *argument
+			if !argument.accept("name") {
+				continue
+			}
+			argument.expect("=", "the name of the distribution")
+			if len(argument.tokens) != 1 || !argument.tokens[0].quoted {
+				whole.refuse("the name of the distribution")
+			}
+			names = append(names, strings.Trim(argument.next(), `"'`))
+		}
+	}
+	if len(names) != 1 {
+		sdkFail(pythonSetup, 0, "the file gives %d names to the distribution, not one", len(names))
+	}
+	return names[0]
+}
+
 // pythonAPI lists every module of the package without a leading underscore,
-// and the names the package itself exports, and what the generated code in
-// proto offers.
+// and the names the package itself exports, what the generated code in proto
+// offers, and the name of the distribution.
 func pythonAPI(fsys fs.FS) []string {
+	identity := pythonIdentity(fsys)
 	var lines []string
 	for _, file := range sdkFiles(fsys, "objstore", ".py", "objstore/proto") {
 		module := strings.ReplaceAll(strings.TrimSuffix(strings.TrimPrefix(file, "objstore/"), ".py"), "/", ".")
@@ -664,7 +765,10 @@ func pythonAPI(fsys fs.FS) []string {
 		}
 		lines = append(lines, p.out...)
 	}
-	return append(lines, pythonStubs(fsys)...)
+	if lines = append(lines, pythonStubs(fsys)...); len(lines) == 0 { // a distribution alone is no API
+		return nil
+	}
+	return append(lines, identity...)
 }
 
 type pythonScope int
@@ -1296,13 +1400,44 @@ type rubyBlock struct {
 const (
 	rubyEntry   = "lib/objstore.rb"
 	rubyStubDir = "lib/objstore/proto"
+	rubyGemspec = "objstore.gemspec"
 )
 
-// rubyAPI lists what the gem loads from its entry point on, and what the
-// generated code in proto offers that it loads. The source is read by its
-// indentation: a declaration ends at the "end" below its first letter, and a
-// class has its members two spaces deeper.
+// rubyIdentity returns the line for the name under which a caller installs the
+// gem. The specification must set it once, as a string on a line of its own.
+// Any other use of the name can change it.
+func rubyIdentity(fsys fs.FS) []string {
+	if _, err := fs.Stat(fsys, rubyGemspec); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	name := ""
+	r := newReader(fsys, rubyGemspec, ruby)
+	for !r.done() {
+		if r.next() != "." || !r.accept("name") {
+			continue
+		}
+		at := *r
+		if name != "" || !r.accept("=") || r.done() || !r.tokens[0].quoted {
+			at.fail("the name of the gem")
+		}
+		line := r.tokens[0].line
+		name = strings.Trim(r.next(), `"'`)
+		if !publishedName.MatchString(name) || !r.done() && (r.tokens[0].line == line || r.peek() == ".") {
+			at.fail("the name of the gem")
+		}
+	}
+	if name == "" {
+		sdkFail(rubyGemspec, 0, "the gem has no name")
+	}
+	return []string{"gem name " + name}
+}
+
+// rubyAPI lists what the gem loads from its entry point on, what the generated
+// code in proto offers that it loads, and the name of the gem. The source is
+// read by its indentation: a declaration ends at the "end" below its first
+// letter, and a class has its members two spaces deeper.
 func rubyAPI(fsys fs.FS) []string {
+	identity := rubyIdentity(fsys)
 	var lines []string
 	loaded := rubyLoaded{FS: fsys, files: []string{rubyEntry}}
 	for i := 0; i < len(loaded.files); i++ { // a file adds those it requires
@@ -1314,7 +1449,10 @@ func rubyAPI(fsys fs.FS) []string {
 			}
 		}
 	}
-	return append(lines, rubyStubs(loaded)...)
+	if lines = append(lines, rubyStubs(loaded)...); len(lines) == 0 { // a gem alone is no API
+		return nil
+	}
+	return append(lines, identity...)
 }
 
 // rubyLoaded is the source of the gem. A pattern finds only the files in it
@@ -1535,24 +1673,14 @@ func rustIdentity(fsys fs.FS) []string {
 		return nil
 	}
 	names := map[string]string{}
-	table := ""
-	for i, line := range strings.Split(sdkRead(fsys, rustManifest), "\n") {
-		line, _, _ = strings.Cut(line, "#")
-		line = strings.NewReplacer(" ", "", "\t", "", "\r", "", `"`, "", "'", "").Replace(line)
-		if strings.HasPrefix(line, "[") {
-			table = strings.Trim(line, "[]")
-			continue
-		}
-		key, value, _ := strings.Cut(line, "=")
-		if table != "" {
-			key = table + "." + key
-		}
+	for _, setting := range tomlSettings(sdkRead(fsys, rustManifest)) {
+		key, value := setting.key, setting.value
 		switch {
 		case key == "lib" || key == "lib.path" && value != rustEntry:
-			sdkFail(rustManifest, i+1, "the library is not built from %s: %s", rustEntry, line)
+			sdkFail(rustManifest, setting.line, "the library is not built from %s: %s = %s", rustEntry, key, value)
 		case key == "package" || strings.HasPrefix(key, "package.name.") || strings.HasPrefix(key, "lib.name."),
 			(key == "package.name" || key == "lib.name") && !rustName.MatchString(value):
-			sdkFail(rustManifest, i+1, "the guard cannot tell the name of the crate: %s", line)
+			sdkFail(rustManifest, setting.line, "the guard cannot tell the name of the crate: %s = %s", key, value)
 		case key == "package.name" || key == "lib.name":
 			names[key] = value
 		}

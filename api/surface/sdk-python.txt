@@ -233,6 +233,7 @@ client.Protocol.QUIC value "quic"
 client.Protocol.REST value "rest"
 client.Protocol.UNIX value "unix"
 client.T constant
+distribution name go-objstore-sdk
 exceptions.AlreadyExistsError class
 exceptions.AlreadyExistsError extends ObjectStoreError
 exceptions.AlreadyExistsError.__init__ method

@@ -78,7 +78,7 @@ func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{typescriptManifest, rustManifest, rustBuildFile} {
+	for _, name := range []string{typescriptManifest, rustManifest, rustBuildFile, pythonManifest, pythonSetup, rubyGemspec} {
 		if data, err := fs.ReadFile(source, name); err == nil {
 			changed[name] = &fstest.MapFile{Data: data}
 		}
@@ -239,6 +239,105 @@ func TestSDKChanges(t *testing.T) {
 }
 
 // sdkEntry holds the file that each reader starts at.
+// TestPublishedNames changes the files that name the Python distribution and
+// the Ruby gem. A caller installs the SDK under that name, so another one or
+// none is refused.
+func TestPublishedNames(t *testing.T) {
+	const (
+		poetry = "[tool.poetry]\nname = \"go-objstore-sdk\"\n"
+		setup  = "    name=\"go-objstore-sdk\",\n"
+		gem    = "  spec.name          = \"objstore\"\n"
+		python = "distribution name go-objstore-sdk"
+		ruby   = "gem name objstore"
+	)
+	for _, tc := range []struct {
+		sdk, name string
+		// changes holds the file, the old text and the new one of each change.
+		// A file with an empty old text is removed.
+		changes []string
+		// refused holds the line that the change takes away, unreadable the text
+		// of an error. Without both, the change leaves the API as it is.
+		refused, unreadable string
+	}{
+		{"python", "renamed", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk", pythonSetup, setup, "    name=\"objstore-sdk\",\n"}, python, ""},
+		{"python", "renamed without setup.py", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk", pythonSetup, "", ""}, python, ""},
+		{"python", "no pyproject.toml", []string{pythonManifest, "", ""}, python, ""},
+		{"python", "no setup.py", []string{pythonSetup, "", ""}, "", ""},
+		{"python", "table of the standard", []string{pythonManifest, poetry, "[ project ] # x\n'name' = 'go-objstore-sdk' # y\n"}, "", ""},
+		{"python", "name with its tables", []string{pythonManifest, poetry, "tool.poetry.name = \"go-objstore-sdk\"\n[tool.poetry]\n"}, "", ""},
+		{"python", "name of another table", []string{pythonManifest, "[tool.black]\n", "[[tool.poetry.source]]\nname = \"a\"\n[tool.black]\n"}, "", ""},
+		{"python", "renamed only in pyproject.toml", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk"}, "", "the name go-objstore-sdk, but objstore-sdk in pyproject.toml"},
+		{"python", "renamed only in setup.py", []string{pythonSetup, setup, "    name=\"objstore-sdk\",\n"}, "", "the name objstore-sdk, but go-objstore-sdk in pyproject.toml"},
+		{"python", "two tables with two names", []string{pythonManifest, "[tool.poetry]\n", "[project]\nname = \"a\"\n[tool.poetry]\n"}, "", "pyproject.toml:4: " + errSDKSourceForm.Error() + ": the distribution has the names a and go-objstore-sdk"},
+		{"python", "no name", []string{pythonManifest, poetry, "[tool.poetry]\n"}, "", "the distribution has no name"},
+		{"python", "empty name", []string{pythonManifest, poetry, "[tool.poetry]\nname = \"\"\n"}, "", "pyproject.toml:2"},
+		{"python", "name that PyPI refuses", []string{pythonManifest, "go-objstore-sdk", "go objstore"}, "", "pyproject.toml:2"},
+		{"python", "name with an escape", []string{pythonManifest, "go-objstore-sdk", `go\u002dobjstore-sdk`}, "", "pyproject.toml:2"},
+		{"python", "name as a table", []string{pythonManifest, poetry, "[tool.poetry]\nname.a = \"b\"\n"}, "", "tool.poetry.name.a"},
+		{"python", "table as a value", []string{pythonManifest, "[tool.poetry]\n", "project = { name = \"a\" }\n[tool.poetry]\n"}, "", "pyproject.toml:1"},
+		{"python", "no name in setup.py", []string{pythonSetup, setup, ""}, "", "gives 0 names"},
+		{"python", "name in setup.py from a variable", []string{pythonSetup, setup, "    name=NAME,\n"}, "", "name = NAME"},
+		{"python", "name in setup.py from two strings", []string{pythonSetup, setup, "    name=\"go-objstore-sdk\" + \"a\",\n"}, "", "the name of the distribution"},
+		{"python", "two calls of setup", []string{pythonSetup, "setup(\n", "setup(name=\"a\")\nsetup(\n"}, "", "gives 2 names"},
+
+		{"ruby", "renamed", []string{rubyGemspec, "\"objstore\"", "\"go-objstore\""}, ruby, ""},
+		{"ruby", "no specification", []string{rubyGemspec, "", ""}, ruby, ""},
+		{"ruby", "other quotes and a comment", []string{rubyGemspec, "\"objstore\"", "'objstore' # spec.name = 'a'"}, "", ""},
+		{"ruby", "no name", []string{rubyGemspec, gem, ""}, "", "the gem has no name"},
+		{"ruby", "empty name", []string{rubyGemspec, "\"objstore\"", "\"\""}, "", "objstore.gemspec:2"},
+		{"ruby", "name from a constant", []string{rubyGemspec, "\"objstore\"", "NAME"}, "", "objstore.gemspec:2"},
+		{"ruby", "name with a value", []string{rubyGemspec, "\"objstore\"", "\"objstore#{X}\""}, "", "objstore.gemspec:2"},
+		{"ruby", "name with a condition", []string{rubyGemspec, "\"objstore\"", "\"objstore\" if X"}, "", "objstore.gemspec:2"},
+		{"ruby", "name with a call on the next line", []string{rubyGemspec, "\"objstore\"", "\"objstore\"\n    .succ"}, "", "objstore.gemspec:2"},
+		{"ruby", "second name", []string{rubyGemspec, gem, gem + "  spec.name = \"a\"\n"}, "", "objstore.gemspec:3"},
+		{"ruby", "changed name", []string{rubyGemspec, gem, gem + "  spec.name << \"a\"\n"}, "", "objstore.gemspec:3"},
+	} {
+		t.Run(tc.sdk+", "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := sdkWith(t, tc.sdk, tc.changes[0], "", "")
+			for i := 0; i < len(tc.changes); i += 3 {
+				file, old, text := tc.changes[i], tc.changes[i+1], tc.changes[i+2]
+				if old == "" {
+					delete(source, file)
+					continue
+				}
+				if !strings.Contains(string(source[file].Data), old) {
+					t.Fatalf("%s does not hold %q", file, old)
+				}
+				source[file].Data = []byte(strings.Replace(string(source[file].Data), old, text, 1))
+			}
+			lines, err := SDKAPI(source, tc.sdk)
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile(tc.sdk), lines).Run("../..", false)
+			if tc.refused == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, tc.refused)
+		})
+	}
+}
+
+// TestPublishedNameAlone reads an SDK that has a name but no public code.
+func TestPublishedNameAlone(t *testing.T) {
+	for sdk, source := range map[string]fstest.MapFS{
+		"python": {sdkEntry["python"]: {Data: []byte("_x = 1\n")}, pythonManifest: {Data: []byte("[project]\nname = \"a\"\n")}},
+		"ruby":   {rubyEntry: {Data: []byte("# x\n")}, rubyGemspec: {Data: []byte("spec.name = \"a\"\n")}},
+	} {
+		wantRead(t, source, sdk, "no public name", "")
+	}
+}
+
 var sdkEntry = map[string]string{
 	"python": "objstore/a.py", "ruby": rubyEntry, "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
 }
