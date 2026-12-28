@@ -5,7 +5,7 @@
 
 The operations an application can perform and their form on each transport. A capability a transport lacks is `MISSING`. The REST schema is [objstore.yaml](../../api/openapi/objstore.yaml); the gRPC contract is [objstore.proto](../../api/proto/objstore.proto); the embedded Go calls are in [Facade: Engineering](../facade/engineering.md).
 
-For `POST /replication/policies` over REST, use this list of required fields and not the schema `ReplicationPolicyRequest`, which lacks `check_interval_seconds` and shows `source_backend` as optional. A request without one of them answers `400`:
+`POST /replication/policies` over REST requires these fields (schema `ReplicationPolicyRequest`). A request without one of them answers `400`:
 
 | Field | Value |
 |---|---|
@@ -13,6 +13,8 @@ For `POST /replication/policies` over REST, use this list of required fields and
 | `source_backend` | Backend type of the source, not empty; there is no default |
 | `destination_backend` | Backend type of the destination, not empty |
 | `check_interval_seconds` | Whole number of seconds, greater than 0 |
+
+Send `enabled` as `true` for an active policy: without the field the policy is stored disabled.
 
 ## Capabilities by transport
 
@@ -91,7 +93,7 @@ Success on REST and QUIC answers `200`, except `201` for an object put, a policy
 ## Streaming and validation
 
 - A gRPC `Get` streams chunks; metadata arrives in the first message and `is_last` marks the final one.
-- A gRPC `PutStream` is the upload counterpart: the first message is a `PutStreamHeader` (key, metadata), every later message a data `chunk`. The server sends its response headers once it accepts the header, stores the object when the client closes the stream, and stores nothing if the stream is cancelled. A missing header or empty key is `InvalidArgument`. Authorization is that of `Put`. The server's receive limit holds for each message: the whole object in a unary `Put`, one chunk in a `PutStream`. An object sent with `PutStream` may be larger than the limit. The `objstore` CLI and the Go SDK's `PutStream` send chunks of 1 MiB less 1 KiB (so a chunk fits the smallest allowed receive limit), falling back to `Put` against a server without `PutStream`.
+- A gRPC `PutStream` is the upload counterpart: the first message is a `PutStreamHeader` (key, metadata), every later message a data `chunk`. The server sends its response headers once it accepts the header, stores the object when the client closes the stream, and stores nothing if the stream is cancelled. A missing header or empty key is `InvalidArgument`. Authorization is that of `Put`. The server's receive limit holds for each message: the whole object in a unary `Put`, one chunk in a `PutStream`. An object sent with `PutStream` may be larger than the limit. On the `s3` backend both calls fail ([Uploads to `s3`](README.md#uploads-to-s3)). The `objstore` CLI and the Go SDK's `PutStream` send chunks of 1 MiB less 1 KiB (so a chunk fits the smallest allowed receive limit), falling back to `Put` against a server without `PutStream`.
 - Keys, prefixes and metadata are validated on every transport; a rejected input is a client error, not a backend call. QUIC cleans the key in `/objects/{key}` and `/metadata/{key}` before it validates it: `a/../b` becomes `b`, and `a/./b`, `a//b` and `a/b/` become `a/b`. It authorizes and uses the cleaned key and does not report the change, so a put, get or delete of `a/../b` acts on `b`. A key that is `..`, or still starts with `../` or `/`, after that is refused with `400`. A client that wants such keys refused must check them before it sends the request.
 
 ## MCP
