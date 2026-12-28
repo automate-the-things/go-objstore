@@ -1591,7 +1591,7 @@ func TestSecondCopyListedNotStored(t *testing.T) {
 				if err != nil || !slices.Equal(rep.Forgotten, []seal.ID{older}) {
 					t.Fatalf("run %+v, %v; want %s forgotten", rep, err, older)
 				}
-				if first && !slices.Equal(rep.Missing, []seal.ID{gone}) {
+				if !slices.Equal(rep.Missing, []seal.ID{gone}) {
 					t.Fatalf("missing %v, want %s", rep.Missing, gone)
 				}
 				for name, n := range asked {
@@ -1600,13 +1600,42 @@ func TestSecondCopyListedNotStored(t *testing.T) {
 					}
 				}
 			}
-			if got, err := fx.r.Condemned(ctx); err != nil || (first && !got[gone]) {
+			if got, err := fx.r.Condemned(ctx); err != nil || !got[gone] {
 				t.Fatalf("marked packs %v, %v; want %s", got, err, gone)
 			}
 			fx.restored(t, newest, a)
+			// Only the second pack holds b. A backup stores it again when that pack
+			// is gone.
+			b := map[string][]byte{"b": content(6, 1<<10)}
+			fx.restored(t, fx.backupOf(t, "h2", "h2", mark.Add(time.Hour), b), b)
 			fx.pruneAll(t, func() { fx.restored(t, newest, a) })
 		})
 	}
+}
+
+// TestUnusedPackListedNotStored prunes with a pack listed and gone that no kept
+// snapshot uses. The run reports it as missing, not as a pack it keeps, and a run
+// after the grace period clears it away.
+func TestUnusedPackListedNotStored(t *testing.T) {
+	t.Parallel()
+	fx := newFixture(t)
+	id := fx.backup(t, t0, map[string][]byte{"c": fileC})
+	_, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
+	fx.loseListed(t, map[seal.ID]bool{packs[0]: true})
+	rep := fx.run(t, Policy{Last: 1}, mark)
+	if !slices.Equal(rep.Missing, packs) || rep.Marked != 0 || len(rep.Removed) != 0 {
+		t.Fatalf("missing %v, %d marked, removed %v; want only %v missing", rep.Missing, rep.Marked, rep.Removed, packs)
+	}
+	if got, err := fx.r.Condemned(context.Background()); err != nil || !maps.Equal(got, map[seal.ID]bool{packs[0]: true}) {
+		t.Fatalf("marked packs %v, %v; want %v", got, err, packs)
+	}
+	rep = fx.run(t, Policy{Last: 1}, mark.Add(2*DefaultGrace))
+	if !slices.Equal(rep.Missing, packs) || !slices.Equal(rep.Removed, packs) || rep.RemovedBytes != 0 {
+		t.Fatalf("missing %v, removed %v with %d bytes; want %v with none", rep.Missing, rep.Removed, rep.RemovedBytes, packs)
+	}
+	fx.st.stale = nil
+	fx.restored(t, id, map[string][]byte{"c": fileC})
+	fx.verify(t, false)
 }
 
 func TestMarksOnlyMissing(t *testing.T) {
