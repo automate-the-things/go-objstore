@@ -20,6 +20,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -74,6 +78,62 @@ func TestGCS_PutWithMetadata(t *testing.T) {
 	err := g.PutWithMetadata(ctx, "key", bytes.NewReader([]byte("data")), metadata)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+// TestGCS_PutWithMetadata_EncryptionKeys uploads through the client of the
+// service to a server that answers with the attributes it received. The two keys
+// that name the encryption of an object are not among them.
+func TestGCS_PutWithMetadata_EncryptionKeys(t *testing.T) {
+	attributes := []byte("{}")
+	uploads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost {
+			// The first part of an upload holds the attributes as JSON.
+			_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			part, err := multipart.NewReader(r.Body, params["boundary"]).NextPart()
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if attributes, err = io.ReadAll(part); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_, _ = io.Copy(io.Discard, r.Body)
+			uploads++
+		}
+		_, _ = w.Write(attributes)
+	}))
+	defer server.Close()
+	t.Setenv("STORAGE_EMULATOR_HOST", server.URL)
+	client, err := storage.NewClient(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	g := &GCS{client: clientWrapper{client}, bucket: "test-bucket"}
+
+	err = g.PutWithMetadata(t.Context(), "key", bytes.NewReader([]byte("data")), &common.Metadata{
+		Custom: map[string]string{"encryption_algorithm": "none", "encryption_key_id": ""},
+	})
+	if err != nil {
+		t.Fatalf("PutWithMetadata() error = %v", err)
+	}
+	if uploads != 1 || !bytes.Contains(attributes, []byte(`"test-bucket"`)) {
+		t.Fatalf("server received %d uploads with the attributes %s", uploads, attributes)
+	}
+	metadata, err := g.GetMetadata(t.Context(), "key")
+	if err != nil {
+		t.Fatalf("GetMetadata() error = %v", err)
+	}
+	if len(metadata.Custom) != 0 {
+		t.Errorf("custom metadata = %v, want none", metadata.Custom)
 	}
 }
 

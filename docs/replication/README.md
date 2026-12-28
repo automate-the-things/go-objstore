@@ -59,7 +59,7 @@ To run policies on a schedule with the server binaries, trigger them from a sche
 | `source_backend`, `destination_backend` | `local`, `s3`, `gcs` or `azure`. The program must be built with the backend's tag (`awss3`, `gcpstorage`, `azureblob`); a sync of a policy whose backend is not in the build fails. `memory` is accepted but not useful: each sync opens a new, empty store. `local` needs `replication.allow_client_local_backends` ([Server configuration](../servers/README.md)). |
 | `source_settings`, `destination_settings` | Settings of each backend, such as `path`, `bucket` and `region` ([Storage backends](../backends/user.md)). Do not put credentials here; adding a policy that has them is refused. |
 | `source_prefix` | Replicate only keys under this prefix. Empty means every key. |
-| `check_interval` | Required and positive over REST, QUIC and MCP. Stored and returned, but no scheduler reads it. The value is in seconds over REST, gRPC, QUIC and MCP; REST and gRPC name it `check_interval_seconds`. The Unix socket takes a Go duration string such as `10m` in `schedule`, and ignores a value it cannot parse. In Go and in the policy file it is a `time.Duration` (nanoseconds). |
+| `check_interval` | Required and positive over REST, QUIC and MCP. Stored and returned, but no scheduler reads it. The value is in seconds over REST, gRPC, QUIC and MCP; REST and gRPC name it `check_interval_seconds`. The largest safe value is 9223372036 seconds; the client must keep to it, because the servers do not refuse a larger one and store a different interval. The Unix socket takes a Go duration string such as `10m` in `schedule`, and ignores a value it cannot parse. In Go and in the policy file it is a `time.Duration` (nanoseconds). |
 | `enabled` | A sync of all policies skips a disabled policy. Triggering a disabled policy by its ID runs it. |
 | `replication_mode` | `transparent` (default) or `opaque` ([Encryption](#encryption)). |
 | `encryption` | Optional ([Encryption](#encryption)). |
@@ -136,7 +136,12 @@ curl http://127.0.0.1:8080/api/v1/replication/status/to-dr
 curl -X DELETE http://127.0.0.1:8080/api/v1/replication/policies/to-dr
 ```
 
-`enabled` is `false` when omitted. A trigger without `policy_id` runs every enabled policy. So does a trigger whose JSON body cannot be parsed: the server ignores the body and reports no error. For a parallel sync, send a JSON body instead: `{"policy_id": "to-dr", "parallel": true, "worker_count": 8}`.
+`enabled` is `false` when omitted. For a parallel sync, send a trigger with a JSON body: `{"policy_id": "to-dr", "parallel": true, "worker_count": 8}`.
+
+A trigger takes the policy ID from the JSON body, and from the query parameter `policy_id` when the body gives none. It runs every enabled policy only when both are empty. The server reports no error for a body it cannot decode:
+
+- A body that is not valid JSON gives no value, so the query parameter selects the policy.
+- A body with a value of the wrong type still gives its other values. `{"policy_id": "to-dr", "parallel": "yes"}` runs `to-dr`, one object at a time.
 
 ### Go
 
@@ -206,10 +211,12 @@ Compare with `errors.Is`. A failed object is not an error of the sync: `SyncPoli
 
 A policy can carry an `encryption` block with up to three layers: `backend`, `source` and `destination`. A layer encrypts only in a Go application that sets an encrypter factory for it. The CLI and the server binaries do not set factories. To protect data replicated by a server, leave the layers disabled and use the encryption of the storage service.
 
-An enabled layer without a factory leaves the bytes of the objects unchanged, but it still changes the metadata of the copy:
+An enabled layer without a factory leaves the bytes of the objects unchanged, but it can still change the metadata of the copy:
 
-- `destination`, in `transparent` mode, sets `encryption_algorithm` to `none` and `encryption_key_id` to an empty value. These replace the values copied from the source, so the metadata of an encrypted object no longer names its algorithm and key.
+- `destination`, in `transparent` mode, sets `encryption_algorithm` to `none` and `encryption_key_id` to an empty value on a `local` or `s3` destination. These replace the values copied from the source, so the metadata of an encrypted object no longer names its algorithm and key.
 - `backend` sets `at_rest_encryption_algorithm` and `at_rest_encryption_key_id` in the same way on a `local` destination.
+
+A `gcs` or `azure` destination stores no custom metadata with a copy. The copy of an encrypted object there has no `encryption_algorithm` and no `encryption_key_id`, with or without a layer.
 
 An embedding application sets the factories on the replication manager:
 

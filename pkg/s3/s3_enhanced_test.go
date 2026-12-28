@@ -20,13 +20,19 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/aws/aws-sdk-go/aws"
+	"github.com/aws/aws-sdk-go/aws/credentials"
 	"github.com/aws/aws-sdk-go/aws/request"
+	"github.com/aws/aws-sdk-go/aws/session"
 	"github.com/aws/aws-sdk-go/service/s3"
 )
 
@@ -128,6 +134,47 @@ func TestS3_PutWithMetadata(t *testing.T) {
 	err := s.PutWithMetadata(ctx, "key", bytes.NewReader([]byte("data")), metadata)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+// TestS3_PutWithMetadata_EncryptionKeys stores what a replication layer without
+// a factory writes: the service receives both keys, also the empty one, and
+// they are read back.
+func TestS3_PutWithMetadata_EncryptionKeys(t *testing.T) {
+	stored := http.Header{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			for name, values := range r.Header {
+				if strings.HasPrefix(name, "X-Amz-Meta-") {
+					stored[name] = values
+				}
+			}
+			return
+		}
+		maps.Copy(w.Header(), stored)
+	}))
+	defer server.Close()
+	sess, err := session.NewSession(aws.NewConfig().
+		WithRegion("us-east-1").
+		WithEndpoint(server.URL).
+		WithS3ForcePathStyle(true).
+		WithMaxRetries(0).
+		WithCredentials(credentials.NewStaticCredentials("AKIDEXAMPLE", "example-secret-access-key", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &S3{svc: s3.New(sess), bucket: "test-bucket"}
+
+	want := map[string]string{"encryption_algorithm": "none", "encryption_key_id": ""}
+	if err := backend.PutWithMetadata(t.Context(), "key", bytes.NewReader([]byte("data")), &common.Metadata{Custom: want}); err != nil {
+		t.Fatalf("PutWithMetadata() error = %v", err)
+	}
+	metadata, err := backend.GetMetadata(t.Context(), "key")
+	if err != nil {
+		t.Fatalf("GetMetadata() error = %v", err)
+	}
+	if !maps.Equal(metadata.Custom, want) {
+		t.Errorf("custom metadata = %v, want %v", metadata.Custom, want)
 	}
 }
 

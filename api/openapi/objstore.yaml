@@ -707,10 +707,22 @@ paths:
       tags:
         - replication
       summary: Trigger replication
-      description: Manually trigger replication for a specific policy
+      description: >-
+        Run one replication policy, or every enabled policy. The policy_id of
+        the JSON body selects the policy, and the policy_id of the query when
+        the body gives none. Every enabled policy runs only when both are
+        empty. An error in the body is not reported: a body that is not valid
+        JSON counts as empty, and a value of the wrong type counts as absent.
       operationId: triggerReplication
+      parameters:
+        - name: policy_id
+          in: query
+          required: false
+          description: Policy to run when the body has no policy_id
+          schema:
+            type: string
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -1095,12 +1107,15 @@ components:
         Up to three encryption layers. A layer encrypts only in a Go
         application that sets an encrypter factory for it. The server binaries
         do not set factories. An enabled layer without a factory leaves the
-        bytes of the objects unchanged, but it still changes the metadata of
-        the copy: the destination layer, in transparent mode, sets
-        encryption_algorithm to "none" and encryption_key_id to an empty value,
-        and replaces the values copied from the source. The backend layer sets
-        at_rest_encryption_algorithm and at_rest_encryption_key_id in the same
-        way on a local destination. To protect data replicated by a server,
+        bytes of the objects unchanged, but it can still change the metadata of
+        the copy. On a local or s3 destination, the destination layer, in
+        transparent mode, sets encryption_algorithm to "none" and
+        encryption_key_id to an empty value, and replaces the values copied
+        from the source. A gcs or azure destination stores no custom metadata
+        with a copy, so the copy has neither key, with or without a layer. The
+        backend layer sets at_rest_encryption_algorithm and
+        at_rest_encryption_key_id in the same way on a local destination only.
+        To protect data replicated by a server,
         leave the layers disabled and use the encryption of the storage
         service.
       properties:
@@ -1178,11 +1193,13 @@ components:
           example: true
         replication_mode:
           type: string
-          enum: [transparent, opaque, ""]
           description: >-
-            How encrypted objects are copied. Empty for a policy that was added
-            over the Unix socket, which sets no mode; a sync of such a policy
-            fails.
+            The mode stored in the policy, as it was added. The known values
+            are "transparent" and "opaque". The value is empty for a policy
+            that was added over the Unix socket, which sets no mode. It can be
+            any other string: this server refuses an unknown mode in a request,
+            but returns a stored one as it is. A sync of a policy with a value
+            other than the two known ones fails.
           example: "transparent"
         encryption:
           $ref: '#/components/schemas/ReplicationEncryptionPolicy'
@@ -1200,13 +1217,21 @@ components:
 
     TriggerReplicationRequest:
       type: object
-      required:
-        - policy_id
       properties:
         policy_id:
           type: string
-          description: Replication policy ID to trigger
+          description: >-
+            Policy to run. When it is empty or absent, the policy_id of the
+            query applies, and without that every enabled policy runs.
           example: "replicate-to-backup"
+        parallel:
+          type: boolean
+          description: Whether several workers copy the objects at the same time
+          default: false
+        worker_count:
+          type: integer
+          description: Number of workers of a parallel sync; zero or less means 4
+          example: 8
 
     ReplicationStatusResponse:
       type: object
