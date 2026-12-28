@@ -63,6 +63,20 @@ components:
   schemas:
     Names: {type: array, default: [x]}
 `
+	const required = `
+paths:
+  /a:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, required: [a, e], properties: {a: {type: string}, b: {type: object}}, additionalProperties: {type: string}}
+      responses:
+        200:
+          content:
+            application/json:
+              schema: {type: object, required: [c, e], properties: {c: {type: string}}}
+`
 	const keyScheme = `
 components: {securitySchemes: {Key: {type: apiKey, in: header, name: X-Key}}}
 `
@@ -96,6 +110,12 @@ components:
 		{"request property made required", operations, "required: [a]", "required: [a, b]", true},
 		{"request property made optional", operations, "required: [a], ", "", false},
 		{"added required request property", operations, "required: [a], properties: {", "required: [a, e], properties: {e: {type: string}, ", true},
+		{"added required name without a property", operations, "required: [a]", "required: [a, e]", true},
+		{"required name without a property made optional", required, "required: [a, e], properties: {", "required: [a], properties: {e: {type: string}, ", false},
+		{"first required name of an object", required, "{type: object}", "{type: object, required: [f]}", true},
+		{"another type for the names without a property", required, "additionalProperties: {type: string}", "additionalProperties: {type: integer}", true},
+		{"response name without a property", operations, "required: [c]", "required: [c, e]", false},
+		{"response name without a property made optional", required, "required: [c, e]", "required: [c]", true},
 		{"response property made optional", operations, "required: [c], ", "", true},
 		{"response property always there", operations, "required: [c]", "required: [c, d]", false},
 		{"removed query form of the trigger", "", "        - name: policy_id\n          in: query\n", "        - name: policy\n          in: query\n", true},
@@ -170,6 +190,7 @@ components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 	old := guard(before)
 	for _, tc := range []struct{ name, old, text, want string }{
 		{"credentials for every operation", "\npaths:", "\nsecurity: [{Key: []}]\npaths:", "/a.post no-security"},
+		{"required name without a property", "required: [a]", "required: [a, e]", "/a.post.request.application/json.schema.e required-property any"},
 		{"optional credentials", "\npaths:", "\nsecurity: [{}, {Key: []}]\npaths:", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -266,6 +287,7 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{"paths: {}\n", "no operation"},
 		{"paths: [\n", "yaml"},
 		{op + "      callbacks: {}\n", `"callbacks"`},
+		{op + "      parameters: [{name: q, in: query, schema: {type: object, required: [a]}}]\n", "required names"},
 		{op + "      security:\n", "without a list"},
 		{op + "      security: {Key: []}\n", "/a.get"},
 		{op + "      security: [null]\n", "empty entry"},
