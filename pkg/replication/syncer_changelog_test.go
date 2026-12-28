@@ -119,6 +119,7 @@ func TestSyncIncrementalKeepsLaterChange(t *testing.T) {
 // size stays pending as well. The log is rotated when the delete is processed.
 func TestSyncIncrementalKeepsChangeThatFillsLog(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", int64(len(lineA))+2)
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 	sync := newChangeLogSync()
 	sync.store("a", "content")
 	sync.afterCopy(func() {

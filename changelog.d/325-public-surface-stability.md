@@ -7,7 +7,7 @@
 ### Changed
 
 - replication: `NewJSONLChangeLog` returns an error where the lock against other processes cannot be taken, because two processes could then lose each other's changes. The error is `errors.ErrUnsupported` when the platform or the file system has no file locks. `NewSingleProcessJSONLChangeLog` opens the log there, for a log that only one process uses (#325)
-- replication: a change log that has reached its maximum size is rotated only when every policy that reads it has processed all its changes, and it grows until then. The file `<log>.policy` lists those policies; take a retired one out. `Rotate` still moves the whole log at once. `docs/replication/README.md` gives the order of the steps for a rotation by hand and for a new policy (#325)
+- replication: a change log that has reached its maximum size is rotated only when every policy that needs it has processed all its changes, and it grows until then. The new method `JSONLChangeLog.SetPolicies` names those policies, in the file `<log>.policy`. Call it with the ids of all policies when the program starts, before the first sync, and again when a policy is added or retired: without it the log is not rotated by its size, also after an upgrade. `Rotate` still moves the whole log at once. `docs/replication/README.md` gives the order of the steps for a rotation by hand and for a new policy (#325)
 - replication: the path of a change log is resolved once, when the log is opened, also when it is absolute. The files beside the log are made in the directory where the system finds the log, also when `..` follows a symbolic link (#325)
 
 ### Fixed
