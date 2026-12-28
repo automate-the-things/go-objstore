@@ -207,9 +207,9 @@ func (fs *StorageFS) RemoveAll(name string) error {
 }
 
 // ReplacesInPlace reports that a written file replaces its object whole, in a
-// single Put, when it is closed: the persistent lifecycle manager writes its
-// policy file in place on a StorageFS (common.InPlaceFileSystem) instead of
-// staging it under a reserved name the providers refuse.
+// single Put, when it is closed: the persistent lifecycle manager of pkg/common
+// looks for this method and writes its policy file in place on a StorageFS,
+// instead of staging it under a reserved name the providers refuse.
 func (fs *StorageFS) ReplacesInPlace() bool { return true }
 
 // Rename renames (moves) oldpath to newpath.
