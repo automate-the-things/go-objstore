@@ -86,6 +86,41 @@ func TestRotateMemory(t *testing.T) {
 	}
 }
 
+// objectCounter counts the live objects of the process when a record is logged.
+type objectCounter struct {
+	slog.Handler
+	objects uint64
+}
+
+func (c *objectCounter) Handle(context.Context, slog.Record) error {
+	var stats runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&stats)
+	c.objects = stats.HeapObjects
+	return nil
+}
+
+// A poll of a log in which every event is processed keeps no event. The warning
+// about the cut-off last line comes when the whole log is read, so the objects
+// that are alive then are what the poll keeps.
+func TestGetUnprocessedKeepsNoProcessedEvent(t *testing.T) {
+	const events = 20000
+	processed := strings.Replace(lineA, "{}", `{"p":true}`, 1) + "\n"
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	counter := &objectCounter{Handler: slog.NewTextHandler(&bytes.Buffer{}, nil)}
+	slog.SetDefault(slog.New(counter))
+
+	kept := func(lines int) uint64 {
+		cl, _ := openLogWith(t, strings.Repeat(processed, lines)+cutLine, 1<<30)
+		counter.objects = 0
+		assert.Empty(t, unprocessedKeys(t, cl))
+		require.NotZero(t, counter.objects)
+		return counter.objects
+	}
+	assert.Less(t, kept(events), kept(1)+events/2)
+}
+
 // captureLog collects what the default logger writes during the test.
 func captureLog(t *testing.T) *bytes.Buffer {
 	t.Helper()
