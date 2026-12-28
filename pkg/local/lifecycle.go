@@ -462,7 +462,8 @@ func (l *Local) walkReadable(ctx context.Context, root *os.Root, unread func(dir
 // The key lock belongs to this Local. The store lock is taken after it: no
 // other process, and no other Local on the same directory, publishes an object
 // between the last look at the object's age and the delete. An error taking it
-// ends the walk, and the object stays.
+// ends the walk, and the object stays. The wait for either lock ends with ctx,
+// so a worker that is stopped does not wait for a writer.
 //
 // A delete holds both locks to its end. An archive holds them twice for a
 // moment, and not while the destination works; see archiveRevision.
@@ -470,7 +471,11 @@ func (l *Local) expireObject(ctx context.Context, root *os.Root, key string, jud
 	if l.afterJudge != nil {
 		l.afterJudge(key)
 	}
-	unlock := sync.OnceFunc(l.keyMu.lock(key))
+	unlockKey, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		return err
+	}
+	unlock := sync.OnceFunc(unlockKey)
 	defer unlock()
 
 	info, err := root.Stat(rootName(key))
@@ -1956,20 +1961,36 @@ func verifyMetadata(ctx context.Context, key, name string, sent *common.Metadata
 	if sent.ContentEncoding != "" && stored.ContentEncoding != sent.ContentEncoding {
 		return fmt.Errorf("%w: %s: the destination has content encoding %q, not %q", errArchiveNotVerified, key, stored.ContentEncoding, sent.ContentEncoding)
 	}
-	folded := make(map[string]string, len(stored.Custom))
-	for name, value := range stored.Custom {
-		folded[strings.ToLower(name)] = value
-	}
-	for entry, value := range sent.Custom {
-		got, ok := stored.Custom[entry]
-		if !ok && !strings.HasPrefix(entry, encryptionPrefix) {
-			got, ok = folded[strings.ToLower(entry)]
-		}
-		if !ok || got != value {
-			return fmt.Errorf("%w: %s: the destination did not keep its metadata entry %q", errArchiveNotVerified, key, entry)
-		}
+	if entry, lost := lostEntry(sent.Custom, stored.Custom); lost {
+		return fmt.Errorf("%w: %s: the destination did not keep its metadata entry %q", errArchiveNotVerified, key, entry)
 	}
 	return nil
+}
+
+// lostEntry returns an entry of sent that is not in stored, and whether there is
+// one. Names that differ in case are equal where verifyMetadata says so, but no
+// entry of stored stands for two of sent: a destination that takes "Owner" and
+// "owner" for one name has lost an entry, also when their values are equal.
+func lostEntry(sent, stored map[string]string) (entry string, lost bool) {
+	type folded struct{ name, value string }
+	renamed := make(map[folded]int) // the entries of stored that no name of sent has
+	for name, value := range stored {
+		if _, ok := sent[name]; !ok {
+			renamed[folded{strings.ToLower(name), value}]++
+		}
+	}
+	for name, value := range sent {
+		got, ok := stored[name]
+		if ok && got == value {
+			continue
+		}
+		in := folded{strings.ToLower(name), value}
+		if ok || strings.HasPrefix(name, encryptionPrefix) || renamed[in] == 0 {
+			return name, true
+		}
+		renamed[in]--
+	}
+	return "", false
 }
 
 // copyError reports a failed copy of key. It wraps err, except where err would
