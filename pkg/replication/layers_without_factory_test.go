@@ -17,6 +17,7 @@ package replication
 
 import (
 	"io"
+	"os"
 	"strings"
 	"testing"
 
@@ -93,4 +94,47 @@ func TestSyncObject_LayersWithoutFactory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNewSyncer_SourceLayerCannotSeek holds what the replication guide says
+// about a local source and an s3 destination, which needs a reader that can
+// seek: the source layer takes that away in transparent mode, also without a
+// factory.
+func TestNewSyncer_SourceLayerCannotSeek(t *testing.T) {
+	layer := &common.EncryptionConfig{Enabled: true}
+	for name, tt := range map[string]struct {
+		mode       common.ReplicationMode
+		encryption *common.EncryptionPolicy
+		seeks      bool
+	}{
+		"no layer":                       {common.ReplicationModeTransparent, nil, true},
+		"source, transparent":            {common.ReplicationModeTransparent, &common.EncryptionPolicy{Source: layer}, false},
+		"source, opaque":                 {common.ReplicationModeOpaque, &common.EncryptionPolicy{Source: layer}, true},
+		"backend and destination layers": {common.ReplicationModeTransparent, &common.EncryptionPolicy{Backend: layer, Destination: layer}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			noop := NewNoopEncrypterFactory()
+			syncer, err := NewSyncer(common.ReplicationPolicy{
+				ID:                  "seek",
+				SourceBackend:       "local",
+				SourceSettings:      map[string]string{"path": t.TempDir()},
+				DestinationBackend:  "local",
+				DestinationSettings: map[string]string{"path": t.TempDir()},
+				ReplicationMode:     tt.mode,
+				Encryption:          tt.encryption,
+			}, noop, noop, noop, adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger())
+			require.NoError(t, err)
+			require.NoError(t, syncer.source.PutWithContext(t.Context(), "a.bin", strings.NewReader("data")))
+
+			reader, err := syncer.source.GetWithContext(t.Context(), "a.bin")
+			require.NoError(t, err)
+			defer func() { _ = reader.Close() }()
+			_, seeks := reader.(io.Seeker)
+			assert.Equal(t, tt.seeks, seeks)
+		})
+	}
+
+	guide, err := os.ReadFile("../../docs/replication/README.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "For a `local` source with an `s3` destination, leave the `source` [encryption](#encryption) layer disabled")
 }
