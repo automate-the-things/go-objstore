@@ -728,3 +728,54 @@ func TestSyncIncrementalSourcePrefixAsListed(t *testing.T) {
 		})
 	}
 }
+
+// localChanges hands the changes of a local backend to a change log. While failing is
+// set, it records nothing and keeps the keys.
+type localChanges struct {
+	*JSONLChangeLog
+	failing bool
+	missed  []string
+}
+
+func (c *localChanges) RecordChange(event local.ChangeEvent) error {
+	if c.failing {
+		c.missed = append(c.missed, event.Key)
+		return errors.New("disk is full")
+	}
+	return c.JSONLChangeLog.RecordChange(ChangeEvent{Key: event.Key, Operation: event.Operation})
+}
+
+// The guide describes this: the local backend reports success for a change that it
+// cannot record, and the incremental sync does not see it. A full sync copies the
+// object of a missed put. A missed delete is applied when it is recorded again.
+func TestSyncIncrementalAfterMissedRecord(t *testing.T) {
+	cl, _ := openLogWith(t, "", 1<<20)
+	changes := &localChanges{JSONLChangeLog: cl}
+	source, ok := local.New().(*local.Local)
+	require.True(t, ok)
+	require.NoError(t, source.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+	source.SetChangeLog(changes)
+	sync := newChangeLogSync()
+	sync.source, sync.policy.SourceBackend = source, "local"
+
+	require.NoError(t, source.Put("old", strings.NewReader("content")))
+	assert.Equal(t, 1, sync.run(t, cl).Synced)
+
+	changes.failing = true
+	require.NoError(t, source.Put("new", strings.NewReader("content")))
+	require.NoError(t, source.Delete("old"))
+	assert.Equal(t, []string{"new", "old"}, changes.missed)
+	result := sync.run(t, cl)
+	assert.Zero(t, result.Synced+result.Deleted+result.Failed)
+	assert.Equal(t, []string{"old"}, keysOf(sync.to))
+
+	result, err := sync.SyncAll(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, result.Synced)
+	assert.Equal(t, []string{"new", "old"}, keysOf(sync.to))
+
+	changes.failing = false
+	require.NoError(t, changes.RecordChange(local.ChangeEvent{Key: "old", Operation: "delete"}))
+	assert.Equal(t, 1, sync.run(t, cl).Deleted)
+	assert.Equal(t, []string{"new"}, keysOf(sync.to))
+}
