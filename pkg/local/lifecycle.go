@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -40,6 +41,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
+	"github.com/jeremyhahn/go-objstore/internal/wrappedstore"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -315,6 +317,9 @@ func (l *Local) logUnknownAge(key string, err error) {
 // them. Without the read back they could never be removed, so every pass would
 // copy them again.
 //
+// A directory that cannot be read keeps its objects, and the pass goes on with
+// the others. It logs each such directory once, and at its end all their errors.
+//
 // An object with a content type, a content encoding or custom metadata, such as
 // the key ID of an encrypted one, is not copied to a destination that cannot
 // keep it. The pass logs that once for a
@@ -343,6 +348,18 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 		revisions[began[i].Policy.ID] = began[i].Revision
 	}
 
+	// Each policy walks the tree, and a directory is reported once in a pass.
+	var unreadErrs []error
+	unreadDirs := make(map[string]bool)
+	unreadDir := func(dir string, err error) {
+		if unreadDirs[dir] {
+			return
+		}
+		unreadDirs[dir] = true
+		unreadErrs = append(unreadErrs, err)
+		l.logLifecycle(slog.LevelError, "lifecycle: directory not read, its objects stay in the store", err,
+			adapters.Field{Key: "directory", Value: filepath.ToSlash(dir)})
+	}
 	archivesStopped := false
 	for _, policy := range common.EnforceablePolicies(ctx, policies) {
 		if policy.Action == actionArchive {
@@ -359,7 +376,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 		}
 		metadataWarned := false
-		// walkObjects visits only objects (no sidecars, temp files, staged
+		// walkReadable visits only objects (no sidecars, temp files, staged
 		// uploads or reserved names), and an object's age is the
 		// LastModified objectMetadata gives it, the same age ApplyPolicies
 		// uses, so the schedule and a manual pass expire the same objects.
@@ -391,12 +408,10 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 			return nil
 		}
-		// A walk that failed to read a directory leaves its objects for the
-		// next pass.
 		var unread *policyReadError
 		var unlocked *storeLockError
 		var noReadBack *noReadBackError
-		err := l.walkObjects(ctx, root, walkFn)
+		err := l.walkReadable(ctx, root, unreadDir, walkFn)
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -420,6 +435,36 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			l.logNoReadBack(policy.ID, err)
 		}
 	}
+	if len(unreadErrs) > 0 {
+		l.logLifecycle(slog.LevelError, "lifecycle: the pass is not complete, it could not read every directory", errors.Join(unreadErrs...))
+	}
+}
+
+// walkReadable is walkObjects for a pass: it visits the same objects, but a
+// directory that cannot be read does not end it. unread gets that directory with
+// the error, and the walk goes on with what else there is.
+func (l *Local) walkReadable(ctx context.Context, root *os.Root, unread func(dir string, err error), fn func(name string, d fs.DirEntry) error) error {
+	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		l.walkVisits.Add(1)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				unread(name, err)
+			}
+			return nil
+		}
+		// Staged multipart state is never an object.
+		if d.IsDir() && name == stagingDir {
+			return fs.SkipDir
+		}
+		if d.IsDir() || strings.HasSuffix(name, metadataSuffix) || strings.HasPrefix(d.Name(), tmpFilePrefix) ||
+			l.validateKey(filepath.ToSlash(name)) != nil {
+			return nil
+		}
+		return fn(name, d)
+	})
 }
 
 // expireObject applies policy's action to key, judged expired at age
@@ -911,13 +956,20 @@ const (
 	// longKeyMarker starts the last part of the name of a copy whose key is not
 	// in its name. The SHA-256 of the key follows, in hexadecimal.
 	longKeyMarker = "long-key-sha256-"
-	// longKeyEntry is the custom entry of such a copy that holds the key. It is
-	// base64, since a key may have characters that no metadata value may have
-	// and that some destinations change.
-	longKeyEntry = "archived_key_base64"
+	// keyEntry is the custom entry that holds the key of a copy whose name may
+	// not tell it. It is base64, since a key may have characters that no
+	// metadata value may have and that some destinations change.
+	keyEntry = "archived_key_base64"
+	// keyEntryRoom is how many bytes the custom metadata of a copy may have with
+	// keyEntry in it. It is the least that a backend takes, that of S3.
+	keyEntryRoom = 2048
+	// keyRecordSuffix ends the name of the object that holds the key where the
+	// metadata has no room for keyEntry, see keyRecordName.
+	keyRecordSuffix = ".key"
 	// foldedKeyMarker starts the directory of a copy whose key a destination
 	// may take for another key, see mayFold. The SHA-256 of the key follows, in
-	// hexadecimal, and the key is the rest of the name.
+	// hexadecimal, and the rest of the name is the key as the destination spells
+	// it.
 	foldedKeyMarker = "key-sha256-"
 )
 
@@ -960,27 +1012,34 @@ func archivedByDigest(key string) bool {
 		strings.HasPrefix(strings.Map(foldToASCII, key), longKeyMarker)
 }
 
-// nameKey adds the entry with key to the metadata of a copy that does not have
-// key in its name. An object that has another value under that name already is
-// not archived, since one of the two would be lost: the error wraps
-// errArchiveMetadata.
-func nameKey(metadata *common.Metadata, key string) error {
+// addKeyEntry adds keyEntry with key to the custom metadata of a copy. It
+// reports false, and adds nothing, when that would take the metadata over a
+// limit or touch an entry of the object: then keepKey stores the key.
+func addKeyEntry(custom map[string]string, key string) bool {
 	value := base64.StdEncoding.EncodeToString([]byte(key))
-	for entry, own := range metadata.Custom {
-		// Some destinations take names that differ in case for one.
-		if strings.EqualFold(entry, longKeyEntry) && own != value {
-			return fmt.Errorf("%w: %s: the entry %q of the object is needed for its key", errArchiveMetadata, key, entry)
-		}
+	if custom[keyEntry] == value {
+		return true // of an object that was restored with the entry
 	}
-	metadata.Custom[longKeyEntry] = value
-	return nil
+	size := len(keyEntry) + len(value)
+	for entry, own := range custom {
+		// Some destinations take names that differ in case for one.
+		if strings.EqualFold(entry, keyEntry) {
+			return false
+		}
+		size += len(entry) + len(own)
+	}
+	if len(custom) >= common.MaxMetadataEntries || size > keyEntryRoom {
+		return false
+	}
+	custom[keyEntry] = value
+	return true
 }
 
 // archiveName returns the name at a destination of the copy of key: the store's
 // archive ID, "/" and key. A key for which mayFold is true has a directory with
 // its digest before it, so the names of two keys differ also where the keys do
-// not, and the key can be read from the name without any metadata. For
-// archivedByDigest the digest of key takes its place. A copy that cannot have
+// not. For archivedByDigest the digest of key takes its place. Both digests tell
+// whether a key found for the copy is the right one, see nameTellsKey. A copy that cannot have
 // this name at the destination gets another, see archiveCopy. Stores that archive equal
 // keys to one destination so never replace one another's copies. The ID is made when the store has
 // none. The file is read on every call, so the stores on one directory always
@@ -1013,17 +1072,84 @@ func nameByDigest(id, key string) string {
 	return name
 }
 
-// copyMetadata returns the metadata the copy of key gets under name, from that
-// of the source. A copy without key in its name gets it as an entry, see nameKey.
-func copyMetadata(key, name string, source *common.Metadata) (*common.Metadata, error) {
-	metadata := archivedMetadata(source)
+// keyRecordName returns the name below the archive ID id of the object that
+// holds key itself, all its bytes and nothing else. No copy has this name or one
+// below it: a key that starts with foldedKeyMarker is copied under its digest.
+func keyRecordName(id, key string) string {
+	return fmt.Sprintf("%s/%s%x%s", id, foldedKeyMarker, sha256.Sum256([]byte(key)), keyRecordSuffix)
+}
+
+// nameTellsKey reports whether the key of a copy can be read from its name, also
+// from the name a destination lists. A name with the digest alone does not tell
+// it. Nor does one with a key for which mayFold is true: a destination may take
+// the name as it was given and list it in another spelling.
+func nameTellsKey(key, name string) bool {
 	// No key that is in the name of its copy starts like this.
-	if strings.HasPrefix(name[archiveIDLength+len("/"):], longKeyMarker) {
-		if err := nameKey(metadata, key); err != nil {
-			return nil, err
-		}
+	return !strings.HasPrefix(name[archiveIDLength+len("/"):], longKeyMarker) && !mayFold(key)
+}
+
+// copyMetadata returns the metadata the copy of key gets under name, from that
+// of the source, and whether the name or the metadata tells the key. A copy
+// whose name does not tell it gets it as an entry, if destination keeps metadata
+// and addKeyEntry finds room. Otherwise the key needs a record, see keepKey.
+func copyMetadata(key, name string, source *common.Metadata, destination common.Archiver) (metadata *common.Metadata, tellsKey bool) {
+	metadata = archivedMetadata(source)
+	if nameTellsKey(key, name) {
+		return metadata, true
 	}
-	return metadata, nil
+	_, writes := destination.(metadataWriter)
+	_, reads := destination.(metadataReader)
+	return metadata, writes && reads && addKeyEntry(metadata.Custom, key)
+}
+
+// keepKey makes sure that the key of the copy under name can be found at
+// destination. When neither the name nor the metadata of the copy tells it, the
+// key is stored as an object of its own, see keyRecordName, and read back. The
+// source may be removed only after nil. The caller has made the copy, so it is
+// known that destination is not this store.
+func keepKey(ctx context.Context, key, name string, source *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+	if _, tellsKey := copyMetadata(key, name, source, destination); tellsKey {
+		return nil
+	}
+	record := keyRecordName(name[:archiveIDLength], key)
+	want := sha256.Sum256([]byte(key))
+	readBackRecord := func() error {
+		stored := sha256.New()
+		if err := readCopy(ctx, record, readBack, stored); err != nil {
+			// The cause is in the message only, as for the copy.
+			return fmt.Errorf("%w: %s: reading the record of its key back: %v", errArchiveNotVerified, key, err)
+		}
+		if !bytes.Equal(stored.Sum(nil), want[:]) {
+			return fmt.Errorf("%w: %s: the record of its key has other content", errArchiveNotVerified, key)
+		}
+		return nil
+	}
+	// An earlier archive of the key may have left the record.
+	if readBackRecord() == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var err error
+	if writer, ok := destination.(metadataWriter); ok {
+		err = writer.PutWithMetadata(ctx, record, strings.NewReader(key), &common.Metadata{})
+	} else {
+		err = destination.Put(record, strings.NewReader(key))
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return copyError(key, err)
+	}
+	if err := readBackRecord(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
 }
 
 // archiveID returns the ID archiveIDName holds, and makes one when there is no
@@ -1297,20 +1423,27 @@ func (e *refusedCopyError) Unwrap() error { return e.err }
 // "reports" and another below "reports/", and the store may archive both keys,
 // one after the other. The copy that comes second gets the name nameByDigest
 // tells, and the first one stays as it is. A copy that is there already is not
-// made again.
+// made again. The key of the copy is kept too, see keepKey.
 func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	second := nameByDigest(name[:archiveIDLength], key)
 	if second == name || !hasOnlySecond(destination, name, second) {
 		err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
 		var refused *refusedCopyError
+		if err == nil {
+			return keepKey(ctx, key, name, metadata, destination, readBack)
+		}
 		if second == name || !errors.As(err, &refused) || !nameTaken(ctx, name, destination, refused.cause) {
 			return err
 		}
 	}
-	if there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack); there || err != nil {
+	there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack)
+	if err == nil && !there {
+		err = l.copyApart(ctx, key, second, file, metadata, destination, readBack)
+	}
+	if err != nil {
 		return err
 	}
-	return l.copyApart(ctx, key, second, file, metadata, destination, readBack)
+	return keepKey(ctx, key, second, metadata, destination, readBack)
 }
 
 // hasOnlySecond reports whether destination is a local store that has a copy
@@ -1373,12 +1506,9 @@ func firstBelow(ctx context.Context, prefix string, lister copyLister) string {
 
 // holdsCopy reports whether destination has the copy of the open file under name
 // already, with the same content and metadata. An error is the end of ctx, or
-// wraps errArchiveMetadata or errArchiveNotApart.
+// wraps errArchiveNotApart.
 func (l *Local) holdsCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) (bool, error) {
-	sent, err := copyMetadata(key, name, metadata)
-	if err != nil {
-		return false, err
-	}
+	sent, _ := copyMetadata(key, name, metadata, destination)
 	// A copy that cannot be read is made again.
 	if same, err := l.sameContent(ctx, key, file, metadata, name, readBack); err != nil || !same {
 		return false, ctx.Err()
@@ -1390,9 +1520,11 @@ func (l *Local) holdsCopy(ctx context.Context, key, name string, file *os.File, 
 	} else if hasMetadata(sent) {
 		return false, nil
 	}
-	if localStoreOf(destination) == nil {
-		// What this store does not have is in another one.
+	if !isApart(destination) {
 		if _, err := l.knownApart(ctx, key, name, readBack); err != nil {
+			return false, err
+		}
+		if err := l.checkNoCopyHere(ctx, key, name); err != nil {
 			return false, err
 		}
 	}
@@ -1420,30 +1552,171 @@ func holdsMetadata(ctx context.Context, key, name string, sent *common.Metadata,
 }
 
 // errArchiveNotApart reports a destination of which nobody can say whether it is
-// the store itself. The source stays.
+// the store itself or a directory in it. The source stays.
 var errArchiveNotApart = errors.New("cannot tell the archive destination from the store itself")
 
-// copyApart is copyRevision for a destination that may forward to this store
-// without telling. It looks for the copy in this store, and when it is there it
-// removes the copy and returns errArchiveToSelf. The error wraps
-// errArchiveNotApart when it cannot tell where the copy went. The source may be
-// removed only after nil.
+// archiveOrigin tells a Local that takes a copy which store the copy is from. It
+// goes with the copy in the context and in the body, so it also gets through a
+// wrapper that does not tell what it wraps. The Local compares the directories
+// before it writes, and the archive reads here what it found.
+type archiveOrigin struct {
+	source *Local
+	name   string // of the copy
+
+	mu      sync.Mutex
+	refused error
+	stored  bool
+}
+
+type archiveOriginKey struct{}
+
+// newArchiveOrigin returns the origin of a copy that gets name, and a context
+// that carries it.
+func (l *Local) newArchiveOrigin(ctx context.Context, name string) (*archiveOrigin, context.Context) {
+	origin := &archiveOrigin{source: l, name: name}
+	return origin, context.WithValue(ctx, archiveOriginKey{}, origin)
+}
+
+// archiveOriginOf returns the origin that ctx carries, or nil.
+func archiveOriginOf(ctx context.Context) *archiveOrigin {
+	if origin, ok := ctx.Value(archiveOriginKey{}).(*archiveOrigin); ok {
+		return origin
+	}
+	return nil
+}
+
+// archiveOrigin returns the origin of the copy that is read from b, or nil.
+func (b *streamedBody) archiveOrigin() *archiveOrigin {
+	return archiveOriginOf(b.ctx)
+}
+
+// takeFromArchive is called before this store writes data under key. When data
+// is a copy that an archive makes of an object in this directory, or in one
+// above it, the error is errArchiveToSelf and nothing may be written. The origin
+// is nil when data is no copy. Its landed is called once the object is written.
+func (l *Local) takeFromArchive(ctx context.Context, key string, data io.Reader) (*archiveOrigin, error) {
+	origin := archiveOriginOf(ctx)
+	body, carries := data.(interface{ archiveOrigin() *archiveOrigin })
+	if carries {
+		origin = body.archiveOrigin()
+	}
+	if origin == nil {
+		return nil, nil
+	}
+	if err := origin.source.checkArchiveToSelf(l); err != nil {
+		origin.mu.Lock()
+		defer origin.mu.Unlock()
+		origin.refused = err
+		return nil, err
+	}
+	if !carries && key != origin.name {
+		return nil, nil // something else that a wrapper writes with the copy
+	}
+	return origin, nil
+}
+
+// landed records that a store in another directory has the copy.
+func (o *archiveOrigin) landed() {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.stored = true
+}
+
+// result returns the error of a store that refused the copy, and whether a store
+// in another directory took it.
+func (o *archiveOrigin) result() (apart bool, refused error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.stored && o.refused == nil, o.refused
+}
+
+// apartBackends are the packages of the backends that keep no object in a
+// directory of this machine.
+var apartBackends = []string{"azure", "azurearchive", "gcs", "glacier", "memory", "s3"}
+
+// isApart reports whether destination is known to be another store before
+// anything is written to it: a Local, whose directory checkArchiveToSelf has
+// compared, or a backend of this module that keeps its objects elsewhere, also
+// in a wrapper of common.NewEncryptedStorage.
+func isApart(destination common.Archiver) bool {
+	if localStoreOf(destination) != nil {
+		return true
+	}
+	packages := path.Dir(reflect.TypeFor[common.Metadata]().PkgPath())
+	for v := any(destination); v != nil; v = wrappedstore.Of(v) {
+		of := reflect.TypeOf(v)
+		if of.Kind() == reflect.Pointer {
+			of = of.Elem()
+		}
+		if dir, name := path.Split(of.PkgPath()); path.Clean(dir) == packages && slices.Contains(apartBackends, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// copyApart is copyRevision for a destination that may forward to this store, or
+// to a directory in it, without telling. The error is errArchiveToSelf when it
+// does, and then nothing was written. It wraps errArchiveNotApart when nobody
+// can tell where the copy went. A copy that is in this store then stays there:
+// nothing tells it from an object that another writer put in its place. The
+// source may be removed only after nil.
 func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
-	apart := localStoreOf(destination) != nil // checkArchiveToSelf compared the directories
+	apart := isApart(destination)
 	if !apart {
-		var err error
-		if apart, err = l.knownApart(ctx, key, name, readBack); err != nil {
+		if _, err := l.knownApart(ctx, key, name, readBack); err != nil {
 			return err
 		}
 	}
-	err := l.copyRevision(ctx, key, name, file, metadata, destination, readBack)
-	if !apart {
-		// Also after an error: the copy may be there all the same.
-		if err := l.takeBackCopy(ctx, key, name, file, metadata, destination); err != nil {
+	origin, copying := l.newArchiveOrigin(ctx, name)
+	err := l.copyRevision(copying, key, name, file, metadata, destination, readBack)
+	stored, refused := origin.result()
+	if refused != nil {
+		return refused
+	}
+	if err != nil || apart || stored {
+		return err
+	}
+	return l.checkNoCopyHere(ctx, key, name)
+}
+
+// checkNoCopyHere looks for a copy with name in the whole directory of this
+// store, also below another directory and with more before or after the archive
+// ID, as a destination in a directory of the store leaves it. The error wraps
+// errArchiveNotApart when there is one, or when a directory cannot be read.
+func (l *Local) checkNoCopyHere(ctx context.Context, key, name string) error {
+	root, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	id := strings.ToLower(name[:archiveIDLength])
+	found := ""
+	err = fs.WalkDir(root.FS(), ".", func(at string, entry fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+		if entry != nil && strings.Contains(strings.ToLower(entry.Name()), id) {
+			found = at
+			return fs.SkipAll
+		}
+		return nil
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
-	return err
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
+	}
+	if found != "" {
+		return fmt.Errorf("%w: %s: the store has %s", errArchiveNotApart, key, found)
+	}
+	return nil
 }
 
 // knownApart is called before a copy of key is written under name. It reports
@@ -1451,6 +1724,8 @@ func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, 
 // the copy came with it. When the store has one, a copy would replace it if the
 // destination is this store. Then the answer is true if the destination misses
 // an object this store has, and otherwise the error wraps errArchiveNotApart.
+// True does not say that the destination is outside this store: it may be a
+// directory in it.
 func (l *Local) knownApart(ctx context.Context, key, name string, readBack archiveReadBack) (bool, error) {
 	there, err := l.hasObject(name)
 	if err != nil {
@@ -1477,44 +1752,6 @@ func (l *Local) knownApart(ctx context.Context, key, name string, readBack archi
 		}
 	}
 	return false, fmt.Errorf("%w: %s: both have an object %s", errArchiveNotApart, key, name)
-}
-
-// takeBackCopy returns nil when this store has no object name, which it did not
-// have before the copy of key was written. An object that is there now is the
-// copy if the destination tells the same time of change for it, or has no times
-// and the object has the content of the source. The copy is removed and the
-// error is errArchiveToSelf. Another object stays, and the error wraps
-// errArchiveNotApart. The end of ctx does not keep the copy in the store.
-func (l *Local) takeBackCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver) error {
-	there, err := l.hasObject(name)
-	if err != nil {
-		return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
-	}
-	if !there {
-		return nil
-	}
-	ctx = context.WithoutCancel(ctx)
-	found, err := l.GetMetadata(ctx, name)
-	if err != nil {
-		return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
-	}
-	var written bool
-	if times, ok := destination.(metadataReader); ok {
-		told, err := times.GetMetadata(ctx, name)
-		written = err == nil && told != nil && told.LastModified.Equal(found.LastModified)
-	} else {
-		written, err = l.sameContent(ctx, key, file, metadata, name, l)
-		if err != nil {
-			return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
-		}
-	}
-	if !written {
-		return fmt.Errorf("%w: %s: the store has an object %s", errArchiveNotApart, key, name)
-	}
-	if err := l.removeCopy(ctx, name, found.LastModified); err != nil {
-		return fmt.Errorf("%w: the copy %s was not removed: %v", errArchiveToSelf, name, err)
-	}
-	return errArchiveToSelf
 }
 
 // hasObject reports whether this store has a data file for key.
@@ -1552,23 +1789,6 @@ func (l *Local) sameContent(ctx context.Context, key string, file *os.File, meta
 	return bytes.Equal(own.Sum(nil), stored.Sum(nil)), nil
 }
 
-// removeCopy deletes name if it is still the revision last modified at written.
-// No policy authorizes it: the archive takes back what it wrote.
-func (l *Local) removeCopy(ctx context.Context, name string, written time.Time) error {
-	release, err := l.lockRevision(ctx, name)
-	if err != nil {
-		return err
-	}
-	defer release()
-	if err := l.checkRevision(name, written); err != nil {
-		if revisionGone(err) {
-			return nil
-		}
-		return err
-	}
-	return l.deleteLocked(name)
-}
-
 // copyRevision sends the open file and its metadata to destination under name,
 // reads the copy back and compares the SHA-256 of both and the metadata.
 // metadata is that of the source: the file is read with the key it records, and
@@ -1579,10 +1799,7 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
 	recorded := metadata
-	metadata, err := copyMetadata(key, name, recorded)
-	if err != nil {
-		return err
-	}
+	metadata, _ = copyMetadata(key, name, recorded, destination)
 	if hasMetadata(metadata) && (!writes || !reads) {
 		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
 			errArchiveMetadata, key, destination)
