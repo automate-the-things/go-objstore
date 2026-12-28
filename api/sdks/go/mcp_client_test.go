@@ -91,6 +91,124 @@ func newMCPClientForTest(t *testing.T, serverURL string) *MCPClient {
 	return client
 }
 
+// newMCPAnswerClient returns a client of a server that answers each call of
+// wantTool with the members that answer returns for the ID of the request.
+func newMCPAnswerClient(t *testing.T, wantTool string, answer func(id any) map[string]any) *MCPClient {
+	t.Helper()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Params mcpToolsCallParams `json:"params"`
+			ID     any                `json:"id"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.Equal(t, wantTool, req.Params.Name)
+		assert.NoError(t, json.NewEncoder(w).Encode(answer(req.ID)))
+	}))
+	t.Cleanup(srv.Close)
+
+	client := newMCPClientForTest(t, srv.URL)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	return client
+}
+
+// mcpCallsWithoutValue has every call that returns only an error, or a value that
+// does not come from the answer, by its tool.
+var mcpCallsWithoutValue = map[string]func(context.Context, *MCPClient) error{
+	"objstore_put": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.Put(ctx, "k", []byte("v"), nil)
+		return err
+	},
+	"objstore_delete": func(ctx context.Context, c *MCPClient) error { return c.Delete(ctx, "k") },
+	"objstore_update_metadata": func(ctx context.Context, c *MCPClient) error {
+		return c.UpdateMetadata(ctx, "k", &Metadata{})
+	},
+	"objstore_archive": func(ctx context.Context, c *MCPClient) error { return c.Archive(ctx, "k", "local", nil) },
+	"objstore_add_policy": func(ctx context.Context, c *MCPClient) error {
+		return c.AddPolicy(ctx, &LifecyclePolicy{ID: "p", Action: "delete", RetentionSeconds: 60})
+	},
+	"objstore_remove_policy": func(ctx context.Context, c *MCPClient) error { return c.RemovePolicy(ctx, "p") },
+	"objstore_add_replication_policy": func(ctx context.Context, c *MCPClient) error {
+		return c.AddReplicationPolicy(ctx, &ReplicationPolicy{ID: "p", SourceBackend: "local", DestinationBackend: "local"})
+	},
+	"objstore_remove_replication_policy": func(ctx context.Context, c *MCPClient) error {
+		return c.RemoveReplicationPolicy(ctx, "p")
+	},
+}
+
+// mcpCallsWithValue has every call that returns a value from the answer, by its tool.
+var mcpCallsWithValue = map[string]func(context.Context, *MCPClient) error{
+	"objstore_get": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.Get(ctx, "k")
+		return err
+	},
+	"objstore_list": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.List(ctx, nil)
+		return err
+	},
+	"objstore_exists": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.Exists(ctx, "k")
+		return err
+	},
+	"objstore_get_metadata": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.GetMetadata(ctx, "k")
+		return err
+	},
+	"objstore_health": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.Health(ctx)
+		return err
+	},
+	"objstore_get_policies": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.GetPolicies(ctx, "")
+		return err
+	},
+	"objstore_apply_policies": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.ApplyPolicies(ctx)
+		return err
+	},
+	"objstore_list_replication_policies": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.GetReplicationPolicies(ctx)
+		return err
+	},
+	"objstore_get_replication_policy": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.GetReplicationPolicy(ctx, "p")
+		return err
+	},
+	"objstore_trigger_replication": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.TriggerReplication(ctx, nil)
+		return err
+	},
+	"objstore_get_replication_status": func(ctx context.Context, c *MCPClient) error {
+		_, err := c.GetReplicationStatus(ctx, "p")
+		return err
+	},
+}
+
+// TestMCPClient_NoResult has the server answer every call with neither a result
+// nor an error, and with a null result.
+func TestMCPClient_NoResult(t *testing.T) {
+	calls := maps.Clone(mcpCallsWithoutValue)
+	maps.Copy(calls, mcpCallsWithValue)
+	for tool, call := range calls {
+		t.Run(tool, func(t *testing.T) {
+			answer := map[string]any{"jsonrpc": "2.0"}
+			client := newMCPAnswerClient(t, tool, func(id any) map[string]any {
+				answer["id"] = id
+				return answer
+			})
+
+			err := call(t.Context(), client)
+			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, tool+" answer without a result")
+
+			answer["result"] = nil
+			err = call(t.Context(), client)
+			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, tool+" answer without a result")
+		})
+	}
+}
+
 // TestMCPClient_Interface verifies compile-time interface satisfaction.
 func TestMCPClient_Interface(t *testing.T) {
 	var _ Client = (*MCPClient)(nil)

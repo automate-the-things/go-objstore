@@ -87,7 +87,8 @@ func newMCPClient(config *ClientConfig) (*MCPClient, error) {
 }
 
 // callTool invokes an MCP tool and unmarshals the JSON result text into dest.
-// dest may be nil when the caller does not need the result payload.
+// dest may be nil when the caller does not need the result payload. An answer
+// without a result is an error, also when dest is nil.
 func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[string]any, dest any) error {
 	id := c.nextID.Add(1)
 
@@ -139,6 +140,11 @@ func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[stri
 		return resp.Error.asSDKError("mcp")
 	}
 
+	// Without a result, nothing in the answer says that the server did what the
+	// call asks for. The server sends a tool result for every call.
+	if len(resp.Result) == 0 || string(resp.Result) == "null" {
+		return fmt.Errorf("%w: %s answer without a result", ErrOperationFailed, toolName)
+	}
 	if dest == nil {
 		return nil
 	}
