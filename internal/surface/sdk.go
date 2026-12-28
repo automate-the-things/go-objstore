@@ -1424,6 +1424,12 @@ type rustAttributes struct {
 	asyncTrait string
 }
 
+// rustInert holds the attributes that a condition can add, because they change
+// neither the names nor the types of an item. Any other can, as derive,
+// non_exhaustive and the attribute macros do, and the API then depends on the
+// target or the features.
+var rustInert = []string{"allow", "deny", "deprecated", "doc", "expect", "feature", "forbid", "inline", "must_use", "warn"}
+
 func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 	var a rustAttributes
 	for r.accept("#") {
@@ -1440,8 +1446,11 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 		}
 		switch in.peek() {
 		case "cfg_attr":
-			if strings.Contains(written, "async_trait") {
-				in.fail("a condition")
+			in.next()
+			for i, conditional := range in.split(in.group("a condition"), ",") {
+				if i > 0 && !slices.Contains(rustInert, conditional.peek()) {
+					conditional.fail("a condition")
+				}
 			}
 		case "cfg":
 			in.next()
