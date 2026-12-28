@@ -185,6 +185,7 @@ func (s policied) GetPolicies(context.Context, string) ([]*objstore.LifecyclePol
 // beside them does not count.
 func TestServerPolicyNames(t *testing.T) {
 	t.Parallel()
+	id := strings.Repeat("ab", seal.IDSize)
 	for name, covered := range map[string]bool{
 		"":           true,
 		"p":          true,
@@ -202,6 +203,38 @@ func TestServerPolicyNames(t *testing.T) {
 		"configs/":   false,
 		"packs-old/": false,
 		"/":          false,
+
+		// A pack is in the directory of the first two digits of its ID.
+		"packs/a":              true,
+		"packs/ab/":            true,
+		"packs/ab/a":           true,
+		"packs/ab/ab":          true,
+		"packs/ab/ab0":         true,
+		"packs/ab/" + id:       true,
+		"packs/zz/":            false,
+		"packs/z":              false,
+		"packs/AB/":            false,
+		"packs/abc":            false,
+		"packs//":              false,
+		"packs/ab/b":           false,
+		"packs/ab/cd":          false,
+		"packs/ab/abz":         false,
+		"packs/ab/ab/":         false,
+		"packs/ab/" + id + "0": false,
+		"packs/" + id:          false,
+
+		// Every other ID is right in the directory of its kind.
+		"keys/0":              true,
+		"index/abc":           true,
+		"index/" + id:         true,
+		"snapshots/" + id[:9]: true,
+		"marks/ff":            true,
+		"keys/old":            false,
+		"index/ab/":           false,
+		"index/" + id + "0":   false,
+		"snapshots/2026":      true,
+		"snapshots/2026-":     false,
+		"marks/tmp/":          false,
 	} {
 		for _, root := range []string{"", "backups/site"} {
 			at := name
