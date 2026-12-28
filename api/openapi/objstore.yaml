@@ -486,9 +486,11 @@ paths:
         - lifecycle
       summary: Add lifecycle policy
       description: >-
-        Create a lifecycle policy. A policy with an existing ID replaces the stored one.
-        Google Cloud Storage keeps no policy IDs: there the new policy replaces the rule
-        with the same prefix and retention.
+        Create a lifecycle policy. The storage backend decides what a policy with an
+        existing ID does: it replaces the stored one and the answer is 201, or the
+        backend refuses it, the answer is 409 and the stored one stays. The backends of
+        this project replace it. Google Cloud Storage keeps no policy IDs: there the new
+        policy replaces the rule with the same prefix and retention.
       operationId: addPolicy
       requestBody:
         required: true
@@ -505,6 +507,12 @@ paths:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A policy with this ID exists and the backend does not replace it
           content:
             application/json:
               schema:
@@ -600,7 +608,11 @@ paths:
       tags:
         - replication
       summary: Add replication policy
-      description: Create a replication policy. A policy with an existing ID replaces the stored one.
+      description: >-
+        Create a replication policy. The replication manager of the storage backend decides
+        what a policy with an existing ID does: it replaces the stored one and the answer is
+        201, or the manager refuses it, the answer is 409 and the stored one stays. The
+        manager of this project replaces it.
       operationId: addReplicationPolicy
       requestBody:
         required: true
@@ -617,6 +629,12 @@ paths:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A policy with this ID exists and the backend does not replace it
           content:
             application/json:
               schema:
