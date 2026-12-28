@@ -21,6 +21,6 @@ import (
 )
 
 // lockFile reports that this platform has no file locks.
-func lockFile(*os.File) error {
+func lockFile(*os.File, bool) error {
 	return errors.ErrUnsupported
 }
