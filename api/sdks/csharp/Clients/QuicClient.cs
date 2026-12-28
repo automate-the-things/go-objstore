@@ -602,8 +602,8 @@ public class QuicClient : IObjectStoreClient
         if (!response.IsSuccessStatusCode)
             return new List<LifecyclePolicy>();
 
-        var result = await response.Content.ReadFromJsonAsync<Dictionary<string, List<LifecyclePolicy>>>(_jsonOptions, cancellationToken);
-        return result?.GetValueOrDefault("policies") ?? new List<LifecyclePolicy>();
+        var result = await response.Content.ReadFromJsonAsync<LifecyclePolicyListing>(_jsonOptions, cancellationToken);
+        return result?.Policies ?? new List<LifecyclePolicy>();
     }
 
     public async Task<(bool Success, int PoliciesCount, int ObjectsProcessed)> ApplyPoliciesAsync(CancellationToken cancellationToken = default)

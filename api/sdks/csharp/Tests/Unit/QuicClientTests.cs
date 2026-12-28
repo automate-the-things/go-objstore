@@ -352,7 +352,8 @@ public class QuicClientTests : IDisposable
     {
         var json = JsonSerializer.Serialize(new
         {
-            policies = new[] { new { id = "p1", prefix = "x/", action = "delete", retention_seconds = 60 } }
+            policies = new[] { new { id = "p1", prefix = "x/", action = "delete", retention_seconds = 60 } },
+            count = 1
         });
         _handler.SetupJson(req => req.Method == HttpMethod.Get && req.RequestUri!.ToString().EndsWith("/policies"), json);
 
@@ -360,6 +361,14 @@ public class QuicClientTests : IDisposable
 
         result.Should().ContainSingle();
         result[0].Id.Should().Be("p1");
+    }
+
+    [Fact]
+    public async Task Quic_GetPolicies_Empty()
+    {
+        _handler.SetupJson(req => req.Method == HttpMethod.Get, """{"policies":[],"count":0}""");
+
+        (await _client.GetPoliciesAsync()).Should().BeEmpty();
     }
 
     [Fact]

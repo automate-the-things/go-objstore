@@ -157,7 +157,7 @@ public class ProviderOnlyPolicyTests
     private static HttpClient PolicyServer(string baseAddress, List<string> added)
     {
         var handler = new Mock<HttpMessageHandler>();
-        handler.SetupJson(request => request.Method == HttpMethod.Get, $"{{\"policies\":{Listing}}}");
+        handler.SetupJson(request => request.Method == HttpMethod.Get, $"{{\"policies\":{Listing},\"count\":2}}");
         handler.SetupCapture(
             request => request.Method == HttpMethod.Post,
             request => added.Add(Body(request)["id"]!.GetValue<string>()),
