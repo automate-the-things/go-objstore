@@ -358,6 +358,8 @@ if err != nil {
 err := storage.RemovePolicy("policy-id")
 ```
 
+Azure keeps the rules of all containers in one list of the storage account. `RemovePolicy` of an Azure store removes only a rule whose prefixes all lie in the container of the store. A rule that also covers another container, such as one without a prefix, stays, and the call returns `common.ErrInvalidArgument`: remove such a rule in the lifecycle management of the storage account.
+
 ### List Policies
 
 ```go
