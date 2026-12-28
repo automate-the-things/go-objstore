@@ -275,7 +275,8 @@ func isAWSEndpoint(endpoint string) bool {
 	if err != nil {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
+	// One final dot marks a complete DNS name and is the same host.
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 	name, ok := strings.CutSuffix(host, ".amazonaws.com")
 	if !ok {
 		if name, ok = strings.CutSuffix(host, ".amazonaws.com.cn"); !ok {
