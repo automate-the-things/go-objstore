@@ -296,12 +296,9 @@ func (ru *run) run(pol Policy) error {
 			continue
 		}
 		marked[id] = true
-		switch {
-		case expired(id):
+		if expired(id) {
 			removed[id] = true
 			ru.rep.Removed = append(ru.rep.Removed, id)
-		case !ru.missing(id):
-			ru.rep.Marked++
 		}
 	}
 
@@ -433,10 +430,6 @@ func (ru *run) recheck(live, marked map[seal.ID]bool) error {
 		}
 		if !ru.missing(id) {
 			ru.rep.Missing = append(ru.rep.Missing, id)
-			if marked[id] {
-				// It was counted as a pack that no kept snapshot uses.
-				ru.rep.Marked--
-			}
 			marked[id] = true
 		}
 		ru.asked[id] = false
@@ -483,9 +476,16 @@ func (ru *run) missing(id seal.ID) bool {
 	return !ru.stored[id] || (asked && !ok)
 }
 
-// account adds the bytes the run removes and the bytes kept packs hold for
-// no kept snapshot. A missing pack holds no bytes.
+// account counts the packs that the run marks and keeps because no kept snapshot
+// uses them, and adds the bytes the run removes and the bytes kept packs hold for
+// no kept snapshot. A missing pack is not counted and holds no bytes, so account
+// runs after recheck, which can find more of them.
 func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
+	for id := range ru.stored {
+		if !livePacks[id] && !removed[id] && !ru.missing(id) {
+			ru.rep.Marked++
+		}
+	}
 	type key struct{ pack, chunk seal.ID }
 	seen := make(map[key]bool)
 	partial := make(map[seal.ID]bool)
