@@ -11,6 +11,8 @@ Three backends store objects in a cloud service. Each is compiled in by its buil
 | `gcs` | Google Cloud Storage | `gcpstorage` | Application Default Credentials |
 | `azure` | Azure Blob Storage | `azureblob` | `Secret` holds the storage account key; there is no default chain |
 
+`Key` and `Secret` are go-enclave handles in the `common.Credentials` passed to `Configure`. A credential in the settings map is refused.
+
 The server binaries cannot configure a cloud backend. Use the CLI or the Go library, or embed a server package.
 
 | Topic | Page |
