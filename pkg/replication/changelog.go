@@ -16,6 +16,7 @@ package replication
 import (
 	"bufio"
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -282,7 +283,10 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	}
 
 	// Marshal event to JSON
-	data, err := json.Marshal(event)
+	data, err := json.Marshal(struct {
+		ChangeEvent
+		ID string `json:"id"`
+	}{event, rand.Text()})
 	if err != nil {
 		return fmt.Errorf("failed to marshal event: %w", err)
 	}
@@ -420,10 +424,12 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 	return events, nil
 }
 
-// pendingEvent is an event that a policy has not processed yet, with the number
-// of its line in the log. A line keeps its number until the log is rotated.
+// pendingEvent is an event that a policy has not processed yet, with its id and
+// the number of its line in the log. A line keeps its number until the log is
+// rotated. After that another event can have the number, but not the id.
 type pendingEvent struct {
 	ChangeEvent
+	id   string
 	line int
 }
 
@@ -452,10 +458,10 @@ func (cl *JSONLChangeLog) scanPending(policyID string, use func(event pendingEve
 	defer unlock()
 
 	line := 0
-	fragment, err := cl.scanLog(func(event ChangeEvent, _ []byte) {
+	fragment, err := cl.scanLog(func(event loggedEvent) {
 		line++
 		if !event.Processed[policyID] {
-			use(pendingEvent{ChangeEvent: event, line: line})
+			use(pendingEvent{ChangeEvent: event.ChangeEvent, id: event.id, line: line})
 		}
 	})
 	if err != nil {
@@ -468,17 +474,21 @@ func (cl *JSONLChangeLog) scanPending(policyID string, use func(event pendingEve
 	return nil
 }
 
-// loggedEvent is an event with its line in the log, without the newline.
+// loggedEvent is an event with its id and its line in the log, without the
+// newline. RecordChange gives each event an id of its own. The id is empty in a
+// line from a version that wrote none.
 type loggedEvent struct {
 	ChangeEvent
+	id   string // as in the line, with its quotes
 	line []byte
 }
 
 // readLog reads all events of the log (must be called with the log locked). The
 // fragment and the error are those of scanLog.
 func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err error) {
-	fragment, err = cl.scanLog(func(event ChangeEvent, line []byte) {
-		events = append(events, loggedEvent{ChangeEvent: event, line: bytes.Clone(line)})
+	fragment, err = cl.scanLog(func(event loggedEvent) {
+		event.line = bytes.Clone(event.line)
+		events = append(events, event)
 	})
 	if err != nil {
 		return nil, nil, err
@@ -486,15 +496,14 @@ func (cl *JSONLChangeLog) readLog() (events []loggedEvent, fragment []byte, err 
 	return events, fragment, nil
 }
 
-// scanLog reads the log one line at a time and hands each event to use, with
-// its line without the newline (must be called with the log locked). The line
-// is valid only until use returns, so the memory for a scan does not grow with
-// the log.
+// scanLog reads the log one line at a time and hands each event to use (must be
+// called with the log locked). The line of the event is valid only until use
+// returns, so the memory for a scan does not grow with the log.
 // The fragment is the last line when it has no newline and cannot be read. Any
 // other line that cannot be read is an error with the file and the line number.
 // The error leaves out the cause, because the messages of encoding/json quote
 // the content of the line.
-func (cl *JSONLChangeLog) scanLog(use func(event ChangeEvent, line []byte)) (fragment []byte, err error) {
+func (cl *JSONLChangeLog) scanLog(use func(event loggedEvent)) (fragment []byte, err error) {
 	if _, err := cl.file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("failed to seek to start: %w", err)
 	}
@@ -514,7 +523,8 @@ func (cl *JSONLChangeLog) scanLog(use func(event ChangeEvent, line []byte)) (fra
 		event, ok := parseLine(line)
 		switch {
 		case ok:
-			use(event, bytes.TrimSuffix(line, []byte{'\n'}))
+			event.line = bytes.TrimSuffix(line, []byte{'\n'})
+			use(event)
 		case atEnd:
 			return line, nil
 		default:
@@ -543,16 +553,18 @@ func readLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
 // error, so a line that is not valid UTF-8 is refused. So is a line without one
 // of the fields that every event has, such as null or {}. Other fields may be
 // missing, and unknown ones, from a later version, are allowed.
-func parseLine(line []byte) (event ChangeEvent, ok bool) {
+func parseLine(line []byte) (event loggedEvent, ok bool) {
 	var written struct {
+		ID        json.RawMessage `json:"id"`
 		Processed json.RawMessage `json:"processed"`
 	}
-	if !utf8.Valid(line) || json.Unmarshal(line, &event) != nil || json.Unmarshal(line, &written) != nil {
-		return ChangeEvent{}, false
+	if !utf8.Valid(line) || json.Unmarshal(line, &event.ChangeEvent) != nil || json.Unmarshal(line, &written) != nil {
+		return loggedEvent{}, false
 	}
 	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil {
-		return ChangeEvent{}, false
+		return loggedEvent{}, false
 	}
+	event.id = string(written.ID)
 	return event, true
 }
 
@@ -634,14 +646,18 @@ func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error
 	if err != nil {
 		return err
 	}
-	if event.line > len(events) || !sameChange(events[event.line-1].ChangeEvent, event.ChangeEvent) {
+	if event.line > len(events) {
+		return nil
+	}
+	if found := events[event.line-1]; found.id != event.id || !sameChange(found.ChangeEvent, event.ChangeEvent) {
 		return nil
 	}
 	return cl.markEvents(events, fragment, event.Key, policyID, event.line)
 }
 
-// sameChange tells whether two events are the same apart from who has processed
-// them.
+// sameChange tells whether the fields of two events are the same apart from who
+// has processed them. Two events can have the same fields, so the id decides
+// where there is one.
 func sameChange(a, b ChangeEvent) bool {
 	return a.Key == b.Key && a.Operation == b.Operation && a.Timestamp.Equal(b.Timestamp) &&
 		a.ETag == b.ETag && a.Size == b.Size
@@ -692,7 +708,7 @@ func (cl *JSONLChangeLog) rotate() error {
 	}
 
 	// The check only looks for damage and keeps no event.
-	fragment, err := cl.scanLog(func(ChangeEvent, []byte) {})
+	fragment, err := cl.scanLog(func(loggedEvent) {})
 	if err != nil {
 		return err
 	}

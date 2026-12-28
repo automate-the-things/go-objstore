@@ -15,8 +15,10 @@ package replication
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"testing"
 	"time"
 
@@ -166,4 +168,37 @@ func TestSyncIncrementalAfterRotation(t *testing.T) {
 	sync.afterCopy(func() { require.NoError(t, writer.Rotate()) })
 	assert.Equal(t, 1, sync.run(t, cl).Synced)
 	assertContent(t, path, "")
+}
+
+// The change that takes the line of the copied one after a rotation can also
+// have the same fields: the caller sets the timestamp, the ETag is optional and
+// another content can have the same size. It stays pending, and the next sync
+// copies the new content. The copied change can come from a version that wrote
+// no id.
+func TestSyncIncrementalAfterRotationSameFields(t *testing.T) {
+	change := ChangeEvent{Key: "a", Operation: "put", Timestamp: time.Now().UTC(), Size: 3}
+	old, err := json.Marshal(change)
+	require.NoError(t, err)
+	for name, record := range map[string]func(*JSONLChangeLog, string) error{
+		"with id":    func(cl *JSONLChangeLog, _ string) error { return cl.RecordChange(change) },
+		"without id": func(_ *JSONLChangeLog, path string) error { return os.WriteFile(path, append(old, '\n'), 0o600) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			cl, path := openLogWith(t, "", 1<<20)
+			require.NoError(t, record(cl, path))
+			sync := newChangeLogSync()
+			sync.store("a", "old")
+			sync.afterCopy(func() {
+				require.NoError(t, cl.Rotate())
+				sync.store("a", "new")
+				require.NoError(t, cl.RecordChange(change))
+			})
+
+			assert.Equal(t, 1, sync.run(t, cl).Synced)
+			assert.Equal(t, []string{"put"}, pendingOperations(t, cl))
+			assert.Equal(t, 1, sync.run(t, cl).Synced)
+			assert.Equal(t, "new", string(sync.to.data["a"]))
+			assert.Empty(t, pendingOperations(t, cl))
+		})
+	}
 }

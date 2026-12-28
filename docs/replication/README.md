@@ -635,7 +635,7 @@ objstore replication remove --id=backup-policy
    - A last line that a crash cut off does not stop the sync. It is logged as a warning, and the next recorded change moves it to `<log>.partial`
    - Writers take turns through a lock on `<log>.lock`, so several processes on one host can share a change log. The file stays beside the log and must not be removed while a process uses the log
    - Where that lock cannot be taken, `NewJSONLChangeLog` returns an error, because two processes could then lose each other's changes. The error is `errors.ErrUnsupported` when the platform or the file system has no file locks. If only one process uses the log, open it with `NewSingleProcessJSONLChangeLog`: it goes on without the file lock, and the change logs inside that process still take turns
-   - The sync acknowledges the changes that it has read and applied. A change of the same key that is recorded in the meantime, also by another process, stays pending for the next sync
+   - The sync acknowledges the changes that it has read and applied. A change of the same key that is recorded in the meantime, also by another process, stays pending for the next sync. Each recorded change gets an `id` of its own in the log, so this also holds when the log is rotated during a sync and a change with the same fields takes the old line. A log without the ids stays readable
    - A relative path of the change log is resolved once, when the log is opened. The log, its backups, `<log>.lock` and `<log>.partial` stay there when the process changes its working directory
 
 ### Security Best Practices
