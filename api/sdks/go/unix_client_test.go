@@ -429,15 +429,18 @@ func TestUnixClient_NoResultNeeded(t *testing.T) {
 }
 
 // TestUnixClient_List_Page tells an empty page, which has an empty list of
-// objects, from an answer without that list.
+// objects, from an answer without that list or without the completion flag.
 func TestUnixClient_List_Page(t *testing.T) {
 	for name, tc := range map[string]struct {
 		result string
 		valid  bool
 	}{
-		"empty page":   {`{"objects":[],"is_truncated":false}`, true},
-		"no objects":   {`{"is_truncated":false}`, false},
-		"null objects": {`{"objects":null,"is_truncated":false}`, false},
+		"empty page":       {`{"objects":[],"is_truncated":false}`, true},
+		"no objects":       {`{"is_truncated":false}`, false},
+		"null objects":     {`{"objects":null,"is_truncated":false}`, false},
+		"no flag":          {`{"objects":[]}`, false},
+		"no flag, token":   {`{"objects":[{"key":"a"}],"next_cursor":"t"}`, false},
+		"null flag, token": {`{"objects":[{"key":"a"}],"next_cursor":"t","is_truncated":null}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) {

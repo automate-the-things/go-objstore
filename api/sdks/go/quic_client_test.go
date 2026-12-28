@@ -99,17 +99,21 @@ func TestQUICClient_GetPolicies_Empty(t *testing.T) {
 	assert.Empty(t, policies)
 }
 
-// TestQUICClient_List_Page checks answers without objects. The QUIC server
+// TestQUICClient_List_Page tells an empty page from an answer without the list
+// or without the completion flag, which no server sends. The QUIC server
 // sends null for the empty page of a local or memory backend.
 func TestQUICClient_List_Page(t *testing.T) {
 	for name, tc := range map[string]struct {
 		body  string
 		valid bool
 	}{
-		"empty page":   {`{"objects":[],"truncated":false}`, true},
-		"null objects": {`{"objects":null,"truncated":false}`, true},
-		"no objects":   {`{"truncated":false}`, false},
-		"null":         {`null`, false},
+		"empty page":       {`{"objects":[],"truncated":false}`, true},
+		"null objects":     {`{"objects":null,"truncated":false}`, true},
+		"no objects":       {`{"truncated":false}`, false},
+		"null":             {`null`, false},
+		"no flag":          {`{"objects":[]}`, false},
+		"no flag, token":   {`{"objects":[{"key":"a"}],"next_token":"t"}`, false},
+		"null flag, token": {`{"objects":[{"key":"a"}],"next_token":"t","truncated":null}`, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			page, err := quicServer(t, answer(tc.body)).List(context.Background(), nil)

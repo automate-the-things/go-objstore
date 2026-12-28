@@ -269,7 +269,7 @@ func (c *RESTClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 		Objects        []restObjectInfo `json:"objects"`
 		CommonPrefixes []string         `json:"common_prefixes,omitempty"`
 		NextToken      string           `json:"next_token,omitempty"`
-		Truncated      bool             `json:"truncated"`
+		Truncated      *bool            `json:"truncated"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -278,6 +278,9 @@ func (c *RESTClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	// An empty page has an empty list of objects.
 	if result.Objects == nil {
 		return nil, errNoObjectList
+	}
+	if result.Truncated == nil {
+		return nil, errNoCompletionFlag
 	}
 
 	objects := make([]*ObjectInfo, len(result.Objects))
@@ -303,7 +306,7 @@ func (c *RESTClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 		Objects:        objects,
 		CommonPrefixes: result.CommonPrefixes,
 		NextToken:      result.NextToken,
-		Truncated:      result.Truncated,
+		Truncated:      *result.Truncated,
 	}, nil
 }
 
@@ -505,6 +508,10 @@ func (c *RESTClient) RemovePolicy(ctx context.Context, policyID string) error {
 // errNoObjectList is the error for a list answer that has no list. Such an answer
 // does not say that the page is empty.
 var errNoObjectList = fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
+
+// errNoCompletionFlag is the error for a list answer that does not say whether
+// more pages follow. Every server sends the flag on every page.
+var errNoCompletionFlag = fmt.Errorf("%w: list answer without a completion flag", ErrOperationFailed)
 
 // errNoPolicyList is the error for a policy answer that has no list. Such an answer
 // does not say that the server has no policies.

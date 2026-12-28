@@ -241,7 +241,7 @@ func (c *MCPClient) List(ctx context.Context, opts *ListOptions) (*ListResult, e
 
 	var result struct {
 		Keys      []string `json:"keys"`
-		Truncated bool     `json:"truncated"`
+		Truncated *bool    `json:"truncated"`
 		NextToken string   `json:"next_token"`
 	}
 
@@ -253,6 +253,9 @@ func (c *MCPClient) List(ctx context.Context, opts *ListOptions) (*ListResult, e
 	if result.Keys == nil {
 		return nil, errNoObjectList
 	}
+	if result.Truncated == nil {
+		return nil, errNoCompletionFlag
+	}
 
 	objects := make([]*ObjectInfo, len(result.Keys))
 	for i, k := range result.Keys {
@@ -262,7 +265,7 @@ func (c *MCPClient) List(ctx context.Context, opts *ListOptions) (*ListResult, e
 	return &ListResult{
 		Objects:   objects,
 		NextToken: result.NextToken,
-		Truncated: result.Truncated,
+		Truncated: *result.Truncated,
 	}, nil
 }
 
