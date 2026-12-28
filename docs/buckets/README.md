@@ -78,7 +78,7 @@ A new bucket gets the provider's defaults: `gcs` sends no location or storage cl
 - Part numbers start at 1. Keep the `ETag` each `UploadPart` returns: completion needs it.
 - `size` is the exact length of `data`. A different length is `ErrInvalidArgument`.
 - Uploading a part number again replaces the part.
-- `CompleteMultipartUpload` makes the whole object appear, or nothing.
+- `CompleteMultipartUpload` makes the whole object appear, never a part of it. On `local`, an error can leave the new bytes with missing or old metadata: see [Multipart Upload](../provider-multipart/README.md).
 - An upload ID is valid only on the backend that issued it.
 - `UploadPart` and `CompleteMultipartUpload` on an expired or aborted upload fail with `ErrUploadNotFound`. An expired upload that no call has removed yet is still listed, and `AbortMultipartUpload` still removes it. On `s3`, only completion checks the expiry; `UploadPart` still accepts a part.
 - An object on `azure` holds at most 50000 blocks of 100 MiB. A larger upload is `ErrPartTooLarge`.

@@ -206,6 +206,44 @@ func TestMetricsPublic_MutualTLSStillNeedsClientCertificate(t *testing.T) {
 	assert.Equal(t, http.StatusOK, code)
 }
 
+// TestGuides_CompleteMultipartUploadError makes the metadata of a completed
+// upload impossible to save on the local backend: completion returns an error,
+// the new bytes are there, and a second completion saves both.
+func TestGuides_CompleteMultipartUploadError(t *testing.T) {
+	dir := t.TempDir()
+	storage := local.New()
+	require.NoError(t, storage.Configure(map[string]string{"path": dir}, common.Credentials{}))
+	uploader, ok := storage.(common.MultipartUploader)
+	require.True(t, ok)
+	uploadID, err := uploader.InitiateMultipartUpload(t.Context(), "video", &common.Metadata{ContentType: "video/mp4"})
+	require.NoError(t, err)
+	part, err := uploader.UploadPart(t.Context(), "video", uploadID, 1, strings.NewReader("new"), 3)
+	require.NoError(t, err)
+	parts := []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}
+
+	blocker := filepath.Join(dir, "video"+common.MetadataSuffix)
+	require.NoError(t, os.Mkdir(blocker, 0o700))
+	require.Error(t, uploader.CompleteMultipartUpload(t.Context(), "video", uploadID, parts))
+	stored, err := os.ReadFile(filepath.Join(dir, "video"))
+	require.NoError(t, err)
+	assert.Equal(t, "new", string(stored))
+
+	require.NoError(t, os.Remove(blocker))
+	_, err = storage.GetMetadata(t.Context(), "video")
+	require.ErrorIs(t, err, common.ErrMetadataNotFound)
+	require.NoError(t, uploader.CompleteMultipartUpload(t.Context(), "video", uploadID, parts))
+	metadata, err := storage.GetMetadata(t.Context(), "video")
+	require.NoError(t, err)
+	assert.Equal(t, "video/mp4", metadata.ContentType)
+
+	for _, path := range []string{"../../../docs/provider-multipart/README.md", "../../../docs/buckets/README.md"} {
+		guide, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(guide), "makes the whole object appear, or nothing", path)
+		assert.Contains(t, string(guide), "On `local`", path)
+	}
+}
+
 // tagEncrypter stands for an authenticated cipher: its ciphertext is longer
 // than the plaintext.
 type tagEncrypter struct{}
