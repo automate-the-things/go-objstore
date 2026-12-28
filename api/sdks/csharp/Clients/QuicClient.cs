@@ -548,6 +548,7 @@ public class QuicClient : IObjectStoreClient
     public async Task<bool> AddPolicyAsync(LifecyclePolicy policy, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(policy);
+        policy.ThrowIfProviderOnly();
 
         _logger?.LogDebug("Adding lifecycle policy: {PolicyId} via HTTP/3", policy.Id);
 

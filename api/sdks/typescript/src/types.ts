@@ -159,6 +159,12 @@ export interface LifecyclePolicy {
   action: string;
   destinationType?: string;
   destinationSettings?: Record<string, string>;
+  /**
+   * Set by getPolicies on a policy that does not state its rule in full, for
+   * example one with a tag or size filter. Only the storage provider can apply
+   * it. addPolicy refuses such a policy with a ValidationError.
+   */
+  providerOnly?: boolean;
 }
 
 export interface AddPolicyRequest {
