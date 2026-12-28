@@ -1068,7 +1068,12 @@ components:
 
     ReplicationEncryptionPolicy:
       type: object
-      description: Encryption of each layer of a replication
+      description: >-
+        Up to three encryption layers. The block takes effect only in a Go
+        application that sets an encrypter factory for each layer of the
+        policy. The server binaries do not set factories: they store the block
+        and replicate without it. To protect data replicated by a server, use
+        the encryption of the storage service.
       properties:
         backend:
           $ref: '#/components/schemas/ReplicationEncryptionConfig'
@@ -1079,16 +1084,21 @@ components:
 
     ReplicationEncryptionConfig:
       type: object
+      description: >-
+        One encryption layer. It has an effect only when an encrypter factory
+        is set for it, and the factory chooses the key.
       properties:
         enabled:
           type: boolean
+          description: Whether the layer uses its encrypter factory
           default: false
         provider:
           type: string
+          description: Stored and shown; the encrypter factory does not use it to select a key
           example: "custom"
         default_key:
           type: string
-          description: Key identifier
+          description: Stored and shown; the encrypter factory chooses the key
           example: "key-1"
 
     ReplicationPolicyResponse:

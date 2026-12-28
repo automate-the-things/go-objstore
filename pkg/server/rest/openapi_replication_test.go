@@ -30,19 +30,21 @@ import (
 
 // openAPIProperty is the part of a schema property that these tests read.
 type openAPIProperty struct {
-	Type      string `yaml:"type"`
-	MinLength int    `yaml:"minLength"`
-	Minimum   int    `yaml:"minimum"`
-	Default   any    `yaml:"default"`
-	Example   any    `yaml:"example"`
+	Type        string `yaml:"type"`
+	Description string `yaml:"description"`
+	MinLength   int    `yaml:"minLength"`
+	Minimum     int    `yaml:"minimum"`
+	Default     any    `yaml:"default"`
+	Example     any    `yaml:"example"`
 }
 
 type openAPISchema struct {
-	Required   []string                   `yaml:"required"`
-	Properties map[string]openAPIProperty `yaml:"properties"`
+	Description string                     `yaml:"description"`
+	Required    []string                   `yaml:"required"`
+	Properties  map[string]openAPIProperty `yaml:"properties"`
 }
 
-func replicationPolicySchema(t *testing.T) openAPISchema {
+func openAPISchemaNamed(t *testing.T, name string) openAPISchema {
 	t.Helper()
 	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
 	require.NoError(t, err)
@@ -52,8 +54,8 @@ func replicationPolicySchema(t *testing.T) openAPISchema {
 		} `yaml:"components"`
 	}
 	require.NoError(t, binding.YAML.BindBody(raw, &doc))
-	schema, ok := doc.Components.Schemas["ReplicationPolicyRequest"]
-	require.True(t, ok, "schema ReplicationPolicyRequest is missing")
+	schema, ok := doc.Components.Schemas[name]
+	require.True(t, ok, "schema %s is missing", name)
 	return schema
 }
 
@@ -72,7 +74,7 @@ func postReplicationPolicy(t *testing.T, body map[string]any) int {
 // TestReplicationPolicySchema_MatchesRequest compares the published schema
 // with the type the handler decodes: the same fields, the same required ones.
 func TestReplicationPolicySchema_MatchesRequest(t *testing.T) {
-	schema := replicationPolicySchema(t)
+	schema := openAPISchemaNamed(t, "ReplicationPolicyRequest")
 
 	var fields, required []string
 	typ := reflect.TypeFor[AddReplicationPolicyRequest]()
@@ -97,7 +99,7 @@ func TestReplicationPolicySchema_MatchesRequest(t *testing.T) {
 // generated from the schema sends: the required fields alone are accepted, and
 // a request that breaks one of the published constraints answers 400.
 func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
-	schema := replicationPolicySchema(t)
+	schema := openAPISchemaNamed(t, "ReplicationPolicyRequest")
 	valid := func() map[string]any {
 		body := map[string]any{}
 		for _, name := range schema.Required {
@@ -123,4 +125,17 @@ func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
 		}
 		assert.Equal(t, http.StatusBadRequest, postReplicationPolicy(t, body), "with an empty or zero %s", name)
 	}
+}
+
+// TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of
+// the encryption block in the API reference: a server accepts the block, but
+// only an encrypter factory set by a Go application makes it encrypt.
+func TestReplicationEncryptionSchema_NamesEncrypterFactory(t *testing.T) {
+	policy := openAPISchemaNamed(t, "ReplicationEncryptionPolicy")
+	assert.Contains(t, policy.Description, "only in a Go application that sets an encrypter factory")
+	assert.Contains(t, policy.Description, "server binaries do not set factories")
+
+	layer := openAPISchemaNamed(t, "ReplicationEncryptionConfig")
+	assert.Contains(t, layer.Description, "the factory chooses the key")
+	assert.Contains(t, layer.Properties["default_key"].Description, "the encrypter factory chooses the key")
 }
