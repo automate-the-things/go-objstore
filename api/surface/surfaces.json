@@ -162,8 +162,8 @@
       "name": "encrypted-object",
       "kind": "stored-form",
       "spec": "encrypted object envelope",
-      "version_source": {"file": "pkg/common/encrypted_storage.go", "pattern": "metadata\\.Custom\\[\"encryption_key_id\"\\] = ", "unversioned": true},
-      "note": "The library writes no ciphertext format of its own: the injected Encrypter does. Its part is the metadata fields encryption_algorithm and encryption_key_id and the at_rest_ pair, which carry no version.",
+      "version_source": {"file": "pkg/common/encrypted_storage.go", "pattern": "metadata\\.Custom\\[\"encryption_key_id\"\\] = ", "implicit": "1"},
+      "note": "The library writes no ciphertext format of its own: the injected Encrypter does. Its part is the metadata fields encryption_algorithm and encryption_key_id and the at_rest_ pair. They have no version field, so the present form is version 1 by definition.",
       "before_freeze": "The metadata fields may change, with no compatibility or migration code.",
       "after_freeze": "Objects written by an earlier release of the same major version stay readable. New metadata fields may be added.",
       "baseline": "pkg/common/testdata/golden"
