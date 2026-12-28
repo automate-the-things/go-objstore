@@ -570,6 +570,23 @@ func TestUnixClient_GetPolicies_NoList(t *testing.T) {
 	}
 }
 
+// TestUnixClient_GetPolicies_NoAction asks for one prefix, so that the filter cannot
+// drop the bad entry unseen.
+func TestUnixClient_GetPolicies_NoAction(t *testing.T) {
+	for name, entry := range map[string]any{
+		"null entry":   nil,
+		"no action":    map[string]any{"id": "p2", "prefix": "tmp/"},
+		"empty action": map[string]any{"id": "p2", "prefix": "tmp/", "action": ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			good := map[string]any{"id": "p1", "prefix": "logs/", "action": "delete"}
+			policies, err := unixPolicies(t, []any{good, entry}, "logs/")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.Nil(t, policies)
+		})
+	}
+}
+
 func TestUnixClient_GetPolicies_Empty(t *testing.T) {
 	policies, err := unixPolicies(t, []any{}, "")
 	require.NoError(t, err)

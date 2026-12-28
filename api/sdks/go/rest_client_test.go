@@ -75,6 +75,9 @@ var malformedPolicyLists = map[string]string{
 	"empty with a count":   `{"count":1,"policies":[]}`,
 	"shorter than count":   `{"count":2,"policies":[{"id":"p1","action":"delete"}]}`,
 	"longer than count":    `{"count":0,"policies":[{"id":"p1","action":"delete"}]}`,
+	"null entry":           `{"count":2,"policies":[{"id":"p1","action":"delete"},null]}`,
+	"no action":            `{"count":1,"policies":[{"id":"p1","prefix":"packs/"}]}`,
+	"empty action":         `{"count":1,"policies":[{"id":"p1","action":""}]}`,
 }
 
 func answer(body string) http.HandlerFunc {

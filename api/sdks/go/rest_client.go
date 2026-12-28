@@ -501,9 +501,18 @@ type policyAnswer struct {
 	} `json:"policies"`
 }
 
+// checkPolicyAction reports an error for entry i of a policy list when it has no
+// action, as a null entry has none. Nobody can tell what such a policy does.
+func checkPolicyAction(i int, id, action string) error {
+	if action == "" {
+		return fmt.Errorf("%w: policy %q, entry %d of the policy list, has no action", ErrOperationFailed, id, i)
+	}
+	return nil
+}
+
 // policies returns the policies of the answer. An answer without a list or a count,
 // or with a count that does not match the list, is an error, so that no caller takes
-// it for a server without policies.
+// it for a server without policies. So is an entry without an action.
 func (a *policyAnswer) policies() ([]*LifecyclePolicy, error) {
 	switch {
 	case a.Policies == nil:
@@ -516,6 +525,9 @@ func (a *policyAnswer) policies() ([]*LifecyclePolicy, error) {
 
 	policies := make([]*LifecyclePolicy, len(a.Policies))
 	for i, p := range a.Policies {
+		if err := checkPolicyAction(i, p.ID, p.Action); err != nil {
+			return nil, err
+		}
 		policies[i] = &LifecyclePolicy{
 			ID:               p.ID,
 			Prefix:           p.Prefix,
