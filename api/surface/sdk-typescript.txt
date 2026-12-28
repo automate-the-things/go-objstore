@@ -605,6 +605,7 @@ ValidationError value-export require
 ValidationError value-export types
 ValidationError.constructor method
 ValidationError.constructor.1 required-parameter message: string
+package name @go-objstore/client
 replicationModeToString function string
 replicationModeToString value-export import
 replicationModeToString value-export require
