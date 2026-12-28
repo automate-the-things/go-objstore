@@ -73,9 +73,9 @@ var upgradeFiles = []string{
 // freeze the missing ones could not be added later.
 var errIncomplete = errors.New("is not complete")
 
-// upgradeRecord matches a .commit file: the release tag and the full id of its
-// commit.
-var upgradeRecord = regexp.MustCompile(`^(\S+) ([0-9a-f]{40})\n$`)
+// commitLine matches what follows the release tag in a .commit file: the full
+// id of the commit.
+var commitLine = regexp.MustCompile(`^[0-9a-f]{40}\n$`)
 
 // These refuse the .commit file of a data directory.
 var (
@@ -183,8 +183,8 @@ func checkRecord(root, release string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", file, err)
 	}
-	m := upgradeRecord.FindStringSubmatch(string(record))
-	if m == nil || m[1] != tag {
+	id, ok := strings.CutPrefix(string(record), tag+" ")
+	if !ok || !commitLine.MatchString(id) {
 		return fmt.Errorf("%s %w: %q", file, errRecordForm, record)
 	}
 	repository, err := findRepository(root)
@@ -204,8 +204,9 @@ func checkRecord(root, release string) error {
 		}
 		return fmt.Errorf("%w: compare %s with %s: %w: %s", errMissingTags, file, tag, err, fetchTags)
 	}
-	if want := strings.TrimSpace(string(commit)); m[2] != want {
-		return fmt.Errorf("%s %w: it has %s, and %s is %s", file, errRecordCommit, m[2], tag, want)
+	if id != string(commit) {
+		return fmt.Errorf("%s %w: it has %s, and %s is %s",
+			file, errRecordCommit, strings.TrimSpace(id), tag, bytes.TrimSpace(commit))
 	}
 	return nil
 }
