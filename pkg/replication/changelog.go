@@ -46,6 +46,10 @@ var errChangeEventTooLong = errors.New("change event is too long")
 // errPolicyIDInvalid refuses a policy whose marks the log could not read back.
 var errPolicyIDInvalid = errors.New("policy id is not valid UTF-8")
 
+// errPoliciesDamaged refuses a list of policies that can lack one of them: the
+// rotation would not wait for that policy.
+var errPoliciesDamaged = errors.New("the policies of the change log are not a JSON array of ids")
+
 // maxEventSize is how many bytes an event has at most when it is recorded. An
 // object key has at most 1024, so no event comes near it.
 const maxEventSize = 4 << 20
@@ -802,15 +806,25 @@ func (cl *JSONLChangeLog) policiesPath() string {
 }
 
 // readPolicies returns the policies that read the log. The error is
-// os.ErrNotExist when no policy was added yet.
+// os.ErrNotExist when no policy was added yet. Any content but a JSON array of
+// ids is an error, and nobody replaces it: it does not say who reads the log.
 func (cl *JSONLChangeLog) readPolicies() ([]string, error) {
 	data, err := os.ReadFile(cl.policiesPath())
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the policies of the change log: %w", err)
 	}
-	var policies []string
-	if err := json.Unmarshal(data, &policies); err != nil {
+	// encoding/json takes null for an empty list or an empty id, and replaces
+	// a damaged byte in an id, all without an error.
+	var ids []*string
+	if err := json.Unmarshal(data, &ids); err != nil {
 		return nil, fmt.Errorf("failed to read the policies of the change log: %s: %w", cl.policiesPath(), err)
+	}
+	if ids == nil || slices.Contains(ids, nil) || !utf8.Valid(data) {
+		return nil, fmt.Errorf("%w: %s", errPoliciesDamaged, cl.policiesPath())
+	}
+	policies := make([]string, 0, len(ids))
+	for _, id := range ids {
+		policies = append(policies, *id)
 	}
 	return policies, nil
 }
