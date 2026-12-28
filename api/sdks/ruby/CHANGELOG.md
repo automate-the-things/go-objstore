@@ -90,7 +90,8 @@ All notable changes to the Ruby SDK will be documented in this file.
 ### 0.1.0 (2025-11-23)
 
 - Initial release
-- Support for REST, gRPC, and QUIC/HTTP3 protocols
+- Support for the REST and gRPC protocols
+- `:quic` client class, which sends HTTP/1.1 over TCP and not HTTP/3, so it cannot reach the QUIC listener of the server
 - Complete API coverage
 - Comprehensive test suite
 
