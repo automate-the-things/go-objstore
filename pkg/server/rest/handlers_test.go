@@ -801,3 +801,71 @@ func TestObjectMetadataRoundTrip(t *testing.T) {
 		t.Errorf("HEAD X-Object-Metadata = %v, want author=alice env=prod", headCustom)
 	}
 }
+
+// TestDirectoryIsNotFound checks that a key that names only the directory of
+// nested keys is answered as absent.
+func TestDirectoryIsNotFound(t *testing.T) {
+	storage := storageWithoutMetadata(t)
+	if err := storage.Put("photos/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	h := newTestHandler(t, storage)
+	handler := gin.New()
+	handler.GET("/objects/*key", h.GetObject)
+	handler.HEAD("/objects/*key", h.HeadObject)
+	handler.GET("/metadata/*key", h.GetObjectMetadata)
+
+	for _, tt := range []struct{ method, path string }{
+		{http.MethodGet, "/objects/photos"},
+		{http.MethodHead, "/objects/photos"},
+		{http.MethodGet, "/metadata/photos"},
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, http.NoBody))
+		if rec.Code != http.StatusNotFound {
+			t.Errorf("%s %s = %d, want %d", tt.method, tt.path, rec.Code, http.StatusNotFound)
+		}
+	}
+}
+
+// nilMetadata is a storage that answers every metadata read with nil and no
+// error.
+type nilMetadata struct {
+	common.Storage
+}
+
+func (nilMetadata) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, nil
+}
+
+// TestNilMetadataIsNotAbsent checks that nil metadata of a stored object is an
+// internal error, except for HEAD, which answers without the metadata headers,
+// and that an object that is not stored is still absent.
+func TestNilMetadataIsNotAbsent(t *testing.T) {
+	storage := nilMetadata{storageWithoutMetadata(t)}
+	h := newTestHandler(t, storage)
+	handler := gin.New()
+	handler.GET("/objects/*key", h.GetObject)
+	handler.HEAD("/objects/*key", h.HeadObject)
+	handler.GET("/metadata/*key", h.GetObjectMetadata)
+
+	for _, tt := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/objects/obj.bin", http.StatusInternalServerError},
+		{http.MethodHead, "/objects/obj.bin", http.StatusOK},
+		{http.MethodGet, "/metadata/obj.bin", http.StatusInternalServerError},
+		{http.MethodGet, "/objects/absent", http.StatusNotFound},
+		{http.MethodHead, "/objects/absent", http.StatusNotFound},
+		{http.MethodGet, "/metadata/absent", http.StatusNotFound},
+	} {
+		t.Run(tt.method+tt.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, http.NoBody))
+			if rec.Code != tt.want {
+				t.Errorf("status %d, want %d", rec.Code, tt.want)
+			}
+		})
+	}
+}

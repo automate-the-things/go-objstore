@@ -424,13 +424,9 @@ func (h *Handler) handleGet(w http.ResponseWriter, r *http.Request, key string) 
 	defer cancel()
 
 	// Get object metadata first using facade
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	info, err := metaerr.NonNil(objstore.GetMetadata(ctx, h.keyRef(key)))
 	if err != nil {
 		writeBackendError(ctx, w, h.metadataError(ctx, key, err))
-		return
-	}
-	if info == nil {
-		http.Error(w, "object not found", http.StatusNotFound)
 		return
 	}
 
@@ -492,13 +488,9 @@ func (h *Handler) handleHead(w http.ResponseWriter, r *http.Request, key string)
 	defer cancel()
 
 	// Get object metadata using facade
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	info, err := metaerr.NonNil(objstore.GetMetadata(ctx, h.keyRef(key)))
 	if err != nil {
 		writeBackendError(ctx, w, h.metadataError(ctx, key, err))
-		return
-	}
-	if info == nil {
-		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 
@@ -584,13 +576,9 @@ func (h *Handler) handleGetMetadata(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.readTimeout)
 	defer cancel()
 
-	info, err := objstore.GetMetadata(ctx, h.keyRef(key))
+	info, err := metaerr.NonNil(objstore.GetMetadata(ctx, h.keyRef(key)))
 	if err != nil {
 		writeBackendError(ctx, w, h.metadataError(ctx, key, err))
-		return
-	}
-	if info == nil {
-		http.Error(w, "object not found", http.StatusNotFound)
 		return
 	}
 

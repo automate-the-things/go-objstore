@@ -198,7 +198,7 @@ func (h *Handler) GetObject(c *gin.Context) {
 	}
 
 	// Get metadata first to set headers
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(c.Request.Context(), h.keyRef(key)))
 	if err != nil {
 		RespondWithBackendError(c, h.metadataError(c.Request.Context(), key, err))
 		return
@@ -325,7 +325,7 @@ func (h *Handler) HeadObject(c *gin.Context) {
 	}
 
 	// Get metadata to set headers
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(c.Request.Context(), h.keyRef(key)))
 	if err == nil {
 		if metadata.ContentType != "" {
 			c.Header("Content-Type", metadata.ContentType)
@@ -402,14 +402,9 @@ func (h *Handler) GetObjectMetadata(c *gin.Context) {
 		key = key[1:]
 	}
 
-	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(c.Request.Context(), h.keyRef(key)))
 	if err != nil {
 		RespondWithBackendError(c, h.metadataError(c.Request.Context(), key, err))
-		return
-	}
-
-	if metadata == nil {
-		RespondWithError(c, http.StatusNotFound, "object not found")
 		return
 	}
 

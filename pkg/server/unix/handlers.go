@@ -376,7 +376,7 @@ func (h *Handler) handleGetMetadata(ctx context.Context, req *Request) *Response
 		return h.errorResponse(req.ID, ErrCodeInvalidParams, "key is required")
 	}
 
-	metadata, err := objstore.GetMetadata(ctx, h.keyRef(params.Key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, h.keyRef(params.Key)))
 	if err != nil {
 		return h.backendErrorResponse(req.ID, h.metadataError(ctx, params.Key, err))
 	}
