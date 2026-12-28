@@ -1,0 +1,126 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package rest
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin/binding"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// openAPIProperty is the part of a schema property that these tests read.
+type openAPIProperty struct {
+	Type      string `yaml:"type"`
+	MinLength int    `yaml:"minLength"`
+	Minimum   int    `yaml:"minimum"`
+	Default   any    `yaml:"default"`
+	Example   any    `yaml:"example"`
+}
+
+type openAPISchema struct {
+	Required   []string                   `yaml:"required"`
+	Properties map[string]openAPIProperty `yaml:"properties"`
+}
+
+func replicationPolicySchema(t *testing.T) openAPISchema {
+	t.Helper()
+	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
+	require.NoError(t, err)
+	var doc struct {
+		Components struct {
+			Schemas map[string]openAPISchema `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	require.NoError(t, binding.YAML.BindBody(raw, &doc))
+	schema, ok := doc.Components.Schemas["ReplicationPolicyRequest"]
+	require.True(t, ok, "schema ReplicationPolicyRequest is missing")
+	return schema
+}
+
+func postReplicationPolicy(t *testing.T, body map[string]any) int {
+	t.Helper()
+	router, _ := setupTestRouter(t, NewMockStorageWithReplication())
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/replication/policies", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	return w.Code
+}
+
+// TestReplicationPolicySchema_MatchesRequest compares the published schema
+// with the type the handler decodes: the same fields, the same required ones.
+func TestReplicationPolicySchema_MatchesRequest(t *testing.T) {
+	schema := replicationPolicySchema(t)
+
+	var fields, required []string
+	typ := reflect.TypeFor[AddReplicationPolicyRequest]()
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		fields = append(fields, name)
+		if typ.Field(i).Tag.Get("binding") == "required" {
+			required = append(required, name)
+		}
+	}
+	var properties []string
+	for name := range schema.Properties {
+		properties = append(properties, name)
+	}
+	assert.ElementsMatch(t, fields, properties)
+	assert.ElementsMatch(t, required, schema.Required)
+	// The handler reads a missing "enabled" as false.
+	assert.Equal(t, false, schema.Properties["enabled"].Default)
+}
+
+// TestReplicationPolicySchema_RequiredFieldsAreAccepted sends what a client
+// generated from the schema sends: the required fields alone are accepted, and
+// a request that breaks one of the published constraints answers 400.
+func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
+	schema := replicationPolicySchema(t)
+	valid := func() map[string]any {
+		body := map[string]any{}
+		for _, name := range schema.Required {
+			body[name] = schema.Properties[name].Example
+		}
+		return body
+	}
+	assert.Equal(t, http.StatusCreated, postReplicationPolicy(t, valid()))
+
+	for _, name := range schema.Required {
+		body := valid()
+		delete(body, name)
+		assert.Equal(t, http.StatusBadRequest, postReplicationPolicy(t, body), "without %s", name)
+
+		property := schema.Properties[name]
+		body = valid()
+		if property.Type == "integer" {
+			assert.Equal(t, 1, property.Minimum, "minimum of %s", name)
+			body[name] = property.Minimum - 1
+		} else {
+			assert.Equal(t, 1, property.MinLength, "minLength of %s", name)
+			body[name] = ""
+		}
+		assert.Equal(t, http.StatusBadRequest, postReplicationPolicy(t, body), "with an empty or zero %s", name)
+	}
+}
