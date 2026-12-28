@@ -25,59 +25,99 @@ import (
 )
 
 // A list of policies that is damaged but still valid JSON, or that holds a
-// damaged id, is not taken for a list without the policies it has lost. Nobody
-// gets events or acknowledges one, and the log is not rotated.
+// damaged id, is not taken for a list without the policies it has lost. No sync
+// starts with it and the log is not rotated. SetPolicies replaces it.
 func TestDamagedPolicies(t *testing.T) {
+	marked := strings.Replace(lineA, "{}", `{"p":true}`, 1) + "\n"
 	for _, damaged := range []string{"null", "null\n", `["q",null]`, "[\"q\xff\"]", `{"q":true}`, `"q"`, ""} {
 		t.Run(damaged, func(t *testing.T) {
+			logged := captureLog(t)
 			cl, path := openLogWith(t, lineA+"\n", 1)
 			require.NoError(t, os.WriteFile(path+".policy", []byte(damaged), 0o600))
 
-			_, err := cl.GetUnprocessed("p")
+			_, err := newChangeLogSync().SyncIncremental(t.Context(), cl)
 			require.ErrorContains(t, err, cl.policiesPath())
-			require.ErrorContains(t, cl.MarkProcessed("a", "p"), cl.policiesPath())
 			assertContent(t, path, lineA+"\n")
+			require.NoError(t, cl.MarkProcessed("a", "p"))
+			assert.Contains(t, logged.String(), "not rotated")
+			assertContent(t, path, marked)
 			assertContent(t, path+".policy", damaged)
 			assert.Empty(t, backupsOf(t, path))
+
+			require.NoError(t, cl.SetPolicies([]string{"p"}))
+			require.NoError(t, cl.MarkProcessed("a", "p"))
+			assert.Len(t, backupsOf(t, path), 1)
 		})
 	}
 }
 
-// A log from a version without the list of policies is also rotated when the
-// policy that resumes first is the one that its events name. The policies found
-// in the events are stored, whoever comes first.
-func TestUpgradeStoresPoliciesInEvents(t *testing.T) {
-	first := strings.Replace(lineA, "{}", `{"q":true}`, 1)
-	log := first + "\n" + lineB + "\n"
+// A log from a version without the list of policies does not say that another
+// policy still needs it. The first policy to sync after the upgrade takes the log
+// over its maximum size with its acknowledgement, and the log stays until the other
+// one has applied the delete too. The same holds for a log that was empty at the
+// upgrade.
+func TestUpgradeKeepsPendingDelete(t *testing.T) {
+	deleteB := strings.Replace(lineB, `"put"`, `"delete"`, 1) + "\n"
+	require.Contains(t, deleteB, `"delete"`)
+	for name, before := range map[string]string{
+		"p in the events": strings.Replace(lineA, "{}", `{"p":true}`, 1) + "\n" + deleteB,
+		"new events only": deleteB,
+		"empty log":       "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := captureLog(t)
+			cl, path := openLogWith(t, before, int64(len(before))+1)
+			first, second := newChangeLogSync(), newChangeLogSync()
+			second.policy.ID = "q"
+			for _, sync := range []changeLogSync{first, second} {
+				sync.store("a", "content")
+				sync.to.data["b"] = []byte("content")
+			}
+			if before == "" {
+				assert.Empty(t, first.run(t, cl).Errors)
+				require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "delete"}))
+			}
 
-	t.Run("only policy", func(t *testing.T) {
-		cl, path := openLogWith(t, log, 1)
-		assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "q"))
-		assertContent(t, path+".policy", `["q"]`+"\n")
-		require.NoError(t, cl.MarkProcessed("b", "q"))
-		assert.Len(t, backupsOf(t, path), 1)
-	})
-	t.Run("acknowledges first", func(t *testing.T) {
-		cl, path := openLogWith(t, log, 1)
-		require.NoError(t, cl.MarkProcessed("b", "q"))
-		assertContent(t, path+".policy", `["q"]`+"\n")
-		assert.Len(t, backupsOf(t, path), 1)
-	})
-	t.Run("another policy", func(t *testing.T) {
-		both := strings.Replace(lineB, "{}", `{"p":true}`, 1)
-		cl, path := openLogWith(t, first+"\n"+both+"\n", 1)
-		require.NoError(t, cl.MarkProcessed("b", "q"))
-		assertContent(t, path+".policy", `["q","p"]`+"\n")
-		assert.Empty(t, backupsOf(t, path))
-		require.NoError(t, cl.MarkProcessed("a", "p"))
-		assert.Len(t, backupsOf(t, path), 1)
-	})
+			assert.Equal(t, 1, first.run(t, cl).Deleted)
+			assert.Empty(t, backupsOf(t, path))
+			assert.NoFileExists(t, path+".policy")
+			assert.Equal(t, 1, second.run(t, cl).Deleted)
+			assert.NotContains(t, second.to.data, "b")
+			assert.Equal(t, 1, strings.Count(logged.String(), "not rotated until SetPolicies"))
+		})
+	}
+}
+
+// After an upgrade the rotation by size begins when all policies are named. It then
+// waits for the one that has processed nothing yet.
+func TestUpgradeSetPolicies(t *testing.T) {
+	cl, path := openLogWith(t, strings.Replace(lineA, "{}", `{"p":true}`, 1)+"\n", 1)
+	require.NoError(t, cl.SetPolicies([]string{"p", "q"}))
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	assert.Empty(t, backupsOf(t, path))
+	require.NoError(t, cl.MarkProcessed("a", "q"))
+	assert.Len(t, backupsOf(t, path), 1)
+}
+
+// A sync adds its policy to the policies that were named, so the rotation also
+// waits for one that was forgotten.
+func TestSyncAddsItsPolicy(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	require.NoError(t, cl.SetPolicies([]string{"q"}))
+	sync := newChangeLogSync() // a is not in the source, so it stays pending
+	assert.Equal(t, 1, sync.run(t, cl).Failed)
+	assertContent(t, path+".policy", `["q","p"]`+"\n")
+
+	require.NoError(t, cl.MarkProcessed("a", "q"))
+	assert.Empty(t, backupsOf(t, path))
+	sync.store("a", "content")
+	assert.Equal(t, 1, sync.run(t, cl).Synced)
+	assert.Len(t, backupsOf(t, path), 1)
 }
 
 // A policy is registered only when its name in the list is durable. When the
 // directory cannot be synced after the rename, each further try fails too, in
-// this change log and in another one, until the sync works. From then on the
-// change log does not sync the directory again for the same list.
+// this change log and in another one, until the sync works.
 func TestPolicyRegistrationDurable(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", 1<<20)
 	other := openLog(t, path, 1<<20)
@@ -90,20 +130,19 @@ func TestPolicyRegistrationDurable(t *testing.T) {
 		return result
 	})
 
-	for _, try := range []*JSONLChangeLog{cl, cl, other} {
-		_, err := try.GetUnprocessed("p")
+	require.ErrorIs(t, cl.SetPolicies([]string{"p"}), failed)
+	require.ErrorIs(t, cl.SetPolicies([]string{"p"}), failed)
+	for _, try := range []*JSONLChangeLog{cl, other} {
+		_, err := try.pending("p")
 		require.ErrorIs(t, err, failed)
 	}
-	require.ErrorIs(t, cl.MarkProcessed("a", "p"), failed)
-	assertContent(t, path, lineA+"\n")
 
-	result = nil
-	for _, try := range []*JSONLChangeLog{cl, other} {
-		synced = 0
-		assert.Equal(t, []string{"a"}, pendingKeys(t, try, "p"))
-		assert.Equal(t, []string{"a"}, pendingKeys(t, try, "p"))
-		assert.Equal(t, 1, synced)
-	}
+	result, synced = nil, 0
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
+	events, err := other.pending("p")
+	require.NoError(t, err)
+	assert.Len(t, events, 1)
+	assert.Equal(t, 2, synced)
 }
 
 // An absolute path in which ".." follows a symbolic link names a log beside the
@@ -148,6 +187,7 @@ func TestChangeLogAbsolutePathThroughLink(t *testing.T) {
 		setSyncDir(t, func(string) error { return nil })
 		require.NoError(t, cl.MarkProcessed("a", "p"))
 		assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "p"))
+		require.NoError(t, cl.SetPolicies([]string{"p"}))
 		require.NoError(t, cl.Rotate())
 		assert.Len(t, backupsOf(t, path), 1)
 		assert.FileExists(t, path+".policy")

@@ -447,6 +447,7 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 150)
 	require.NoError(t, err)
 	defer cl.Close()
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 
 	// Record events until rotation happens
 	for i := 0; i < 5; i++ {
@@ -1009,6 +1010,7 @@ func TestRecordChange_RotationAtExactSize(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 200)
 	require.NoError(t, err)
 	defer cl.Close()
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 
 	// Record events to hit size limit
 	for i := 0; i < 10; i++ {
