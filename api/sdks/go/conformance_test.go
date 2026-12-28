@@ -372,7 +372,8 @@ type upgradeObject struct {
 }
 
 // upgradeObjects returns the objects every upgrade data directory holds. A
-// committed directory cannot change, so neither can this list.
+// committed directory cannot change, so neither can this list. upgradeFiles in
+// internal/surface/upgrade.go names the files that hold them.
 func upgradeObjects() []upgradeObject {
 	meta := func(contentType string) *Metadata {
 		return &Metadata{ContentType: contentType, Custom: map[string]string{"owner": "upgrade-test"}}
