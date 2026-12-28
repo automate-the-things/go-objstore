@@ -16,11 +16,13 @@ package rest
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,10 +30,13 @@ import (
 	"github.com/gin-gonic/gin/binding"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 // openAPIProperty is the part of a schema property that these tests read.
 type openAPIProperty struct {
+	Ref         string `yaml:"$ref"`
 	Type        string `yaml:"type"`
 	Description string `yaml:"description"`
 	MinLength   int    `yaml:"minLength"`
@@ -151,6 +156,77 @@ func TestReplicationPolicySchema_IntervalMaximum(t *testing.T) {
 	stored := storage.replicationMgr.policies["longest-interval"].CheckInterval
 	assert.Equal(t, time.Duration(maximum)*time.Second, stored)
 	assert.Positive(t, stored)
+}
+
+// assertMatchesSchema compares a decoded JSON object that has every field set
+// with the named schema: the same fields, each of the published type. It
+// follows references, so the encryption layers are compared as well.
+func assertMatchesSchema(t *testing.T, name string, object map[string]any) {
+	t.Helper()
+	schema := openAPISchemaNamed(t, name)
+	assert.ElementsMatch(t, slices.Collect(maps.Keys(object)), slices.Collect(maps.Keys(schema.Properties)), "fields of %s", name)
+	for field, value := range object {
+		property := schema.Properties[field]
+		if ref, ok := strings.CutPrefix(property.Ref, "#/components/schemas/"); ok {
+			nested, isObject := value.(map[string]any)
+			require.True(t, isObject, "%s.%s is not an object", name, field)
+			assertMatchesSchema(t, ref, nested)
+			continue
+		}
+		var want string
+		switch value.(type) {
+		case string:
+			want = "string"
+		case bool:
+			want = "boolean"
+		case float64:
+			want = "integer"
+		case map[string]any:
+			want = "object"
+		}
+		assert.Equal(t, want, property.Type, "type of %s.%s", name, field)
+	}
+}
+
+// TestReplicationPolicyResponseSchema_MatchesResponse compares the published
+// schema with what both read handlers send for a policy that has every field.
+func TestReplicationPolicyResponseSchema_MatchesResponse(t *testing.T) {
+	layer := &common.EncryptionConfig{Enabled: true, Provider: "custom", DefaultKey: "key-1"}
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies["full"] = common.ReplicationPolicy{
+		ID:                  "full",
+		SourceBackend:       "local",
+		SourceSettings:      map[string]string{"path": "/data"},
+		SourcePrefix:        "data/",
+		DestinationBackend:  "s3",
+		DestinationSettings: map[string]string{"bucket": "backup"},
+		CheckInterval:       5 * time.Minute,
+		LastSyncTime:        time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC),
+		Enabled:             true,
+		ReplicationMode:     common.ReplicationModeTransparent,
+		Encryption:          &common.EncryptionPolicy{Backend: layer, Source: layer, Destination: layer},
+	}
+	router, _ := setupTestRouter(t, storage)
+	get := func(path string, into any) {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+		require.Equal(t, http.StatusOK, w.Code, path)
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), into), path)
+	}
+
+	var one map[string]any
+	get("/api/v1/replication/policies/full", &one)
+	assertMatchesSchema(t, "ReplicationPolicyResponse", one)
+
+	var list struct {
+		Policies []map[string]any `json:"policies"`
+	}
+	get("/api/v1/replication/policies", &list)
+	require.Len(t, list.Policies, 1)
+	assertMatchesSchema(t, "ReplicationPolicyResponse", list.Policies[0])
+
+	// A field added to the Go type must be set above, or omitempty hides it.
+	assert.Len(t, one, reflect.TypeFor[ReplicationPolicyResponse]().NumField())
 }
 
 // TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of

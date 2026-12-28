@@ -1111,13 +1111,47 @@ components:
           example: "replicate-to-backup"
         source_backend:
           type: string
-          example: "default"
+          description: Backend type of the source
+          example: "s3"
+        source_settings:
+          type: object
+          description: Source backend settings; absent when there are none
+          additionalProperties:
+            type: string
+        source_prefix:
+          type: string
+          description: Only the objects whose key starts with this prefix are replicated; absent when there is none
+          example: "data/"
         destination_backend:
           type: string
-          example: "backup"
+          description: Backend type of the destination
+          example: "gcs"
+        destination_settings:
+          type: object
+          description: Destination backend settings; absent when there are none
+          additionalProperties:
+            type: string
+        check_interval_seconds:
+          type: integer
+          format: int64
+          description: Check interval in whole seconds
+          example: 300
+        last_sync_time:
+          type: string
+          format: date-time
+          description: Time of the last sync; absent before the first one
+          example: "2025-11-05T10:00:00Z"
         enabled:
           type: boolean
+          description: Whether the policy is active
           example: true
+        replication_mode:
+          type: string
+          enum: [transparent, opaque]
+          description: How encrypted objects are copied
+          example: "transparent"
+        encryption:
+          $ref: '#/components/schemas/ReplicationEncryptionPolicy'
 
     ReplicationPolicyListResponse:
       type: object
