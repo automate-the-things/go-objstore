@@ -484,26 +484,47 @@ func (c *RESTClient) RemovePolicy(ctx context.Context, policyID string) error {
 	return nil
 }
 
-// decodePolicies reads the answer to GET /policies, over HTTP or QUIC. An answer
-// without the list or its count, or with a count that does not match, is an error:
-// it can hide a policy, so it is never taken for a shorter or an empty list.
-func decodePolicies[T any](body io.Reader) ([]T, error) {
-	var result struct {
-		Policies []T  `json:"policies"`
-		Count    *int `json:"count"`
-	}
-	if err := json.NewDecoder(body).Decode(&result); err != nil {
-		return nil, err
-	}
+// errNoPolicyList is the error for a policy answer that has no list. Such an answer
+// does not say that the server has no policies.
+var errNoPolicyList = fmt.Errorf("%w: policy answer without a policy list", ErrOperationFailed)
+
+// policyAnswer is the answer to a request for the lifecycle policies over REST,
+// QUIC or MCP.
+type policyAnswer struct {
+	Count    *int `json:"count"`
+	Policies []struct {
+		ID               string `json:"id"`
+		Prefix           string `json:"prefix"`
+		Action           string `json:"action"`
+		DestinationType  string `json:"destination_type"`
+		RetentionSeconds int64  `json:"retention_seconds"`
+	} `json:"policies"`
+}
+
+// policies returns the policies of the answer. An answer without a list or a count,
+// or with a count that does not match the list, is an error, so that no caller takes
+// it for a server without policies.
+func (a *policyAnswer) policies() ([]*LifecyclePolicy, error) {
 	switch {
-	case result.Policies == nil:
-		return nil, fmt.Errorf("%w: policy answer without a policy list", ErrOperationFailed)
-	case result.Count == nil:
+	case a.Policies == nil:
+		return nil, errNoPolicyList
+	case a.Count == nil:
 		return nil, fmt.Errorf("%w: policy answer without a count", ErrOperationFailed)
-	case *result.Count != len(result.Policies):
-		return nil, fmt.Errorf("%w: policy answer with %d policies and a count of %d", ErrOperationFailed, len(result.Policies), *result.Count)
+	case *a.Count != len(a.Policies):
+		return nil, fmt.Errorf("%w: policy answer with %d policies and a count of %d", ErrOperationFailed, len(a.Policies), *a.Count)
 	}
-	return result.Policies, nil
+
+	policies := make([]*LifecyclePolicy, len(a.Policies))
+	for i, p := range a.Policies {
+		policies[i] = &LifecyclePolicy{
+			ID:               p.ID,
+			Prefix:           p.Prefix,
+			RetentionSeconds: p.RetentionSeconds,
+			Action:           p.Action,
+			DestinationType:  p.DestinationType,
+		}
+	}
+	return policies, nil
 }
 
 // GetPolicies retrieves lifecycle policies via GET /policies.
@@ -525,30 +546,12 @@ func (c *RESTClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 		return nil, httpStatusError("GET policies", resp.StatusCode)
 	}
 
-	type policy struct {
-		ID               string `json:"id"`
-		Prefix           string `json:"prefix"`
-		RetentionSeconds int64  `json:"retention_seconds"`
-		Action           string `json:"action"`
-		DestinationType  string `json:"destination_type"`
-	}
-	result, err := decodePolicies[policy](resp.Body)
-	if err != nil {
+	var result policyAnswer
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
 
-	policies := make([]*LifecyclePolicy, len(result))
-	for i, p := range result {
-		policies[i] = &LifecyclePolicy{
-			ID:               p.ID,
-			Prefix:           p.Prefix,
-			RetentionSeconds: p.RetentionSeconds,
-			Action:           p.Action,
-			DestinationType:  p.DestinationType,
-		}
-	}
-
-	return policies, nil
+	return result.policies()
 }
 
 // ApplyPolicies executes all lifecycle policies via POST /policies/apply.

@@ -423,10 +423,13 @@ func (c *UnixClient) RemovePolicy(ctx context.Context, policyID string) error {
 // GetPolicies retrieves lifecycle policies.
 func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*LifecyclePolicy, error) {
 	// The unix server returns policies as a BARE JSON array, and does not
-	// filter by prefix server-side; filter client-side.
+	// filter by prefix server-side; filter client-side. The array has no count.
 	var result []unixLifecyclePolicy
 	if err := c.call(ctx, "get_policies", map[string]any{}, &result); err != nil {
 		return nil, err
+	}
+	if result == nil {
+		return nil, errNoPolicyList
 	}
 
 	policies := make([]*LifecyclePolicy, 0, len(result))

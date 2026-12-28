@@ -102,7 +102,7 @@ func (s *unixTestServer) handleConn(conn net.Conn) {
 				"code":    code,
 				"message": rpcErr.Error(),
 			}
-		} else {
+		} else if result != nil {
 			resp["result"] = result
 		}
 
@@ -547,6 +547,33 @@ func TestUnixClient_GetPolicies_PropagatesError(t *testing.T) {
 	policies, err := client.GetPolicies(context.Background(), "")
 	require.Error(t, err)
 	assert.Nil(t, policies)
+}
+
+// unixPolicies asks a unix server that answers result for its policies.
+func unixPolicies(t *testing.T, result any, prefix string) ([]*LifecyclePolicy, error) {
+	t.Helper()
+	_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) { return result, nil })
+	client := newUnixClientForTest(t, sockPath)
+	defer client.Close()
+	return client.GetPolicies(context.Background(), prefix)
+}
+
+// TestUnixClient_GetPolicies_NoList has the server leave the list out. That is not a
+// server without policies, which answers an empty list.
+func TestUnixClient_GetPolicies_NoList(t *testing.T) {
+	for name, result := range map[string]any{"no result": nil, "null list": json.RawMessage("null")} {
+		t.Run(name, func(t *testing.T) {
+			policies, err := unixPolicies(t, result, "")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.Nil(t, policies)
+		})
+	}
+}
+
+func TestUnixClient_GetPolicies_Empty(t *testing.T) {
+	policies, err := unixPolicies(t, []any{}, "")
+	require.NoError(t, err)
+	assert.Empty(t, policies)
 }
 
 // TestUnixClient_ApplyPolicies exercises apply_policies.

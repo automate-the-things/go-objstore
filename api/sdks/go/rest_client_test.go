@@ -65,7 +65,8 @@ func TestRESTClient_Interface(t *testing.T) {
 	var _ Client = (*RESTClient)(nil)
 }
 
-// malformedPolicyLists are answers to GET /policies that can hide a policy.
+// malformedPolicyLists are policy answers, over REST, QUIC or MCP, that can hide a
+// policy.
 var malformedPolicyLists = map[string]string{
 	"no list and no count": `{}`,
 	"no list":              `{"count":0}`,
