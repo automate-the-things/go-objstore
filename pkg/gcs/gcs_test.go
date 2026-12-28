@@ -21,6 +21,8 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"sort"
@@ -32,6 +34,7 @@ import (
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
 )
 
 // Test error variables
@@ -338,6 +341,46 @@ func TestGCS_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
 			gcsDeleteFn = func(*storage.ObjectHandle, context.Context) error { return errDelErr }
 			if err := remove("logs/missing"); !errors.Is(err, errDelErr) || errors.Is(err, common.ErrKeyNotFound) {
 				t.Errorf("expected the delete error alone, got %v", err)
+			}
+		})
+	}
+}
+
+// The service answers a delete with 404 and the reason notFound for a missing
+// object and for a missing bucket. Only the first is common.ErrKeyNotFound.
+func TestGCS_Delete_MissingBucketIsNotErrKeyNotFound(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, message string
+		want, not          error
+	}{
+		{"missing bucket", "logs/a", "The specified bucket does not exist.", common.ErrBucketNotFound, common.ErrKeyNotFound},
+		{"missing object", "logs/a", "No such object: b/logs/a", common.ErrKeyNotFound, common.ErrBucketNotFound},
+		{"missing object named like the message", "The specified bucket does not exist.", "No such object: b/The specified bucket does not exist.", common.ErrKeyNotFound, common.ErrBucketNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.Method != http.MethodDelete {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":{"code":404,"message":"`+tc.message+
+					`","errors":[{"message":"`+tc.message+`","domain":"global","reason":"notFound"}]}}`)
+			}))
+			t.Cleanup(server.Close)
+			client, err := storage.NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			g := &GCS{client: clientWrapper{client}, bucket: "b"}
+			if err := g.DeleteWithContext(t.Context(), tc.key); !errors.Is(err, tc.want) || errors.Is(err, tc.not) {
+				t.Errorf("error = %v, want %v and not %v", err, tc.want, tc.not)
+			}
+			if requests != 1 {
+				t.Errorf("the delete sent %d requests, want 1", requests)
 			}
 		})
 	}

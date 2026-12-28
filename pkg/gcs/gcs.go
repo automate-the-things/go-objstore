@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"reflect"
 	"sync"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -42,6 +44,10 @@ const (
 
 	// storageClassArchive is the storage class that an archive policy sets.
 	storageClassArchive = "ARCHIVE"
+
+	// missingBucketMessage is the message of the service for a call on a
+	// bucket that does not exist.
+	missingBucketMessage = "The specified bucket does not exist."
 )
 
 // Small internal interfaces to enable unit tests without real GCS.
@@ -113,9 +119,24 @@ func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 }
 
 // Delete removes the object. A missing object is an error that wraps
-// common.ErrKeyNotFound.
+// common.ErrKeyNotFound, and a missing bucket one that wraps
+// common.ErrBucketNotFound.
 func (o objectWrapper) Delete(ctx context.Context) error {
-	return objectError(gcsDeleteFn(o.ObjectHandle, ctx), o.ObjectName())
+	err := gcsDeleteFn(o.ObjectHandle, ctx)
+	if isMissingBucket(err) {
+		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
+	}
+	return objectError(err, o.ObjectName())
+}
+
+// isMissingBucket reports whether the service refused a call on an object
+// because its bucket does not exist. The SDK returns
+// storage.ErrObjectNotExist for every 404, and the reason is "notFound" for a
+// missing object too, so only the message of the service tells them apart. The
+// whole message is compared, because the one for an object holds its key.
+func isMissingBucket(err error) bool {
+	var gerr *googleapi.Error
+	return errors.As(err, &gerr) && gerr.Code == http.StatusNotFound && gerr.Message == missingBucketMessage
 }
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	return gcsAttrsFn(o.ObjectHandle, ctx)
@@ -232,7 +253,8 @@ func objectError(err error, key string) error {
 }
 
 // Delete removes an object from the backend. A missing key returns an error
-// that wraps common.ErrKeyNotFound.
+// that wraps common.ErrKeyNotFound, and a missing bucket one that wraps
+// common.ErrBucketNotFound.
 func (g *GCS) Delete(key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
