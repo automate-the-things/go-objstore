@@ -234,13 +234,39 @@ func servedOperations(t *testing.T) []operation {
 // list, and under the freeze with the list of the main branch. The comparison
 // with the OpenAPI document cannot see an operation that is removed from both.
 func TestRESTSurface(t *testing.T) {
-	var routes []surface.Route
-	for _, op := range servedOperations(t) {
-		n := op.normalise()
-		routes = append(routes, surface.Route{Method: n.method, Path: n.path})
-	}
-	if err := surface.RESTGuard(routes).Run("../../..", *updateSurface); err != nil {
+	if err := restGuard(servedOperations(t)).Run("../../..", *updateSurface); err != nil {
 		t.Error(err)
+	}
+}
+
+// restGuard keeps the paths as gin has them. In the OpenAPI form "*key", which
+// takes slashes, and ":key", which does not, are the same.
+func restGuard(served []operation) surface.Guard {
+	routes := make([]surface.Route, 0, len(served))
+	for _, op := range served {
+		routes = append(routes, surface.Route{Method: op.method, Path: op.path})
+	}
+	return surface.RESTGuard(routes)
+}
+
+// TestRESTSurfaceParameterKind serves the metadata of keys without a slash
+// only. The OpenAPI document still matches, so the list must refuse it.
+func TestRESTSurfaceParameterKind(t *testing.T) {
+	const catchAll, segment = "/metadata/*key", "/metadata/:key"
+	served := servedOperations(t)
+	i := slices.Index(served, operation{http.MethodGet, catchAll})
+	if i < 0 {
+		t.Fatalf("GET %s is not served", catchAll)
+	}
+	served[i].path = segment
+	err := restGuard(served).Run("../../..", false)
+	if err == nil {
+		t.Fatalf("no error for %s instead of %s", segment, catchAll)
+	}
+	for _, line := range []string{catchAll + " GET", segment + " GET"} {
+		if !strings.Contains(err.Error(), line) {
+			t.Errorf("got %v, want an error that names %q", err, line)
+		}
 	}
 }
 
