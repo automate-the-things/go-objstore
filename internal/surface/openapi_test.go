@@ -153,6 +153,13 @@ components:
 		{"added parameter property", values, "properties: {a:", "properties: {d: {type: string}, a:", false},
 		{"other values of a parameter", values, "{type: integer}}}\n        - {name: t", "{type: string}}}\n        - {name: t", true},
 		{"parameter without other names", values, "additionalProperties: true", "additionalProperties: false", true},
+		{"first limit on the other names of a body", operations, "properties: {a:", "additionalProperties: {type: string}, properties: {a:", true},
+		{"no other names in a body", operations, "properties: {a:", "additionalProperties: false, properties: {a:", true},
+		{"other names of a body described", operations, "properties: {a:", "additionalProperties: {description: any}, properties: {a:", false},
+		{"first limit on the other names of a body property", required, "{type: object}", "{type: object, additionalProperties: {type: string}}", true},
+		{"first limit on the other names of a parameter", values, "additionalProperties: true", "additionalProperties: {type: string}", true},
+		{"first limit on the other names of a component", values, "Filter: {type: object,", "Filter: {type: object, additionalProperties: {type: string},", true},
+		{"other names of a response described", operations, "properties: {c:", "additionalProperties: {type: string}, properties: {c:", false},
 		{"other items of a header", values, "items: {type: integer}", "items: {type: string}", true},
 		{"other values of a header", values, "additionalProperties: {type: string}", "additionalProperties: {type: integer}", true},
 		{"other type of a header property", values, "c: {type: boolean}", "c: {type: string}", true},
@@ -192,6 +199,31 @@ components:
 				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
 			}
 		})
+	}
+}
+
+// TestOpenAPIAnyOtherNames writes the default of additionalProperties out, which
+// changes nothing for a client.
+func TestOpenAPIAnyOtherNames(t *testing.T) {
+	t.Parallel()
+	const document = `
+paths:
+  /a:
+    get:
+      parameters:
+        - {name: q, in: query, schema: {type: object}}
+      responses: {200: {description: ok}}
+`
+	old, err := openAPILines([]byte(document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := openAPILines([]byte(strings.Replace(document, "{type: object}", "{type: object, additionalProperties: true}", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := CompareLines(old, current); !d.Empty() {
+		t.Errorf("the default of additionalProperties is a change:\n%s", d)
 	}
 }
 
