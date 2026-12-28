@@ -572,8 +572,7 @@ public class RestClient : IObjectStoreClient
             ApplyAuthHeaders(httpRequest);
             var response = await _httpClient.SendAsync(httpRequest, cancellationToken).ConfigureAwait(false);
 
-            if (!response.IsSuccessStatusCode)
-                return new List<LifecyclePolicy>();
+            await HttpErrorMapper.EnsureSuccessAsync(response, "GetPolicies", cancellationToken: cancellationToken).ConfigureAwait(false);
 
             var jsonDoc = await response.Content.ReadFromJsonAsync<JsonElement>(_jsonOptions, cancellationToken).ConfigureAwait(false);
 
