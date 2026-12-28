@@ -162,18 +162,18 @@ func init() {
 // mergeMetadata is UpdateMetadata with the metadata that merge returns for the
 // stored one. The encrypted storage uses it, see package metamerge.
 func (s *S3) mergeMetadata(ctx context.Context, key string, merge func(stored *common.Metadata) *common.Metadata) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
 	return s.updateMetadata(ctx, key, merge)
 }
 
 // updateMetadata copies the object onto itself with the metadata that merge
 // returns for the stored one. One client and one bucket serve the whole update,
 // from the first read to the last write, and all of it is for the object of that
-// read.
+// read. A key that common.ValidateKey refuses sends no request.
 func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *common.Metadata) *common.Metadata) error {
 	s = s.snapshot()
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
 		// S3 URL-decodes the copy source, so it is sent escaped.
@@ -251,11 +251,6 @@ func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *
 	})
 }
 
-// copyEncryption sets on in the server-side encryption that head reports for the
-// object: algorithm, KMS key and bucket key. A copy that leaves them out gets the
-// default of the bucket, which may be another key. Encryption that the copy
-// cannot repeat is an error that wraps common.ErrNotSupported. S3 does not report
-// a KMS encryption context, so a context of the caller's own is not kept.
 // copyHeaders sets on in the headers of the object that common.Metadata has no
 // field for. S3 drops what a copy that replaces the metadata does not name. An
 // Expires value that is not a date cannot be repeated and is an error that wraps
@@ -269,6 +264,11 @@ func copyHeaders(in *s3.CopyObjectInput, head *s3.HeadObjectOutput) error {
 	return nil
 }
 
+// copyEncryption sets on in the server-side encryption that head reports for the
+// object: algorithm, KMS key and bucket key. A copy that leaves them out gets the
+// default of the bucket, which may be another key. Encryption that the copy
+// cannot repeat is an error that wraps common.ErrNotSupported. S3 does not report
+// a KMS encryption context, so a context of the caller's own is not kept.
 func copyEncryption(in *s3.CopyObjectInput, head *s3.HeadObjectOutput) error {
 	sse, err := encryptionOf(head, aws.ToString(in.Key), "copy")
 	if err != nil {
