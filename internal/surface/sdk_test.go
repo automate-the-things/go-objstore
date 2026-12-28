@@ -204,6 +204,10 @@ func TestSDKChanges(t *testing.T) {
 			"public McpClient(string url", "required-parameter baseUrl",
 		},
 		{"csharp", "hidden class", "Models/ObjectInfo.cs", "public class", "internal class", "ObjStore.SDK.Models.ObjectInfo class"},
+		{
+			"csharp", "hidden generated types", "ObjStore.SDK.csproj", `GrpcServices="Client"`, `GrpcServices="Client" Access="Internal"`,
+			"assembly protobuf ../../proto/objstore.proto Access Public",
+		},
 		{"csharp", "narrowed setter", "Models/ObjectInfo.cs", "Key { get; set; }", "Key { get; protected set; }", "ObjectInfo.Key set"},
 		{
 			"csharp", "added constructor with an argument", "Models/ObjectInfo.cs", "public class ObjectInfo\n{",
