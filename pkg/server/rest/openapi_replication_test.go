@@ -23,6 +23,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/cli"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/jeremyhahn/go-objstore/pkg/server/unix"
 )
 
@@ -352,4 +355,29 @@ func TestReplicationEncryptionSchema_NamesEncrypterFactory(t *testing.T) {
 	layer := openAPISchemaNamed(t, "ReplicationEncryptionConfig")
 	assert.Contains(t, layer.Description, "the factory chooses the key")
 	assert.Contains(t, layer.Properties["default_key"].Description, "the encrypter factory chooses the key")
+}
+
+// TestRetentionDays_GuidesNameTheRange adds policies through the CLI command:
+// the last number of days the guides allow is stored as it is, and one day more
+// is stored as a negative retention.
+func TestRetentionDays_GuidesNameTheRange(t *testing.T) {
+	const day = 24 * time.Hour
+	last := int64(math.MaxInt64 / day)
+	for _, path := range []string{"../../../docs/cli/cli.md", "../../../docs/lifecycle/user.md"} {
+		guide, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(guide), "`<retention-days>` is a whole number from 1 through "+strconv.FormatInt(last, 10)+".")
+	}
+
+	stored := func(days int64) time.Duration {
+		storage := memory.New()
+		ctx := &cli.CommandContext{Storage: storage}
+		require.NoError(t, ctx.AddPolicyCommand("range", "logs/", strconv.FormatInt(days, 10), "delete"))
+		policies, err := storage.GetPolicies()
+		require.NoError(t, err)
+		require.Len(t, policies, 1)
+		return policies[0].Retention
+	}
+	assert.Equal(t, time.Duration(last)*day, stored(last))
+	assert.Negative(t, stored(last+1))
 }
