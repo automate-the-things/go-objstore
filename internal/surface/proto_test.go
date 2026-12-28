@@ -259,10 +259,13 @@ const protoMap = `nested_type {
       field { name: "value" number: 2 label: LABEL_OPTIONAL type: TYPE_STRING }
     }`
 
+// protoOptions are the options of the file in protoFixture.
+const protoOptions = `options { go_package: "example.com/api;pb" csharp_namespace: "Example.Api" }`
+
 // protoFixture is a small contract with every kind of element.
 const protoFixture = `
 file {
-  name: "p.proto" package: "p.v1" syntax: "proto3"
+  name: "p.proto" package: "p.v1" syntax: "proto3" ` + protoOptions + `
   message_type {
     name: "Req"
     field { name: "tags" number: 20 label: LABEL_REPEATED type: TYPE_MESSAGE type_name: ".p.v1.Req.TagsEntry" }
@@ -454,6 +457,52 @@ func TestProtoCompare(t *testing.T) {
 			ProtoDiff{Breaking: []string{"file p.proto: package changed from p.v1 to p.v2"}},
 		},
 		{
+			"changed Go import path with the same package name",
+			[]string{"example.com/api;pb", "example.com/v2/api;pb"},
+			ProtoDiff{Breaking: []string{
+				`file p.proto: go_package changed from "example.com/api;pb" to "example.com/v2/api;pb"`,
+			}},
+		},
+		{
+			"changed package and Go import path",
+			[]string{"p.v1", "p.v2", "example.com/api;pb", "example.com/v2/api;pb"},
+			ProtoDiff{Breaking: []string{
+				`file p.proto: go_package changed from "example.com/api;pb" to "example.com/v2/api;pb"`,
+				"file p.proto: package changed from p.v1 to p.v2",
+			}},
+		},
+		{
+			"removed, emptied and added name options",
+			[]string{
+				protoOptions,
+				`options { csharp_namespace: "" java_package: "com.example" java_multiple_files: true ruby_package: "Example" }`,
+			},
+			ProtoDiff{Breaking: []string{
+				`file p.proto: csharp_namespace changed from "Example.Api" to ""`,
+				`file p.proto: go_package changed from "example.com/api;pb" to none`,
+				"file p.proto: java_multiple_files changed from false to true",
+				`file p.proto: java_package changed from none to "com.example"`,
+				`file p.proto: ruby_package changed from none to "Example"`,
+			}},
+		},
+		{
+			"changed option that sets no name",
+			[]string{protoOptions, strings.Replace(protoOptions, "options {", "options { deprecated: true", 1)},
+			ProtoDiff{},
+		},
+		{
+			"renamed file",
+			[]string{"p.proto", "q.proto"},
+			ProtoDiff{},
+		},
+		{
+			"renamed file with another Go import path",
+			[]string{"p.proto", "q.proto", "example.com/api;pb", "example.com/v2/api;pb"},
+			ProtoDiff{Breaking: []string{
+				`file p.proto, now q.proto: go_package changed from "example.com/api;pb" to "example.com/v2/api;pb"`,
+			}},
+		},
+		{
 			"added field",
 			[]string{oneof, oneof + field + `name: "tag" number: 6 }`},
 			ProtoDiff{Added: []string{"field p.v1.Req.tag = 6"}},
@@ -528,11 +577,19 @@ func TestProtoCompare(t *testing.T) {
 
 	t.Run("message moved to another file", func(t *testing.T) {
 		const resp = `message_type { name: "Resp" }`
-		moved := `file { name: "q.proto" package: "p.v1" syntax: "proto3" ` + resp + ` }` +
+		moved := `file { name: "q.proto" package: "p.v1" syntax: "proto3" ` + protoOptions + resp + ` }` +
 			strings.Replace(protoFixture, resp, `dependency: "q.proto"`, 1)
 		got, err := CompareProto(parseProtoSet(t, protoFixture), parseProtoSet(t, moved))
 		if err != nil || !got.Empty() {
 			t.Errorf("got %v and error %v, want no difference", got, err)
+		}
+
+		// The first of the two paths is the one of q.proto.
+		moved = strings.Replace(moved, "example.com/api;pb", "example.com/other;pb", 1)
+		got, err = CompareProto(parseProtoSet(t, protoFixture), parseProtoSet(t, moved))
+		want := []string{`file p.proto, now q.proto: go_package changed from "example.com/api;pb" to "example.com/other;pb"`}
+		if err != nil || !slices.Equal(got.Breaking, want) {
+			t.Errorf("got %v and error %v, want %q", got, err, want)
 		}
 	})
 
