@@ -243,6 +243,31 @@ func TestMCPClient_ErrorWithoutID(t *testing.T) {
 	require.EqualError(t, err, "mcp error -32700: parse error")
 }
 
+// TestMCPClient_NoValue has the server answer every call that returns a value with a
+// tool result that has none.
+func TestMCPClient_NoValue(t *testing.T) {
+	results := map[string]map[string]any{
+		"no content":    {},
+		"empty content": {"content": []any{}},
+		"no text":       {"content": []map[string]any{{"type": "text"}}},
+		"empty text":    {"content": []map[string]any{{"type": "text", "text": ""}}},
+		"null text":     {"content": []map[string]any{{"type": "text", "text": "null"}}},
+	}
+	for tool, call := range mcpCallsWithValue {
+		t.Run(tool, func(t *testing.T) {
+			for name, result := range results {
+				client := newMCPAnswerClient(t, tool, func(id any) map[string]any {
+					return map[string]any{"jsonrpc": "2.0", "result": result, "id": id}
+				})
+
+				err := call(t.Context(), client)
+				require.ErrorIs(t, err, ErrOperationFailed, name)
+				require.ErrorContains(t, err, tool+" answer without a value", name)
+			}
+		})
+	}
+}
+
 // TestMCPClient_Interface verifies compile-time interface satisfaction.
 func TestMCPClient_Interface(t *testing.T) {
 	var _ Client = (*MCPClient)(nil)

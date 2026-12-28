@@ -89,7 +89,7 @@ func newMCPClient(config *ClientConfig) (*MCPClient, error) {
 // callTool invokes an MCP tool and unmarshals the JSON result text into dest.
 // dest may be nil when the caller does not need the result payload. An answer
 // without a result, or with the ID of another request, is an error, also when dest
-// is nil.
+// is nil. A result without a value is an error unless dest is nil.
 func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[string]any, dest any) error {
 	id := c.nextID.Add(1)
 
@@ -163,8 +163,10 @@ func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[stri
 		return fmt.Errorf("unmarshal tool result: %w", err)
 	}
 
-	if len(toolResult.Content) == 0 || toolResult.Content[0].Text == "" {
-		return nil
+	// Without a value, dest would keep its zero value, which reads like an answer.
+	// The server sends a JSON object for every tool.
+	if len(toolResult.Content) == 0 || toolResult.Content[0].Text == "" || toolResult.Content[0].Text == "null" {
+		return fmt.Errorf("%w: %s answer without a value", ErrOperationFailed, toolName)
 	}
 
 	if err = json.Unmarshal([]byte(toolResult.Content[0].Text), dest); err != nil {
