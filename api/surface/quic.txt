@@ -14,8 +14,18 @@ add-archive-policy.response.body object
 add-archive-policy.response.body.id string "archive-reports"
 add-archive-policy.response.body.message string of any value
 add-archive-policy.response.header object
-add-archive-policy.response.header.Access-Control-Allow-Headers string of any value
-add-archive-policy.response.header.Access-Control-Allow-Methods string of any value
+add-archive-policy.response.header.Access-Control-Allow-Headers list
+add-archive-policy.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+add-archive-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+add-archive-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+add-archive-policy.response.header.Access-Control-Allow-Methods list
+add-archive-policy.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+add-archive-policy.response.header.Access-Control-Allow-Methods.[] string "GET"
+add-archive-policy.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+add-archive-policy.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+add-archive-policy.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+add-archive-policy.response.header.Access-Control-Allow-Methods.[] string "POST"
+add-archive-policy.response.header.Access-Control-Allow-Methods.[] string "PUT"
 add-archive-policy.response.header.Access-Control-Allow-Origin string "*"
 add-archive-policy.response.header.Content-Type string "application/json"
 add-archive-policy.response.status number 201
@@ -41,8 +51,18 @@ add-policy.response.body object
 add-policy.response.body.id string "expire-reports"
 add-policy.response.body.message string of any value
 add-policy.response.header object
-add-policy.response.header.Access-Control-Allow-Headers string of any value
-add-policy.response.header.Access-Control-Allow-Methods string of any value
+add-policy.response.header.Access-Control-Allow-Headers list
+add-policy.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+add-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+add-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+add-policy.response.header.Access-Control-Allow-Methods list
+add-policy.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+add-policy.response.header.Access-Control-Allow-Methods.[] string "GET"
+add-policy.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+add-policy.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+add-policy.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+add-policy.response.header.Access-Control-Allow-Methods.[] string "POST"
+add-policy.response.header.Access-Control-Allow-Methods.[] string "PUT"
 add-policy.response.header.Access-Control-Allow-Origin string "*"
 add-policy.response.header.Content-Type string "application/json"
 add-policy.response.status number 201
@@ -86,8 +106,18 @@ add-replication-policy.response.body.id string "copy-reports"
 add-replication-policy.response.body.message string of any value
 add-replication-policy.response.body.success boolean true
 add-replication-policy.response.header object
-add-replication-policy.response.header.Access-Control-Allow-Headers string of any value
-add-replication-policy.response.header.Access-Control-Allow-Methods string of any value
+add-replication-policy.response.header.Access-Control-Allow-Headers list
+add-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+add-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+add-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+add-replication-policy.response.header.Access-Control-Allow-Methods list
+add-replication-policy.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+add-replication-policy.response.header.Access-Control-Allow-Methods.[] string "GET"
+add-replication-policy.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+add-replication-policy.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+add-replication-policy.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+add-replication-policy.response.header.Access-Control-Allow-Methods.[] string "POST"
+add-replication-policy.response.header.Access-Control-Allow-Methods.[] string "PUT"
 add-replication-policy.response.header.Access-Control-Allow-Origin string "*"
 add-replication-policy.response.header.Content-Type string "application/json"
 add-replication-policy.response.status number 201
@@ -125,8 +155,18 @@ apply-policies.response.body.message string of any value
 apply-policies.response.body.objects_processed number 1
 apply-policies.response.body.policies_count number 1
 apply-policies.response.header object
-apply-policies.response.header.Access-Control-Allow-Headers string of any value
-apply-policies.response.header.Access-Control-Allow-Methods string of any value
+apply-policies.response.header.Access-Control-Allow-Headers list
+apply-policies.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+apply-policies.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+apply-policies.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+apply-policies.response.header.Access-Control-Allow-Methods list
+apply-policies.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+apply-policies.response.header.Access-Control-Allow-Methods.[] string "GET"
+apply-policies.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+apply-policies.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+apply-policies.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+apply-policies.response.header.Access-Control-Allow-Methods.[] string "POST"
+apply-policies.response.header.Access-Control-Allow-Methods.[] string "PUT"
 apply-policies.response.header.Access-Control-Allow-Origin string "*"
 apply-policies.response.header.Content-Type string "application/json"
 apply-policies.response.status number 200
@@ -146,8 +186,18 @@ archive.response.body.destination string "wire-destination"
 archive.response.body.key string "reports/2026.txt"
 archive.response.body.message string of any value
 archive.response.header object
-archive.response.header.Access-Control-Allow-Headers string of any value
-archive.response.header.Access-Control-Allow-Methods string of any value
+archive.response.header.Access-Control-Allow-Headers list
+archive.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+archive.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+archive.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+archive.response.header.Access-Control-Allow-Methods list
+archive.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+archive.response.header.Access-Control-Allow-Methods.[] string "GET"
+archive.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+archive.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+archive.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+archive.response.header.Access-Control-Allow-Methods.[] string "POST"
+archive.response.header.Access-Control-Allow-Methods.[] string "PUT"
 archive.response.header.Access-Control-Allow-Origin string "*"
 archive.response.header.Content-Type string "application/json"
 archive.response.status number 200
@@ -161,8 +211,18 @@ delete-object.request.method fixed string "DELETE"
 delete-object.request.path fixed string "/objects/reports/2026.txt"
 delete-object.response object
 delete-object.response.header object
-delete-object.response.header.Access-Control-Allow-Headers string of any value
-delete-object.response.header.Access-Control-Allow-Methods string of any value
+delete-object.response.header.Access-Control-Allow-Headers list
+delete-object.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+delete-object.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+delete-object.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+delete-object.response.header.Access-Control-Allow-Methods list
+delete-object.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+delete-object.response.header.Access-Control-Allow-Methods.[] string "GET"
+delete-object.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+delete-object.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+delete-object.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+delete-object.response.header.Access-Control-Allow-Methods.[] string "POST"
+delete-object.response.header.Access-Control-Allow-Methods.[] string "PUT"
 delete-object.response.header.Access-Control-Allow-Origin string "*"
 delete-object.response.status number 204
 delete-object.storage.delete object
@@ -175,8 +235,18 @@ delete-policy.response.body object
 delete-policy.response.body.id string "expire-reports"
 delete-policy.response.body.message string of any value
 delete-policy.response.header object
-delete-policy.response.header.Access-Control-Allow-Headers string of any value
-delete-policy.response.header.Access-Control-Allow-Methods string of any value
+delete-policy.response.header.Access-Control-Allow-Headers list
+delete-policy.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+delete-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+delete-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+delete-policy.response.header.Access-Control-Allow-Methods list
+delete-policy.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+delete-policy.response.header.Access-Control-Allow-Methods.[] string "GET"
+delete-policy.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+delete-policy.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+delete-policy.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+delete-policy.response.header.Access-Control-Allow-Methods.[] string "POST"
+delete-policy.response.header.Access-Control-Allow-Methods.[] string "PUT"
 delete-policy.response.header.Access-Control-Allow-Origin string "*"
 delete-policy.response.header.Content-Type string "application/json"
 delete-policy.response.status number 200
@@ -191,8 +261,18 @@ delete-replication-policy.response.body.id string "copy-reports"
 delete-replication-policy.response.body.message string of any value
 delete-replication-policy.response.body.success boolean true
 delete-replication-policy.response.header object
-delete-replication-policy.response.header.Access-Control-Allow-Headers string of any value
-delete-replication-policy.response.header.Access-Control-Allow-Methods string of any value
+delete-replication-policy.response.header.Access-Control-Allow-Headers list
+delete-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+delete-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+delete-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+delete-replication-policy.response.header.Access-Control-Allow-Methods list
+delete-replication-policy.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+delete-replication-policy.response.header.Access-Control-Allow-Methods.[] string "GET"
+delete-replication-policy.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+delete-replication-policy.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+delete-replication-policy.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+delete-replication-policy.response.header.Access-Control-Allow-Methods.[] string "POST"
+delete-replication-policy.response.header.Access-Control-Allow-Methods.[] string "PUT"
 delete-replication-policy.response.header.Access-Control-Allow-Origin string "*"
 delete-replication-policy.response.header.Content-Type string "application/json"
 delete-replication-policy.response.status number 200
@@ -211,8 +291,18 @@ get-metadata.response.body.metadata.owner string "finance"
 get-metadata.response.body.modified string "2020-01-02T03:04:05Z"
 get-metadata.response.body.size number 13
 get-metadata.response.header object
-get-metadata.response.header.Access-Control-Allow-Headers string of any value
-get-metadata.response.header.Access-Control-Allow-Methods string of any value
+get-metadata.response.header.Access-Control-Allow-Headers list
+get-metadata.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-metadata.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-metadata.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-metadata.response.header.Access-Control-Allow-Methods list
+get-metadata.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-metadata.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-metadata.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-metadata.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-metadata.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-metadata.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-metadata.response.header.Access-Control-Allow-Methods.[] string "PUT"
 get-metadata.response.header.Access-Control-Allow-Origin string "*"
 get-metadata.response.header.Content-Type string "application/json"
 get-metadata.response.status number 200
@@ -227,8 +317,18 @@ get-object-exists.response object
 get-object-exists.response.body object
 get-object-exists.response.body.exists boolean true
 get-object-exists.response.header object
-get-object-exists.response.header.Access-Control-Allow-Headers string of any value
-get-object-exists.response.header.Access-Control-Allow-Methods string of any value
+get-object-exists.response.header.Access-Control-Allow-Headers list
+get-object-exists.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-object-exists.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-object-exists.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-object-exists.response.header.Access-Control-Allow-Methods list
+get-object-exists.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-object-exists.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-object-exists.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-object-exists.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-object-exists.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-object-exists.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-object-exists.response.header.Access-Control-Allow-Methods.[] string "PUT"
 get-object-exists.response.header.Access-Control-Allow-Origin string "*"
 get-object-exists.response.header.Content-Type string "application/json"
 get-object-exists.response.status number 200
@@ -240,8 +340,18 @@ get-object.request.path fixed string "/objects/reports/2026.txt"
 get-object.response object
 get-object.response.body string "annual report"
 get-object.response.header object
-get-object.response.header.Access-Control-Allow-Headers string of any value
-get-object.response.header.Access-Control-Allow-Methods string of any value
+get-object.response.header.Access-Control-Allow-Headers list
+get-object.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-object.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-object.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-object.response.header.Access-Control-Allow-Methods list
+get-object.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-object.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-object.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-object.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-object.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-object.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-object.response.header.Access-Control-Allow-Methods.[] string "PUT"
 get-object.response.header.Access-Control-Allow-Origin string "*"
 get-object.response.header.Content-Encoding string "identity"
 get-object.response.header.Content-Length string "13"
@@ -284,8 +394,18 @@ get-replication-policy.response.body.source_settings object
 get-replication-policy.response.body.source_settings.path string "/srv/source"
 get-replication-policy.response.body.success boolean true
 get-replication-policy.response.header object
-get-replication-policy.response.header.Access-Control-Allow-Headers string of any value
-get-replication-policy.response.header.Access-Control-Allow-Methods string of any value
+get-replication-policy.response.header.Access-Control-Allow-Headers list
+get-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-replication-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-replication-policy.response.header.Access-Control-Allow-Methods list
+get-replication-policy.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-replication-policy.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-replication-policy.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-replication-policy.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-replication-policy.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-replication-policy.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-replication-policy.response.header.Access-Control-Allow-Methods.[] string "PUT"
 get-replication-policy.response.header.Access-Control-Allow-Origin string "*"
 get-replication-policy.response.header.Content-Type string "application/json"
 get-replication-policy.response.status number 200
@@ -309,8 +429,18 @@ get-replication-status.response.body.total_errors number 1
 get-replication-status.response.body.total_objects_deleted number 2
 get-replication-status.response.body.total_objects_synced number 3
 get-replication-status.response.header object
-get-replication-status.response.header.Access-Control-Allow-Headers string of any value
-get-replication-status.response.header.Access-Control-Allow-Methods string of any value
+get-replication-status.response.header.Access-Control-Allow-Headers list
+get-replication-status.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-replication-status.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-replication-status.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-replication-status.response.header.Access-Control-Allow-Methods list
+get-replication-status.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-replication-status.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-replication-status.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-replication-status.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-replication-status.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-replication-status.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-replication-status.response.header.Access-Control-Allow-Methods.[] string "PUT"
 get-replication-status.response.header.Access-Control-Allow-Origin string "*"
 get-replication-status.response.header.Content-Type string "application/json"
 get-replication-status.response.status number 200
@@ -321,8 +451,18 @@ head-exists.request.method fixed string "HEAD"
 head-exists.request.path fixed string "/exists/reports/2026.txt"
 head-exists.response object
 head-exists.response.header object
-head-exists.response.header.Access-Control-Allow-Headers string of any value
-head-exists.response.header.Access-Control-Allow-Methods string of any value
+head-exists.response.header.Access-Control-Allow-Headers list
+head-exists.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+head-exists.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+head-exists.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+head-exists.response.header.Access-Control-Allow-Methods list
+head-exists.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+head-exists.response.header.Access-Control-Allow-Methods.[] string "GET"
+head-exists.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+head-exists.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+head-exists.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+head-exists.response.header.Access-Control-Allow-Methods.[] string "POST"
+head-exists.response.header.Access-Control-Allow-Methods.[] string "PUT"
 head-exists.response.header.Access-Control-Allow-Origin string "*"
 head-exists.response.status number 200
 head-exists.storage.exists object
@@ -332,8 +472,18 @@ head-object.request.method fixed string "HEAD"
 head-object.request.path fixed string "/objects/reports/2026.txt"
 head-object.response object
 head-object.response.header object
-head-object.response.header.Access-Control-Allow-Headers string of any value
-head-object.response.header.Access-Control-Allow-Methods string of any value
+head-object.response.header.Access-Control-Allow-Headers list
+head-object.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+head-object.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+head-object.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+head-object.response.header.Access-Control-Allow-Methods list
+head-object.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+head-object.response.header.Access-Control-Allow-Methods.[] string "GET"
+head-object.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+head-object.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+head-object.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+head-object.response.header.Access-Control-Allow-Methods.[] string "POST"
+head-object.response.header.Access-Control-Allow-Methods.[] string "PUT"
 head-object.response.header.Access-Control-Allow-Origin string "*"
 head-object.response.header.Content-Encoding string "identity"
 head-object.response.header.Content-Length string "13"
@@ -352,8 +502,18 @@ health.response.body object
 health.response.body.protocol string "HTTP/3"
 health.response.body.status string "healthy"
 health.response.header object
-health.response.header.Access-Control-Allow-Headers string of any value
-health.response.header.Access-Control-Allow-Methods string of any value
+health.response.header.Access-Control-Allow-Headers list
+health.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+health.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+health.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+health.response.header.Access-Control-Allow-Methods list
+health.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+health.response.header.Access-Control-Allow-Methods.[] string "GET"
+health.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+health.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+health.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+health.response.header.Access-Control-Allow-Methods.[] string "POST"
+health.response.header.Access-Control-Allow-Methods.[] string "PUT"
 health.response.header.Access-Control-Allow-Origin string "*"
 health.response.header.Content-Type string "application/json"
 health.response.status number 200
@@ -383,8 +543,18 @@ list-objects.response.body.prefixes list
 list-objects.response.body.prefixes.[] string "reports/old/"
 list-objects.response.body.truncated boolean true
 list-objects.response.header object
-list-objects.response.header.Access-Control-Allow-Headers string of any value
-list-objects.response.header.Access-Control-Allow-Methods string of any value
+list-objects.response.header.Access-Control-Allow-Headers list
+list-objects.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+list-objects.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+list-objects.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+list-objects.response.header.Access-Control-Allow-Methods list
+list-objects.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+list-objects.response.header.Access-Control-Allow-Methods.[] string "GET"
+list-objects.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+list-objects.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+list-objects.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+list-objects.response.header.Access-Control-Allow-Methods.[] string "POST"
+list-objects.response.header.Access-Control-Allow-Methods.[] string "PUT"
 list-objects.response.header.Access-Control-Allow-Origin string "*"
 list-objects.response.header.Content-Type string "application/json"
 list-objects.response.status number 200
@@ -408,8 +578,18 @@ list-policies.response.body.policies.[].id string "expire-reports"
 list-policies.response.body.policies.[].prefix string "reports/"
 list-policies.response.body.policies.[].retention_seconds number 2592000
 list-policies.response.header object
-list-policies.response.header.Access-Control-Allow-Headers string of any value
-list-policies.response.header.Access-Control-Allow-Methods string of any value
+list-policies.response.header.Access-Control-Allow-Headers list
+list-policies.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+list-policies.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+list-policies.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+list-policies.response.header.Access-Control-Allow-Methods list
+list-policies.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+list-policies.response.header.Access-Control-Allow-Methods.[] string "GET"
+list-policies.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+list-policies.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+list-policies.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+list-policies.response.header.Access-Control-Allow-Methods.[] string "POST"
+list-policies.response.header.Access-Control-Allow-Methods.[] string "PUT"
 list-policies.response.header.Access-Control-Allow-Origin string "*"
 list-policies.response.header.Content-Type string "application/json"
 list-policies.response.status number 200
@@ -449,8 +629,18 @@ list-replication-policies.response.body.policies.[].source_settings object
 list-replication-policies.response.body.policies.[].source_settings.path string "/srv/source"
 list-replication-policies.response.body.success boolean true
 list-replication-policies.response.header object
-list-replication-policies.response.header.Access-Control-Allow-Headers string of any value
-list-replication-policies.response.header.Access-Control-Allow-Methods string of any value
+list-replication-policies.response.header.Access-Control-Allow-Headers list
+list-replication-policies.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+list-replication-policies.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+list-replication-policies.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+list-replication-policies.response.header.Access-Control-Allow-Methods list
+list-replication-policies.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+list-replication-policies.response.header.Access-Control-Allow-Methods.[] string "GET"
+list-replication-policies.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+list-replication-policies.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+list-replication-policies.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+list-replication-policies.response.header.Access-Control-Allow-Methods.[] string "POST"
+list-replication-policies.response.header.Access-Control-Allow-Methods.[] string "PUT"
 list-replication-policies.response.header.Access-Control-Allow-Origin string "*"
 list-replication-policies.response.header.Content-Type string "application/json"
 list-replication-policies.response.status number 200
@@ -468,8 +658,18 @@ patch-object.response.body object
 patch-object.response.body.key string "reports/2026.txt"
 patch-object.response.body.message string of any value
 patch-object.response.header object
-patch-object.response.header.Access-Control-Allow-Headers string of any value
-patch-object.response.header.Access-Control-Allow-Methods string of any value
+patch-object.response.header.Access-Control-Allow-Headers list
+patch-object.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+patch-object.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+patch-object.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+patch-object.response.header.Access-Control-Allow-Methods list
+patch-object.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+patch-object.response.header.Access-Control-Allow-Methods.[] string "GET"
+patch-object.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+patch-object.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+patch-object.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+patch-object.response.header.Access-Control-Allow-Methods.[] string "POST"
+patch-object.response.header.Access-Control-Allow-Methods.[] string "PUT"
 patch-object.response.header.Access-Control-Allow-Origin string "*"
 patch-object.response.header.Content-Type string "application/json"
 patch-object.response.status number 200
@@ -480,6 +680,29 @@ patch-object.storage.update_metadata.metadata.content_encoding string "identity"
 patch-object.storage.update_metadata.metadata.content_type string "text/plain"
 patch-object.storage.update_metadata.metadata.custom object
 patch-object.storage.update_metadata.metadata.custom.owner string "finance"
+preflight.request fixed object
+preflight.request.header object
+preflight.request.header.Access-Control-Request-Headers string "authorization"
+preflight.request.header.Access-Control-Request-Method string "PATCH"
+preflight.request.header.Origin string "https://app.example.com"
+preflight.request.method fixed string "OPTIONS"
+preflight.request.path fixed string "/objects/reports/2026.txt"
+preflight.response object
+preflight.response.header object
+preflight.response.header.Access-Control-Allow-Headers list
+preflight.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+preflight.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+preflight.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+preflight.response.header.Access-Control-Allow-Methods list
+preflight.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+preflight.response.header.Access-Control-Allow-Methods.[] string "GET"
+preflight.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+preflight.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+preflight.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+preflight.response.header.Access-Control-Allow-Methods.[] string "POST"
+preflight.response.header.Access-Control-Allow-Methods.[] string "PUT"
+preflight.response.header.Access-Control-Allow-Origin string "*"
+preflight.response.status number 200
 put-object.request fixed object
 put-object.request.body string "annual report"
 put-object.request.header object
@@ -493,8 +716,18 @@ put-object.response.body object
 put-object.response.body.key string "reports/2026.txt"
 put-object.response.body.message string of any value
 put-object.response.header object
-put-object.response.header.Access-Control-Allow-Headers string of any value
-put-object.response.header.Access-Control-Allow-Methods string of any value
+put-object.response.header.Access-Control-Allow-Headers list
+put-object.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+put-object.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+put-object.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+put-object.response.header.Access-Control-Allow-Methods list
+put-object.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+put-object.response.header.Access-Control-Allow-Methods.[] string "GET"
+put-object.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+put-object.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+put-object.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+put-object.response.header.Access-Control-Allow-Methods.[] string "POST"
+put-object.response.header.Access-Control-Allow-Methods.[] string "PUT"
 put-object.response.header.Access-Control-Allow-Origin string "*"
 put-object.response.status number 201
 put-object.storage.put object
@@ -511,8 +744,18 @@ refused-body.request.method fixed string "POST"
 refused-body.request.path fixed string "/archive"
 refused-body.response object
 refused-body.response.header object
-refused-body.response.header.Access-Control-Allow-Headers string of any value
-refused-body.response.header.Access-Control-Allow-Methods string of any value
+refused-body.response.header.Access-Control-Allow-Headers list
+refused-body.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+refused-body.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+refused-body.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+refused-body.response.header.Access-Control-Allow-Methods list
+refused-body.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+refused-body.response.header.Access-Control-Allow-Methods.[] string "GET"
+refused-body.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+refused-body.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+refused-body.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+refused-body.response.header.Access-Control-Allow-Methods.[] string "POST"
+refused-body.response.header.Access-Control-Allow-Methods.[] string "PUT"
 refused-body.response.header.Access-Control-Allow-Origin string "*"
 refused-body.response.header.Content-Type string "text/plain; charset=utf-8"
 refused-body.response.header.X-Content-Type-Options string "nosniff"
@@ -523,8 +766,18 @@ refused-exists.request.method fixed string "HEAD"
 refused-exists.request.path fixed string "/exists/missing"
 refused-exists.response object
 refused-exists.response.header object
-refused-exists.response.header.Access-Control-Allow-Headers string of any value
-refused-exists.response.header.Access-Control-Allow-Methods string of any value
+refused-exists.response.header.Access-Control-Allow-Headers list
+refused-exists.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+refused-exists.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+refused-exists.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+refused-exists.response.header.Access-Control-Allow-Methods list
+refused-exists.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+refused-exists.response.header.Access-Control-Allow-Methods.[] string "GET"
+refused-exists.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+refused-exists.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+refused-exists.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+refused-exists.response.header.Access-Control-Allow-Methods.[] string "POST"
+refused-exists.response.header.Access-Control-Allow-Methods.[] string "PUT"
 refused-exists.response.header.Access-Control-Allow-Origin string "*"
 refused-exists.response.status number 404
 refused-method.request fixed object
@@ -532,8 +785,18 @@ refused-method.request.method fixed string "DELETE"
 refused-method.request.path fixed string "/archive"
 refused-method.response object
 refused-method.response.header object
-refused-method.response.header.Access-Control-Allow-Headers string of any value
-refused-method.response.header.Access-Control-Allow-Methods string of any value
+refused-method.response.header.Access-Control-Allow-Headers list
+refused-method.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+refused-method.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+refused-method.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+refused-method.response.header.Access-Control-Allow-Methods list
+refused-method.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+refused-method.response.header.Access-Control-Allow-Methods.[] string "GET"
+refused-method.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+refused-method.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+refused-method.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+refused-method.response.header.Access-Control-Allow-Methods.[] string "POST"
+refused-method.response.header.Access-Control-Allow-Methods.[] string "PUT"
 refused-method.response.header.Access-Control-Allow-Origin string "*"
 refused-method.response.header.Content-Type string "text/plain; charset=utf-8"
 refused-method.response.header.X-Content-Type-Options string "nosniff"
@@ -544,8 +807,18 @@ refused-object.request.method fixed string "GET"
 refused-object.request.path fixed string "/objects/missing"
 refused-object.response object
 refused-object.response.header object
-refused-object.response.header.Access-Control-Allow-Headers string of any value
-refused-object.response.header.Access-Control-Allow-Methods string of any value
+refused-object.response.header.Access-Control-Allow-Headers list
+refused-object.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+refused-object.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+refused-object.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+refused-object.response.header.Access-Control-Allow-Methods list
+refused-object.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+refused-object.response.header.Access-Control-Allow-Methods.[] string "GET"
+refused-object.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+refused-object.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+refused-object.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+refused-object.response.header.Access-Control-Allow-Methods.[] string "POST"
+refused-object.response.header.Access-Control-Allow-Methods.[] string "PUT"
 refused-object.response.header.Access-Control-Allow-Origin string "*"
 refused-object.response.header.Content-Type string "text/plain; charset=utf-8"
 refused-object.response.header.X-Content-Type-Options string "nosniff"
@@ -556,8 +829,18 @@ refused-path.request.method fixed string "GET"
 refused-path.request.path fixed string "/unknown"
 refused-path.response object
 refused-path.response.header object
-refused-path.response.header.Access-Control-Allow-Headers string of any value
-refused-path.response.header.Access-Control-Allow-Methods string of any value
+refused-path.response.header.Access-Control-Allow-Headers list
+refused-path.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+refused-path.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+refused-path.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+refused-path.response.header.Access-Control-Allow-Methods list
+refused-path.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+refused-path.response.header.Access-Control-Allow-Methods.[] string "GET"
+refused-path.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+refused-path.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+refused-path.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+refused-path.response.header.Access-Control-Allow-Methods.[] string "POST"
+refused-path.response.header.Access-Control-Allow-Methods.[] string "PUT"
 refused-path.response.header.Access-Control-Allow-Origin string "*"
 refused-path.response.header.Content-Type string "text/plain; charset=utf-8"
 refused-path.response.header.X-Content-Type-Options string "nosniff"
@@ -568,8 +851,18 @@ refused-policy.request.method fixed string "GET"
 refused-policy.request.path fixed string "/replication/policies/missing"
 refused-policy.response object
 refused-policy.response.header object
-refused-policy.response.header.Access-Control-Allow-Headers string of any value
-refused-policy.response.header.Access-Control-Allow-Methods string of any value
+refused-policy.response.header.Access-Control-Allow-Headers list
+refused-policy.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+refused-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+refused-policy.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+refused-policy.response.header.Access-Control-Allow-Methods list
+refused-policy.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+refused-policy.response.header.Access-Control-Allow-Methods.[] string "GET"
+refused-policy.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+refused-policy.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+refused-policy.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+refused-policy.response.header.Access-Control-Allow-Methods.[] string "POST"
+refused-policy.response.header.Access-Control-Allow-Methods.[] string "PUT"
 refused-policy.response.header.Access-Control-Allow-Origin string "*"
 refused-policy.response.header.Content-Type string "text/plain; charset=utf-8"
 refused-policy.response.header.X-Content-Type-Options string "nosniff"
@@ -592,8 +885,18 @@ trigger-replication-all.response.body.result.policy_id string ""
 trigger-replication-all.response.body.result.synced number 3
 trigger-replication-all.response.body.success boolean true
 trigger-replication-all.response.header object
-trigger-replication-all.response.header.Access-Control-Allow-Headers string of any value
-trigger-replication-all.response.header.Access-Control-Allow-Methods string of any value
+trigger-replication-all.response.header.Access-Control-Allow-Headers list
+trigger-replication-all.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+trigger-replication-all.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+trigger-replication-all.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+trigger-replication-all.response.header.Access-Control-Allow-Methods list
+trigger-replication-all.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+trigger-replication-all.response.header.Access-Control-Allow-Methods.[] string "GET"
+trigger-replication-all.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+trigger-replication-all.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+trigger-replication-all.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+trigger-replication-all.response.header.Access-Control-Allow-Methods.[] string "POST"
+trigger-replication-all.response.header.Access-Control-Allow-Methods.[] string "PUT"
 trigger-replication-all.response.header.Access-Control-Allow-Origin string "*"
 trigger-replication-all.response.header.Content-Type string "application/json"
 trigger-replication-all.response.status number 200
@@ -621,8 +924,18 @@ trigger-replication.response.body.result.policy_id string "copy-reports"
 trigger-replication.response.body.result.synced number 3
 trigger-replication.response.body.success boolean true
 trigger-replication.response.header object
-trigger-replication.response.header.Access-Control-Allow-Headers string of any value
-trigger-replication.response.header.Access-Control-Allow-Methods string of any value
+trigger-replication.response.header.Access-Control-Allow-Headers list
+trigger-replication.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+trigger-replication.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+trigger-replication.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+trigger-replication.response.header.Access-Control-Allow-Methods list
+trigger-replication.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+trigger-replication.response.header.Access-Control-Allow-Methods.[] string "GET"
+trigger-replication.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+trigger-replication.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+trigger-replication.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+trigger-replication.response.header.Access-Control-Allow-Methods.[] string "POST"
+trigger-replication.response.header.Access-Control-Allow-Methods.[] string "PUT"
 trigger-replication.response.header.Access-Control-Allow-Origin string "*"
 trigger-replication.response.header.Content-Type string "application/json"
 trigger-replication.response.status number 200
