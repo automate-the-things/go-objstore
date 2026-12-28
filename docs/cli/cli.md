@@ -166,7 +166,7 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 A local `archive` policy needs a binary built with the `glacier` tag and `archive-vault-name` in the configuration file; `archive-region` defaults to the backend region. The policy file does not hold the destination, so a later `policy apply` skips the policy without an error and copies nothing. Use [`objstore archive`](#archive) to copy objects.
 
-`<retention-days>` is a whole number, 1 or more. The CLI does not check the number or the action. What is refused depends on where the policy goes:
+`<retention-days>` is a whole number from 1 through 106751. The CLI does not check the number or the action. What is refused depends on where the policy goes:
 
 | `policy add` | 0 days | Negative days | Unknown action |
 |---|---|---|---|
@@ -175,6 +175,8 @@ A local `archive` policy needs a binary built with the `glacier` tag and `archiv
 | `rest` | accepted | accepted, because the CLI does not send the retention: stored as 0 | accepted |
 
 The table holds for the `local` and `memory` backends. There, an accepted retention of 0 or less makes the next `policy apply` act on every object under the prefix, and an accepted policy with an unknown action does nothing. The `s3`, `gcs` and `azure` backends refuse an unknown action themselves and raise a retention below one day to one day.
+
+A number above 106751 does not fit into the retention, which counts nanoseconds in 64 bits. The CLI then stores a different retention without an error: 106752 days become a negative one, and the next `policy apply` acts on every object under the prefix, as with 0.
 
 Text after the number is ignored, so `1.9` and `1w` both mean one day.
 
