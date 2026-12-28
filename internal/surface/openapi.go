@@ -83,9 +83,9 @@ func OpenAPIGuard(root string) (Guard, error) {
 // A generated client names its types after the components, so each component has
 // a line and so has each reference to one. What is in a component is listed at
 // the places that refer to it. A kind that starts with "required-" is what a
-// client must send. In a response a property that is always there has a second
-// line, "present", so a property that can be absent from then on is a removed
-// line.
+// client must send. In a response a property or a header that is always there
+// has a second line, "present", so one that can be absent from then on is a
+// removed line.
 //
 // An operation has one line for each security requirement that is enough to call
 // it, "no-security" when a call without credentials is. An operation that starts
@@ -293,7 +293,11 @@ func (r *openAPIReader) responses(operation string, node yaml.Node) {
 		r.decode(at, o["headers"], &headers)
 		for name := range headers {
 			h := r.object(at, headers[name], "schema", "description", "required", "example")
-			r.walk(at+".header:"+name, "header", h["schema"], false, nil)
+			symbol := at + ".header:" + name
+			r.walk(symbol, "header", h["schema"], false, nil)
+			if r.flag(symbol, h["required"]) {
+				r.add(symbol, "present", "")
+			}
 		}
 		r.content(at, o["content"], false)
 	}
@@ -304,7 +308,7 @@ func (r *openAPIReader) content(at string, node yaml.Node, request bool) {
 	r.decode(at, node, &media)
 	for name := range media {
 		symbol := at + "." + strings.ReplaceAll(name, ".", "_")
-		o := r.object(symbol, media[name], "schema", "example", "examples", "encoding")
+		o := r.object(symbol, media[name], "schema", "example", "examples")
 		r.add(symbol, "media", "")
 		if schema, ok := o["schema"]; ok {
 			r.walk(symbol+".schema", "schema", schema, request, nil)
