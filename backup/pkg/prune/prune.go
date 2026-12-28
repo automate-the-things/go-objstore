@@ -87,7 +87,8 @@ type Report struct {
 	// list, or lists and does not hold. The run marks them.
 	Missing []seal.ID
 	// Dropped counts the index entries dropped because their pack has been
-	// missing for the grace period and no kept snapshot uses the chunk.
+	// missing for the grace period and no kept snapshot uses the chunk. A dry run
+	// reads no pack, so it does not count those that only a read finds missing.
 	Dropped int
 }
 
@@ -317,11 +318,10 @@ func (ru *run) run(pol Policy) error {
 	if len(lost) > 0 {
 		return ru.noGoodCopy(lost)
 	}
-	read := len(ru.entries)
-	ru.entries = slices.DeleteFunc(ru.entries, func(e repo.Entry) bool {
+	gone := func(e repo.Entry) bool {
 		return ru.missing(e.Pack) && !live[e.Chunk] && expired(e.Pack)
-	})
-	ru.rep.Dropped = read - len(ru.entries)
+	}
+	ru.drop(gone)
 
 	// Every pack is read before the first write, so what the reads show can
 	// still stop the run.
@@ -335,6 +335,14 @@ func (ru *run) run(pol Policy) error {
 		}
 		if err := ru.recheck(live, marked); err != nil {
 			return ru.stopped(err)
+		}
+		// The reads can show that more packs are missing than the plan knew. An entry
+		// that goes now is in a pack that also has a chunk of a kept snapshot, with a
+		// copy elsewhere. That takes two indexes, so plan has returned the new ones.
+		if ru.drop(gone) {
+			for i := range indexes {
+				indexes[i] = slices.DeleteFunc(indexes[i], gone)
+			}
 		}
 	}
 	ru.account(live, livePacks, removed)
@@ -546,6 +554,15 @@ func (ru *run) plan(live, marked, removed map[seal.ID]bool) (indexes [][]repo.En
 		indexes = append(indexes, entries)
 	}
 	return indexes, named, nil
+}
+
+// drop takes the entries that gone matches off the entries of the run and counts
+// them as dropped. It reports whether there were any.
+func (ru *run) drop(gone func(repo.Entry) bool) bool {
+	read := len(ru.entries)
+	ru.entries = slices.DeleteFunc(ru.entries, gone)
+	ru.rep.Dropped += read - len(ru.entries)
+	return len(ru.entries) < read
 }
 
 // reindex writes the indexes that plan returned and names those they supersede. A
