@@ -1045,3 +1045,5 @@ ObjStore.SDK.Protocol.Unix value 4
 assembly framework net9.0
 assembly name ObjStore.SDK
 assembly package ObjStore.SDK
+assembly protobuf ../../proto/objstore.proto Access Public
+assembly protobuf ../../proto/objstore.proto GrpcServices Client

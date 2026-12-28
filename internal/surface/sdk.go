@@ -2950,7 +2950,7 @@ func csharpImported(fsys fs.FS, dir string) error {
 }
 
 // csharpFiles returns the source files that the project compiles, and the lines
-// that identify the library it builds.
+// that identify the library it builds and the types it generates.
 func csharpFiles(fsys fs.FS) (files, identity []string) {
 	skip := []string{"bin", "obj", csharpTests}
 	if err := csharpImported(fsys, "."); err != nil {
@@ -2967,7 +2967,7 @@ func csharpFiles(fsys fs.FS) (files, identity []string) {
 		if !tests {
 			skip = skip[:2]
 		}
-		identity = csharpIdentity(project, properties)
+		identity = slices.Concat(csharpIdentity(project, properties), csharpGenerated(fsys, project))
 	}
 	files = slices.DeleteFunc(sdkFiles(fsys, ".", ".cs", skip...), func(file string) bool {
 		// The build leaves out each directory whose name starts with a dot.
@@ -2995,6 +2995,112 @@ func csharpIdentity(project string, properties map[string]string) []string {
 		}
 	}
 	return lines
+}
+
+// The settings of a Protobuf item that decide which types are public.
+const (
+	protobufInclude  = "Include"
+	protobufAccess   = "Access"
+	protobufServices = "GrpcServices"
+)
+
+// csharpContracts is the directory of the .proto files that TestProto guards,
+// as the project names it.
+const csharpContracts = "../../proto/"
+
+// protobufValues holds the values of each setting. The first is the one that
+// the build takes for an item without the setting.
+var protobufValues = map[string][]string{
+	protobufAccess:   {"Public", "Internal"},
+	protobufServices: {"Both", "Client", "Server", "None"},
+}
+
+// protobufGroup is an ItemGroup with its Protobuf items.
+type protobufGroup struct {
+	Attributes []xml.Attr     `xml:",any,attr"`
+	Items      []protobufItem `xml:"Protobuf"`
+}
+
+type protobufItem struct {
+	Attributes []xml.Attr `xml:",any,attr"`
+	Elements   []struct {
+		XMLName    xml.Name
+		Attributes []xml.Attr `xml:",any,attr"`
+		Elements   []struct{} `xml:",any"`
+		Value      string     `xml:",chardata"`
+	} `xml:",any"`
+}
+
+// csharpGenerated lists what the build generates from .proto files as public
+// types: the messages of a file with the access Public, and the client and the
+// server that the same item asks for. The gRPC contract has the names in the
+// file. An item with the access Internal adds nothing that a caller can use.
+func csharpGenerated(fsys fs.FS, project string) []string {
+	var content struct {
+		Groups []protobufGroup `xml:"ItemGroup"`
+	}
+	if err := xml.Unmarshal([]byte(sdkRead(fsys, project)), &content); err != nil {
+		sdkFail(project, 0, "%v", err)
+	}
+	var lines []string
+	read := map[string]bool{}
+	for _, group := range content.Groups {
+		for _, item := range group.Items {
+			if len(group.Attributes) > 0 {
+				sdkFail(project, 0, "the guard cannot tell when the build takes the group of a Protobuf item")
+			}
+			settings := item.settings(project)
+			file := path.Clean(settings[protobufInclude])
+			if read[file] {
+				sdkFail(project, 0, "the project has two Protobuf items for %s", file)
+			}
+			read[file] = true
+			if settings[protobufAccess] != "Public" {
+				continue
+			}
+			line := "assembly protobuf " + file + " "
+			lines = append(lines, line+protobufAccess+" Public")
+			for _, service := range []string{"Client", "Server"} {
+				if s := settings[protobufServices]; s == service || s == "Both" {
+					lines = append(lines, line+protobufServices+" "+service)
+				}
+			}
+		}
+	}
+	return lines
+}
+
+// settings returns each setting of the item, from an attribute or an element.
+// It refuses one that can change the types in a way the guard does not know.
+func (item protobufItem) settings(project string) map[string]string {
+	settings := map[string]string{}
+	set := func(name, value string) {
+		known := slices.Contains(protobufValues[name], value)
+		if name == protobufInclude {
+			known = !strings.ContainsAny(value, "$@%*?;\\") && path.Ext(value) == ".proto" &&
+				strings.HasPrefix(path.Clean(value), csharpContracts)
+		}
+		if _, again := settings[name]; again || !known {
+			sdkFail(project, 0, "the guard cannot tell what a Protobuf item with %s=%q generates", name, value)
+		}
+		settings[name] = value
+	}
+	for _, a := range item.Attributes {
+		set(a.Name.Local, a.Value)
+	}
+	for _, e := range item.Elements {
+		if len(e.Attributes)+len(e.Elements) > 0 {
+			sdkFail(project, 0, "the guard cannot tell the value of <%s> in a Protobuf item", e.XMLName.Local)
+		}
+		set(e.XMLName.Local, e.Value)
+	}
+	if settings[protobufInclude] == "" {
+		sdkFail(project, 0, "a Protobuf item without %s", protobufInclude)
+	}
+	for name, values := range protobufValues {
+		settings[name] = cmp.Or(settings[name], values[0])
+	}
+	return settings
 }
 
 // csharpProject refuses a project with a rule that can change the compiled
