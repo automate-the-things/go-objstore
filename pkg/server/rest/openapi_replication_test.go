@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -427,6 +428,83 @@ func TestOpenAPIReplicationPolicyReplaced(t *testing.T) {
 		t.Errorf("the policies are %+v, want only the second one", policies)
 	}
 	readAPIDocument(t).checkReplaced(t, path)
+}
+
+// TestOpenAPIReplicationRuns lets the manager run policies whose own interval
+// is a day, and triggers a policy that is not enabled. The document must say
+// which policies run, and when.
+func TestOpenAPIReplicationRuns(t *testing.T) {
+	const path, trigger = "/replication/policies", "/replication/trigger"
+	storage, manager := persistentReplication(t, 5*time.Millisecond)
+	for id, enabled := range map[string]bool{"a": true, "b": true, "off": false} {
+		w := serve(t, storage, http.MethodPost, path, AddReplicationPolicyRequest{
+			ID: id, SourceBackend: "memory", DestinationBackend: "memory", CheckIntervalSeconds: 86400, Enabled: enabled,
+		})
+		if w.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", id, w.Code, w.Body)
+		}
+	}
+	lastRun := func(id string) time.Time {
+		policy, err := manager.GetPolicy(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if policy.CheckInterval != 24*time.Hour {
+			t.Errorf("%s has the interval %s, want a day", id, policy.CheckInterval)
+		}
+		return policy.LastSyncTime
+	}
+
+	var running sync.WaitGroup
+	running.Go(func() { manager.Run(t.Context()) })
+	t.Cleanup(func() {
+		manager.Stop()
+		running.Wait()
+	})
+	for _, id := range []string{"a", "b"} {
+		var last time.Time
+		for run := range 2 {
+			deadline := time.Now().Add(10 * time.Second)
+			for !lastRun(id).After(last) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s had %d runs, want 2", id, run)
+				}
+				time.Sleep(time.Millisecond)
+			}
+			last = lastRun(id)
+		}
+	}
+
+	for _, tt := range []struct {
+		request TriggerReplicationRequest
+		runs    bool
+	}{
+		{TriggerReplicationRequest{}, false},
+		{TriggerReplicationRequest{PolicyID: "off"}, true},
+	} {
+		if w := serve(t, storage, http.MethodPost, trigger, tt.request); w.Code != http.StatusOK {
+			t.Fatalf("%+v: %d %s", tt.request, w.Code, w.Body)
+		}
+		if ran := !lastRun("off").IsZero(); ran != tt.runs {
+			t.Errorf("%+v: the policy that is not enabled ran: %t, want %t", tt.request, ran, tt.runs)
+		}
+	}
+
+	d := readAPIDocument(t)
+	policy := d.schemas["ReplicationPolicyRequest"].Properties
+	answer := d.schemas["ReplicationPolicyResponse"].Properties
+	for _, tt := range []struct{ at, description, want string }{
+		{"the interval of a request", policy["check_interval_seconds"].Description, "on the interval of the server"},
+		{"the interval of a response", answer["check_interval_seconds"].Description, "on the interval of the server"},
+		{"enabled of a request", policy["enabled"].Description, "a trigger that names it runs it anyway"},
+		{"enabled of a response", answer["enabled"].Description, "a trigger that names it runs it anyway"},
+		{"a trigger", d.paths[trigger]["post"].Description, "every enabled policy"},
+		{"the policy of a trigger", d.request(t, "post", trigger).Properties["policy_id"].Description, "every enabled policy"},
+	} {
+		if !strings.Contains(tt.description, tt.want) {
+			t.Errorf("the description of %s is %q, want one with %q", tt.at, tt.description, tt.want)
+		}
+	}
 }
 
 // TestOpenAPILifecyclePolicyReplaced does the same for lifecycle policies.
