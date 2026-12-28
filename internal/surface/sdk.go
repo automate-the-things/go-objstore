@@ -208,11 +208,19 @@ type lexer struct {
 	tokens    []sdkToken
 }
 
+const (
+	importFrom = "from" // names the module of an import
+	ellipsis   = "..."  // stands for a value left out, or a list of parameters
+
+	// settingDescription is the description of a package, a model or a schema.
+	settingDescription = "description"
+)
+
 var (
 	rustRaw      = regexp.MustCompile(`^b?r(#*)"`)
 	csharpString = regexp.MustCompile(`^[$@]*"`)
 	csharpIgnore = regexp.MustCompile(`^#(region|endregion|pragma|nullable)\b`)
-	operators    = []string{"...", "=>", "->", "::", "**"}
+	operators    = []string{ellipsis, "=>", "->", "::", "**"}
 )
 
 func (x *lexer) line(at int) int { return strings.Count(x.src[:at], "\n") + 1 }
@@ -739,11 +747,11 @@ const (
 // distribution: those of Poetry, and the arguments of setup.
 var (
 	poetryInert = []string{
-		"authors", "classifiers", "dependencies", "description", "dev-dependencies", "documentation", "extras", "group", "homepage",
+		"authors", "classifiers", "dependencies", settingDescription, "dev-dependencies", "documentation", "extras", "group", "homepage",
 		"keywords", "license", "maintainers", "name", "plugins", "readme", "repository", "scripts", "source", "urls", "version",
 	}
 	setupInert = []string{
-		"author", "author_email", "classifiers", "description", "entry_points", "extras_require", "install_requires", "keywords",
+		"author", "author_email", "classifiers", settingDescription, "entry_points", "extras_require", "install_requires", "keywords",
 		"license", "long_description", "long_description_content_type", "maintainer", "maintainer_email", "name", "project_urls",
 		"python_requires", "url", "version",
 	}
@@ -922,7 +930,7 @@ var pythonFieldAlias = regexp.MustCompile(`^from .*\bField as `)
 
 // pythonInert holds the arguments of Field that change neither what a model
 // accepts nor what it holds.
-var pythonInert = []string{"deprecated", "description", "examples", "json_schema_extra", "title"}
+var pythonInert = []string{"deprecated", settingDescription, "examples", "json_schema_extra", "title"}
 
 // pythonModelConfig is the name that holds the configuration of a model.
 const pythonModelConfig = "model_config"
@@ -975,7 +983,7 @@ func (p *pythonReader) exports(fsys fs.FS) {
 	for _, l := range p.lines {
 		switch {
 		case l.tokens[0].quoted:
-		case l.peek() == "from":
+		case l.peek() == importFrom:
 			module, names := pythonImport(l)
 			for _, name := range names {
 				p.add("%s export %s", name.exported, pythonTarget(fsys, module, name.imported))
@@ -1006,7 +1014,7 @@ type pythonName struct{ imported, exported string }
 // pythonImport reads `from module import names`. The module has its full name,
 // also when the source gives it relative to the file.
 func pythonImport(l *sdkReader) (module string, names []pythonName) {
-	l.expect("from", "an import")
+	l.expect(importFrom, "an import")
 	module = typeText(l.until(false, "import"))
 	if name := strings.TrimLeft(module, "."); name != module {
 		dir := path.Dir(l.file)
@@ -1070,7 +1078,7 @@ func pythonTarget(fsys fs.FS, module, name string, seen ...string) string {
 		p.lines = p.lines[1:]
 		switch first := l.tokens[0]; {
 		case first.quoted:
-		case first.text == "from":
+		case first.text == importFrom:
 			from, names := pythonImport(l)
 			for _, n := range names {
 				if n.exported == name {
@@ -1120,7 +1128,7 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 		switch first := l.peek(); {
 		case pythonFieldAlias.MatchString(typeText(l.tokens)):
 			l.fail("an import of Field")
-		case l.tokens[0].quoted, first == "import", first == "from", first == "pass", first == "...":
+		case l.tokens[0].quoted, first == "import", first == importFrom, first == "pass", first == ellipsis:
 		case first == "@" && declares:
 			l.next()
 			decorators = append(decorators, pythonDecorator{typeText(l.until(false, "(")), l})
@@ -1177,7 +1185,7 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 	}
 	l.next()
 	if !l.done() { // the body is on the same line
-		if l.peek() != "pass" && l.peek() != "..." {
+		if l.peek() != "pass" && l.peek() != ellipsis {
 			l.fail("a class body")
 		}
 		return
@@ -1498,7 +1506,7 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 // pythonNoDefault reports whether the value in place of the default of a model
 // field says that the field has none.
 func pythonNoDefault(value []sdkToken) bool {
-	return slices.Contains([]string{"...", "Ellipsis"}, typeText(value))
+	return slices.Contains([]string{ellipsis, "Ellipsis"}, typeText(value))
 }
 
 // Ruby.
@@ -1597,7 +1605,7 @@ var (
 	// rubyGemInert holds the settings that change neither which files the gem
 	// holds nor where Ruby looks for them.
 	rubyGemInert = []string{
-		"add_dependency", "add_development_dependency", "authors", "description", "email", "homepage", "license",
+		"add_dependency", "add_development_dependency", "authors", settingDescription, "email", "homepage", "license",
 		"metadata", "name", "required_ruby_version", "summary", "version",
 	}
 )
@@ -2180,7 +2188,7 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			a.exports = true
 		case "non_exhaustive":
 			a.nonExhaustive = true
-		case "from":
+		case importFrom:
 			a.from = true
 		}
 	}
@@ -2918,7 +2926,7 @@ const typescriptModule = "esm"
 func typescriptResolves(fsys fs.FS) {
 	for _, file := range sdkFiles(fsys, "src", ".ts") {
 		for r := newReader(fsys, file, typescript); !r.done(); {
-			if !r.accept("from") && !r.accept("import") {
+			if !r.accept(importFrom) && !r.accept("import") {
 				r.next()
 				continue
 			}
@@ -3182,7 +3190,7 @@ func (r *sdkReader) imports(names map[string]typescriptImport) {
 		return
 	}
 	list := r.split(r.group("an import"), ",")
-	r.expect("from", "an import")
+	r.expect(importFrom, "an import")
 	module := strings.Trim(r.next(), `'"`)
 	r.end("an import")
 	if !strings.HasPrefix(module, ".") {
@@ -3201,7 +3209,7 @@ func typescriptFile(from, module string) string {
 
 // from reads the module that the rest of an export statement names.
 func (p *typescriptPackage) from(r *sdkReader) map[string][]sdkLine {
-	r.expect("from", "an export")
+	r.expect(importFrom, "an export")
 	if r.done() || !r.tokens[0].quoted {
 		r.fail("an export")
 	}
@@ -3390,7 +3398,7 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 		for constructor && slices.Contains([]string{keywordPublic, keywordReadonly, keywordPrivate, keywordProtected, "override"}, param.peek()) {
 			modifiers[param.next()] = true
 		}
-		rest := param.accept("...")
+		rest := param.accept(ellipsis)
 		name := param.name("a parameter")
 		undefined := param.accept("?")
 		typ := ""
@@ -3404,7 +3412,7 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 		}
 		detail := strings.TrimSuffix(name+": "+typ, ": ")
 		if rest {
-			detail = "..." + detail
+			detail = ellipsis + detail
 		}
 		lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), requiredIf(!optional, "parameter"), detail})
 		if value {
