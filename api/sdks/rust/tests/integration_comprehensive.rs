@@ -482,6 +482,7 @@ async fn test_add_policy(
         action: "delete".to_string(),
         destination_type: None,
         destination_settings: HashMap::new(),
+        provider_only: false,
     };
 
     client.add_policy(policy).await?;
@@ -513,6 +514,7 @@ async fn test_get_policies(
                 action: "delete".to_string(),
                 destination_type: None,
                 destination_settings: HashMap::new(),
+                provider_only: false,
             })
             .await?;
     }
@@ -549,6 +551,7 @@ async fn test_remove_policy(
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
+            provider_only: false,
         })
         .await?;
 
@@ -587,6 +590,7 @@ async fn test_apply_policies(
             action: "delete".to_string(),
             destination_type: None,
             destination_settings: HashMap::new(),
+            provider_only: false,
         })
         .await?;
 
