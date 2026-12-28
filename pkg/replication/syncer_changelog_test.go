@@ -115,6 +115,27 @@ func TestSyncIncrementalKeepsLaterChange(t *testing.T) {
 	}
 }
 
+// A delete that is recorded during the copy and takes the log over its maximum
+// size stays pending as well. The log is rotated when the delete is processed.
+func TestSyncIncrementalKeepsChangeThatFillsLog(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", int64(len(lineA))+2)
+	sync := newChangeLogSync()
+	sync.store("a", "content")
+	sync.afterCopy(func() {
+		delete(sync.from.data, "a")
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "delete"}))
+	})
+
+	assert.Equal(t, 1, sync.run(t, cl).Synced)
+	assert.Empty(t, backupsOf(t, path))
+	assert.Equal(t, []string{"delete"}, pendingOperations(t, cl))
+
+	assert.Equal(t, 1, sync.run(t, cl).Deleted)
+	assert.NotContains(t, sync.to.data, "a")
+	assert.Len(t, backupsOf(t, path), 1)
+	assertContent(t, path, "")
+}
+
 // A later change of the same key that was read but could not be applied is not
 // acknowledged together with the earlier one.
 func TestSyncIncrementalKeepsFailedChange(t *testing.T) {
