@@ -130,8 +130,10 @@ func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 // "notFound" for both, so only the message of the service tells them apart. The
 // whole message is compared, because the one for an object holds its key. Any
 // other message, such as that of a proxy, says nothing about the object: the
-// bucket is looked up then. When the lookup fails too, the error wraps neither,
-// because a caller takes common.ErrKeyNotFound for a delete that is done.
+// object is looked up in a listing then, because a listing without it is an
+// answer of the service, and one more 404 is not. When the object is listed, or
+// the listing fails, the error does not wrap common.ErrKeyNotFound, because a
+// caller takes that for a delete that is done.
 func (o objectWrapper) Delete(ctx context.Context) error {
 	err := gcsDeleteFn(o.ObjectHandle, ctx)
 	if !errors.Is(err, storage.ErrObjectNotExist) {
@@ -148,14 +150,33 @@ func (o objectWrapper) Delete(ctx context.Context) error {
 	case missingBucketMessage:
 		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
 	}
-	_, lookupErr := o.bucket.Attrs(ctx)
-	if errors.Is(lookupErr, storage.ErrBucketNotExist) {
+	listed, lookupErr := o.listed(ctx)
+	switch {
+	case errors.Is(lookupErr, storage.ErrBucketNotExist):
 		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
-	}
-	if lookupErr != nil {
-		return fmt.Errorf("delete %s: %w; the bucket %s cannot be looked up: %w", o.ObjectName(), err, o.BucketName(), lookupErr)
+	case lookupErr != nil:
+		return fmt.Errorf("delete %s: %w; the bucket %s cannot be listed: %w", o.ObjectName(), err, o.BucketName(), lookupErr)
+	case listed:
+		return fmt.Errorf("delete %s: %w; the bucket %s still has the object", o.ObjectName(), err, o.BucketName())
 	}
 	return objectError(err, o.ObjectName())
+}
+
+// listed reports whether a listing of the bucket has the object. The service
+// lists names in lexicographic order, so the name that is the whole prefix comes
+// first.
+func (o objectWrapper) listed(ctx context.Context) (bool, error) {
+	attrs, err := o.bucket.Objects(ctx, &storage.Query{
+		Prefix:     o.ObjectName(),
+		Projection: storage.ProjectionNoACL,
+	}).Next()
+	if errors.Is(err, iterator.Done) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return attrs.Name == o.ObjectName(), nil
 }
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	return gcsAttrsFn(o.ObjectHandle, ctx)
