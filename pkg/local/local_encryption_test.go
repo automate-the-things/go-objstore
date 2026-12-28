@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -1313,18 +1314,52 @@ func TestLocalOverwriteStoppedBeforeCommit(t *testing.T) {
 // as an earlier version does, after an overwrite that was interrupted. The
 // waiting sidecar no longer belongs to the body.
 func TestLocalInterruptedPutReplacedElsewhere(t *testing.T) {
-	storage, dir := interruptedStore(t)
-	other, otherDir := newKeyedStorage(t)
-	if err := other.Put("k", strings.NewReader("replacement")); err != nil {
-		t.Fatal(err)
+	for name, tc := range map[string]struct {
+		body     string
+		sameTime bool
+	}{
+		"other size": {body: "replacement"},
+		// The body that waits for its sidecar is "new:second".
+		"same size and time": {body: "third!", sameTime: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage, dir := interruptedStore(t)
+			interrupted, err := os.Stat(filepath.Join(dir, "k"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, otherDir := newKeyedStorage(t)
+			if err := other.Put("k", strings.NewReader(tc.body)); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"k", "k" + metadataSuffix} {
+				if err := os.Rename(filepath.Join(otherDir, name), filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.sameTime {
+				if err := os.Chtimes(filepath.Join(dir, "k"), time.Time{}, interrupted.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+				replaced, err := os.Stat(filepath.Join(dir, "k"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if replaced.Size() != interrupted.Size() || !replaced.ModTime().Equal(interrupted.ModTime()) {
+					t.Fatalf("the bodies differ in size or time: %+v and %+v", interrupted, replaced)
+				}
+			}
+			checkBody(t, storage, "k", tc.body)
+			checkAtRestKey(t, storage, "k", "old")
+			// The next change of the object drops the sidecar that waits.
+			if err := storage.UpdateMetadata(t.Context(), "k", nil); err != nil {
+				t.Fatal(err)
+			}
+			checkBody(t, storage, "k", tc.body)
+			checkAtRestKey(t, storage, "k", "old")
+			checkFiles(t, dir, "k", "k"+metadataSuffix)
+		})
 	}
-	for _, name := range []string{"k", "k" + metadataSuffix} {
-		if err := os.Rename(filepath.Join(otherDir, name), filepath.Join(dir, name)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	checkBody(t, storage, "k", "replacement")
-	checkAtRestKey(t, storage, "k", "old")
 }
 
 // TestLocalFailedCommitLeavesNothing puts an object whose name is a directory
