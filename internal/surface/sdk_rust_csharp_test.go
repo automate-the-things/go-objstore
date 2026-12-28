@@ -177,18 +177,18 @@ pb.PutReq struct
 pb.PutReq exhaustive
 pb.put_req.Part struct
 pb.put_req.Part exhaustive
-pb.PutReq.key required-field String
-pb.PutReq.tags required-field HashMap<String, bool>
-pb.PutReq.last_part required-field Option<put_req::Part>
-pb.PutReq.at required-field Option<prost_types::Timestamp>
-pb.PutReq.sizes required-field Vec<i64>
-pb.PutReq.size required-field Option<u32>
-pb.PutReq.mode required-field i32
-pb.PutReq.body required-field Option<put_req::Body>
+pb.PutReq.key field String
+pb.PutReq.tags field HashMap<String, bool>
+pb.PutReq.last_part field Option<put_req::Part>
+pb.PutReq.at field Option<prost_types::Timestamp>
+pb.PutReq.sizes field Vec<i64>
+pb.PutReq.size field Option<u32>
+pb.PutReq.mode field i32
+pb.PutReq.body field Option<put_req::Body>
 pb.put_req.Body enum
 pb.put_req.Body exhaustive
-pb.put_req.Body.RawData required-variant (Vec<u8>)
-pb.put_req.Body.Part required-variant (put_req::Part)
+pb.put_req.Body.RawData variant (Vec<u8>)
+pb.put_req.Body.Part variant (put_req::Part)
 pb.Mode enum
 pb.Mode exhaustive
 pb.Mode.Fast required-variant = 0
@@ -224,30 +224,111 @@ pb.store_client.StoreClient.get.1 required-parameter request: impl IntoRequest<P
 	}
 }
 
-// TestRustGeneratedChanges changes the gRPC contract in ways that it allows
-// itself, and compares the types that the Rust SDK then has.
+// TestRustGeneratedChanges changes the gRPC contract and compares the types that
+// the Rust SDK then has. A message, field or RPC that is new there is accepted,
+// as the contract itself does.
 func TestRustGeneratedChanges(t *testing.T) {
+	message := func(t *testing.T, file *descriptorpb.FileDescriptorProto, name string) *descriptorpb.DescriptorProto {
+		t.Helper()
+		for _, m := range file.GetMessageType() {
+			if m.GetName() == name {
+				return m
+			}
+		}
+		t.Fatalf("the contract has no message %s", name)
+		return nil
+	}
+	field := func(name string, number int32) *descriptorpb.FieldDescriptorProto {
+		return &descriptorpb.FieldDescriptorProto{
+			Name: proto.String(name), Number: proto.Int32(number),
+			Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+		}
+	}
+	const client = "grpc_client.pb.object_store_client.ObjectStoreClient."
 	for _, tc := range []struct {
-		name         string
-		change       func(file *descriptorpb.FileDescriptorProto)
-		incompatible string
+		name   string
+		change func(t *testing.T, file *descriptorpb.FileDescriptorProto)
+		// added is a line of an accepted change, refused one of an incompatible change.
+		added, refused string
 	}{
-		{"added field", func(file *descriptorpb.FileDescriptorProto) {
-			put := file.GetMessageType()[2]
-			put.Field = append(put.Field, &descriptorpb.FieldDescriptorProto{
-				Name: proto.String("added"), Number: proto.Int32(99),
-				Label: descriptorpb.FieldDescriptorProto_LABEL_OPTIONAL.Enum(), Type: descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum(),
+		{"added field", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			put := message(t, file, "PutRequest")
+			put.Field = append(put.Field, field("added", 99))
+		}, "grpc_client.pb.PutRequest.added field String", ""},
+		{"added field in a oneof", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			put := message(t, file, "PutStreamRequest")
+			added := field("added", 99)
+			added.OneofIndex = proto.Int32(0)
+			put.Field = append(put.Field, added)
+		}, "grpc_client.pb.put_stream_request.Payload.Added variant (String)", ""},
+		{"added oneof", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			put := message(t, file, "PutRequest")
+			added := field("added", 99)
+			added.OneofIndex = proto.Int32(int32(len(put.GetOneofDecl())))
+			put.OneofDecl = append(put.OneofDecl, &descriptorpb.OneofDescriptorProto{Name: proto.String("choice")})
+			put.Field = append(put.Field, added)
+		}, "grpc_client.pb.PutRequest.choice field Option<put_request::Choice>", ""},
+		{"added message", func(_ *testing.T, file *descriptorpb.FileDescriptorProto) {
+			file.MessageType = append(file.MessageType, &descriptorpb.DescriptorProto{
+				Name: proto.String("Added"), Field: []*descriptorpb.FieldDescriptorProto{field("key", 1)},
 			})
-		}, "grpc_client.pb.PutRequest.added required-field String"},
-		{"added message", func(file *descriptorpb.FileDescriptorProto) {
-			file.MessageType = append(file.MessageType, &descriptorpb.DescriptorProto{Name: proto.String("Added")})
-		}, ""},
-		{"added RPC", func(file *descriptorpb.FileDescriptorProto) {
+		}, "grpc_client.pb.Added.key field String", ""},
+		{"added RPC", func(_ *testing.T, file *descriptorpb.FileDescriptorProto) {
 			service := file.GetService()[0]
 			service.Method = append(service.Method, &descriptorpb.MethodDescriptorProto{
 				Name: proto.String("Added"), InputType: proto.String(".objstore.v1.PutRequest"), OutputType: proto.String(".objstore.v1.PutResponse"),
 			})
-		}, ""},
+		}, client + "added method async (&mut self) -> Result<Response<PutResponse>, Status>", ""},
+
+		{"removed field", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			put := message(t, file, "PutRequest")
+			put.Field = put.Field[1:]
+		}, "", "grpc_client.pb.PutRequest.key field String"},
+		{"renamed field", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			message(t, file, "PutRequest").Field[0].Name = proto.String("name")
+		}, "", "grpc_client.pb.PutRequest.key field String"},
+		{"field of another type", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			message(t, file, "PutRequest").Field[0].Type = descriptorpb.FieldDescriptorProto_TYPE_BYTES.Enum()
+		}, "", "grpc_client.pb.PutRequest.key field String"},
+		{"removed field of a oneof", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			put := message(t, file, "PutStreamRequest")
+			put.Field = put.Field[:1]
+		}, "", "grpc_client.pb.put_stream_request.Payload.Chunk variant (Vec<u8>)"},
+		{"field of a oneof of another type", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			message(t, file, "PutStreamRequest").Field[1].Type = descriptorpb.FieldDescriptorProto_TYPE_STRING.Enum()
+		}, "", "grpc_client.pb.put_stream_request.Payload.Chunk variant (Vec<u8>)"},
+		{"removed message", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			removed := message(t, file, "ExistsResponse")
+			file.MessageType = slices.DeleteFunc(file.MessageType, func(m *descriptorpb.DescriptorProto) bool { return m == removed })
+		}, "", "grpc_client.pb.ExistsResponse struct"},
+		{"renamed message", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
+			message(t, file, "ExistsResponse").Name = proto.String("ExistsAnswer")
+		}, "", "grpc_client.pb.ExistsResponse struct"},
+		{"removed RPC", func(_ *testing.T, file *descriptorpb.FileDescriptorProto) {
+			service := file.GetService()[0]
+			service.Method = slices.DeleteFunc(service.Method, func(m *descriptorpb.MethodDescriptorProto) bool { return m.GetName() == "Put" })
+		}, "", client + "put method async (&mut self) -> Result<Response<PutResponse>, Status>"},
+		{"renamed RPC", func(_ *testing.T, file *descriptorpb.FileDescriptorProto) {
+			for _, m := range file.GetService()[0].GetMethod() {
+				if m.GetName() == "Put" {
+					m.Name = proto.String("Store")
+				}
+			}
+		}, "", client + "put method async (&mut self) -> Result<Response<PutResponse>, Status>"},
+		{"RPC with another request", func(_ *testing.T, file *descriptorpb.FileDescriptorProto) {
+			for _, m := range file.GetService()[0].GetMethod() {
+				if m.GetName() == "Put" {
+					m.InputType = proto.String(".objstore.v1.GetRequest")
+				}
+			}
+		}, "", client + "put.1 required-parameter request: impl IntoRequest<PutRequest>"},
+		{"RPC with another response", func(_ *testing.T, file *descriptorpb.FileDescriptorProto) {
+			for _, m := range file.GetService()[0].GetMethod() {
+				if m.GetName() == "Put" {
+					m.ServerStreaming = proto.Bool(true)
+				}
+			}
+		}, "", client + "put method async (&mut self) -> Result<Response<PutResponse>, Status>"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before, err := ProtoSet()
@@ -256,17 +337,20 @@ func TestRustGeneratedChanges(t *testing.T) {
 			}
 			after := proto.CloneOf(before)
 			file := after.GetFile()[len(after.GetFile())-1]
-			tc.change(file)
+			tc.change(t, file)
+			d := CompareLines(rustProto(fstest.MapFS{}, "grpc_client.pb"), rustProtoLines(file, "grpc_client.pb"))
+			if tc.refused != "" {
+				if !d.Incompatible() || !slices.Contains(d.Removed, tc.refused) {
+					t.Errorf("the Rust types: %+v\nwant %q refused", d, tc.refused)
+				}
+				return
+			}
 			wire, err := CompareProto(before, after)
 			if err != nil || len(wire.Breaking) != 0 || len(wire.Added) == 0 {
 				t.Fatalf("the gRPC contract refuses the change: %+v, %v", wire, err)
 			}
-			d := CompareLines(rustProto(fstest.MapFS{}, "grpc_client.pb"), rustProtoLines(file, "grpc_client.pb"))
-			if d.Empty() || d.Incompatible() != (tc.incompatible != "") {
-				t.Errorf("the Rust types: %+v", d)
-			}
-			if tc.incompatible != "" && !slices.Contains(d.Required, tc.incompatible) {
-				t.Errorf("%+v does not refuse %q", d, tc.incompatible)
+			if d.Incompatible() || !slices.Contains(d.Added, tc.added) {
+				t.Errorf("the Rust types: %+v\nwant %q as a compatible addition", d, tc.added)
 			}
 		})
 	}
@@ -275,7 +359,7 @@ func TestRustGeneratedChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "grpc_client.pb.PutRequest.key required-field String"; !slices.Contains(lines, want) {
+		if want := "grpc_client.pb.PutRequest.key field String"; !slices.Contains(lines, want) {
 			t.Errorf("the API of the SDK has no line %q", want)
 		}
 	})
