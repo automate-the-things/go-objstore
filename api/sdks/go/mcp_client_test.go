@@ -209,6 +209,40 @@ func TestMCPClient_NoResult(t *testing.T) {
 	}
 }
 
+// TestMCPClient_OtherID has the server answer with an ID that is not the one of the
+// request. Neither the result nor the error of such an answer is for the call.
+func TestMCPClient_OtherID(t *testing.T) {
+	result := map[string]any{"content": []map[string]any{{"type": "text", "text": `{"success":true}`}}}
+	notFound := map[string]any{"code": rpcCodeNotFound, "message": "object not found"}
+	for name, answer := range map[string]map[string]any{
+		"result, other ID":  {"result": result, "id": 7},
+		"result, string ID": {"result": result, "id": "1"},
+		"result, null ID":   {"result": result, "id": nil},
+		"result, no ID":     {"result": result},
+		"error, other ID":   {"error": notFound, "id": 7},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := newMCPAnswerClient(t, "objstore_delete", func(any) map[string]any { return answer })
+
+			err := client.Delete(t.Context(), "k")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, "to the request with ID 1")
+			assert.NotErrorIs(t, err, ErrObjectNotFound)
+		})
+	}
+}
+
+// TestMCPClient_ErrorWithoutID has the server answer with an error and a null ID, as
+// it does for a request that it cannot read. The caller gets the server's error.
+func TestMCPClient_ErrorWithoutID(t *testing.T) {
+	client := newMCPAnswerClient(t, "objstore_delete", func(any) map[string]any {
+		return map[string]any{"error": map[string]any{"code": -32700, "message": "parse error"}, "id": nil}
+	})
+
+	err := client.Delete(t.Context(), "k")
+	require.EqualError(t, err, "mcp error -32700: parse error")
+}
+
 // TestMCPClient_Interface verifies compile-time interface satisfaction.
 func TestMCPClient_Interface(t *testing.T) {
 	var _ Client = (*MCPClient)(nil)
