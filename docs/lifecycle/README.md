@@ -410,8 +410,8 @@ A policy request may have 1 MiB at most, on every transport. A larger one is ref
 |---|---|---|---|
 | REST, QUIC | List, add, remove, apply | The body, with and without a `Content-Length` | 413, `request body too large` |
 | Unix socket | List, add, remove, apply | The `params` | `-32602` (invalid params), `... must be one JSON object of at most 1 MiB` |
-| MCP | List, add, remove, apply | The `arguments` of the tool | `-32602` (invalid params), `... must be one JSON object of at most 1 MiB` |
-| gRPC | Add | The encoded `AddPolicyRequest` message | `InvalidArgument`, with the message of the Unix socket |
+| MCP | List, add, remove, apply | The `arguments` of the tool; a call with more than one `arguments` is refused | `-32602` (invalid params), `... must be one JSON object of at most 1 MiB` |
+| gRPC | Add | The `AddPolicyRequest` message as received, without compression | `InvalidArgument`, with the message of the Unix socket |
 
 These rules hold on REST, QUIC, the Unix socket and MCP for all four requests. An error is 400 on REST and QUIC, and `-32602` on the other two.
 
