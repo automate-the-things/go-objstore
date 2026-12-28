@@ -479,6 +479,9 @@ func (c *GRPCClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 
 	policies := make([]*LifecyclePolicy, len(resp.Policies))
 	for i, p := range resp.Policies {
+		if err := checkPolicyAction(i, p.GetId(), p.GetAction()); err != nil {
+			return nil, err
+		}
 		policies[i] = lifecyclePolicyFromProto(p)
 	}
 

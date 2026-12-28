@@ -24,6 +24,27 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestGRPCClientGetPoliciesNoAction has the server answer with a policy that an older
+// server stored without an action.
+func TestGRPCClientGetPoliciesNoAction(t *testing.T) {
+	ctx := context.Background()
+	good := &objstorepb.LifecyclePolicy{Id: "p1", Prefix: "logs/", Action: "delete"}
+	for name, entry := range map[string]*objstorepb.LifecyclePolicy{
+		"no action":  {Id: "p2", Prefix: "packs/"},
+		"null entry": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, mc := newGRPCMock()
+			mc.On("GetPolicies", ctx, mock.Anything).Return(&objstorepb.GetPoliciesResponse{
+				Success: true, Policies: []*objstorepb.LifecyclePolicy{good, entry},
+			}, nil)
+			policies, err := c.GetPolicies(ctx, "")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.Nil(t, policies)
+		})
+	}
+}
+
 func TestGRPCClientValidationRejected(t *testing.T) {
 	ctx := context.Background()
 	c, mc := newGRPCMock()
