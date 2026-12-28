@@ -16,48 +16,113 @@
 package s3
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 )
 
+// codeHashMismatch is what the service answers when the body of a request does
+// not match the hash the request is signed with.
+const codeHashMismatch = "XAmzContentSHA256Mismatch"
+
+// checkingS3Server checks an upload as the service does: the body must match
+// the hash the request is signed with, and the request must carry its length.
+// It answers a request that breaks either with the error of the service.
+func checkingS3Server(t *testing.T, tls bool) *partServer {
+	t.Helper()
+	p := &partServer{}
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return
+		}
+		rec := partRecord{
+			contentSHA256: r.Header.Get("X-Amz-Content-Sha256"),
+			contentLength: r.ContentLength,
+			body:          body,
+		}
+		p.mu.Lock()
+		p.reqs = append(p.reqs, rec)
+		p.mu.Unlock()
+
+		refuse := func(status int, code string) {
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, "<Error><Code>"+code+"</Code><Message>refused</Message></Error>")
+		}
+		switch {
+		case rec.contentSHA256 != sha256Hex(body):
+			refuse(http.StatusBadRequest, codeHashMismatch)
+		case rec.contentLength != int64(len(body)):
+			refuse(http.StatusLengthRequired, "MissingContentLength")
+		default:
+			w.Header().Set("ETag", `"object-etag"`)
+		}
+	})
+	if tls {
+		p.Server = httptest.NewTLSServer(h)
+	} else {
+		p.Server = httptest.NewServer(h)
+	}
+	t.Cleanup(p.Close)
+	return p
+}
+
 // TestPut_NeedsSeekableReader holds the statement of docs/servers/README.md
 // that the s3 backend stores only from a reader that can seek. From a pipe,
 // which is what a gRPC PutStream passes, the request carries no length and is
-// signed with the hash of an empty body, so the service refuses it. The test
-// server does not check either, which is why the request itself is compared.
+// signed with the hash of an empty body, so the service refuses it and the
+// caller gets that error.
 func TestPut_NeedsSeekableReader(t *testing.T) {
 	const data = "data"
-	sum := sha256.Sum256([]byte(data))
-	want := hex.EncodeToString(sum[:])
 
 	for _, tls := range []bool{false, true} {
-		srv := newPartServer(t, tls)
-		store := signingS3(t, srv)
+		t.Run(fmt.Sprintf("tls=%v", tls), func(t *testing.T) {
+			srv := checkingS3Server(t, tls)
+			store := signingS3(t, srv)
 
-		if err := store.PutWithContext(t.Context(), "key", strings.NewReader(data)); err != nil {
-			t.Fatalf("tls=%v: Put from a seekable reader: %v", tls, err)
-		}
-		pr, pw := io.Pipe()
-		go func() {
-			_, _ = pw.Write([]byte(data))
-			_ = pw.Close()
-		}()
-		_ = store.PutWithContext(t.Context(), "key", pr)
-		_ = pr.Close()
+			if err := store.PutWithContext(t.Context(), "key", strings.NewReader(data)); err != nil {
+				t.Fatalf("Put from a seekable reader: %v", err)
+			}
 
-		reqs := srv.requests()
-		if len(reqs) != 2 {
-			t.Fatalf("tls=%v: %d requests, want 2", tls, len(reqs))
-		}
-		if r := reqs[0]; r.contentSHA256 != want || r.contentLength != int64(len(data)) {
-			t.Errorf("tls=%v: seekable reader: hash %s, length %d", tls, r.contentSHA256, r.contentLength)
-		}
-		if r := reqs[1]; r.contentSHA256 == want || r.contentLength != -1 {
-			t.Errorf("tls=%v: a pipe is now sent with hash %s and length %d; "+
-				"correct the s3 limits in docs/servers/README.md", tls, r.contentSHA256, r.contentLength)
-		}
+			pr, pw := io.Pipe()
+			go func() {
+				_, _ = pw.Write([]byte(data))
+				_ = pw.Close()
+			}()
+			err := store.PutWithContext(t.Context(), "key", pr)
+			_ = pr.Close()
+			var refused interface {
+				Code() string
+				StatusCode() int
+			}
+			if !errors.As(err, &refused) {
+				t.Fatalf("Put from a pipe: error %v, want the refusal of the service; "+
+					"if a pipe is now stored, correct the s3 limits in docs/servers/README.md", err)
+			}
+			if refused.Code() != codeHashMismatch || refused.StatusCode() != http.StatusBadRequest {
+				t.Errorf("Put from a pipe: %s with status %d, want %s with status %d",
+					refused.Code(), refused.StatusCode(), codeHashMismatch, http.StatusBadRequest)
+			}
+
+			reqs := srv.requests()
+			if len(reqs) != 2 {
+				t.Fatalf("%d requests, want 2", len(reqs))
+			}
+			want := []partRecord{
+				{contentSHA256: sha256Hex([]byte(data)), contentLength: int64(len(data)), body: []byte(data)},
+				{contentSHA256: sha256Hex(nil), contentLength: -1, body: []byte(data)},
+			}
+			for i, name := range []string{"seekable reader", "pipe"} {
+				if !reflect.DeepEqual(reqs[i], want[i]) {
+					t.Errorf("%s: request %+v, want %+v", name, reqs[i], want[i])
+				}
+			}
+		})
 	}
 }
