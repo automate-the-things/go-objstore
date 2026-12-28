@@ -1,0 +1,61 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package metaerr
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+)
+
+// TestMetadataError checks which error stands for a failed metadata read, and
+// that the backend is asked about the object only when its metadata is absent.
+func TestMetadataError(t *testing.T) {
+	notFound := fmt.Errorf("%w: k", common.ErrMetadataNotFound)
+	errQuestion := errors.New("question failed")
+	errOther := errors.New("read failed")
+
+	tests := []struct {
+		name      string
+		err       error
+		exists    bool
+		existsErr error
+		want      error
+		wantAsked bool
+	}{
+		{"the object exists", notFound, true, nil, ErrObjectMetadataMissing, true},
+		{"the object is absent", notFound, false, nil, notFound, true},
+		{"the question fails", notFound, false, errQuestion, errQuestion, true},
+		{"another error", errOther, true, nil, errOther, false},
+		{"no error", nil, true, nil, nil, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			asked := false
+			got := MetadataError(tt.err, func() (bool, error) {
+				asked = true
+				return tt.exists, tt.existsErr
+			})
+			if !errors.Is(got, tt.want) {
+				t.Errorf("MetadataError = %v, want %v", got, tt.want)
+			}
+			if asked != tt.wantAsked {
+				t.Errorf("asked = %v, want %v", asked, tt.wantAsked)
+			}
+		})
+	}
+}
