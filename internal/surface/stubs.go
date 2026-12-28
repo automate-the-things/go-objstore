@@ -70,10 +70,117 @@ func pythonStubs(fsys fs.FS) []string {
 		}
 		lines = append(lines, pythonDeclared(file, source)...)
 	}
+	for _, file := range sdkFiles(fsys, "objstore", ".pyi") {
+		if path.Dir(file) != "objstore/proto" || !strings.HasSuffix(file, "_pb2.pyi") {
+			sdkFail(file, 0, "the reader knows only the type stubs of the generated messages")
+		}
+		lines = append(lines, pythonTypes(file, sdkRead(fsys, file))...)
+	}
 	return lines
 }
 
-func pythonStubModule(file string) string { return strings.TrimSuffix(path.Base(file), ".py") }
+func pythonStubModule(file string) string { return strings.TrimSuffix(path.Base(file), path.Ext(file)) }
+
+// pythonTypes lists what the type stub of the generated messages declares. A
+// type checker reads only the stub, and nothing binds it to the descriptor that
+// decides at run time. Each type names its module in full, whatever name the
+// stub imports it under.
+func pythonTypes(file, source string) []string {
+	p := &pythonReader{file: file}
+	aliases := map[string]string{}
+	for _, l := range pythonLines(file, source) {
+		if l.peek() == "from" {
+			line := l.tokens[0].line
+			module, names := pythonImport(l)
+			for _, name := range names {
+				if !pythonPrivate(name.exported) {
+					sdkFail(file, line, "the reader does not know the import of the public name %s", name.exported)
+				}
+				aliases[name.exported] = module + "." + name.imported
+			}
+			continue
+		}
+		for i, t := range l.tokens {
+			if full := aliases[t.text]; full != "" && !t.quoted && (i == 0 || l.tokens[i-1].text != ".") {
+				l.tokens[i].text = full
+			}
+		}
+		p.lines = append(p.lines, l)
+	}
+	p.types(pythonStubModule(file)+".", 0)
+	return p.out
+}
+
+// types lists the classes, attributes and constructors of a type stub. A new
+// attribute asks nothing of a caller, so it is not required as the field of a
+// model is.
+func (p *pythonReader) types(prefix string, indent int) {
+	for len(p.lines) > 0 {
+		l := p.lines[0]
+		switch col := l.tokens[0].col; {
+		case col < indent:
+			return
+		case col > indent:
+			l.fail("an indented line")
+		}
+		p.lines = p.lines[1:]
+		switch l.peek() {
+		case keywordClass:
+			l.next()
+			name := l.name("a class")
+			p.add("%s%s class", prefix, name)
+			for _, base := range l.split(l.group("a class"), ",") {
+				p.add("%s%s extends %s", prefix, name, typeText(base.tokens))
+			}
+			l.expect(":", "a class")
+			l.end("a class")
+			if len(p.lines) == 0 || p.lines[0].tokens[0].col <= indent {
+				sdkFail(p.file, 0, "the class %s has no body", name)
+			}
+			p.types(prefix+name+".", p.lines[0].tokens[0].col)
+		case "def":
+			p.typedConstructor(prefix, l)
+		case "__slots__": // the names of the fields, for the methods of the class
+			l.next()
+			l.expect("=", "the slots")
+			l.group("the slots")
+			l.end("the slots")
+		default:
+			name := l.name("a statement")
+			l.expect(":", "a statement")
+			p.add("%s%s attribute %s", prefix, name, p.typeOf(l.until(false, "=")))
+			l.end("a statement")
+		}
+	}
+}
+
+// typedConstructor lists the parameters of the constructor of a message. The
+// message takes them only by their names, so their order says nothing.
+func (p *pythonReader) typedConstructor(prefix string, l *sdkReader) {
+	l.next()
+	l.expect("__init__", "a method")
+	symbol := prefix + "__init__"
+	p.add("%s method", symbol)
+	parameters := l.split(l.group("a constructor"), ",")
+	for _, text := range []string{"->", "None", ":", "..."} {
+		l.expect(text, "a constructor")
+	}
+	l.end("a constructor")
+	if len(parameters) == 0 || typeText(parameters[0].tokens) != "self" {
+		sdkFail(p.file, 0, "%s has no self", symbol)
+	}
+	for _, parameter := range parameters[1:] {
+		name := parameter.name("a parameter")
+		parameter.expect(":", "a parameter")
+		annotation := p.typeOf(parameter.until(false, "="))
+		required := !parameter.accept("=")
+		if !required {
+			parameter.expect("...", "a default")
+		}
+		parameter.end("a parameter")
+		p.add("%s.%s: %s %s", symbol, name, requiredIf(required, "keyword-parameter"), annotation)
+	}
+}
 
 // pythonDeclared lists the classes and functions of a generated file with
 // their parameters. The statements before the first of them only check the

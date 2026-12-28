@@ -102,6 +102,114 @@ func TestPythonStubModule(t *testing.T) {
 	wantErr(t, err, "objstore_pb2 module")
 }
 
+const pythonTypeStub = "objstore/proto/objstore_pb2.pyi"
+
+// TestPythonTypeStub changes only the type stub, which a type checker reads in
+// place of the generated code.
+func TestPythonTypeStub(t *testing.T) {
+	const put = "objstore_pb2.PutRequest"
+	const data = " data: _Optional[bytes] = ...,"
+	for _, tc := range []struct{ name, old, text, refused string }{
+		{"removed keyword", data, "", put + ".__init__.data: keyword-parameter typing.Optional[bytes]"},
+		{"keyword of another type", data, " data: _Optional[str] = ...,", put + ".__init__.data: keyword-parameter typing.Optional[bytes]"},
+		{"keyword without a default", data, " data: _Optional[bytes],", put + ".__init__.data: required-keyword-parameter typing.Optional[bytes]"},
+		{"new keyword without a default", data, data + " owner: str,", put + ".__init__.owner: required-keyword-parameter str"},
+		{"removed attribute", "    data: bytes\n    metadata: Metadata\n    def", "    metadata: Metadata\n    def", put + ".data attribute bytes"},
+		{"removed number", "    DATA_FIELD_NUMBER: _ClassVar[int]\n    METADATA_FIELD_NUMBER: _ClassVar[int]\n    key", "    key", put + ".DATA_FIELD_NUMBER attribute typing.ClassVar[int]"},
+		{"renamed class", "class PutRequest(", "class Put(", put + " class"},
+		{"another base", "class PutRequest(_message.Message)", "class PutRequest(object)", put + " extends google.protobuf.message.Message"},
+		{"removed value of an enum", "OPAQUE: ReplicationMode\n", "", "objstore_pb2.OPAQUE attribute ReplicationMode"},
+		{
+			"import of another type", "timestamp_pb2 as _timestamp_pb2", "duration_pb2 as _timestamp_pb2",
+			"objstore_pb2.Metadata.last_modified attribute google.protobuf.timestamp_pb2.Timestamp",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "python", pythonTypeStub, tc.old, tc.text), "python")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile("python"), lines).Run("../..", false)
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, tc.refused)
+		})
+	}
+	t.Run("missing", func(t *testing.T) {
+		t.Parallel()
+		source := sdkWith(t, "python", pythonTypeStub, "", "")
+		delete(source, pythonTypeStub)
+		lines, err := SDKAPI(source, "python")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = LineGuard("API", SDKFile("python"), lines).Run("../..", false)
+		wantErr(t, err, errIncompatible.Error())
+		wantErr(t, err, put+" class")
+	})
+}
+
+// TestPythonTypeStubAddition adds a field between two others, which breaks no
+// caller, because a message takes its fields only by their names.
+func TestPythonTypeStubAddition(t *testing.T) {
+	read := func(old, text string) []string {
+		lines, err := SDKAPI(sdkWith(t, "python", pythonTypeStub, old, text), "python")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lines
+	}
+	const keyword = " data: _Optional[bytes] = ...,"
+	const attribute = "    data: bytes\n    metadata: Metadata\n    def"
+	for _, tc := range []struct{ old, text, added string }{
+		{keyword, " owner: _Optional[str] = ...," + keyword, "objstore_pb2.PutRequest.__init__.owner: keyword-parameter typing.Optional[str]"},
+		{attribute, "    owner: str\n" + attribute, "objstore_pb2.PutRequest.owner attribute str"},
+	} {
+		d := CompareLines(read("", ""), read(tc.old, tc.text))
+		if d.Incompatible() || !slices.Equal(d.Added, []string{tc.added}) {
+			t.Errorf("the difference is\n%swant only the addition of %q", d, tc.added)
+		}
+	}
+}
+
+// TestPythonTypeStubUnreadable puts something into a type stub that no record
+// would show.
+func TestPythonTypeStubUnreadable(t *testing.T) {
+	const slots = "class M(object):\n    __slots__ = ()\n"
+	for _, tc := range []struct{ name, file, source, want string }{
+		{"stub of a client", "objstore/client.pyi", "a: int\n", "only the type stubs of the generated messages"},
+		{"stub of a service", "objstore/proto/a_pb2_grpc.pyi", "a: int\n", "only the type stubs of the generated messages"},
+		{"public import", "", "from b_pb2 import M as M\n", "the import of the public name M"},
+		{"import of a module", "", "import b_pb2\n", "a statement"},
+		{"value", "", "a: int = 1\n", "a statement"},
+		{"function", "", "def f() -> None: ...\n", "a method"},
+		{"method", "", slots + "    def f(self) -> None: ...\n", "a method"},
+		{"decorator", "", slots + "    @property\n    def f(self) -> int: ...\n", "a statement"},
+		{"class without a body", "", "class M(object):\n", "has no body"},
+		{"class on one line", "", "class M(object): ...\n", "a class"},
+		{"default", "", slots + "    def __init__(self, a: int = 1) -> None: ...\n", "a default"},
+		{"other keywords", "", slots + "    def __init__(self, **kwargs) -> None: ...\n", "a parameter"},
+		{"constructor without self", "", slots + "    def __init__() -> None: ...\n", "has no self"},
+		{"indented line", "", "a: int\n    b: int\n", "an indented line"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := tc.file
+			if file == "" {
+				file = "objstore/proto/a_pb2.pyi"
+			}
+			lines, err := SDKAPI(fstest.MapFS{
+				sdkEntry["python"]: {Data: []byte("def a():\n    pass\n")},
+				file:               {Data: []byte(tc.source)},
+			}, "python")
+			if err == nil {
+				t.Fatalf("it is read as %q", lines)
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, tc.want)
+		})
+	}
+}
+
 // TestPythonStubUnreadable gives the reader calls and handlers that it cannot
 // bind to an RPC.
 func TestPythonStubUnreadable(t *testing.T) {
