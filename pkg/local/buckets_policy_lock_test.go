@@ -50,7 +50,7 @@ func readPolicies(t *testing.T, root, bucket, policyFile string) *Buckets {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(root, bucket, common.PolicyLockName(name))); err != nil {
+	if _, err := os.Stat(filepath.Join(root, bucket, policyLockName(name))); err != nil {
 		t.Fatalf("the lock file of the policies: %v", err)
 	}
 	return b
@@ -90,7 +90,7 @@ func TestBuckets_DeleteBucketOldPolicyLockHeld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := (&localFileSystem{root: dir}).LockPolicyFile(common.PolicyLockName(policyFile))
+	release, err := (&localFileSystem{root: dir}).LockPolicyFile(policyLockName(policyFile))
 	if err != nil {
 		t.Fatal(err)
 	}

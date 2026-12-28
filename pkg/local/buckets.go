@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyname"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -263,6 +264,11 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	return nil
 }
 
+// policyLockName returns the name of the lock file of policyFile.
+func policyLockName(policyFile string) string {
+	return policyname.Lock(common.TempFilePrefix, policyFile)
+}
+
 // policyLocks returns the names, in the bucket directory dir below root, of the
 // lock files that policy managers left there. Listing the policies makes one,
 // also under a policy file name the settings had before, so the files are looked
@@ -275,7 +281,7 @@ func policyLocks(root *os.Root, dir string) ([]string, error) {
 		}
 	}
 
-	name := filepath.ToSlash(common.PolicyLockName(common.LifecyclePolicyFile))
+	name := filepath.ToSlash(policyLockName(common.LifecyclePolicyFile))
 	info, err := root.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
 	if err == nil {
 		add(name, info)
@@ -326,7 +332,7 @@ func isPolicyLock(name string, info fs.FileInfo) bool {
 		return false
 	}
 	policyFile, err := common.PolicyFileName(path.Join(path.Dir(name), strings.TrimSuffix(base, path.Ext(base))))
-	return err == nil && filepath.ToSlash(common.PolicyLockName(policyFile)) == name
+	return err == nil && filepath.ToSlash(policyLockName(policyFile)) == name
 }
 
 // removeEmptyDirs removes the directories below dir that hold nothing, deepest

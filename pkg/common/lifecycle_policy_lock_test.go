@@ -15,8 +15,12 @@ package common
 
 import (
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -105,26 +109,67 @@ func TestPolicyLockName_NeverAStagingName(t *testing.T) {
 	names := []string{
 		LifecyclePolicyFile, "rules", "rules.lock", "rules.staging", "rules.lock.staging", "rules.staging.lock",
 		"conf/rules", "conf/rules.lock", "conf/rules.staging",
-		policyLockSuffix, policyStagingSuffix, "objstore", "objstore-archive", "objstore-archive-id",
+		".lock", ".staging", "objstore", "objstore-archive", "objstore-archive-id",
 	}
 	for _, locked := range names {
 		for _, saved := range names {
-			if lock := PolicyLockName(locked); SameKey(lock, PolicyStagingName(saved)) {
+			if lock := policyLockName(locked); SameKey(lock, PolicyStagingName(saved)) {
 				t.Errorf("the lock file of %q and the staging file of %q are both %q", locked, saved, lock)
 			}
 		}
-		if ValidateKey(PolicyLockName(locked)) == nil || ValidateKey(PolicyStagingName(locked)) == nil {
+		if ValidateKey(policyLockName(locked)) == nil || ValidateKey(PolicyStagingName(locked)) == nil {
 			t.Errorf("%q: an object key can name its lock or staging file", locked)
 		}
 	}
 
 	// The store's own files, in the directory of the default policy file.
 	own := []string{StoreLockName, TempFilePrefix + "objstore-archive.lock", TempFilePrefix + "objstore-archive-id"}
-	for _, name := range []string{PolicyLockName(LifecyclePolicyFile), PolicyStagingName(LifecyclePolicyFile)} {
+	for _, name := range []string{policyLockName(LifecyclePolicyFile), PolicyStagingName(LifecyclePolicyFile)} {
 		if slices.Contains(own, name) {
 			t.Errorf("the default policy file uses the store's file %q", name)
 		}
 	}
+}
+
+// TestPolicyFileContracts_NotExported: what a FileSystem of this module tells
+// the manager by further methods, and the name of the lock file, are no part of
+// the public API.
+func TestPolicyFileContracts_NotExported(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), entry.Name(), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch n := n.(type) {
+			case *ast.FuncDecl:
+				if n.Recv == nil && n.Name.Name == "PolicyLockName" {
+					t.Errorf("%s exports %s", entry.Name(), n.Name.Name)
+				}
+			case *ast.TypeSpec:
+				if n.Name.IsExported() && extendsFileSystem(n.Type) {
+					t.Errorf("%s exports %s, an extension of FileSystem", entry.Name(), n.Name.Name)
+				}
+			}
+			return true
+		})
+	}
+}
+
+// extendsFileSystem reports whether typ is an interface that embeds FileSystem.
+func extendsFileSystem(typ ast.Expr) bool {
+	contract, ok := typ.(*ast.InterfaceType)
+	return ok && slices.ContainsFunc(contract.Methods.List, func(f *ast.Field) bool {
+		name, ok := f.Type.(*ast.Ident)
+		return ok && len(f.Names) == 0 && name.Name == "FileSystem"
+	})
 }
 
 // TestPersistentLifecycleManager_ReaderWaitsForFailedSave: a save whose
@@ -181,8 +226,8 @@ func TestPersistentLifecycleManager_ReaderWaitsForFailedSave(t *testing.T) {
 		t.Errorf("GetPolicies() = %+v, %v, want only the policy before the failed save", got.policies, got.err)
 	}
 	for _, name := range locks.names {
-		if name != PolicyLockName("rules") {
-			t.Errorf("locked %q, want %q", name, PolicyLockName("rules"))
+		if name != policyLockName("rules") {
+			t.Errorf("locked %q, want %q", name, policyLockName("rules"))
 		}
 	}
 }

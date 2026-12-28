@@ -28,7 +28,8 @@ type fileSystem struct {
 	*storagefs.StorageFS
 }
 
-var _ common.InPlaceFileSystem = fileSystem{}
+// ReplacesInPlace makes the manager write its file in place.
+var _ interface{ ReplacesInPlace() bool } = fileSystem{}
 
 // New returns fs as the common.FileSystem that
 // common.NewPersistentLifecycleManager keeps its policy file on. It returns

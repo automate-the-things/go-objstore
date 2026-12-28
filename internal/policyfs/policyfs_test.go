@@ -25,7 +25,7 @@ import (
 )
 
 func TestNew_ForwardsReplacesInPlace(t *testing.T) {
-	fs, ok := policyfs.New(storagefs.New(memory.New())).(common.InPlaceFileSystem)
+	fs, ok := policyfs.New(storagefs.New(memory.New())).(interface{ ReplacesInPlace() bool })
 	if !ok || !fs.ReplacesInPlace() {
 		t.Fatal("the file system does not declare ReplacesInPlace")
 	}
