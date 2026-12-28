@@ -157,6 +157,85 @@ func TestCSharpImportedAbove(t *testing.T) {
 // one, the lines.
 // TestCSharpRequiredMembers checks that the guard refuses a member that a
 // caller of a constructor has to set from now on.
+// TestRustSerdeNames checks that the guard refuses a change of the names that
+// the types of the crate have in the serialized text.
+func TestRustSerdeNames(t *testing.T) {
+	const (
+		derive  = "#[derive(Serialize, Deserialize)]\n"
+		lower   = derive + "#[serde(rename_all = \"lowercase\")]\npub enum A { B }"
+		structs = derive + "pub struct A { pub b: u8 }"
+		renamed = derive + "pub struct A { #[serde(rename = \"c\")] pub b: u8 }"
+		private = derive + "pub struct A { b: u8 }"
+	)
+	for _, tc := range []struct {
+		name, old, changed string
+		// incompatible holds the line that the guard refuses. Empty means that
+		// the change is an addition.
+		incompatible string
+	}{
+		{"removed rule of an enum", lower, derive + "pub enum A { B }", `A.serde required-rename_all "lowercase"`},
+		{"added rule of an enum", derive + "pub enum A { B }", lower, `A.serde required-rename_all "lowercase"`},
+		{"other rule of an enum", lower, strings.Replace(lower, "lowercase", "UPPERCASE", 1), `A.serde required-rename_all "UPPERCASE"`},
+		{"removed name of a field", renamed, structs, `A.b.serde required-rename "c"`},
+		{"added name of a field", structs, renamed, `A.b.serde required-rename "c"`},
+		{
+			"added name for one direction", structs, derive + "pub struct A { #[serde(rename(serialize = \"c\"))] pub b: u8 }",
+			`A.b.serde required-rename (serialize = "c")`,
+		},
+		{"added name of a variant", derive + "pub enum A { B }", derive + "pub enum A { #[serde(rename = \"c\")] B }", `A.B.serde required-rename "c"`},
+		{
+			"added name of a field of a variant", derive + "pub enum A { B { c: u8 } }",
+			derive + "pub enum A { B { #[serde(rename = \"d\")] c: u8 } }", `A.B.serde required-rename c "d"`,
+		},
+		{"added skip", structs, derive + "pub struct A { #[serde(default, skip)] pub b: u8 }", "A.b.serde required-skip"},
+		{"added tag", derive + "pub enum A { B }", derive + "#[serde(tag = \"t\")]\npub enum A { B }", `A.serde required-tag "t"`},
+		{"removed default", derive + "pub struct A { #[serde(default)] pub b: u8 }", structs, "A.b.serde default"},
+		{"renamed private field", private, derive + "pub struct A { c: u8 }", "A.b serialized-field u8"},
+		{
+			"name of a private field", private, derive + "pub struct A { #[serde(rename = \"c\")] pub(crate) b: u8 }",
+			`A.b.serde required-rename "c"`,
+		},
+		{"added default", structs, derive + "pub struct A { #[serde(default)] pub b: u8 }", ""},
+		{"added alias", structs, derive + "pub struct A { #[serde(alias = \"c\")] pub b: u8 }", ""},
+		{"added type with names", "pub struct C;", "pub struct C;\n" + lower, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := func(text string) fstest.MapFS { return fstest.MapFS{"src/lib.rs": {Data: []byte(text + "\n")}} }
+			wantChange(t, "rust", source(tc.old), source(tc.changed), tc.incompatible)
+		})
+	}
+}
+
+// TestRustSerdeForms checks which attributes of serde the reader refuses,
+// because code decides the names, and which it reads.
+func TestRustSerdeForms(t *testing.T) {
+	const typ = "#[derive(serde::Serialize)]\npub struct A { pub b: u8 }\n"
+	for _, tc := range []struct {
+		name, source string
+		// refused holds the text of an error. Without it, lines has the API.
+		refused, lines string
+	}{
+		{"code for a field", "#[derive(Serialize)]\npub struct A { #[serde(with = \"m\")] pub b: u8 }\n", `with = "m"`, ""},
+		{"other type", "#[serde(into = \"B\")]\n" + typ, `into = "B"`, ""},
+		{"unknown argument", "#[serde(unknown)]\n" + typ, "unknown", ""},
+		{"name that is no text", "#[serde(rename = NAME)]\n" + typ, "rename = NAME", ""},
+		{"no arguments", "#[serde]\n" + typ, "a serde attribute", ""},
+		{"code for a type", "pub struct A;\nimpl serde::Serialize for A { }\n", "serde::Serialize", ""},
+		{"code to read a type", "pub struct A;\nimpl<'de> Deserialize<'de> for A { }\n", "Deserialize<'de>", ""},
+		{"code of a private type", "pub struct A;\nstruct B;\nimpl Serialize for B { }\n#[serde(into = \"B\")]\nstruct C;\n", "", "A struct"},
+		{
+			"several arguments", "#[serde(rename_all = \"lowercase\", crate = \"s\")]\n#[serde(deny_unknown_fields,)]\n" + typ, "",
+			"A derives serde::Serialize; A exhaustive; A struct; A.b required-field u8; A.serde required-deny_unknown_fields; A.serde required-rename_all \"lowercase\"",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantRead(t, fstest.MapFS{"src/lib.rs": {Data: []byte(tc.source)}}, "rust", tc.refused, tc.lines)
+		})
+	}
+}
+
 func TestCSharpRequiredMembers(t *testing.T) {
 	const constructor = "[System.Diagnostics.CodeAnalysis.SetsRequiredMembersAttribute] public A() { }"
 	for _, tc := range []struct {
