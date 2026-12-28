@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -530,5 +531,28 @@ func TestMetadataToProto_AllFields(t *testing.T) {
 
 	if protoMeta.Custom["key1"] != "value1" {
 		t.Error("Custom metadata value mismatch")
+	}
+}
+
+// TestDirectoryIsNotFound checks that a key that names only the directory of
+// nested keys is answered as absent.
+func TestDirectoryIsNotFound(t *testing.T) {
+	storage := storageWithoutMetadata(t)
+	if err := storage.Put("photos/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	srv, err := newTestServer(t, storage)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx := context.Background()
+
+	getErr := srv.Get(&objstorepb.GetRequest{Key: "photos"}, &mockGetStream{ctx: ctx})
+	if got := status.Code(getErr); got != codes.NotFound {
+		t.Errorf("Get: code %v (%v), want %v", got, getErr, codes.NotFound)
+	}
+	_, metadataErr := srv.GetMetadata(ctx, &objstorepb.GetMetadataRequest{Key: "photos"})
+	if got := status.Code(metadataErr); got != codes.NotFound {
+		t.Errorf("GetMetadata: code %v (%v), want %v", got, metadataErr, codes.NotFound)
 	}
 }

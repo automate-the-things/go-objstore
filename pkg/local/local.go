@@ -647,9 +647,10 @@ func (l *Local) Exists(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, err = root.Stat(rootName(key))
+	info, err := root.Stat(rootName(key))
 	if err == nil {
-		return true, nil
+		// A directory only holds nested keys: it is not an object itself.
+		return !info.IsDir(), nil
 	}
 	if os.IsNotExist(err) {
 		return false, nil
