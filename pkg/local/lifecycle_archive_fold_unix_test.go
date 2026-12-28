@@ -179,7 +179,7 @@ func TestArchive_KeyOfAFoldedName(t *testing.T) {
 		"entry of the user": {"archived_key_base64": "bG9ncy9h"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			for _, key := range []string{"logs/A", "logs/e\u0301", "logs/\u00c9", "logs/a. "} {
+			for _, key := range []string{"logs/A", "logs/e\u0301", "logs/\u00c9", "logs/a. ", "logs/plain"} {
 				l, files := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
 				destination := &foldedListing{Storage: files}
 				if err := l.PutWithMetadata(t.Context(), key, strings.NewReader(oldBody), &common.Metadata{Custom: maps.Clone(custom)}); err != nil {
