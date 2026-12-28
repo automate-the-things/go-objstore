@@ -176,6 +176,99 @@ func TestSharedPackGoneWhenRead(t *testing.T) {
 	fx.restored(t, id, a)
 }
 
+// TestExpiredPackGoneWhenRead has a pack go as the run reads it, after it was marked
+// for the grace period. The pack holds a chunk that the kept snapshot uses, with a
+// good copy in another pack, and the file b, which nothing uses. The run drops and
+// counts the entries of b, and no index names the pack. It reads no pack twice.
+func TestExpiredPackGoneWhenRead(t *testing.T) {
+	t.Parallel()
+	small, b := content(5, 2<<10), content(6, 1<<10)
+	for name, second := range map[string]bool{"only copy of b": false, "other copy of b beside a damaged chunk": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			a := map[string][]byte{"a": small}
+			fx := newFixture(t)
+			// Each backup stores its files while the one before it has written nothing.
+			var gone, other []seal.ID
+			fx.hook.on = "/packs/"
+			fx.hook.before = func() {
+				if second {
+					fx.hook.before = func() {
+						_, other = fx.stopped(t, "h3", map[string][]byte{"b": b, "c": content(7, 1<<10)})
+					}
+				}
+				_, gone = fx.stopped(t, "h2", map[string][]byte{"a": small, "b": b})
+			}
+			fx.stopped(t, "h1", a)
+			id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+			if second {
+				fx.damageLast(t, other[0], nil)
+			}
+			fx.markPacks(t, t0, gone)
+			live := fx.chunksOf(t, id)
+			unused := 0
+			for _, e := range fx.indexed(t, gone[0]) {
+				if !live[e.Chunk] {
+					unused++
+				}
+			}
+			if len(gone) != 1 || unused == 0 {
+				t.Fatalf("packs %v with %d unused chunks, want one with some", gone, unused)
+			}
+			fx.failGet(map[seal.ID]error{gone[0]: store.ErrNotFound})
+			get, reads := fx.st.fail, map[string]int{}
+			fx.st.fail = func(op, name string) error {
+				if op == "get" && strings.Contains(name, "/packs/") {
+					reads[name]++
+				}
+				return get(op, name)
+			}
+
+			rep := fx.run(t, Policy{Last: 1}, sweep)
+			if rep.Dropped != unused || !slices.Equal(rep.Missing, gone) || len(rep.Removed) != 0 {
+				t.Fatalf("%d dropped, missing %v, removed %v; want %d dropped, %v missing and none removed",
+					rep.Dropped, rep.Missing, rep.Removed, unused, gone)
+			}
+			if left := fx.indexed(t, gone[0]); len(left) != 0 {
+				t.Fatalf("%d index entries name the missing pack, want none", len(left))
+			}
+			if got, err := fx.r.Condemned(ctx); err != nil || !got[gone[0]] {
+				t.Fatalf("marked packs %v, %v; want %s", got, err, gone[0])
+			}
+			for name, n := range reads {
+				if n != 1 {
+					t.Fatalf("read %s %d times", name, n)
+				}
+			}
+			fx.restored(t, id, a)
+		})
+	}
+}
+
+// indexed returns the entries that the indexes have for pack id.
+func (fx *fixture) indexed(t *testing.T, id seal.ID) []repo.Entry {
+	t.Helper()
+	ctx := context.Background()
+	indexes, err := fx.r.ListIndexes(ctx)
+	if err != nil {
+		t.Fatalf("ListIndexes: %v", err)
+	}
+	var found []repo.Entry
+	for _, ix := range indexes {
+		entries, err := fx.r.ReadIndex(ctx, ix)
+		if err != nil {
+			t.Fatalf("ReadIndex: %v", err)
+		}
+		for _, e := range entries {
+			if e.Pack == id {
+				found = append(found, e)
+			}
+		}
+	}
+	return found
+}
+
 // TestGoneWhenReadThenStops has a run find one copy gone and then stop at a store
 // error: at the read of the other copy, or at the write of the index. The run
 // returns that error and marks the pack that is gone.
