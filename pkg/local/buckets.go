@@ -69,7 +69,7 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	if _, err := multipart.ParseExpiry(settings); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(root, 0750); err != nil {
+	if err := makeRootDir(root); err != nil {
 		return nil, err
 	}
 	dir, err := os.OpenRoot(root)
@@ -89,6 +89,104 @@ func NewBuckets(settings map[string]string) (*Buckets, error) {
 	return &Buckets{root: root, dir: dir, settings: child}, nil
 }
 
+// requireApart returns an error when the directory store of the path setting
+// and a bucket below bucketRoot would hold each other's files. The policies of
+// the store would then act on the objects of buckets, under the locks of the
+// store, which the writers of a bucket do not take. The real directories are
+// compared, so a link or a relative path hides nothing. Neither has to exist.
+func requireApart(store, bucketRoot string) error {
+	storeDir, err := realDir(store)
+	if err != nil {
+		return fmt.Errorf("resolving the path setting: %w", err)
+	}
+	rootDir, err := realDir(bucketRoot)
+	if err != nil {
+		return fmt.Errorf("resolving the %s setting: %w", settingBucketRoot, err)
+	}
+	if _, within := childToward(storeDir, rootDir); within {
+		return fmt.Errorf("%w: %s %q is the directory of the path setting %q or below it",
+			common.ErrInvalidArgument, settingBucketRoot, bucketRoot, store)
+	}
+	if child, within := childToward(rootDir, storeDir); within && isBucketDir(rootDir, child) {
+		return fmt.Errorf("%w: the path setting %q is in the bucket %q of %s %q",
+			common.ErrInvalidArgument, store, child, settingBucketRoot, bucketRoot)
+	}
+	return nil
+}
+
+// childToward reports whether dir is below top or is top itself, and returns
+// the name of the directory in top that leads to dir, empty when dir is top.
+func childToward(top, dir string) (child string, within bool) {
+	for {
+		if sameDir(top, dir) {
+			return child, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", false
+		}
+		child, dir = filepath.Base(dir), parent
+	}
+}
+
+// isBucketDir reports whether the directory child of the bucket root is one
+// that a bucket name leads to. A file system that ignores case finds a name with
+// upper-case letters under the lower-case name, which can be that of a bucket.
+func isBucketDir(root, child string) bool {
+	if common.ValidateBucketName(child) == nil {
+		return true
+	}
+	lower := strings.ToLower(child)
+	return common.ValidateBucketName(lower) == nil && sameDir(filepath.Join(root, lower), filepath.Join(root, child))
+}
+
+// sameDir reports whether two names are equal or lead to one directory.
+func sameDir(a, b string) bool {
+	if a == b {
+		return true
+	}
+	infoA, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	infoB, err := os.Stat(b)
+	return err == nil && os.SameFile(infoA, infoB)
+}
+
+// realDir returns the absolute name of dir without symbolic links. The part of
+// dir that does not exist yet is taken as it is.
+func realDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		// The working directory may be known by a name with links, and
+		// filepath.Abs would take a ".." after one as text.
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		if wd, err = filepath.EvalSymlinks(wd); err != nil {
+			return "", err
+		}
+		if filepath.VolumeName(dir) == "" && !os.IsPathSeparator(dir[0]) {
+			dir = wd + string(filepath.Separator) + dir
+		} else if dir, err = filepath.Abs(dir); err != nil {
+			return "", err
+		}
+	}
+	rest := ""
+	for {
+		real, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		// filepath.Split, unlike filepath.Dir, leaves a ".." in what stays.
+		parent, name := filepath.Split(strings.TrimRight(dir, string(filepath.Separator)))
+		if !errors.Is(err, fs.ErrNotExist) || parent == dir {
+			return "", err
+		}
+		dir, rest = parent, filepath.Join(name, rest)
+	}
+}
+
 func (b *Buckets) bucketPath(name string) string {
 	return filepath.Join(b.root, name)
 }
@@ -105,13 +203,20 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if err := dir.Mkdir(name, 0750); err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: %s", common.ErrBucketAlreadyExists, name)
-		}
+	made := false
+	err = changeParent(dir, ".", func() error {
+		err := dir.Mkdir(name, 0750)
+		made = err == nil
 		return err
+	})
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s", common.ErrBucketAlreadyExists, name)
 	}
-	return nil
+	if err != nil && made {
+		// The bucket may not survive a power failure, so there is none.
+		_ = dir.Remove(name)
+	}
+	return err
 }
 
 // DeleteBucket removes an empty bucket. A bucket that holds objects or
@@ -296,6 +401,10 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 	if err := requireDir(root, name); err != nil {
 		return nil, err
 	}
+	// The call that made the bucket may still be at work.
+	if err := syncDirsAbove(root, name); err != nil {
+		return nil, err
+	}
 
 	settings := make(map[string]string, len(b.settings)+1)
 	for k, v := range b.settings {
@@ -340,7 +449,7 @@ func (b *Buckets) openDir(create bool) (*os.Root, error) {
 		}
 	}
 	if create {
-		if err := os.MkdirAll(b.root, 0750); err != nil {
+		if err := makeRootDir(b.root); err != nil {
 			return nil, err
 		}
 	}

@@ -172,6 +172,9 @@ func New() common.Storage {
 //     an error, and so is a policy file that an older release left under the
 //     name itself while there is none below that directory. An object that a
 //     client stored under that name is only logged
+//   - bucketRoot: The directory whose subdirectories are the buckets (optional).
+//     It may not be the path or a directory below it, and the path may not be a
+//     bucket or a directory below one: such settings are an error
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -221,9 +224,16 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 		return common.ErrInvalidLifecycleManagerType
 	}
 
+	// Checked before anything is created, so a refused call leaves no directory.
+	if settings[settingBucketRoot] != "" {
+		if err := requireApart(path, settings[settingBucketRoot]); err != nil {
+			return err
+		}
+	}
+
 	if root == nil {
 		// Ensure directory exists
-		if err := os.MkdirAll(path, 0750); err != nil {
+		if err := makeRootDir(path); err != nil {
 			return err
 		}
 		root, err = os.OpenRoot(path)
@@ -258,6 +268,12 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 	if settings[settingBucketRoot] != "" {
 		buckets, err = NewBuckets(settings)
 		if err != nil {
+			return err
+		}
+		// Again now that both exist: only the file system knows whether two
+		// spellings of a name are one directory.
+		if err := requireApart(path, settings[settingBucketRoot]); err != nil {
+			_ = buckets.dir.Close()
 			return err
 		}
 		buckets.SetAtRestEncrypterFactory(l.atRestEncrypterFactory)
@@ -501,7 +517,7 @@ func (lfs *localFileSystem) Rename(src, dst string) error {
 	if err := lfs.root.Rename(rootName(src), name); err != nil {
 		return err
 	}
-	return syncRenamed(lfs.root, name)
+	return syncPublished(lfs.root, name)
 }
 
 // localFile wraps os.File to implement common.LifecycleFile
@@ -798,7 +814,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err := l.replaceMetadata(ctx, root, key, metadata); err != nil {
 		return err
 	}
-	return syncRenamed(root, rootName(key)+metadataSuffix)
+	return syncPublished(root, rootName(key)+metadataSuffix)
 }
 
 // replaceMetadata stages the sidecar of an existing object and renames it
@@ -1456,7 +1472,7 @@ func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, 
 	if err != nil {
 		return err
 	}
-	return syncRenamed(root, rootName(key), rootName(key)+metadataSuffix)
+	return syncPublished(root, rootName(key), rootName(key)+metadataSuffix)
 }
 
 // publishLocked is the part of publishStaged under the locks. The caller holds
@@ -1786,12 +1802,12 @@ func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io
 		_ = root.Remove(tmpName)
 		return err
 	}
-	return syncRenamed(root, name)
+	return syncPublished(root, name)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
 // directories until the returned function is called. A nil mu holds nothing.
-// Callers hold it only across a mkdir and the create that follows it, never
+// Callers hold it only across a mkdir, its flush and the create that follows, never
 // across a read of a caller-supplied io.Reader: a Delete queued behind the
 // read lock would otherwise block every later writer, and a reader that
 // itself waits on that Delete would deadlock.
@@ -1872,23 +1888,21 @@ func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool
 // sequence that a prune by another process interrupted.
 const pruneRetryAttempts = 100
 
-// mkdirAllPruneSafe is Root.MkdirAll that survives a prune removing the
+// mkdirAllPruneSafe is makeDirs that survives a prune removing the
 // directory, or one of its parents, while the path is being created. Within
 // a store the caller excludes pruneEmptyDirs with holdDirs; this retry covers
 // a prune by another process sharing the same root, which no in-process lock
 // can order. Each retry follows a prune that has already completed, and the
 // number of prunes is bounded by the deletes in flight, but the bound is not
-// a guarantee. EEXIST is retried too: MkdirAll reports it when the directory
-// it found was pruned again before its follow-up stat. A caller still has to
-// retry its own create step after this returns, since a prune can land
-// between the two.
+// a guarantee. A caller still has to retry its own create step after this
+// returns, since a prune can land between the two.
 func mkdirAllPruneSafe(root *os.Root, dir string) error {
 	if dir == "." || dir == "" {
 		return nil
 	}
 	for attempt := 1; ; attempt++ {
-		err := root.MkdirAll(dir, 0750)
-		if err == nil || !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
+		err := makeDirs(root, dir)
+		if err == nil || !errors.Is(err, fs.ErrNotExist) || attempt == pruneRetryAttempts {
 			return err
 		}
 	}
