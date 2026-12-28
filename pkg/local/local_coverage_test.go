@@ -660,50 +660,56 @@ func TestLocal_GetWithContext_OpenPermissionDenied(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// GetWithContext – file.Stat() error on the non-encrypt path
-// file.Stat() on an open fd very rarely fails on a real filesystem,
-// so this exercises the else-branch by ensuring Stat returns an error.
-// We satisfy the branch indirectly: if Stat fails the else-log is emitted.
-// Since we cannot portably make Stat fail on an open fd without mocking,
-// we cover the decrypt stat-error branch (line 342-344) using a real setup
-// where the file is deleted after open (Unix unlink-while-open).
+// GetWithContext – an opened file whose stat fails
 // ---------------------------------------------------------------------------
 
-func TestLocal_GetWithContext_StatFailsAfterDecrypt(t *testing.T) {
-	dir := t.TempDir()
-	s := newConfigured(t, dir)
+// TestLocal_GetWithContext_StatError checks that a failed stat of the opened
+// file ends the read with that error, before any decryption, and closes the
+// file.
+func TestLocal_GetWithContext_StatError(t *testing.T) {
+	statErr := errors.New("stat failed")
+	for _, tc := range []struct {
+		name    string
+		factory common.EncrypterFactory
+	}{
+		{name: "plain"},
+		{name: "encrypted", factory: &mockEncrypterFactory{
+			defaultKeyID: "k1",
+			encrypters: map[string]common.Encrypter{
+				"k1": &mockEncrypter{keyID: "k1", algorithm: "mock"},
+			},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newConfigured(t, t.TempDir())
+			if tc.factory != nil {
+				s.SetAtRestEncrypterFactory(tc.factory)
+			}
+			key := "stat/object.bin"
+			if err := s.Put(key, bytes.NewBufferString("content")); err != nil {
+				t.Fatal(err)
+			}
+			var opened *os.File
+			s.statFile = func(f *os.File) (os.FileInfo, error) {
+				opened = f
+				return nil, statErr
+			}
 
-	factory := &mockEncrypterFactory{
-		defaultKeyID: "k1",
-		encrypters: map[string]common.Encrypter{
-			"k1": &mockEncrypter{keyID: "k1", algorithm: "mock"},
-		},
-	}
-	s.SetAtRestEncrypterFactory(factory)
-
-	key := "del/stat-after.bin"
-	if err := s.PutWithMetadata(context.Background(), key,
-		bytes.NewBufferString("content"), nil); err != nil {
-		t.Fatal(err)
-	}
-
-	// Delete the file on disk after it was written but before the Get
-	// reads it. The file is opened via os.Open which returns a valid fd;
-	// after the unlink the fd remains valid but Stat on the path would
-	// not find the file. Actually file.Stat() on an open fd uses fstat()
-	// which still works on a deleted file — so this path is genuinely
-	// unreachable without OS-level tricks.
-	// We therefore accept that this specific else-log branch remains
-	// uncovered and document it here. The test still exercises the
-	// decrypt success path end-to-end.
-	rc, err := s.GetWithContext(context.Background(), key)
-	if err != nil {
-		t.Fatalf("GetWithContext: %v", err)
-	}
-	data, _ := io.ReadAll(rc)
-	_ = rc.Close()
-	if string(data) != "content" {
-		t.Fatalf("unexpected content %q", data)
+			rc, err := s.GetWithContext(context.Background(), key)
+			if rc != nil {
+				_ = rc.Close()
+				t.Error("a read whose stat failed returned a reader")
+			}
+			if !errors.Is(err, statErr) {
+				t.Fatalf("error = %v, want %v", err, statErr)
+			}
+			if errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("a failed stat is reported as a missing object: %v", err)
+			}
+			if _, err := opened.Stat(); !errors.Is(err, os.ErrClosed) {
+				t.Errorf("the file is still open: stat error = %v", err)
+			}
+		})
 	}
 }
 
