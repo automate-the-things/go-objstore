@@ -186,10 +186,11 @@ func (k known) missing() bool {
 //
 // When the store is a PolicyLister, a run, also a dry run, first fails with
 // ErrServerPolicy if a server policy deletes or archives objects of the
-// repository. A run, also a dry run, fails with ErrNoGoodCopy when the store
-// holds no pack of a chunk that a kept snapshot uses. A run also fails so, before
-// it writes an index or removes anything, when the packs it reads show that no
-// copy of such a chunk is left: a pack is missing, or the chunk does not open.
+// repository. A dry run fails with ErrNoGoodCopy when the store answers that it
+// holds no pack of a chunk that a kept snapshot uses. Any other run then reads these
+// packs, and uses one that a read finds. It fails with ErrNoGoodCopy, before it
+// writes an index or removes anything, when the packs it reads show that no copy of
+// such a chunk is left: a pack is missing, or the chunk does not open.
 func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, newError("start", "", ErrCanceled, err)
@@ -380,7 +381,9 @@ func (ru *run) readMarks() error {
 //
 // The last step checks the entries that the indexes have after the run, not those
 // that the plan leaves out: settle fails when a chunk of a kept snapshot has no copy
-// among them.
+// among them. Before that it reads the packs of the chunk that it has not read, and a
+// pack that such a read finds is a change like any other. A dry run fails without
+// these reads.
 func (ru *run) settle() (*plan, error) {
 	for {
 		// A failed check says nothing about the packs, so the run writes no mark for
@@ -390,7 +393,10 @@ func (ru *run) settle() (*plan, error) {
 			return nil, err
 		}
 		if len(lost) > 0 {
-			return nil, ru.noGoodCopy(lost)
+			if err := ru.noGoodCopy(lost); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		ru.changed = false
 		pl, lost, err := ru.plan()
@@ -406,7 +412,9 @@ func (ru *run) settle() (*plan, error) {
 		case ru.changed:
 			continue
 		case len(lost) > 0:
-			return nil, ru.noGoodCopy(lost)
+			if err := ru.noGoodCopy(lost); err != nil {
+				return nil, err
+			}
 		default:
 			return pl, nil
 		}
@@ -464,15 +472,23 @@ func (ru *run) unreadable(e repo.Entry) bool {
 }
 
 // noGoodCopy returns the error of a run that stops because the store holds no
-// good copy of a chunk whose copies are at entries. The missing packs get their
-// mark first, so that the next backup stores their chunks again. When the mark fails
-// too, the error it returns holds both. A dry run marks nothing.
+// good copy of a chunk whose copies are at entries. It first reads the packs of
+// entries and the missing ones. It returns nil when such a read changes what the run
+// takes a pack for, because the plan can then use that pack. Otherwise the missing
+// packs get their mark, so that the next backup stores their chunks again. When a read
+// or the mark fails too, the error it returns holds both. A dry run reads and marks
+// nothing.
 func (ru *run) noGoodCopy(entries []repo.Entry) error {
 	err := newError("check copies", ru.packNames(entries), ErrNoGoodCopy, nil)
 	if ru.opts.DryRun {
 		return err
 	}
-	if markErr := ru.markMissing(); markErr != nil {
+	ru.changed = false
+	readErr := ru.readMissing(entries)
+	if ru.changed {
+		return nil
+	}
+	if markErr := errors.Join(readErr, ru.markDenied()); markErr != nil {
 		return errors.Join(err, markErr)
 	}
 	return err
@@ -913,21 +929,38 @@ func (ru *run) stopped(err error) error {
 // that stops before it writes its mark: those that it takes as missing, and every other
 // pack that a read of the run did not find, also when no kept snapshot uses it. A
 // pack that cannot be read keeps no other from its mark, and its error is returned
-// after that, with the error of the mark if that fails too. Without a mark the next
-// backup would try to reuse such a pack and fail, although the source still has its
-// chunks, and the grace period of a pack that nothing uses would never start. The
-// mark takes nothing away: the indexes stay, so a pack that a running backup has
-// just written stays in use. A pack that an earlier mark names keeps that one.
+// after that, with the error of the mark if that fails too.
 func (ru *run) markMissing() error {
-	var readErr error
+	return errors.Join(ru.readMissing(nil), ru.markDenied())
+}
+
+// readMissing reads the packs of entries, and the missing packs that no earlier mark
+// names. It goes on after a read that fails, and returns the first such error.
+func (ru *run) readMissing(entries []repo.Entry) error {
+	var ids []seal.ID
+	for _, e := range entries {
+		ids = append(ids, e.Pack)
+	}
 	for _, id := range ru.missingPacks() {
-		if _, ok := ru.since[id]; ok {
-			continue
+		if _, ok := ru.since[id]; !ok && !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
+	}
+	var readErr error
+	for _, id := range ids {
 		if _, err := ru.check(id); err != nil && readErr == nil {
 			readErr = err
 		}
 	}
+	return readErr
+}
+
+// markDenied marks the packs that a read of the run did not find. Without a mark the
+// next backup would try to reuse such a pack and fail, although the source still has
+// its chunks, and the grace period of a pack that nothing uses would never start. The
+// mark takes nothing away: the indexes stay, so a pack that a running backup has
+// just written stays in use. A pack that an earlier mark names keeps that one.
+func (ru *run) markDenied() error {
 	missing := make(map[seal.ID]bool)
 	for id := range ru.checked {
 		if _, ok := ru.since[id]; ru.packs[id].denied && !ok {
@@ -935,12 +968,10 @@ func (ru *run) markMissing() error {
 		}
 	}
 	if len(missing) == 0 {
-		return readErr
+		return nil
 	}
-	if _, err := ru.writeMark(missing); err != nil {
-		return errors.Join(readErr, err)
-	}
-	return readErr
+	_, err := ru.writeMark(missing)
+	return err
 }
 
 // remove deletes each object of kind k. An object already gone counts as
