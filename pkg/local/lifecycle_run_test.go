@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -281,6 +282,58 @@ func TestLocal_RunLifecycle_PersistentPolicySurvivesRestart(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, keep)); err != nil {
 		t.Fatalf("expected %s kept (outside the policy prefix), got err=%v", keep, err)
+	}
+}
+
+// TestLifecycle_ReconfiguredWhileAWriterHasTheKey: a pass that waits for the key
+// of an object ends when the store gets a new configuration, also while a writer
+// still has the key. The object stays.
+func TestLifecycle_ReconfiguredWhileAWriterHasTheKey(t *testing.T) {
+	const key = "logs/old.txt"
+	dir := t.TempDir()
+	judged := make(chan struct{}, 1)
+	l := new(Local)
+	l.afterJudge = func(string) {
+		select {
+		case judged <- struct{}{}:
+		default:
+		}
+	}
+	if err := l.Configure(map[string]string{"path": dir, "runLifecycle": "true", "lifecycleInterval": "20ms"}, noCreds); err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if err := l.Put(key, bytes.NewBufferString("old")); err != nil {
+		t.Fatal(err)
+	}
+	ageObject(t, l, dir, key, time.Now().Add(-48*time.Hour))
+	release := sync.OnceFunc(l.keyMu.lock(key))
+	defer release()
+	if err := l.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Hour, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-judged:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no pass judged the object")
+	}
+
+	other := t.TempDir()
+	configured := make(chan error, 1)
+	go func() { configured <- l.Configure(map[string]string{"path": other}, noCreds) }()
+	var err error
+	select {
+	case err = <-configured:
+	case <-time.After(5 * time.Second):
+		t.Error("Configure waits for the writer that has the key")
+		release()
+		err = <-configured
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, key)); err != nil {
+		t.Errorf("the object is gone after a pass that was stopped: %v", err)
 	}
 }
 
