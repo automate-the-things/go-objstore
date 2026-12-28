@@ -38,9 +38,16 @@ type dirFlushes struct {
 	before func(name string) error
 }
 
-// recordDirFlushes puts a recorder in the place of syncNewDir for the test.
+// recordDirFlushes puts a recorder in the place of syncNewDir for the test, in
+// which a directory counts as durable from its first flush on.
 func recordDirFlushes(t *testing.T) *dirFlushes {
 	t.Helper()
+	if id, err := identifyDir(osTree{}, t.TempDir()); err != nil || id.born == 0 {
+		t.Skipf("the file system tells no time of birth (%v), so every put flushes", err)
+	}
+	step := dirClockStep
+	dirClockStep = 0
+	t.Cleanup(func() { dirClockStep = step })
 	r := new(dirFlushes)
 	flush := syncNewDir
 	syncNewDir = func(tree dirTree, name string) error {
@@ -223,11 +230,8 @@ func TestArchive_FailedDirectoryFlushKeepsTheSource(t *testing.T) {
 // TestConfigure_FlushesTheParentsOfNewDirectories: the directory of a store and
 // that of the buckets are durable too.
 func TestConfigure_FlushesTheParentsOfNewDirectories(t *testing.T) {
-	base, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	r := recordDirFlushes(t)
+	base := durableTempDir(t, r)
 	settings := map[string]string{"path": filepath.Join(base, "data", "store"), settingBucketRoot: filepath.Join(base, "buckets")}
 	r.next(failFlush)
 	l := new(Local)
@@ -240,7 +244,7 @@ func TestConfigure_FlushesTheParentsOfNewDirectories(t *testing.T) {
 	if err := l.Configure(settings, noCreds); err != nil {
 		t.Fatal(err)
 	}
-	wantFlushes(t, r, "Configure after a failed flush", filepath.Join(base, "data"), base, base)
+	wantFlushes(t, r, "Configure after a failed flush", base, filepath.Join(base, "data"), base)
 	if err := l.Configure(settings, noCreds); err != nil {
 		t.Fatal(err)
 	}
