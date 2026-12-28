@@ -189,6 +189,10 @@ func TestValidateKey_ReservedNames(t *testing.T) {
 		// Policy files at the top level.
 		common.LifecyclePolicyFile,
 		common.ReplicationPolicyFile,
+		common.LifecyclePolicyFile + "/",
+		// The store's lock file at the top level.
+		common.StoreLockName,
+		"./" + common.StoreLockName,
 		// ./ prefixed.
 		"./" + common.LifecyclePolicyFile,
 		"././" + common.ReplicationPolicyFile,
@@ -226,6 +230,11 @@ func TestValidateKey_ReservedNames(t *testing.T) {
 		"a/x.tmp-1",
 		"a/" + common.LifecyclePolicyFile,
 		"a/" + common.ReplicationPolicyFile,
+		"a/" + common.LifecyclePolicyFile + "/x",
+		common.LifecyclePolicyFile + ".bak/x",
+		// The name of the lock file does not take this key from users.
+		".objstore.lock",
+		".objstore.lock/obj",
 	}
 	for _, key := range allowed {
 		t.Run(key, func(t *testing.T) {

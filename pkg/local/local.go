@@ -16,18 +16,24 @@ package local
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -39,23 +45,64 @@ const metadataSuffix = common.MetadataSuffix
 // Local is a storage backend that stores files on the local disk.
 type Local struct {
 	path                   string
-	policyFile             string // a non-default lifecyclePolicyFile, refused as a key
 	lifecycleManager       common.LifecycleManager
+	policyFile             string // of a persistent lifecycleManager, as common.PolicyFileName gives it; or empty
 	replicationManager     common.ReplicationManager
 	atRestEncrypterFactory common.EncrypterFactory
 	changeLog              ChangeLog
 	logger                 adapters.Logger
 	auditLog               auditlog.AuditLogger
 	lifecycleCancel        context.CancelFunc // stops the background lifecycle goroutine
-	multipartExpiry        time.Duration      // age after which an upload in progress is treated as aborted
-	now                    func() time.Time   // time source for upload expiry; nil means time.Now
-	buckets                *Buckets           // set when the bucketRoot setting is present
+	lifecycleDone          chan struct{}      // closed when that goroutine has ended
+	lifecycleInterval      time.Duration      // time between scheduled lifecycle passes
+
+	// lifecyclePassHook, when set, is called after each scheduled
+	// lifecycle pass completes. It lets tests observe a pass instead of
+	// sleeping for one.
+	lifecyclePassHook atomic.Pointer[func()]
+	// walkVisits and metadataReads count the entries the object walk
+	// visits and the metadata objectMetadata reads, so tests can bound the
+	// cost of paging through a listing.
+	walkVisits      atomic.Int64
+	metadataReads   atomic.Int64
+	multipartExpiry time.Duration    // age after which an upload in progress is treated as aborted
+	now             func() time.Time // time source for upload expiry; nil means time.Now
+	buckets         *Buckets         // set when the bucketRoot setting is present
 
 	// pruneMu orders directory pruning against writers. A writer holds the
 	// read side from the moment it creates a parent directory until its
 	// temporary file exists in it; pruneEmptyDirs holds the write side while
 	// it removes directories. Writers never block one another.
 	pruneMu sync.RWMutex
+
+	// keyMu holds a lock per object key. A write holds its key's lock while
+	// it renames the staged object and its metadata into place; lifecycle
+	// expiry holds it while it re-reads an object's age and deletes it, so
+	// it never deletes a replacement it did not judge. The store lock (see
+	// lockStore) does the same between processes. store_lock.go gives the
+	// order of all the locks.
+	keyMu keyLocks
+
+	// Hooks for tests; nil otherwise. afterStage runs when a write has
+	// staged its files and holds no store lock yet. afterDataRename runs
+	// between the two renames of a write, with its locks held. afterJudge runs when
+	// lifecycle expiry has judged an object expired and holds no lock yet.
+	// underStoreLock runs in lifecycle expiry with the exclusive store lock
+	// held, before the object's age is read again. afterArchiveOpen runs when
+	// an archive has opened the revision it copies and holds the archive lock
+	// alone. betweenArchiveReads runs when a direct archive has opened the data
+	// file and has not read the sidecar yet.
+	afterStage          func(key string)
+	afterDataRename     func(key string)
+	afterJudge          func(key string)
+	underStoreLock      func(key string)
+	afterArchiveOpen    func(key string)
+	betweenArchiveReads func(key string)
+	// unlinkData, when set, removes the data file of an object in the place of
+	// root.Remove, so a test can make that fail.
+	unlinkData func(root *os.Root, name string) error
+	// flushRenamed, when set, takes the place of syncRenamed in publishBoth.
+	flushRenamed func(dir *os.Root, names ...string) error
 
 	// root is the configured directory opened as an os.Root. Every open,
 	// create, rename and remove goes through it, so a symlink planted below
@@ -119,9 +166,20 @@ func New() common.Storage {
 // settings is an error.
 // Settings:
 //   - path: The directory path for local storage (required)
-//   - runLifecycle: "true" to run lifecycle processing in background (optional)
+//   - runLifecycle: "true" to run lifecycle processing in background with
+//     whichever manager is configured, memory or persistent (optional)
+//   - lifecycleInterval: Go duration between scheduled lifecycle passes
+//     (optional, default "1h"; zero, negative or unparsable is refused)
 //   - lifecycleManagerType: "memory" (default) or "persistent" (optional)
-//   - lifecyclePolicyFile: Path to policy file when using persistent manager (optional, default: ".lifecycle-policies.json")
+//   - lifecyclePolicyFile: Name of the policy file when using persistent manager
+//     (optional, default: ".lifecycle-policies.json"); any other name is a file
+//     below ".tmp-lifecycle". A name common.PolicyFileName refuses is
+//     an error, and so is a policy file that an older release left under the
+//     name itself while there is none below that directory. An object that a
+//     client stored under that name is only logged
+//   - bucketRoot: The directory whose subdirectories are the buckets (optional).
+//     It may not be the path or a directory below it, and the path may not be a
+//     bucket or a directory below one: such settings are an error
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -133,44 +191,110 @@ func (l *Local) Configure(settings map[string]string, _ common.Credentials) erro
 // configure is Configure with an optional root already opened on the path,
 // which a bucket store gets from its bucket root so that a symlinked bucket
 // directory cannot lead it outside. With a nil root the path is created and
-// opened here.
-func (l *Local) configure(settings map[string]string, root *os.Root) error {
+// opened here. After an error a root the caller gave is still the caller's to
+// close.
+func (l *Local) configure(settings map[string]string, root *os.Root) (err error) {
+	// Everything that can be refused is checked and built first, in local
+	// variables: a call that returns an error leaves the store as it was, with
+	// its lifecycle worker still on the directory and the policies it had.
 	if err := common.RejectCredentialSettings(settings); err != nil {
 		return err
 	}
-	l.path = settings["path"]
-	if l.path == "" {
+	path := settings["path"]
+	if path == "" {
 		return common.ErrPathNotSet
 	}
-
 	expiry, err := multipart.ParseExpiry(settings)
 	if err != nil {
 		return err
 	}
-	l.multipartExpiry = expiry
+	interval, err := parseLifecycleInterval(settings)
+	if err != nil {
+		return err
+	}
+
+	// Every instance refuses the policy file's name as a key. A setting that
+	// has no such name is refused before anything is opened.
+	var policyFile string
+	persistent := false
+	switch settings["lifecycleManagerType"] {
+	case "", "memory": // the default is in memory, for backwards compatibility
+	case "persistent":
+		persistent = true
+		policyFile, err = common.PolicyFileName(settings["lifecyclePolicyFile"])
+		if err != nil {
+			return err
+		}
+	default:
+		return common.ErrInvalidLifecycleManagerType
+	}
+
+	// Checked before anything is created, so a refused call leaves no directory.
+	if settings[settingBucketRoot] != "" {
+		if err := requireApart(path, settings[settingBucketRoot]); err != nil {
+			return err
+		}
+	}
 
 	if root == nil {
 		// Ensure directory exists
-		if err := os.MkdirAll(l.path, 0750); err != nil {
+		if err := makeRootDir(path); err != nil {
 			return err
 		}
-		root, err = os.OpenRoot(l.path)
+		root, err = os.OpenRoot(path)
 		if err != nil {
 			return err
 		}
+		opened := root
+		defer func() {
+			if err != nil {
+				_ = opened.Close()
+			}
+		}()
 	}
-	l.setRoot(root)
 
-	l.buckets = nil
-	if settings[settingBucketRoot] != "" {
-		buckets, err := NewBuckets(settings)
+	var manager common.LifecycleManager
+	if persistent {
+		if err := l.requirePolicyFileMoved(root, policyFile, settings["lifecyclePolicyFile"]); err != nil {
+			return err
+		}
+		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
+		manager, err = common.NewPersistentLifecycleManager(fs, policyFile)
 		if err != nil {
+			return err
+		}
+	} else {
+		memManager := NewLifecycleManager()
+		memManager.interval = interval
+		manager = memManager
+	}
+
+	var buckets *Buckets
+	if settings[settingBucketRoot] != "" {
+		buckets, err = NewBuckets(settings)
+		if err != nil {
+			return err
+		}
+		// Again now that both exist: only the file system knows whether two
+		// spellings of a name are one directory.
+		if err := requireApart(path, settings[settingBucketRoot]); err != nil {
+			_ = buckets.dir.Close()
 			return err
 		}
 		buckets.SetAtRestEncrypterFactory(l.atRestEncrypterFactory)
-		l.buckets = buckets
 	}
 
+	// Nothing fails from here on. The old worker ends before the new state is
+	// in place, so no pass sees the new directory with the old policies.
+	l.stopLifecycle()
+
+	l.path = path
+	l.setRoot(root)
+	l.multipartExpiry = expiry
+	l.buckets = buckets
+	l.lifecycleManager = manager
+	l.policyFile = policyFile
+	l.lifecycleInterval = interval
 	// Initialize logger and audit log with no-op defaults if not set
 	if l.logger == nil {
 		l.logger = adapters.NewNoOpLogger()
@@ -179,50 +303,107 @@ func (l *Local) configure(settings map[string]string, root *os.Root) error {
 		l.auditLog = auditlog.NewNoOpAuditLogger()
 	}
 
-	// Configure lifecycle manager type
-	managerType := settings["lifecycleManagerType"]
-	if managerType == "" {
-		managerType = "memory" // Default to in-memory for backwards compatibility
-	}
-
-	l.policyFile = ""
-	switch managerType {
-	case "memory":
-		// Use in-memory lifecycle manager (default)
-		l.lifecycleManager = NewLifecycleManager()
-	case "persistent":
-		// Use persistent lifecycle manager with storagefs
-		policyFile := settings["lifecyclePolicyFile"]
-		if policyFile == "" {
-			policyFile = common.LifecyclePolicyFile
-		}
-		if !common.SameKey(policyFile, common.LifecyclePolicyFile) {
-			// The default name is refused by ValidateKey; a custom one
-			// is refused by this store's validateKey.
-			l.policyFile = policyFile
-		}
-
-		fs := &localFileSystem{root: root, pruneMu: &l.pruneMu}
-		persistentManager, err := common.NewPersistentLifecycleManager(fs, policyFile)
-		if err != nil {
-			return err
-		}
-		l.lifecycleManager = persistentManager
-	default:
-		return common.ErrInvalidLifecycleManagerType
-	}
-
-	// Start background lifecycle processing if requested
+	// Start background lifecycle processing if requested. The scheduled
+	// pass reads the policies of whichever manager was built above.
 	if settings["runLifecycle"] == "true" {
-		// Only in-memory manager supports Run method
-		if memManager, ok := l.lifecycleManager.(*LifecycleManager); ok {
-			ctx, cancel := context.WithCancel(context.Background())
-			l.lifecycleCancel = cancel
-			go memManager.Run(ctx, l)
-		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		l.lifecycleCancel, l.lifecycleDone = cancel, done
+		go func() {
+			defer close(done)
+			l.runLifecycle(ctx, interval)
+		}()
 	}
 
 	return nil
+}
+
+// stopLifecycle cancels the scheduled lifecycle passes and waits until the one
+// under way, if any, has ended.
+func (l *Local) stopLifecycle() {
+	if l.lifecycleCancel == nil {
+		return
+	}
+	l.lifecycleCancel()
+	<-l.lifecycleDone
+	l.lifecycleCancel, l.lifecycleDone = nil, nil
+}
+
+// errFormerPolicyFileIsObject is logged when an object has the name that
+// former releases used for the lifecycle policy file.
+var errFormerPolicyFileIsObject = errors.New("the file with the former policy file name is an object and is not read")
+
+// requirePolicyFileMoved returns an error when the lifecycle policy file
+// policyFile does not exist but there is a file under the name that releases
+// without the directory ".tmp-lifecycle" used for it. Such a file is not read: an
+// instance with other settings may have let a client write it. It is not
+// passed over in silence either, because the store would then run without the
+// policies the operator expects.
+//
+// A file with a metadata sidecar is an object: this store writes one beside
+// every object, and never wrote one beside a policy file. A client may store
+// such an object at any time, so it is logged and does not stop the store.
+//
+// setting is the name as configured. Where a backslash does not separate
+// directories, former releases took it as part of the file name, so a setting
+// with one has a second former name.
+func (l *Local) requirePolicyFileMoved(root *os.Root, policyFile, setting string) error {
+	var formerNames []string
+	// common.PolicyFileName puts a custom name below one directory. The
+	// default name has none and did not change.
+	if _, former, ok := strings.Cut(policyFile, "/"); ok {
+		formerNames = append(formerNames, former)
+	}
+	if filepath.Separator != '\\' && strings.Contains(setting, `\`) {
+		formerNames = append(formerNames, rootName(setting))
+	}
+	if len(formerNames) == 0 {
+		return nil
+	}
+	if exists, err := fileExists(root, policyFile); err != nil || exists {
+		return err
+	}
+	for _, former := range formerNames {
+		if err := l.refuseFormerPolicyFile(root, policyFile, former); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// refuseFormerPolicyFile returns an error when a file that is not an object
+// has the former name of the lifecycle policy file policyFile, and logs a
+// warning when an object has it.
+func (l *Local) refuseFormerPolicyFile(root *os.Root, policyFile, former string) error {
+	exists, err := fileExists(root, former)
+	if err != nil || !exists {
+		return err
+	}
+	isObject, err := fileExists(root, former+metadataSuffix)
+	if err != nil {
+		return err
+	}
+	if isObject {
+		l.logLifecycle(slog.LevelWarn, "lifecycle: no policy file yet, and an object has its former name",
+			fmt.Errorf("%w: the lifecycle policy file is %q now, and %q has metadata, so a client stored it",
+				errFormerPolicyFileIsObject, policyFile, former))
+		return nil
+	}
+	return fmt.Errorf("%w: the lifecycle policy file is %q now, but only %q exists: check that no client wrote it and move it there",
+		common.ErrInvalidArgument, policyFile, former)
+}
+
+// fileExists reports whether name, slash-separated and below root, is
+// something other than a directory. A symlink counts and is not followed.
+func fileExists(root *os.Root, name string) (bool, error) {
+	info, err := root.Lstat(filepath.FromSlash(name))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("looking for the lifecycle policy file: %w", err)
+	}
+	return !info.IsDir(), nil
 }
 
 // SetAtRestEncrypterFactory sets the encryption factory for at-rest encryption.
@@ -248,12 +429,20 @@ type localFileSystem struct {
 }
 
 func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (common.LifecycleFile, error) {
+	file, err := lfs.openFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	return &localFile{File: file}, nil
+}
+
+func (lfs *localFileSystem) openFile(name string, flag int, perm os.FileMode) (*os.File, error) {
 	name = rootName(name)
 	// Ensure parent directory exists
 	var file *os.File
 	for attempt := 1; ; attempt++ {
 		release := holdDirs(lfs.pruneMu)
-		if err := mkdirAllPruneSafe(lfs.root, filepath.Dir(name)); err != nil {
+		if err := lfs.makePolicyFileDir(filepath.Dir(name)); err != nil {
 			release()
 			return nil, err
 		}
@@ -267,15 +456,74 @@ func (lfs *localFileSystem) OpenFile(name string, flag int, perm os.FileMode) (c
 			return nil, err
 		}
 	}
-	return &localFile{File: file}, nil
+	return file, nil
 }
 
 func (lfs *localFileSystem) Remove(name string) error {
 	return lfs.root.Remove(rootName(name))
 }
 
+// ReservesStagingNames reports that the store refuses object keys under the
+// reserved temp prefix, so the policy file can be staged there.
+func (lfs *localFileSystem) ReservesStagingNames() bool { return true }
+
+// LockPolicyFile takes the advisory lock two processes on the same directory
+// share while they change the policy file. The deletion of a bucket removes the
+// lock file, so a call that waited for one without a name takes the next one.
+func (lfs *localFileSystem) LockPolicyFile(name string) (func(), error) {
+	return lfs.lockPolicyFile(name, lockFile)
+}
+
+// LockPolicyFileContext is LockPolicyFile with a wait that ends with ctx, or
+// after storeLockWait. A lifecycle pass takes the lock with it, since the pass
+// may hold the store lock at that time.
+func (lfs *localFileSystem) LockPolicyFileContext(ctx context.Context, name string) (func(), error) {
+	deadline := time.Now().Add(storeLockWait)
+	return lfs.lockPolicyFile(name, func(file *os.File) error {
+		err := waitFileLock(ctx, file, true, deadline, errPolicyFileBusy)
+		switch {
+		case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+			return context.Cause(ctx)
+		case errors.Is(err, common.ErrNotSupported):
+			return nil // no such lock on this platform, as for lockFile
+		}
+		return err
+	})
+}
+
+// errPolicyFileBusy is the answer when another process keeps the lock.
+var errPolicyFileBusy = fmt.Errorf("%w: another process keeps the lifecycle policy file locked", common.ErrUnavailable)
+
+// lockPolicyFile opens the lock file and calls lock to lock it.
+func (lfs *localFileSystem) lockPolicyFile(name string, lock func(*os.File) error) (func(), error) {
+	for {
+		file, err := lfs.openFile(name, os.O_RDWR|os.O_CREATE, 0600)
+		if err != nil {
+			return nil, err
+		}
+		named := false
+		if err = lock(file); err == nil {
+			named, err = isNamedFile(lfs.root, rootName(name), file)
+		}
+		if err == nil && named {
+			// Closing the file releases the lock.
+			return func() { _ = file.Close() }, nil
+		}
+		_ = file.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
+// Rename replaces dst with src and flushes the rename, so the change survives a
+// crash. When only the sync fails, dst is already replaced.
 func (lfs *localFileSystem) Rename(src, dst string) error {
-	return lfs.root.Rename(rootName(src), rootName(dst))
+	name := rootName(dst)
+	if err := lfs.root.Rename(rootName(src), name); err != nil {
+		return err
+	}
+	return syncPublished(lfs.root, name)
 }
 
 // localFile wraps os.File to implement common.LifecycleFile
@@ -293,18 +541,30 @@ func (l *Local) PutWithContext(ctx context.Context, key string, data io.Reader) 
 	return l.PutWithMetadata(ctx, key, data, nil)
 }
 
-// validateKey checks if a key is safe to use (no path traversal attacks)
-func (l *Local) validateKey(key string) error {
+// validateName checks if a key is safe to use (no path traversal attacks) and
+// leaves the place of the policy files free. It looks at the spelling alone,
+// which is enough for a name that a walk found: a walk follows no link.
+func validateName(key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	if l.policyFile != "" && common.SameKey(key, l.policyFile) {
+	if belowPolicyFile(key) {
 		return &common.ValidationError{
-			Field:   "key",
-			Message: fmt.Sprintf("key %q is the store's lifecycle policy file", key),
+			Field:   fieldKey,
+			Message: fmt.Sprintf("key %q is below the name of a policy file", key),
 		}
 	}
 	return nil
+}
+
+// validateKey is validateName for a key that a caller gave. Such a key can lead
+// to a policy file through a link in the store, which its spelling does not
+// tell; see refusePolicyAlias.
+func (l *Local) validateKey(key string) error {
+	if err := validateName(key); err != nil {
+		return err
+	}
+	return l.refusePolicyAlias(key)
 }
 
 // PutWithMetadata stores an object with associated metadata.
@@ -319,6 +579,10 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	default:
 	}
 
+	origin, err := l.takeFromArchive(ctx, key, data)
+	if err != nil {
+		return err
+	}
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
@@ -347,12 +611,15 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		dataToWrite = encryptedData
 	}
 
+	// The object and then its sidecar are staged with no lock held, however
+	// long the reader takes, and published together.
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	dataTmp, err := stageFile(root, &l.pruneMu, name, 0644, true, func(w io.Writer) error {
 		n, werr := io.Copy(w, dataToWrite)
 		size = n
 		return werr
-	}); err != nil {
+	})
+	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
@@ -364,8 +631,9 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	metadata.Size = size
 	metadata.LastModified = time.Now()
 
-	// Get file info for ETag (using modification time as simple ETag)
-	info, err := root.Stat(name)
+	// Get file info for ETag (using modification time as simple ETag). The
+	// rename keeps the staged file's time.
+	info, err := root.Stat(dataTmp)
 	if err == nil {
 		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
 	}
@@ -380,8 +648,14 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		metadata.Custom["at_rest_encryption_key_id"] = encrypter.KeyID()
 	}
 
-	if err := l.saveMetadata(key, metadata); err != nil {
+	metaTmp, err := l.stageMetadata(key, metadata)
+	if err != nil {
+		_ = root.Remove(dataTmp)
 		log.Printf("[LOCAL] ✗ Failed to save metadata for '%s': %v", key, err)
+		return err
+	}
+	if err := l.publishStaged(ctx, root, key, dataTmp, metaTmp); err != nil {
+		log.Printf("[LOCAL] ✗ Failed to publish object '%s': %v", key, err)
 		return err
 	}
 
@@ -409,7 +683,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		})
 	}
 
-	return nil
+	return l.copyLanded(origin, key)
 }
 
 // Get retrieves an object from the backend.
@@ -433,9 +707,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	if err != nil {
 		return nil, err
 	}
-	name := rootName(key)
-	path := filepath.Join(l.path, name)
-	file, err := root.Open(name)
+	file, err := root.Open(rootName(key))
 	if err != nil {
 		// Don't log "not found" errors - these are expected during initialization
 		// and should be handled by the caller. Only return a wrapped error.
@@ -447,27 +719,67 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		return nil, err
 	}
 
+	reader, err := l.objectReader(ctx, key, file)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return reader, nil
+}
+
+// objectReader returns the content of key from its open data file, decrypted
+// when the store encrypts at rest. Closing the reader closes the file; after
+// an error the caller closes it.
+func (l *Local) objectReader(ctx context.Context, key string, file fs.File) (io.ReadCloser, error) {
 	// Get at-rest encrypter if factory is set
 	var encrypter common.Encrypter
 	if l.atRestEncrypterFactory != nil {
 		var err error
 		encrypter, err = l.atRestEncrypterFactory.GetEncrypter("")
 		if err != nil {
-			_ = file.Close()
 			return nil, fmt.Errorf("failed to get encrypter: %w", err)
 		}
 	}
+	return l.decryptedReader(ctx, key, file, encrypter)
+}
 
-	// Decrypt data if encrypter is available
+// revisionReader is objectReader for a file whose metadata is known: it decrypts
+// with the key the metadata records, not with the current one of the store. The
+// error wraps errAtRestKey when the store does not have that key, since the file
+// is not the content of the object then.
+func (l *Local) revisionReader(ctx context.Context, key string, file fs.File, metadata *common.Metadata) (io.ReadCloser, error) {
+	keyID, encrypted := metadata.Custom[atRestKeyID]
+	if _, named := metadata.Custom[atRestAlgorithm]; !encrypted && !named {
+		return l.objectReader(ctx, key, file)
+	}
+	if l.atRestEncrypterFactory == nil {
+		return nil, fmt.Errorf("%w: %s: key %q, and the store has no encryption at rest", errAtRestKey, key, keyID)
+	}
+	encrypter, err := l.atRestEncrypterFactory.GetEncrypter(keyID)
+	if err != nil {
+		// The cause is in the message only: a key store's
+		// common.ErrKeyNotFound says nothing about the object.
+		return nil, fmt.Errorf("%w: %s: key %q: %v", errAtRestKey, key, keyID, err)
+	}
+	if encrypter == nil || encrypter.KeyID() != keyID {
+		return nil, fmt.Errorf("%w: %s: key %q, and the store got another", errAtRestKey, key, keyID)
+	}
+	return l.decryptedReader(ctx, key, file, encrypter)
+}
+
+// decryptedReader returns the content of key from its open data file, decrypted
+// by encrypter unless that is nil.
+func (l *Local) decryptedReader(ctx context.Context, key string, file fs.File, encrypter common.Encrypter) (io.ReadCloser, error) {
+	path := filepath.Join(l.path, rootName(key))
+
 	if encrypter != nil {
 		decryptedData, err := encrypter.Decrypt(ctx, file)
 		if err != nil {
-			_ = file.Close()
 			return nil, fmt.Errorf("decryption failed: %w", err)
 		}
 		// Note: file will be closed when decryptedData is closed
 		// Get file size for logging
-		info, err := root.Stat(name)
+		info, err := file.Stat()
 		if err == nil {
 			sizeStr := formatBytes(info.Size())
 			log.Printf("[LOCAL] ✓ GET '%s' ← %s (%s, decrypted)", key, path, sizeStr)
@@ -516,29 +828,69 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	default:
 	}
 
-	// Verify object exists
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
 	}
-	info, err := root.Stat(rootName(key))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
-		}
+	if err := l.replaceMetadata(ctx, root, key, metadata); err != nil {
 		return err
 	}
-
-	// Update size and last modified from file
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
-	metadata.Size = info.Size()
-	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
-
-	return l.saveMetadata(key, metadata)
+	return syncPublished(root, rootName(key)+metadataSuffix)
 }
+
+// replaceMetadata stages the sidecar of an existing object and renames it
+// into place.
+//
+// It holds the key's lock from the existence check through the rename, as the
+// expiry pass does from its re-read through the delete: a refreshed
+// LastModified is published either before expiry judges the object (which then
+// keeps it) or after expiry has finished. The store lock gives the same
+// between processes.
+//
+// The size and the ETag in the sidecar are those of the data file. When another
+// process replaces that file before the sidecar is in place, the sidecar is
+// staged again for the new one.
+func (l *Local) replaceMetadata(ctx context.Context, root *os.Root, key string, metadata *common.Metadata) error {
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	for {
+		info, err := root.Stat(rootName(key))
+		if err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+			}
+			return err
+		}
+
+		// Update size and last modified from file
+		if metadata == nil {
+			metadata = &common.Metadata{}
+		}
+		metadata.Size = info.Size()
+		metadata.LastModified = time.Now()
+		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
+
+		metaTmp, err := l.stageMetadata(key, metadata)
+		if err != nil {
+			return err
+		}
+		if l.afterStage != nil {
+			l.afterStage(key)
+		}
+		err = l.publishLocked(ctx, root, key, "", metaTmp, info)
+		if !errors.Is(err, errDataReplaced) {
+			return err
+		}
+	}
+}
+
+// errDataReplaced reports a data file that is no longer the one a staged
+// sidecar describes.
+var errDataReplaced = errors.New("the data file was replaced")
 
 // Delete removes an object from the backend.
 func (l *Local) Delete(key string) error {
@@ -557,6 +909,134 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	default:
 	}
 
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	release, err := l.lockToPublish(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return l.deleteLocked(key)
+}
+
+// DeleteIfUnmodified deletes key only if its LastModified still equals
+// lastModified, checking and deleting under the key's lock and the exclusive
+// store lock, so a PUT or metadata update cannot land in between, from this
+// process or another. When a lifecycle pass calls it, the object goes only while
+// the policy the pass acts for is held; see heldPolicy and whileHeld. On a
+// platform without the store lock it deletes nothing and returns an error that
+// wraps common.ErrNotSupported. It implements common.ConditionalDeleter.
+func (l *Local) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if err := l.validateKey(key); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	release, err := lockStoreFile(l, ctx, true)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	if err := l.checkRevision(key, lastModified); err != nil {
+		return err
+	}
+	policy := lifecycle.AuthorizedBy(ctx)
+	if policy == nil {
+		return l.deleteLocked(key)
+	}
+	held, err := l.heldPolicy(ctx, policy)
+	if err != nil {
+		return err
+	}
+	return whileHeld(ctx, l.lifecycleManager, []lifecycle.Held{held}, func() error { return l.deleteLocked(key) })
+}
+
+// heldPolicy returns policy with a revision, for whileHeld to look at. A pass
+// over a wrapper that hides the revisions of the store names a policy without
+// one. It then stands for the equal policy the store holds now, and without such
+// a policy the answer is errPolicyChanged.
+func (l *Local) heldPolicy(ctx context.Context, policy *lifecycle.Held) (lifecycle.Held, error) {
+	if l.lifecycleManager == nil {
+		return lifecycle.Held{}, errPolicyChanged
+	}
+	if policy.Revision != "" {
+		return *policy, nil
+	}
+	policies, err := holderOf(l.lifecycleManager).Held(ctx)
+	if err != nil {
+		return lifecycle.Held{}, &policyReadError{err: err}
+	}
+	for i := range policies {
+		if lifecycle.SameRule(&policies[i].Policy, &policy.Policy) && !providerrule.Marked(&policies[i].Policy) {
+			return policies[i], nil
+		}
+	}
+	return lifecycle.Held{}, errPolicyChanged
+}
+
+// checkRevision returns nil when key still is the revision last modified at
+// lastModified, an error that wraps common.ErrKeyNotFound when it is gone, and
+// one that wraps common.ErrObjectChanged when it is another. While the marker of
+// an unfinished write is there the revision is unknown, which is a sidecarError.
+// The caller holds the key's lock and the exclusive store lock.
+func (l *Local) checkRevision(key string, lastModified time.Time) error {
+	root, err := l.fsRoot()
+	if err != nil {
+		return err
+	}
+	info, err := root.Stat(rootName(key))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+		}
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err := checkFinished(root, key); err != nil {
+		return err
+	}
+	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
+		return root.Stat(rootName(key))
+	})
+	if err != nil {
+		return err
+	}
+	if current == nil || !current.LastModified.Equal(lastModified) {
+		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+	}
+	return nil
+}
+
+// checkFinished returns a sidecarError while the marker of an unfinished write of
+// key is there: the sidecar can be that of other data then. The caller holds the
+// key's lock and, where it can be had, the exclusive store lock.
+func checkFinished(root *os.Root, key string) error {
+	_, err := root.Lstat(unfinishedName(rootName(key)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &sidecarError{err: errUnfinishedPublish}
+}
+
+// deleteLocked removes key, and then its metadata sidecar and the marker of an
+// unfinished write. When the data file cannot be removed, the other two stay
+// too. The caller holds the key's lock, and either the exclusive store lock or what lockToPublish takes.
+func (l *Local) deleteLocked(key string) error {
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
@@ -576,10 +1056,34 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 		return err
 	}
 
-	// Delete metadata file if it exists
-	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
+	// A lifecycle pass and a rollback come here too, so the directory is checked
+	// here and not with the key alone.
+	dir, err := l.openObjectDir(root, key)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		log.Printf("[LOCAL] ✗ DELETE '%s' failed: %v", key, err)
+		return err
+	}
+	base := filepath.Base(name)
 
-	err = root.Remove(name)
+	// The data file goes first. When that fails the object stays as it was, with
+	// its metadata: without the sidecar a later archive would replace a verified
+	// copy with one that lost the metadata.
+	unlink := (*os.Root).Remove
+	if l.unlinkData != nil {
+		unlink = l.unlinkData
+	}
+	err = unlink(dir, base)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		if serr := dir.Remove(base + metadataSuffix); serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+			log.Printf("[LOCAL] ✗ DELETE '%s': its metadata file was not removed: %v", key, serr)
+		}
+		// Without a data file there is no unfinished object either.
+		_ = dir.Remove(unfinishedName(base))
+	}
+	_ = dir.Close() // before the directory is pruned
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -707,6 +1211,13 @@ func (l *Local) ListWithContext(ctx context.Context, prefix string) ([]string, e
 }
 
 // ListWithOptions returns a paginated list of objects with full metadata.
+//
+// Every page reads the names in the directory it resumes in again and sorts
+// them. Paging through N objects that are all in one directory therefore reads
+// N names for each page, which grows with the square of N; larger pages, or
+// keys spread over directories, keep it low. Without a delimiter the metadata of
+// an object is read once, for the page that shows it; with one, every page reads
+// the whole listing.
 func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	if opts == nil {
 		opts = &common.ListOptions{}
@@ -742,7 +1253,24 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 		return nil, err
 	}
 
-	err = l.walkObjects(ctx, root, func(normalizedRel string, d fs.DirEntry) error {
+	maxResults := opts.MaxResults
+	if maxResults <= 0 {
+		maxResults = 1000 // Default max results
+	}
+
+	// Without a delimiter the walk resumes after the continuation key and
+	// stops as soon as the page is full, so a page does not read the
+	// directories or the metadata before it. With a delimiter,
+	// CommonPrefixes covers the whole listing, so the walk still sees every
+	// key and the page is sliced from it below.
+	paged := opts.Delimiter == ""
+	after := ""
+	if paged {
+		after = filepath.ToSlash(opts.ContinueFrom)
+	}
+	more := false
+
+	err = l.walkObjectsAfter(ctx, root, after, func(normalizedRel string, d fs.DirEntry) error {
 		normalizedPrefix := filepath.ToSlash(opts.Prefix)
 
 		// Check if this path matches the prefix
@@ -767,23 +1295,17 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 			}
 		}
 
-		// Load metadata
-		metadata, err := l.loadMetadata(normalizedRel)
+		if paged && len(allObjects) == maxResults {
+			more = true
+			return fs.SkipAll
+		}
+
+		metadata, err := l.listedMetadata(normalizedRel, d.Info)
 		if err != nil {
-			// Create basic metadata if not found. The entry may have been
-			// removed since the directory was read; treat that as absent.
-			info, ierr := d.Info()
-			if ierr != nil {
-				if errors.Is(ierr, fs.ErrNotExist) {
-					return nil
-				}
-				return ierr
-			}
-			metadata = &common.Metadata{
-				Size:         info.Size(),
-				LastModified: info.ModTime(),
-				ETag:         fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size()),
-			}
+			return err
+		}
+		if metadata == nil {
+			return nil
 		}
 
 		objInfo := &common.ObjectInfo{
@@ -799,34 +1321,36 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 		return nil, err
 	}
 
-	// Handle pagination
-	startIdx := 0
-	if opts.ContinueFrom != "" {
-		// Find the starting index based on continuation token
-		for i, obj := range allObjects {
-			if obj.Key == opts.ContinueFrom {
-				startIdx = i + 1
-				break
+	if paged {
+		result.Objects = allObjects
+		if more {
+			result.Truncated = true
+			result.NextToken = allObjects[len(allObjects)-1].Key
+		}
+	} else {
+		startIdx := 0
+		if opts.ContinueFrom != "" {
+			// Find the starting index based on continuation token
+			for i, obj := range allObjects {
+				if obj.Key == opts.ContinueFrom {
+					startIdx = i + 1
+					break
+				}
 			}
 		}
-	}
 
-	maxResults := opts.MaxResults
-	if maxResults <= 0 {
-		maxResults = 1000 // Default max results
-	}
+		endIdx := startIdx + maxResults
+		if endIdx > len(allObjects) {
+			endIdx = len(allObjects)
+		}
 
-	endIdx := startIdx + maxResults
-	if endIdx > len(allObjects) {
-		endIdx = len(allObjects)
-	}
+		result.Objects = allObjects[startIdx:endIdx]
 
-	result.Objects = allObjects[startIdx:endIdx]
-
-	// Set pagination info
-	if endIdx < len(allObjects) {
-		result.Truncated = true
-		result.NextToken = allObjects[endIdx-1].Key
+		// Set pagination info
+		if endIdx < len(allObjects) {
+			result.Truncated = true
+			result.NextToken = allObjects[endIdx-1].Key
+		}
 	}
 
 	// Log list operation
@@ -840,7 +1364,26 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 	return result, nil
 }
 
-// Archive copies an object to another backend for archival.
+// Archive copies an object with its metadata to another backend for archival.
+// The source stays, and the copy is not read back. A destination that takes no
+// metadata gets the bytes alone, but no object with an encryption key ID: that
+// ID is needed to decrypt the copy. An object encrypted at rest with a key this
+// store does not have is refused, and so is one whose last write stopped before
+// it was complete.
+//
+// The archive lock is held until the destination has returned, so the copy
+// cannot end after a later archive of the key. When another archive keeps it
+// past storeLockWait the error wraps common.ErrUnavailable and nothing is
+// copied. A platform without the lock, and a process that may only read the
+// store, copy without it. A destination that is this store, or another Local on
+// its directory or on one below it, is refused with an error that wraps
+// common.ErrNotSupported.
+//
+// A destination that forwards to such a store without telling gets the same
+// error: the store that is given the copy finds in its context or its body where
+// it is from, and writes nothing. When the object was replaced during the copy,
+// and no other store is known to have the copy, the error says that the two
+// cannot be told apart.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -848,12 +1391,198 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 	if destination == nil {
 		return common.ErrArchiveDestinationNil
 	}
-	r, err := l.Get(key)
+	if err := l.checkArchiveToSelf(destination); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	release, err := lockArchiveFile(l, ctx)
+	switch {
+	case err == nil:
+		defer release()
+	case !lockCannotBeHad(err):
+		return err
+	}
+	file, metadata, err := l.openToArchive(ctx, key)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = r.Close() }()
-	return destination.Put(key, r)
+	defer func() { _ = file.Close() }()
+
+	writer, writes := destination.(metadataWriter)
+	if metadata.Custom[encryptionKeyID] != "" && !writes {
+		return fmt.Errorf("%w: %s: destination %T has no call that stores metadata",
+			errArchiveMetadata, key, destination)
+	}
+	apart, err := l.directApart(ctx, key, destination)
+	if err != nil {
+		return err
+	}
+	reader, err := l.revisionReader(ctx, key, keptOpen{file}, metadata)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = reader.Close() }()
+	// A Local behind the destination compares the directories before it writes
+	// over the object.
+	origin, copying := l.newArchiveOrigin(ctx, key)
+	body, err := newCopyBody(copying, reader, sha256.New())
+	if err != nil {
+		return err
+	}
+	if writes {
+		err = writer.PutWithMetadata(copying, key, body, archivedMetadata(metadata))
+	} else {
+		err = destination.Put(key, body)
+	}
+	stored, refused := origin.result()
+	if refused != nil {
+		return refused
+	}
+	if !apart && !stored {
+		// Also after an error: the copy may be there all the same.
+		if self := l.checkNotReplaced(ctx, key, file, metadata, destination); self != nil {
+			return errors.Join(err, self)
+		}
+	}
+	return err
+}
+
+// directApart is called before a direct archive writes key to destination. It
+// reports true when destination is known to be another store. The error is
+// errArchiveToSelf when destination tells the time of change of this store's own
+// object for key, so that nothing is written over the source. False without an
+// error means that only the copy can tell: the store that gets it refuses it or
+// reports it, or else checkNotReplaced looks after the copy.
+func (l *Local) directApart(ctx context.Context, key string, destination common.Archiver) (bool, error) {
+	if localStoreOf(destination) != nil {
+		return true, nil // checkArchiveToSelf compared the directories
+	}
+	if l.tellsOwnTime(ctx, key, destination) {
+		return false, errArchiveToSelf
+	}
+	readBack, ok := destination.(archiveReadBack)
+	if !ok {
+		return false, nil
+	}
+	// An error says that the destination has the key too, as after an earlier
+	// archive.
+	apart, err := l.knownApart(ctx, key, key, readBack)
+	return apart && err == nil, nil
+}
+
+// tellsOwnTime reports whether destination tells for key the time of change of
+// the object this store has.
+func (l *Local) tellsOwnTime(ctx context.Context, key string, destination common.Archiver) bool {
+	times, ok := destination.(metadataReader)
+	if !ok {
+		return false
+	}
+	told, err := times.GetMetadata(ctx, key)
+	if err != nil || told == nil || told.LastModified.IsZero() {
+		return false
+	}
+	own, err := l.GetMetadata(ctx, key)
+	return err == nil && own.LastModified.Equal(told.LastModified)
+}
+
+// checkNotReplaced is called after a direct archive wrote key to a destination
+// that may forward to this store without telling. A copy that went to this store
+// took the place of the open file, the revision of key that was sent. The error
+// is errArchiveToSelf when the object that is there now is that copy: the
+// destination tells the same time of change for it, or it has the content that
+// was sent. Another object may be of a user, or a copy that the destination
+// changed, and the error wraps errArchiveNotApart. Nothing is removed, since the
+// object is the only one for key.
+func (l *Local) checkNotReplaced(ctx context.Context, key string, file *os.File, metadata *common.Metadata, destination common.Archiver) error {
+	notApart := func(err error) error { return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err) }
+	sent, err := file.Stat()
+	if err != nil {
+		return notApart(err)
+	}
+	root, err := l.fsRoot()
+	if err != nil {
+		return notApart(err)
+	}
+	now, err := root.Stat(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return notApart(err)
+	}
+	if os.SameFile(sent, now) {
+		return nil
+	}
+	if l.tellsOwnTime(ctx, key, destination) {
+		return errArchiveToSelf
+	}
+	same, err := l.sameContent(ctx, key, file, metadata, key, l)
+	if err != nil {
+		return notApart(err)
+	}
+	if same {
+		return errArchiveToSelf
+	}
+	return fmt.Errorf("%w: the object %s was replaced during the copy", errArchiveNotApart, key)
+}
+
+// lockCannotBeHad reports whether err, from taking a lock of the store, says
+// that this process can never have it: the platform has no such lock, or the
+// store is read-only for the process. A copy that leaves the store as it is
+// goes on without the lock then.
+func lockCannotBeHad(err error) bool {
+	return errors.Is(err, common.ErrNotSupported) || errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EROFS)
+}
+
+// openToArchive opens the data file of key and returns its metadata, with the
+// at-rest entries that tell how to read the file. Both are taken under the key's
+// lock and the exclusive store lock, so no write lands in between and lends its
+// key ID to other data. While the marker of an unfinished write is there the two
+// may not belong together, and the error is a sidecarError. A store that cannot have the store lock, because of its
+// platform or because it is read-only, is read under the key's lock alone, which
+// keeps out the writers in this Local.
+func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *common.Metadata, error) {
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer unlock()
+	release, err := lockStoreFile(l, ctx, true)
+	switch {
+	case err == nil:
+		defer release()
+	case !lockCannotBeHad(err):
+		return nil, nil, &storeLockError{key: key, err: err}
+	}
+
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, nil, err
+	}
+	file, err := root.Open(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkFinished(root, key); err != nil {
+		_ = file.Close()
+		return nil, nil, err
+	}
+	if l.betweenArchiveReads != nil {
+		l.betweenArchiveReads(key)
+	}
+	metadata, err := l.loadMetadata(key)
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		// An object without a sidecar has no metadata to lose.
+		return file, &common.Metadata{}, nil
+	}
+	if err != nil {
+		_ = file.Close()
+		return nil, nil, &sidecarError{err: err}
+	}
+	return file, metadata, nil
 }
 
 // AddPolicy adds a new lifecycle policy.
@@ -871,68 +1600,246 @@ func (l *Local) GetPolicies() ([]common.LifecyclePolicy, error) {
 	return l.lifecycleManager.GetPolicies()
 }
 
-// saveMetadata saves metadata to a sidecar file.
-func (l *Local) saveMetadata(key string, metadata *common.Metadata) error {
-	if err := l.validateKey(key); err != nil {
-		return err
-	}
+// CurrentPolicy returns the store's own copy of policy, and false when it was
+// removed or changed. objstore.ApplyPolicies calls it before each action.
+func (l *Local) CurrentPolicy(policy *common.LifecyclePolicy) (common.LifecyclePolicy, bool, error) {
+	return common.CurrentPolicy(l.lifecycleManager, policy)
+}
 
-	if metadata == nil {
-		return nil
+// stageMetadata writes metadata to a temporary file beside key's sidecar and
+// returns its name, for publishStaged to rename into place.
+func (l *Local) stageMetadata(key string, metadata *common.Metadata) (tmpName string, err error) {
+	if err := l.validateKey(key); err != nil {
+		return "", err
 	}
 
 	// Validate custom metadata if present
 	if metadata.Custom != nil {
 		if err := common.ValidateMetadata(metadata.Custom); err != nil {
-			return err
+			return "", err
 		}
 	}
 
 	root, err := l.fsRoot()
 	if err != nil {
-		return err
+		return "", err
 	}
-	metadataName := rootName(key) + metadataSuffix
-
 	data, err := json.Marshal(metadata)
 	if err != nil {
-		return err
+		return "", err
 	}
-
-	// Write the sidecar atomically so a crash mid-write cannot leave a
-	// truncated or partial metadata file alongside the object. The parent
-	// directory is created under the prune lock.
-	return writeObjectAtomic(root, &l.pruneMu, metadataName, 0600, func(w io.Writer) error {
+	return stageFile(root, &l.pruneMu, rootName(key)+metadataSuffix, 0600, true, func(w io.Writer) error {
 		_, werr := w.Write(data)
 		return werr
 	})
 }
 
+// publishStaged renames the staged data file of key and its staged sidecar
+// into place, and makes the renames durable. The temporary files are gone when
+// it returns.
+//
+// The key's lock, the shared store lock and the key's publication lock are held
+// for publishBoth only, so lifecycle expiry and every other writer of key, in
+// this process or another, see the object either as it was or as it is now. The
+// files were flushed when they were staged. Under the locks publishBoth flushes
+// only their directory. After the release it is flushed again, which makes the
+// removal of the marker durable, with the directories above it.
+func (l *Local) publishStaged(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string) error {
+	if l.afterStage != nil {
+		l.afterStage(key)
+	}
+	unlock, err := l.keyMu.lockCtx(ctx, key)
+	if err != nil {
+		removeStaged(root, dataTmp, metaTmp)
+		return err
+	}
+	err = l.publishLocked(ctx, root, key, dataTmp, metaTmp, nil)
+	unlock()
+	if err != nil {
+		return err
+	}
+	return syncPublished(root, rootName(key), rootName(key)+metadataSuffix)
+}
+
+// publishLocked is the part of publishStaged under the locks. The caller holds
+// the key's lock. An empty dataTmp publishes the sidecar alone, and only while
+// the data file is the one described tells of: another process may have removed
+// the object since, or replaced it, which is errDataReplaced.
+func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, metaTmp string, described fs.FileInfo) (err error) {
+	defer func() {
+		if err != nil {
+			removeStaged(root, dataTmp, metaTmp)
+		}
+	}()
+	release, err := l.lockToPublish(ctx, key)
+	if err != nil {
+		return err
+	}
+	defer release()
+
+	dir, err := l.openObjectDir(root, key)
+	if dataTmp == "" && errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	name := rootName(key)
+	if dataTmp != "" {
+		return l.publishBoth(dir, key, filepath.Base(dataTmp), filepath.Base(metaTmp))
+	}
+	info, err := root.Stat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, described) || !info.ModTime().Equal(described.ModTime()) || info.Size() != described.Size() {
+		return errDataReplaced
+	}
+	return dir.Rename(filepath.Base(metaTmp), filepath.Base(name)+metadataSuffix)
+}
+
+// removeStaged removes the temporary files of a write that failed. One that
+// was renamed already is not there any more.
+// unfinishedPrefix starts the base name of the marker of an unfinished
+// publication; the base name of the object's data file follows. TempFilePrefix
+// reserves the name, so it is in no listing and no key reaches it. It is no
+// longer than metadataSuffix, so every object that can have a sidecar can have
+// a marker, and the file system folds the case of both alike.
+const unfinishedPrefix = common.TempFilePrefix + "partial-"
+
+// unfinishedName returns the name of the marker for the data file name.
+func unfinishedName(name string) string {
+	return filepath.Join(filepath.Dir(name), unfinishedPrefix+filepath.Base(name))
+}
+
+// errUnfinishedPublish is why the age of an object is unknown while its marker
+// is there: a write stopped between its data and its sidecar, so the sidecar
+// can be that of another write.
+var errUnfinishedPublish = errors.New("a write of the object stopped before it was complete")
+
+// publishBoth renames the staged data file of key and then its staged sidecar
+// into place. The marker unfinishedName is there from before the first rename
+// until after the second. When the process stops in between, or the second
+// rename fails, it stays, and checkFinished refuses the object, for a delete by age
+// and for every archive, until a later write of the key is complete. Reads and listings take no notice of it.
+//
+// The caller holds what publishLocked takes, so whoever has the exclusive store
+// lock sees the marker of a write that stopped, and never one under way.
+//
+// The same holds after a power failure, on a file system that writes the changes
+// to a directory in any order: the marker is durable before the first rename,
+// and both renames are before the marker goes. On Windows, where a directory
+// cannot be flushed, syncRenamed flushes the files instead, and NTFS keeps the
+// order of the changes.
+//
+// dir is what openObjectDir returned for key, and holds both staged files.
+func (l *Local) publishBoth(dir *os.Root, key, dataTmp, metaTmp string) error {
+	name := filepath.Base(rootName(key))
+	marker := unfinishedName(name)
+	file, err := dir.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	// An earlier write may have left the marker. It says the same for this one.
+	left := errors.Is(err, fs.ErrExist)
+	if err != nil && !left {
+		return fmt.Errorf("marking the write as unfinished: %w", err)
+	}
+	unmark := func() {
+		if !left {
+			// The object is as it was before this write.
+			_ = dir.Remove(marker)
+		}
+	}
+	flush := syncRenamed
+	if l.flushRenamed != nil {
+		flush = l.flushRenamed
+	}
+	err = nil
+	if !left {
+		err = errors.Join(file.Sync(), file.Close())
+	}
+	if err == nil {
+		// Also for a marker that was left: the process that made it may have
+		// stopped before this.
+		err = flush(dir, marker)
+	}
+	if err != nil {
+		unmark()
+		return fmt.Errorf("marking the write as unfinished: %w", err)
+	}
+	if err := dir.Rename(dataTmp, name); err != nil {
+		unmark()
+		return err
+	}
+	if l.afterDataRename != nil {
+		l.afterDataRename(key)
+	}
+	if err := dir.Rename(metaTmp, name+metadataSuffix); err != nil {
+		return err
+	}
+	if err := flush(dir, name, name+metadataSuffix); err != nil {
+		return err
+	}
+	if err := dir.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// The object is complete. With the marker it only stays longer.
+		l.logLifecycle(slog.LevelWarn, "the object is stored, and no lifecycle policy and no archive acts on it until its next write", err,
+			adapters.Field{Key: fieldKey, Value: key})
+	}
+	return nil
+}
+
+func removeStaged(root *os.Root, names ...string) {
+	for _, name := range names {
+		if name != "" {
+			_ = root.Remove(name)
+		}
+	}
+}
+
 // loadMetadata loads metadata from a sidecar file.
 func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
-	if err := l.validateKey(key); err != nil {
-		return nil, err
+	metadata, _, err := l.loadSidecar(key)
+	return metadata, err
+}
+
+// loadSidecar loads key's metadata and the modification time of the sidecar
+// file it came from. Both are read from one open file, so a sidecar replaced
+// meanwhile never lends its time to the older contents.
+func (l *Local) loadSidecar(key string) (*common.Metadata, time.Time, error) {
+	if err := validateName(key); err != nil {
+		return nil, time.Time{}, err
 	}
 
 	root, err := l.fsRoot()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	data, err := root.ReadFile(rootName(key) + metadataSuffix)
+	f, err := root.Open(rootName(key) + metadataSuffix)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// If metadata file doesn't exist, return error
-			return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
+			return nil, time.Time{}, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
 		}
-		return nil, err
+		return nil, time.Time{}, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, time.Time{}, err
 	}
 
 	var metadata common.Metadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 
-	return &metadata, nil
+	return &metadata, info.ModTime(), nil
 }
 
 // tmpFilePrefix is the name prefix of the in-flight files writeFileAtomic
@@ -946,8 +1853,106 @@ const tmpFilePrefix = common.TempFilePrefix
 // follows a symlink. Entries that vanish while the walk is in progress (a
 // concurrent Put renaming its temp file, a concurrent Delete) are treated as
 // absent rather than failing the whole walk; any other error aborts it.
+// objectMetadata returns the metadata of the object the walk found at name:
+// its sidecar, or, when it has none, one built from the data file. A sidecar
+// that cannot be read, does not parse or has no LastModified is a
+// sidecarError: the object's age is unknown, and the data file's time must not
+// stand in for it. A nil result with no error means the object was removed
+// since its directory was read. Listing and the scheduled lifecycle pass both age an object by the
+// LastModified this returns, so they agree on which objects are expired.
+//
+// A PUT writes the data file first and its sidecar after it, so a data file
+// newer than the sidecar file holds data the sidecar does not describe: the
+// save failed, or another process has not reached it yet. LastModified is
+// then the data file's modification time; the other fields stay the
+// sidecar's. stat reports the data file and is called after the sidecar is
+// read, so data published in between is seen as newer.
+func (l *Local) objectMetadata(name string, stat func() (fs.FileInfo, error)) (*common.Metadata, error) {
+	l.metadataReads.Add(1)
+	metadata, saved, err := l.loadSidecar(name)
+	info, ierr := stat()
+	if ierr != nil {
+		if errors.Is(ierr, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, ierr
+	}
+	if errors.Is(err, common.ErrMetadataNotFound) {
+		return fileMetadata(info), nil
+	}
+	if err == nil && metadata.LastModified.IsZero() {
+		err = errNoLastModified
+	}
+	if err != nil {
+		return nil, &sidecarError{err: err}
+	}
+	if info.ModTime().After(saved) {
+		metadata.LastModified = info.ModTime()
+	}
+	return metadata, nil
+}
+
+// errNoLastModified marks a sidecar that parses but holds no LastModified.
+var errNoLastModified = errors.New("no last modified time")
+
+// sidecarError reports a sidecar that does not give the object's age: it cannot
+// be read, or a write stopped before it had put its own in place.
+type sidecarError struct{ err error }
+
+func (e *sidecarError) Error() string { return "unusable metadata sidecar: " + e.err.Error() }
+func (e *sidecarError) Unwrap() error { return e.err }
+
+// fileMetadata describes an object by its data file alone.
+func fileMetadata(info fs.FileInfo) *common.Metadata {
+	return &common.Metadata{
+		Size:         info.Size(),
+		LastModified: info.ModTime(),
+		ETag:         fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size()),
+	}
+}
+
+// listedMetadata is objectMetadata for a listing. One unreadable sidecar does
+// not fail the listing: the object is shown as its data file describes it, and
+// a warning names it. That time is not the object's age, so whoever deletes
+// from a listing goes through DeleteIfUnmodified, which refuses such an object.
+func (l *Local) listedMetadata(key string, stat func() (fs.FileInfo, error)) (*common.Metadata, error) {
+	metadata, err := l.objectMetadata(key, stat)
+	var unreadable *sidecarError
+	if !errors.As(err, &unreadable) {
+		return metadata, err
+	}
+	l.logLifecycle(slog.LevelWarn, "list: the metadata of an object is unreadable", err, adapters.Field{Key: fieldKey, Value: key})
+	info, err := stat()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return fileMetadata(info), nil
+}
+
 func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name string, d fs.DirEntry) error) error {
+	return l.walkObjectsAfter(ctx, root, "", fn)
+}
+
+// walkObjectsAfter is walkObjects starting after the key after (all keys
+// when after is empty). The walk visits keys in walk order (see
+// compareWalkOrder); a directory whose whole subtree comes before after is
+// skipped without being read, and so is every object up to and including
+// after. The directory that holds after is read and sorted whole each time, so
+// resuming in a flat directory costs the names of all keys in it. A key that
+// was deleted since it was handed out still resumes at the first key after it.
+func (l *Local) walkObjectsAfter(ctx context.Context, root *os.Root, after string, fn func(name string, d fs.DirEntry) error) error {
+	return l.walkEntries(ctx, root, after, func(_ string, err error) error { return err }, fn)
+}
+
+// walkEntries is walkObjectsAfter with the answer to a directory that cannot be
+// read left to unread: an error it returns ends the walk. It is the one place
+// that says which files are objects, for a listing and for a pass.
+func (l *Local) walkEntries(ctx context.Context, root *os.Root, after string, unread func(dir string, err error) error, fn func(name string, d fs.DirEntry) error) error {
 	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		l.walkVisits.Add(1)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -958,7 +1963,7 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			return err
+			return unread(name, err)
 		}
 
 		// Staged multipart state is never an object.
@@ -966,18 +1971,42 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 			return fs.SkipDir
 		}
 
+		if after != "" && name != "." {
+			if d.IsDir() {
+				if !strings.HasPrefix(after, name+"/") && compareWalkOrder(name, after) < 0 {
+					return fs.SkipDir
+				}
+			} else if compareWalkOrder(name, after) <= 0 {
+				return nil
+			}
+		}
+
 		if d.IsDir() || strings.HasSuffix(name, metadataSuffix) || strings.HasPrefix(d.Name(), tmpFilePrefix) {
 			return nil
 		}
 
-		// A name Get, Put and Delete refuse (a reserved policy file, the
-		// store's custom lifecycle policy file) is never listed either.
-		if l.validateKey(filepath.ToSlash(name)) != nil {
+		// A name Get, Put and Delete refuse (a policy file) is never listed
+		// either.
+		if validateName(filepath.ToSlash(name)) != nil {
 			return nil
 		}
 
 		return fn(name, d)
 	})
+}
+
+// compareWalkOrder compares two slash-separated keys in the order
+// fs.WalkDir visits them: segment by segment, each segment by bytes, a
+// directory before its contents. It differs from plain string order
+// ("a-b" sorts before "a/b" as strings but after it in the walk).
+func compareWalkOrder(a, b string) int {
+	sa, sb := strings.Split(a, "/"), strings.Split(b, "/")
+	for i := 0; i < len(sa) && i < len(sb); i++ {
+		if c := strings.Compare(sa[i], sb[i]); c != 0 {
+			return c
+		}
+	}
+	return len(sa) - len(sb)
 }
 
 // writeFileAtomic writes the file name below root durably and atomically. It
@@ -992,20 +2021,20 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // write is invoked with the open temporary file. The final file is given the
 // supplied mode.
 func writeFileAtomic(root *os.Root, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, nil, name, mode, false, write)
-}
-
-// writeObjectAtomic is writeFileAtomic for a file whose directory may not exist
-// yet. Deleting an object prunes the directories it leaves empty, so the
-// directory is created, and the temp file made in it, while holding off the
-// prune of mu's store (see createObjectTemp).
-func writeObjectAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, write func(io.Writer) error) error {
-	return writeAtomic(root, mu, name, mode, true, write)
+	tmpName, err := stageFile(root, nil, name, mode, false, write)
+	if err != nil {
+		return err
+	}
+	if err := root.Rename(tmpName, name); err != nil {
+		_ = root.Remove(tmpName)
+		return err
+	}
+	return syncPublished(root, name)
 }
 
 // holdDirs takes the read side of mu, which keeps pruneEmptyDirs from removing
 // directories until the returned function is called. A nil mu holds nothing.
-// Callers hold it only across a mkdir and the create that follows it, never
+// Callers hold it only across a mkdir, its flush and the create that follows, never
 // across a read of a caller-supplied io.Reader: a Delete queued behind the
 // read lock would otherwise block every later writer, and a reader that
 // itself waits on that Delete would deadlock.
@@ -1086,90 +2115,74 @@ func createObjectTemp(root *os.Root, mu *sync.RWMutex, dir string, makeDirs bool
 // sequence that a prune by another process interrupted.
 const pruneRetryAttempts = 100
 
-// mkdirAllPruneSafe is Root.MkdirAll that survives a prune removing the
+// mkdirAllPruneSafe is makeDirs that survives a prune removing the
 // directory, or one of its parents, while the path is being created. Within
 // a store the caller excludes pruneEmptyDirs with holdDirs; this retry covers
 // a prune by another process sharing the same root, which no in-process lock
 // can order. Each retry follows a prune that has already completed, and the
 // number of prunes is bounded by the deletes in flight, but the bound is not
-// a guarantee. EEXIST is retried too: MkdirAll reports it when the directory
-// it found was pruned again before its follow-up stat. A caller still has to
-// retry its own create step after this returns, since a prune can land
-// between the two.
+// a guarantee. A caller still has to retry its own create step after this
+// returns, since a prune can land between the two.
 func mkdirAllPruneSafe(root *os.Root, dir string) error {
 	if dir == "." || dir == "" {
 		return nil
 	}
 	for attempt := 1; ; attempt++ {
-		err := root.MkdirAll(dir, 0750)
-		if err == nil || !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
+		err := makeDirs(root, dir)
+		if err == nil || !errors.Is(err, fs.ErrNotExist) || attempt == pruneRetryAttempts {
 			return err
 		}
 	}
 }
 
-func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) error {
+// stageFile writes the temporary file that a rename will turn into name, in
+// name's own directory, flushes it to stable storage and returns its name.
+// Nothing is visible under name yet, and the caller renames or removes the
+// file. On an error the temporary file is removed.
+//
+// With makeDirs the directory is created when it is missing. Deleting an
+// object prunes the directories it leaves empty, so the directory is created,
+// and the temporary file made in it, while holding off the prune of mu's store
+// (see createObjectTemp).
+func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, makeDirs bool, write func(io.Writer) error) (string, error) {
 	// A target that is a symlink leading out of the root is refused. The
-	// rename below would only replace the link, but the caller asked to
-	// write through it, which the root forbids.
+	// rename would only replace the link, but the caller asked to write
+	// through it, which the root forbids.
 	if _, err := root.Stat(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return "", err
 	}
 
-	dir := filepath.Dir(name)
-	tmp, tmpName, err := createObjectTemp(root, mu, dir, makeDirs)
+	tmp, tmpName, err := createObjectTemp(root, mu, filepath.Dir(name), makeDirs)
 	if err != nil {
-		return err
+		return "", err
 	}
-
-	// Ensure the temp file is cleaned up unless it was successfully renamed.
-	committed := false
+	staged := false
 	defer func() {
-		if !committed {
+		if !staged {
 			_ = tmp.Close()
 			_ = root.Remove(tmpName)
 		}
 	}()
 
 	if err := write(tmp); err != nil {
-		return err
+		return "", err
 	}
 
 	// Match the requested final permissions before publishing the file.
 	if err := tmp.Chmod(mode); err != nil {
-		return err
+		return "", err
 	}
 
 	// Flush file contents to stable storage before the rename so the data is
 	// durable, not just the directory entry.
 	if err := tmp.Sync(); err != nil {
-		return err
+		return "", err
 	}
-
 	if err := tmp.Close(); err != nil {
-		return err
+		return "", err
 	}
-
-	if err := root.Rename(tmpName, name); err != nil {
-		return err
-	}
-	committed = true
-
-	// Fsync the parent directory so the rename is durable on the inode level.
-	d, err := root.Open(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		// A concurrent delete removed the renamed file and pruned the now
-		// empty directory; there is nothing left to make durable.
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
-		return err
-	}
-	return d.Close()
+	staged = true
+	return tmpName, nil
 }
 
 // formatBytes formats a byte count as a human-readable string

@@ -174,6 +174,9 @@ func writeJSONAtomic(root *os.Root, name string, v any) error {
 // InitiateMultipartUpload starts a multipart upload for the key. The upload
 // directory appears whole, with its record inside, or not at all.
 func (l *Local) InitiateMultipartUpload(ctx context.Context, key string, metadata *common.Metadata) (string, error) {
+	if err := l.validateKey(key); err != nil {
+		return "", err
+	}
 	if err := multipart.ValidateInitiate(key, metadata); err != nil {
 		return "", err
 	}
@@ -410,20 +413,22 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		in = sealed
 	}
 
-	name := rootName(key)
+	// As in PutWithMetadata, the object and its sidecar are staged with no
+	// lock held and published together.
 	var size int64
-	if err := writeObjectAtomic(root, &l.pruneMu, name, 0644, func(w io.Writer) error {
+	dataTmp, err := stageFile(root, &l.pruneMu, rootName(key), 0644, true, func(w io.Writer) error {
 		n, werr := io.Copy(w, in)
 		size = n
 		return werr
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
 	md := multipart.CloneMetadata(rec.Metadata)
 	md.Size = size
 	md.LastModified = time.Now()
-	if info, err := root.Stat(name); err == nil {
+	if info, err := root.Stat(dataTmp); err == nil {
 		md.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
 	}
 	if enc != nil {
@@ -433,7 +438,12 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 		md.Custom["at_rest_encryption_algorithm"] = enc.Algorithm()
 		md.Custom["at_rest_encryption_key_id"] = enc.KeyID()
 	}
-	if err := l.saveMetadata(key, md); err != nil {
+	metaTmp, err := l.stageMetadata(key, md)
+	if err != nil {
+		_ = root.Remove(dataTmp)
+		return err
+	}
+	if err := l.publishStaged(ctx, root, key, dataTmp, metaTmp); err != nil {
 		return err
 	}
 
@@ -477,7 +487,7 @@ func (l *Local) AbortMultipartUpload(ctx context.Context, key, uploadID string) 
 // sorted by key and then by initiation time.
 func (l *Local) ListMultipartUploads(ctx context.Context, prefix string) ([]common.MultipartUploadInfo, error) {
 	if prefix != "" {
-		if err := common.ValidateKey(prefix); err != nil {
+		if err := l.validateKey(prefix); err != nil {
 			return nil, err
 		}
 	}

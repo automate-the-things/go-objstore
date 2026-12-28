@@ -55,6 +55,22 @@ class PutRequest(_message.Message):
     metadata: Metadata
     def __init__(self, key: _Optional[str] = ..., data: _Optional[bytes] = ..., metadata: _Optional[_Union[Metadata, _Mapping]] = ...) -> None: ...
 
+class PutStreamHeader(_message.Message):
+    __slots__ = ("key", "metadata")
+    KEY_FIELD_NUMBER: _ClassVar[int]
+    METADATA_FIELD_NUMBER: _ClassVar[int]
+    key: str
+    metadata: Metadata
+    def __init__(self, key: _Optional[str] = ..., metadata: _Optional[_Union[Metadata, _Mapping]] = ...) -> None: ...
+
+class PutStreamRequest(_message.Message):
+    __slots__ = ("header", "chunk")
+    HEADER_FIELD_NUMBER: _ClassVar[int]
+    CHUNK_FIELD_NUMBER: _ClassVar[int]
+    header: PutStreamHeader
+    chunk: bytes
+    def __init__(self, header: _Optional[_Union[PutStreamHeader, _Mapping]] = ..., chunk: _Optional[bytes] = ...) -> None: ...
+
 class PutResponse(_message.Message):
     __slots__ = ("success", "message", "etag")
     SUCCESS_FIELD_NUMBER: _ClassVar[int]
@@ -211,7 +227,7 @@ class ArchiveResponse(_message.Message):
     def __init__(self, success: bool = ..., message: _Optional[str] = ...) -> None: ...
 
 class LifecyclePolicy(_message.Message):
-    __slots__ = ("id", "prefix", "retention_seconds", "action", "destination_type", "destination_settings")
+    __slots__ = ("id", "prefix", "retention_seconds", "action", "destination_type", "destination_settings", "provider_only")
     class DestinationSettingsEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -225,13 +241,15 @@ class LifecyclePolicy(_message.Message):
     ACTION_FIELD_NUMBER: _ClassVar[int]
     DESTINATION_TYPE_FIELD_NUMBER: _ClassVar[int]
     DESTINATION_SETTINGS_FIELD_NUMBER: _ClassVar[int]
+    PROVIDER_ONLY_FIELD_NUMBER: _ClassVar[int]
     id: str
     prefix: str
     retention_seconds: int
     action: str
     destination_type: str
     destination_settings: _containers.ScalarMap[str, str]
-    def __init__(self, id: _Optional[str] = ..., prefix: _Optional[str] = ..., retention_seconds: _Optional[int] = ..., action: _Optional[str] = ..., destination_type: _Optional[str] = ..., destination_settings: _Optional[_Mapping[str, str]] = ...) -> None: ...
+    provider_only: bool
+    def __init__(self, id: _Optional[str] = ..., prefix: _Optional[str] = ..., retention_seconds: _Optional[int] = ..., action: _Optional[str] = ..., destination_type: _Optional[str] = ..., destination_settings: _Optional[_Mapping[str, str]] = ..., provider_only: bool = ...) -> None: ...
 
 class AddPolicyRequest(_message.Message):
     __slots__ = ("policy",)

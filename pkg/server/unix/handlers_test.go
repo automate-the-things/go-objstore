@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -1768,7 +1769,7 @@ func TestHandleApplyPoliciesArchiveAction(t *testing.T) {
 	}
 	handler := createTestHandler(t, storage)
 
-	// Add an archive policy
+	// Add an archive policy without a destination
 	addParams := PolicyParams{
 		ID:        "archive-policy",
 		Prefix:    "archive/",
@@ -1782,7 +1783,9 @@ func TestHandleApplyPoliciesArchiveAction(t *testing.T) {
 		Params:  addParamsJSON,
 		ID:      1,
 	}
-	handler.Handle(context.Background(), addReq)
+	if resp := handler.Handle(context.Background(), addReq); resp.Error != nil {
+		t.Fatalf("adding the policy: %s", resp.Error.Message)
+	}
 
 	// Apply policies
 	req := &Request{
@@ -1793,8 +1796,14 @@ func TestHandleApplyPoliciesArchiveAction(t *testing.T) {
 
 	resp := handler.Handle(context.Background(), req)
 
-	if resp.Error != nil {
-		t.Errorf("unexpected error: %s", resp.Error.Message)
+	if resp.Error == nil || resp.Error.Code != ErrCodeUnimplemented {
+		t.Fatalf("error = %+v, want code %d", resp.Error, ErrCodeUnimplemented)
+	}
+	if !strings.Contains(resp.Error.Message, `"archive-policy"`) {
+		t.Errorf("message %q does not name the policy", resp.Error.Message)
+	}
+	if _, ok := storage.objects["archive/old.txt"]; !ok {
+		t.Error("the object is gone from the store")
 	}
 }
 

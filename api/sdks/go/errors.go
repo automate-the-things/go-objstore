@@ -62,6 +62,10 @@ var (
 	// malformed (HTTP 400, gRPC InvalidArgument, JSON-RPC -32602).
 	ErrInvalidArgument = errors.New("invalid argument")
 
+	// ErrProviderOnlyPolicy is returned by AddPolicy for a policy that does not
+	// state its rule in full: the new rule would match more objects.
+	ErrProviderOnlyPolicy = fmt.Errorf("%w: only the storage provider can apply this lifecycle policy", ErrInvalidArgument)
+
 	// ErrUnauthenticated is returned when the request lacks valid credentials
 	// (HTTP 401, gRPC Unauthenticated, JSON-RPC -32002).
 	ErrUnauthenticated = errors.New("unauthenticated")

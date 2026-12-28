@@ -18,13 +18,27 @@
 package errors
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// invalidArgumentMessage returns the client-safe message of an invalid
+// argument. The fixed text of the policy refusals is given in full, so the
+// caller learns what to change; it holds no detail of the server.
+func invalidArgumentMessage(err error) string {
+	for _, known := range []error{policyrequest.ErrNamesBucket, policyrequest.ErrMalformed, policyrequest.ErrQueryMalformed, common.ErrProviderOnlyPolicy} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return common.SanitizeErrorMessage(err)
+}
 
 // HTTPStatus returns the HTTP status code and a sanitized client-safe message
 // for an error. Used by the REST and QUIC transports.
@@ -32,13 +46,17 @@ func HTTPStatus(err error) (int, string) {
 	if err == nil {
 		return http.StatusOK, ""
 	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return http.StatusRequestEntityTooLarge, "request body too large"
+	}
 	switch common.Classify(err) {
 	case common.CodeNotFound:
 		return http.StatusNotFound, "object not found"
 	case common.CodeAlreadyExists:
 		return http.StatusConflict, "already exists"
 	case common.CodeInvalidArgument:
-		return http.StatusBadRequest, common.SanitizeErrorMessage(err)
+		return http.StatusBadRequest, invalidArgumentMessage(err)
 	case common.CodePermissionDenied:
 		return http.StatusForbidden, "forbidden"
 	case common.CodeUnauthenticated:
@@ -73,7 +91,7 @@ func GRPCStatus(err error) error {
 	case common.CodeAlreadyExists:
 		return status.Error(codes.AlreadyExists, "already exists")
 	case common.CodeInvalidArgument:
-		return status.Error(codes.InvalidArgument, common.SanitizeErrorMessage(err))
+		return status.Error(codes.InvalidArgument, invalidArgumentMessage(err))
 	case common.CodePermissionDenied:
 		return status.Error(codes.PermissionDenied, "permission denied")
 	case common.CodeUnauthenticated:
@@ -107,7 +125,7 @@ func JSONRPCError(err error) (int, string) {
 	case common.CodeAlreadyExists:
 		return jsonrpc.CodeAlreadyExists, "already exists"
 	case common.CodeInvalidArgument:
-		return jsonrpc.CodeInvalidParams, common.SanitizeErrorMessage(err)
+		return jsonrpc.CodeInvalidParams, invalidArgumentMessage(err)
 	case common.CodePermissionDenied:
 		return jsonrpc.CodeForbidden, "forbidden"
 	case common.CodeUnauthenticated:

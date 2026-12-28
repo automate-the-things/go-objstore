@@ -43,6 +43,14 @@ func validateLifecyclePolicy(policy *LifecyclePolicy) error {
 	if strings.TrimSpace(policy.ID) == "" {
 		return ErrInvalidPolicyID
 	}
+	return validateWritable(policy)
+}
+
+// validateWritable refuses a policy that only the storage provider can apply.
+func validateWritable(policy *LifecyclePolicy) error {
+	if policy.ProviderOnly {
+		return ErrProviderOnlyPolicy
+	}
 	return nil
 }
 

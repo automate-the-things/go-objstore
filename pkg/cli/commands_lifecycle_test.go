@@ -246,7 +246,7 @@ func TestAddPolicyCommand(t *testing.T) {
 			prefix:        "temp/",
 			retentionDays: "0",
 			action:        "delete",
-			wantError:     false,
+			wantError:     true,
 		},
 	}
 

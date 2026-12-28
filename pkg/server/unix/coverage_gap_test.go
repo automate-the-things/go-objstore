@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +83,13 @@ func (e *errStorage) DeleteWithContext(ctx context.Context, key string) error {
 		return e.deleteErr
 	}
 	return e.MockStorage.DeleteWithContext(ctx, key)
+}
+
+func (e *errStorage) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if e.deleteErr != nil {
+		return e.deleteErr
+	}
+	return e.MockStorage.DeleteIfUnmodified(ctx, key, lastModified)
 }
 
 func (e *errStorage) Delete(key string) error {
@@ -1013,8 +1021,8 @@ func TestHandleApplyPoliciesObjectTooNew(t *testing.T) {
 	}
 }
 
-// TestHandleApplyPoliciesArchiveNilDestination verifies the "archive" case
-// where policy.Destination is nil: the object is skipped (lines 556–560).
+// TestHandleApplyPoliciesArchiveNilDestination checks that an archive policy
+// without a destination is named in the error and its object stays.
 func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	storage := NewMockStorage()
 	storage.objects["logs/old.txt"] = []byte("data")
@@ -1033,15 +1041,14 @@ func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	handler := createTestHandler(t, storage)
 
 	resp := handler.Handle(context.Background(), &Request{JSONRPC: jsonRPCVersion, Method: MethodApplyPolicies, ID: 1})
-	if resp.Error != nil {
-		t.Fatalf("unexpected error: %+v", resp.Error)
+	if resp.Error == nil || resp.Error.Code != ErrCodeUnimplemented {
+		t.Fatalf("error = %+v, want code %d", resp.Error, ErrCodeUnimplemented)
 	}
-	result, ok := resp.Result.(*ApplyPoliciesResult)
-	if !ok {
-		t.Fatal("result is not *ApplyPoliciesResult")
+	if !strings.Contains(resp.Error.Message, `"p-arch-nil"`) {
+		t.Errorf("message %q does not name the policy", resp.Error.Message)
 	}
-	if result.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 processed (nil destination), got %d", result.ObjectsProcessed)
+	if _, ok := storage.objects["logs/old.txt"]; !ok {
+		t.Error("the object is gone from the store")
 	}
 }
 
@@ -1384,6 +1391,10 @@ func (f *failDeleteStorage) DeleteWithContext(ctx context.Context, key string) e
 	return errors.New("delete failed")
 }
 
+func (f *failDeleteStorage) DeleteIfUnmodified(ctx context.Context, key string, _ time.Time) error {
+	return f.DeleteWithContext(ctx, key)
+}
+
 func (f *failDeleteStorage) Delete(key string) error {
 	return f.DeleteWithContext(context.Background(), key)
 }
@@ -1469,6 +1480,15 @@ type archiveErrStoragePolicy struct {
 
 func (a *archiveErrStoragePolicy) Archive(key string, destination common.Archiver) error {
 	return errors.New("archive failed during policy application")
+}
+
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (a *archiveErrStoragePolicy) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := a.MockStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return a.Archive(key, dst)
 }
 
 func TestHandleApplyPoliciesArchiveWithDestinationError(t *testing.T) {

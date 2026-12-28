@@ -354,6 +354,7 @@ export class GrpcClient implements IObjectStoreClient {
           action: request.policy.action,
           destinationType: request.policy.destinationType || '',
           destinationSettings: request.policy.destinationSettings || {},
+          providerOnly: request.policy.providerOnly ?? false,
         },
       };
 
@@ -404,6 +405,7 @@ export class GrpcClient implements IObjectStoreClient {
             action: p.action,
             destinationType: p.destinationType,
             destinationSettings: p.destinationSettings,
+            providerOnly: p.providerOnly ?? false,
           })),
           success: response.success,
           message: response.message,

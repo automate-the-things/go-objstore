@@ -14,9 +14,11 @@
 package rest
 
 import (
+	"encoding/json"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
@@ -74,7 +76,24 @@ type AddPolicyRequest struct {
 	Action              string            `json:"action" binding:"required" example:"delete"`
 	DestinationType     string            `json:"destination_type,omitempty" example:"s3"`
 	DestinationSettings map[string]string `json:"destination_settings,omitempty"`
+	ProviderOnly        providerOnlyFlag  `json:"provider_only,omitempty"`
 } // @name AddPolicyRequest
+
+// providerOnlyFlag is the provider_only entry of an add-policy request. The
+// server sets it on a listed policy that does not state its rule in full, and
+// a rule added from such a policy would match more objects, so true is refused.
+type providerOnlyFlag bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (f *providerOnlyFlag) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, (*bool)(f)); err != nil {
+		return err
+	}
+	if *f {
+		return common.ErrProviderOnlyPolicy
+	}
+	return nil
+}
 
 // PolicyResponse represents a lifecycle policy response
 type PolicyResponse struct {
@@ -83,6 +102,8 @@ type PolicyResponse struct {
 	RetentionSeconds int64  `json:"retention_seconds" example:"2592000"`
 	Action           string `json:"action" example:"delete"`
 	DestinationType  string `json:"destination_type,omitempty" example:"s3"`
+	// ProviderOnly marks a policy that does not state its rule in full.
+	ProviderOnly bool `json:"provider_only,omitempty"`
 } // @name PolicyResponse
 
 // GetPoliciesResponse represents a list of lifecycle policies
@@ -222,18 +243,18 @@ func RespondWithListObjects(c *gin.Context, result *common.ListResult) {
 	}
 
 	for _, obj := range result.Objects {
-		objResp := ObjectResponse{
-			Key:  obj.Key,
-			Size: obj.Metadata.Size,
-			ETag: obj.Metadata.ETag,
-		}
+		objResp := ObjectResponse{Key: obj.Key}
 
-		if !obj.Metadata.LastModified.IsZero() {
-			objResp.Modified = obj.Metadata.LastModified.Format("2006-01-02T15:04:05Z07:00")
-		}
-
-		if len(obj.Metadata.Custom) > 0 {
-			objResp.Metadata = obj.Metadata.Custom
+		// An object whose metadata is unknown is listed by its key alone.
+		if md := obj.Metadata; md != nil {
+			objResp.Size = md.Size
+			objResp.ETag = md.ETag
+			if !md.LastModified.IsZero() {
+				objResp.Modified = md.LastModified.Format("2006-01-02T15:04:05Z07:00")
+			}
+			if len(md.Custom) > 0 {
+				objResp.Metadata = md.Custom
+			}
 		}
 
 		response.Objects = append(response.Objects, objResp)
@@ -255,6 +276,7 @@ func RespondWithPolicies(c *gin.Context, policies []common.LifecyclePolicy) {
 			Prefix:           policy.Prefix,
 			RetentionSeconds: int64(policy.Retention.Seconds()),
 			Action:           policy.Action,
+			ProviderOnly:     providerrule.Marked(&policy),
 		}
 
 		response.Policies = append(response.Policies, policyResp)

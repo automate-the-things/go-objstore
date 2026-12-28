@@ -16,10 +16,13 @@ package storagefs
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 // TestIsNotFoundError_Comprehensive tests the isNotFoundError helper comprehensively
@@ -32,6 +35,9 @@ func TestIsNotFoundError_Comprehensive(t *testing.T) {
 	}
 	if !isNotFoundError(errors.New("key not found")) {
 		t.Error("'key not found' should be not found error")
+	}
+	if !isNotFoundError(fmt.Errorf("%w: policies.json", common.ErrKeyNotFound)) {
+		t.Error("a backend's wrapped ErrKeyNotFound should be not found error")
 	}
 	if isNotFoundError(errors.New("other error")) {
 		t.Error("other errors should not be not found error")

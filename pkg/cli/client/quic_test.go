@@ -529,7 +529,7 @@ func TestQUICClient_AddPolicy_Error(t *testing.T) {
 	defer server.Close()
 
 	client := newQUICTestClient(t, server.URL)
-	err := client.AddPolicy(context.Background(), common.LifecyclePolicy{})
+	err := client.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil {
 		t.Error("expected error on bad request")
 	}
@@ -1124,7 +1124,7 @@ func TestQUICClient_AddPolicy_ErrorWithBody(t *testing.T) {
 	defer server.Close()
 
 	client := newQUICTestClient(t, server.URL)
-	err := client.AddPolicy(context.Background(), common.LifecyclePolicy{})
+	err := client.AddPolicy(context.Background(), common.LifecyclePolicy{ID: "p", Retention: time.Hour})
 	if err == nil || !strings.Contains(err.Error(), "invalid policy") {
 		t.Errorf("expected error with body, got %v", err)
 	}

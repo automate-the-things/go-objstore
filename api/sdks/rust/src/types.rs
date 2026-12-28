@@ -1,3 +1,4 @@
+use crate::error::Error;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -90,6 +91,23 @@ pub struct LifecyclePolicy {
     pub action: String,
     pub destination_type: Option<String>,
     pub destination_settings: HashMap<String, String>,
+    /// Set by `get_policies` on a policy that does not state its rule in full,
+    /// so only the storage provider can apply it. `add_policy` refuses such a
+    /// policy with [`Error::InvalidArgument`], before it sends a request.
+    #[serde(default)]
+    pub provider_only: bool,
+}
+
+impl LifecyclePolicy {
+    /// The error `add_policy` gives for a policy that only the storage provider
+    /// can apply: the new rule would match more objects.
+    pub(crate) fn refusal(&self) -> Option<Error> {
+        self.provider_only.then(|| {
+            Error::InvalidArgument(
+                "only the storage provider can apply this lifecycle policy".to_string(),
+            )
+        })
+    }
 }
 
 /// Encryption configuration for a layer

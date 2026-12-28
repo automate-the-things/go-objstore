@@ -19,6 +19,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -148,6 +149,27 @@ func (a *Azure) listKeys(ctx context.Context, prefix string) ([]string, error) {
 		}
 	}
 	return out, nil
+}
+
+// listBlobs lists the blobs under prefix, without staged multipart state. A
+// container that lists only names gives blobs without metadata.
+func (a *Azure) listBlobs(ctx context.Context, prefix string) ([]listedBlob, error) {
+	if lister, ok := a.container.(blobLister); ok {
+		blobs, err := lister.listBlobs(ctx, prefix)
+		if err != nil {
+			return nil, err
+		}
+		return slices.DeleteFunc(blobs, func(b listedBlob) bool { return staged(b.name) }), nil
+	}
+	keys, err := a.listKeys(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	blobs := make([]listedBlob, len(keys))
+	for i, key := range keys {
+		blobs[i].name = key
+	}
+	return blobs, nil
 }
 
 // accounts returns the account client, or ErrNotSupported when the backend

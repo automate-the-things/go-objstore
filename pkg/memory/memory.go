@@ -252,6 +252,41 @@ func (m *Memory) DeleteWithContext(ctx context.Context, key string) error {
 	return nil
 }
 
+// DeleteIfUnmodified deletes key only if its LastModified still equals
+// lastModified, checked and deleted under the same lock. When a lifecycle pass
+// calls it, the object goes only while the policy the pass acts for is held; see
+// whileAuthorized. It implements common.ConditionalDeleter.
+func (m *Memory) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
+	if err := m.validateKey(key); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return m.whileAuthorized(ctx, func() error { return m.deleteRevision(ctx, key, lastModified) })
+}
+
+// deleteRevision deletes key if it still is the revision last modified at
+// lastModified.
+func (m *Memory) deleteRevision(ctx context.Context, key string, lastModified time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	// The wait for the lock does not end with ctx, so ctx may have ended in it.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	obj, exists := m.objects[key]
+	if !exists {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if !obj.metadata.LastModified.Equal(lastModified) {
+		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
+	}
+	delete(m.objects, key)
+	return nil
+}
+
 // Exists checks if an object exists in the backend.
 func (m *Memory) Exists(ctx context.Context, key string) (bool, error) {
 	if err := m.validateKey(key); err != nil {
@@ -427,6 +462,9 @@ func (m *Memory) Archive(key string, destination common.Archiver) error {
 
 // AddPolicy adds a new lifecycle policy.
 func (m *Memory) AddPolicy(policy common.LifecyclePolicy) error {
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
 	return m.lifecycleManager.AddPolicy(policy)
 }
 

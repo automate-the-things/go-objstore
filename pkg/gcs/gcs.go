@@ -21,13 +21,20 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"reflect"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -42,7 +49,9 @@ const (
 
 // Small internal interfaces to enable unit tests without real GCS.
 type gcsObject interface {
-	NewWriter(ctx context.Context) io.WriteCloser
+	// NewWriter replaces the object. A non-nil attrs sets its content type,
+	// content encoding and custom metadata.
+	NewWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser
 	NewReader(ctx context.Context) (io.ReadCloser, error)
 	Delete(ctx context.Context) error
 	Attrs(ctx context.Context) (*storage.ObjectAttrs, error)
@@ -88,8 +97,19 @@ func (i iteratorWrapper) Next() (*storage.ObjectAttrs, error) {
 
 // Function variables to enable unit testing without real network I/O.
 var (
-	gcsNewWriterFn    = func(o *storage.ObjectHandle, ctx context.Context) io.WriteCloser { w := o.NewWriter(ctx); return w }
-	gcsNewReaderFn    = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) { return o.NewReader(ctx) }
+	gcsNewWriterFn = func(o *storage.ObjectHandle, ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+		w := o.NewWriter(ctx)
+		if attrs != nil {
+			w.ContentType, w.ContentEncoding, w.Metadata = attrs.ContentType, attrs.ContentEncoding, attrs.Metadata
+		}
+		return w
+	}
+	// The bytes come back as they are stored: an object with the content
+	// encoding gzip is not decompressed, and one that holds ciphertext could
+	// not be.
+	gcsNewReaderFn = func(o *storage.ObjectHandle, ctx context.Context) (io.ReadCloser, error) {
+		return o.ReadCompressed(true).NewReader(ctx)
+	}
 	gcsDeleteFn       = func(o *storage.ObjectHandle, ctx context.Context) error { return o.Delete(ctx) }
 	gcsAttrsFn        = func(o *storage.ObjectHandle, ctx context.Context) (*storage.ObjectAttrs, error) { return o.Attrs(ctx) }
 	gcsUpdateObjectFn = func(o *storage.ObjectHandle, ctx context.Context, uattrs storage.ObjectAttrsToUpdate) (*storage.ObjectAttrs, error) {
@@ -101,8 +121,8 @@ var (
 	}
 )
 
-func (o objectWrapper) NewWriter(ctx context.Context) io.WriteCloser {
-	return gcsNewWriterFn(o.ObjectHandle, ctx)
+func (o objectWrapper) NewWriter(ctx context.Context, attrs *storage.ObjectAttrs) io.WriteCloser {
+	return gcsNewWriterFn(o.ObjectHandle, ctx, attrs)
 }
 func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
@@ -184,19 +204,10 @@ func (g *GCS) configureClient(settings map[string]string) error {
 	return nil
 }
 
-// Put stores an object in the backend.
+// Put stores an object in the backend. If data ends with an error, nothing is
+// stored and that error is returned.
 func (g *GCS) Put(key string, data io.Reader) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
-	w := g.client.Bucket(g.bucket).Object(key).NewWriter(context.Background())
-	if _, err := io.Copy(w, data); err != nil {
-		// Close the writer to release resources; ignore the close error since
-		// the copy error is the primary failure.
-		_ = w.Close()
-		return err
-	}
-	return w.Close()
+	return g.PutWithContext(context.Background(), key, data)
 }
 
 // Get retrieves an object from the backend. A missing key returns an error
@@ -276,13 +287,21 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 	return destination.Put(key, bytes.NewReader(data))
 }
 
+// archiveStorageClass is the class an archive policy moves objects to.
+const archiveStorageClass = "ARCHIVE"
+
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
+// It changes nothing and returns an error that wraps common.ErrObjectChanged when
+// another client changed the bucket's metadata during the call.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
 	}
 	if policy.Action != actionDelete && policy.Action != lifecycleActionArchive {
 		return common.ErrInvalidPolicy
+	}
+	if err := policy.ValidateWritable(); err != nil {
+		return err
 	}
 
 	g.policiesMutex.Lock()
@@ -297,25 +316,33 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
+	// Convert retention duration to days (minimum 1 day)
+	days := int64(policy.Retention.Hours() / 24)
+	if days < 1 {
+		days = 1
+	}
+
 	// Copy existing lifecycle rules, removing any with the same ID
 	var rules []storage.LifecycleRule
 	if attrs.Lifecycle.Rules != nil {
 		for i := range attrs.Lifecycle.Rules {
 			rule := &attrs.Lifecycle.Rules[i]
+			_, whole, known := rulePolicy(i, rule)
 			// Skip rules with the same name/condition prefix (our policy ID goes in condition)
-			if len(rule.Condition.MatchesPrefix) > 0 &&
-				rule.Condition.MatchesPrefix[0] == policy.Prefix &&
-				rule.Condition.AgeInDays == int64(policy.Retention.Hours()/24) {
+			same := rulePrefix(rule) == policy.Prefix &&
+				rule.Condition.AgeInDays == days
+			// A policy that comes back with the ID or the condition of a rule
+			// it does not state in full would replace that rule or stand
+			// beside it, without the rule's other conditions. A rule whose
+			// action no policy can name is known by its ID alone.
+			if !whole && (ruleID(i) == policy.ID || same && known) {
+				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
+			}
+			if same && known && len(rule.Condition.MatchesPrefix) > 0 {
 				continue
 			}
 			rules = append(rules, *rule)
 		}
-	}
-
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
 	}
 
 	// Create new lifecycle rule based on action
@@ -335,28 +362,43 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		// Transition to Archive storage class
 		newRule.Action = storage.LifecycleAction{
 			Type:         storage.SetStorageClassAction,
-			StorageClass: "ARCHIVE",
+			StorageClass: archiveStorageClass,
 		}
 	}
 
 	rules = append(rules, newRule)
 
-	// Update the bucket with the new lifecycle configuration
-	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
+	return replaceRules(ctx, bucket, attrs, rules)
+}
+
+// replaceRules writes rules as all the lifecycle rules of the bucket, if its
+// metadata still is what the caller read as attrs. Another client may have
+// changed the rules since, and the write would undo that. It then changes
+// nothing and returns an error that wraps common.ErrObjectChanged.
+func replaceRules(ctx context.Context, bucket gcsBucket, attrs *storage.BucketAttrs, rules []storage.LifecycleRule) error {
+	if handle, ok := bucket.(bucketWrapper); ok {
+		bucket = bucketWrapper{handle.If(storage.BucketConditions{MetagenerationMatch: attrs.MetaGeneration})}
+	}
+	_, err := bucket.Update(ctx, storage.BucketAttrsToUpdate{
 		Lifecycle: &storage.Lifecycle{
 			Rules: rules,
 		},
 	})
-
+	var refused *googleapi.Error
+	if errors.As(err, &refused) && refused.Code == http.StatusPreconditionFailed {
+		return fmt.Errorf("%w: the bucket was changed after its lifecycle rules were read, so they stay as they are: %w",
+			common.ErrObjectChanged, err)
+	}
 	return err
 }
 
 // RemovePolicy removes a lifecycle policy by updating GCS bucket lifecycle rules.
 // GCS lifecycle rules carry no identifiers, so the id must follow the
-// "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
-// identified rule's translated condition (prefix + age, the same condition
-// AddPolicy writes) determines which rule(s) are removed. An id that does not
-// resolve to an existing rule yields an error wrapping common.ErrPolicyNotFound.
+// "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. Only the
+// rule with that index is removed. An id that does not resolve to an existing
+// rule yields an error wrapping common.ErrPolicyNotFound. It changes nothing and
+// returns an error that wraps common.ErrObjectChanged when another client changed
+// the bucket's metadata during the call.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
 	defer g.policiesMutex.Unlock()
@@ -373,7 +415,7 @@ func (g *GCS) RemovePolicy(id string) error {
 	// Resolve the id to a rule using the same "rule-<index>" scheme as GetPolicies.
 	index := -1
 	for i := range attrs.Lifecycle.Rules {
-		if fmt.Sprintf("rule-%d", i) == id {
+		if ruleID(i) == id {
 			index = i
 			break
 		}
@@ -382,28 +424,11 @@ func (g *GCS) RemovePolicy(id string) error {
 		return fmt.Errorf("%w: %s", common.ErrPolicyNotFound, id)
 	}
 
-	// Remove every rule matching the resolved rule's condition (prefix + age),
-	// mirroring the condition AddPolicy uses to translate a policy into a rule.
-	target := &attrs.Lifecycle.Rules[index]
-	prefix := rulePrefix(target)
-	age := target.Condition.AgeInDays
+	// Another rule can have the same prefix and age, such as the cleanup of
+	// unfinished uploads. Only the rule the id names goes.
+	rules := slices.Delete(slices.Clone(attrs.Lifecycle.Rules), index, index+1)
 
-	rules := make([]storage.LifecycleRule, 0, len(attrs.Lifecycle.Rules))
-	for i := range attrs.Lifecycle.Rules {
-		rule := &attrs.Lifecycle.Rules[i]
-		if rulePrefix(rule) == prefix && rule.Condition.AgeInDays == age {
-			continue
-		}
-		rules = append(rules, *rule)
-	}
-
-	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
-		Lifecycle: &storage.Lifecycle{
-			Rules: rules,
-		},
-	})
-
-	return err
+	return replaceRules(ctx, bucket, attrs, rules)
 }
 
 // rulePrefix returns the first prefix of a lifecycle rule condition, or the
@@ -415,59 +440,122 @@ func rulePrefix(rule *storage.LifecycleRule) string {
 	return ""
 }
 
+// ruleID returns the ID of the bucket's rule number i. GCS rules have no ID of
+// their own.
+func ruleID(i int) string { return fmt.Sprintf("rule-%d", i) }
+
+// rulePolicy returns the lifecycle policy of the bucket's rule number i. known
+// is false for a rule whose action a policy cannot name. whole tells whether
+// the policy states the rule in full, so that AddPolicy would write the same
+// rule for it.
+func rulePolicy(i int, rule *storage.LifecycleRule) (policy common.LifecyclePolicy, whole, known bool) {
+	policy = common.LifecyclePolicy{
+		ID:     ruleID(i),
+		Prefix: rulePrefix(rule),
+	}
+
+	// A policy holds one prefix and an age. A rule with any other condition is
+	// left to GCS.
+	rest := rule.Condition
+	var err error
+	policy.Retention, err = lifecycle.RetentionFromDays(rest.AgeInDays)
+	whole = err == nil && len(rest.MatchesPrefix) <= 1
+	rest.MatchesPrefix, rest.AgeInDays = nil, 0
+	whole = whole && reflect.ValueOf(rest).IsZero()
+
+	switch rule.Action.Type {
+	case storage.DeleteAction:
+		policy.Action = actionDelete
+	case storage.SetStorageClassAction:
+		policy.Action = lifecycleActionArchive
+		// AddPolicy writes the archive class and no other.
+		whole = whole && rule.Action.StorageClass == archiveStorageClass
+	default:
+		return common.LifecyclePolicy{}, false, false
+	}
+	return policy, whole, true
+}
+
 // GetPolicies returns all lifecycle policies by fetching GCS bucket lifecycle rules.
+// The read ends with context.DeadlineExceeded when GCS gives no answer within a
+// minute.
 func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
-	g.policiesMutex.RLock()
+	policies, _, err := g.lifecycleRules()
+	return policies, err
+}
+
+func init() {
+	providerrule.Register(func(v any) providerrule.Reader[common.LifecyclePolicy] {
+		// An unexported method is found on a type that embeds *GCS too.
+		if source, ok := v.(interface {
+			ruleReader() providerrule.Reader[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleReader()
+		}
+		return nil
+	})
+	providerrule.RegisterSource(func(v any) *providerrule.Source[common.LifecyclePolicy] {
+		if source, ok := v.(interface {
+			ruleSource() *providerrule.Source[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleSource()
+		}
+		return nil
+	})
+}
+
+func (g *GCS) ruleReader() providerrule.Reader[common.LifecyclePolicy] { return g.lifecycleRules }
+
+func (g *GCS) ruleSource() *providerrule.Source[common.LifecyclePolicy] {
+	return &providerrule.Source[common.LifecyclePolicy]{Store: g, Read: g.lifecycleRulesContext}
+}
+
+// lifecycleRules is lifecycleRulesContext with a limit of its own.
+func (g *GCS) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), providerrule.ReadLimit)
+	defer cancel()
+	return g.lifecycleRulesContext(ctx)
+}
+
+// lifecycleRulesContext returns what GetPolicies does, and the IDs of the rules
+// only GCS can apply: those a policy does not state in full, and those with an
+// action no policy can name, which are not among the policies. The wait for the
+// lock and the call of GCS end with ctx.
+func (g *GCS) lifecycleRulesContext(ctx context.Context) (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	if err := policyrev.Poll(ctx, g.policiesMutex.TryRLock); err != nil {
+		return nil, nil, err
+	}
 	defer g.policiesMutex.RUnlock()
 
-	ctx := context.Background()
 	bucket := g.client.Bucket(g.bucket)
 
 	// Get bucket attributes including lifecycle rules
 	attrs, err := bucket.Attrs(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// If no lifecycle rules exist, return empty list
 	if attrs.Lifecycle.Rules == nil {
-		return []common.LifecyclePolicy{}, nil
+		return []common.LifecyclePolicy{}, nil, nil
 	}
 
 	// Convert GCS lifecycle rules to common.LifecyclePolicy
-	policies := make([]common.LifecyclePolicy, 0, len(attrs.Lifecycle.Rules))
+	policies = make([]common.LifecyclePolicy, 0, len(attrs.Lifecycle.Rules))
 	for i := range attrs.Lifecycle.Rules {
-		rule := &attrs.Lifecycle.Rules[i]
-		policy := common.LifecyclePolicy{
-			// GCS doesn't have rule IDs, so we use index as ID
-			ID: fmt.Sprintf("rule-%d", i),
+		policy, whole, known := rulePolicy(i, &attrs.Lifecycle.Rules[i])
+		if known {
+			if !whole {
+				providerrule.Mark(&policy)
+			}
+			policies = append(policies, policy)
 		}
-
-		// Extract prefix from condition
-		if len(rule.Condition.MatchesPrefix) > 0 {
-			policy.Prefix = rule.Condition.MatchesPrefix[0]
+		if !whole {
+			providerOnly = append(providerOnly, ruleID(i))
 		}
-
-		// Extract retention from age condition
-		if rule.Condition.AgeInDays > 0 {
-			policy.Retention = time.Duration(rule.Condition.AgeInDays) * 24 * time.Hour
-		}
-
-		// Determine action
-		switch rule.Action.Type {
-		case storage.DeleteAction:
-			policy.Action = "delete"
-		case storage.SetStorageClassAction:
-			policy.Action = lifecycleActionArchive
-		default:
-			// Skip rules we don't understand
-			continue
-		}
-
-		policies = append(policies, policy)
 	}
 
-	return policies, nil
+	return policies, providerOnly, nil
 }
 
 // GetReplicationManager returns the replication manager for this backend.

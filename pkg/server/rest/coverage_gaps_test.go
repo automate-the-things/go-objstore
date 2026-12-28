@@ -388,6 +388,10 @@ func (e *errorOnDeleteStorage) DeleteWithContext(_ context.Context, _ string) er
 	return errors.New("delete failed")
 }
 
+func (e *errorOnDeleteStorage) DeleteIfUnmodified(ctx context.Context, key string, _ time.Time) error {
+	return e.DeleteWithContext(ctx, key)
+}
+
 func TestApplyPoliciesDeleteError(t *testing.T) {
 	inner := newMockLifecycleStorage()
 	inner.policies = []common.LifecyclePolicy{{
@@ -432,6 +436,15 @@ type errorOnArchiveStorage struct {
 
 func (e *errorOnArchiveStorage) Archive(_ string, _ common.Archiver) error {
 	return errors.New("archive failed")
+}
+
+// ArchiveIfUnmodified checks as the embedded storage does, then archives as
+// Archive does.
+func (e *errorOnArchiveStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dst common.Archiver) error {
+	if err := e.mockLifecycleStorage.ArchiveIfUnmodified(ctx, key, lastModified, dst); err != nil {
+		return err
+	}
+	return e.Archive(key, dst)
 }
 
 func TestApplyPoliciesArchiveError(t *testing.T) {

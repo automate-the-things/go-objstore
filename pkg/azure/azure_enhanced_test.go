@@ -109,6 +109,13 @@ func (m *mockBlob) SetHTTPHeaders(ctx context.Context, headers azblob.BlobHTTPHe
 	return nil
 }
 
+// mockMetadataBlob is a mockBlob that takes metadata with its data.
+type mockMetadataBlob struct{ mockBlob }
+
+func (m *mockMetadataBlob) uploadWithMetadata(ctx context.Context, r io.Reader, _ azblob.BlobHTTPHeaders, _ map[string]string) error {
+	return m.UploadFromReader(ctx, r)
+}
+
 // fakeStorageError implements azblob.StorageError for not-found testing.
 type fakeStorageError struct {
 	code azblob.ServiceCodeType
@@ -145,7 +152,9 @@ func TestAzure_PutWithContext(t *testing.T) {
 
 // TestAzure_PutWithMetadata tests put with metadata
 func TestAzure_PutWithMetadata(t *testing.T) {
-	mockCont := &mockContainerEnhanced{}
+	mockCont := &mockContainerEnhanced{
+		newBlockBlobFn: func(string) BlobAPI { return &mockMetadataBlob{} },
+	}
 	a := &Azure{container: mockCont}
 	ctx := context.Background()
 
@@ -157,6 +166,38 @@ func TestAzure_PutWithMetadata(t *testing.T) {
 	err := a.PutWithMetadata(ctx, "key", nil, metadata)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
+	}
+}
+
+// TestAzure_PutWithMetadata_PlainBlob: a blob that takes only data stores an
+// object without metadata, and refuses one whose metadata would be lost.
+func TestAzure_PutWithMetadata_PlainBlob(t *testing.T) {
+	uploads := 0
+	a := &Azure{container: &mockContainerEnhanced{newBlockBlobFn: func(string) BlobAPI {
+		return &mockBlob{uploadFn: func(context.Context, io.Reader) error {
+			uploads++
+			return nil
+		}}
+	}}}
+	for _, metadata := range []*common.Metadata{
+		{ContentType: "text/csv"},
+		{ContentEncoding: "gzip"},
+		{Custom: map[string]string{"owner": "me"}},
+	} {
+		if err := a.PutWithMetadata(context.Background(), "key", nil, metadata); !errors.Is(err, common.ErrNotSupported) {
+			t.Errorf("PutWithMetadata(%+v) error = %v, want ErrNotSupported", metadata, err)
+		}
+	}
+	if uploads != 0 {
+		t.Errorf("%d refused puts wrote the blob", uploads)
+	}
+	for _, metadata := range []*common.Metadata{nil, {Size: 3}} {
+		if err := a.PutWithMetadata(context.Background(), "key", nil, metadata); err != nil {
+			t.Errorf("PutWithMetadata(%+v) error = %v", metadata, err)
+		}
+	}
+	if uploads != 2 {
+		t.Errorf("%d uploads, want 2", uploads)
 	}
 }
 

@@ -18,12 +18,18 @@
 package s3
 
 import (
+	"context"
+	"fmt"
 	"io"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/aws/aws-sdk-go/aws"                  //nolint:staticcheck // Using v1 SDK, migration to v2 planned
@@ -231,6 +237,9 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.Action != actionDelete && policy.Action != actionArchive {
 		return common.ErrInvalidPolicy
 	}
+	if err := policy.ValidateWritable(); err != nil {
+		return err
+	}
 
 	s.policiesMutex.Lock()
 	defer s.policiesMutex.Unlock()
@@ -250,8 +259,13 @@ func (s *S3) AddPolicy(policy common.LifecyclePolicy) error {
 	} else {
 		// Remove existing rule with same ID if it exists
 		for _, rule := range existingConfig.Rules {
-			if rule.ID != nil && *rule.ID != policy.ID {
+			if rule.ID == nil || *rule.ID != policy.ID {
 				rules = append(rules, rule)
+				continue
+			}
+			// The new rule would lose what a policy does not hold.
+			if _, whole, _ := rulePolicy(rule); !whole {
+				return fmt.Errorf("%w: %q", common.ErrProviderOnlyPolicy, policy.ID)
 			}
 		}
 	}
@@ -318,9 +332,15 @@ func (s *S3) RemovePolicy(id string) error {
 	// Filter out the rule with the given ID
 	var rules []*s3.LifecycleRule
 	for _, rule := range existingConfig.Rules {
-		if rule.ID != nil && *rule.ID != id {
+		// S3 allows a rule without an ID. It is never the one to remove.
+		if rule.ID == nil || *rule.ID != id {
 			rules = append(rules, rule)
 		}
+	}
+
+	// Without a match there is nothing to write.
+	if len(rules) == len(existingConfig.Rules) {
+		return nil
 	}
 
 	// If no rules left, delete the lifecycle configuration entirely
@@ -343,56 +363,169 @@ func (s *S3) RemovePolicy(id string) error {
 }
 
 // GetPolicies returns all lifecycle policies by fetching S3 bucket lifecycle rules.
+// The read ends with context.DeadlineExceeded when S3 gives no answer within a
+// minute.
 func (s *S3) GetPolicies() ([]common.LifecyclePolicy, error) {
-	s.policiesMutex.RLock()
+	policies, _, err := s.lifecycleRules()
+	return policies, err
+}
+
+func init() {
+	providerrule.Register(func(v any) providerrule.Reader[common.LifecyclePolicy] {
+		// An unexported method is found on a type that embeds *S3 too.
+		if source, ok := v.(interface {
+			ruleReader() providerrule.Reader[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleReader()
+		}
+		return nil
+	})
+	providerrule.RegisterSource(func(v any) *providerrule.Source[common.LifecyclePolicy] {
+		if source, ok := v.(interface {
+			ruleSource() *providerrule.Source[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleSource()
+		}
+		return nil
+	})
+}
+
+func (s *S3) ruleReader() providerrule.Reader[common.LifecyclePolicy] { return s.lifecycleRules }
+
+func (s *S3) ruleSource() *providerrule.Source[common.LifecyclePolicy] {
+	return &providerrule.Source[common.LifecyclePolicy]{Store: s, Read: s.lifecycleRulesContext}
+}
+
+// lifecycleRules is lifecycleRulesContext with a limit of its own.
+func (s *S3) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	ctx, cancel := context.WithTimeout(context.Background(), providerrule.ReadLimit)
+	defer cancel()
+	return s.lifecycleRulesContext(ctx)
+}
+
+// lifecycleRulesContext returns what GetPolicies does, and the IDs of the
+// enabled rules only S3 can apply: those a policy does not state in full, and
+// those with no action a policy can name, which are not among the policies. The
+// wait for the lock and the call of S3 end with ctx.
+func (s *S3) lifecycleRulesContext(ctx context.Context) (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	if err := policyrev.Poll(ctx, s.policiesMutex.TryRLock); err != nil {
+		return nil, nil, err
+	}
 	defer s.policiesMutex.RUnlock()
 
 	// Get lifecycle configuration from S3
-	lifecycleConfig, err := s.svc.GetBucketLifecycleConfiguration(&s3.GetBucketLifecycleConfigurationInput{
+	lifecycleConfig, err := s.svc.GetBucketLifecycleConfigurationWithContext(ctx, &s3.GetBucketLifecycleConfigurationInput{
 		Bucket: aws.String(s.bucket),
 	})
 
 	if err != nil {
 		// If no lifecycle configuration exists, return empty list
 		if isNoSuchLifecycleConfiguration(err) {
-			return []common.LifecyclePolicy{}, nil
+			return []common.LifecyclePolicy{}, nil, nil
 		}
-		return nil, err
+		if ctx.Err() != nil {
+			// The SDK's error does not wrap that of the context.
+			return nil, nil, context.Cause(ctx)
+		}
+		return nil, nil, err
 	}
 
 	// Convert S3 lifecycle rules to common.LifecyclePolicy
-	policies := make([]common.LifecyclePolicy, 0, len(lifecycleConfig.Rules))
+	policies = make([]common.LifecyclePolicy, 0, len(lifecycleConfig.Rules))
 	for _, rule := range lifecycleConfig.Rules {
-		if rule.ID == nil || rule.Status == nil || *rule.Status != "Enabled" {
-			continue
+		policy, whole, ok := rulePolicy(rule)
+		if ok {
+			if !whole {
+				providerrule.Mark(&policy)
+			}
+			policies = append(policies, policy)
 		}
-
-		policy := common.LifecyclePolicy{
-			ID: *rule.ID,
+		if !whole && aws.StringValue(rule.Status) == s3.ExpirationStatusEnabled {
+			id := aws.StringValue(rule.ID)
+			if id == "" {
+				id = ruleWithoutID
+			}
+			providerOnly = append(providerOnly, id)
 		}
-
-		// Extract prefix from filter
-		if rule.Filter != nil && rule.Filter.Prefix != nil {
-			policy.Prefix = *rule.Filter.Prefix
-		}
-
-		// Determine action and retention based on rule configuration
-		if rule.Expiration != nil && rule.Expiration.Days != nil {
-			policy.Action = "delete"
-			policy.Retention = time.Duration(*rule.Expiration.Days) * 24 * time.Hour
-		} else if len(rule.Transitions) > 0 && rule.Transitions[0].Days != nil {
-			// Use the first transition for archive action
-			policy.Action = "archive"
-			policy.Retention = time.Duration(*rule.Transitions[0].Days) * 24 * time.Hour
-		} else {
-			// Skip rules we don't understand
-			continue
-		}
-
-		policies = append(policies, policy)
 	}
 
-	return policies, nil
+	return policies, providerOnly, nil
+}
+
+// ruleWithoutID stands for the ID of a rule that has none.
+const ruleWithoutID = "(rule without an ID)"
+
+// rulePolicy returns the lifecycle policy of a rule. ok is false for a rule
+// that is not enabled, has no ID or has no action a policy can name. whole
+// tells whether the policy states the rule in full, so that AddPolicy would
+// write the same rule for it.
+func rulePolicy(rule *s3.LifecycleRule) (policy common.LifecyclePolicy, whole, ok bool) {
+	if rule.ID == nil || aws.StringValue(rule.Status) != s3.ExpirationStatusEnabled {
+		return common.LifecyclePolicy{}, false, false
+	}
+	prefix, onlyPrefix := rulePrefix(rule)
+	policy = common.LifecyclePolicy{ID: *rule.ID, Prefix: prefix}
+
+	// rest loses each part the policy holds. What is left, such as a second
+	// action or another storage class, is what the policy does not state.
+	rest := *rule
+	rest.ID, rest.Status, rest.Filter, rest.Prefix = nil, nil, nil, nil
+	var days int64
+	switch {
+	case rule.Expiration != nil && rule.Expiration.Days != nil:
+		policy.Action = actionDelete
+		days = *rule.Expiration.Days
+		expiration := *rule.Expiration
+		expiration.Days = nil
+		if !aws.BoolValue(expiration.ExpiredObjectDeleteMarker) {
+			expiration.ExpiredObjectDeleteMarker = nil
+		}
+		if reflect.ValueOf(expiration).IsZero() {
+			rest.Expiration = nil
+		}
+	case len(rule.Transitions) > 0 && rule.Transitions[0] != nil && rule.Transitions[0].Days != nil:
+		policy.Action = actionArchive
+		days = *rule.Transitions[0].Days
+		transition := *rule.Transitions[0]
+		transition.Days = nil
+		if aws.StringValue(transition.StorageClass) == s3.TransitionStorageClassGlacier {
+			transition.StorageClass = nil
+		}
+		if len(rule.Transitions) == 1 && reflect.ValueOf(transition).IsZero() {
+			rest.Transitions = nil
+		}
+	default:
+		return common.LifecyclePolicy{}, false, false
+	}
+	var err error
+	policy.Retention, err = lifecycle.RetentionFromDays(days)
+	return policy, err == nil && onlyPrefix && reflect.ValueOf(rest).IsZero(), true
+}
+
+// rulePrefix returns the prefix of a lifecycle rule and whether that prefix is
+// the rule's whole filter. A filter without a field set is not: the SDK drops a
+// filter element it does not know, and S3 states "every object" as an empty
+// prefix.
+func rulePrefix(rule *s3.LifecycleRule) (prefix string, whole bool) {
+	if rule.Filter == nil {
+		return aws.StringValue(rule.Prefix), rule.Prefix != nil
+	}
+	rest := *rule.Filter
+	from := rest.Prefix
+	rest.Prefix = nil
+	if from == nil && rest.And != nil {
+		and := *rest.And
+		from = and.Prefix
+		and.Prefix = nil
+		if reflect.ValueOf(and).IsZero() {
+			rest.And = nil
+		}
+	}
+	whole = from != nil && rule.Prefix == nil && reflect.ValueOf(rest).IsZero()
+	if from == nil {
+		from = rule.Prefix
+	}
+	return aws.StringValue(from), whole
 }
 
 // isNoSuchLifecycleConfiguration checks if the error indicates no lifecycle configuration exists.

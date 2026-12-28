@@ -18,6 +18,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,6 +89,7 @@ func (s *metadataStorage) ListWithOptions(ctx context.Context, opts *common.List
 		}
 		objects = append(objects, info)
 	}
+	slices.SortFunc(objects, func(a, b *common.ObjectInfo) int { return strings.Compare(a.Key, b.Key) })
 	return &common.ListResult{Objects: objects}, nil
 }
 
@@ -96,6 +98,14 @@ func (s *metadataStorage) Archive(key string, dest common.Archiver) error {
 		return s.archiveErr
 	}
 	return s.mockStorage.Archive(key, dest)
+}
+
+// ArchiveIfUnmodified checks as mockStorage does, then archives as Archive does.
+func (s *metadataStorage) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, dest common.Archiver) error {
+	if err := s.mockStorage.ArchiveIfUnmodified(ctx, key, lastModified, dest); err != nil {
+		return err
+	}
+	return s.Archive(key, dest)
 }
 
 func (s *metadataStorage) AddPolicy(policy common.LifecyclePolicy) error {
@@ -512,13 +522,14 @@ func TestApplyLocalPolicies_ArchiveAction(t *testing.T) {
 			Destination: archiver,
 		},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
+	if err := cmdCtx.applyPolicies(policies); err != nil {
 		t.Errorf("applyLocalPolicies archive action failed: %v", err)
 	}
 }
 
 func TestApplyLocalPolicies_ArchiveDestinationNil(t *testing.T) {
-	// archive policy with nil Destination should be silently skipped.
+	// An archive policy with nil Destination is named as not applied, and its
+	// object stays.
 	st := newMetadataStorage()
 	st.data["logs/old.txt"] = []byte("data")
 	st.metadata["logs/old.txt"] = &common.Metadata{
@@ -536,8 +547,12 @@ func TestApplyLocalPolicies_ArchiveDestinationNil(t *testing.T) {
 			Destination: nil,
 		},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
-		t.Errorf("applyLocalPolicies with nil Destination failed: %v", err)
+	err := cmdCtx.applyPolicies(policies)
+	if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), `["nil-dest"]`) {
+		t.Errorf("error = %v, want ErrNotSupported naming nil-dest", err)
+	}
+	if _, ok := st.data["logs/old.txt"]; !ok {
+		t.Error("logs/old.txt is gone, want it kept")
 	}
 }
 
@@ -558,7 +573,7 @@ func TestApplyLocalPolicies_ObjectWithNilMetadata(t *testing.T) {
 			Action:    "delete",
 		},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
+	if err := cmdCtx.applyPolicies(policies); err != nil {
 		t.Errorf("applyLocalPolicies with nil metadata failed: %v", err)
 	}
 }
@@ -596,7 +611,7 @@ func TestApplyLocalPolicies_DeleteError(t *testing.T) {
 			Action:    "delete",
 		},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
+	if err := cmdCtx.applyPolicies(policies); err != nil {
 		t.Errorf("applyLocalPolicies returned unexpected error: %v", err)
 	}
 }
@@ -644,7 +659,7 @@ func TestApplyLocalPolicies_ListError(t *testing.T) {
 	policies := []common.LifecyclePolicy{
 		{ID: "p", Prefix: "x/", Retention: 24 * time.Hour, Action: "delete"},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); !errors.Is(err, listErr) {
+	if err := cmdCtx.applyPolicies(policies); !errors.Is(err, listErr) {
 		t.Errorf("expected list error, got %v", err)
 	}
 }
@@ -665,7 +680,7 @@ func TestApplyLocalPolicies_PrefixMismatch(t *testing.T) {
 	policies := []common.LifecyclePolicy{
 		{ID: "logs-only", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
+	if err := cmdCtx.applyPolicies(policies); err != nil {
 		t.Errorf("applyLocalPolicies prefix mismatch failed: %v", err)
 	}
 	// Object should still exist since it didn't match the policy.
@@ -697,7 +712,7 @@ func TestApplyLocalPolicies_DeleteContinuesOnError(t *testing.T) {
 		},
 	}
 	// applyLocalPolicies logs the delete error to stderr and returns nil.
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
+	if err := cmdCtx.applyPolicies(policies); err != nil {
 		t.Errorf("applyLocalPolicies should not propagate delete error, got: %v", err)
 	}
 }
@@ -729,7 +744,7 @@ func TestApplyLocalPolicies_ArchiveContinuesOnError(t *testing.T) {
 		},
 	}
 	// applyLocalPolicies logs the archive error and returns nil.
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
+	if err := cmdCtx.applyPolicies(policies); err != nil {
 		t.Errorf("applyLocalPolicies should not propagate archive error, got: %v", err)
 	}
 }
@@ -1168,7 +1183,7 @@ func TestApplyLocalPolicies_ArchiveWithMockArchiver(t *testing.T) {
 			Destination: &mockArchiver{},
 		},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
+	if err := cmdCtx.applyPolicies(policies); err != nil {
 		t.Errorf("applyLocalPolicies with mockArchiver failed: %v", err)
 	}
 }

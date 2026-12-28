@@ -20,6 +20,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
+	"strings"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
@@ -41,13 +43,62 @@ func (a *Azure) PutWithContext(ctx context.Context, key string, data io.Reader) 
 	return a.PutWithMetadata(ctx, key, data, nil)
 }
 
-// PutWithMetadata stores an object with associated metadata.
+var (
+	// metadataName matches the names Azure takes for blob metadata, which are
+	// C# identifiers.
+	metadataName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	// metadataValue matches the values that a header carries unchanged.
+	metadataValue = regexp.MustCompile(`^([!-~]([ -~]*[!-~])?)?$`)
+)
+
+// blobMetadata returns custom with its names in lower case, the way a read
+// returns them. An entry Azure cannot store and give back is an error.
+func blobMetadata(custom map[string]string) (map[string]string, error) {
+	if err := common.ValidateMetadata(custom); err != nil {
+		return nil, err
+	}
+	stored := make(map[string]string, len(custom))
+	for name, value := range custom {
+		if !metadataName.MatchString(name) {
+			return nil, fmt.Errorf("%w: azure cannot store metadata named %q: a name has ASCII letters, digits and underscores, and no digit first",
+				common.ErrInvalidArgument, name)
+		}
+		if !metadataValue.MatchString(value) {
+			return nil, fmt.Errorf("%w: azure cannot store the value of metadata %q: it must be printable ASCII without a space at either end",
+				common.ErrInvalidArgument, name)
+		}
+		lower := strings.ToLower(name)
+		if _, taken := stored[lower]; taken {
+			return nil, fmt.Errorf("%w: azure cannot store two metadata names that differ only in case: %q",
+				common.ErrInvalidArgument, lower)
+		}
+		stored[lower] = value
+	}
+	return stored, nil
+}
+
+// PutWithMetadata stores an object with its content type, content encoding and
+// custom metadata, which GetMetadata returns with the custom names in lower
+// case. A custom entry that Azure cannot store is refused with an error that
+// wraps common.ErrInvalidArgument, and nothing is written.
 func (a *Azure) PutWithMetadata(ctx context.Context, key string, data io.Reader, metadata *common.Metadata) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
 	blob := a.container.NewBlockBlob(key)
-	return blob.UploadFromReader(ctx, data)
+	if metadata == nil || metadata.ContentType == "" && metadata.ContentEncoding == "" && len(metadata.Custom) == 0 {
+		return blob.UploadFromReader(ctx, data)
+	}
+	custom, err := blobMetadata(metadata.Custom)
+	if err != nil {
+		return err
+	}
+	uploader, ok := blob.(metadataUploader)
+	if !ok {
+		return fmt.Errorf("%w: the azure blob cannot store metadata with its data", common.ErrNotSupported)
+	}
+	headers := azblob.BlobHTTPHeaders{ContentType: metadata.ContentType, ContentEncoding: metadata.ContentEncoding}
+	return uploader.uploadWithMetadata(ctx, data, headers, custom)
 }
 
 // GetWithContext retrieves an object from the backend with context support.
@@ -147,29 +198,28 @@ func (a *Azure) ListWithContext(ctx context.Context, prefix string) ([]string, e
 	return a.listKeys(ctx, prefix)
 }
 
-// ListWithOptions returns a paginated list of objects with full metadata.
-// Note: This is a simplified implementation that uses the existing List method.
+// ListWithOptions returns a paginated list of objects with their size and the
+// time of their last change. It reads the whole listing for every page.
 func (a *Azure) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	if opts == nil {
 		opts = &common.ListOptions{}
 	}
 
-	// Use the existing list method
-	keys, err := a.listKeys(ctx, opts.Prefix)
+	blobs, err := a.listBlobs(ctx, opts.Prefix)
 	if err != nil {
 		return nil, err
 	}
 
 	result := &common.ListResult{
-		Objects:        make([]*common.ObjectInfo, 0, len(keys)),
+		Objects:        make([]*common.ObjectInfo, 0, len(blobs)),
 		CommonPrefixes: []string{},
 	}
 
 	// Handle pagination manually
 	startIdx := 0
 	if opts.ContinueFrom != "" {
-		for i, key := range keys {
-			if key == opts.ContinueFrom {
+		for i, blob := range blobs {
+			if blob.name == opts.ContinueFrom {
 				startIdx = i + 1
 				break
 			}
@@ -182,25 +232,18 @@ func (a *Azure) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 	}
 
 	endIdx := startIdx + maxResults
-	if endIdx > len(keys) {
-		endIdx = len(keys)
+	if endIdx > len(blobs) {
+		endIdx = len(blobs)
 	}
 
-	selectedKeys := keys[startIdx:endIdx]
-
-	// Convert to ObjectInfo
-	for _, key := range selectedKeys {
-		objInfo := &common.ObjectInfo{
-			Key:      key,
-			Metadata: nil, // Metadata retrieval not implemented in wrapper
-		}
-		result.Objects = append(result.Objects, objInfo)
+	for _, blob := range blobs[startIdx:endIdx] {
+		result.Objects = append(result.Objects, &common.ObjectInfo{Key: blob.name, Metadata: blob.metadata})
 	}
 
 	// Set pagination info
-	if endIdx < len(keys) {
+	if endIdx < len(blobs) {
 		result.Truncated = true
-		result.NextToken = keys[endIdx-1]
+		result.NextToken = blobs[endIdx-1].name
 	}
 
 	return result, nil
