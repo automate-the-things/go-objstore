@@ -501,6 +501,11 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 			kind, methodKind = "sealed-interface", "sealed-interface-method"
 		}
 	}
+	// A new RPC adds a method to the generated interfaces. The gRPC contract
+	// allows that, and gRPC does not promise that others can implement them.
+	if strings.HasPrefix(symbol, protoPath+".") {
+		kind, methodKind = "generated-interface", "generated-interface-method"
+	}
 	s.add(symbol, "%s%s", kind, params)
 	for m := range i.Methods() {
 		if m.Exported() {
