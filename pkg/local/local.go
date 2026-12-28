@@ -50,6 +50,12 @@ const (
 )
 
 // Local is a storage backend that stores files on the local disk.
+//
+// A write flushes the contents of the object and of its metadata to disk, and
+// then the directory that holds the two files. Windows cannot flush a directory.
+// There the contents are flushed, and the file system decides when the names are
+// on disk: a power loss right after a write can bring back the previous object,
+// or none for a new key.
 type Local struct {
 	path                   string
 	policyFile             string // a non-default lifecyclePolicyFile, refused as a key
@@ -1592,24 +1598,6 @@ func stageFile(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode, m
 	}
 	complete = true
 	return &stagedFile{root: root, tmpName: tmpName, name: name, info: info}, nil
-}
-
-// syncDir flushes a directory, so that a rename in it is durable.
-func syncDir(root *os.Root, dir string) error {
-	d, err := root.Open(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		// A concurrent delete removed the renamed file and pruned the now
-		// empty directory; there is nothing left to make durable.
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
-		return err
-	}
-	return d.Close()
 }
 
 // formatBytes formats a byte count as a human-readable string

@@ -21,6 +21,14 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// syncDir does nothing, because Windows cannot flush a directory. The contents of
+// a file are flushed before its rename, but the file system decides when the
+// rename itself is on disk. After a power loss an object can so be the one from
+// before the last write, and that write had returned without an error.
+func syncDir(*os.Root, string) error {
+	return nil
+}
+
 // identifyDirectory returns the identity of an open directory: the serial number
 // of its volume and its file index.
 func identifyDirectory(dir *os.Root) (directoryID, error) {
