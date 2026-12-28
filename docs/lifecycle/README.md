@@ -275,6 +275,15 @@ A key has at most 1024 bytes, so a key of more than 997 bytes does not fit behin
 
 Some file systems take two keys for one name, for example `logs/A` and `logs/a`. A key with capital letters, characters not in ASCII, a backslash, `~` or `:$`, or with a path part that ends in a dot, a space or a colon, has a directory of its own: `<archive ID>/key-sha256-<digest>/<key>`. A key that starts with `key-sha256-` has one too. The digest is the SHA-256 of the key, in hexadecimal. The key is the rest of the name. Such a key of more than 921 bytes gets the `long-key-sha256-` name.
 
+A destination that keeps objects as files cannot hold a file and a directory with one name, as the copies of `reports` and `reports/january` need. The copy that comes later, in either order, gets a second name: the one with the digest, `<archive ID>/key-sha256-<digest>/<key>`, or the `long-key-sha256-` name when that is too long. The earlier copy stays as it is.
+
+- No other key can have the second name, because a key that itself starts with `key-sha256-` or `long-key-sha256-` is always copied under its own digest.
+- When a later pass archives the key again and the copy under the second name has the same content and metadata, the pass keeps that copy and writes no other.
+- To restore from a listing, take the key from the entry `archived_key_base64` when the copy has one. Otherwise the key is the part of the name after `<archive ID>/key-sha256-<digest>/`, or after `<archive ID>/`.
+- When a key has a copy under both names, the one named `<archive ID>/<key>` is the later one.
+
+About the archive ID:
+
 - The archive ID is made at the store's first archive. It is kept in the file `.tmp-objstore-archive-id` in the store directory. All stores and processes on that directory use it. In a multi-bucket store each bucket has its own.
 - If you copy a store directory and put the copy into service beside the original, first remove this file from the copy. If you do not, both stores archive below the same prefix, and one can replace the copies of the other.
 - A store whose file is removed archives below a new prefix. The copies below the old prefix stay where they are.
@@ -294,7 +303,7 @@ What follows from this:
 - One archive runs at a time in a store directory, in all processes together. Puts, reads and deletes do not wait for it.
 - The destination holds one copy for a key of a store below its prefix: the last revision archived.
 
-A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock, or when the process may only read the store directory, it copies without it.
+A direct `Archive` call is different: it only copies. It does not read the copy back, and it does not remove the object. It writes to the object's own key, without the prefix, as before. When the destination turns out to forward to the store itself, the call returns `common.ErrNotSupported` and the object stays. It can return `common.ErrUnavailable` while another archive of the store runs. On a platform without the lock, or when the process may only read the store directory, it copies without it.
 
 ### Several processes on one directory
 
