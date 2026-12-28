@@ -495,6 +495,61 @@ func TestEncryptedStorage_UpdateMetadata_NoRecord(t *testing.T) {
 	}
 }
 
+// dataErrStorage fails to open the data of every object with err.
+type dataErrStorage struct {
+	Storage
+	err error
+}
+
+func (s *dataErrStorage) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+	return nil, s.err
+}
+
+// TestEncryptedStorage_GetWithContext_DataNeedsRecord reads through a backend that
+// needs the metadata record to open the data. A stored object is never reported as
+// absent, and an absent one still is.
+func TestEncryptedStorage_GetWithContext_DataNeedsRecord(t *testing.T) {
+	errData := errors.New("data read failed")
+	errExists := errors.New("exists failed")
+	for name, tc := range map[string]struct {
+		key    string
+		record *Metadata
+		data   error
+		exists error
+		want   error
+		code   ErrorCode
+	}{
+		"stored, no record":              {"obj", nil, ErrMetadataNotFound, nil, ErrInternal, CodeInternal},
+		"stored, record gone after read": {"obj", &Metadata{}, ErrMetadataNotFound, nil, ErrInternal, CodeInternal},
+		"stored, data read failed":       {"obj", nil, errData, errExists, errData, CodeInternal},
+		"no answer":                      {"obj", nil, ErrMetadataNotFound, errExists, errExists, CodeInternal},
+		"absent":                         {"absent", nil, ErrMetadataNotFound, nil, ErrMetadataNotFound, CodeNotFound},
+	} {
+		t.Run(name, func(t *testing.T) {
+			underlying := newMockUnderlyingStorage()
+			if err := NewEncryptedStorage(underlying, newKeyedFactory("keyA")).Put("obj", strings.NewReader("secret")); err != nil {
+				t.Fatalf("Put() failed: %v", err)
+			}
+			var backend Storage = &lookupStorage{underlying, tc.record, nil}
+			if tc.record == nil {
+				backend = &lookupStorage{underlying, nil, ErrMetadataNotFound}
+			}
+			backend = &dataErrStorage{backend, tc.data}
+			if tc.exists != nil {
+				backend = &existsErrStorage{backend, tc.exists}
+			}
+
+			reader, err := NewEncryptedStorage(backend, newKeyedFactory("keyA")).GetWithContext(context.Background(), tc.key)
+			if err == nil {
+				_ = reader.Close()
+			}
+			if !errors.Is(err, tc.want) || Classify(err) != tc.code {
+				t.Errorf("GetWithContext() error = %v with code %d, want %v with code %d", err, Classify(err), tc.want, tc.code)
+			}
+		})
+	}
+}
+
 // TestEncryptedStorage_UpdateMetadata_Nil checks that nil metadata is an empty
 // replacement: it fails when the stored record is missing, and otherwise clears
 // the metadata but not the key ID, so the object opens after a key change.

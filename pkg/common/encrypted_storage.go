@@ -145,24 +145,25 @@ var errRecordMissing = fmt.Errorf("%w: the metadata of a stored object is missin
 // with err. When the lookup found nothing, it opens the data too: the missing
 // record of a stored object is an internal error, and an object whose data cannot
 // be read is reported with the error of the data read, as the underlying storage
-// reports it.
+// reports it. A backend can need the record to open the data, so notFoundError
+// checks a data read that found nothing.
 func (e *encryptedStorage) metadataReadError(ctx context.Context, key string, err error) error {
 	if Classify(err) != CodeNotFound {
 		return err
 	}
 	data, dataErr := e.underlying.GetWithContext(ctx, key)
 	if dataErr != nil {
-		return dataErr
+		return e.notFoundError(ctx, key, dataErr)
 	}
 	_ = data.Close()
 	return errRecordMissing
 }
 
-// metadataUpdateError returns the error of an update whose metadata lookup
-// failed with err. When the lookup found nothing, it asks whether the object
-// exists: the missing record of a stored object is an internal error, and only
-// an object that is absent is reported as not found.
-func (e *encryptedStorage) metadataUpdateError(ctx context.Context, key string, err error) error {
+// notFoundError returns the error of a read or an update that failed with err.
+// When err says that something was not found, it asks whether the object exists: the
+// missing record of a stored object is an internal error, and only an object that is
+// absent is reported as not found.
+func (e *encryptedStorage) notFoundError(ctx context.Context, key string, err error) error {
 	if Classify(err) != CodeNotFound {
 		return err
 	}
@@ -196,7 +197,8 @@ func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.R
 	// Get the encrypted data
 	encryptedData, err := e.underlying.GetWithContext(ctx, key)
 	if err != nil {
-		return nil, err
+		// The record can be gone since the lookup.
+		return nil, e.notFoundError(ctx, key, err)
 	}
 
 	// Get encrypter for decryption — close encryptedData on any error path.
@@ -238,7 +240,7 @@ func (e *encryptedStorage) UpdateMetadata(ctx context.Context, key string, metad
 	}
 	existing, err := e.storedMetadata(ctx, key)
 	if err != nil {
-		return e.metadataUpdateError(ctx, key, err)
+		return e.notFoundError(ctx, key, err)
 	}
 
 	updated := *metadata
