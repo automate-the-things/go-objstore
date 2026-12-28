@@ -37,7 +37,7 @@ Nothing is cached between file handles: each open fetches the object again.
 
 ## Concurrency
 
-Each handle has its own buffer and position, guarded by a mutex. Handles on the same file do not see each other's unflushed writes, and the last one to flush wins.
+Each handle has its own buffer and position, guarded by a mutex. Handles on the same file do not see each other's unflushed writes. A flush stores the content first and the metadata second, and no lock covers both across handles: two flushes of one path at the same time can leave the content of one handle with the metadata of the other. The caller flushes one handle of a path at a time.
 
 ## Does not do
 

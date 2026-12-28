@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	iofs "io/fs"
 	"os"
 	"slices"
@@ -87,16 +88,27 @@ func removeTree(ctx context.Context, storage common.Storage, dir string) error {
 		return fmt.Errorf("directory %q holds the metadata of the filesystem", dir)
 	}
 
-	keys, err := keysUnder(ctx, storage, dir+"/")
+	// The two prefixes have no "/" at the end, so they also find dir itself, and
+	// neighbors such as "logs-old", which are left out here
+	dataKeys, err := keysUnder(ctx, storage, dir)
 	if err != nil {
 		return err
 	}
-	// This prefix has no "/" at the end, so it also finds the metadata of dir
-	// itself, and of neighbors such as "logs-old", which are left out here
+	// An object that was not stored through StorageFS has no metadata, so only
+	// its data key shows that dir is a regular file
+	if slices.Contains(dataKeys, dir) {
+		return fmt.Errorf("%q is a regular file", dir)
+	}
 	ownKey := ".meta/" + dir
 	metaKeys, err := keysUnder(ctx, storage, ownKey)
 	if err != nil {
 		return err
+	}
+	var keys []string
+	for _, key := range dataKeys {
+		if strings.HasPrefix(key, dir+"/") {
+			keys = append(keys, key)
+		}
 	}
 	for _, key := range metaKeys {
 		if strings.HasPrefix(key, ownKey+"/") {
@@ -187,6 +199,81 @@ func writeTreeFile(t *testing.T, storage common.Storage, name, content string) {
 	require.NoError(t, file.Close())
 }
 
+// metadataHookStorage runs beforeMetadata once, before it stores the first
+// metadata record.
+type metadataHookStorage struct {
+	common.Storage
+	beforeMetadata func()
+}
+
+func (s *metadataHookStorage) Put(key string, data io.Reader) error {
+	if hook := s.beforeMetadata; hook != nil && strings.HasPrefix(key, ".meta/") {
+		s.beforeMetadata = nil
+		hook()
+	}
+	return s.Storage.Put(key, data)
+}
+
+// TestReadmeFlushOrder_TwoHandles shows why the guide asks for one flush of a
+// path at a time: a second handle that flushes between the two writes of the
+// first leaves its content with the metadata of the first.
+func TestReadmeFlushOrder_TwoHandles(t *testing.T) {
+	const first, second = "first, longer content", "second"
+	open := func(t *testing.T, storage common.Storage, content string) File {
+		t.Helper()
+		file, err := New(storage).OpenFile("report.txt", os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		require.NoError(t, err)
+		_, err = file.Write([]byte(content))
+		require.NoError(t, err)
+		return file
+	}
+	stored := func(t *testing.T, storage common.Storage) (string, int64) {
+		t.Helper()
+		reader, err := storage.GetWithContext(t.Context(), "report.txt")
+		require.NoError(t, err)
+		content, err := io.ReadAll(reader)
+		require.NoError(t, err)
+		require.NoError(t, reader.Close())
+		info, err := New(storage).Stat("report.txt")
+		require.NoError(t, err)
+		return string(content), info.Size()
+	}
+
+	for name, flush := range map[string]func(File) error{"Close": File.Close, "Sync": File.Sync} {
+		t.Run(name+" at the same time", func(t *testing.T) {
+			storage := &metadataHookStorage{Storage: memory.New()}
+			one, two := open(t, storage, first), open(t, storage, second)
+			storage.beforeMetadata = func() { assert.NoError(t, flush(two)) }
+			require.NoError(t, flush(one))
+			require.Nil(t, storage.beforeMetadata, "the second flush did not run")
+
+			content, size := stored(t, storage)
+			assert.Equal(t, second, content)
+			assert.Equal(t, int64(len(first)), size)
+		})
+		t.Run(name+" one after the other", func(t *testing.T) {
+			storage := memory.New()
+			one, two := open(t, storage, first), open(t, storage, second)
+			require.NoError(t, flush(one))
+			require.NoError(t, flush(two))
+
+			content, size := stored(t, storage)
+			assert.Equal(t, second, content)
+			assert.Equal(t, int64(len(second)), size)
+		})
+	}
+
+	for path, advice := range map[string]string{
+		"../../docs/storagefs/README.md":       "Flush one handle of a path at a time",
+		"../../docs/storagefs/architecture.md": "The caller flushes one handle of a path at a time",
+	} {
+		guide, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(guide), advice, path)
+		assert.NotContains(t, string(guide), "the last one to flush wins", path)
+	}
+}
+
 func newLocalTreeStorage(t *testing.T) common.Storage {
 	t.Helper()
 	storage := local.New()
@@ -209,6 +296,19 @@ func TestReadmeRemoveTree_KeepsARegularFile(t *testing.T) {
 			assert.Equal(t, os.FileMode(0o600), info.Mode())
 		})
 	}
+}
+
+// TestReadmeRemoveTree_KeepsARawObjectBesideTheDirectory has an object at the
+// name of the directory that was not stored through StorageFS, so no metadata
+// tells that it is a file. The function answers an error and keeps both objects.
+func TestReadmeRemoveTree_KeepsARawObjectBesideTheDirectory(t *testing.T) {
+	storage := memory.New()
+	for _, key := range []string{"logs", "logs/a"} {
+		require.NoError(t, storage.PutWithContext(t.Context(), key, strings.NewReader("content")))
+	}
+
+	require.ErrorContains(t, removeTree(t.Context(), storage, "logs"), `"logs" is a regular file`)
+	assert.ElementsMatch(t, []string{"logs", "logs/a"}, storedKeys(t, storage))
 }
 
 // TestReadmeRemoveTree_KeepsAllWhenTheRecordIsUnreadable shows that the check
