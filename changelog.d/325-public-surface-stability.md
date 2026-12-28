@@ -11,6 +11,7 @@
 - surfaces: the baseline of the Rust SDK records the name of the library and of the package, the value of each variant of an enum without fields, and the types that the build generates from the gRPC contract (#325)
 - surfaces: a new RPC and a new message field are additions in the code generated from the gRPC contract, in the Go API and in the Rust SDK. A removed or renamed one and a changed type are incompatible (#325)
 - surfaces: the baselines of the SDKs record the contents of Ruby constants, the defaults of Ruby, C# and TypeScript parameters, the first values of C# properties and fields, the values of C# constants and the module format of the TypeScript types. The guard refuses Python packaging that can leave a module out (#325)
+- surfaces: the guard also compares the type stub of the Python SDK, checks that the Ruby gem holds every file it loads, and allows a further value in the enum of a request (#325)
 
 ### Changed
 
