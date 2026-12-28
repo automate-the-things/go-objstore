@@ -11,6 +11,7 @@
 - surfaces: the baseline of the Rust SDK records the name of the library and of the package, the value of each variant of an enum without fields, and the types that the build generates from the gRPC contract (#325)
 - surfaces: a new RPC and a new message field are additions in the code generated from the gRPC contract, in the Go API and in the Rust SDK. A removed or renamed one and a changed type are incompatible (#325)
 - surfaces: the baselines of the SDKs record the contents of Ruby constants, the defaults of Ruby, C# and TypeScript parameters, the first values of C# properties and fields, the values of C# constants and the module format of the TypeScript types. The guard refuses Python packaging that can leave a module out (#325)
+- surfaces: the guard also compares the type stub of the Python SDK, checks that the Ruby gem holds every file it loads, and allows a further value in the enum of a request (#325)
 
 ### Changed
 
@@ -43,6 +44,7 @@
 - gcs, azure: a delete of a missing object returns an error that wraps `common.ErrKeyNotFound`, so a replication delete that is tried again settles. On Google Cloud Storage a delete in a missing bucket returns an error that wraps `common.ErrBucketNotFound` instead. When the answer does not say which of the two is missing, the delete looks for the object in a listing of the bucket, and returns the error of the provider if the object is listed or the listing fails. On Azure the error also wraps the one of the provider (#325)
 - local: with at-rest encryption, an object is read with the key that its metadata names, so it stays readable after the default key changes. A metadata update keeps the at-rest entries, and a multipart upload can span a key change. A metadata file that cannot be read is now an error in a read of an encrypted object and in a metadata update (#325)
 - local: a metadata update, overwrite, delete, read or multipart completion of the same object in one process no longer mixes the at-rest key ID of one body with another body. Before, the object could then not be decrypted (#325)
+- local: an overwrite or a multipart completion that stops after it stored the new body keeps the new metadata and at-rest key ID with that body. Before, the new body stayed with the metadata of the previous one, and after a key change it could not be decrypted (#325)
 - cli: the command keeps the replication mode and the encryption keys over gRPC. Before, `replication add` sent neither, and `replication get` and `replication list` showed no mode (#325)
 - cli: the table of `replication get` and `replication list` shows the whole mode. Before, `transparent` was cut (#325)
 - rest: HEAD of an object sends the same object headers as GET. Before, it left out `Content-Encoding`, and `Content-Type` when none is stored (#325)
