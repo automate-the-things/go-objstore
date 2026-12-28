@@ -1294,8 +1294,10 @@ components:
           example: 150
         deleted:
           type: integer
-          description: Number of objects deleted from the destination
-          example: 5
+          description: >-
+            Number of objects deleted from the destination. A trigger copies
+            objects and deletes none, so the value is zero.
+          example: 0
         failed:
           type: integer
           description: Number of failures
@@ -1307,7 +1309,10 @@ components:
           example: 1048576
         duration:
           type: string
-          description: Duration of the sync as a Go duration
+          description: >-
+            A Go duration. For one policy it is the time of its sync. For a
+            trigger of every enabled policy it is not measured and is always
+            "0s".
           example: "5.2s"
         errors:
           type: array
@@ -1353,8 +1358,11 @@ components:
         total_objects_deleted:
           type: integer
           format: int64
-          description: Number of objects deleted from the destination since the server started
-          example: 50
+          description: >-
+            Number of objects deleted from the destination since the server
+            started. A sync copies objects and deletes none, so the value is
+            zero.
+          example: 0
         total_bytes_synced:
           type: integer
           format: int64

@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -494,6 +495,67 @@ func TestReplicationTrigger_PolicySelection(t *testing.T) {
 	description := openAPIPostDescription(t, "/replication/trigger")
 	assert.Contains(t, description, rule)
 	assert.Contains(t, description, "a body whose first value is not complete, valid JSON counts as empty")
+}
+
+// TestReplicationTrigger_DeletionsAndDuration runs the triggers on a real
+// manager and holds the API document at the replies: an object that only the
+// destination has stays there and no deletion is counted, and only the trigger
+// of one policy measures its duration.
+func TestReplicationTrigger_DeletionsAndDuration(t *testing.T) {
+	result := openAPISchemaNamed(t, "SyncResultResponse").Properties
+	status := openAPISchemaNamed(t, "ReplicationStatusResponse").Properties
+	assert.Contains(t, result["duration"].Description, "For one policy it is the time of its sync")
+	assert.Contains(t, result["duration"].Description, `For a trigger of every enabled policy it is not measured and is always "0s"`)
+
+	for name, tt := range map[string]struct {
+		body     string
+		measured bool
+	}{
+		"one policy":               {`{"policy_id": "to-dr"}`, true},
+		"one policy in parallel":   {`{"policy_id": "to-dr", "parallel": true}`, true},
+		"all policies":             {"", false},
+		"all policies in parallel": {`{"parallel": true}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sourceDir, destinationDir := t.TempDir(), t.TempDir()
+			for dir, key := range map[string]string{sourceDir: "new", destinationDir: "extra"} {
+				storage := local.New()
+				require.NoError(t, storage.Configure(map[string]string{"path": dir}, common.Credentials{}))
+				require.NoError(t, storage.PutWithMetadata(t.Context(), key, strings.NewReader("data"), &common.Metadata{}))
+			}
+			mgr, err := replication.NewPersistentReplicationManager(nil,
+				filepath.Join(t.TempDir(), "policies.json"), 0, nil, nil, replication.WithClientLocalBackends(true))
+			require.NoError(t, err)
+			require.NoError(t, mgr.AddPolicy(common.ReplicationPolicy{
+				ID:                  "to-dr",
+				SourceBackend:       "local",
+				SourceSettings:      map[string]string{"path": sourceDir},
+				DestinationBackend:  "local",
+				DestinationSettings: map[string]string{"path": destinationDir},
+				CheckInterval:       time.Hour,
+				Enabled:             true,
+				ReplicationMode:     common.ReplicationModeTransparent,
+			}))
+			router, _ := setupTestRouter(t, &realReplicationStorage{NewMockStorageWithReplication(), mgr})
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/replication/trigger", strings.NewReader(tt.body)))
+			require.Equal(t, http.StatusOK, w.Code)
+			var reply TriggerReplicationResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+			require.Equal(t, 1, reply.Result.Synced, reply.Result.Errors)
+			assert.EqualValues(t, reply.Result.Deleted, result["deleted"].Example)
+			assert.FileExists(t, filepath.Join(destinationDir, "extra"))
+			assert.Equal(t, tt.measured, reply.Result.Duration != "0s", reply.Result.Duration)
+
+			w = httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/replication/status/to-dr", http.NoBody))
+			require.Equal(t, http.StatusOK, w.Code)
+			var ran ReplicationStatusResponse
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &ran))
+			assert.EqualValues(t, 1, ran.TotalObjectsSynced)
+			assert.EqualValues(t, ran.TotalObjectsDeleted, status["total_objects_deleted"].Example)
+		})
+	}
 }
 
 // TestReplicationTriggerSchema_MatchesRequest compares the published body of a
