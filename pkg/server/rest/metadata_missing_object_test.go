@@ -14,15 +14,18 @@
 package rest
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
@@ -61,5 +64,39 @@ func TestMetadataWithoutObjectIsAbsent(t *testing.T) {
 				t.Errorf("GET %s = %d, want %d (body %q)", path, rec.Code, want, rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestMetadataRefusedByGCSIsAnError checks that a metadata read that Google
+// Cloud Storage refuses is an error and not an object of size zero.
+func TestMetadataRefusedByGCSIsAnError(t *testing.T) {
+	var reads atomic.Int32
+	gcs := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		http.Error(w, `{"error":{"code":403,"message":"no storage.objects.get access"}}`, http.StatusForbidden)
+	}))
+	defer gcs.Close()
+	t.Setenv("STORAGE_EMULATOR_HOST", gcs.URL)
+
+	storage, err := factory.NewStorage("gcs", map[string]string{"bucket": "b"}, common.Credentials{})
+	if errors.Is(err, factory.ErrUnknownBackend) {
+		t.Skip("built without the gcpstorage tag")
+	}
+	if err != nil {
+		t.Fatalf("configure storage: %v", err)
+	}
+
+	h := newTestHandler(t, storage)
+	gin.SetMode(gin.TestMode)
+	handler := gin.New()
+	handler.GET("/metadata/*key", h.GetObjectMetadata)
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metadata/photos/a", http.NoBody))
+	if reads.Load() == 0 {
+		t.Fatal("the metadata was not read from the store")
+	}
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("GET /metadata/photos/a = %d, want %d (body %q)", rec.Code, http.StatusInternalServerError, rec.Body.String())
 	}
 }
