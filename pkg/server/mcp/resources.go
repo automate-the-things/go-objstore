@@ -96,7 +96,7 @@ func (m *ResourceManager) ReadResource(ctx context.Context, uri string) (string,
 	// Get metadata first to determine MIME type
 	metadata, err := objstore.GetMetadata(ctx, m.keyRef(key))
 	if err != nil {
-		return "", "", err
+		return "", "", metadataError(ctx, m.keyRef(key), err)
 	}
 
 	mimeType := metadata.ContentType
