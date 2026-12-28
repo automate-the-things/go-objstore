@@ -176,6 +176,76 @@ func TestExistsFailsAfterRead(t *testing.T) {
 	fx.restored(t, id, a)
 }
 
+// TestRemoveGonePack removes an expired pack that the listing still shows and the
+// store does not hold, from a backend that answers the delete with an error of its
+// own. The run succeeds only when the store says that the pack is gone.
+func TestRemoveGonePack(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		// orphan is set when no index names the pack, so no check asks for it.
+		orphan bool
+		// held is set when the store still holds the pack.
+		held bool
+		// silent is set when the store does not answer after the failed delete.
+		silent bool
+		fails  bool
+	}{
+		"gone":             {},
+		"gone, no index":   {orphan: true},
+		"held":             {held: true, fails: true},
+		"no answer":        {silent: true, fails: true},
+		"no answer orphan": {orphan: true, silent: true, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			c := map[string][]byte{"c": fileC}
+			fx := newFixture(t)
+			id := fx.backup(t, t0, c)
+			index, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
+			if tc.orphan {
+				fx.mem.Delete(fx.r.Layout().Name(repo.KindIndex, index))
+			}
+			fx.run(t, Policy{Last: 1}, mark)
+			if !tc.held {
+				fx.loseListed(t, map[seal.ID]bool{packs[0]: true})
+			}
+			packName := fx.r.Layout().Name(repo.KindPack, packs[0])
+			refused := false
+			fx.st.fail = func(op, name string) error {
+				if name != packName {
+					return nil
+				}
+				if op == "remove" {
+					refused = true
+					return errDown
+				}
+				if op == "exists" && refused && tc.silent {
+					return errors.New("no answer")
+				}
+				return nil
+			}
+
+			rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return sweep }})
+			if tc.fails {
+				if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "remove pack" || e.Object != packName {
+					t.Fatalf("error %v, want the delete of %s", e, packName)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if !refused || len(rep.Removed) != 1 || rep.Removed[0] != packs[0] {
+				t.Fatalf("delete asked %t, removed %v; want %s", refused, rep.Removed, packs[0])
+			}
+			fx.st.stale, fx.st.fail = nil, nil
+			fx.restored(t, id, c)
+			fx.verify(t, false)
+		})
+	}
+}
+
 func TestCorruptRepository(t *testing.T) {
 	ctx := context.Background()
 	opts := Options{Now: func() time.Time { return mark }}
