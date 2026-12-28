@@ -21,6 +21,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"testing"
@@ -225,6 +226,93 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 				t.Errorf("actions of the rules by prefix = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+// foreignRules returns rules for logs/ and one day that AddPolicy does not write.
+func foreignRules() map[string]storage.LifecycleRule {
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	logs := []string{"logs/"}
+	return map[string]storage.LifecycleRule{
+		"two prefixes": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: []string{"logs/", "reports/"}}},
+		"suffix": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, MatchesSuffix: []string{".tmp"}}},
+		"storage class": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, MatchesStorageClasses: []string{"NEARLINE"}}},
+		"newer versions": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, NumNewerVersions: 3}},
+		"noncurrent versions": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, Liveness: storage.Archived}},
+		"created before": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, CreatedBefore: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}},
+		"unfinished uploads": {
+			Action:    storage.LifecycleAction{Type: storage.AbortIncompleteMPUAction},
+			Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: logs}},
+		"other storage class": {
+			Action:    storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "NEARLINE"},
+			Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: logs}},
+	}
+}
+
+// A rule that AddPolicy did not write stays when a policy for its first prefix
+// and its age is added, replaced and removed.
+func TestGCS_Policies_KeepForeignRule(t *testing.T) {
+	for name, foreign := range foreignRules() {
+		t.Run(name, func(t *testing.T) {
+			mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+				Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{foreign}},
+			}}
+			g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+			assertRules := func(step string, want ...storage.LifecycleRule) {
+				t.Helper()
+				if got := mockBucket.bucketAttrs.Lifecycle.Rules; !reflect.DeepEqual(got, want) {
+					t.Fatalf("rules after %s = %+v, want %+v", step, got, want)
+				}
+			}
+			written := storage.LifecycleRule{
+				Action:    storage.LifecycleAction{Type: storage.DeleteAction},
+				Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}},
+			}
+			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Minute, Action: "delete"}
+
+			if err := g.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			assertRules("the first add", foreign, written)
+
+			policy.Action = "archive"
+			if err := g.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			written.Action = storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}
+			assertRules("the second add", foreign, written)
+
+			if err := g.RemovePolicy("rule-1"); err != nil {
+				t.Fatal(err)
+			}
+			assertRules("the removal", foreign)
+		})
+	}
+}
+
+// Removing a rule with several prefixes keeps the policy rule for the first one.
+func TestGCS_RemovePolicy_KeepsPolicyOfFirstPrefix(t *testing.T) {
+	foreign := foreignRules()["two prefixes"]
+	mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+		Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{foreign}},
+	}}
+	g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+	policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
+	if err := g.AddPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.RemovePolicy("rule-0"); err != nil {
+		t.Fatal(err)
+	}
+	rules := mockBucket.bucketAttrs.Lifecycle.Rules
+	if len(rules) != 1 || !slices.Equal(rules[0].Condition.MatchesPrefix, []string{"logs/"}) {
+		t.Fatalf("rules after the removal = %+v, want the one for logs/ alone", rules)
 	}
 }
 
