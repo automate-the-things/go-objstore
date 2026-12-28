@@ -656,14 +656,27 @@ type tomlSetting struct {
 	key, value string
 }
 
-// tomlSettings returns the settings of a TOML file that are on one line. The
-// value of a table or a list is its text.
-func tomlSettings(src string) []tomlSetting {
+// tomlSettings returns the settings of a TOML file. The value of a list or a
+// table is its text, on one line and without its comments.
+func tomlSettings(file, src string) []tomlSetting {
 	var settings []tomlSetting
 	table := ""
 	plain := strings.NewReplacer(" ", "", "\t", "", "\r", "", `"`, "", "'", "")
-	for i, line := range strings.Split(src, "\n") {
-		line, _, _ = strings.Cut(line, "#")
+	lines := strings.Split(src, "\n")
+	for i := 0; i < len(lines); i++ {
+		number := i + 1
+		line, open := tomlLine(file, number, lines[i])
+		if line == "" {
+			continue
+		}
+		for open > 0 {
+			if i++; i == len(lines) {
+				sdkFail(file, number, "a value has no end")
+			}
+			more, opened := tomlLine(file, i+1, lines[i])
+			line += " " + more
+			open += opened
+		}
 		key, value, _ := strings.Cut(line, "=")
 		key, value = plain.Replace(key), strings.TrimSpace(value)
 		if strings.HasPrefix(key, "[") {
@@ -676,9 +689,37 @@ func tomlSettings(src string) []tomlSetting {
 		if n := len(value) - 1; n > 0 && value[0] == value[n] && (value[0] == '"' || value[0] == '\'') {
 			value = value[1:n]
 		}
-		settings = append(settings, tomlSetting{i + 1, key, value})
+		settings = append(settings, tomlSetting{number, key, value})
 	}
 	return settings
+}
+
+// tomlLine returns a line without its comment, and how many more brackets it
+// opens than it closes.
+func tomlLine(file string, number int, line string) (text string, open int) {
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; c {
+		case '#':
+			return strings.TrimSpace(line[:i]), open
+		case '[', '{':
+			open++
+		case ']', '}':
+			open--
+		case '"', '\'':
+			if strings.HasPrefix(line[i:], strings.Repeat(string(c), 3)) {
+				sdkFail(file, number, "a text in three quotes, which the guard does not read")
+			}
+			for i++; i < len(line) && line[i] != c; i++ {
+				if c == '"' && line[i] == '\\' {
+					i++
+				}
+			}
+			if i >= len(line) {
+				sdkFail(file, number, "a text has no end")
+			}
+		}
+	}
+	return strings.TrimSpace(line), open
 }
 
 // Python.
@@ -686,6 +727,26 @@ func tomlSettings(src string) []tomlSetting {
 const (
 	pythonManifest = "pyproject.toml"
 	pythonSetup    = "setup.py"
+	// pythonBackend is the tool that builds the wheel, and pythonPackages the
+	// setting that puts the whole directory objstore into it.
+	pythonBackend  = "poetry.core.masonry.api"
+	pythonPackages = `[{include="objstore"}]`
+	// pythonFound is the same for a build with setup.py.
+	pythonFound = `find_packages(exclude = ["tests", "tests.*"])`
+)
+
+// The settings that do not decide which modules a build puts into the
+// distribution: those of Poetry, and the arguments of setup.
+var (
+	poetryInert = []string{
+		"authors", "classifiers", "dependencies", "description", "dev-dependencies", "documentation", "extras", "group", "homepage",
+		"keywords", "license", "maintainers", "name", "plugins", "readme", "repository", "scripts", "source", "urls", "version",
+	}
+	setupInert = []string{
+		"author", "author_email", "classifiers", "description", "entry_points", "extras_require", "install_requires", "keywords",
+		"license", "long_description", "long_description_content_type", "maintainer", "maintainer_email", "name", "project_urls",
+		"python_requires", "url", "version",
+	}
 )
 
 // pythonIdentity returns the line for the name under which a caller installs
@@ -696,7 +757,7 @@ func pythonIdentity(fsys fs.FS) []string {
 		return nil
 	}
 	name := ""
-	for _, setting := range tomlSettings(sdkRead(fsys, pythonManifest)) {
+	for _, setting := range tomlSettings(pythonManifest, sdkRead(fsys, pythonManifest)) {
 		key, value := setting.key, setting.value
 		named := key == "project.name" || key == "tool.poetry.name"
 		switch {
@@ -721,14 +782,22 @@ func pythonIdentity(fsys fs.FS) []string {
 	return []string{"distribution name " + name}
 }
 
+// pythonSetupCalls returns the arguments of each call of setup in setup.py.
+func pythonSetupCalls(fsys fs.FS) [][]*sdkReader {
+	var calls [][]*sdkReader
+	for r := newReader(fsys, pythonSetup, python); !r.done(); {
+		if r.next() == "setup" && r.peek() == "(" {
+			calls = append(calls, r.split(r.group("a call of setup"), ","))
+		}
+	}
+	return calls
+}
+
 // pythonSetupName returns the name that setup.py gives to the one call of setup.
 func pythonSetupName(fsys fs.FS) string {
 	var names []string
-	for r := newReader(fsys, pythonSetup, python); !r.done(); {
-		if r.next() != "setup" || r.peek() != "(" {
-			continue
-		}
-		for _, argument := range r.split(r.group("a call of setup"), ",") {
+	for _, arguments := range pythonSetupCalls(fsys) {
+		for _, argument := range arguments {
 			whole := *argument
 			if !argument.accept("name") {
 				continue
@@ -744,6 +813,64 @@ func pythonSetupName(fsys fs.FS) string {
 		sdkFail(pythonSetup, 0, "the file gives %d names to the distribution, not one", len(names))
 	}
 	return names[0]
+}
+
+// pythonPackaged checks that a build puts every module below objstore into the
+// distribution, because pythonAPI lists them from the source. It knows the
+// settings that the SDK uses, and refuses any other that can leave a module out.
+func pythonPackaged(fsys fs.FS) {
+	if _, err := fs.Stat(fsys, pythonManifest); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	backend, packages := "", ""
+	for _, setting := range tomlSettings(pythonManifest, sdkRead(fsys, pythonManifest)) {
+		poetry, isPoetry := strings.CutPrefix(setting.key, "tool.poetry.")
+		poetry, _, _ = strings.Cut(poetry, ".")
+		switch {
+		case setting.key == "build-system.build-backend":
+			backend = setting.value
+		case setting.key == "tool.poetry.packages":
+			packages = strings.NewReplacer(" ", "", "\t", "", "'", `"`).Replace(setting.value)
+			packages = strings.Replace(packages, "},]", "}]", 1)
+		case strings.HasPrefix(setting.key, "build-system") && setting.key != "build-system.requires",
+			isPoetry && !slices.Contains(poetryInert, poetry):
+			sdkFail(pythonManifest, setting.line, "the guard cannot tell which modules the wheel holds: %s = %s", setting.key, setting.value)
+		}
+	}
+	if backend != pythonBackend {
+		sdkFail(pythonManifest, 0, "the guard cannot tell which modules the wheel holds: the build backend is %q, not %s", backend, pythonBackend)
+	}
+	if packages != pythonPackages {
+		sdkFail(pythonManifest, 0, "the guard cannot tell which modules the wheel holds: tool.poetry.packages is %q, not %s", packages, pythonPackages)
+	}
+	if _, err := fs.Stat(fsys, pythonSetup); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	found := false
+	for _, arguments := range pythonSetupCalls(fsys) {
+		for _, argument := range arguments {
+			whole := *argument
+			name := argument.next()
+			if name == "packages" && argument.accept("=") && pythonValue(argument.tokens) == pythonFound {
+				found = true
+			} else if !slices.Contains(setupInert, name) {
+				whole.refuse("the modules of the distribution")
+			}
+		}
+	}
+	if !found {
+		sdkFail(pythonSetup, 0, "the file names no packages")
+	}
+	for _, file := range sdkFiles(fsys, "objstore", ".py") { // find_packages needs this file in each directory
+		if init := path.Join(path.Dir(file), "__init__.py"); !fileExists(fsys, init) {
+			sdkFail(pythonSetup, 0, "the distribution lacks %s, because there is no %s", file, init)
+		}
+	}
+}
+
+func fileExists(fsys fs.FS, file string) bool {
+	_, err := fs.Stat(fsys, file)
+	return err == nil
 }
 
 // pythonAPI lists every module of the package without a leading underscore,
@@ -768,6 +895,7 @@ func pythonAPI(fsys fs.FS) []string {
 	if lines = append(lines, pythonStubs(fsys)...); len(lines) == 0 { // a distribution alone is no API
 		return nil
 	}
+	pythonPackaged(fsys)
 	return append(lines, identity...)
 }
 
@@ -1759,7 +1887,7 @@ func rustIdentity(fsys fs.FS) []string {
 		return nil
 	}
 	names := map[string]string{}
-	for _, setting := range tomlSettings(sdkRead(fsys, rustManifest)) {
+	for _, setting := range tomlSettings(rustManifest, sdkRead(fsys, rustManifest)) {
 		key, value := setting.key, setting.value
 		switch {
 		case key == "lib" || key == "lib.path" && value != rustEntry:
