@@ -52,6 +52,7 @@ func editProto(t *testing.T, root string) {
 }
 
 func TestCheckProtoSource(t *testing.T) {
+	t.Parallel()
 	root := protoTree(t)
 	if err := CheckProtoSource(root); err != nil {
 		t.Fatal(err)
@@ -73,6 +74,7 @@ func TestCheckProtoSource(t *testing.T) {
 // TestStaleGeneratedCode changes the .proto file and commits its new checksum,
 // but no new generated code. This must fail without protoc.
 func TestStaleGeneratedCode(t *testing.T) {
+	t.Parallel()
 	const (
 		stale  = "" // the source is read and differs from the generated code
 		option = "option go_package"

@@ -26,6 +26,7 @@ import (
 // TestUpgradeData fails when the upgrade test has no data of the previous
 // release, although the freeze requires it.
 func TestUpgradeData(t *testing.T) {
+	t.Parallel()
 	if err := CheckUpgradeData("../.."); err != nil {
 		t.Error(err)
 	}
@@ -38,14 +39,13 @@ func TestUpgradeData(t *testing.T) {
 func release(t *testing.T, root, tag string) {
 	t.Helper()
 	commitAll(t, root, false)
-	if _, err := git(root, "tag", tag); err != nil {
-		t.Fatal(err)
-	}
+	runGit(t, root, "tag", tag)
 }
 
 // TestCheckUpgradeData makes a repository with one commit for each tag. Its
 // change log names other releases, which decide nothing.
 func TestCheckUpgradeData(t *testing.T) {
+	t.Parallel()
 	const changelog = "# Changelog\n\n```\n## [9.9.9]\n```\n\n## [0.1.0]\n"
 	const noTag, incomplete = "the repository has no release tag", "the release tags are incomplete"
 	for _, tc := range []struct {
@@ -77,6 +77,7 @@ func TestCheckUpgradeData(t *testing.T) {
 		{"malformed version", "1.0", nil, "", versionFile},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := t.TempDir()
 			writeFile(t, filepath.Join(root, "CHANGELOG.md"), changelog)
 			writeFile(t, filepath.Join(root, versionFile), tc.version+"\n")
@@ -101,6 +102,7 @@ func TestCheckUpgradeData(t *testing.T) {
 // TestUpgradeDataIsServed has data that the conformance suite does not serve
 // under the name of the release.
 func TestUpgradeDataIsServed(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		make func(root, dir string) error
@@ -111,9 +113,12 @@ func TestUpgradeDataIsServed(t *testing.T) {
 		{"empty directory", func(_, dir string) error { return os.Mkdir(dir, 0o750) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := guardTree(t, "1.1.0", GoAPIFile, nil)
-			release(t, root, "v1.0.0")
-			writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
+			t.Parallel()
+			root := treeOnce(t, "release without data", func(root string) {
+				writeFile(t, filepath.Join(root, versionFile), "1.1.0\n")
+				release(t, root, "v1.0.0")
+				writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
+			})
 			if err := tc.make(root, filepath.Join(root, UpgradeDir, "1.0.0")); err != nil {
 				t.Fatal(err)
 			}
@@ -125,6 +130,7 @@ func TestUpgradeDataIsServed(t *testing.T) {
 // TestUpgradeDataHistory proves that the check does not pass because the clone
 // lacks history, and that it leaves out a release that HEAD does not contain.
 func TestUpgradeDataHistory(t *testing.T) {
+	t.Parallel()
 	root := guardTree(t, "1.1.0", GoAPIFile, nil)
 	writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0", "object"), "old")
 	release(t, root, "v1.0.0")
@@ -165,6 +171,7 @@ func TestUpgradeDataHistory(t *testing.T) {
 // in-repo replace, and the next commit puts it back. Both are pushed at once,
 // before anyone can record the data of the release.
 func TestReleaseRestoreCommit(t *testing.T) {
+	t.Parallel()
 	const subject = "chore(release): restore in-repo replaces after v1.0.0"
 	const released, dropped = "module m/backup\n\nreplace m => ../\n", "module m/backup\n"
 	for _, tc := range []struct {
@@ -179,25 +186,22 @@ func TestReleaseRestoreCommit(t *testing.T) {
 		{"another file", subject, "backup/code.go", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := guardTree(t, "1.0.0", GoAPIFile, []byte("m/p.Run func()\n"))
-			commit := func(file, content, subject string) {
+			t.Parallel()
+			commit := func(root, file, content, subject string) {
 				t.Helper()
 				writeFile(t, filepath.Join(root, file), content)
-				commitAll(t, root, false)
-				if _, err := git(root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
-					"-c", "core.hooksPath=/dev/null", "commit", "--amend", "--quiet", "-m", subject); err != nil {
-					t.Fatal(err)
-				}
+				commitAs(t, root, subject)
 			}
-			writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
-			release(t, root, "v1.0.0-rc.1")
-			commit("backup/go.mod", dropped, "chore(release): v1.0.0")
-			if _, err := git(root, "tag", "v1.0.0"); err != nil {
-				t.Fatal(err)
-			}
-			commit(tc.file, released, tc.subject)
+			root := treeOnce(t, "tagged release", func(root string) {
+				writeFile(t, filepath.Join(root, versionFile), "1.0.0\n")
+				writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
+				release(t, root, "v1.0.0-rc.1")
+				commit(root, "backup/go.mod", dropped, "chore(release): v1.0.0")
+				runGit(t, root, "tag", "v1.0.0")
+			})
+			commit(root, tc.file, released, tc.subject)
 			if tc.again {
-				commit("backup/go.mod", dropped, subject)
+				commit(root, "backup/go.mod", dropped, subject)
 			}
 			got, err := developmentAfter(root, "1.0.0")
 			if err != nil || got != tc.want {
@@ -232,9 +236,27 @@ func TestStoredDirs(t *testing.T) {
 	}
 }
 
+// recordedTree makes a repository with the version, whose main branch has the
+// data of release 1.0.0 and one object in each of storedDirs.
+func recordedTree(t *testing.T, version string) string {
+	t.Helper()
+	return treeOnce(t, "recorded data "+version, func(root string) {
+		writeFile(t, filepath.Join(root, versionFile), version+"\n")
+		files := []string{UpgradeDir + "/1.0.0/upgrade/object", UpgradeDir + "/1.0.0.commit"}
+		for _, dir := range storedDirs {
+			files = append(files, dir+"/store/object")
+		}
+		for _, file := range files {
+			writeFile(t, filepath.Join(root, file), "old")
+		}
+		commitAll(t, root, true)
+	})
+}
+
 // TestCheckUpgradeUnchanged changes the recorded data in the working tree, as
 // a pull request does that changes the reader together with it.
 func TestCheckUpgradeUnchanged(t *testing.T) {
+	t.Parallel()
 	old := UpgradeDir + "/1.0.0/upgrade/object"
 	for _, tc := range []struct {
 		name, version, file, content, want string
@@ -253,26 +275,15 @@ func TestCheckUpgradeUnchanged(t *testing.T) {
 		{"stored form of a new release", "1.0.0", storedDirs[2] + "/1.1.0/object", "new", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := guardTree(t, tc.version, GoAPIFile, nil)
-			write := func(file, content string) {
-				t.Helper()
-				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, file)), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				writeFile(t, filepath.Join(root, file), content)
-			}
-			write(old, "old")
-			for _, dir := range storedDirs {
-				write(dir+"/store/object", "old")
-			}
-			commitAll(t, root, true)
+			t.Parallel()
+			root := recordedTree(t, tc.version)
 			switch {
 			case tc.name == "removed":
 				if err := os.Remove(filepath.Join(root, tc.file)); err != nil {
 					t.Fatal(err)
 				}
 			case tc.file != "":
-				write(tc.file, tc.content)
+				writeFile(t, filepath.Join(root, tc.file), tc.content)
 			}
 			err := CheckUpgradeUnchanged(root)
 			if tc.want != "" {
@@ -287,24 +298,15 @@ func TestCheckUpgradeUnchanged(t *testing.T) {
 // TestCheckUpgradeUnchangedLinks puts a link to equal data in place of the
 // recorded data, or of a directory above or below it.
 func TestCheckUpgradeUnchangedLinks(t *testing.T) {
+	t.Parallel()
 	release := UpgradeDir + "/1.0.0"
 	for _, linked := range []string{
 		path.Dir(UpgradeDir), UpgradeDir, release, release + "/upgrade", release + "/upgrade/object", release + ".commit",
 		storedDirs[0], storedDirs[1] + "/store", storedDirs[2] + "/store/object",
 	} {
 		t.Run(linked, func(t *testing.T) {
-			root := guardTree(t, "1.0.0", GoAPIFile, nil)
-			files := []string{release + "/upgrade/object", release + ".commit"}
-			for _, dir := range storedDirs {
-				files = append(files, dir+"/store/object")
-			}
-			for _, file := range files {
-				if err := os.MkdirAll(filepath.Dir(filepath.Join(root, file)), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				writeFile(t, filepath.Join(root, file), "old")
-			}
-			commitAll(t, root, true)
+			t.Parallel()
+			root := recordedTree(t, "1.0.0")
 			if err := CheckUpgradeUnchanged(root); err != nil {
 				t.Fatalf("without a link: %v", err)
 			}
@@ -323,6 +325,7 @@ func TestCheckUpgradeUnchangedLinks(t *testing.T) {
 // TestUpgradeDataTarget proves that `make upgrade-data` passes FROM on as it
 // is: neither make nor the shell runs what is in it.
 func TestUpgradeDataTarget(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("make"); err != nil {
 		t.Skip("make is not installed")
 	}

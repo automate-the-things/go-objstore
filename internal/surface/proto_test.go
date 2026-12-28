@@ -46,6 +46,7 @@ func TestProto(t *testing.T) {
 }
 
 func TestProtoCheck(t *testing.T) {
+	t.Parallel()
 	const (
 		one = `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } }`
 		two = `file { name: "p.proto" package: "p" syntax: "proto3" message_type { name: "A" } message_type { name: "B" } }`

@@ -21,6 +21,7 @@ import (
 // TestRESTGuard changes the served operations and the baseline together, as a
 // pull request does that also changes the OpenAPI document.
 func TestRESTGuard(t *testing.T) {
+	t.Parallel()
 	list := Route{"GET", "/api/v1/policies"}
 	add := Route{"POST", "/api/v1/policies"}
 	apply := Route{"POST", "/api/v1/policies/apply"}
@@ -44,6 +45,7 @@ func TestRESTGuard(t *testing.T) {
 	} {
 		for mode, update := range map[string]bool{"check": false, "update": true} {
 			t.Run(tc.name+", "+mode, func(t *testing.T) {
+				t.Parallel()
 				guard := RESTGuard(tc.routes)
 				root := guardTree(t, "1.0.0", RESTFile, old.Current)
 				writeFile(t, filepath.Join(root, RESTFile), string(guard.Current))

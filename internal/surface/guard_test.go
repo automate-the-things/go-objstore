@@ -15,6 +15,7 @@ package surface
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,20 +32,16 @@ import (
 // same content.
 func guardTree(t *testing.T, version, file string, baseline []byte) string {
 	t.Helper()
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, filepath.Dir(file)), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, versionFile), []byte(version+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if baseline != nil {
-		if err := os.WriteFile(filepath.Join(root, file), baseline, 0o600); err != nil {
+	return treeOnce(t, fmt.Sprintf("guard %q %q %q %t", version, file, baseline, baseline == nil), func(root string) {
+		writeFile(t, filepath.Join(root, versionFile), version+"\n")
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(file)), 0o750); err != nil {
 			t.Fatal(err)
 		}
-	}
-	commitAll(t, root, true)
-	return root
+		if baseline != nil {
+			writeFile(t, filepath.Join(root, file), string(baseline))
+		}
+		commitAll(t, root, true)
+	})
 }
 
 func TestFreezeAt(t *testing.T) {
@@ -84,6 +81,7 @@ func TestFreezeAt(t *testing.T) {
 // incompatible change once the version is frozen, and that a refusal leaves
 // the baseline as it was.
 func TestFrozenUpdateIsRefused(t *testing.T) {
+	t.Parallel()
 	const run, stop = "m/p.Run func()", "m/p.Stop func()"
 	lines := func(l ...string) []byte { return []byte(strings.Join(l, "\n") + "\n") }
 	lineGuard := LineGuard("exported Go API", GoAPIFile, []string{run})
@@ -127,6 +125,7 @@ func TestFrozenUpdateIsRefused(t *testing.T) {
 		{"alpha, message removed", "0.9.0-alpha", contract, larger.Current, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := guardTree(t, tc.version, tc.guard.File, tc.committed)
 			err := tc.guard.Run(root, true)
 			wantFile := tc.guard.Current
@@ -155,6 +154,7 @@ func TestFrozenUpdateIsRefused(t *testing.T) {
 }
 
 func TestGuardCheck(t *testing.T) {
+	t.Parallel()
 	const run, stop = "m/p.Run func()", "m/p.Stop func()"
 	for _, tc := range []struct {
 		name, version string
@@ -180,6 +180,7 @@ func TestGuardCheck(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			root := guardTree(t, tc.version, GoAPIFile, []byte(strings.Join(tc.old, "\n")+"\n"))
 			err := LineGuard("exported Go API", GoAPIFile, tc.current).Run(root, false)
 			if tc.want == nil && err != nil {
@@ -265,6 +266,7 @@ func TestMCPToolLines(t *testing.T) {
 
 // TestCHeader compares the header of the C library with the committed list.
 func TestCHeader(t *testing.T) {
+	t.Parallel()
 	g, err := CHeaderGuard(t.Context(), "../..")
 	runGuard(t, g, err)
 }
