@@ -162,6 +162,7 @@ const (
 	keywordInterface = "interface"
 	keywordEnum      = "enum"
 	keywordClass     = "class"
+	keywordAsync     = "async"
 )
 
 type sdkToken struct {
@@ -796,8 +797,8 @@ func pythonTarget(fsys fs.FS, module, name string, seen ...string) string {
 					add(pythonTarget(fsys, from, n.imported, seen...))
 				}
 			}
-		case slices.Contains([]string{"async", "def", keywordClass}, first.text):
-			l.accept("async")
+		case slices.Contains([]string{keywordAsync, "def", keywordClass}, first.text):
+			l.accept(keywordAsync)
 			l.next()
 			if l.peek() == name {
 				add(symbol)
@@ -847,7 +848,7 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 				l.fail("a decorated class")
 			}
 			p.class(prefix, indent, l)
-		case (first == "def" || first == "async") && declares:
+		case (first == "def" || first == keywordAsync) && declares:
 			p.function(prefix, indent, scope, decorators, l)
 			p.skipBody(indent)
 		case slices.Contains([]string{"try", "except", "else", "finally", "if"}, first) &&
@@ -909,7 +910,7 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 		kind = "method"
 	}
 	receiver := scope != pythonModule
-	async := l.accept("async")
+	async := l.accept(keywordAsync)
 	l.expect("def", "a function")
 	name := l.name("a function")
 	for _, decorator := range decorators {
@@ -1135,7 +1136,7 @@ var (
 	rubyAttribute = regexp.MustCompile(`^attr_(accessor|reader|writer)\s+(.+)$`)
 	rubyMixin     = regexp.MustCompile(`^(include|extend|prepend)\s+([A-Z][\w:]*)$`)
 	rubyAlias     = regexp.MustCompile(`^alias(?:_method)?\s+:?([\w?!]+),?\s+:?([\w?!]+)$`)
-	rubyRequire   = regexp.MustCompile(`^require(_relative)?\s+"[^"]+"$`)
+	rubyRequire   = regexp.MustCompile(`^require(_relative)?\s+["']([^"']+)["']$`)
 	rubyClause    = regexp.MustCompile(`^(rescue|ensure|else)\b`)
 )
 
@@ -1147,20 +1148,83 @@ type rubyBlock struct {
 	method bool
 }
 
-// rubyAPI lists the library and what its generated code in proto offers. The
-// source
-// is read by its indentation: a declaration ends at the "end" below its first
-// letter, and a class has its members two spaces deeper.
+// rubyEntry is the file that `require "objstore"` loads, and rubyStubDir holds
+// the generated code.
+const (
+	rubyEntry   = "lib/objstore.rb"
+	rubyStubDir = "lib/objstore/proto"
+)
+
+// rubyAPI lists what the gem loads from its entry point on, and what the
+// generated code in proto offers that it loads. The source is read by its
+// indentation: a declaration ends at the "end" below its first letter, and a
+// class has its members two spaces deeper.
 func rubyAPI(fsys fs.FS) []string {
 	var lines []string
-	for _, file := range sdkFiles(fsys, "lib", ".rb", "lib/objstore/proto") {
-		lines = append(lines, rubyFile(file, sdkRead(fsys, file))...)
+	loaded := rubyLoaded{FS: fsys, files: []string{rubyEntry}}
+	for i := 0; i < len(loaded.files); i++ { // a file adds those it requires
+		out, required := rubyFile(fsys, loaded.files[i])
+		lines = append(lines, out...)
+		for _, file := range required {
+			if !slices.Contains(loaded.files, file) {
+				loaded.files = append(loaded.files, file)
+			}
+		}
 	}
-	return append(lines, rubyStubs(fsys)...)
+	return append(lines, rubyStubs(loaded)...)
 }
 
-func rubyFile(file, src string) []string {
-	var out []string
+// rubyLoaded is the source of the gem. A pattern finds only the files in it
+// that the gem loads.
+type rubyLoaded struct {
+	fs.FS
+	files []string
+}
+
+func (l rubyLoaded) Glob(pattern string) ([]string, error) {
+	var found []string
+	for _, file := range l.files {
+		match, err := path.Match(pattern, file)
+		if err != nil {
+			return nil, err
+		}
+		if match {
+			found = append(found, file)
+		}
+	}
+	return found, nil
+}
+
+// rubyRequired returns the file of the gem that a line of file loads, or "".
+// A gem file that `require` names is below lib. Any other is of another gem.
+func rubyRequired(fsys fs.FS, file, text string) string {
+	m := rubyRequire.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	name := strings.TrimSuffix(m[2], ".rb") + ".rb"
+	if m[1] != "" {
+		return path.Join(path.Dir(file), name)
+	}
+	if _, err := fs.Stat(fsys, path.Join("lib", name)); err != nil {
+		return ""
+	}
+	return path.Join("lib", name)
+}
+
+// rubyFile returns the declarations of a file and the files that it loads.
+// The client loads the generated code in a method, at its first call. No
+// other file counts as loaded there, because its names are missing until then.
+func rubyFile(fsys fs.FS, file string) (out, required []string) {
+	src := sdkRead(fsys, file)
+	if path.Dir(file) == rubyStubDir {
+		for line := range strings.SplitSeq(src, "\n") {
+			if name := rubyRequired(fsys, file, strings.TrimSpace(line)); name != "" {
+				required = append(required, name)
+			}
+		}
+		return nil, required
+	}
 	add := func(format string, args ...any) { out = append(out, strings.TrimSpace(fmt.Sprintf(format, args...))) }
 	blocks := []rubyBlock{{indent: -2}}
 	raw := strings.Split(src, "\n")
@@ -1179,6 +1243,9 @@ func rubyFile(file, src string) []string {
 		if block.method {
 			if indent <= block.indent && !(indent == block.indent && rubyClause.MatchString(text)) {
 				sdkFail(file, number, "a method has no end before %q", text)
+			}
+			if name := rubyRequired(fsys, file, text); path.Dir(name) == rubyStubDir {
+				required = append(required, name)
 			}
 			continue
 		}
@@ -1244,12 +1311,14 @@ func rubyFile(file, src string) []string {
 			block.private = text != keywordPublic
 		} else if !rubyRequire.MatchString(text) {
 			sdkFail(file, number, "unknown form at %q", text)
+		} else if name := rubyRequired(fsys, file, text); name != "" {
+			required = append(required, name)
 		}
 	}
 	if len(blocks) != 1 {
 		sdkFail(file, len(raw), "a declaration has no end")
 	}
-	return out
+	return out, required
 }
 
 func rubyContinues(tokens []sdkToken) bool {
@@ -1415,7 +1484,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 				r.fail("an item")
 			}
 			r.skip()
-		case keywordConst, "async", "unsafe", "fn", "extern":
+		case keywordConst, keywordAsync, "unsafe", "fn", "extern":
 			if item == keywordConst && len(r.tokens) > 2 && r.tokens[2].text == ":" {
 				r.next()
 				c.simple(r, prefix, item, public)
@@ -1814,7 +1883,7 @@ func (r *sdkReader) statement() []sdkToken {
 func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 	r.accept("declare")
 	abstract := r.accept(keywordAbstract)
-	async := r.accept("async")
+	async := r.accept(keywordAsync)
 	kind := r.next()
 	switch kind {
 	case keywordClass, keywordInterface:
@@ -1859,7 +1928,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
-		keywordPublic, keywordPrivate, keywordProtected, keywordStatic, keywordAbstract, "async", keywordReadonly, "get", "set", "override", "declare",
+		keywordPublic, keywordPrivate, keywordProtected, keywordStatic, keywordAbstract, keywordAsync, keywordReadonly, "get", "set", "override", "declare",
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
@@ -1996,7 +2065,7 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 
 var csharpModifiers = []string{
 	keywordPublic, keywordPrivate, keywordProtected, "internal", keywordStatic, keywordAbstract, "sealed", "virtual", "override",
-	"async", keywordReadonly, keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
+	keywordAsync, keywordReadonly, keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
 func csharpHead(r *sdkReader) map[string]bool {
