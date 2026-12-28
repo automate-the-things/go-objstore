@@ -232,6 +232,15 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 				prefix := rule.Condition.MatchesPrefix[0]
 				got[prefix] = append(got[prefix], rule.Action.Type)
 			}
+			policies, err := g.GetPolicies()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range policies {
+				if p.Retention < tc.retention {
+					t.Errorf("GetPolicies reports %v for %s, which is less than %v", p.Retention, p.Prefix, tc.retention)
+				}
+			}
 			want := map[string][]string{"logs/": {"SetStorageClass"}, "other/": {"Delete"}}
 			if !maps.EqualFunc(got, want, slices.Equal) {
 				t.Errorf("actions of the rules by prefix = %v, want %v", got, want)
