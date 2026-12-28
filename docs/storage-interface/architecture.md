@@ -163,7 +163,7 @@ a `common.Storage` that you call directly accepts, for example, a space.
 
 ## Thread Safety
 
-All backend implementations are safe for concurrent use from multiple goroutines. Internal locking protects shared state where necessary. `local` and `memory` fill in the size, time and ETag of the `*common.Metadata` you pass, and `memory` keeps that value, so pass a new one to each call.
+The backends are safe for concurrent use from multiple goroutines, with one exception: on `memory`, `GetMetadata` and `UpdateMetadata` of the same key must not run at the same time. `GetMetadata` copies the metadata after it has released the lock, so the two calls are a data race. Serialize them in your application, for example with a mutex. `local` and `memory` fill in the size, time and ETag of the `*common.Metadata` you pass, and `memory` keeps that value, so pass a new one to each call.
 
 ## Facade Pattern
 
