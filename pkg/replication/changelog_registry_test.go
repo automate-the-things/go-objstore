@@ -34,8 +34,8 @@ func TestDamagedPolicies(t *testing.T) {
 			require.NoError(t, os.WriteFile(path+".policy", []byte(damaged), 0o600))
 
 			_, err := cl.GetUnprocessed("p")
-			require.ErrorContains(t, err, path+".policy")
-			require.ErrorContains(t, cl.MarkProcessed("a", "p"), path+".policy")
+			require.ErrorContains(t, err, cl.policiesPath())
+			require.ErrorContains(t, cl.MarkProcessed("a", "p"), cl.policiesPath())
 			assertContent(t, path, lineA+"\n")
 			assertContent(t, path+".policy", damaged)
 			assert.Empty(t, backupsOf(t, path))
@@ -104,4 +104,56 @@ func TestPolicyRegistrationDurable(t *testing.T) {
 		assert.Equal(t, []string{"a"}, pendingKeys(t, try, "p"))
 		assert.Equal(t, 1, synced)
 	}
+}
+
+// An absolute path in which ".." follows a symbolic link names a log beside the
+// directory that the link names. The files of the log are made there, and that
+// directory is synced before the cut-off line leaves the log.
+func TestChangeLogAbsolutePathThroughLink(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		captureLog(t)
+		linkDir, logDir := t.TempDir(), t.TempDir()
+		require.NoError(t, os.Mkdir(filepath.Join(logDir, "sub"), 0o700))
+		link := filepath.Join(linkDir, "link")
+		if err := os.Symlink(filepath.Join(logDir, "sub"), link); err != nil {
+			t.Skipf("no symbolic links: %v", err)
+		}
+		path := filepath.Join(logDir, "changes.jsonl")
+		content := lineA + "\n" + cutLine
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		separator := string(filepath.Separator)
+		given := link + separator + ".." + separator + "changes.jsonl"
+		if _, err := os.Stat(given); err != nil {
+			t.Skipf("the system does not follow the link first: %v", err)
+		}
+		cl, err := newJSONLChangeLog(given, 1<<20, closeIdle)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = cl.Close() })
+
+		synced := 0
+		setSyncDir(t, func(dir string) error {
+			synced++
+			want, err := os.Stat(logDir)
+			require.NoError(t, err)
+			got, err := os.Stat(dir)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(want, got), dir)
+			assertContent(t, path, content)
+			return nil
+		})
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
+		assert.Equal(t, 1, synced)
+		assertContent(t, path+".partial", cutLine+"\n")
+
+		setSyncDir(t, func(string) error { return nil })
+		require.NoError(t, cl.MarkProcessed("a", "p"))
+		assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "p"))
+		require.NoError(t, cl.Rotate())
+		assert.Len(t, backupsOf(t, path), 1)
+		assert.FileExists(t, path+".policy")
+		assert.FileExists(t, path+".lock")
+		files, err := os.ReadDir(linkDir)
+		require.NoError(t, err)
+		assert.Len(t, files, 1)
+	})
 }

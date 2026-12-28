@@ -442,8 +442,8 @@ func TestPolicyNotAdded(t *testing.T) {
 
 	require.NoError(t, os.WriteFile(path+".policy", []byte("damaged"), 0o600))
 	_, err = cl.GetUnprocessed("p")
-	require.ErrorContains(t, err, path+".policy")
-	require.ErrorContains(t, cl.MarkProcessed("a", "p"), path+".policy")
+	require.ErrorContains(t, err, cl.policiesPath())
+	require.ErrorContains(t, cl.MarkProcessed("a", "p"), cl.policiesPath())
 	assertContent(t, path, lineA+"\n")
 	assertContent(t, path+".policy", "damaged")
 }

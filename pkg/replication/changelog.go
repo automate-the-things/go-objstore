@@ -145,8 +145,9 @@ type JSONLChangeLog struct {
 // A log of maxSize bytes or more is rotated as soon as every policy that has read
 // it has processed all its events. Until then it grows beyond maxSize, because a
 // policy does not look for events in a backup.
-// A relative path is resolved once, here: the change log and the files beside it
-// stay where they are when the process changes its working directory.
+// The path is resolved once, here: the change log and the files beside it stay
+// where they are when the process changes its working directory or somebody
+// changes a symbolic link in the path.
 // Where the lock against other processes cannot be taken, the error says so. It
 // is errors.ErrUnsupported when the platform or the file system has no file locks.
 func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) {
@@ -166,12 +167,11 @@ func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLCh
 }
 
 func openJSONLChangeLog(filePath string, maxSize int64, closeIdle, singleProcess bool) (*JSONLChangeLog, error) {
-	abs, err := absolutePath(filePath)
+	// Also for an absolute path: filepath.Dir cleans link/../log to the directory
+	// of the link, and the system opens the log in another one.
+	filePath, err := absolutePath(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve change log file: %w", err)
-	}
-	if !filepath.IsAbs(filePath) {
-		filePath = abs
 	}
 
 	if closeIdle {
