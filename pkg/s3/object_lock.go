@@ -61,7 +61,9 @@ func (l objectLock) equal(o objectLock) bool {
 // HEAD leaves the settings out for a caller that may not read them, so a setting
 // it does not name is queried, and a query that fails is an error: the setting
 // may be there. Only a bucket with versions can have Object Lock, so an object
-// without a version ID is not queried.
+// without a version ID is not queried. A legal hold or an event hold that is
+// neither ON nor OFF may protect the object, so it is an error that wraps
+// common.ErrNotSupported.
 func (s *S3) objectLock(ctx context.Context, bucket, key *string, head *s3.HeadObjectOutput, at time.Time) (objectLock, error) {
 	lock := objectLock{mode: head.ObjectLockMode, until: head.ObjectLockRetainUntilDate, hold: head.ObjectLockLegalHoldStatus,
 		event: head.ObjectLockEventHold, days: head.ObjectLockEventHoldDurationDays, years: head.ObjectLockEventHoldDurationYears}
@@ -96,14 +98,22 @@ func (s *S3) objectLock(ctx context.Context, bucket, key *string, head *s3.HeadO
 	if (lock.mode == "") != (lock.until == nil) {
 		return objectLock{}, fmt.Errorf("%w: %s has a retention of which the endpoint names only the mode or the date", common.ErrNotSupported, aws.ToString(key))
 	}
-	if lock.event != types.ObjectLockEventHoldOn {
+	switch lock.event {
+	case types.ObjectLockEventHoldOn:
+	case types.ObjectLockEventHoldOff, "":
 		lock.event, lock.days, lock.years = "", nil, nil
+	default:
+		return objectLock{}, fmt.Errorf("%w: %s has the unknown event hold %q", common.ErrNotSupported, aws.ToString(key), lock.event)
 	}
 	if lock.until != nil && !lock.until.After(at) && lock.event == "" {
 		lock.mode, lock.until = "", nil
 	}
-	if lock.hold != types.ObjectLockLegalHoldStatusOn {
+	switch lock.hold {
+	case types.ObjectLockLegalHoldStatusOn:
+	case types.ObjectLockLegalHoldStatusOff, "":
 		lock.hold = ""
+	default:
+		return objectLock{}, fmt.Errorf("%w: %s has the unknown legal hold %q", common.ErrNotSupported, aws.ToString(key), lock.hold)
 	}
 	return lock, nil
 }
