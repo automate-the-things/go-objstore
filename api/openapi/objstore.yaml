@@ -352,6 +352,10 @@ paths:
               schema:
                 type: string
               description: Last modification timestamp
+            Content-Encoding:
+              schema:
+                type: string
+              description: Encoding stored with the object
             X-Object-Metadata:
               schema:
                 type: string

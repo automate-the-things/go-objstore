@@ -241,6 +241,7 @@
 /objects/{key}.head operation-id headObject
 /objects/{key}.head.path:key required-parameter string
 /objects/{key}.head.responses.200 response
+/objects/{key}.head.responses.200.header:Content-Encoding header string
 /objects/{key}.head.responses.200.header:Content-Length header integer
 /objects/{key}.head.responses.200.header:Content-Type header string
 /objects/{key}.head.responses.200.header:ETag header string
