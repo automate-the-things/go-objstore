@@ -2677,6 +2677,7 @@ github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.GetUnprocessed 
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.MarkProcessed pointer-method func(string, string) error
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.RecordChange pointer-method func(github.com/jeremyhahn/go-objstore/pkg/replication.ChangeEvent) error
 github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.Rotate pointer-method func() error
+github.com/jeremyhahn/go-objstore/pkg/replication.JSONLChangeLog.SetPolicies pointer-method func([]string) error
 github.com/jeremyhahn/go-objstore/pkg/replication.ManagerOption type func(*github.com/jeremyhahn/go-objstore/pkg/replication.PersistentReplicationManager)
 github.com/jeremyhahn/go-objstore/pkg/replication.MetricsSnapshot comparable
 github.com/jeremyhahn/go-objstore/pkg/replication.MetricsSnapshot field-order TotalObjectsSynced, TotalObjectsDeleted, TotalBytesSynced, TotalErrors, LastSyncTime, AverageSyncDuration, SyncCount
