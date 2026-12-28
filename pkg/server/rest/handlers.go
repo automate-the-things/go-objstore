@@ -202,41 +202,41 @@ func (h *Handler) GetObject(c *gin.Context) {
 	}
 	defer func() { _ = reader.Close() }()
 
-	// Set response headers
-	if metadata.ContentType != "" {
-		c.Header("Content-Type", metadata.ContentType)
-	} else {
-		c.Header("Content-Type", "application/octet-stream")
-	}
-
-	if metadata.ContentEncoding != "" {
-		c.Header("Content-Encoding", metadata.ContentEncoding)
-	}
-
-	if metadata.ETag != "" {
-		c.Header("ETag", metadata.ETag)
-	}
-
-	if !metadata.LastModified.IsZero() {
-		c.Header("Last-Modified", metadata.LastModified.Format(http.TimeFormat))
-	}
-
-	if metadata.Size > 0 {
-		c.Header("Content-Length", strconv.FormatInt(metadata.Size, 10))
-	}
-
-	// Custom metadata is returned as a JSON object in the X-Object-Metadata header.
-	if len(metadata.Custom) > 0 {
-		if customJSON, err := json.Marshal(metadata.Custom); err == nil {
-			c.Header("X-Object-Metadata", string(customJSON))
-		}
-	}
+	setObjectHeaders(c, metadata)
 
 	// Stream the response
 	c.Status(http.StatusOK)
 	_, err = io.Copy(c.Writer, reader)
 	if err != nil {
 		_ = c.Error(err)
+	}
+}
+
+// setObjectHeaders sets the headers that describe an object. GET and HEAD of an
+// object both send them.
+func setObjectHeaders(c *gin.Context, metadata *common.Metadata) {
+	if metadata.ContentType != "" {
+		c.Header("Content-Type", metadata.ContentType)
+	} else {
+		c.Header("Content-Type", "application/octet-stream")
+	}
+	if metadata.ContentEncoding != "" {
+		c.Header("Content-Encoding", metadata.ContentEncoding)
+	}
+	if metadata.ETag != "" {
+		c.Header("ETag", metadata.ETag)
+	}
+	if !metadata.LastModified.IsZero() {
+		c.Header("Last-Modified", metadata.LastModified.Format(http.TimeFormat))
+	}
+	if metadata.Size > 0 {
+		c.Header("Content-Length", strconv.FormatInt(metadata.Size, 10))
+	}
+	// Custom metadata is returned as a JSON object in the X-Object-Metadata header.
+	if len(metadata.Custom) > 0 {
+		if customJSON, err := json.Marshal(metadata.Custom); err == nil {
+			c.Header("X-Object-Metadata", string(customJSON))
+		}
 	}
 }
 
@@ -317,23 +317,7 @@ func (h *Handler) HeadObject(c *gin.Context) {
 	// Get metadata to set headers
 	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
 	if err == nil {
-		if metadata.ContentType != "" {
-			c.Header("Content-Type", metadata.ContentType)
-		}
-		if metadata.ETag != "" {
-			c.Header("ETag", metadata.ETag)
-		}
-		if !metadata.LastModified.IsZero() {
-			c.Header("Last-Modified", metadata.LastModified.Format(http.TimeFormat))
-		}
-		if metadata.Size > 0 {
-			c.Header("Content-Length", strconv.FormatInt(metadata.Size, 10))
-		}
-		if len(metadata.Custom) > 0 {
-			if customJSON, jerrr := json.Marshal(metadata.Custom); jerrr == nil {
-				c.Header("X-Object-Metadata", string(customJSON))
-			}
-		}
+		setObjectHeaders(c, metadata)
 	}
 
 	c.Status(http.StatusOK)
