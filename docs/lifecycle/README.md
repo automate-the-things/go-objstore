@@ -359,6 +359,14 @@ for _, p := range policies {
 }
 ```
 
+### Policy requests over REST and QUIC
+
+These rules hold for every policy request: list, add, remove and apply.
+
+- The body may have 1 MiB at most, or less when the request size limit of the server is lower. A larger body is refused (413), with and without a `Content-Length`.
+- A body that is not empty must be one complete JSON object (400). List, apply and remove need no body.
+- The request cannot name a bucket, in its query or in its body (400): it acts on the store the server is bound to.
+
 ## Archive Destinations
 
 Policies with `action: "archive"` require a destination. A pass of the local backend archives only to a destination it can read back, so not to AWS Glacier or the Azure archive tier; see [How a pass archives](#how-a-pass-archives).
