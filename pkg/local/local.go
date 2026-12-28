@@ -546,7 +546,7 @@ func validateName(key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
-	if common.BelowPolicyFile(key) {
+	if belowPolicyFile(key) {
 		return &common.ValidationError{
 			Field:   fieldKey,
 			Message: fmt.Sprintf("key %q is below the name of a policy file", key),

@@ -77,7 +77,7 @@ func PolicyFileName(setting string) (string, error) {
 	if strings.ContainsRune(setting, 0) {
 		return refuse("contains a NUL byte")
 	}
-	segments := keySegments(setting)
+	segments := policyname.Segments(setting)
 	if len(segments) > 0 && segments[0] == policyDir {
 		segments = segments[1:]
 	}
@@ -118,23 +118,10 @@ func PolicyStagingName(policyFile string) string {
 	return policyname.Staging(TempFilePrefix, policyFile)
 }
 
-// keySegments splits key into its path segments the way a filesystem would
-// resolve them: both separators count, and empty and "." segments vanish.
-func keySegments(key string) []string {
-	parts := strings.FieldsFunc(key, func(r rune) bool { return r == '/' || r == '\\' })
-	out := parts[:0]
-	for _, p := range parts {
-		if p != "." {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // SameKey reports whether a and b name the same file below a root once
 // "./", backslashes and letter case are set aside.
 func SameKey(a, b string) bool {
-	sa, sb := keySegments(a), keySegments(b)
+	sa, sb := policyname.Segments(a), policyname.Segments(b)
 	if len(sa) != len(sb) || len(sa) == 0 {
 		return false
 	}
@@ -146,25 +133,16 @@ func SameKey(a, b string) bool {
 	return true
 }
 
-// BelowPolicyFile reports whether key lies below the name of one of the policy
-// files. ValidateKey accepts such a key. A backend that keeps its objects as
-// files refuses it: storing it would make a directory where the policy file
-// belongs.
-func BelowPolicyFile(key string) bool {
-	segments := keySegments(key)
-	return len(segments) > 1 && (SameKey(segments[0], LifecyclePolicyFile) || SameKey(segments[0], ReplicationPolicyFile))
-}
-
 // reservedName returns a message when key names a file the backend keeps for
 // itself: a metadata sidecar or a name with TempFilePrefix, such as the
 // store's lock file, at any depth, or one of the policy files at the top
 // level. A key below a policy file's name is not reserved: it is an ordinary
-// object except in a file system; see BelowPolicyFile.
+// object except in a file system, where the local backend refuses it.
 func reservedName(key string) string {
 	if SameKey(key, LifecyclePolicyFile) || SameKey(key, ReplicationPolicyFile) {
 		return fmt.Sprintf("key %q is a reserved policy file name", key)
 	}
-	for _, seg := range keySegments(key) {
+	for _, seg := range policyname.Segments(key) {
 		if msg := reservedSegment(seg); msg != "" {
 			return msg
 		}
