@@ -17,8 +17,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -61,6 +63,72 @@ func TestLifecycle_ScheduledPassWithoutLockKeepsObjects(t *testing.T) {
 				t.Error("the pass did not log ErrNotSupported")
 			}
 		})
+	}
+}
+
+// TestLifecycle_UnreadableDirectoryDoesNotEndThePass: a directory that cannot be
+// read keeps its objects, and every other expired object of every policy goes.
+func TestLifecycle_UnreadableDirectoryDoesNotEndThePass(t *testing.T) {
+	requireFileLock(t)
+	for name, locked := range map[string]string{
+		"below the prefix":   "logs/b",
+		"outside the prefix": "archive",
+		"further down":       "logs/a/deep/er",
+	} {
+		for _, action := range []string{actionDelete, actionArchive} {
+			t.Run(name+", "+action, func(t *testing.T) {
+				logcapture.Default(t) // puts the default logger back at the end
+				var logs bytes.Buffer
+				slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+				dir := t.TempDir()
+				l, destination := newConfigured(t, dir), newConfigured(t, t.TempDir())
+				defer l.Close()
+				defer destination.Close()
+				kept := locked + "/old"
+				expired := []string{"logs/a/old", "logs/c/old", "logs/old", "tmp/old"}
+				for _, key := range append([]string{kept}, expired...) {
+					if err := l.Put(key, bytes.NewBufferString("data")); err != nil {
+						t.Fatal(err)
+					}
+					ageObject(t, l, dir, key, time.Now().Add(-48*time.Hour))
+				}
+				for _, prefix := range []string{"logs/", "tmp/"} {
+					policy := common.LifecyclePolicy{ID: prefix, Prefix: prefix, Retention: time.Hour, Action: action}
+					if action == actionArchive {
+						policy.Destination = destination
+					}
+					if err := l.AddPolicy(policy); err != nil {
+						t.Fatal(err)
+					}
+				}
+				path := filepath.Join(dir, filepath.FromSlash(locked))
+				if err := os.Chmod(path, 0); err != nil {
+					t.Fatal(err)
+				}
+				unlock := func() error { return os.Chmod(path, 0o700) }
+				t.Cleanup(func() { _ = unlock() })
+				if _, err := os.ReadDir(path); err == nil {
+					t.Skip("this user can read every directory")
+				}
+
+				l.processLifecycle(t.Context())
+
+				if err := unlock(); err != nil {
+					t.Fatal(err)
+				}
+				wantContent(t, l, kept, "data")
+				for _, key := range expired {
+					if there, err := l.Exists(t.Context(), key); err != nil || there {
+						t.Errorf("%s is in the store: %t, %v; want it gone", key, there, err)
+					}
+				}
+				for _, text := range []string{"directory=" + locked + " ", "the pass is not complete"} {
+					if got := strings.Count(logs.String(), text); got != 1 {
+						t.Errorf("the pass logged %q %d times, want once", text, got)
+					}
+				}
+			})
+		}
 	}
 }
 
