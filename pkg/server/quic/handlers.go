@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 )
 
@@ -803,7 +804,7 @@ func (h *Handler) refusePolicyRequest(w http.ResponseWriter, r *http.Request) er
 	if r.Body != nil {
 		r.Body = http.MaxBytesReader(w, r.Body, h.maxRequestBodySize)
 	}
-	return servererrors.RefusePolicyBucketRequest(r)
+	return policyrequest.RefuseBucketRequest(r)
 }
 
 // handleGetPolicies handles GET requests to list lifecycle policies.
@@ -1029,7 +1030,7 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The facade pages through the whole listing.
-	result, err := objstore.ApplyPolicies(ctx, h.backend, servererrors.PolicyErrorLogger(ctx, h.logger))
+	result, err := objstore.ApplyPolicies(ctx, h.backend, policyrequest.ErrorLogger(ctx, h.logger))
 	// A pass that left policies out returns a result next to its error. The text
 	// of that error is the facade's own: the backend label and the policy IDs.
 	// Any other error, also one that stopped the pass, keeps the generic text.
