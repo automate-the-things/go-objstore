@@ -555,8 +555,6 @@ func TestCSharpOverridable(t *testing.T) {
 	}
 }
 
-// TestSDKUnreadable gives each reader forms that it must refuse, because a
-// public name could be in them.
 // TestRustAsyncTrait reads whether the futures of a trait are Send.
 func TestRustAsyncTrait(t *testing.T) {
 	for _, tc := range []struct{ name, attribute, want string }{
@@ -581,6 +579,8 @@ func TestRustAsyncTrait(t *testing.T) {
 	}
 }
 
+// TestSDKUnreadable gives each reader forms that it must refuse, because a
+// public name could be in them.
 func TestSDKUnreadable(t *testing.T) {
 	for _, tc := range []struct{ sdk, source, want string }{
 		{"python", "@dataclass\nclass A:\n    x: int\n", "a decorated class"},
