@@ -1561,6 +1561,112 @@ func TestOnlyPackListedNotStored(t *testing.T) {
 
 // TestPackListedNotChecked stops a run before it changes anything when the store
 // cannot say whether it holds a listed pack.
+// TestPackGoneWhenRead has the store say that it holds a pack and not find it when
+// the run reads it. The pack has the only copy of a chunk that the kept snapshot
+// uses, and the run reads it for another reason: a second copy of another chunk, or
+// an earlier mark. The run stops before it writes an index or removes anything, and
+// the next backup stores the chunk again.
+func TestPackGoneWhenRead(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	files := map[string][]byte{"a": small, "b": content(6, 1<<10)}
+	older := map[string][]byte{"c": fileC}
+	for name, prepare := range map[string]func(*testing.T, *fixture) seal.ID{
+		"second copy": func(t *testing.T, fx *fixture) seal.ID {
+			_, _, other, gone := fx.twoCopies(t, small)
+			// Prune tries a copy that a mark names last.
+			fx.markPacks(t, t0, other)
+			fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), files)
+			return gone[0]
+		},
+		"earlier mark": func(t *testing.T, fx *fixture) seal.ID {
+			id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), files)
+			fx.run(t, Policy{Last: 2}, t0.Add(2*time.Hour))
+			var gone []seal.ID
+			for p := range fx.packsOf(t, fx.chunksOf(t, id)) {
+				gone = append(gone, p)
+			}
+			fx.markPacks(t, t0, gone)
+			return gone[0]
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fx := newFixture(t)
+			old := fx.backupOf(t, "h1", "h1", t0, older)
+			gone := prepare(t, fx)
+			goneName := fx.r.Layout().Name(repo.KindPack, gone)
+			before := contents(fx.mem)
+			fx.st.fail = func(op, name string) error {
+				if op == "get" && name == goneName {
+					return store.ErrNotFound
+				}
+				return nil
+			}
+			_, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+			if e := assertPruneError(t, err, ErrNoGoodCopy); !strings.Contains(e.Object, goneName) {
+				t.Fatalf("error %v does not name the pack %s", e, goneName)
+			}
+			after := contents(fx.mem)
+			for name, data := range before {
+				if after[name] != data {
+					t.Fatalf("the stopped run removed or changed %s", name)
+				}
+				delete(after, name)
+			}
+			for name := range after {
+				if !strings.Contains(name, "/marks/") {
+					t.Fatalf("the stopped run wrote %s", name)
+				}
+			}
+			if got, err := fx.r.Condemned(ctx); err != nil || !got[gone] {
+				t.Fatalf("marked packs %v, %v; want %s", got, err, gone)
+			}
+			fx.restored(t, old, older)
+
+			fx.st.fail = nil
+			fx.mem.Delete(goneName)
+			again := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), files)
+			fx.run(t, Policy{Last: 1}, mark.Add(2*time.Hour))
+			fx.restored(t, again, files)
+		})
+	}
+}
+
+// TestUnneededPackGoneWhenRead is the same with no chunk of the kept snapshot in
+// that pack alone. The run goes on, reports the pack as missing and marks it.
+func TestUnneededPackGoneWhenRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	small := content(5, 2<<10)
+	a := map[string][]byte{"a": small}
+	fx := newFixture(t)
+	old := fx.backupOf(t, "h1", "h1", t0, map[string][]byte{"c": fileC})
+	_, _, other, gone := fx.twoCopies(t, small)
+	fx.markPacks(t, t0, other)
+	id := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+	goneName := fx.r.Layout().Name(repo.KindPack, gone[0])
+	fx.st.fail = func(op, name string) error {
+		if op == "get" && name == goneName {
+			return store.ErrNotFound
+		}
+		return nil
+	}
+	rep := fx.run(t, Policy{Last: 1}, mark)
+	if !slices.Equal(rep.Forgotten, []seal.ID{old}) || !slices.Equal(rep.Missing, gone) || rep.UnusedBytes != 0 {
+		t.Fatalf("report %+v; want %s forgotten and %s missing", rep, old, gone[0])
+	}
+	if got, err := fx.r.Condemned(ctx); err != nil || !got[gone[0]] {
+		t.Fatalf("marked packs %v, %v; want %s", got, err, gone[0])
+	}
+	fx.st.fail = nil
+	fx.mem.Delete(goneName)
+	fx.restored(t, id, a)
+	b := map[string][]byte{"b": content(6, 1<<10)}
+	fx.restored(t, fx.backupOf(t, "h2", "h2", mark.Add(time.Hour), b), b)
+}
+
 func TestPackListedNotChecked(t *testing.T) {
 	t.Parallel()
 	fx := newFixture(t)
