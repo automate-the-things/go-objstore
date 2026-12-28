@@ -63,6 +63,26 @@ components:
   schemas:
     Names: {type: array, default: [x]}
 `
+	const keyScheme = `
+components: {securitySchemes: {Key: {type: apiKey, in: header, name: X-Key}}}
+`
+	const keyed = "\nsecurity: [{Key: []}]" + keyScheme
+	const secured = `
+security: [{Key: []}]
+paths:
+  /a:
+    get: {}
+    put:
+      security: [{}, {Key: []}]
+    post:
+      security: [{Token: []}, {Key: []}]
+    delete:
+      security: []
+components:
+  securitySchemes:
+    Key: {type: apiKey, in: header, name: X-Key}
+    Token: {type: http, scheme: bearer, bearerFormat: JWT}
+`
 	for _, tc := range []struct {
 		name, document, old, text string
 		incompatible              bool
@@ -89,6 +109,18 @@ components:
 		{"default added to a parameter", operations, "schema: {type: string}", "schema: {type: string, default: x}", false},
 		{"default added to a body field", operations, "a: {type: string}", "a: {type: string, default: x}", false},
 		{"removed response", operations, "        200:", "        201:", true},
+		{"credentials for every operation", operations, "\npaths:", keyed + "\npaths:", true},
+		{"credentials for one operation", operations + keyScheme, "    post:\n", "    post:\n      security: [{Key: []}]\n", true},
+		{"credentials that a client can leave out", operations + keyScheme, "    post:\n", "    post:\n      security: [{}, {Key: []}]\n", false},
+		{"credentials no longer optional", secured, "[{}, {Key: []}]", "[{Key: []}]", true},
+		{"operation without the exception", secured, "      security: []\n", "", true},
+		{"second scheme to choose", secured, "security: [{Key: []}]", "security: [{Key: []}, {Token: []}]", false},
+		{"second scheme to add", secured, "security: [{Key: []}]", "security: [{Key: [], Token: []}]", true},
+		{"scheme no longer accepted", secured, "[{Token: []}, {Key: []}]", "[{Key: []}]", true},
+		{"key in another header", secured, "name: X-Key", "name: X-Token", true},
+		{"key in the query", secured, "in: header", "in: query", true},
+		{"another HTTP scheme", secured, "scheme: bearer", "scheme: basic", true},
+		{"another token format", secured, "bearerFormat: JWT", "bearerFormat: opaque", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := tc.document
@@ -109,6 +141,46 @@ components:
 			d := CompareLines(old, current)
 			if d.Empty() || d.Incompatible() != tc.incompatible {
 				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+		})
+	}
+}
+
+// TestOpenAPIFrozenUpdate checks that the freeze refuses to record what an
+// existing client does not send, and records the rest.
+func TestOpenAPIFrozenUpdate(t *testing.T) {
+	t.Parallel()
+	const before = `
+paths:
+  /a:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, required: [a], properties: {a: {type: string}}}
+components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
+`
+	guard := func(document string) Guard {
+		lines, err := openAPILines([]byte(document))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return LineGuard("OpenAPI document", OpenAPIFile, lines)
+	}
+	old := guard(before)
+	for _, tc := range []struct{ name, old, text, want string }{
+		{"credentials for every operation", "\npaths:", "\nsecurity: [{Key: []}]\npaths:", "/a.post no-security"},
+		{"optional credentials", "\npaths:", "\nsecurity: [{}, {Key: []}]\npaths:", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			current := guard(strings.Replace(before, tc.old, tc.text, 1))
+			root := guardTree(t, "1.0.0", OpenAPIFile, old.Current)
+			err := current.Run(root, true)
+			if tc.want != "" {
+				wantErr(t, err, tc.want)
+			} else if err != nil {
+				t.Error(err)
 			}
 		})
 	}
@@ -189,10 +261,21 @@ components:
 // pass as a document that offers nothing.
 func TestOpenAPIUnreadable(t *testing.T) {
 	const op = "paths:\n  /a:\n    get:\n"
+	const schemes = "components: {securitySchemes: {Key: "
 	for _, tc := range []struct{ document, want string }{
 		{"paths: {}\n", "no operation"},
 		{"paths: [\n", "yaml"},
-		{op + "      security: []\n", `"security"`},
+		{op + "      callbacks: {}\n", `"callbacks"`},
+		{op + "      security:\n", "without a list"},
+		{op + "      security: {Key: []}\n", "/a.get"},
+		{op + "      security: [null]\n", "empty entry"},
+		{op + "      security: [{Key: []}]\n", `securitySchemes.Key has the type ""`},
+		{op + "      security: [{Key: [read]}]\n" + schemes + "{type: http, scheme: bearer}}}\n", "scopes"},
+		{op + "      security: [{Key: []}]\n" + schemes + "{type: oauth2, flows: {}}}}\n", `the type "oauth2"`},
+		{op + "      security: [{Key: []}]\n" + schemes + "{type: apiKey, in: body, name: k}}}\n", "where the key goes"},
+		{op + "      security: [{Key: []}]\n" + schemes + "{type: apiKey, in: query}}}\n", "where the key goes"},
+		{op + "      security: [{Key: []}]\n" + schemes + "{type: http}}}\n", "no scheme"},
+		{op + "      security: [{Key: []}]\n" + schemes + "{type: http, scheme: basic, x-realm: a}}}\n", `"x-realm"`},
 		{op + "      parameters: [{$ref: x}]\n", `"$ref"`},
 		{op + "      responses: {200: {content: {a/b: {schema: {allOf: []}}}}}\n", `"allOf"`},
 		{op + "      responses: {200: {content: {a/b: {schema: {$ref: '#/x'}}}}}\n", "refers to"},
