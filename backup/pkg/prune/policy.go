@@ -31,13 +31,14 @@ var _ PolicyLister = (*store.SDK)(nil)
 
 // CheckServerPolicies fails with ErrServerPolicy, and names the policies, when a
 // server policy that deletes or archives applies to a name of the repository
-// under prefix in st. A policy applies to every name that begins with its
-// prefix, so one with a shorter prefix counts, and so does one for a part of the
-// repository. It fails with ErrRepository when the policies cannot be read, and
+// under prefix in st: its config or a name in one of the directories of its
+// layout. A policy applies to every name that begins with its prefix, so one with
+// a shorter prefix counts, and so does one for a part of a directory. A policy for
+// other names under prefix does not count. It fails with ErrRepository when the policies cannot be read, and
 // checks nothing when st is not a PolicyLister.
 func CheckServerPolicies(ctx context.Context, st store.Store, prefix string) error {
 	const op = "check server policies"
-	root := repo.NewLayout(prefix).Prefix()
+	layout := repo.NewLayout(prefix)
 	l, ok := st.(PolicyLister)
 	if !ok {
 		return nil
@@ -48,7 +49,7 @@ func CheckServerPolicies(ctx context.Context, st store.Store, prefix string) err
 	}
 	var found []string
 	for _, p := range policies {
-		if p == nil || (!strings.HasPrefix(root, p.Prefix) && !strings.HasPrefix(p.Prefix, root)) {
+		if p == nil || !covers(p.Prefix, layout) {
 			continue
 		}
 		switch action := strings.ToLower(p.Action); action {
@@ -61,6 +62,20 @@ func CheckServerPolicies(ctx context.Context, st store.Store, prefix string) err
 	}
 	slices.Sort(found)
 	return newError(op, strings.Join(found, ", "), ErrServerPolicy, nil)
+}
+
+// covers reports whether a policy for the names that begin with prefix applies to
+// a name that a repository with layout l writes.
+func covers(prefix string, l repo.Layout) bool {
+	if strings.HasPrefix(l.Config(), prefix) {
+		return true
+	}
+	for _, k := range []repo.Kind{repo.KindKey, repo.KindPack, repo.KindIndex, repo.KindSnapshot, repo.KindMark} {
+		if dir := l.Dir(k); strings.HasPrefix(dir, prefix) || strings.HasPrefix(prefix, dir) {
+			return true
+		}
+	}
+	return false
 }
 
 // Policy says which snapshots to keep. It applies to each group of snapshots
