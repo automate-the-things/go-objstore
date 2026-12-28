@@ -254,7 +254,7 @@ azure.AddPolicy(policy)
 
 A store wrapped for client-side encryption acts as the backend under it. An archive from it copies the stored bytes, which are encrypted.
 
-An object whose listing has no modification time is skipped, and a warning names its key. If a policy gets another archive destination during a pass on the local backend, the rest of the pass archives to the new destination.
+An object whose listing has no modification time is skipped, and a warning names its key. If a policy is removed or changed during a pass on the local backend, the pass stops applying it, and its other objects stay. So when a policy gets another archive destination during a pass, the rest of its objects go to the new destination on the next pass.
 
 ### How a pass archives
 

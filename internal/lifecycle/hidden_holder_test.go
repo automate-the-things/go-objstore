@@ -15,6 +15,7 @@ package lifecycle_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -43,10 +44,23 @@ func (h *hidingHolder) DeleteIfUnmodified(ctx context.Context, key string, lastM
 	return h.local.DeleteIfUnmodified(ctx, key, lastModified)
 }
 
+// applyLocal runs a pass over a local store or a wrapper of one. On a platform
+// without the store lock the pass must answer that it is not supported.
+func applyLocal(t *testing.T, storage common.Storage, rules lifecycle.Rules) {
+	t.Helper()
+	var want error
+	if !hasStoreLock() {
+		want = common.ErrNotSupported
+	}
+	if _, err := lifecycle.Apply(t.Context(), storage, rules, lifecycle.Options{Backend: "local", PageSize: 10}); !errors.Is(err, want) {
+		t.Errorf("Apply = %v, want %v", err, want)
+	}
+}
+
 // TestApply_HiddenHolder: a pass over a wrapper that hides the revisions names
 // the policy it acts for, and the store looks at it under its removal lock. A
 // policy withdrawn after the lookup deletes nothing, also when an equal one was
-// added again, and one that stays deletes.
+// added again, and one that stays deletes where the store has its lock.
 func TestApply_HiddenHolder(t *testing.T) {
 	policy := common.LifecyclePolicy{ID: "expire", Prefix: "logs/", Retention: time.Nanosecond, Action: "delete"}
 	for _, manager := range []string{"memory", "persistent"} {
@@ -93,11 +107,10 @@ func TestApply_HiddenHolder(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := lifecycle.Apply(t.Context(), wrapper, rules, lifecycle.Options{Backend: "local", PageSize: 10}); err != nil {
-					t.Errorf("Apply = %v", err)
-				}
-				if kept, err := store.Exists(t.Context(), "logs/a"); err != nil || kept != tc.kept {
-					t.Errorf("logs/a exists = %v, %v, want %v", kept, err, tc.kept)
+				applyLocal(t, wrapper, rules)
+				want := tc.kept || !hasStoreLock()
+				if kept, err := store.Exists(t.Context(), "logs/a"); err != nil || kept != want {
+					t.Errorf("logs/a exists = %v, %v, want %v", kept, err, want)
 				}
 			})
 		}
