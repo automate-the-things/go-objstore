@@ -18,8 +18,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -42,8 +44,12 @@ type openAPIObject map[string]yaml.Node
 // know stops it.
 type openAPIReader struct {
 	schemas map[string]yaml.Node
-	lines   []string
-	err     error
+	// security applies to an operation that has no requirement of its own.
+	security        yaml.Node
+	securitySchemes map[string]yaml.Node
+
+	lines []string
+	err   error
 }
 
 // OpenAPIGuard compares the parameters, request bodies and responses of the
@@ -65,6 +71,7 @@ func OpenAPIGuard(root string) (Guard, error) {
 //
 //	/objects.get operation
 //	/objects.get operation-id listObjects
+//	/objects.get no-security
 //	/objects.get.query:limit parameter integer maximum=1000 minimum=1
 //	/objects.get.query:limit default 100
 //	/objects.get.responses.200.application/json.schema ref ListObjectsResponse
@@ -78,6 +85,11 @@ func OpenAPIGuard(root string) (Guard, error) {
 // line, "present", so a property that can be absent from then on is a removed
 // line.
 //
+// An operation has one line for each security requirement that is enough to call
+// it, "no-security" when a call without credentials is. An operation that starts
+// to need credentials loses that line. The schemes that the requirements name
+// have a line each.
+//
 // A default has its own line, in JSON. It says what the server does for a client
 // that leaves the value out, so a changed or a removed default is incompatible.
 // A default where there was none is an addition: the document did not say before
@@ -85,14 +97,20 @@ func OpenAPIGuard(root string) (Guard, error) {
 func openAPILines(data []byte) ([]string, error) {
 	var doc struct {
 		Paths      map[string]openAPIObject `yaml:"paths"`
+		Security   yaml.Node                `yaml:"security"`
 		Components struct {
-			Schemas map[string]yaml.Node `yaml:"schemas"`
+			Schemas         map[string]yaml.Node `yaml:"schemas"`
+			SecuritySchemes map[string]yaml.Node `yaml:"securitySchemes"`
 		} `yaml:"components"`
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", errOpenAPIForm, err)
 	}
-	r := &openAPIReader{schemas: doc.Components.Schemas}
+	r := &openAPIReader{
+		schemas:         doc.Components.Schemas,
+		security:        doc.Security,
+		securitySchemes: doc.Components.SecuritySchemes,
+	}
 	for path, item := range doc.Paths {
 		r.path(path, item)
 	}
@@ -170,12 +188,13 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 		}
 		symbol := path + "." + method
 		op := r.object(symbol, node, "summary", "description", "operationId", "tags", "servers",
-			"parameters", "requestBody", "responses")
+			"parameters", "requestBody", "responses", "security")
 		r.add(symbol, "operation", "")
 		if id := r.text(symbol, op["operationId"]); id != "" {
 			// A generated client names its method after it.
 			r.add(symbol, "operation-id", id)
 		}
+		r.requirements(symbol, op)
 		r.parameters(symbol, item["parameters"])
 		r.parameters(symbol, op["parameters"])
 		if body, ok := op["requestBody"]; ok {
@@ -185,6 +204,69 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 			r.content(at, o["content"], true)
 		}
 		r.responses(symbol, op["responses"])
+	}
+}
+
+// requirements adds the security requirements of an operation. Each of them is
+// enough on its own, and a client must meet all the schemes of the one it takes.
+func (r *openAPIReader) requirements(operation string, op openAPIObject) {
+	node, own := op["security"]
+	if !own {
+		node = r.security
+	}
+	list := []map[string][]string{}
+	r.decode(operation, node, &list)
+	if list == nil {
+		r.fail("%s has a security key without a list", operation)
+	}
+	if len(list) == 0 {
+		r.add(operation, "no-security", "")
+	}
+	for _, requirement := range list {
+		names := slices.Sorted(maps.Keys(requirement))
+		switch {
+		case requirement == nil:
+			r.fail("%s has an empty entry in its security list", operation)
+		case len(names) == 0:
+			r.add(operation, "no-security", "")
+		default:
+			r.add(operation, "security", strings.Join(names, "+"))
+		}
+		for _, name := range names {
+			if len(requirement[name]) > 0 {
+				r.fail("%s has scopes for the security scheme %q", operation, name)
+			}
+			r.securityScheme(name)
+		}
+	}
+}
+
+// securityScheme adds the line of a scheme that a requirement names.
+func (r *openAPIReader) securityScheme(name string) {
+	at := "components.securitySchemes." + name
+	var o openAPIObject
+	r.decode(at, r.securitySchemes[name], &o)
+	switch kind := r.text(at, o["type"]); kind {
+	case "apiKey":
+		r.check(at, o, "type", "description", "in", "name")
+		in, key := r.text(at, o["in"]), r.text(at, o["name"])
+		if !slices.Contains([]string{"cookie", "header", "query"}, in) || key == "" {
+			r.fail("%s does not say where the key goes", at)
+		}
+		r.add(at, kind, in+" "+strconv.Quote(key))
+	case "http":
+		r.check(at, o, "type", "description", "scheme", "bearerFormat")
+		scheme := r.text(at, o["scheme"])
+		if scheme == "" {
+			r.fail("%s has no scheme", at)
+		}
+		detail := strconv.Quote(scheme)
+		if format := r.text(at, o["bearerFormat"]); format != "" {
+			detail += " format=" + strconv.Quote(format)
+		}
+		r.add(at, kind, detail)
+	default:
+		r.fail("%s has the type %q", at, kind)
 	}
 }
 
@@ -255,17 +337,19 @@ func (r *openAPIReader) reference(at string, schema openAPIObject) (name string,
 }
 
 // value returns the schema of a parameter or a header, which can be a reference
-// to a component.
+// to a component. The baseline has no lines for what is in such a value, so a
+// list of required names is refused.
 func (r *openAPIReader) value(at string, node yaml.Node) openAPIObject {
 	schema := r.schema(at, node)
-	name, target, ok := r.reference(at, schema)
-	if !ok {
-		return schema
+	if name, target, ok := r.reference(at, schema); ok {
+		r.add(at, "ref", name)
+		schema = r.schema(at, target)
+		if _, again := schema["$ref"]; again {
+			r.fail("%s refers to %q, which is another reference", at, name)
+		}
 	}
-	r.add(at, "ref", name)
-	schema = r.schema(at, target)
-	if _, again := schema["$ref"]; again {
-		r.fail("%s refers to %q, which is another reference", at, name)
+	if _, ok := schema["required"]; ok {
+		r.fail("%s has a list of required names, which only a body can have", at)
 	}
 	return schema
 }
@@ -344,6 +428,20 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 	r.decode(symbol, schema["properties"], &properties)
 	var required []string
 	r.decode(symbol, schema["required"], &required)
+	for _, name := range required {
+		if _, ok := properties[name]; ok {
+			continue
+		}
+		// A name that only the list has: additionalProperties describes its value.
+		var value yaml.Node
+		if hasExtra && extra.Kind != yaml.ScalarNode {
+			value = extra
+		}
+		if properties == nil {
+			properties = openAPIObject{}
+		}
+		properties[name] = value
+	}
 	for name := range properties {
 		child := symbol + "." + name
 		isRequired := slices.Contains(required, name)

@@ -27,7 +27,9 @@ import (
 // An SDK that ships generated gRPC code offers what that code declares, which
 // can fall behind the proto file of the server. These readers list the
 // messages of the descriptor inside the generated code, and the RPCs of the
-// generated client. A Python RPC also names the stub method that calls it.
+// generated client. A Python RPC also names the stub method that calls it. The
+// methods of a Ruby client have the names of the RPCs, so there the constant
+// that holds the client is listed.
 
 var (
 	pythonDescriptor = regexp.MustCompile(`AddSerializedFile\(\s*b(['"])`)
@@ -40,6 +42,8 @@ var (
 	rubyService = regexp.MustCompile(`self\.service_name\s*=\s*'([\w.]+)'`)
 	rubyCall    = regexp.MustCompile(`(?m)^\s*rpc[\s(].*$`)
 	rubyRPC     = regexp.MustCompile(`^\s*rpc :(\w+), ([\w:]+|stream\([\w:]+\)), ([\w:]+|stream\([\w:]+\))$`)
+	rubyModule  = regexp.MustCompile(`^(\s*)(?:module|class) (\w+)`)
+	rubyStub    = regexp.MustCompile(`^(\s*)(\w+) = (\w+)\.rpc_stub_class$`)
 )
 
 // pythonStubs lists the generated code of the Python SDK.
@@ -86,9 +90,28 @@ func rubyStubs(fsys fs.FS) []string {
 			continue
 		}
 		service := ""
+		// services holds the service of each class by the full name of the class.
+		services := map[string]string{}
+		var scopes []rubyNamespace
 		for _, line := range strings.Split(source, "\n") {
+			if m := rubyModule.FindStringSubmatch(line); m != nil {
+				scopes = append(enclosing(scopes, len(m[1])), rubyNamespace{len(m[1]), m[2]})
+			}
 			if m := rubyService.FindStringSubmatch(line); m != nil {
 				service = m[1]
+				services[qualified(scopes, "")] = service
+			}
+			if strings.Contains(line, "rpc_stub_class") {
+				m := rubyStub.FindStringSubmatch(line)
+				if m == nil {
+					sdkFail(file, 0, "the reader does not know the stub %q", strings.TrimSpace(line))
+				}
+				scopes = enclosing(scopes, len(m[1]))
+				of := services[qualified(scopes, m[3])]
+				if of == "" {
+					sdkFail(file, 0, "the stub %s is of the class %s, which has no service", m[2], m[3])
+				}
+				lines = append(lines, qualified(scopes, m[2])+" stub-class "+of)
 			}
 			if !rubyCall.MatchString(line) {
 				continue
@@ -101,6 +124,35 @@ func rubyStubs(fsys fs.FS) []string {
 		}
 	}
 	return lines
+}
+
+// rubyNamespace is a module or class of generated Ruby code and its
+// indentation.
+type rubyNamespace struct {
+	indent int
+	name   string
+}
+
+// enclosing returns the scopes that hold a line with this indentation. The
+// generated code closes each scope at the indentation that opened it.
+func enclosing(scopes []rubyNamespace, indent int) []rubyNamespace {
+	for len(scopes) > 0 && scopes[len(scopes)-1].indent >= indent {
+		scopes = scopes[:len(scopes)-1]
+	}
+	return scopes
+}
+
+// qualified returns the full name of a constant in the scopes, or of the
+// innermost scope when name is empty.
+func qualified(scopes []rubyNamespace, name string) string {
+	var names []string
+	for _, s := range scopes {
+		names = append(names, s.name)
+	}
+	if name != "" {
+		names = append(names, name)
+	}
+	return strings.Join(names, ".")
 }
 
 func stubFiles(fsys fs.FS, pattern string) []string {

@@ -239,6 +239,8 @@ func TestCheckUpgradeData(t *testing.T) {
 		{"alpha after a release", "1.1.0-alpha", []string{"v1.0.0"}, "", "release 1.0.0"},
 		{"release after its candidates", "1.0.1", []string{"v1.0.0-rc.1", "v1.0.0"}, "1.0.0-rc.1", "release 1.0.0,"},
 		{"tenth candidate", "1.0.0", []string{"v1.0.0-rc.10", "v1.0.0-rc.9"}, "1.0.0-rc.9", "release 1.0.0-rc.10,"},
+		{"candidates without a dot, data of the earlier", "1.0.0", []string{"v1.0.0-rc2", "v1.0.0-rc10"}, "1.0.0-rc10", "release 1.0.0-rc2,"},
+		{"candidates without a dot, data of the latest", "1.0.0", []string{"v1.0.0-rc2", "v1.0.0-rc10"}, "1.0.0-rc2", ""},
 		{"released, no data of the version", "1.0.0", []string{"v1.0.0-rc.1", "v1.0.0"}, "1.0.0-rc.1", "release 1.0.0,"},
 		{"released, data of the version", "1.0.0", []string{"v1.0.0"}, "1.0.0", ""},
 		{"next major", "2.0.0", []string{"v1.4.0"}, "", ""},

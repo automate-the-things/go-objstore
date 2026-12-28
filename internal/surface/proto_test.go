@@ -493,14 +493,15 @@ func TestProtoCompare(t *testing.T) {
 		{
 			"renamed file",
 			[]string{"p.proto", "q.proto"},
-			ProtoDiff{},
+			ProtoDiff{Breaking: []string{"file p.proto removed"}, Added: []string{"file q.proto"}},
 		},
 		{
 			"renamed file with another Go import path",
 			[]string{"p.proto", "q.proto", "example.com/api;pb", "example.com/v2/api;pb"},
 			ProtoDiff{Breaking: []string{
+				"file p.proto removed",
 				`file p.proto, now q.proto: go_package changed from "example.com/api;pb" to "example.com/v2/api;pb"`,
-			}},
+			}, Added: []string{"file q.proto"}},
 		},
 		{
 			"added field",
@@ -580,8 +581,8 @@ func TestProtoCompare(t *testing.T) {
 		moved := `file { name: "q.proto" package: "p.v1" syntax: "proto3" ` + protoOptions + resp + ` }` +
 			strings.Replace(protoFixture, resp, `dependency: "q.proto"`, 1)
 		got, err := CompareProto(parseProtoSet(t, protoFixture), parseProtoSet(t, moved))
-		if err != nil || !got.Empty() {
-			t.Errorf("got %v and error %v, want no difference", got, err)
+		if want := (ProtoDiff{Added: []string{"file q.proto"}}); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("got %v and error %v, want %v", got, err, want)
 		}
 
 		// The first of the two paths is the one of q.proto.
