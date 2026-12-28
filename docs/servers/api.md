@@ -5,6 +5,15 @@
 
 The operations an application can perform and their form on each transport. A capability a transport lacks is `MISSING`. The REST schema is [objstore.yaml](../../api/openapi/objstore.yaml); the gRPC contract is [objstore.proto](../../api/proto/objstore.proto); the embedded Go calls are in [Facade: Engineering](../facade/engineering.md).
 
+For `POST /replication/policies` over REST, use this list of required fields and not the schema `ReplicationPolicyRequest`, which lacks `check_interval_seconds` and shows `source_backend` as optional. A request without one of them answers `400`:
+
+| Field | Value |
+|---|---|
+| `id` | Policy ID, not empty |
+| `source_backend` | Backend type of the source, not empty; there is no default |
+| `destination_backend` | Backend type of the destination, not empty |
+| `check_interval_seconds` | Whole number of seconds, greater than 0 |
+
 ## Capabilities by transport
 
 | Capability | Embedded Go (`pkg/objstore`) | REST (`/api/v1`) | gRPC (`objstore.v1.ObjectStore`) | QUIC (HTTP/3, root path) | MCP tool | Unix socket method |
@@ -69,7 +78,8 @@ REST `GET /objects` also takes `prefix`, `delimiter` and `max_results`, a second
 
 Success on REST and QUIC answers `200`, except `201` for an object put, a policy add and a replication policy add, and `204` for an object delete. A REST error body is `{"error", "code", "message"}`; the answer to a request over the rate limit has no `code`.
 
-- REST `GET /objects/{key}` answers `404` for every failure to read the object, also when the backend is unavailable. `GET /metadata/{key}` answers with the code in the table.
+- REST `GET /objects/{key}` answers `404` for every failure to look up or open the object, also when the backend is unavailable. `GET /metadata/{key}` answers with the code in the table.
+- A read error after a REST or QUIC download has started cannot change the status: the answer is `200` and the body ends early. Compare the number of bytes received, before any `Content-Encoding` is decoded, with the `Content-Length` header, and discard the object when they differ. Many HTTP clients report this difference as an error. Without a `Content-Length` header, compare with the `size` that `GET /metadata/{key}` returns.
 - REST and QUIC answer `413` to an upload over the [body limit](README.md#limits) only when the request has a `Content-Length` over the limit. A longer REST upload without `Content-Length` answers `500`, or `400` as `multipart/form-data`. After a `500` the `gcs` backend has still stored the data up to the limit, and this cut-off object replaces an existing one with the same key; the other backends store nothing. A longer QUIC upload without `Content-Length` is stored cut off at `quic.max_body_size`, and the answer is still `201`. Always send `Content-Length` over REST and QUIC, so that the server refuses the upload before it stores any data.
 - REST answers `429` with the headers `Retry-After`, `X-RateLimit-Limit` and `X-RateLimit-Burst`.
 - REST answers `403` to a path or method it does not serve, also without `auth`. QUIC answers `404` or `405`.
