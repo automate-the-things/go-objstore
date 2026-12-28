@@ -204,7 +204,12 @@ Compare with `errors.Is`. A failed object is not an error of the sync: `SyncPoli
 
 ## Encryption
 
-A policy can carry an `encryption` block with up to three layers: `backend`, `source` and `destination`. The block takes effect only in a Go application that sets an encrypter factory for each layer of the policy. The CLI and the server binaries do not set factories. To protect data replicated by a server, use the encryption of the storage service.
+A policy can carry an `encryption` block with up to three layers: `backend`, `source` and `destination`. A layer encrypts only in a Go application that sets an encrypter factory for it. The CLI and the server binaries do not set factories. To protect data replicated by a server, leave the layers disabled and use the encryption of the storage service.
+
+An enabled layer without a factory leaves the bytes of the objects unchanged, but it still changes the metadata of the copy:
+
+- `destination`, in `transparent` mode, sets `encryption_algorithm` to `none` and `encryption_key_id` to an empty value. These replace the values copied from the source, so the metadata of an encrypted object no longer names its algorithm and key.
+- `backend` sets `at_rest_encryption_algorithm` and `at_rest_encryption_key_id` in the same way on a `local` destination.
 
 An embedding application sets the factories on the replication manager:
 

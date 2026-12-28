@@ -31,7 +31,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/unix"
 )
 
 // openAPIProperty is the part of a schema property that these tests read.
@@ -42,6 +44,7 @@ type openAPIProperty struct {
 	MinLength   int    `yaml:"minLength"`
 	Minimum     int    `yaml:"minimum"`
 	Maximum     int64  `yaml:"maximum"`
+	Enum        []any  `yaml:"enum"`
 	Default     any    `yaml:"default"`
 	Example     any    `yaml:"example"`
 }
@@ -158,6 +161,25 @@ func TestReplicationPolicySchema_IntervalMaximum(t *testing.T) {
 	assert.Positive(t, stored)
 }
 
+// TestReplicationPolicySchema_IntervalAboveMaximum shows why the schema names
+// the maximum as a limit for the client: the server accepts one second more
+// and stores a negative interval.
+func TestReplicationPolicySchema_IntervalAboveMaximum(t *testing.T) {
+	interval := openAPISchemaNamed(t, "ReplicationPolicyRequest").Properties["check_interval_seconds"]
+	assert.Contains(t, interval.Description, "the client must keep to it")
+	assert.Contains(t, interval.Description, "refuses zero and negative values only")
+	assert.Contains(t, interval.Description, "stores a different interval, which can be negative")
+
+	storage := NewMockStorageWithReplication()
+	require.Equal(t, http.StatusCreated, postReplicationPolicyTo(t, storage, map[string]any{
+		"id":                     "above-maximum",
+		"source_backend":         "local",
+		"destination_backend":    "s3",
+		"check_interval_seconds": interval.Maximum + 1,
+	}))
+	assert.Negative(t, storage.replicationMgr.policies["above-maximum"].CheckInterval)
+}
+
 // assertMatchesSchema compares a decoded JSON object that has every field set
 // with the named schema: the same fields, each of the published type. It
 // follows references, so the encryption layers are compared as well.
@@ -229,13 +251,50 @@ func TestReplicationPolicyResponseSchema_MatchesResponse(t *testing.T) {
 	assert.Len(t, one, reflect.TypeFor[ReplicationPolicyResponse]().NumField())
 }
 
+// TestReplicationPolicyResponseSchema_UnixPolicyMode adds a policy through the
+// Unix socket handler, which sets no mode, and reads it over REST: the value
+// is one the response schema allows.
+func TestReplicationPolicyResponseSchema_UnixPolicyMode(t *testing.T) {
+	router, _ := setupTestRouter(t, NewMockStorageWithReplication())
+	params, err := json.Marshal(unix.ReplicationPolicyParams{
+		ID:              "from-unix",
+		DestinationType: "local",
+		Destination:     map[string]string{"path": "/backup"},
+		Schedule:        "5m",
+		Enabled:         true,
+	})
+	require.NoError(t, err)
+	added := unix.NewHandler("", adapters.NewNoOpLogger(), nil, nil).Handle(t.Context(), &unix.Request{
+		Method: unix.MethodAddReplPolicy,
+		Params: params,
+	})
+	require.Nil(t, added.Error)
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/replication/policies/from-unix", http.NoBody))
+	require.Equal(t, http.StatusOK, w.Code)
+	var policy map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &policy))
+
+	mode, ok := policy["replication_mode"]
+	require.True(t, ok, "the response has no replication_mode")
+	assert.Equal(t, "", mode)
+	assert.Contains(t, openAPISchemaNamed(t, "ReplicationPolicyResponse").Properties["replication_mode"].Enum, mode)
+	assert.NotContains(t, openAPISchemaNamed(t, "ReplicationPolicyRequest").Properties["replication_mode"].Enum, mode)
+}
+
 // TestReplicationEncryptionSchema_NamesEncrypterFactory holds the condition of
 // the encryption block in the API reference: a server accepts the block, but
-// only an encrypter factory set by a Go application makes it encrypt.
+// only an encrypter factory set by a Go application makes it encrypt. What a
+// layer without a factory does is shown in pkg/replication by
+// TestSyncObject_LayersWithoutFactory.
 func TestReplicationEncryptionSchema_NamesEncrypterFactory(t *testing.T) {
 	policy := openAPISchemaNamed(t, "ReplicationEncryptionPolicy")
 	assert.Contains(t, policy.Description, "only in a Go application that sets an encrypter factory")
 	assert.Contains(t, policy.Description, "server binaries do not set factories")
+	assert.Contains(t, policy.Description, "leaves the bytes of the objects unchanged")
+	assert.Contains(t, policy.Description, `sets encryption_algorithm to "none" and encryption_key_id to an empty value`)
+	assert.Contains(t, policy.Description, "replaces the values copied from the source")
 
 	layer := openAPISchemaNamed(t, "ReplicationEncryptionConfig")
 	assert.Contains(t, layer.Description, "the factory chooses the key")
