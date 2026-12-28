@@ -410,20 +410,50 @@ func TestUnixClient_NoResult(t *testing.T) {
 	}
 }
 
-// TestUnixClient_NoResultNeeded has the server leave the result out for calls
-// that return only an error.
+// TestUnixClient_NoResultNeeded has the server answer calls that return only an
+// error. A null result is an answer. Without a result member the call fails, and the
+// connection serves the next call.
 func TestUnixClient_NoResultNeeded(t *testing.T) {
 	ctx := context.Background()
-	for name, result := range map[string]any{"missing": nil, "null": json.RawMessage("null")} {
-		t.Run(name, func(t *testing.T) {
-			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) { return result, nil })
+	calls := map[string]func(*UnixClient) error{
+		"put": func(c *UnixClient) error {
+			res, err := c.Put(ctx, "k", []byte("v"), nil)
+			if err != nil && res != nil {
+				return fmt.Errorf("result %v with error %v", res, err)
+			}
+			return err
+		},
+		"delete":          func(c *UnixClient) error { return c.Delete(ctx, "k") },
+		"update_metadata": func(c *UnixClient) error { return c.UpdateMetadata(ctx, "k", &Metadata{}) },
+		"archive":         func(c *UnixClient) error { return c.Archive(ctx, "k", "local", nil) },
+		"add_policy": func(c *UnixClient) error {
+			return c.AddPolicy(ctx, &LifecyclePolicy{ID: "p", Action: "delete", RetentionSeconds: 60})
+		},
+		"remove_policy": func(c *UnixClient) error { return c.RemovePolicy(ctx, "p") },
+		"add_replication_policy": func(c *UnixClient) error {
+			return c.AddReplicationPolicy(ctx, &ReplicationPolicy{ID: "p", SourceBackend: "local", DestinationBackend: "local"})
+		},
+		"remove_replication_policy": func(c *UnixClient) error { return c.RemoveReplicationPolicy(ctx, "p") },
+	}
+	for method, call := range calls {
+		t.Run(method, func(t *testing.T) {
+			// The server leaves out a nil result.
+			var result any
+			_, sockPath := newUnixTestServer(t, func(got string, _ json.RawMessage) (any, error) {
+				assert.Equal(t, method, got)
+				return result, nil
+			})
 			client := newUnixClientForTest(t, sockPath)
 			defer client.Close()
+			conn := client.conn
 
-			_, err := client.Put(ctx, "k", []byte("v"), nil)
-			require.NoError(t, err)
-			require.NoError(t, client.Delete(ctx, "k"))
-			require.NoError(t, client.RemovePolicy(ctx, "p"))
+			err := call(client)
+			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, method+" answer without a result")
+
+			result = json.RawMessage("null")
+			require.NoError(t, call(client))
+			assert.Same(t, conn, client.conn)
 		})
 	}
 }

@@ -199,8 +199,9 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 }
 
 // exchange writes one request to the connection and reads its response. A
-// response without a result is an error unless dest is nil. Callers must hold
-// the turn.
+// response without a result is an error, also when dest is nil: nothing in it says
+// that the server did what the request asks for. A null result is an error unless
+// dest is nil. Callers must hold the turn.
 func (c *UnixClient) exchange(ctx context.Context, method string, params any, dest any) error {
 	id := c.nextID.Add(1)
 
@@ -247,13 +248,13 @@ func (c *UnixClient) exchange(ctx context.Context, method string, params any, de
 		return resp.Error.asSDKError("rpc")
 	}
 
-	if dest == nil {
-		return nil
-	}
 	// Without a result, dest would keep its zero value, which reads like an
 	// answer: an empty and complete list, for example.
-	if len(resp.Result) == 0 || string(resp.Result) == "null" {
+	if len(resp.Result) == 0 || (dest != nil && string(resp.Result) == "null") {
 		return fmt.Errorf("%w: %s answer without a result", ErrOperationFailed, method)
+	}
+	if dest == nil {
+		return nil
 	}
 	if err = json.Unmarshal(resp.Result, dest); err != nil {
 		return fmt.Errorf("unmarshal result: %w", err)
