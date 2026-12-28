@@ -2805,7 +2805,8 @@ const typescriptModule = "esm"
 func typescriptResolves(fsys fs.FS) {
 	for _, file := range sdkFiles(fsys, "src", ".ts") {
 		for r := newReader(fsys, file, typescript); !r.done(); {
-			if word := r.next(); word != "from" && word != "import" {
+			if !r.accept("from") && !r.accept("import") {
+				r.next()
 				continue
 			}
 			r.accept("(")
@@ -2827,6 +2828,9 @@ const kindDefault = "default"
 var (
 	typescriptText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
 	typescriptWord = regexp.MustCompile(`[\w$]+\s*:?`)
+	// typescriptPlain matches a word that has the same meaning everywhere: a
+	// number, the key of an object, or a value of the language.
+	typescriptPlain = regexp.MustCompile(`^(\d.*|.*:|(null|undefined|true|false)\s*)$`)
 )
 
 // typescriptNamed reports whether a default takes its value from a name, or
@@ -2834,8 +2838,7 @@ var (
 func typescriptNamed(value string) bool {
 	value = typescriptText.ReplaceAllString(value, "0")
 	return strings.Contains(value, "`") || slices.ContainsFunc(typescriptWord.FindAllString(value, -1), func(word string) bool {
-		return !strings.HasSuffix(word, ":") && (word[0] < '0' || word[0] > '9') &&
-			!slices.Contains([]string{"null", "undefined", "true", "false"}, strings.TrimSpace(word))
+		return !typescriptPlain.MatchString(word)
 	})
 }
 
@@ -3893,6 +3896,9 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	}
 }
 
+// csharpValue matches a word of the language that is a value.
+var csharpValue = regexp.MustCompile(`^(default|null|true|false)$`)
+
 // initial records the value that a property or a field has before a caller sets
 // it. A name in place of a value has to be a public value of the SDK, because
 // the baseline would not show a change of any other.
@@ -3903,7 +3909,7 @@ func (c *csharpReader) initial(public bool, symbol string, r *sdkReader) {
 	if r.done() {
 		r.fail("a first value")
 	}
-	name := !slices.Contains([]string{"string", "default", "null", "true", "false"}, r.peek())
+	name := r.peek() != "string" && !csharpValue.MatchString(r.peek())
 	for i, t := range r.tokens {
 		first, _ := utf8.DecodeRuneInString(t.text)
 		name = name && !t.quoted && (i%2 == 1 && t.text == "." || i%2 == 0 && (first == '_' || unicode.IsLetter(first)))
@@ -3911,7 +3917,7 @@ func (c *csharpReader) initial(public bool, symbol string, r *sdkReader) {
 	if name {
 		c.named = append(c.named, r)
 	}
-	c.add(true, symbol, "default", typeText(r.tokens))
+	c.add(true, symbol, kindDefault, typeText(r.tokens))
 }
 
 // constant writes a value that the compiler copies into the code of a caller,
@@ -3921,13 +3927,11 @@ func (c *csharpReader) constant(r *sdkReader) string {
 	if r.done() {
 		r.fail(what)
 	}
-	if r.peek() == "default" && len(r.tokens) > 1 { // default(T) is default
-		whole := *r
-		r.next()
+	if whole := *r; len(r.tokens) > 1 && r.accept("default") { // default(T) is default
 		if r.peek() != "(" || r.match(0, false) != len(r.tokens)-1 {
 			whole.refuse(what)
 		}
-		return "default"
+		return whole.peek()
 	}
 	names := 0
 	for i, t := range r.tokens {
@@ -3936,7 +3940,7 @@ func (c *csharpReader) constant(r *sdkReader) string {
 		case t.quoted && strings.HasPrefix(strings.TrimLeft(t.text, "@"), "$"):
 			r.refuse(what)
 		case t.quoted, first != '_' && !unicode.IsLetter(first):
-		case len(r.tokens) == 1 && slices.Contains([]string{"default", "null", "true", "false"}, t.text):
+		case len(r.tokens) == 1 && csharpValue.MatchString(t.text):
 		case i%2 != 0:
 			r.refuse(what)
 		default:
