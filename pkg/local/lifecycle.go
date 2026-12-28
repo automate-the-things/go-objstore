@@ -315,6 +315,9 @@ func (l *Local) logUnknownAge(key string, err error) {
 // them. Without the read back they could never be removed, so every pass would
 // copy them again.
 //
+// A directory that cannot be read keeps its objects, and the pass goes on with
+// the others. It logs each such directory once, and at its end all their errors.
+//
 // An object with a content type, a content encoding or custom metadata, such as
 // the key ID of an encrypted one, is not copied to a destination that cannot
 // keep it. The pass logs that once for a
@@ -343,6 +346,18 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 		revisions[began[i].Policy.ID] = began[i].Revision
 	}
 
+	// Each policy walks the tree, and a directory is reported once in a pass.
+	var unreadErrs []error
+	unreadDirs := make(map[string]bool)
+	unreadDir := func(dir string, err error) {
+		if unreadDirs[dir] {
+			return
+		}
+		unreadDirs[dir] = true
+		unreadErrs = append(unreadErrs, err)
+		l.logLifecycle(slog.LevelError, "lifecycle: directory not read, its objects stay in the store", err,
+			adapters.Field{Key: "directory", Value: filepath.ToSlash(dir)})
+	}
 	archivesStopped := false
 	for _, policy := range common.EnforceablePolicies(ctx, policies) {
 		if policy.Action == actionArchive {
@@ -359,7 +374,7 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 		}
 		metadataWarned := false
-		// walkObjects visits only objects (no sidecars, temp files, staged
+		// walkReadable visits only objects (no sidecars, temp files, staged
 		// uploads or reserved names), and an object's age is the
 		// LastModified objectMetadata gives it, the same age ApplyPolicies
 		// uses, so the schedule and a manual pass expire the same objects.
@@ -391,12 +406,10 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			}
 			return nil
 		}
-		// A walk that failed to read a directory leaves its objects for the
-		// next pass.
 		var unread *policyReadError
 		var unlocked *storeLockError
 		var noReadBack *noReadBackError
-		err := l.walkObjects(ctx, root, walkFn)
+		err := l.walkReadable(ctx, root, unreadDir, walkFn)
 		switch {
 		case ctx.Err() != nil:
 			return
@@ -420,6 +433,36 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 			l.logNoReadBack(policy.ID, err)
 		}
 	}
+	if len(unreadErrs) > 0 {
+		l.logLifecycle(slog.LevelError, "lifecycle: the pass is not complete, it could not read every directory", errors.Join(unreadErrs...))
+	}
+}
+
+// walkReadable is walkObjects for a pass: it visits the same objects, but a
+// directory that cannot be read does not end it. unread gets that directory with
+// the error, and the walk goes on with what else there is.
+func (l *Local) walkReadable(ctx context.Context, root *os.Root, unread func(dir string, err error), fn func(name string, d fs.DirEntry) error) error {
+	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+		l.walkVisits.Add(1)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				unread(name, err)
+			}
+			return nil
+		}
+		// Staged multipart state is never an object.
+		if d.IsDir() && name == stagingDir {
+			return fs.SkipDir
+		}
+		if d.IsDir() || strings.HasSuffix(name, metadataSuffix) || strings.HasPrefix(d.Name(), tmpFilePrefix) ||
+			l.validateKey(filepath.ToSlash(name)) != nil {
+			return nil
+		}
+		return fn(name, d)
+	})
 }
 
 // expireObject applies policy's action to key, judged expired at age
@@ -1068,13 +1111,19 @@ func keepKey(ctx context.Context, key, name string, source *common.Metadata, des
 	}
 	record := keyRecordName(name[:archiveIDLength], key)
 	want := sha256.Sum256([]byte(key))
-	holds := func() (bool, error) {
+	readBackRecord := func() error {
 		stored := sha256.New()
-		err := readCopy(ctx, record, readBack, stored)
-		return err == nil && bytes.Equal(stored.Sum(nil), want[:]), err
+		if err := readCopy(ctx, record, readBack, stored); err != nil {
+			// The cause is in the message only, as for the copy.
+			return fmt.Errorf("%w: %s: reading the record of its key back: %v", errArchiveNotVerified, key, err)
+		}
+		if !bytes.Equal(stored.Sum(nil), want[:]) {
+			return fmt.Errorf("%w: %s: the record of its key has other content", errArchiveNotVerified, key)
+		}
+		return nil
 	}
 	// An earlier archive of the key may have left the record.
-	if there, _ := holds(); there {
+	if readBackRecord() == nil {
 		return nil
 	}
 	if ctx.Err() != nil {
@@ -1092,14 +1141,11 @@ func keepKey(ctx context.Context, key, name string, source *common.Metadata, des
 	if err != nil {
 		return copyError(key, err)
 	}
-	there, err := holds()
-	switch {
-	case ctx.Err() != nil:
-		return ctx.Err()
-	case err != nil:
-		return fmt.Errorf("%w: %s: reading the record of its key back: %v", errArchiveNotVerified, key, err)
-	case !there:
-		return fmt.Errorf("%w: %s: the record of its key has other content", errArchiveNotVerified, key)
+	if err := readBackRecord(); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
 	}
 	return nil
 }
