@@ -119,8 +119,7 @@ func (p *putForwarder) Put(key string, r io.Reader) error {
 	return p.store.Put(key, r)
 }
 
-// directForwarders are the forwarders, and one that only a look at the source
-// after the copy can find out.
+// directForwarders are the forwarders, and one that cannot be asked anything.
 func directForwarders() map[string]func(common.Storage) common.Archiver {
 	all := maps.Clone(forwarders)
 	all["wrapper with Put alone"] = func(s common.Storage) common.Archiver { return &putForwarder{store: s} }
@@ -129,7 +128,7 @@ func directForwarders() map[string]func(common.Storage) common.Archiver {
 
 // TestArchiveDirect_ForwardedToTheStoreItself: a direct archive to a wrapper
 // that forwards to the store itself reports no success, and the object stays as
-// it is. A wrapper that tells the time of change gets nothing written.
+// it is: nothing is written to it.
 func TestArchiveDirect_ForwardedToTheStoreItself(t *testing.T) {
 	const key = "logs/a"
 	for name, forward := range directForwarders() {
@@ -144,7 +143,7 @@ func TestArchiveDirect_ForwardedToTheStoreItself(t *testing.T) {
 				}
 				wantKeys(t, l, key)
 				wantContent(t, l, key, oldBody)
-				if _, tells := destination.(metadataReader); tells && !ageOf(t, l, key).Equal(before) {
+				if !ageOf(t, l, key).Equal(before) {
 					t.Error("the object was written again")
 				}
 			})
@@ -191,7 +190,7 @@ func TestArchiveDirect_ReplacedDuringTheCopy(t *testing.T) {
 			func(l, other *Local) common.Archiver {
 				putOldBody(t, other, key, "earlier copy")
 				return &writingArchiver{forwardingStore{other}, l, own}
-			}, errArchiveNotApart,
+			}, nil,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -258,17 +257,18 @@ func (w *writingArchiver) PutWithMetadata(ctx context.Context, key string, r io.
 }
 
 // TestArchive_KeepsWhatItDidNotWrite: an object that appears in the store under
-// the name of the copy, and is not the copy, stays, and so does the source.
+// the name of the copy, and is not the copy, stays. The other store has the copy.
 func TestArchive_KeepsWhatItDidNotWrite(t *testing.T) {
 	const key, own = "logs/a", "of the user"
 	l, other := openStores(t, t.TempDir(), 1)[0], openStores(t, t.TempDir(), 1)[0]
 	putOldObject(t, l, key)
 	destination := &writingArchiver{forwardingStore{other}, l, own}
-	if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); !errors.Is(err, errArchiveNotApart) {
-		t.Errorf("ArchiveIfUnmodified() = %v, want errArchiveNotApart", err)
+	if err := l.ArchiveIfUnmodified(t.Context(), key, ageOf(t, l, key), destination); err != nil {
+		t.Errorf("ArchiveIfUnmodified() = %v", err)
 	}
-	requireSource(t, l, key, true)
+	requireSource(t, l, key, false)
 	wantContent(t, l, passCopyName(t, l, key), own)
+	wantContent(t, other, passCopyName(t, l, key), oldBody)
 }
 
 // cancelingArchiver forwards, and ends the context once it has the copy.

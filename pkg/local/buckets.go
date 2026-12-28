@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyname"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -203,20 +204,19 @@ func (b *Buckets) CreateBucket(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	made := false
-	err = changeParent(dir, ".", func() error {
-		err := dir.Mkdir(name, 0750)
-		made = err == nil
-		return err
-	})
+	err = dir.Mkdir(name, 0750)
 	if errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("%w: %s", common.ErrBucketAlreadyExists, name)
 	}
-	if err != nil && made {
+	if err != nil {
+		return err
+	}
+	if err := syncChain(dir, []string{".", name}, 1); err != nil {
 		// The bucket may not survive a power failure, so there is none.
 		_ = dir.Remove(name)
+		return err
 	}
-	return err
+	return nil
 }
 
 // DeleteBucket removes an empty bucket. A bucket that holds objects or
@@ -264,6 +264,11 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	return nil
 }
 
+// policyLockName returns the name of the lock file of policyFile.
+func policyLockName(policyFile string) string {
+	return policyname.Lock(common.TempFilePrefix, policyFile)
+}
+
 // policyLocks returns the names, in the bucket directory dir below root, of the
 // lock files that policy managers left there. Listing the policies makes one,
 // also under a policy file name the settings had before, so the files are looked
@@ -276,7 +281,7 @@ func policyLocks(root *os.Root, dir string) ([]string, error) {
 		}
 	}
 
-	name := filepath.ToSlash(common.PolicyLockName(common.LifecyclePolicyFile))
+	name := filepath.ToSlash(policyLockName(common.LifecyclePolicyFile))
 	info, err := root.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
 	if err == nil {
 		add(name, info)
@@ -327,7 +332,7 @@ func isPolicyLock(name string, info fs.FileInfo) bool {
 		return false
 	}
 	policyFile, err := common.PolicyFileName(path.Join(path.Dir(name), strings.TrimSuffix(base, path.Ext(base))))
-	return err == nil && filepath.ToSlash(common.PolicyLockName(policyFile)) == name
+	return err == nil && filepath.ToSlash(policyLockName(policyFile)) == name
 }
 
 // removeEmptyDirs removes the directories below dir that hold nothing, deepest
@@ -401,7 +406,8 @@ func (b *Buckets) Bucket(ctx context.Context, name string) (common.Storage, erro
 	if err := requireDir(root, name); err != nil {
 		return nil, err
 	}
-	// The call that made the bucket may still be at work.
+	// The call that made the bucket may still be at work, or its process may
+	// have stopped in it.
 	if err := syncDirsAbove(root, name); err != nil {
 		return nil, err
 	}
@@ -456,6 +462,18 @@ func (b *Buckets) openDir(create bool) (*os.Root, error) {
 	dir, err := os.OpenRoot(b.root)
 	if err != nil {
 		return nil, err
+	}
+	if !create {
+		// Another process made this root, and may have stopped before it was
+		// durable.
+		real, err := realDir(b.root)
+		if err == nil {
+			err = syncDirsAbove(osTree{}, real)
+		}
+		if err != nil {
+			_ = dir.Close()
+			return nil, err
+		}
 	}
 	b.dir = dir
 	return dir, nil

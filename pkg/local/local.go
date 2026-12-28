@@ -16,6 +16,7 @@ package local
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -563,6 +564,10 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	default:
 	}
 
+	origin, err := l.takeFromArchive(ctx, key, data)
+	if err != nil {
+		return err
+	}
 	root, err := l.fsRoot()
 	if err != nil {
 		return err
@@ -638,6 +643,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		log.Printf("[LOCAL] ✗ Failed to publish object '%s': %v", key, err)
 		return err
 	}
+	origin.landed()
 
 	// Log successful operation with details
 	sizeStr := formatBytes(size)
@@ -1334,12 +1340,11 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 // its directory or on one below it, is refused with an error that wraps
 // common.ErrNotSupported.
 //
-// A destination that forwards to this store without telling gets the same error.
-// Nothing is written when it tells the time of change of the object. Otherwise
-// the copy takes the place of the object before the error is returned. When the
-// object was replaced during the copy by something else, and the destination was
-// not known to be another store, the error says that the two cannot be told
-// apart.
+// A destination that forwards to such a store without telling gets the same
+// error: the store that is given the copy finds in its context or its body where
+// it is from, and writes nothing. When the object was replaced during the copy,
+// and no other store is known to have the copy, the error says that the two
+// cannot be told apart.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -1378,12 +1383,23 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 		return err
 	}
 	defer func() { _ = reader.Close() }()
-	if writes {
-		err = writer.PutWithMetadata(ctx, key, reader, archivedMetadata(metadata))
-	} else {
-		err = destination.Put(key, reader)
+	// A Local behind the destination compares the directories before it writes
+	// over the object.
+	origin, copying := l.newArchiveOrigin(ctx, key)
+	body, err := newCopyBody(copying, reader, sha256.New())
+	if err != nil {
+		return err
 	}
-	if !apart {
+	if writes {
+		err = writer.PutWithMetadata(copying, key, body, archivedMetadata(metadata))
+	} else {
+		err = destination.Put(key, body)
+	}
+	stored, refused := origin.result()
+	if refused != nil {
+		return refused
+	}
+	if !apart && !stored {
 		// Also after an error: the copy may be there all the same.
 		if self := l.checkNotReplaced(ctx, key, file, metadata, destination); self != nil {
 			return errors.Join(err, self)
@@ -1396,7 +1412,8 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 // reports true when destination is known to be another store. The error is
 // errArchiveToSelf when destination tells the time of change of this store's own
 // object for key, so that nothing is written over the source. False without an
-// error means that only checkNotReplaced can tell, after the copy.
+// error means that only the copy can tell: the store that gets it refuses it or
+// reports it, or else checkNotReplaced looks after the copy.
 func (l *Local) directApart(ctx context.Context, key string, destination common.Archiver) (bool, error) {
 	if localStoreOf(destination) != nil {
 		return true, nil // checkArchiveToSelf compared the directories
