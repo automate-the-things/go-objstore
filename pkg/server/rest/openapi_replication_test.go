@@ -44,12 +44,14 @@ import (
 )
 
 // openAPIProperty is the part of a schema property that these tests read.
+// Minimum is a pointer because zero is a published minimum: nil is a document
+// without one.
 type openAPIProperty struct {
 	Ref         string `yaml:"$ref"`
 	Type        string `yaml:"type"`
 	Description string `yaml:"description"`
 	MinLength   int    `yaml:"minLength"`
-	Minimum     int    `yaml:"minimum"`
+	Minimum     *int   `yaml:"minimum"`
 	Maximum     int64  `yaml:"maximum"`
 	Enum        []any  `yaml:"enum"`
 	Default     any    `yaml:"default"`
@@ -143,8 +145,9 @@ func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
 		property := schema.Properties[name]
 		body = valid()
 		if property.Type == "integer" {
-			assert.Equal(t, 1, property.Minimum, "minimum of %s", name)
-			body[name] = property.Minimum - 1
+			require.NotNil(t, property.Minimum, "minimum of %s", name)
+			assert.Equal(t, 1, *property.Minimum, "minimum of %s", name)
+			body[name] = *property.Minimum - 1
 		} else {
 			assert.Equal(t, 1, property.MinLength, "minLength of %s", name)
 			body[name] = ""
@@ -797,7 +800,8 @@ func TestPolicySchema_RetentionSeconds(t *testing.T) {
 	retention := schema.Properties["retention_seconds"]
 	assert.ElementsMatch(t, []string{"id", "action"}, schema.Required)
 	assert.EqualValues(t, 0, retention.Default)
-	assert.Zero(t, retention.Minimum)
+	require.NotNil(t, retention.Minimum, "minimum of retention_seconds")
+	assert.Zero(t, *retention.Minimum)
 	require.Equal(t, int64(math.MaxInt64/time.Second), retention.Maximum)
 
 	assert.Zero(t, addPolicyOverREST(t, nil))
