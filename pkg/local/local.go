@@ -80,7 +80,7 @@ type Local struct {
 // the key the body is encrypted with, so a body must never be read with, or
 // left beside, the sidecar of another body. publishObject and removeObject hold
 // the write side while they change the two files, UpdateMetadata while it reads
-// the sidecar and writes it back, and openObject holds the read side.
+// the sidecar and writes it back. openObject and loadMetadata hold the read side.
 //
 // The locks belong to the process and not to a Local, because several handles
 // can be open on one directory: Buckets.Bucket returns a new one for each call.
@@ -435,8 +435,8 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 
 	metadata.Size = body.info.Size()
 	metadata.LastModified = time.Now()
-	// The modification time serves as a simple ETag. The rename keeps it.
-	metadata.ETag = fmt.Sprintf("%d-%d", body.info.ModTime().Unix(), metadata.Size)
+	// The rename keeps the modification time that the ETag names.
+	metadata.ETag = bodyETag(body.info)
 	if encrypter != nil {
 		if metadata.Custom == nil {
 			metadata.Custom = make(map[string]string)
@@ -457,15 +457,117 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 }
 
 // publishObject renames a staged body and its staged sidecar into place under
-// the lock of the object.
+// the lock of the object. Two renames cannot be one step, so both files first
+// get their waiting names, and the rename of the body is the commit point:
+//
+//   - Before it, the waiting body exists. The waiting sidecar then counts for
+//     nothing, and the stored object is as it was.
+//   - After it, the waiting body is gone and the waiting sidecar belongs to the
+//     stored body, until it replaces the stored sidecar.
+//
+// readMetadata follows this rule, and settleObject brings an object that was
+// left between two steps to its normal form.
 func publishObject(key string, body, sidecar *stagedFile) error {
 	lock := objectLock(key)
 	lock.Lock()
 	defer lock.Unlock()
-	if err := body.publish(); err != nil {
+	root, name := body.root, rootName(key)
+	if err := settleObject(root, key); err != nil {
 		return err
 	}
-	return sidecar.publish()
+	waitingBody, waitingSidecar := waitingNames(key)
+	err := body.publishAs(waitingBody)
+	if err == nil {
+		err = sidecar.publishAs(waitingSidecar)
+	}
+	if err == nil {
+		err = syncDir(root, filepath.Dir(name))
+	}
+	if err == nil {
+		err = root.Rename(waitingBody, name)
+	}
+	if err != nil {
+		// A file that cannot be removed now does no harm: the waiting sidecar
+		// goes first, and the next writer tries again.
+		if serr := settleObject(root, key); serr != nil {
+			return errors.Join(err, serr)
+		}
+		return err
+	}
+	return root.Rename(waitingSidecar, sidecar.name)
+}
+
+// waitingNames returns the names that the new body and the new sidecar of an
+// object have while publishObject replaces the stored ones. ValidateKey refuses
+// both as keys, a listing leaves them out, and they are shorter than the name of
+// the sidecar, so every key that can have a sidecar can have them.
+func waitingNames(key string) (body, sidecar string) {
+	dir, base := filepath.Split(rootName(key))
+	return dir + tmpFilePrefix + base + ".body", dir + tmpFilePrefix + base + ".meta"
+}
+
+// waitingMetadata returns the metadata of the waiting sidecar when it belongs to
+// the stored body, and nil when there is none or it does not. The caller holds
+// the lock of the object.
+func waitingMetadata(root *os.Root, key string) (*common.Metadata, error) {
+	waitingBody, waitingSidecar := waitingNames(key)
+	data, err := root.ReadFile(waitingSidecar)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := root.Lstat(waitingBody); !errors.Is(err, fs.ErrNotExist) {
+		return nil, err // the body was not committed, or nobody can tell
+	}
+	info, err := root.Stat(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var metadata common.Metadata
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return nil, err
+	}
+	// A program that does not know the waiting names can have replaced the body
+	// since then.
+	if metadata.Size != info.Size() || metadata.ETag != bodyETag(info) {
+		return nil, nil
+	}
+	return &metadata, nil
+}
+
+// settleObject finishes an overwrite that stopped after its commit point and
+// removes what is left of one that stopped before it. The caller holds the write
+// side of the lock of the object.
+func settleObject(root *os.Root, key string) error {
+	name := rootName(key)
+	waitingBody, waitingSidecar := waitingNames(key)
+	metadata, err := waitingMetadata(root, key)
+	if err != nil {
+		return err
+	}
+	if metadata != nil {
+		if err := root.Rename(waitingSidecar, name+metadataSuffix); err != nil {
+			return err
+		}
+		return syncDir(root, filepath.Dir(name))
+	}
+	// The sidecar goes first: without the waiting body it would count.
+	for _, leftover := range []string{waitingSidecar, waitingBody} {
+		if err := root.Remove(leftover); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// bodyETag returns the ETag of a body: its modification time and its size.
+func bodyETag(info fs.FileInfo) string {
+	return fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
 }
 
 // Get retrieves an object from the backend.
@@ -592,8 +694,11 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	}
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
-	if err := l.keepAtRestEntries(key, metadata); err != nil {
+	metadata.ETag = bodyETag(info)
+	if err := settleObject(root, key); err != nil {
+		return fmt.Errorf("failed to finish the last overwrite: %w", err)
+	}
+	if err := keepAtRestEntries(root, key, metadata); err != nil {
 		return err
 	}
 
@@ -601,9 +706,9 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 }
 
 // storedCustom returns the custom metadata stored for the key. An object
-// without a sidecar has none.
-func (l *Local) storedCustom(key string) (map[string]string, error) {
-	stored, err := l.loadMetadata(key)
+// without a sidecar has none. The caller holds the lock of the object.
+func storedCustom(root *os.Root, key string) (map[string]string, error) {
+	stored, err := readMetadata(root, key)
 	if errors.Is(err, common.ErrMetadataNotFound) {
 		return nil, nil
 	}
@@ -627,7 +732,7 @@ func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) 
 	if l.atRestEncrypterFactory == nil {
 		return file, "", nil
 	}
-	custom, err := l.storedCustom(key)
+	custom, err := storedCustom(root, key)
 	if err != nil {
 		_ = file.Close()
 		return nil, "", fmt.Errorf("failed to read the at-rest key ID: %w", err)
@@ -638,8 +743,8 @@ func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) 
 // keepAtRestEntries gives metadata the at-rest entries of the stored object in
 // place of the caller's. A metadata update does not encrypt the object again,
 // so any other value would make it unreadable.
-func (l *Local) keepAtRestEntries(key string, metadata *common.Metadata) error {
-	stored, err := l.storedCustom(key)
+func keepAtRestEntries(root *os.Root, key string, metadata *common.Metadata) error {
+	stored, err := storedCustom(root, key)
 	if err != nil {
 		return fmt.Errorf("failed to read the at-rest key ID: %w", err)
 	}
@@ -727,8 +832,19 @@ func removeObject(root *os.Root, key string) (int64, error) {
 	case !errors.Is(err, fs.ErrNotExist):
 		return 0, err
 	}
+	settled := settleObject(root, key) == nil
 	_ = root.Remove(name + metadataSuffix) // Ignore error if metadata doesn't exist
-	return size, root.Remove(name)
+	if err := root.Remove(name); err != nil {
+		return size, err
+	}
+	if !settled {
+		// These files go after the body: until then the waiting sidecar can be
+		// the one that belongs to it.
+		waitingBody, waitingSidecar := waitingNames(key)
+		_ = root.Remove(waitingSidecar)
+		_ = root.Remove(waitingBody)
+	}
+	return size, nil
 }
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
@@ -1024,7 +1140,7 @@ func (l *Local) stageMetadata(root *os.Root, key string, metadata *common.Metada
 	})
 }
 
-// loadMetadata loads metadata from a sidecar file.
+// loadMetadata returns the metadata of an object.
 func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err := l.validateKey(key); err != nil {
 		return nil, err
@@ -1033,6 +1149,20 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	root, err := l.fsRoot()
 	if err != nil {
 		return nil, err
+	}
+	lock := objectLock(key)
+	lock.RLock()
+	defer lock.RUnlock()
+	return readMetadata(root, key)
+}
+
+// readMetadata reads the metadata that belongs to the stored body: the waiting
+// sidecar of an overwrite that stopped after its commit point, or else the
+// stored sidecar. The caller holds the lock of the object.
+func readMetadata(root *os.Root, key string) (*common.Metadata, error) {
+	waiting, err := waitingMetadata(root, key)
+	if waiting != nil || err != nil {
+		return waiting, err
 	}
 	data, err := root.ReadFile(rootName(key) + metadataSuffix)
 	if err != nil {
@@ -1236,7 +1366,12 @@ type stagedFile struct {
 
 // publish renames the file over its target.
 func (f *stagedFile) publish() error {
-	if err := f.root.Rename(f.tmpName, f.name); err != nil {
+	return f.publishAs(f.name)
+}
+
+// publishAs renames the file to name. From then on discard leaves it alone.
+func (f *stagedFile) publishAs(name string) error {
+	if err := f.root.Rename(f.tmpName, name); err != nil {
 		return err
 	}
 	f.published = true
