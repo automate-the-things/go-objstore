@@ -627,7 +627,7 @@ func pythonAPI(fsys fs.FS) []string {
 		p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file))}
 		switch {
 		case module == "__init__":
-			p.exports()
+			p.exports(fsys)
 		case strings.HasPrefix(module, "_"):
 			continue
 		default:
@@ -689,25 +689,15 @@ func (p *pythonReader) add(format string, args ...any) {
 }
 
 // exports reads __init__.py, where only imports from the package export names.
-func (p *pythonReader) exports() {
+// Each has a line with the declaration it stands for.
+func (p *pythonReader) exports(fsys fs.FS) {
 	for _, l := range p.lines {
 		switch {
 		case l.tokens[0].quoted:
-		case l.accept("from"):
-			l.until(false, "import")
-			l.expect("import", "an import")
-			names := l.tokens
-			if l.peek() == "(" {
-				names = l.group("an import")
-				l.end("an import")
-			}
-			for _, name := range l.split(names, ",") {
-				exported := name.name("an import")
-				if name.accept("as") {
-					exported = name.name("an import")
-				}
-				name.end("an import")
-				p.add("%s export", exported)
+		case l.peek() == "from":
+			module, names := pythonImport(l)
+			for _, name := range names {
+				p.add("%s export %s", name.exported, pythonTarget(fsys, module, name.imported))
 			}
 		case l.accept("__all__"):
 			// `from package import *` takes exactly these names.
@@ -727,6 +717,100 @@ func (p *pythonReader) exports() {
 			l.fail("an export")
 		}
 	}
+}
+
+// pythonName is a name that a module imports, and the name it gets there.
+type pythonName struct{ imported, exported string }
+
+// pythonImport reads `from module import names`. The module has its full name,
+// also when the source gives it relative to the file.
+func pythonImport(l *sdkReader) (module string, names []pythonName) {
+	l.expect("from", "an import")
+	module = typeText(l.until(false, "import"))
+	if name := strings.TrimLeft(module, "."); name != module {
+		dir := path.Dir(l.file)
+		for range len(module) - len(name) - 1 {
+			dir = path.Dir(dir)
+		}
+		module = strings.TrimSuffix(strings.ReplaceAll(dir, "/", ".")+"."+name, ".")
+	}
+	l.expect("import", "an import")
+	list := l.tokens
+	if l.peek() == "(" {
+		list = l.group("an import")
+		l.end("an import")
+	}
+	for _, name := range l.split(list, ",") {
+		imported := name.name("an import")
+		exported := imported
+		if name.accept("as") {
+			exported = name.name("an import")
+		}
+		name.end("an import")
+		names = append(names, pythonName{imported, exported})
+	}
+	return module, names
+}
+
+// pythonTarget returns the declaration that a name of a module stands for, as
+// objstore.module.Name. It follows the imports from one module of the package
+// to the next. A name that the branches of a module bind in more than one way
+// has each target. seen holds the names on the way.
+func pythonTarget(fsys fs.FS, module, name string, seen ...string) string {
+	symbol := module + "." + name
+	if module != "objstore" && !strings.HasPrefix(module, "objstore.") {
+		return symbol
+	}
+	exists := func(file string) bool {
+		_, err := fs.Stat(fsys, file)
+		return err == nil
+	}
+	dir := strings.ReplaceAll(module, ".", "/")
+	if inner := path.Join(dir, name); exists(inner+".py") || exists(inner+"/__init__.py") {
+		return symbol // a module
+	}
+	file := dir + ".py"
+	if !exists(file) {
+		file = dir + "/__init__.py"
+	}
+	if slices.Contains(seen, symbol) {
+		sdkFail(file, 0, "the import of %s leads back to itself", symbol)
+	}
+	seen = append(seen, symbol)
+	var targets []string
+	add := func(target string) {
+		if !slices.Contains(targets, target) {
+			targets = append(targets, target)
+		}
+	}
+	p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file))}
+	for len(p.lines) > 0 {
+		l := p.lines[0]
+		p.lines = p.lines[1:]
+		switch first := l.tokens[0]; {
+		case first.quoted:
+		case first.text == "from":
+			from, names := pythonImport(l)
+			for _, n := range names {
+				if n.exported == name {
+					add(pythonTarget(fsys, from, n.imported, seen...))
+				}
+			}
+		case slices.Contains([]string{"async", "def", keywordClass}, first.text):
+			l.accept("async")
+			l.next()
+			if l.peek() == name {
+				add(symbol)
+			}
+			p.skipBody(first.col)
+		case first.text == name && len(l.tokens) > 1 && (l.tokens[1].text == "=" || l.tokens[1].text == ":"):
+			add(symbol)
+		}
+	}
+	if len(targets) == 0 {
+		sdkFail(file, 0, "it does not declare %s, which the package exports", name)
+	}
+	return strings.Join(targets, " or ")
 }
 
 func pythonPrivate(name string) bool {

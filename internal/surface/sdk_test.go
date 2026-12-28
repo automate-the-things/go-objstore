@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -98,6 +99,15 @@ func TestSDKChanges(t *testing.T) {
 		},
 		{"python", "renamed method", "objstore/mcp_client.py", "def exists(", "def has(", "mcp_client.McpClient.exists method"},
 		{"python", "removed export", "objstore/__init__.py", "from objstore.unix_client import UnixClient\n", "", "UnixClient export"},
+		{
+			"python", "export of another class under the same name", "objstore/__init__.py",
+			"    Metadata,\n    ObjectInfo,\n", "    ObjectInfo as Metadata,\n    ObjectInfo,\n", "Metadata export objstore.models.Metadata",
+		},
+		{
+			"python", "export from another module", "objstore/__init__.py",
+			"from objstore.unix_client import UnixClient\n", "from objstore.mcp_client import McpClient as UnixClient\n",
+			"UnixClient export objstore.unix_client.UnixClient",
+		},
 		{
 			"python", "changed type of a required field", "objstore/models.py",
 			"    key: str = Field(...", "    key: int = Field(...", "models.ObjectInfo.key required-field str",
@@ -367,6 +377,61 @@ func TestPythonTypes(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("the change is %s, want %s:\n%s", got, tc.want, diff)
+			}
+		})
+	}
+}
+
+// TestPythonExportTargets follows an export of the package to its declaration.
+func TestPythonExportTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, export string
+		// modules holds the other sources of the package by their path.
+		modules map[string]string
+		// want holds the line of the export, or the text of the error.
+		want string
+	}{
+		{"class", "from objstore.a import A", map[string]string{"a.py": "class A:\n    A = 1\n"}, "A export objstore.a.A"},
+		{"function", "from objstore.a import f", map[string]string{"a.py": "async def f(): pass\n"}, "f export objstore.a.f"},
+		{"constant", "from objstore.a import X", map[string]string{"a.py": "X: int = 1\n"}, "X export objstore.a.X"},
+		{"renamed", "from objstore.a import A as B", map[string]string{"a.py": "class A: pass\nclass B: pass\n"}, "B export objstore.a.A"},
+		{
+			"through another module", "from objstore.a import B",
+			map[string]string{"a.py": "\"\"\"Text.\"\"\"\nfrom objstore.b import (\n    A as B,\n    C,\n)\n", "b.py": "class A: pass\n"}, "B export objstore.b.A",
+		},
+		{
+			"through a directory with relative imports", "from .a import A",
+			map[string]string{"a/__init__.py": "from .b import A\n", "a/b.py": "from ..c import A\n", "c.py": "class A: pass\n"}, "A export objstore.c.A",
+		},
+		{
+			"two branches", "from objstore.a import A",
+			map[string]string{"a.py": "try:\n    from fast import A\nexcept ImportError:\n    A = None\n"}, "A export fast.A or objstore.a.A",
+		},
+		{"module", "from . import a", map[string]string{"a.py": "X = 1\n"}, "a export objstore.a"},
+		{"another package", "from typing import Any", nil, "Any export typing.Any"},
+		{"local name of a function", "from objstore.a import A", map[string]string{"a.py": "def f():\n    A = 1\n"}, "does not declare A"},
+		{"missing module", "from objstore.a import A", nil, "file does not exist"},
+		{
+			"circle", "from objstore.a import A",
+			map[string]string{"a.py": "from objstore.b import A\n", "b.py": "from objstore.a import A\n"}, "leads back to itself",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fstest.MapFS{"objstore/__init__.py": {Data: []byte(tc.export + "\n")}}
+			for file, text := range tc.modules {
+				source["objstore/"+file] = &fstest.MapFile{Data: []byte(text)}
+			}
+			lines, err := SDKAPI(source, "python")
+			if !strings.Contains(tc.want, " export ") {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(lines, tc.want) {
+				t.Errorf("the lines are %q, want %q", lines, tc.want)
 			}
 		})
 	}
