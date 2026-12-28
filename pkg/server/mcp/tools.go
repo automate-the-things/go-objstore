@@ -29,7 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
-	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/version"
 )
 
@@ -733,7 +733,7 @@ func (e *ToolExecutor) executeArchive(ctx context.Context, args map[string]any) 
 
 // executeAddPolicy executes the objstore_add_policy tool
 func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any) (string, error) {
-	if err := servererrors.RefusePolicyBucketName(args["bucket"]); err != nil {
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
 		return "", err
 	}
 
@@ -840,7 +840,7 @@ func (e *ToolExecutor) executeAddPolicy(ctx context.Context, args map[string]any
 
 // executeRemovePolicy executes the objstore_remove_policy tool
 func (e *ToolExecutor) executeRemovePolicy(ctx context.Context, args map[string]any) (string, error) {
-	if err := servererrors.RefusePolicyBucketName(args["bucket"]); err != nil {
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
 		return "", err
 	}
 
@@ -867,7 +867,7 @@ func (e *ToolExecutor) executeRemovePolicy(ctx context.Context, args map[string]
 
 // executeGetPolicies executes the objstore_get_policies tool
 func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]any) (string, error) {
-	if err := servererrors.RefusePolicyBucketName(args["bucket"]); err != nil {
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
 		return "", err
 	}
 
@@ -915,12 +915,12 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 }
 
 func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string]any) (string, error) {
-	if err := servererrors.RefusePolicyBucketName(args["bucket"]); err != nil {
+	if err := policyrequest.RefuseBucketName(args["bucket"]); err != nil {
 		return "", err
 	}
 
 	// The facade pages through the whole listing.
-	applied, err := objstore.ApplyPolicies(ctx, e.backend, servererrors.PolicyErrorLogger(ctx, e.logger))
+	applied, err := objstore.ApplyPolicies(ctx, e.backend, policyrequest.ErrorLogger(ctx, e.logger))
 	// A pass that left policies out returns a result next to its error. The text
 	// of that error is the facade's own: the backend label and the policy IDs.
 	// Any other error, also one that stopped the pass, keeps the generic text.
