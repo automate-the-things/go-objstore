@@ -118,6 +118,16 @@ func TestSDKChanges(t *testing.T) {
 			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field Dict[str, str]",
 		},
 		{
+			"python", "changed default of a field", "objstore/models.py",
+			"enabled: bool = Field(True, description=\"Whether policy is active\")", "enabled: bool = Field(False, description=\"Whether policy is active\")",
+			"models.ReplicationPolicy.enabled default True",
+		},
+		{
+			"python", "changed default of a parameter", "objstore/client.py",
+			"def get_policies(self, prefix: str = \"\")", "def get_policies(self, prefix: str = \"a\")",
+			"client.ObjectStoreClient.get_policies.1 default \"\"",
+		},
+		{
 			"python", "changed type of a parameter", "objstore/client.py",
 			"def get(self, key: str)", "def get(self, key: bytes)", "client.ObjectStoreClient.get.1 type str",
 		},
@@ -249,7 +259,7 @@ try:
     OK = True
 except ImportError:
     OK = False
-`, `a.A class; a.A extends Base; a.A.__init__ method; a.A.__init__.1 required-parameter n; a.A.last attribute; a.A.n attribute; a.A.typed attribute; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.either field str | None; a.A.joined field int; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: keyword-parameter; a.A.name required-field str; a.A.note required-field str; a.A.parts field Optional[List[str]]; a.A.size required-field int; a.A.tag field str; a.A.tags field Dict[str, int]; a.OK constant`},
+`, `a.A class; a.A extends Base; a.A.__init__ method; a.A.__init__.1 required-parameter n; a.A.last attribute; a.A.n attribute; a.A.typed attribute; a.A.call method; a.A.call.* arguments; a.A.call.** keywords; a.A.either default None; a.A.either field str | None; a.A.joined default 1; a.A.joined field int; a.A.make async-static-method; a.A.make.1 required-parameter a; a.A.make.b: required-keyword-parameter; a.A.make.c: default 1; a.A.make.c: keyword-parameter; a.A.name required-field str; a.A.note required-field str; a.A.parts default None; a.A.parts field Optional[List[str]]; a.A.size required-field int; a.A.tag default None; a.A.tag field str; a.A.tags default-factory dict; a.A.tags field Dict[str, int]; a.OK constant`},
 		{"ruby", `
 # comment
 module M
@@ -379,6 +389,20 @@ func TestPythonTypes(t *testing.T) {
 			"class A:\n    @property\n    def a(self) -> int: pass\n    @a.setter\n    def a(self, v) -> None: pass", same,
 		},
 		{"result of a constructor", "class A:\n    def __init__(self): pass", "class A:\n    def __init__(self) -> None: pass", same},
+		{"changed default of a parameter", "def f(a=1): pass", "def f(a=2): pass", refused},
+		{"changed default of a keyword", "def f(*, a=1): pass", "def f(*, a=2): pass", refused},
+		{"changed default of a method", "class A:\n    def f(self, a=None): pass", "class A:\n    def f(self, a=0): pass", refused},
+		{"added default", "def f(a): pass", "def f(a=1): pass", addition},
+		{"quotes and spaces of a default", "def f(a='x', b=[1,2]): pass", "def f(a=\"x\", b=[1, 2]): pass", same},
+		{"changed default of a field", "class A:\n    a: bool = Field(True)", "class A:\n    a: bool = Field(False)", refused},
+		{"changed named default of a field", "class A:\n    a: int = Field(ge=0, default=1)", "class A:\n    a: int = Field(ge=0, default=2)", refused},
+		{"changed member as the default", "class A:\n    a: B = Field(B.X)", "class A:\n    a: B = Field(B.Y)", refused},
+		{"changed plain default of a field", "class A:\n    a: int = 1", "class A:\n    a: int = 2", refused},
+		{"changed factory", "class A:\n    a: B = Field(default_factory=dict)", "class A:\n    a: B = Field(default_factory=list)", refused},
+		{"factory for a default", "class A:\n    a: B = Field(None)", "class A:\n    a: B = Field(default_factory=dict)", refused},
+		{"other ways to write a default", "class A:\n    a: int = 1", "class A:\n    a: int = Field(default=1, description='x')", same},
+		{"required field with a default", "class A:\n    a: int = Field(...)", "class A:\n    a: int = Field(b'x')", addition},
+		{"default of a private field", "class A:\n    b: int\n    _a: int = 1", "class A:\n    b: int\n    _a: int = 2", same},
 		{"added annotations", "def f(a, *b, c=1, **d): pass", "def f(a: int, *b: int, c: int=1, **d: int) -> int: pass", addition},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -685,6 +709,8 @@ func TestSDKUnreadable(t *testing.T) {
 		{"python", "class A:\n    x: int = Field(1, alias='y')\n", "a field"},
 		{"python", "class A:\n    def __init__(self, a):\n        self.a, self.b = a\n", "a field"},
 		{"python", "class A:\n    def __init__(self, a):\n        setattr(self, 'a', a)\n", "a field set by its name"},
+		{"python", "def f(a=LIMIT): pass\n", "a default"},
+		{"python", "class A:\n    x: int = Field(2 * LIMIT)\n", "a default"},
 		{"python", "def f(a,\n", "has no end"},
 		{"python", "x = '''a\n", "a string has no end"},
 		{"python", "_x = 1\n", "declares no public name"},
