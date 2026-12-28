@@ -1699,69 +1699,69 @@ github.com/jeremyhahn/go-objstore/pkg/auditlog.Result type string
 github.com/jeremyhahn/go-objstore/pkg/auditlog.ResultFailure const github.com/jeremyhahn/go-objstore/pkg/auditlog.Result = "FAILURE"
 github.com/jeremyhahn/go-objstore/pkg/auditlog.ResultSuccess const github.com/jeremyhahn/go-objstore/pkg/auditlog.Result = "SUCCESS"
 github.com/jeremyhahn/go-objstore/pkg/azure package azure
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure comparable
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure struct
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.AbortMultipartUpload pointer-method func(context.Context, string, string) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Archive pointer-method func(string, github.com/jeremyhahn/go-objstore/pkg/common.Archiver) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Bucket pointer-method func(context.Context, string) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.CompleteMultipartUpload pointer-method func(context.Context, string, string, []github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.CreateBucket pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Delete pointer-method func(string) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.DeleteBucket pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.DeleteWithContext pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Exists pointer-method func(context.Context, string) (bool, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Get pointer-method func(string) (io.ReadCloser, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetMetadata pointer-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.Metadata, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetPolicies pointer-method func() ([]github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetReplicationManager pointer-method func() (github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetWithContext pointer-method func(context.Context, string) (io.ReadCloser, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.InitiateMultipartUpload pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) (string, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.List pointer-method func(string) ([]string, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListBuckets pointer-method func(context.Context) ([]github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListMultipartUploads pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListWithContext pointer-method func(context.Context, string) ([]string, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListWithOptions pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/common.ListOptions) (*github.com/jeremyhahn/go-objstore/pkg/common.ListResult, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Put pointer-method func(string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.PutWithContext pointer-method func(context.Context, string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.PutWithMetadata pointer-method func(context.Context, string, io.Reader, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.RemovePolicy pointer-method func(string) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.SetReplicationManager pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager)
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.TestContainerURL field github.com/Azure/azure-storage-blob-go/azblob.ContainerURL
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
-github.com/jeremyhahn/go-objstore/pkg/azure.Azure.UploadPart pointer-method func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI interface
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.Delete interface-method func(context.Context) error
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.GetProperties interface-method func(context.Context) (*github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.NewReader interface-method func(context.Context) (io.ReadCloser, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.SetHTTPHeaders interface-method func(context.Context, github.com/Azure/azure-storage-blob-go/azblob.BlobHTTPHeaders) error
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.SetMetadata interface-method func(context.Context, map[string]string) error
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.UploadFromReader interface-method func(context.Context, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties field-order Size, ContentType, ContentEncoding, LastModified, ETag, Metadata
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties struct
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.ContentEncoding field string
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.ContentType field string
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.ETag field string
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.LastModified field time.Time
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.Metadata field map[string]string
-github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.Size field int64
-github.com/jeremyhahn/go-objstore/pkg/azure.ContainerAPI interface
-github.com/jeremyhahn/go-objstore/pkg/azure.ContainerAPI.ListBlobsFlat interface-method func(context.Context, string) ([]string, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.ContainerAPI.NewBlockBlob interface-method func(string) github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI
-github.com/jeremyhahn/go-objstore/pkg/azure.ErrLifecycleNotAvailable var error
-github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient interface
-github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.CreateOrUpdate interface-method func(context.Context, string, string, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicyName, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicy, *github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientCreateOrUpdateOptions) (github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientCreateOrUpdateResponse, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.Delete interface-method func(context.Context, string, string, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicyName, *github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientDeleteOptions) (github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientDeleteResponse, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.Get interface-method func(context.Context, string, string, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicyName, *github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientGetOptions) (github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientGetResponse, error)
-github.com/jeremyhahn/go-objstore/pkg/azure.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage
-github.com/jeremyhahn/go-objstore/pkg/azure.NewManager func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) (*github.com/jeremyhahn/go-objstore/pkg/azure.Azure, error)
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure comparable // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure struct // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.AbortMultipartUpload pointer-method func(context.Context, string, string) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Archive pointer-method func(string, github.com/jeremyhahn/go-objstore/pkg/common.Archiver) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Bucket pointer-method func(context.Context, string) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.CompleteMultipartUpload pointer-method func(context.Context, string, string, []github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.CreateBucket pointer-method func(context.Context, string) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Delete pointer-method func(string) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.DeleteBucket pointer-method func(context.Context, string) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.DeleteWithContext pointer-method func(context.Context, string) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Exists pointer-method func(context.Context, string) (bool, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Get pointer-method func(string) (io.ReadCloser, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetMetadata pointer-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.Metadata, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetPolicies pointer-method func() ([]github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetReplicationManager pointer-method func() (github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.GetWithContext pointer-method func(context.Context, string) (io.ReadCloser, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.InitiateMultipartUpload pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) (string, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.List pointer-method func(string) ([]string, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListBuckets pointer-method func(context.Context) ([]github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListMultipartUploads pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListWithContext pointer-method func(context.Context, string) ([]string, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.ListWithOptions pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/common.ListOptions) (*github.com/jeremyhahn/go-objstore/pkg/common.ListResult, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.Put pointer-method func(string, io.Reader) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.PutWithContext pointer-method func(context.Context, string, io.Reader) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.PutWithMetadata pointer-method func(context.Context, string, io.Reader, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.RemovePolicy pointer-method func(string) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.SetReplicationManager pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.TestContainerURL field github.com/Azure/azure-storage-blob-go/azblob.ContainerURL // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.Azure.UploadPart pointer-method func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI interface // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.Delete interface-method func(context.Context) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.GetProperties interface-method func(context.Context) (*github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.NewReader interface-method func(context.Context) (io.ReadCloser, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.SetHTTPHeaders interface-method func(context.Context, github.com/Azure/azure-storage-blob-go/azblob.BlobHTTPHeaders) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.SetMetadata interface-method func(context.Context, map[string]string) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI.UploadFromReader interface-method func(context.Context, io.Reader) error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties field-order Size, ContentType, ContentEncoding, LastModified, ETag, Metadata // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties struct // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.ContentEncoding field string // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.ContentType field string // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.ETag field string // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.LastModified field time.Time // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.Metadata field map[string]string // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.BlobProperties.Size field int64 // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ContainerAPI interface // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ContainerAPI.ListBlobsFlat interface-method func(context.Context, string) ([]string, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ContainerAPI.NewBlockBlob interface-method func(string) github.com/jeremyhahn/go-objstore/pkg/azure.BlobAPI // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ErrLifecycleNotAvailable var error // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient interface // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.CreateOrUpdate interface-method func(context.Context, string, string, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicyName, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicy, *github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientCreateOrUpdateOptions) (github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientCreateOrUpdateResponse, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.Delete interface-method func(context.Context, string, string, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicyName, *github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientDeleteOptions) (github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientDeleteResponse, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.ManagementPoliciesClient.Get interface-method func(context.Context, string, string, github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPolicyName, *github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientGetOptions) (github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/storage/armstorage.ManagementPoliciesClientGetResponse, error) // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage // with azureblob, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azure.NewManager func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) (*github.com/jeremyhahn/go-objstore/pkg/azure.Azure, error) // with azureblob, all-backends
 github.com/jeremyhahn/go-objstore/pkg/azurearchive package azurearchive
-github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive comparable
-github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive struct
-github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error
-github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive.Put pointer-method func(string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/azurearchive.New func() github.com/jeremyhahn/go-objstore/pkg/common.ArchiveOnlyStorage
+github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive comparable // with azurearchive, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive struct // with azurearchive, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error // with azurearchive, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azurearchive.AzureArchive.Put pointer-method func(string, io.Reader) error // with azurearchive, all-backends
+github.com/jeremyhahn/go-objstore/pkg/azurearchive.New func() github.com/jeremyhahn/go-objstore/pkg/common.ArchiveOnlyStorage // with azurearchive, all-backends
 github.com/jeremyhahn/go-objstore/pkg/cli package cli
 github.com/jeremyhahn/go-objstore/pkg/cli.BackendLocal const untyped string = "local"
 github.com/jeremyhahn/go-objstore/pkg/cli.CommandContext comparable
@@ -2322,45 +2322,45 @@ github.com/jeremyhahn/go-objstore/pkg/factory.WireOptions field-order AllowLocal
 github.com/jeremyhahn/go-objstore/pkg/factory.WireOptions struct
 github.com/jeremyhahn/go-objstore/pkg/factory.WireOptions.AllowLocalDestinations field bool
 github.com/jeremyhahn/go-objstore/pkg/gcs package gcs
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS comparable
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS struct
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.AbortMultipartUpload pointer-method func(context.Context, string, string) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Archive pointer-method func(string, github.com/jeremyhahn/go-objstore/pkg/common.Archiver) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Bucket pointer-method func(context.Context, string) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.CompleteMultipartUpload pointer-method func(context.Context, string, string, []github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.CreateBucket pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Delete pointer-method func(string) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.DeleteBucket pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.DeleteWithContext pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Exists pointer-method func(context.Context, string) (bool, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Get pointer-method func(string) (io.ReadCloser, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetMetadata pointer-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.Metadata, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetPolicies pointer-method func() ([]github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetReplicationManager pointer-method func() (github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetWithContext pointer-method func(context.Context, string) (io.ReadCloser, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.InitiateMultipartUpload pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) (string, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.List pointer-method func(string) ([]string, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListBuckets pointer-method func(context.Context) ([]github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListMultipartUploads pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListWithContext pointer-method func(context.Context, string) ([]string, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListWithOptions pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/common.ListOptions) (*github.com/jeremyhahn/go-objstore/pkg/common.ListResult, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Put pointer-method func(string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.PutWithContext pointer-method func(context.Context, string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.PutWithMetadata pointer-method func(context.Context, string, io.Reader, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.RemovePolicy pointer-method func(string) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.SetReplicationManager pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager)
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
-github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.UploadPart pointer-method func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/gcs.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage
-github.com/jeremyhahn/go-objstore/pkg/gcs.NewManager func(map[string]string) (*github.com/jeremyhahn/go-objstore/pkg/gcs.GCS, error)
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS comparable // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS struct // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.AbortMultipartUpload pointer-method func(context.Context, string, string) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Archive pointer-method func(string, github.com/jeremyhahn/go-objstore/pkg/common.Archiver) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Bucket pointer-method func(context.Context, string) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.CompleteMultipartUpload pointer-method func(context.Context, string, string, []github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.CreateBucket pointer-method func(context.Context, string) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Delete pointer-method func(string) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.DeleteBucket pointer-method func(context.Context, string) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.DeleteWithContext pointer-method func(context.Context, string) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Exists pointer-method func(context.Context, string) (bool, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Get pointer-method func(string) (io.ReadCloser, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetMetadata pointer-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.Metadata, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetPolicies pointer-method func() ([]github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetReplicationManager pointer-method func() (github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.GetWithContext pointer-method func(context.Context, string) (io.ReadCloser, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.InitiateMultipartUpload pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) (string, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.List pointer-method func(string) ([]string, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListBuckets pointer-method func(context.Context) ([]github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListMultipartUploads pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListWithContext pointer-method func(context.Context, string) ([]string, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.ListWithOptions pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/common.ListOptions) (*github.com/jeremyhahn/go-objstore/pkg/common.ListResult, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.Put pointer-method func(string, io.Reader) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.PutWithContext pointer-method func(context.Context, string, io.Reader) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.PutWithMetadata pointer-method func(context.Context, string, io.Reader, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.RemovePolicy pointer-method func(string) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.SetReplicationManager pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.GCS.UploadPart pointer-method func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error) // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage // with gcpstorage, all-backends
+github.com/jeremyhahn/go-objstore/pkg/gcs.NewManager func(map[string]string) (*github.com/jeremyhahn/go-objstore/pkg/gcs.GCS, error) // with gcpstorage, all-backends
 github.com/jeremyhahn/go-objstore/pkg/glacier package glacier
-github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier comparable
-github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier struct
-github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error
-github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier.Put pointer-method func(string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/glacier.New func() github.com/jeremyhahn/go-objstore/pkg/common.ArchiveOnlyStorage
+github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier comparable // with glacier, all-backends
+github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier struct // with glacier, all-backends
+github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error // with glacier, all-backends
+github.com/jeremyhahn/go-objstore/pkg/glacier.Glacier.Put pointer-method func(string, io.Reader) error // with glacier, all-backends
+github.com/jeremyhahn/go-objstore/pkg/glacier.New func() github.com/jeremyhahn/go-objstore/pkg/common.ArchiveOnlyStorage // with glacier, all-backends
 github.com/jeremyhahn/go-objstore/pkg/local package local
 github.com/jeremyhahn/go-objstore/pkg/local.Buckets struct
 github.com/jeremyhahn/go-objstore/pkg/local.Buckets.Bucket pointer-method func(context.Context, string) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
@@ -2816,39 +2816,39 @@ github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics.ObjectsFaile
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics.ObjectsProcessed field int64
 github.com/jeremyhahn/go-objstore/pkg/replication.WorkerPoolMetrics.ObjectsSucceeded field int64
 github.com/jeremyhahn/go-objstore/pkg/s3 package s3
-github.com/jeremyhahn/go-objstore/pkg/s3.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage
-github.com/jeremyhahn/go-objstore/pkg/s3.NewManager func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) (*github.com/jeremyhahn/go-objstore/pkg/s3.S3, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3 comparable
-github.com/jeremyhahn/go-objstore/pkg/s3.S3 struct
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.AbortMultipartUpload pointer-method func(context.Context, string, string) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.Archive pointer-method func(string, github.com/jeremyhahn/go-objstore/pkg/common.Archiver) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.Bucket pointer-method func(context.Context, string) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.CompleteMultipartUpload pointer-method func(context.Context, string, string, []github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.CreateBucket pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.Delete pointer-method func(string) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.DeleteBucket pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.DeleteWithContext pointer-method func(context.Context, string) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.Exists pointer-method func(context.Context, string) (bool, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.Get pointer-method func(string) (io.ReadCloser, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetMetadata pointer-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.Metadata, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetPolicies pointer-method func() ([]github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetReplicationManager pointer-method func() (github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetWithContext pointer-method func(context.Context, string) (io.ReadCloser, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.InitiateMultipartUpload pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) (string, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.List pointer-method func(string) ([]string, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListBuckets pointer-method func(context.Context) ([]github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListMultipartUploads pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListWithContext pointer-method func(context.Context, string) ([]string, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListWithOptions pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/common.ListOptions) (*github.com/jeremyhahn/go-objstore/pkg/common.ListResult, error)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.Put pointer-method func(string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.PutWithContext pointer-method func(context.Context, string, io.Reader) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.PutWithMetadata pointer-method func(context.Context, string, io.Reader, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.RemovePolicy pointer-method func(string) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.SetReplicationManager pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager)
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error
-github.com/jeremyhahn/go-objstore/pkg/s3.S3.UploadPart pointer-method func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error)
+github.com/jeremyhahn/go-objstore/pkg/s3.New func() github.com/jeremyhahn/go-objstore/pkg/common.Storage // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.NewManager func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) (*github.com/jeremyhahn/go-objstore/pkg/s3.S3, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3 comparable // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3 struct // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.AbortMultipartUpload pointer-method func(context.Context, string, string) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.AddPolicy pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.Archive pointer-method func(string, github.com/jeremyhahn/go-objstore/pkg/common.Archiver) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.Bucket pointer-method func(context.Context, string) (github.com/jeremyhahn/go-objstore/pkg/common.Storage, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.CompleteMultipartUpload pointer-method func(context.Context, string, string, []github.com/jeremyhahn/go-objstore/pkg/common.CompletedPart) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.Configure pointer-method func(map[string]string, github.com/jeremyhahn/go-objstore/pkg/common.Credentials) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.CreateBucket pointer-method func(context.Context, string) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.Delete pointer-method func(string) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.DeleteBucket pointer-method func(context.Context, string) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.DeleteWithContext pointer-method func(context.Context, string) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.Exists pointer-method func(context.Context, string) (bool, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.Get pointer-method func(string) (io.ReadCloser, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetMetadata pointer-method func(context.Context, string) (*github.com/jeremyhahn/go-objstore/pkg/common.Metadata, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetPolicies pointer-method func() ([]github.com/jeremyhahn/go-objstore/pkg/common.LifecyclePolicy, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetReplicationManager pointer-method func() (github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.GetWithContext pointer-method func(context.Context, string) (io.ReadCloser, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.InitiateMultipartUpload pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) (string, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.List pointer-method func(string) ([]string, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListBuckets pointer-method func(context.Context) ([]github.com/jeremyhahn/go-objstore/pkg/common.BucketInfo, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListMultipartUploads pointer-method func(context.Context, string) ([]github.com/jeremyhahn/go-objstore/pkg/common.MultipartUploadInfo, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListWithContext pointer-method func(context.Context, string) ([]string, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.ListWithOptions pointer-method func(context.Context, *github.com/jeremyhahn/go-objstore/pkg/common.ListOptions) (*github.com/jeremyhahn/go-objstore/pkg/common.ListResult, error) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.Put pointer-method func(string, io.Reader) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.PutWithContext pointer-method func(context.Context, string, io.Reader) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.PutWithMetadata pointer-method func(context.Context, string, io.Reader, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.RemovePolicy pointer-method func(string) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.SetReplicationManager pointer-method func(github.com/jeremyhahn/go-objstore/pkg/common.ReplicationManager) // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.UpdateMetadata pointer-method func(context.Context, string, *github.com/jeremyhahn/go-objstore/pkg/common.Metadata) error // with awss3, all-backends
+github.com/jeremyhahn/go-objstore/pkg/s3.S3.UploadPart pointer-method func(context.Context, string, string, int, io.Reader, int64) (github.com/jeremyhahn/go-objstore/pkg/common.PartInfo, error) // with awss3, all-backends
 github.com/jeremyhahn/go-objstore/pkg/server package server
 github.com/jeremyhahn/go-objstore/pkg/server.BufferSize const untyped int = 65536
 github.com/jeremyhahn/go-objstore/pkg/server.DefaultListLimit const untyped int = 100
