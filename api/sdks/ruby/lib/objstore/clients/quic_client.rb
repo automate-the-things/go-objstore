@@ -10,6 +10,8 @@ module ObjectStore
     #
     # @api private
     class QuicClient
+      include PolicyHelpers
+
       attr_reader :host, :port, :use_ssl, :timeout
 
       # Initialize a new QUIC client
@@ -291,7 +293,7 @@ module ObjectStore
       end
 
       def add_policy(policy)
-        policy_obj = policy.is_a?(Models::LifecyclePolicy) ? policy : Models::LifecyclePolicy.new(policy)
+        policy_obj = writable_policy(policy)
 
         uri = build_uri("/policies")
         request = Net::HTTP::Post.new(uri)
