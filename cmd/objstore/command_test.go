@@ -49,7 +49,7 @@ func TestMain(m *testing.M) {
 
 // TestCommandSurface compares the command tree with its committed baseline.
 func TestCommandSurface(t *testing.T) {
-	guard := surface.LineGuard("objstore command", surface.CommandFile, surface.Commands(rootCmd))
+	guard := surface.CommandGuard("objstore command", rootCmd)
 	if err := guard.Run("../..", *update); err != nil {
 		t.Error(err)
 	}
