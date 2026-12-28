@@ -336,7 +336,7 @@ What `AddPolicy` refuses with `ErrInvalidPolicy` depends on the backend:
 | `local` with the persistent manager | Refused | Accepted |
 | `local` with the in-memory manager (default), `memory` | Accepted | Accepted |
 
-The `local` manager skips a policy whose action it does not know, and an archive policy with no `Destination`, without an error. No backend checks `Retention`: on `local` and `memory`, zero or a negative value matches every object under the prefix. Check a policy before you add it.
+The `local` manager skips a policy whose action it does not know, and an archive policy with no `Destination`, without an error. No backend checks `Retention`: on `local` and `memory`, zero or a negative value removes the age requirement. Check a policy before you add it.
 
 ## Best Practices
 

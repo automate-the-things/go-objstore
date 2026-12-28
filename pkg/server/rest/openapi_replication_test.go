@@ -17,12 +17,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"log"
 	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +38,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/cli"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
@@ -48,7 +53,7 @@ type openAPIProperty struct {
 	Type        string `yaml:"type"`
 	Description string `yaml:"description"`
 	MinLength   int    `yaml:"minLength"`
-	Minimum     int    `yaml:"minimum"`
+	Minimum     *int   `yaml:"minimum"`
 	Maximum     int64  `yaml:"maximum"`
 	Enum        []any  `yaml:"enum"`
 	Default     any    `yaml:"default"`
@@ -142,8 +147,9 @@ func TestReplicationPolicySchema_RequiredFieldsAreAccepted(t *testing.T) {
 		property := schema.Properties[name]
 		body = valid()
 		if property.Type == "integer" {
-			assert.Equal(t, 1, property.Minimum, "minimum of %s", name)
-			body[name] = property.Minimum - 1
+			require.NotNil(t, property.Minimum, "minimum of %s", name)
+			assert.Equal(t, 1, *property.Minimum, "minimum of %s", name)
+			body[name] = *property.Minimum - 1
 		} else {
 			assert.Equal(t, 1, property.MinLength, "minLength of %s", name)
 			body[name] = ""
@@ -463,6 +469,8 @@ func TestReplicationTrigger_PolicySelection(t *testing.T) {
 		"body before query":                   {"?policy_id=from-query", `{"policy_id": "from-body"}`, "from-body"},
 		"invalid JSON":                        {"", `{"policy_id": "from-body"`, "all"},
 		"invalid JSON with query":             {"?policy_id=from-query", `{"policy_id": "from-body"`, "from-query"},
+		"trailing data":                       {"?policy_id=from-query", `{"policy_id": "from-body"} trailing`, "from-body"},
+		"trailing data without a body ID":     {"?policy_id=from-query", `{} trailing`, "from-query"},
 		"wrong type of another field":         {"?policy_id=from-query", `{"policy_id": "to-dr", "parallel": "yes"}`, "to-dr"},
 		"wrong type of the field before it":   {"", `{"parallel": "yes", "policy_id": "to-dr"}`, "to-dr"},
 		"wrong type of the policy ID":         {"?policy_id=from-query", `{"policy_id": 5}`, "from-query"},
@@ -485,6 +493,14 @@ func TestReplicationTrigger_PolicySelection(t *testing.T) {
 	assert.Contains(t, string(guide), "It runs every enabled policy only when both are empty.")
 	assert.Contains(t, string(guide), "`{\"policy_id\": \"to-dr\", \"parallel\": \"yes\"}` runs `to-dr`, one object at a time")
 	assert.NotContains(t, string(guide), "So does a trigger whose JSON body cannot be parsed")
+	assert.Contains(t, string(guide), "`{\"policy_id\": \"to-dr\"} trailing` runs `to-dr`, also when the query parameter names another policy")
+	assert.NotContains(t, string(guide), "A body that is not valid JSON gives no value")
+
+	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
+	require.NoError(t, err)
+	reference := strings.Join(strings.Fields(string(raw)), " ")
+	assert.Contains(t, reference, "policy_id of a complete object selects the policy even when trailing data makes the body invalid JSON")
+	assert.NotContains(t, reference, "a body that is not valid JSON counts as empty")
 }
 
 // TestReplicationTriggerSchema_MatchesRequest compares the published body of a
@@ -648,7 +664,8 @@ func TestPolicySchema_RetentionSeconds(t *testing.T) {
 	retention := schema.Properties["retention_seconds"]
 	assert.ElementsMatch(t, []string{"id", "action"}, schema.Required)
 	assert.EqualValues(t, 0, retention.Default)
-	assert.Zero(t, retention.Minimum)
+	require.NotNil(t, retention.Minimum, "the schema publishes no minimum")
+	assert.Zero(t, *retention.Minimum)
 	require.Equal(t, int64(math.MaxInt64/time.Second), retention.Maximum)
 
 	assert.Zero(t, addPolicyOverREST(t, nil))
@@ -658,6 +675,192 @@ func TestPolicySchema_RetentionSeconds(t *testing.T) {
 	guide, err := os.ReadFile("../../../docs/lifecycle/user.md")
 	require.NoError(t, err)
 	assert.Contains(t, string(guide), "The largest safe `retention_seconds` is "+strconv.FormatInt(retention.Maximum, 10)+". Callers must not send more")
+}
+
+// unlistedMetadataStorage lists objects without their metadata.
+type unlistedMetadataStorage struct{ common.Storage }
+
+func (s unlistedMetadataStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	result, err := s.Storage.ListWithOptions(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, object := range result.Objects {
+		object.Metadata = nil
+	}
+	return result, nil
+}
+
+// TestApplyPolicies_ZeroRetentionReachesOnePage shows what the retention of the
+// API reference says of zero: the apply deletes a new object on the first
+// listing page, and leaves the same object when keys outside the prefix fill
+// that page or when the listing has no metadata.
+func TestApplyPolicies_ZeroRetentionReachesOnePage(t *testing.T) {
+	const page = 1000
+	previous := log.Writer()
+	log.SetOutput(io.Discard) // the local backend logs every put
+	t.Cleanup(func() { log.SetOutput(previous) })
+	for backend, open := range map[string]func(t *testing.T) common.Storage{
+		"memory": func(*testing.T) common.Storage { return memory.New() },
+		"local": func(t *testing.T) common.Storage {
+			t.Helper()
+			disk := local.New()
+			require.NoError(t, disk.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+			return disk
+		},
+	} {
+		for name, tt := range map[string]struct {
+			earlier  int
+			unlisted bool
+			remains  bool
+		}{
+			"last of the page":        {earlier: page - 1},
+			"first after the page":    {earlier: page, remains: true},
+			"listed without metadata": {unlisted: true, remains: true},
+		} {
+			t.Run(backend+", "+name, func(t *testing.T) {
+				storage := open(t)
+				for i := range tt.earlier {
+					key := "data/" + strconv.Itoa(page+i)
+					require.NoError(t, storage.PutWithMetadata(t.Context(), key, strings.NewReader("x"), &common.Metadata{}))
+				}
+				require.NoError(t, storage.PutWithMetadata(t.Context(), "logs/a", strings.NewReader("x"), &common.Metadata{}))
+				require.NoError(t, storage.AddPolicy(common.LifecyclePolicy{ID: "zero", Prefix: "logs/", Action: "delete"}))
+				time.Sleep(10 * time.Millisecond)
+				served := storage
+				if tt.unlisted {
+					served = unlistedMetadataStorage{storage}
+				}
+				router, _ := setupTestRouter(t, served)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/policies/apply", http.NoBody))
+				require.Equal(t, http.StatusOK, w.Code)
+				exists, err := storage.Exists(t.Context(), "logs/a")
+				require.NoError(t, err)
+				assert.Equal(t, tt.remains, exists)
+			})
+		}
+	}
+
+	description := openAPISchemaNamed(t, "PolicyRequest").Properties["retention_seconds"].Description
+	assert.Contains(t, description, "Zero removes the age requirement")
+	assert.Contains(t, description, "one listing page of the whole store, at most "+strconv.Itoa(page)+" objects across all prefixes")
+	assert.Contains(t, description, "skips an object that is listed without metadata")
+	assert.NotContains(t, description, "acts on every object under the prefix")
+	for _, path := range []string{"../../../docs/cli/cli.md", "../../../docs/lifecycle/user.md"} {
+		guide, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(guide), "every object under the prefix", path)
+	}
+}
+
+// managedStorage serves a replication manager of the replication package.
+type managedStorage struct {
+	*MockStorageWithReplication
+	manager common.ReplicationManager
+}
+
+func (s *managedStorage) GetReplicationManager() (common.ReplicationManager, error) {
+	return s.manager, nil
+}
+
+// TestReplicationTrigger_DeletesNothing removes a replicated object from the
+// source and triggers again: the copy stays, both replies and the status count
+// no deletion as their examples say, and only the reply for one policy is timed.
+func TestReplicationTrigger_DeletesNothing(t *testing.T) {
+	source := local.New()
+	sourcePath, copyPath := t.TempDir(), t.TempDir()
+	require.NoError(t, source.Configure(map[string]string{"path": sourcePath}, common.Credentials{}))
+	manager, err := replication.NewPersistentReplicationManager(nil, filepath.Join(t.TempDir(), "policies.json"),
+		time.Hour, adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger(), replication.WithClientLocalBackends(true))
+	require.NoError(t, err)
+	require.NoError(t, manager.AddPolicy(common.ReplicationPolicy{
+		ID:                  "to-dr",
+		SourceBackend:       "local",
+		SourceSettings:      map[string]string{"path": sourcePath},
+		DestinationBackend:  "local",
+		DestinationSettings: map[string]string{"path": copyPath},
+		CheckInterval:       time.Hour,
+		ReplicationMode:     common.ReplicationModeTransparent,
+		Enabled:             true,
+	}))
+	router, _ := setupTestRouter(t, &managedStorage{NewMockStorageWithReplication(), manager})
+	request := func(method, path, body string) map[string]any {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(method, "/api/v1/replication/"+path, strings.NewReader(body)))
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var reply map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+		return reply
+	}
+	trigger := func(body string) map[string]any {
+		result, ok := request(http.MethodPost, "trigger", body)["result"].(map[string]any)
+		require.True(t, ok)
+		return result
+	}
+
+	resultSchema := openAPISchemaNamed(t, "SyncResultResponse")
+	for name, tt := range map[string]struct {
+		body  string
+		timed bool
+	}{
+		"one":           {body: `{"policy_id": "to-dr"}`, timed: true},
+		"one, parallel": {body: `{"policy_id": "to-dr", "parallel": true}`, timed: true},
+		"all":           {},
+		"all, parallel": {body: `{"parallel": true}`},
+	} {
+		key := strings.ReplaceAll(name, ", ", "-") + ".txt"
+		require.NoError(t, source.PutWithMetadata(t.Context(), key, strings.NewReader("data"), &common.Metadata{}))
+		result := trigger(tt.body)
+		require.EqualValues(t, 1, result["synced"], name)
+		assert.Equal(t, tt.timed, result["duration"] != "0s", "%s: duration %v", name, result["duration"])
+
+		require.NoError(t, source.DeleteWithContext(t.Context(), key))
+		result = trigger(tt.body)
+		assert.EqualValues(t, 0, result["failed"], name)
+		assert.EqualValues(t, resultSchema.Properties["deleted"].Example, result["deleted"], name)
+		assert.FileExists(t, filepath.Join(copyPath, key), name)
+	}
+	status := request(http.MethodGet, "status/to-dr", "")
+	assert.EqualValues(t, openAPISchemaNamed(t, "ReplicationStatusResponse").Properties["total_objects_deleted"].Example, status["total_objects_deleted"])
+
+	assert.Contains(t, resultSchema.Properties["deleted"].Description, "Always 0 in the reply to a trigger")
+	assert.Contains(t, resultSchema.Properties["duration"].Description, `Always "0s" when every enabled policy ran`)
+}
+
+// TestGuides_RubyKeyCheck deletes with the key the Ruby guide warns of, which
+// removes another object, and holds the pattern of the guide's check at
+// refusing such keys.
+func TestGuides_RubyKeyCheck(t *testing.T) {
+	storage := memory.New()
+	require.NoError(t, storage.PutWithMetadata(t.Context(), "report", strings.NewReader("data"), &common.Metadata{}))
+	router, _ := setupTestRouter(t, storage)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/api/v1/objects/default:report", http.NoBody))
+	require.Equal(t, http.StatusNoContent, w.Code, w.Body.String())
+	exists, err := storage.Exists(t.Context(), "report")
+	require.NoError(t, err)
+	assert.False(t, exists)
+
+	raw, err := os.ReadFile("../../../api/sdks/ruby/README.md")
+	require.NoError(t, err)
+	guide := string(raw)
+	assert.Contains(t, guide, "`client.delete(\"default:report\")` deletes the object `report`")
+	assert.NotContains(t, guide, "The server refuses any other key")
+	_, rest, found := strings.Cut(guide, "KEY_PATTERN = %r{")
+	require.True(t, found, "the guide has no key check")
+	expression, _, found := strings.Cut(rest, "}\n")
+	require.True(t, found)
+	pattern, err := regexp.Compile(expression)
+	require.NoError(t, err)
+	for _, key := range []string{"default:report", "a b", "a?b", "a#b", "a%2Fb", "a//b", "/a", "a/", "a\n", ""} {
+		assert.False(t, pattern.MatchString(key), "key %q", key)
+	}
+	for _, key := range []string{"report", "documents/report.pdf", "a-b_c.D9"} {
+		assert.True(t, pattern.MatchString(key), "key %q", key)
+	}
+	assert.Contains(t, guide, `[".", ".."].include?(part)`)
+	assert.Contains(t, guide, "client.delete(check_key(")
 }
 
 // TestArchivePolicy_CopiesOnLocalAndMemory applies an archive policy on the two

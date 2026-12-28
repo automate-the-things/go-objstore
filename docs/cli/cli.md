@@ -160,7 +160,7 @@ No flag sets the Glacier vault or the Azure account and container, so `glacier` 
 
 `action` is `delete` or `archive`. In local mode, policies of the `local` backend persist in `.lifecycle-policies.json` under its root and take effect when `policy apply` runs. The server binaries do not read or write that file: they keep policies in memory, and a restart loses them. For cloud backends the provider applies them, and `policy apply` in local mode fails when the bucket has a policy.
 
-**With a server, add policies over `grpc` or `quic`, not `rest`.** Over `rest` the CLI does not send the retention, so the server stores a retention of zero and the next `policy apply` acts on every object under the prefix. Check the retention with `policy list` before `policy apply`.
+**With a server, add policies over `grpc` or `quic`, not `rest`.** Over `rest` the CLI does not send the retention, so the server stores a retention of zero and the next `policy apply` acts on objects under the prefix however new they are. Check the retention with `policy list` before `policy apply`.
 
 `policy apply` examines only the first 1000 objects of the store, across all prefixes. When the action fails for a single object, it continues and still exits 0. Local mode prints the error to standard error; with `--server` the CLI does not show it.
 
@@ -174,9 +174,9 @@ A local `archive` policy needs a binary built with the `glacier` tag and `archiv
 | `quic` | accepted | refused with `400` | refused with `400` |
 | `rest` | accepted | accepted, because the CLI does not send the retention: stored as 0 | accepted |
 
-The table holds for the `local` and `memory` backends. There, an accepted retention of 0 or less makes the next `policy apply` act on every object under the prefix, and an accepted policy with an unknown action does nothing. The `s3`, `gcs` and `azure` backends refuse an unknown action themselves and raise a retention below one day to one day.
+The table holds for the `local` and `memory` backends. There, an accepted retention of 0 or less makes the next `policy apply` act on objects under the prefix however new they are, and an accepted policy with an unknown action does nothing. The `s3`, `gcs` and `azure` backends refuse an unknown action themselves and raise a retention below one day to one day.
 
-A number above 106751 does not fit into the retention, which counts nanoseconds in 64 bits. The CLI then stores a different retention without an error: 106752 days become a negative one, and the next `policy apply` acts on every object under the prefix, as with 0.
+A number above 106751 does not fit into the retention, which counts nanoseconds in 64 bits. The CLI then stores a different retention without an error: 106752 days become a negative one, and the next `policy apply` acts on objects under the prefix however new they are, as with 0.
 
 Text after the number is ignored, so `1.9` and `1w` both mean one day.
 
