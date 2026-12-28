@@ -127,7 +127,7 @@ type Bag[T any] struct{ items []T }
 		"P.Conf.Reset pointer-method func()",
 		"P.Conf.Save pointer-method func(string) error",
 		"P.Conf.Shared field int",
-		"P.Conf.Size field int",
+		"P.Conf.Size promoted-field int",
 		"P.Default var *P.Conf",
 		"P.Hook type func(P.Level)",
 		"P.Level type int",
@@ -355,6 +355,43 @@ func TestGoAPIFieldOrder(t *testing.T) {
 			}
 			if d.Empty() && tc.name != "swapped with an unexported field" {
 				t.Error("the change is not reported")
+			}
+		})
+	}
+}
+
+// TestGoAPILiteralField moves a field of a struct that another package cannot
+// write without field names. A selector still reaches the field, but a
+// composite literal with its name no longer compiles.
+func TestGoAPILiteralField(t *testing.T) {
+	for _, tc := range []struct{ name, old, current, removed string }{
+		{"into an unexported struct", "id int; Entries []int", "id int; entries", "P.S.Entries field []int"},
+		{"into an unexported struct behind a pointer", "id int; Entries []int", "id int; *entries", "P.S.Entries field []int"},
+		{"two unexported structs deep", "id int; Entries []int", "id int; outer", "P.S.Entries field []int"},
+		{"an embedded field into an unexported struct", "id int; Base", "id int; based", "P.S.Base embedded-field P.Base"},
+		// The zero value of the outer struct has no such field any more.
+		{"the unexported struct behind a pointer", "id int; entries", "id int; *entries", "P.S.Entries promoted-field []int"},
+		{"into an exported struct", "id int; Entries []int", "id int; Listed", "P.S.Entries field []int"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := func(fields string) []string {
+				return listSource(t, modulePath+"/p", `package p
+
+type Base struct{ ID int }
+
+type Listed struct{ Entries []int }
+
+type entries struct{ Entries []int }
+
+type outer struct{ entries }
+
+type based struct{ Base }
+
+type S struct { `+fields+" }")
+			}
+			d := CompareLines(list(tc.old), list(tc.current))
+			if !slices.Contains(d.Removed, tc.removed) {
+				t.Errorf("the line %q is not reported as removed:\n%s", tc.removed, d)
 			}
 		})
 	}
