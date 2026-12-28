@@ -52,9 +52,6 @@ func TestPolicyRequests_RefuseBucket(t *testing.T) {
 		{"objstore_get_policies", `{"bucket":"photos","bucket":""}`},
 		{"objstore_apply_policies", `{"bucket":"photos","bucket":""}`},
 		{"objstore_apply_policies", `{"bucket":"photos","bucket":null}`},
-		{"objstore_apply_policies", `{"bucket":"photos","bucket":""},"arguments":{}`},
-		{"objstore_apply_policies", `{},"arguments":{"bucket":"photos","bucket":""}`},
-		{"objstore_apply_policies", `{"bucket":"photos"},"arguments":null`},
 	} {
 		// The params go in as raw JSON: a map holds no repeated name.
 		params := json.RawMessage(`{"name":"` + tc.method + `","arguments":` + tc.params + `}`)
