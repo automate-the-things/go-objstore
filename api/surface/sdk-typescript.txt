@@ -105,6 +105,7 @@ GrpcClient.addPolicy.1 required-parameter request: AddPolicyRequest
 GrpcClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
 GrpcClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
 GrpcClient.applyPolicies method Promise<ApplyPoliciesResponse>
+GrpcClient.applyPolicies.1 default {}
 GrpcClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
 GrpcClient.archive method Promise<ArchiveResponse>
 GrpcClient.archive.1 required-parameter request: ArchiveRequest
@@ -120,8 +121,10 @@ GrpcClient.get.1 required-parameter request: GetRequest
 GrpcClient.getMetadata method Promise<MetadataResponse>
 GrpcClient.getMetadata.1 required-parameter request: GetMetadataRequest
 GrpcClient.getPolicies method Promise<GetPoliciesResponse>
+GrpcClient.getPolicies.1 default {}
 GrpcClient.getPolicies.1 parameter request: GetPoliciesRequest
 GrpcClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+GrpcClient.getReplicationPolicies.1 default {}
 GrpcClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
 GrpcClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
 GrpcClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
@@ -130,8 +133,10 @@ GrpcClient.getReplicationStatus.1 required-parameter request: GetReplicationStat
 GrpcClient.getStream method Readable
 GrpcClient.getStream.1 required-parameter key: string
 GrpcClient.health method Promise<HealthResponse>
+GrpcClient.health.1 default {}
 GrpcClient.health.1 parameter request: HealthRequest
 GrpcClient.list method Promise<ListResponse>
+GrpcClient.list.1 default {}
 GrpcClient.list.1 parameter request: ListRequest
 GrpcClient.put method Promise<PutResponse>
 GrpcClient.put.1 required-parameter request: PutRequest
@@ -229,6 +234,7 @@ McpClient.addPolicy.1 required-parameter request: AddPolicyRequest
 McpClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
 McpClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
 McpClient.applyPolicies method Promise<ApplyPoliciesResponse>
+McpClient.applyPolicies.1 default {}
 McpClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
 McpClient.archive method Promise<ArchiveResponse>
 McpClient.archive.1 required-parameter request: ArchiveRequest
@@ -244,16 +250,20 @@ McpClient.get.1 required-parameter request: GetRequest
 McpClient.getMetadata method Promise<MetadataResponse>
 McpClient.getMetadata.1 required-parameter request: GetMetadataRequest
 McpClient.getPolicies method Promise<GetPoliciesResponse>
+McpClient.getPolicies.1 default {}
 McpClient.getPolicies.1 parameter request: GetPoliciesRequest
 McpClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+McpClient.getReplicationPolicies.1 default {}
 McpClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
 McpClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
 McpClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
 McpClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
 McpClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
 McpClient.health method Promise<HealthResponse>
+McpClient.health.1 default {}
 McpClient.health.1 parameter _request: HealthRequest
 McpClient.list method Promise<ListResponse>
+McpClient.list.1 default {}
 McpClient.list.1 parameter request: ListRequest
 McpClient.put method Promise<PutResponse>
 McpClient.put.1 required-parameter request: PutRequest
@@ -297,6 +307,7 @@ ObjectStoreClient.addPolicy.1 required-parameter request: AddPolicyRequest
 ObjectStoreClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
 ObjectStoreClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
 ObjectStoreClient.applyPolicies method Promise<ApplyPoliciesResponse>
+ObjectStoreClient.applyPolicies.1 default {}
 ObjectStoreClient.applyPolicies.1 parameter request: ApplyPoliciesRequest
 ObjectStoreClient.archive method Promise<ArchiveResponse>
 ObjectStoreClient.archive.1 required-parameter request: ArchiveRequest
@@ -312,16 +323,20 @@ ObjectStoreClient.get.1 required-parameter request: GetRequest
 ObjectStoreClient.getMetadata method Promise<MetadataResponse>
 ObjectStoreClient.getMetadata.1 required-parameter request: GetMetadataRequest
 ObjectStoreClient.getPolicies method Promise<GetPoliciesResponse>
+ObjectStoreClient.getPolicies.1 default {}
 ObjectStoreClient.getPolicies.1 parameter request: GetPoliciesRequest
 ObjectStoreClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+ObjectStoreClient.getReplicationPolicies.1 default {}
 ObjectStoreClient.getReplicationPolicies.1 parameter request: GetReplicationPoliciesRequest
 ObjectStoreClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
 ObjectStoreClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
 ObjectStoreClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
 ObjectStoreClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
 ObjectStoreClient.health method Promise<HealthResponse>
+ObjectStoreClient.health.1 default {}
 ObjectStoreClient.health.1 parameter request: HealthRequest
 ObjectStoreClient.list method Promise<ListResponse>
+ObjectStoreClient.list.1 default {}
 ObjectStoreClient.list.1 parameter request: ListRequest
 ObjectStoreClient.put method Promise<PutResponse>
 ObjectStoreClient.put.1 required-parameter request: PutRequest
@@ -374,6 +389,7 @@ QuicClient.addPolicy.1 required-parameter request: AddPolicyRequest
 QuicClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
 QuicClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
 QuicClient.applyPolicies method Promise<ApplyPoliciesResponse>
+QuicClient.applyPolicies.1 default {}
 QuicClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
 QuicClient.archive method Promise<ArchiveResponse>
 QuicClient.archive.1 required-parameter request: ArchiveRequest
@@ -389,8 +405,10 @@ QuicClient.get.1 required-parameter request: GetRequest
 QuicClient.getMetadata method Promise<MetadataResponse>
 QuicClient.getMetadata.1 required-parameter request: GetMetadataRequest
 QuicClient.getPolicies method Promise<GetPoliciesResponse>
+QuicClient.getPolicies.1 default {}
 QuicClient.getPolicies.1 parameter request: GetPoliciesRequest
 QuicClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+QuicClient.getReplicationPolicies.1 default {}
 QuicClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
 QuicClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
 QuicClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
@@ -399,8 +417,10 @@ QuicClient.getReplicationStatus.1 required-parameter request: GetReplicationStat
 QuicClient.getStream method Promise<Readable>
 QuicClient.getStream.1 required-parameter key: string
 QuicClient.health method Promise<HealthResponse>
+QuicClient.health.1 default {}
 QuicClient.health.1 parameter request: HealthRequest
 QuicClient.list method Promise<ListResponse>
+QuicClient.list.1 default {}
 QuicClient.list.1 parameter request: ListRequest
 QuicClient.put method Promise<PutResponse>
 QuicClient.put.1 required-parameter request: PutRequest
@@ -474,6 +494,7 @@ RestClient.addPolicy.1 required-parameter request: AddPolicyRequest
 RestClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
 RestClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
 RestClient.applyPolicies method Promise<ApplyPoliciesResponse>
+RestClient.applyPolicies.1 default {}
 RestClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
 RestClient.archive method Promise<ArchiveResponse>
 RestClient.archive.1 required-parameter request: ArchiveRequest
@@ -489,8 +510,10 @@ RestClient.get.1 required-parameter request: GetRequest
 RestClient.getMetadata method Promise<MetadataResponse>
 RestClient.getMetadata.1 required-parameter request: GetMetadataRequest
 RestClient.getPolicies method Promise<GetPoliciesResponse>
+RestClient.getPolicies.1 default {}
 RestClient.getPolicies.1 parameter request: GetPoliciesRequest
 RestClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+RestClient.getReplicationPolicies.1 default {}
 RestClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
 RestClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
 RestClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
@@ -499,8 +522,10 @@ RestClient.getReplicationStatus.1 required-parameter request: GetReplicationStat
 RestClient.getStream method Promise<Readable>
 RestClient.getStream.1 required-parameter key: string
 RestClient.health method Promise<HealthResponse>
+RestClient.health.1 default {}
 RestClient.health.1 parameter request: HealthRequest
 RestClient.list method Promise<ListResponse>
+RestClient.list.1 default {}
 RestClient.list.1 parameter request: ListRequest
 RestClient.put method Promise<PutResponse>
 RestClient.put.1 required-parameter request: PutRequest
@@ -521,6 +546,7 @@ ServerError value-export require
 ServerError value-export types
 ServerError.constructor method
 ServerError.constructor.1 required-parameter message: string
+ServerError.constructor.2 default 500
 ServerError.constructor.2 parameter statusCode: number
 SyncResult interface
 SyncResult.bytesTotal required-field number
@@ -554,6 +580,7 @@ UnixClient.addPolicy.1 required-parameter request: AddPolicyRequest
 UnixClient.addReplicationPolicy method Promise<AddReplicationPolicyResponse>
 UnixClient.addReplicationPolicy.1 required-parameter request: AddReplicationPolicyRequest
 UnixClient.applyPolicies method Promise<ApplyPoliciesResponse>
+UnixClient.applyPolicies.1 default {}
 UnixClient.applyPolicies.1 parameter _request: ApplyPoliciesRequest
 UnixClient.archive method Promise<ArchiveResponse>
 UnixClient.archive.1 required-parameter request: ArchiveRequest
@@ -569,16 +596,20 @@ UnixClient.get.1 required-parameter request: GetRequest
 UnixClient.getMetadata method Promise<MetadataResponse>
 UnixClient.getMetadata.1 required-parameter request: GetMetadataRequest
 UnixClient.getPolicies method Promise<GetPoliciesResponse>
+UnixClient.getPolicies.1 default {}
 UnixClient.getPolicies.1 parameter _request: GetPoliciesRequest
 UnixClient.getReplicationPolicies method Promise<GetReplicationPoliciesResponse>
+UnixClient.getReplicationPolicies.1 default {}
 UnixClient.getReplicationPolicies.1 parameter _request: GetReplicationPoliciesRequest
 UnixClient.getReplicationPolicy method Promise<GetReplicationPolicyResponse>
 UnixClient.getReplicationPolicy.1 required-parameter request: GetReplicationPolicyRequest
 UnixClient.getReplicationStatus method Promise<GetReplicationStatusResponse>
 UnixClient.getReplicationStatus.1 required-parameter request: GetReplicationStatusRequest
 UnixClient.health method Promise<HealthResponse>
+UnixClient.health.1 default {}
 UnixClient.health.1 parameter _request: HealthRequest
 UnixClient.list method Promise<ListResponse>
+UnixClient.list.1 default {}
 UnixClient.list.1 parameter request: ListRequest
 UnixClient.put method Promise<PutResponse>
 UnixClient.put.1 required-parameter request: PutRequest
@@ -606,6 +637,7 @@ ValidationError value-export types
 ValidationError.constructor method
 ValidationError.constructor.1 required-parameter message: string
 package name @go-objstore/client
+package types-format cjs
 replicationModeToString function string
 replicationModeToString value-export import
 replicationModeToString value-export require

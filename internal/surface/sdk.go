@@ -656,14 +656,27 @@ type tomlSetting struct {
 	key, value string
 }
 
-// tomlSettings returns the settings of a TOML file that are on one line. The
-// value of a table or a list is its text.
-func tomlSettings(src string) []tomlSetting {
+// tomlSettings returns the settings of a TOML file. The value of a list or a
+// table is its text, on one line and without its comments.
+func tomlSettings(file, src string) []tomlSetting {
 	var settings []tomlSetting
 	table := ""
 	plain := strings.NewReplacer(" ", "", "\t", "", "\r", "", `"`, "", "'", "")
-	for i, line := range strings.Split(src, "\n") {
-		line, _, _ = strings.Cut(line, "#")
+	lines := strings.Split(src, "\n")
+	for i := 0; i < len(lines); i++ {
+		number := i + 1
+		line, open := tomlLine(file, number, lines[i])
+		if line == "" {
+			continue
+		}
+		for open > 0 {
+			if i++; i == len(lines) {
+				sdkFail(file, number, "a value has no end")
+			}
+			more, opened := tomlLine(file, i+1, lines[i])
+			line += " " + more
+			open += opened
+		}
 		key, value, _ := strings.Cut(line, "=")
 		key, value = plain.Replace(key), strings.TrimSpace(value)
 		if strings.HasPrefix(key, "[") {
@@ -676,9 +689,37 @@ func tomlSettings(src string) []tomlSetting {
 		if n := len(value) - 1; n > 0 && value[0] == value[n] && (value[0] == '"' || value[0] == '\'') {
 			value = value[1:n]
 		}
-		settings = append(settings, tomlSetting{i + 1, key, value})
+		settings = append(settings, tomlSetting{number, key, value})
 	}
 	return settings
+}
+
+// tomlLine returns a line without its comment, and how many more brackets it
+// opens than it closes.
+func tomlLine(file string, number int, line string) (text string, open int) {
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; c {
+		case '#':
+			return strings.TrimSpace(line[:i]), open
+		case '[', '{':
+			open++
+		case ']', '}':
+			open--
+		case '"', '\'':
+			if strings.HasPrefix(line[i:], strings.Repeat(string(c), 3)) {
+				sdkFail(file, number, "a text in three quotes, which the guard does not read")
+			}
+			for i++; i < len(line) && line[i] != c; i++ {
+				if c == '"' && line[i] == '\\' {
+					i++
+				}
+			}
+			if i >= len(line) {
+				sdkFail(file, number, "a text has no end")
+			}
+		}
+	}
+	return strings.TrimSpace(line), open
 }
 
 // Python.
@@ -686,6 +727,26 @@ func tomlSettings(src string) []tomlSetting {
 const (
 	pythonManifest = "pyproject.toml"
 	pythonSetup    = "setup.py"
+	// pythonBackend is the tool that builds the wheel, and pythonPackages the
+	// setting that puts the whole directory objstore into it.
+	pythonBackend  = "poetry.core.masonry.api"
+	pythonPackages = `[{include="objstore"}]`
+	// pythonFound is the same for a build with setup.py.
+	pythonFound = `find_packages(exclude = ["tests", "tests.*"])`
+)
+
+// The settings that do not decide which modules a build puts into the
+// distribution: those of Poetry, and the arguments of setup.
+var (
+	poetryInert = []string{
+		"authors", "classifiers", "dependencies", "description", "dev-dependencies", "documentation", "extras", "group", "homepage",
+		"keywords", "license", "maintainers", "name", "plugins", "readme", "repository", "scripts", "source", "urls", "version",
+	}
+	setupInert = []string{
+		"author", "author_email", "classifiers", "description", "entry_points", "extras_require", "install_requires", "keywords",
+		"license", "long_description", "long_description_content_type", "maintainer", "maintainer_email", "name", "project_urls",
+		"python_requires", "url", "version",
+	}
 )
 
 // pythonIdentity returns the line for the name under which a caller installs
@@ -696,7 +757,7 @@ func pythonIdentity(fsys fs.FS) []string {
 		return nil
 	}
 	name := ""
-	for _, setting := range tomlSettings(sdkRead(fsys, pythonManifest)) {
+	for _, setting := range tomlSettings(pythonManifest, sdkRead(fsys, pythonManifest)) {
 		key, value := setting.key, setting.value
 		named := key == "project.name" || key == "tool.poetry.name"
 		switch {
@@ -721,14 +782,22 @@ func pythonIdentity(fsys fs.FS) []string {
 	return []string{"distribution name " + name}
 }
 
+// pythonSetupCalls returns the arguments of each call of setup in setup.py.
+func pythonSetupCalls(fsys fs.FS) [][]*sdkReader {
+	var calls [][]*sdkReader
+	for r := newReader(fsys, pythonSetup, python); !r.done(); {
+		if r.next() == "setup" && r.peek() == "(" {
+			calls = append(calls, r.split(r.group("a call of setup"), ","))
+		}
+	}
+	return calls
+}
+
 // pythonSetupName returns the name that setup.py gives to the one call of setup.
 func pythonSetupName(fsys fs.FS) string {
 	var names []string
-	for r := newReader(fsys, pythonSetup, python); !r.done(); {
-		if r.next() != "setup" || r.peek() != "(" {
-			continue
-		}
-		for _, argument := range r.split(r.group("a call of setup"), ",") {
+	for _, arguments := range pythonSetupCalls(fsys) {
+		for _, argument := range arguments {
 			whole := *argument
 			if !argument.accept("name") {
 				continue
@@ -744,6 +813,64 @@ func pythonSetupName(fsys fs.FS) string {
 		sdkFail(pythonSetup, 0, "the file gives %d names to the distribution, not one", len(names))
 	}
 	return names[0]
+}
+
+// pythonPackaged checks that a build puts every module below objstore into the
+// distribution, because pythonAPI lists them from the source. It knows the
+// settings that the SDK uses, and refuses any other that can leave a module out.
+func pythonPackaged(fsys fs.FS) {
+	if _, err := fs.Stat(fsys, pythonManifest); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	backend, packages := "", ""
+	for _, setting := range tomlSettings(pythonManifest, sdkRead(fsys, pythonManifest)) {
+		poetry, isPoetry := strings.CutPrefix(setting.key, "tool.poetry.")
+		poetry, _, _ = strings.Cut(poetry, ".")
+		switch {
+		case setting.key == "build-system.build-backend":
+			backend = setting.value
+		case setting.key == "tool.poetry.packages":
+			packages = strings.NewReplacer(" ", "", "\t", "", "'", `"`).Replace(setting.value)
+			packages = strings.Replace(packages, "},]", "}]", 1)
+		case strings.HasPrefix(setting.key, "build-system") && setting.key != "build-system.requires",
+			isPoetry && !slices.Contains(poetryInert, poetry):
+			sdkFail(pythonManifest, setting.line, "the guard cannot tell which modules the wheel holds: %s = %s", setting.key, setting.value)
+		}
+	}
+	if backend != pythonBackend {
+		sdkFail(pythonManifest, 0, "the guard cannot tell which modules the wheel holds: the build backend is %q, not %s", backend, pythonBackend)
+	}
+	if packages != pythonPackages {
+		sdkFail(pythonManifest, 0, "the guard cannot tell which modules the wheel holds: tool.poetry.packages is %q, not %s", packages, pythonPackages)
+	}
+	if _, err := fs.Stat(fsys, pythonSetup); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	found := false
+	for _, arguments := range pythonSetupCalls(fsys) {
+		for _, argument := range arguments {
+			whole := *argument
+			name := argument.next()
+			if name == "packages" && argument.accept("=") && pythonValue(argument.tokens) == pythonFound {
+				found = true
+			} else if !slices.Contains(setupInert, name) {
+				whole.refuse("the modules of the distribution")
+			}
+		}
+	}
+	if !found {
+		sdkFail(pythonSetup, 0, "the file names no packages")
+	}
+	for _, file := range sdkFiles(fsys, "objstore", ".py") { // find_packages needs this file in each directory
+		if init := path.Join(path.Dir(file), "__init__.py"); !fileExists(fsys, init) {
+			sdkFail(pythonSetup, 0, "the distribution lacks %s, because there is no %s", file, init)
+		}
+	}
+}
+
+func fileExists(fsys fs.FS, file string) bool {
+	_, err := fs.Stat(fsys, file)
+	return err == nil
 }
 
 // pythonAPI lists every module of the package without a leading underscore,
@@ -768,6 +895,7 @@ func pythonAPI(fsys fs.FS) []string {
 	if lines = append(lines, pythonStubs(fsys)...); len(lines) == 0 { // a distribution alone is no API
 		return nil
 	}
+	pythonPackaged(fsys)
 	return append(lines, identity...)
 }
 
@@ -1385,6 +1513,8 @@ var (
 	rubyAlias     = regexp.MustCompile(`^alias(?:_method)?\s+:?([\w?!]+),?\s+:?([\w?!]+)$`)
 	rubyRequire   = regexp.MustCompile(`^require(_relative)?\s+["']([^"']+)["']$`)
 	rubyClause    = regexp.MustCompile(`^(rescue|ensure|else)\b`)
+	// rubyWords matches a list of words or symbols that needs no quotes.
+	rubyWords = regexp.MustCompile(`^%([wi])\[([^\[\]#\\]*)\](?:\.freeze)?\s*(?:#.*)?$`)
 )
 
 type rubyBlock struct {
@@ -1401,6 +1531,8 @@ const (
 	rubyEntry   = "lib/objstore.rb"
 	rubyStubDir = "lib/objstore/proto"
 	rubyGemspec = "objstore.gemspec"
+	// rubyVersion is the constant that every release changes.
+	rubyVersion = "ObjectStore.VERSION"
 )
 
 // rubyIdentity returns the line for the name under which a caller installs the
@@ -1583,7 +1715,7 @@ func rubyFile(fsys fs.FS, file string) (out, required []string) {
 		} else if m := rubyMixin.FindStringSubmatch(text); m != nil {
 			add("%s %s %s", strings.TrimSuffix(block.prefix, "."), m[1], m[2])
 		} else if m := rubyConstant.FindStringSubmatch(text); m != nil && !rubyTypeCall.MatchString(text) {
-			add("%s%s constant", block.prefix, m[1])
+			out = append(out, rubyContents(file, number, block.prefix+m[1], text)...)
 		} else if m := rubyAlias.FindStringSubmatch(text); m != nil {
 			if public {
 				add("%s%s alias %s", block.prefix, m[1], m[2])
@@ -1616,11 +1748,89 @@ func rubyContinues(tokens []sdkToken) bool {
 	return depth > 0 || len(tokens) > 0 && tokens[len(tokens)-1].text == ","
 }
 
-func rubyParameters(file string, line int, symbol, text string) []string {
-	var out []string
+// rubyTokens reads the text of a declaration that starts at line.
+func rubyTokens(file string, line int, text string) *sdkReader {
 	r := &sdkReader{file: file, lang: ruby, tokens: lex(file, text, ruby)}
 	for i := range r.tokens {
 		r.tokens[i].line = line
+	}
+	return r
+}
+
+// rubyContents returns the lines of a constant: its name, and what it holds. A
+// list has a line for each entry, because the code of a caller depends on the
+// entries that it uses. A new entry is an addition.
+func rubyContents(file string, line int, symbol, text string) []string {
+	lines := []string{symbol + " constant"}
+	if symbol == rubyVersion {
+		return lines
+	}
+	_, value, _ := strings.Cut(text, "=")
+	if m := rubyWords.FindStringSubmatch(strings.TrimSpace(value)); m != nil {
+		for word := range strings.FieldsSeq(m[2]) {
+			if m[1] == "i" {
+				word = ":" + word
+			} else {
+				word = `"` + word + `"`
+			}
+			lines = append(lines, symbol+" entry "+word)
+		}
+		return lines
+	}
+	const what = "a constant"
+	r := rubyTokens(file, line, value)
+	if n := len(r.tokens) - 2; n > 0 && r.tokens[n].text == "." && r.tokens[n+1].text == "freeze" {
+		r.tokens = r.tokens[:n]
+	}
+	if r.peek() != "[" && r.peek() != "{" {
+		return append(lines, symbol+" value "+rubyValue(r, what))
+	}
+	for _, entry := range r.split(r.group(what), ",") {
+		lines = append(lines, symbol+" entry "+rubyValue(entry, what))
+	}
+	r.end(what)
+	return lines
+}
+
+// rubyValue writes a value in one way, whatever its spaces and quotes are. It
+// refuses a value that calls a method or names a variable, because the result
+// can change without a change here. A constant has lines of its own.
+func rubyValue(r *sdkReader, what string) string {
+	if r.done() {
+		r.fail(what)
+	}
+	for _, t := range r.tokens {
+		if t.quoted && t.text[0] == '"' && strings.Contains(t.text, "#{") {
+			r.refuse(what)
+		}
+	}
+	var tokens []sdkToken
+	source := pythonQuotes(r.tokens)
+	for i := 0; i < len(source); i++ {
+		t := source[i]
+		first, _ := utf8.DecodeRuneInString(t.text)
+		name := !t.quoted && (first == '_' || unicode.IsLetter(first))
+		key := i+1 < len(source) && source[i+1].text == ":"
+		if t.text == ":" && !t.quoted && i+1 < len(source) && source[i+1].col == t.col+1 && source[i+1].word() &&
+			(i == 0 || !source[i-1].word()) { // a symbol
+			i++
+			t.text, t.quoted = ":"+source[i].text, true
+		} else if name && !key && !unicode.IsUpper(first) && !slices.Contains([]string{"nil", "true", "false"}, t.text) {
+			r.refuse(what)
+		}
+		tokens = append(tokens, t)
+	}
+	return typeText(tokens)
+}
+
+func rubyParameters(file string, line int, symbol, text string) []string {
+	var out []string
+	r := rubyTokens(file, line, text)
+	// A changed default changes what a caller gets that leaves the parameter out.
+	defaultOf := func(symbol string, value *sdkReader) {
+		if !value.done() {
+			out = append(out, symbol+" default "+rubyValue(value, "a default"))
+		}
 	}
 	position := 0
 	for _, param := range r.split(r.group("parameters"), ",") {
@@ -1635,14 +1845,18 @@ func rubyParameters(file string, line int, symbol, text string) []string {
 			name := param.name("a parameter")
 			switch {
 			case param.accept(":"):
-				out = append(out, fmt.Sprintf("%s.%s: %s", symbol, name, requiredIf(param.done(), "keyword-parameter")))
+				keyword := symbol + "." + name + ":"
+				out = append(out, keyword+" "+requiredIf(param.done(), "keyword-parameter"))
+				defaultOf(keyword, param)
 			default:
 				position++
 				required := !param.accept("=")
 				if required {
 					param.end("a parameter")
 				}
-				out = append(out, fmt.Sprintf("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name))
+				positional := fmt.Sprintf("%s.%d", symbol, position)
+				out = append(out, positional+" "+requiredIf(required, "parameter")+" "+name)
+				defaultOf(positional, param)
 			}
 		}
 	}
@@ -1673,7 +1887,7 @@ func rustIdentity(fsys fs.FS) []string {
 		return nil
 	}
 	names := map[string]string{}
-	for _, setting := range tomlSettings(sdkRead(fsys, rustManifest)) {
+	for _, setting := range tomlSettings(rustManifest, sdkRead(fsys, rustManifest)) {
 		key, value := setting.key, setting.value
 		switch {
 		case key == "lib" || key == "lib.path" && value != rustEntry:
@@ -2537,7 +2751,7 @@ func (c *rustCrate) function(r *sdkReader, kind string) []sdkLine {
 func typescriptAPI(fsys fs.FS) []string {
 	p := &typescriptPackage{fsys: fsys, modules: map[string]map[string][]sdkLine{}}
 	var out []string
-	packageName, entries := typescriptEntries(fsys)
+	packageName, format, entries := typescriptEntries(fsys)
 	index := entries["types"]
 	exports := p.module(index)
 	for name, lines := range exports {
@@ -2547,6 +2761,9 @@ func typescriptAPI(fsys fs.FS) []string {
 			}
 			if l.kind == kindConstant && l.detail == "" {
 				sdkFail(index, 0, "the constant %s has no type", name)
+			}
+			if l.kind == kindDefault && typescriptNamed(l.detail) {
+				sdkFail(index, 0, "the guard cannot tell the value of the default %s of %s%s", l.detail, name, l.suffix)
 			}
 			if strings.HasSuffix(l.kind, keywordClass) || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
@@ -2572,7 +2789,54 @@ func typescriptAPI(fsys fs.FS) []string {
 	if len(out) == 0 { // a package alone is no API
 		return nil
 	}
-	return append(out, "package name "+packageName)
+	if format == typescriptModule {
+		typescriptResolves(fsys)
+	}
+	return append(out, "package name "+packageName, "package types-format "+format)
+}
+
+// typescriptModule is the directory of the build for import. A compiler takes
+// the declarations in it as ES modules, those in the other one as CommonJS.
+const typescriptModule = "esm"
+
+// typescriptResolves refuses declarations for ES modules whose imports a
+// compiler does not find. In an ES module the path of a file needs its
+// extension, and the build adds it to the code but not to the declarations.
+func typescriptResolves(fsys fs.FS) {
+	for _, file := range sdkFiles(fsys, "src", ".ts") {
+		for r := newReader(fsys, file, typescript); !r.done(); {
+			if word := r.next(); word != "from" && word != "import" {
+				continue
+			}
+			r.accept("(")
+			if r.done() || !r.tokens[0].quoted {
+				continue
+			}
+			line := r.tokens[0].line
+			module := strings.Trim(r.next(), "'\"`")
+			if strings.HasPrefix(module, ".") && !strings.HasSuffix(module, ".js") {
+				sdkFail(file, line, "the types are those of the build for import, where a compiler does not find %q without its extension", module)
+			}
+		}
+	}
+}
+
+// kindDefault is the kind of the value that a parameter has without an argument.
+const kindDefault = "default"
+
+var (
+	typescriptText = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`)
+	typescriptWord = regexp.MustCompile(`[\w$]+\s*:?`)
+)
+
+// typescriptNamed reports whether a default takes its value from a name, or
+// from a template, which can hold one.
+func typescriptNamed(value string) bool {
+	value = typescriptText.ReplaceAllString(value, "0")
+	return strings.Contains(value, "`") || slices.ContainsFunc(typescriptWord.FindAllString(value, -1), func(word string) bool {
+		return !strings.HasSuffix(word, ":") && (word[0] < '0' || word[0] > '9') &&
+			!slices.Contains([]string{"null", "undefined", "true", "false"}, strings.TrimSpace(word))
+	})
 }
 
 // typescriptImplements refuses an entry point whose code lacks a part of what
@@ -2635,8 +2899,9 @@ var typescriptPackageName = regexp.MustCompile(`^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[
 // imports the package, and the module in src behind each entry point that it
 // publishes: for the compiler, for import and for require. A tool that does not
 // know the field exports reads an older field instead, which must lead to the
-// same module.
-func typescriptEntries(fsys fs.FS) (name string, entries map[string]string) {
+// same module. format is the directory of the build that the types come from,
+// which decides the kind of module that they describe.
+func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]string) {
 	fail := func(format string, args ...any) { sdkFail(typescriptManifest, 0, format, args...) }
 	var manifest struct {
 		Name, Main, Module, Types       string
@@ -2687,7 +2952,7 @@ func typescriptEntries(fsys fs.FS) (name string, entries map[string]string) {
 			fail("the field %s leads to %s, but the entry point %s to %s", e.oldName, old, e.name, entries[e.name])
 		}
 	}
-	return manifest.Name, entries
+	return manifest.Name, typescriptBuilt.FindStringSubmatch(exports.Root.Types)[1], entries
 }
 
 var typescriptName = regexp.MustCompile(`[\w$]+`)
@@ -2815,7 +3080,7 @@ func (r *sdkReader) imports(names map[string]typescriptImport) {
 
 // typescriptFile returns the file of a module by its path from another file.
 func typescriptFile(from, module string) string {
-	return path.Join(path.Dir(from), module) + ".ts"
+	return path.Join(path.Dir(from), strings.TrimSuffix(module, ".js")) + ".ts"
 }
 
 // from reads the module that the rest of an export statement names.
@@ -3016,7 +3281,8 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 		if param.accept(":") {
 			typ = typeText(param.until(true, "="))
 		}
-		optional := param.accept("=") || undefined || rest
+		value := param.accept("=")
+		optional := value || undefined || rest
 		if !optional {
 			param.end("a parameter")
 		}
@@ -3025,6 +3291,9 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 			detail = "..." + detail
 		}
 		lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), requiredIf(!optional, "parameter"), detail})
+		if value {
+			lines = append(lines, sdkLine{fmt.Sprintf("%s.%d", suffix, i+1), kindDefault, typeText(param.tokens)})
+		}
 		if len(modifiers) > 0 && !modifiers[keywordPrivate] {
 			if undefined {
 				typ = strings.TrimSpace("optional " + typ)
@@ -3314,6 +3583,15 @@ func csharpAPI(fsys fs.FS) []string {
 	for symbol, owner := range c.open {
 		c.add(!c.closed[owner], symbol, "overridable", "")
 	}
+	for _, value := range c.named {
+		// The value of an enum or a constant of the SDK has a line of its own.
+		name := typeText(value.tokens)
+		if !slices.ContainsFunc(c.out, func(line string) bool {
+			return kindOf(line) == "value" && strings.HasSuffix("."+symbolOf(line), "."+name)
+		}) {
+			value.refuse("a default, which is no public value of the SDK")
+		}
+	}
 	if len(c.out) == 0 { // a project alone is no API
 		return nil
 	}
@@ -3330,6 +3608,8 @@ type csharpReader struct {
 	open map[string]string
 	// closed holds the types that no other type can derive from.
 	closed map[string]bool
+	// named holds each default that is the name of a value.
+	named []*sdkReader
 }
 
 const kindConstructor = "constructor"
@@ -3588,13 +3868,20 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			in.skip()
 		}
 		if r.accept("=") {
-			r.until(false, ";")
+			value := r.inside(r.until(false, ";"))
 			r.expect(";", "a property")
+			c.initial(public, symbol, value)
 		}
 	default:
-		r.until(false, ";")
+		value := r.inside(r.until(false, ";"))
 		r.expect(";", "a field")
 		c.add(public, symbol, requiredIf(modifiers["required"], prefix+"field"), typ)
+		if public && modifiers[keywordConst] {
+			value.expect("=", "a constant")
+			c.add(true, symbol, "value", c.constant(value))
+		} else if value.accept("=") {
+			c.initial(public, symbol, value)
+		}
 	}
 	c.json(symbol, attributes)
 	// Every member of an interface that is not static can be implemented again,
@@ -3606,12 +3893,78 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	}
 }
 
+// initial records the value that a property or a field has before a caller sets
+// it. A name in place of a value has to be a public value of the SDK, because
+// the baseline would not show a change of any other.
+func (c *csharpReader) initial(public bool, symbol string, r *sdkReader) {
+	if !public {
+		return
+	}
+	if r.done() {
+		r.fail("a first value")
+	}
+	name := !slices.Contains([]string{"string", "default", "null", "true", "false"}, r.peek())
+	for i, t := range r.tokens {
+		first, _ := utf8.DecodeRuneInString(t.text)
+		name = name && !t.quoted && (i%2 == 1 && t.text == "." || i%2 == 0 && (first == '_' || unicode.IsLetter(first)))
+	}
+	if name {
+		c.named = append(c.named, r)
+	}
+	c.add(true, symbol, "default", typeText(r.tokens))
+}
+
+// constant writes a value that the compiler copies into the code of a caller,
+// as it does with the default of a parameter. So a changed one is incompatible.
+func (c *csharpReader) constant(r *sdkReader) string {
+	const what = "a default"
+	if r.done() {
+		r.fail(what)
+	}
+	if r.peek() == "default" && len(r.tokens) > 1 { // default(T) is default
+		whole := *r
+		r.next()
+		if r.peek() != "(" || r.match(0, false) != len(r.tokens)-1 {
+			whole.refuse(what)
+		}
+		return "default"
+	}
+	names := 0
+	for i, t := range r.tokens {
+		first, _ := utf8.DecodeRuneInString(t.text)
+		switch {
+		case t.quoted && strings.HasPrefix(strings.TrimLeft(t.text, "@"), "$"):
+			r.refuse(what)
+		case t.quoted, first != '_' && !unicode.IsLetter(first):
+		case len(r.tokens) == 1 && slices.Contains([]string{"default", "null", "true", "false"}, t.text):
+		case i%2 != 0:
+			r.refuse(what)
+		default:
+			names++
+		}
+	}
+	if names > 0 {
+		for i, t := range r.tokens { // a type and its value, with dots between them
+			if len(r.tokens) < 3 || len(r.tokens)%2 == 0 || (i%2 == 1) != (t.text == ".") {
+				r.refuse(what)
+			}
+		}
+		c.named = append(c.named, r)
+	}
+	return typeText(r.tokens)
+}
+
 // method reads a method or a constructor and returns its symbol.
 func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result string, inInterface bool) string {
 	var types, lines []string
 	for i, param := range r.split(r.group("parameters"), ",") {
 		for param.peek() == "[" {
-			param.group("an attribute")
+			for _, attribute := range param.split(param.group("an attribute"), ",") {
+				whole := *attribute
+				if a := readCSharpAttribute(attribute); a.name == "Optional" || a.name == "DefaultParameterValue" {
+					whole.refuse("a default")
+				}
+			}
 		}
 		tokens := param.until(true, "=")
 		if len(tokens) < 2 {
@@ -3619,6 +3972,9 @@ func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result st
 		}
 		types = append(types, strings.ReplaceAll(typeText(tokens[:len(tokens)-1]), " ", "_"))
 		lines = append(lines, fmt.Sprintf(".%d %s %s", i+1, requiredIf(param.done(), "parameter"), tokens[len(tokens)-1].text))
+		if public && param.accept("=") {
+			lines = append(lines, fmt.Sprintf(".%d default %s", i+1, c.constant(param)))
+		}
 	}
 	constraint := typeText(r.until(true, "{", ";", "=>"))
 	if strings.HasPrefix(constraint, ":") { // the call of another constructor
