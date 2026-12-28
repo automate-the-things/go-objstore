@@ -5,6 +5,9 @@
 - surfaces: the guard of the SDKs compares the classes of each entry point of the TypeScript SDK with the declared types, and records the modifiers of parameter properties. For the Python SDK it records the constraints, the configuration and the validators of each model. It refuses a Rust module file, or a rule for the compiled files of the C# project, that it cannot read (#325)
 - surfaces: the baselines record a response header that is always there, a flag that hides the one of a parent command, and the methods and fields that a Go type gets from its embedded types (#325)
 - surfaces: the baseline of the Go API records the struct tags of exported fields, because a tag decides the name of a field in the serialized form. The first frozen release of a major version is tested for the upgrade from the release before it (#325)
+- surfaces: the baseline of the Go API marks a field that comes from an embedded unexported struct as promoted, because another package cannot name it in a composite literal (#325)
+- surfaces: the baselines of the Python and Ruby SDKs record the map fields of the generated messages. The one of Python also records the generated client, servicer and registration function with their parameters (#325)
+- surfaces: the baselines of the SDKs record the `required` members of the C# types, the JSON names of the C# and Rust types, and the assembly name, the package name and the target frameworks of the C# SDK (#325)
 
 ### Changed
 
@@ -21,4 +24,6 @@
 - replication: marking a change as processed no longer loads the whole change log into memory (#325)
 - replication: the name of `<log>.partial` is on disk before the cut-off last line leaves the change log (#325)
 - gcs: a lifecycle policy with a retention below one day replaces its rule when it is added again with another action. Before, the first rule stayed in the bucket beside the new one (#325)
-- openapi: the document says that a policy with an existing ID replaces the stored one, for replication and for lifecycle policies. It also says that the interval of a replication policy is stored and returned but sets no schedule: all enabled policies run together, on the interval of the server (#325)
+- gcs: adding or removing a lifecycle policy keeps every other rule of the bucket that has further prefixes, further conditions or an action that no policy writes (#325)
+- gcs, azure: a delete of a missing object returns an error that wraps `common.ErrKeyNotFound`, so a replication delete that is tried again settles. On Google Cloud Storage a delete in a missing bucket returns an error that wraps `common.ErrBucketNotFound` instead (#325)
+- openapi: the document says that a policy with an existing ID replaces the stored one (201) or is refused (409), as the storage backend decides, for replication and for lifecycle policies. It also says that the interval of a replication policy is stored and returned but sets no schedule: all enabled policies run together, on the interval of the server (#325)
