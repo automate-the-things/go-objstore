@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -332,6 +331,7 @@ func TestRotate_AutomaticOnMaxSize(t *testing.T) {
 	cl, err := NewJSONLChangeLog(logPath, 100)
 	require.NoError(t, err)
 	defer cl.Close()
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 
 	// Record events until rotation
 	for i := 0; i < 10; i++ {
@@ -373,8 +373,8 @@ func pendingKeys(t *testing.T, cl *JSONLChangeLog, policyID string) []string {
 	return keys
 }
 
-// A log that has reached its size stays in place until each policy that has read
-// it has processed all its events, also when the log was opened again since.
+// A log that has reached its size stays in place until each policy that was named
+// has processed all its events, also when the log was opened again since.
 func TestRotationWaitsForEachPolicy(t *testing.T) {
 	inBothModes(t, func(t *testing.T, closeIdle bool) {
 		path := filepath.Join(t.TempDir(), "changes.jsonl")
@@ -385,6 +385,8 @@ func TestRotationWaitsForEachPolicy(t *testing.T) {
 			return cl
 		}
 		cl := open()
+		require.NoError(t, cl.SetPolicies([]string{"p", "q", "p"}))
+		assertContent(t, path+".policy", `["p","q"]`+"\n")
 		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
 		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
 		assert.Equal(t, []string{"a", "b"}, pendingKeys(t, cl, "p"))
@@ -409,43 +411,47 @@ func TestRotationWaitsForEachPolicy(t *testing.T) {
 	})
 }
 
-// A log from a version without the list of policies names them in its events.
-func TestRotationWaitsForPolicyInEvents(t *testing.T) {
-	first := strings.Replace(lineA, "{}", `{"q":true}`, 1)
-	cl, path := openLogWith(t, first+"\n"+lineB+"\n", 1)
-
+// A policy that is no longer named does not hold up the rotation. Its sync that is
+// still running does not bring it back.
+func TestRotationWithoutRemovedPolicy(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n"+lineB+"\n", 1)
+	require.NoError(t, cl.SetPolicies([]string{"old", "p"}))
+	event := pendingOf(t, cl, "a")
 	require.NoError(t, cl.MarkProcessed("a", "p"))
 	require.NoError(t, cl.MarkProcessed("b", "p"))
 	assert.Empty(t, backupsOf(t, path))
-	require.NoError(t, cl.MarkProcessed("b", "q"))
+
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
+	require.NoError(t, cl.acknowledge(event, "old"))
+	assertContent(t, path+".policy", `["p"]`+"\n")
+	assert.Empty(t, backupsOf(t, path), "old has not processed b")
+	require.NoError(t, cl.MarkProcessed("b", "p"))
 	assert.Len(t, backupsOf(t, path), 1)
 }
 
-// A policy that is taken out of the list no longer holds up the rotation.
-func TestRotationWithoutRemovedPolicy(t *testing.T) {
+// A read alone does not hold up the rotation: a poll under a new id adds nothing
+// to the policies that the rotation waits for.
+func TestReadHoldsNoRotation(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", 1)
-	assert.Equal(t, []string{"a"}, pendingKeys(t, cl, "old"))
-	assertContent(t, path+".policy", `["old"]`+"\n")
-
 	require.NoError(t, os.WriteFile(path+".policy", []byte(`["p"]`), 0o600))
+	assert.Equal(t, []string{"a"}, pendingKeys(t, cl, "poll"))
+	assertContent(t, path+".policy", `["p"]`)
 	require.NoError(t, cl.MarkProcessed("a", "p"))
 	assert.Len(t, backupsOf(t, path), 1)
 }
 
-// A policy that cannot be added to the list gets no events: the rotation would
-// not wait for it.
-func TestPolicyNotAdded(t *testing.T) {
+// A list with an id that the log could not read back is refused as a whole.
+func TestSetPoliciesInvalid(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", 1)
 	_, err := cl.GetUnprocessed("\xff")
 	require.ErrorIs(t, err, errPolicyIDInvalid)
+	require.ErrorIs(t, cl.MarkProcessed("a", "\xff"), errPolicyIDInvalid)
+	require.ErrorIs(t, cl.SetPolicies([]string{"p", "\xff"}), errPolicyIDInvalid)
 	assert.NoFileExists(t, path+".policy")
+	assertNoTempFile(t, path)
 
-	require.NoError(t, os.WriteFile(path+".policy", []byte("damaged"), 0o600))
-	_, err = cl.GetUnprocessed("p")
-	require.ErrorContains(t, err, cl.policiesPath())
-	require.ErrorContains(t, cl.MarkProcessed("a", "p"), cl.policiesPath())
-	assertContent(t, path, lineA+"\n")
-	assertContent(t, path+".policy", "damaged")
+	require.NoError(t, cl.Close())
+	require.ErrorIs(t, cl.SetPolicies([]string{"p"}), ErrChangeLogClosed)
 }
 
 // An event stays marked when the rotation after it fails, and the next mark
@@ -453,6 +459,7 @@ func TestPolicyNotAdded(t *testing.T) {
 func TestRotationFailsAfterMark(t *testing.T) {
 	logged := captureLog(t)
 	cl, path := openLogWith(t, lineA+"\n", 1)
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
 	setRename(t, func(oldPath, newPath string) error {
 		if newPath != path {
 			return errors.New("no rename")
