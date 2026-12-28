@@ -368,6 +368,97 @@ func TestUnixClient_List(t *testing.T) {
 	assert.False(t, result.Truncated)
 }
 
+// TestUnixClient_NoResult has the server leave the result out. A call that
+// returns something fails, and the connection serves the next call.
+func TestUnixClient_NoResult(t *testing.T) {
+	ctx := context.Background()
+	calls := map[string]func(*UnixClient) (any, error){
+		"get":                      func(c *UnixClient) (any, error) { return c.Get(ctx, "k") },
+		"list":                     func(c *UnixClient) (any, error) { return c.List(ctx, nil) },
+		"exists":                   func(c *UnixClient) (any, error) { return c.Exists(ctx, "k") },
+		"get_metadata":             func(c *UnixClient) (any, error) { return c.GetMetadata(ctx, "k") },
+		"health":                   func(c *UnixClient) (any, error) { return c.Health(ctx) },
+		"get_policies":             func(c *UnixClient) (any, error) { return c.GetPolicies(ctx, "") },
+		"apply_policies":           func(c *UnixClient) (any, error) { return c.ApplyPolicies(ctx) },
+		"get_replication_policies": func(c *UnixClient) (any, error) { return c.GetReplicationPolicies(ctx) },
+		"get_replication_policy":   func(c *UnixClient) (any, error) { return c.GetReplicationPolicy(ctx, "p") },
+		"trigger_replication":      func(c *UnixClient) (any, error) { return c.TriggerReplication(ctx, nil) },
+		"get_replication_status":   func(c *UnixClient) (any, error) { return c.GetReplicationStatus(ctx, "p") },
+	}
+	for method, call := range calls {
+		for name, result := range map[string]any{"missing": nil, "null": json.RawMessage("null")} {
+			t.Run(method+" "+name, func(t *testing.T) {
+				_, sockPath := newUnixTestServer(t, func(got string, _ json.RawMessage) (any, error) {
+					if got == "delete" {
+						return map[string]string{"status": "ok"}, nil
+					}
+					assert.Equal(t, method, got)
+					return result, nil
+				})
+				client := newUnixClientForTest(t, sockPath)
+				defer client.Close()
+				conn := client.conn
+
+				_, err := call(client)
+				require.ErrorIs(t, err, ErrOperationFailed)
+				assert.ErrorContains(t, err, method+" answer without a result")
+
+				require.NoError(t, client.Delete(ctx, "k"))
+				assert.Same(t, conn, client.conn)
+			})
+		}
+	}
+}
+
+// TestUnixClient_NoResultNeeded has the server leave the result out for calls
+// that return only an error.
+func TestUnixClient_NoResultNeeded(t *testing.T) {
+	ctx := context.Background()
+	for name, result := range map[string]any{"missing": nil, "null": json.RawMessage("null")} {
+		t.Run(name, func(t *testing.T) {
+			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) { return result, nil })
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+
+			_, err := client.Put(ctx, "k", []byte("v"), nil)
+			require.NoError(t, err)
+			require.NoError(t, client.Delete(ctx, "k"))
+			require.NoError(t, client.RemovePolicy(ctx, "p"))
+		})
+	}
+}
+
+// TestUnixClient_List_Page tells an empty page, which has an empty list of
+// objects, from an answer without that list.
+func TestUnixClient_List_Page(t *testing.T) {
+	for name, tc := range map[string]struct {
+		result string
+		valid  bool
+	}{
+		"empty page":   {`{"objects":[],"is_truncated":false}`, true},
+		"no objects":   {`{"is_truncated":false}`, false},
+		"null objects": {`{"objects":null,"is_truncated":false}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, sockPath := newUnixTestServer(t, func(string, json.RawMessage) (any, error) {
+				return json.RawMessage(tc.result), nil
+			})
+			client := newUnixClientForTest(t, sockPath)
+			defer client.Close()
+
+			page, err := client.List(context.Background(), nil)
+			if !tc.valid {
+				require.ErrorIs(t, err, ErrOperationFailed)
+				assert.Nil(t, page)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, page.Objects)
+			assert.False(t, page.Truncated)
+		})
+	}
+}
+
 // TestUnixClient_GetMetadata exercises the get_metadata call.
 func TestUnixClient_GetMetadata(t *testing.T) {
 	_, sockPath := newUnixTestServer(t, func(method string, _ json.RawMessage) (any, error) {
