@@ -251,7 +251,11 @@ The library uses internal locking to protect the storage handle registry. Multip
 - Create different storage backends
 - Perform operations on different handles
 
-Several threads can also use the same handle: the backends are safe for concurrent use. The last error is shared by the whole process, so a thread can read an error from another thread.
+Several threads can also use the same handle for different keys.
+
+Your application must make sure that only one thread at a time writes a given key, for example with a mutex per key; the library does not. This also holds for two handles on the same `path`. On `local`, a put writes the data and then the metadata file in two steps, so two puts of the same key at the same time can both succeed and leave the data of one with the size and ETag of the other.
+
+The last error is shared by the whole process, so a thread can read an error from another thread.
 
 ## Testing
 
