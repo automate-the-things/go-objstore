@@ -37,6 +37,7 @@ func newPolicyRouter(t *testing.T, limit int64) (*gin.Engine, common.Storage) {
 	h := newTestHandler(t, storage)
 	router := gin.New()
 	router.Use(RequestSizeLimitMiddleware(limit))
+	router.GET("/policies", h.GetPolicies)
 	router.POST("/policies", h.AddPolicy)
 	router.DELETE("/policies/:id", h.RemovePolicy)
 	router.POST("/policies/apply", h.ApplyPolicies)
@@ -116,6 +117,48 @@ func TestPolicyRequests_AcceptBody(t *testing.T) {
 			if w.Code != http.StatusOK {
 				t.Errorf("%s %s with body %q: status %d, body %s, want 200", route.method, route.path, body, w.Code, w.Body)
 			}
+		}
+	}
+}
+
+// TestPolicyRequests_ListBody: a list request obeys the body rules of the other
+// policy calls, also on a server whose own limit is above 1 MiB.
+func TestPolicyRequests_ListBody(t *testing.T) {
+	const largest = 1 << 20
+	handler, storage := newPolicyRouter(t, 2*largest)
+	if err := storage.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "a/", Retention: time.Hour, Action: "delete"}); err != nil {
+		t.Fatal(err)
+	}
+	full := "{}" + strings.Repeat(" ", largest-2)
+	for _, tc := range []struct {
+		name, body string
+		want       int
+	}{
+		{"empty", "", http.StatusOK},
+		{"empty object", "{}", http.StatusOK},
+		{"1 MiB", full, http.StatusOK},
+		{"over 1 MiB", full + " ", http.StatusRequestEntityTooLarge},
+		{"bucket", `{"bucket":"photos"}`, http.StatusBadRequest},
+		{"no JSON", "bucket=photos", http.StatusBadRequest},
+	} {
+		for _, length := range []struct {
+			name string
+			body io.Reader
+		}{
+			{"with a length", strings.NewReader(tc.body)},
+			// A body that is no strings.Reader has no Content-Length.
+			{"without a length", io.MultiReader(strings.NewReader(tc.body))},
+		} {
+			t.Run(tc.name+" "+length.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/policies", length.body))
+				if w.Code != tc.want {
+					t.Errorf("status %d, body %s, want %d", w.Code, w.Body, tc.want)
+				}
+				if listed := strings.Contains(w.Body.String(), `"id":"p"`); listed != (tc.want == http.StatusOK) {
+					t.Errorf("status %d, body %s: policy p listed = %v", w.Code, w.Body, listed)
+				}
+			})
 		}
 	}
 }

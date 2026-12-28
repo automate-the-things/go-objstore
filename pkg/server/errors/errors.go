@@ -96,8 +96,8 @@ func RefusePolicyBucketName(bucket any) error {
 }
 
 // RefusePolicyBucketRequest is RefusePolicyBucket for an HTTP request, which can
-// name the bucket in its query or, unless it is a GET, in its body. A query that
-// cannot be decoded is refused with ErrPolicyQueryMalformed. A body over
+// name the bucket in its query or in its body, whatever its method is. A query
+// that cannot be decoded is refused with ErrPolicyQueryMalformed. A body over
 // maxPolicyRequestBody, or over a lower limit the caller has set with
 // http.MaxBytesReader, gives an *http.MaxBytesError. An accepted body can be
 // read again.
@@ -114,7 +114,7 @@ func RefusePolicyBucketRequest(r *http.Request) error {
 	if err := RefusePolicyBucketName(query.Get("bucket")); err != nil {
 		return err
 	}
-	if r.Method == http.MethodGet || r.Body == nil {
+	if r.Body == nil {
 		return nil
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(nil, r.Body, maxPolicyRequestBody))
