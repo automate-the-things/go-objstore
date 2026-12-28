@@ -891,17 +891,24 @@ func (ru *run) markMissing() error {
 }
 
 // remove deletes each object of kind k. An object already gone counts as
-// removed, so a rerun completes an interrupted run.
+// removed, so a rerun completes an interrupted run. A backend can answer the
+// delete of a missing object with an error of its own, so after a failed delete
+// remove asks whether the store still holds the object. The error stands unless
+// the store answers that it does not.
 func (ru *run) remove(k repo.Kind, ids []seal.ID) error {
 	op := "remove " + kindName(k)
 	for _, id := range ids {
 		name := ru.p.r.Layout().Name(k, id)
 		err := ru.p.st.Remove(ru.ctx, name)
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			e := fromRepo(op, err)
-			e.Object = name
-			return e
+		if err == nil || errors.Is(err, store.ErrNotFound) {
+			continue
 		}
+		if held, existsErr := ru.p.st.Exists(ru.ctx, name); existsErr == nil && !held {
+			continue
+		}
+		e := fromRepo(op, err)
+		e.Object = name
+		return e
 	}
 	return nil
 }
