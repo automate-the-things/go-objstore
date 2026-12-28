@@ -83,7 +83,7 @@ docker run -p 127.0.0.1:8080:8080 -v objstore-data:/data <image> \
 | REST, QUIC, MCP over HTTP | `GET /health` | none |
 | gRPC | `Health` | see [authentication](../configuration/auth.md) |
 
-REST serves Prometheus metrics at `GET /metrics`; they need authorization unless `rest.metrics_public` is set.
+REST serves Prometheus metrics at `GET /metrics`. `rest.metrics_public` controls only whether `/metrics` skips the configured authentication and authorization. With `false`, the default, the route passes through them, but without an [`auth` section](../configuration/auth.md) they allow every request, so anyone who can reach the listener can read the metrics. To protect them, configure authentication and authorization and leave `rest.metrics_public` at `false`.
 
 ## Troubleshooting
 

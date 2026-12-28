@@ -29,7 +29,7 @@ The operations an application can perform and their form on each transport. A ca
 | Trigger replication | replication manager | `POST /replication/trigger` | `TriggerReplication` | `POST /replication/trigger` | `objstore_trigger_replication` | `trigger_replication` |
 | Replication status | replication manager | `GET /replication/status/{id}` | `GetReplicationStatus` | `GET /replication/status/{id}` | `objstore_get_replication_status` | `get_replication_status` |
 
-REST routes in the table are served under `/api/v1` and at the root path; `/health`, `/metrics` and `/swagger/*` exist at the root path only. `GET /metrics` needs authorization unless `rest.metrics_public` is set. The Unix socket also has a `ping` method.
+REST routes in the table are served under `/api/v1` and at the root path; `/health`, `/metrics` and `/swagger/*` exist at the root path only. `rest.metrics_public` controls only whether `/metrics` skips the configured authentication and authorization. With `false`, the default, the route passes through them, but without an [`auth` section](../configuration/auth.md) they allow every request, so anyone who can reach the listener can read the metrics. The Unix socket also has a `ping` method.
 
 ## Request and response differences
 

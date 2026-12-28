@@ -510,7 +510,7 @@ if streamer, ok := client.(objstore.Streamer); ok {
         log.Fatal(err)
     }
     defer rc.Close()
-    if meta != nil { // nil over gRPC
+    if meta != nil { // over gRPC, ignore meta and call GetMetadata
         fmt.Println("Size:", meta.Size)
     }
     if _, err := io.Copy(os.Stdout, rc); err != nil {
@@ -522,8 +522,11 @@ if streamer, ok := client.(objstore.Streamer); ok {
         log.Fatal(err)
     }
     defer f.Close()
-    // Size -1 means unknown
-    result, err := streamer.PutStream(ctx, "copy.bin", f, -1, nil)
+    info, err := f.Stat()
+    if err != nil {
+        log.Fatal(err)
+    }
+    result, err := streamer.PutStream(ctx, "copy.bin", f, info.Size(), nil)
     if err != nil {
         log.Fatal(err)
     }
@@ -531,7 +534,14 @@ if streamer, ok := client.(objstore.Streamer); ok {
 }
 ```
 
-Over gRPC, `GetStream` returns `nil` metadata. Call `GetMetadata` for it. A server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
+Do not use the metadata that `GetStream` returns over gRPC. The client fills it in the background without synchronization, so it can be `nil` or not, and reading it is a data race that a build with `-race` can report. Call `GetMetadata` instead. A server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
+
+Pass the exact size to `PutStream` whenever you know it. A size of `-1` means unknown, and the request then declares no length:
+
+- Over QUIC the server stores at most `quic.max_body_size` bytes, cuts off the rest and still reports success. Use `-1` only for a stream that is certain to be within that limit.
+- Over REST a stream over the server's body limit fails, but on the `gcs` backend the cut-off object is stored all the same.
+
+With the size given, the server refuses an object over the limit before it stores any data. The limits are in [Servers](../../../docs/servers/README.md#limits).
 
 Over gRPC, `PutStream` ignores the size. If the server does not know the streaming call, the client reads the whole body into memory and sends it with `Put`.
 
