@@ -30,6 +30,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-objstore/internal/surface"
 	"github.com/jeremyhahn/go-objstore/internal/surface/wire"
@@ -155,14 +156,21 @@ func httpTransport(t *testing.T, handler http.Handler) wire.Transport {
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
-			return httpReply(w.Result())
+			return httpReply(w.Result(), isDownload(r))
 		},
 	}
 }
 
+// isDownload reports whether a request asks for the content of an object. That
+// is the one answer that is not JSON.
+func isDownload(r *http.Request) bool {
+	return r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/objects/") && r.URL.Query().Get("exists") != "true"
+}
+
 // httpReply describes a response. The text of a refusal is for people, so it is
-// kept apart from the bodies whose content counts.
-func httpReply(response *http.Response) (wire.Reply, error) {
+// kept apart from the bodies whose content counts. The content of an object can
+// look like JSON, so a download is never read as JSON: each byte counts.
+func httpReply(response *http.Response, download bool) (wire.Reply, error) {
 	defer response.Body.Close()
 	data, err := io.ReadAll(response.Body)
 	if err != nil {
@@ -179,11 +187,12 @@ func httpReply(response *http.Response) (wire.Reply, error) {
 	}
 	refused := response.StatusCode >= http.StatusBadRequest
 	reply := map[string]any{"status": response.StatusCode, "header": header}
-	var body any
 	switch {
+	case download && !refused:
+		reply["body"] = string(data)
 	case len(data) == 0:
-	case json.Unmarshal(data, &body) == nil:
-		reply["body"] = body
+	case json.Valid(data) && utf8.Valid(data):
+		reply["body"] = json.RawMessage(data)
 	case refused:
 		reply["text"] = string(data)
 	default:
@@ -381,6 +390,77 @@ func headerServer(t *testing.T, handler http.Handler, name, value string) http.H
 			return
 		}
 		if _, err := w.Write(answer.Body.Bytes()); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// TestWireBodies answers a request with two bodies, or stores two. The baseline
+// must tell a download from another one by each byte, and JSON by its content.
+func TestWireBodies(t *testing.T) {
+	const (
+		object   = "/objects/reports/2026.txt"
+		metadata = "/metadata/reports/2026.txt"
+	)
+	for _, tt := range []struct {
+		name, method, path, one, other string
+		same                           bool
+	}{
+		{"download in JSON quotes", http.MethodGet, object, `annual report`, `"annual report"`, false},
+		{"download of JSON with a space", http.MethodGet, object, `{"a":1}`, `{"a": 1}`, false},
+		{"download with a line end", http.MethodGet, object, "1", "1\n", false},
+		{"download of bytes that are no text", http.MethodGet, object, "a\xff", "a\xfe", false},
+		{"download of a replacement character", http.MethodGet, object, "a\xff", "a\ufffd", false},
+		{"download without content", http.MethodGet, object, "annual report", "", false},
+		{"upload of bytes that are no text", http.MethodPut, object, "a\xff", "a\xfe", false},
+		{"JSON with a space", http.MethodGet, metadata, `{"size":1}`, `{ "size": 1 }`, true},
+		{"JSON with a large number", http.MethodGet, metadata, `{"size":9007199254740993}`, `{"size":9007199254740992}`, false},
+		{"JSON text that is no UTF-8", http.MethodGet, metadata, "{\"etag\":\"\xff\"}", "{\"etag\":\"\xfe\"}", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			record := func(body string) []string {
+				replaced := false
+				lines := recordWire(t, wireRequests, func(handler http.Handler) http.Handler {
+					return bodyServer(t, handler, tt.method, tt.path, body, &replaced)
+				})
+				if !replaced {
+					t.Fatalf("no request is recorded for %s %s", tt.method, tt.path)
+				}
+				return lines
+			}
+			one, other := record(tt.one), record(tt.other)
+			if got := slices.Equal(one, other); got != tt.same {
+				t.Errorf("the bodies %q and %q are recorded as the same: %t, want %t", tt.one, tt.other, got, tt.same)
+			}
+			if got := surface.CompareLines(one, other).Incompatible(); got == tt.same {
+				t.Errorf("the change of %q to %q is incompatible: %t, want %t", tt.one, tt.other, got, !tt.same)
+			}
+		})
+	}
+}
+
+// bodyServer stands in for a server that sends another body in its answers to
+// one request, or that stores another body than an upload has.
+func bodyServer(
+	t *testing.T, handler http.Handler, method, path, body string, replaced *bool,
+) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method || r.URL.Path != path || r.URL.RawQuery != "" {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		*replaced = true
+		if method == http.MethodPut {
+			r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+			handler.ServeHTTP(w, r)
+			return
+		}
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, r)
+		maps.Copy(w.Header(), answer.Header())
+		w.WriteHeader(answer.Code)
+		if _, err := io.WriteString(w, body); err != nil {
 			t.Error(err)
 		}
 	})
