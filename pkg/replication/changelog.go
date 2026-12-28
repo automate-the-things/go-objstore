@@ -60,6 +60,13 @@ var errPoliciesDamaged = errors.New("the policies of the change log are not a JS
 // the log before it could be marked as processed.
 var errChangeEventRotated = errors.New("the event is no longer in the change log, which was rotated after the event was read")
 
+// errSegmentExists refuses a rotation that would replace a segment.
+var errSegmentExists = errors.New("the change log has this segment already")
+
+// errRotationNotDurable marks a rotation that moved the log and then failed. A
+// power loss can take the new log file, so no event may be reported as recorded.
+var errRotationNotDurable = errors.New("the change log is rotated, but its new file is not durable")
+
 // maxEventSize is how many bytes an event has at most when it is recorded. An
 // object key has at most 1024, so no event comes near it.
 const maxEventSize = 4 << 20
@@ -77,6 +84,9 @@ const maxLineSize = maxEventSize + maxAckSize
 // renameLog renames a file of the change log. Tests replace it. It is not a
 // field, because a function would end that change logs can be compared with ==.
 var renameLog = os.Rename
+
+// readLogDir lists the directory of a change log. Tests replace it.
+var readLogDir = os.ReadDir
 
 // syncLog makes a new event durable. Tests replace it.
 var syncLog = (*os.File).Sync
@@ -148,6 +158,10 @@ type JSONLChangeLog struct {
 	// singleProcess says that no other process uses the log, so the log also
 	// works where the file lock cannot be taken.
 	singleProcess bool
+
+	// dirSynced says that the directory was synced after file was opened. Until
+	// then a power loss can take the name of the file, with all that is in it.
+	dirSynced bool
 
 	// known has what was found in the segments. It is a pointer, because a map
 	// would end that change logs can be compared with ==. It is nil until a segment
@@ -264,7 +278,21 @@ func (cl *JSONLChangeLog) ensureFile() error {
 	if err != nil {
 		return fmt.Errorf("failed to reopen change log file: %w", err)
 	}
-	cl.file = file
+	cl.file, cl.dirSynced = file, false
+	return nil
+}
+
+// syncNames makes the name of the open log file durable. The file can be new,
+// or another handle can have renamed it into place and failed to sync, so each
+// handle does this once for each file that it opens.
+func (cl *JSONLChangeLog) syncNames() error {
+	if cl.dirSynced {
+		return nil
+	}
+	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
+		return fmt.Errorf("failed to sync the directory of the change log: %w", err)
+	}
+	cl.dirSynced = true
 	return nil
 }
 
@@ -365,11 +393,20 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 		return fmt.Errorf("failed to write event: %w", err)
 	}
 
-	if err := cl.rotateFull(); err != nil {
+	err = cl.rotateFull()
+	if errors.Is(err, errRotationNotDurable) {
+		return err
+	}
+	if err != nil {
 		// The event can still be recorded in the full log.
 		slog.Warn("The change log is not rotated", "error", err)
 	}
 	if err := cl.ensureFile(); err != nil {
+		return err
+	}
+	// Before the write, so that a failure leaves no event that the caller
+	// believes is not recorded.
+	if err := cl.syncNames(); err != nil {
 		return err
 	}
 
@@ -730,8 +767,10 @@ func (cl *JSONLChangeLog) segmentPath(segment int) string {
 // nobody had named the policies that need its events. The segments and the active log
 // together have every event since the last rotation to a backup, without a gap: a
 // policy that found an old delete but not the later put would delete a live object.
+// A name counts as the file system reads it: where changes.jsonl opens a log that is
+// called Changes.jsonl, the segments of both spellings are those of one log.
 func (cl *JSONLChangeLog) segments() ([]int, error) {
-	entries, err := os.ReadDir(filepath.Dir(cl.filePath))
+	entries, err := readLogDir(filepath.Dir(cl.filePath))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -740,17 +779,27 @@ func (cl *JSONLChangeLog) segments() ([]int, error) {
 	}
 	var segments []int
 	for _, entry := range entries {
-		digits, ok := strings.CutPrefix(entry.Name(), filepath.Base(cl.filePath)+".seg")
-		if !ok {
+		suffix := filepath.Ext(entry.Name())
+		if len(suffix) <= len(".seg") || !strings.EqualFold(suffix[:len(".seg")], ".seg") {
 			continue
 		}
-		segment, err := strconv.Atoi(digits)
-		if err == nil && segment > 0 && entry.Name() == filepath.Base(cl.segmentPath(segment)) {
-			segments = append(segments, segment)
+		segment, err := strconv.Atoi(suffix[len(".seg"):])
+		if err != nil || segment <= 0 {
+			continue
 		}
+		if entry.Name() != filepath.Base(cl.segmentPath(segment)) {
+			// The file system decides whether this is another spelling of the
+			// name or a segment of another log.
+			if _, err := os.Lstat(cl.segmentPath(segment)); errors.Is(err, os.ErrNotExist) {
+				continue
+			} else if err != nil {
+				return nil, fmt.Errorf("failed to look for a segment of the change log: %w", err)
+			}
+		}
+		segments = append(segments, segment)
 	}
 	slices.Sort(segments)
-	return segments, nil
+	return slices.Compact(segments), nil
 }
 
 // scanSegment is scanFile for a segment. A log moves to a segment only with a whole
@@ -1177,6 +1226,12 @@ func (cl *JSONLChangeLog) rotateToSegment(done processedEvents) error {
 	if len(segments) > 0 {
 		next = segments[len(segments)-1] + 1
 	}
+	// A rename replaces what has the name.
+	if _, err := os.Lstat(cl.segmentPath(next)); err == nil {
+		return fmt.Errorf("%w: %s", errSegmentExists, cl.segmentPath(next))
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("failed to look for a segment of the change log: %w", err)
+	}
 	if err := cl.moveLog(cl.segmentPath(next)); err != nil {
 		return err
 	}
@@ -1184,10 +1239,10 @@ func (cl *JSONLChangeLog) rotateToSegment(done processedEvents) error {
 	slog.Info("The full change log has moved to a segment, which stays until SetPolicies names the policies",
 		"file", cl.filePath, "segment", cl.segmentPath(next))
 	if err := cl.ensureFile(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errRotationNotDurable, err)
 	}
-	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
-		return fmt.Errorf("failed to sync the directory of the change log: %w", err)
+	if err := cl.syncNames(); err != nil {
+		return fmt.Errorf("%w: %w", errRotationNotDurable, err)
 	}
 	return nil
 }
@@ -1452,7 +1507,7 @@ func (cl *JSONLChangeLog) rotate() error {
 		return fmt.Errorf("failed to create new file: %w", err)
 	}
 
-	cl.file = file
+	cl.file, cl.dirSynced = file, false
 	return nil
 }
 
@@ -1472,7 +1527,7 @@ func (cl *JSONLChangeLog) moveLog(path string) error {
 		if openErr != nil {
 			return fmt.Errorf("%w: rename: %v, reopen: %v", ErrChangeLogRenameReopen, err, openErr)
 		}
-		cl.file = file
+		cl.file, cl.dirSynced = file, false
 		return fmt.Errorf("failed to rename file: %w", err)
 	}
 	return nil

@@ -16,6 +16,7 @@ package replication
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1358,5 +1359,139 @@ func TestRewriteFile_AfterTruncate(t *testing.T) {
 		readEvents, err := cl.GetUnprocessed("test")
 		require.NoError(t, err)
 		assert.Len(t, readEvents, 2)
+	})
+}
+
+// otherCase is a directory entry as another spelling of the log's name made it.
+type otherCase struct{ fs.DirEntry }
+
+func (e otherCase) Name() string {
+	return strings.Replace(e.DirEntry.Name(), "changes.jsonl", "Changes.jsonl", 1)
+}
+
+// setReadLogDir replaces the listing of the directory during the test.
+func setReadLogDir(t *testing.T, replacement func(path string) ([]os.DirEntry, error)) {
+	t.Helper()
+	previous := readLogDir
+	t.Cleanup(func() { readLogDir = previous })
+	readLogDir = replacement
+}
+
+// ignoresCase tells whether the file system finds a file by another spelling.
+func ignoresCase(t *testing.T, dir string) bool {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "probe"), nil, 0o600))
+	_, err := os.Stat(filepath.Join(dir, "PROBE"))
+	return err == nil
+}
+
+func openChangeLog(t *testing.T, path string, closeIdle bool) *JSONLChangeLog {
+	t.Helper()
+	cl, err := newJSONLChangeLog(path, 300, closeIdle)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = cl.Close() })
+	return cl
+}
+
+// Two handles that spell the name of one log differently rotate it by turns. Each
+// finds the segments of the other, so none is replaced and no event is lost.
+// Where the file system tells the spellings apart, the listing answers as one
+// that does not: with the name that the file was created with.
+func TestRotationOtherSpelling(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "changes.jsonl")
+		second := filepath.Join(dir, "Changes.jsonl")
+		if !ignoresCase(t, dir) {
+			second = path
+			calls := 0
+			setReadLogDir(t, func(dir string) ([]os.DirEntry, error) {
+				entries, err := os.ReadDir(dir)
+				calls++
+				if calls%2 == 0 {
+					return entries, err
+				}
+				for i := range entries {
+					entries[i] = otherCase{entries[i]}
+				}
+				return entries, err
+			})
+		}
+		handles := []*JSONLChangeLog{openChangeLog(t, path, closeIdle), openChangeLog(t, second, closeIdle)}
+
+		var keys []string
+		for i := range 24 {
+			key := "key" + string(rune('a'+i))
+			keys = append(keys, key)
+			recordKeys(t, handles[i%2], key)
+		}
+
+		for _, cl := range handles {
+			segments, err := cl.segments()
+			require.NoError(t, err)
+			assert.Greater(t, len(segments), 2)
+			assert.Equal(t, keys, pendingKeys(t, cl, "p"))
+		}
+	})
+}
+
+// Guard: a segment of another log in the same directory is not one of this log.
+func TestSegmentsOfAnotherLog(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "other.jsonl.seg000007"), []byte(lineA+"\n"), 0o600))
+	cl := openChangeLog(t, filepath.Join(dir, "changes.jsonl"), false)
+	segments, err := cl.segments()
+	require.NoError(t, err)
+	assert.Empty(t, segments)
+}
+
+// A rotation that does not see a segment, because the listing leaves it out, does
+// not replace it. The event is recorded in the full log.
+func TestRotationKeepsOccupiedSegment(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		captureLog(t)
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		cl := openChangeLog(t, path, closeIdle)
+		require.NoError(t, os.WriteFile(path+".seg000001", []byte(lineA+"\n"), 0o600))
+		setReadLogDir(t, func(string) ([]os.DirEntry, error) { return nil, nil })
+
+		recordKeys(t, cl, "b", "c", "d", "e", "f")
+		assertContent(t, path+".seg000001", lineA+"\n")
+		readLogDir = os.ReadDir
+		assert.Equal(t, []string{"a", "b", "c", "d", "e", "f"}, pendingKeys(t, cl, "p"))
+	})
+}
+
+// After a rotation no event is reported as recorded until the directory is synced:
+// a power loss could take the new log file. That holds for the event that rotates,
+// for the next ones, and for another handle that opens the new file.
+func TestRotationNotDurable(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		captureLog(t)
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		cl, other := openChangeLog(t, path, closeIdle), openChangeLog(t, path, closeIdle)
+		var keys []string
+		full := func() bool {
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			return info.Size() >= 300
+		}
+		for i := 0; !full(); i++ {
+			keys = append(keys, "key"+string(rune('a'+i)))
+			recordKeys(t, cl, keys[i])
+		}
+
+		failed := errors.New("sync failed")
+		setSyncDir(t, func(string) error { return failed })
+		require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "x", Operation: "put"}), failed)
+		require.FileExists(t, path+".seg000001")
+		require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "x", Operation: "put"}), failed)
+		require.ErrorIs(t, other.RecordChange(ChangeEvent{Key: "x", Operation: "put"}), failed)
+		assert.Equal(t, keys, pendingKeys(t, cl, "p"))
+
+		syncDir = func(string) error { return nil }
+		recordKeys(t, cl, "y")
+		recordKeys(t, other, "z")
+		assert.Equal(t, append(keys, "y", "z"), pendingKeys(t, cl, "p"))
 	})
 }

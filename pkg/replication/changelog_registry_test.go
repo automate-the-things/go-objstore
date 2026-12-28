@@ -251,11 +251,13 @@ func TestChangeLogAbsolutePathThroughLink(t *testing.T) {
 			got, err := os.Stat(dir)
 			require.NoError(t, err)
 			assert.True(t, os.SameFile(want, got), dir)
-			assertContent(t, path, content)
+			if synced == 1 { // for the file of the cut-off line, which is still in the log
+				assertContent(t, path, content)
+			}
 			return nil
 		})
 		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
-		assert.Equal(t, 1, synced)
+		assert.Equal(t, 2, synced)
 		assertContent(t, path+".partial", cutLine+"\n")
 
 		setSyncDir(t, func(string) error { return nil })
