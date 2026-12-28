@@ -226,29 +226,66 @@ func TestLifecycle_OpaqueWrapperKeepsWithdrawnPolicy(t *testing.T) {
 	}
 }
 
-// TestLifecycle_OpaqueWrapperKeepsArchivedObject: an archive removes its object
-// only for a policy the store finds by its revision. Such a wrapper hides it, so
-// the object stays and the pass names the policy in its error.
-func TestLifecycle_OpaqueWrapperKeepsArchivedObject(t *testing.T) {
+// TestLifecycle_OpaqueWrapperArchives: a pass over a wrapper that can look no
+// policy up archives by the policy the store finds itself. When the store has
+// none with the same destination before the copy, it copies nothing. When the
+// policy goes during the copy, the object stays. The pass names the policy in
+// its error each time the object stays.
+func TestLifecycle_OpaqueWrapperArchives(t *testing.T) {
 	const key = "logs/a"
-	for name, change := range map[string]func(l *Local) error{
-		"no change": func(*Local) error { return nil },
-		"removed":   func(l *Local) error { return l.RemovePolicy("archive-logs") },
+	remove := func(l *Local) error { return l.RemovePolicy("archive-logs") }
+	none := func(*Local) error { return nil }
+	plain := func(store *archiveStore) common.Archiver { return store }
+	for name, tc := range map[string]struct {
+		destination func(store *archiveStore) common.Archiver
+		listed      func(l *Local) error // after the listing
+		copied      func(l *Local) error // when the copy is read back
+		copies      int
+		stays       bool
+	}{
+		"no change":           {destination: plain, listed: none, copied: none, copies: 1},
+		"removed":             {destination: plain, listed: remove, copied: none, stays: true},
+		"removed during copy": {destination: plain, listed: none, copied: remove, copies: 1, stays: true},
+		"other destination": {destination: plain, listed: func(l *Local) error {
+			return l.AddPolicy(archivePolicy(&archiveStore{}))
+		}, copied: none, stays: true},
+		"destination without a comparison": {destination: func(store *archiveStore) common.Archiver {
+			return taggedArchive{store, []string{"first"}}
+		}, listed: none, copied: none, stays: true},
 	} {
-		t.Run(name, func(t *testing.T) {
-			l := persistentStore(t, t.TempDir())
-			putOldObject(t, l, key)
-			mustAddPolicy(t, l, archivePolicy(&archiveStore{}))
-			err := opaquePass(t, l, func() {
-				if err := change(l); err != nil {
-					t.Error(err)
+		for kind, manager := range map[string]func() common.LifecycleManager{
+			"policy file":      nil,
+			"in memory":        func() common.LifecycleManager { return NewLifecycleManager() },
+			"without revision": func() common.LifecycleManager { return readOnlyPolicies{NewLifecycleManager()} },
+		} {
+			t.Run(name+", "+kind, func(t *testing.T) {
+				l := persistentStore(t, t.TempDir())
+				if manager != nil {
+					l.lifecycleManager = manager()
 				}
+				putOldObject(t, l, key)
+				store := &archiveStore{}
+				store.onGet = func(_, stored string) (io.Reader, error) {
+					return strings.NewReader(stored), tc.copied(l)
+				}
+				mustAddPolicy(t, l, archivePolicy(tc.destination(store)))
+				err := opaquePass(t, l, func() {
+					if err := tc.listed(l); err != nil {
+						t.Error(err)
+					}
+				})
+				switch {
+				case !tc.stays && err != nil:
+					t.Errorf("Apply = %v", err)
+				case tc.stays && (!errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), "archive-logs")):
+					t.Errorf("Apply = %v, want ErrNotSupported with the policy", err)
+				}
+				if len(store.puts) != tc.copies {
+					t.Errorf("copied %q, want %d copies", store.puts, tc.copies)
+				}
+				requireSource(t, l, key, tc.stays)
 			})
-			if !errors.Is(err, common.ErrNotSupported) || !strings.Contains(err.Error(), "archive-logs") {
-				t.Errorf("Apply = %v, want ErrNotSupported with the policy", err)
-			}
-			requireSource(t, l, key, true)
-		})
+		}
 	}
 }
 
@@ -283,19 +320,21 @@ type readOnlyPolicies struct{ common.LifecycleManager }
 // during the copy, of a type whose values cannot be compared. The object stays,
 // since the copy is not where the policy wants it. A manager that has no
 // revisions cannot tell one such destination from another, so with it the
-// object stays without a change too.
+// object stays without a change too, and a pass that names its policy to the
+// store makes no copy.
 func TestLifecycle_OtherDestinationOfSameType(t *testing.T) {
 	const key = "logs/a"
 	for name, tc := range map[string]struct {
 		manager        func() common.LifecycleManager // nil for the one of the store
 		changes, stays bool
+		refused        bool // before the copy, by a pass that names its policy
 	}{
 		"policy file, changed":        {changes: true, stays: true},
 		"policy file, unchanged":      {},
 		"in memory, changed":          {manager: func() common.LifecycleManager { return NewLifecycleManager() }, changes: true, stays: true},
 		"in memory, unchanged":        {manager: func() common.LifecycleManager { return NewLifecycleManager() }},
-		"without revision, changed":   {manager: func() common.LifecycleManager { return readOnlyPolicies{NewLifecycleManager()} }, changes: true, stays: true},
-		"without revision, unchanged": {manager: func() common.LifecycleManager { return readOnlyPolicies{NewLifecycleManager()} }, stays: true},
+		"without revision, changed":   {manager: func() common.LifecycleManager { return readOnlyPolicies{NewLifecycleManager()} }, changes: true, stays: true, refused: true},
+		"without revision, unchanged": {manager: func() common.LifecycleManager { return readOnlyPolicies{NewLifecycleManager()} }, stays: true, refused: true},
 	} {
 		for path, pass := range lifecyclePasses {
 			t.Run(name+", "+path, func(t *testing.T) {
@@ -313,8 +352,12 @@ func TestLifecycle_OtherDestinationOfSameType(t *testing.T) {
 				}
 				mustAddPolicy(t, l, archivePolicy(taggedArchive{first, []string{"first"}}))
 				pass(t, l)
-				if len(first.ended) != 1 {
-					t.Errorf("read back %v, want one copy", first.ended)
+				copies := 1
+				if tc.refused && path != "scheduled pass" {
+					copies = 0
+				}
+				if len(first.ended) != copies {
+					t.Errorf("read back %v, want %d copies", first.ended, copies)
 				}
 				requireSource(t, l, key, tc.stays)
 			})

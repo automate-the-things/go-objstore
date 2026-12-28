@@ -306,7 +306,7 @@ type pass struct {
 	processed    int
 	ended        map[string]bool // IDs of the policies that act no more
 	leftOut      []string
-	unverified   []string // archive policies the storage could not find by a revision
+	unverified   []string // archive policies the storage did not find again
 	providerOnly []string
 }
 
@@ -458,8 +458,8 @@ func AuthorizedBy(ctx context.Context) *Held {
 }
 
 // lookedUp returns policy with the revision a CurrentPolicy call found it at.
-// Without one the revision is empty. The local backend then deletes only while
-// it holds an equal policy, and removes nothing after an archive.
+// Without one the revision is empty. The local backend then acts only while it
+// holds an equal policy, for an archive with the same destination.
 func lookedUp(ctx context.Context, policy *common.LifecyclePolicy) (Held, error) {
 	acting := Held{Policy: *policy}
 	holder := policyrev.Of[common.LifecyclePolicy](policy)
@@ -606,7 +606,7 @@ func (p *pass) notApplied() error {
 			p.opts.Backend, p.leftOut))
 	}
 	if len(p.unverified) > 0 {
-		reasons = append(reasons, fmt.Sprintf("backend %q hides the revisions of its lifecycle policies, so it could not tell that it still holds these archive policies and kept their objects: %q",
+		reasons = append(reasons, fmt.Sprintf("backend %q no longer holds these archive policies with their destination, or cannot tell that it does, so it kept their objects: %q",
 			p.opts.Backend, p.unverified))
 	}
 	if len(p.providerOnly) > 0 {
