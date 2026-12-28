@@ -55,6 +55,7 @@ const (
 	schemaType        = "type"
 	schemaObject      = "object"
 	schemaString      = "string"
+	schemaBoolean     = "boolean"
 	schemaProperties  = "properties"
 	schemaRequired    = "required"
 	schemaDescription = "description"

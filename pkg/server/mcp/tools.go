@@ -286,7 +286,7 @@ func (r *ToolRegistry) RegisterDefaultTools() {
 					schemaDescription: "Configuration settings for archival backend (for 'archive' action)",
 				},
 				fieldProviderOnly: map[string]any{
-					schemaType:        "boolean",
+					schemaType:        schemaBoolean,
 					schemaDescription: "Set on a listed policy that only the storage provider can apply. A policy with it set is refused.",
 				},
 			},
