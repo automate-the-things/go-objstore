@@ -199,6 +199,28 @@ RSpec.describe ObjectStore::Client do
       expect { client.get("") }.to raise_error(ArgumentError)
     end
 
+    it "sends every key that is not blank as it is" do
+      ["a/../b", "a/./b", "a//b", "a/b/", "default:report", "a b"].each do |key|
+        expect(client.client).to receive(:delete).with(key)
+        client.delete(key)
+      end
+    end
+
+    it "has a key check in the README that refuses what the client sends" do
+      guide = File.read(File.expand_path("../../README.md", __dir__), encoding: "UTF-8")
+      code = guide[/^def check_key\(key\)\n.*?^end\n/m]
+      expect(code).not_to be_nil
+      checker = Object.new
+      checker.instance_eval(code)
+
+      ["", " ", "a b", "a\n", "default:report", "..", "a/../b", "a/./b", "a//b", "/a", "a/b/"].each do |key|
+        expect { checker.check_key(key) }.to raise_error(ArgumentError), key.inspect
+      end
+      ["a", "a/b", "a..b", ".hidden", "logs/2026-12-28_app.log"].each do |key|
+        expect(checker.check_key(key)).to eq(key)
+      end
+    end
+
     it "rejects nil put data" do
       expect { client.put("k", nil) }.to raise_error(ArgumentError)
     end

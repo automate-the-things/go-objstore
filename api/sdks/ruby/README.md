@@ -205,7 +205,31 @@ end
 
 ### Object Operations
 
-A key has at most 1024 bytes and contains only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/`. It has no `..` path component. The server refuses any other key, one with a space included.
+The client checks only that a key is not blank: `nil`, an empty string or a string of whitespace raises `ArgumentError`, and nothing is sent. It sends every other key as you give it.
+
+The server allows at most 1024 bytes and only the characters `a-z`, `A-Z`, `0-9`, `-`, `_`, `.` and `/` in a key, and refuses a `..` path component. It does not refuse every key that names another object:
+
+- A colon selects a backend: a server that runs with its default backend reads `default:report` as the key `report` on the backend `default`.
+- On the `local` backend `a/./b` and `a/b/` are the same object as `a/b`.
+
+When a key comes from user input or another system, check it before `put`, `get`, `delete` and every other call that takes an object key:
+
+```ruby
+# Refuses a key that the server could refuse or read as another key.
+def check_key(key)
+  unless key.match?(%r{\A[a-zA-Z0-9_./-]+\z})
+    raise ArgumentError, "key #{key.inspect} is empty or has a character that is not allowed"
+  end
+  key.split("/", -1).each do |component|
+    if ["", ".", ".."].include?(component)
+      raise ArgumentError, "key #{key.inspect} has the path component #{component.inspect}"
+    end
+  end
+  key
+end
+
+client.delete(check_key("documents/report.pdf"))
+```
 
 #### Put Object
 
