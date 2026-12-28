@@ -131,6 +131,10 @@ type JSONLChangeLog struct {
 	// singleProcess says that no other process uses the log, so the log also
 	// works where the file lock cannot be taken.
 	singleProcess bool
+
+	// policiesSynced is the list of policies that this change log has last made
+	// durable, as JSON. It is empty when that is not known.
+	policiesSynced string
 }
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
@@ -831,23 +835,33 @@ func (cl *JSONLChangeLog) addPolicy(policyID string) error {
 	if err != nil {
 		return err
 	}
-	if slices.Contains(policies, policyID) {
+	known := slices.Contains(policies, policyID)
+	if !known {
+		policies = append(policies, policyID)
+	}
+	data, err := json.Marshal(policies)
+	if err != nil {
+		return fmt.Errorf("failed to store the policies of the change log: %w", err)
+	}
+	if known && string(data) == cl.policiesSynced {
 		return nil
 	}
-	data, err := json.Marshal(append(policies, policyID))
-	if err != nil {
-		return fmt.Errorf("failed to store the policies of the change log: %w", err)
+	cl.policiesSynced = ""
+	if !known {
+		tmpName, err := cl.writeTemp(append(data, '\n'))
+		if err != nil {
+			return fmt.Errorf("failed to store the policies of the change log: %w", err)
+		}
+		if err := os.Rename(tmpName, cl.policiesPath()); err != nil {
+			return errors.Join(fmt.Errorf("failed to store the policies of the change log: %w", err), os.Remove(tmpName))
+		}
 	}
-	tmpName, err := cl.writeTemp(append(data, '\n'))
-	if err != nil {
-		return fmt.Errorf("failed to store the policies of the change log: %w", err)
-	}
-	if err := os.Rename(tmpName, cl.policiesPath()); err != nil {
-		return errors.Join(fmt.Errorf("failed to store the policies of the change log: %w", err), os.Remove(tmpName))
-	}
+	// Also when the policy is in the list: the directory was not synced if that
+	// failed the last time, in this change log or in another one.
 	if err := syncDir(filepath.Dir(cl.filePath)); err != nil {
 		return fmt.Errorf("failed to store the policies of the change log: %w", err)
 	}
+	cl.policiesSynced = string(data)
 	return nil
 }
 
