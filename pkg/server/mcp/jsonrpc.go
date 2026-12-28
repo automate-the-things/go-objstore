@@ -250,33 +250,43 @@ func (h *RPCHandler) handleToolsList(ctx context.Context) (any, error) {
 	}, nil
 }
 
+// errRepeatedArguments refuses a lifecycle policy call with more than one
+// arguments entry. The entries are merged, so no single one of them shows the
+// size or the bucket of the call.
+var errRepeatedArguments = fmt.Errorf("%w: a lifecycle policy tool takes one arguments object", ErrInvalidParameter)
+
 // toolArguments are the arguments of a tools/call request. values keeps only
-// the last value of a repeated name, so bucketErr holds what the raw objects
-// say about a bucket.
+// the last value of a repeated name, so policyErr holds what the raw entries
+// say against a call of a lifecycle policy tool.
 type toolArguments struct {
 	values    map[string]any
-	bucketErr error
+	seen      bool
+	policyErr error
 }
 
 // UnmarshalJSON implements json.Unmarshaler. encoding/json calls it for each
-// entry of a repeated arguments name, and the entries are merged.
+// entry of a repeated arguments name, null among them, and the entries are
+// merged.
 func (a *toolArguments) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &a.values); err != nil {
 		return err
 	}
-	// Null arguments are absent arguments.
-	if a.values != nil && a.bucketErr == nil {
-		a.bucketErr = policyrequest.RefuseBucket(data)
+	switch {
+	case a.seen:
+		a.policyErr = errRepeatedArguments
+	case a.values != nil: // null arguments are absent arguments
+		a.policyErr = policyrequest.RefuseBucket(data)
 	}
+	a.seen = true
 	return nil
 }
 
-// refusePolicyBucket returns an error when tool is a lifecycle policy tool and
-// the arguments name a bucket, or name one more than once.
-func (a *toolArguments) refusePolicyBucket(tool string) error {
+// refusePolicyCall returns an error when tool is a lifecycle policy tool and
+// the arguments are repeated, are too large, or name a bucket.
+func (a *toolArguments) refusePolicyCall(tool string) error {
 	switch tool {
 	case toolAddPolicy, toolRemovePolicy, toolGetPolicies, toolApplyPolicies:
-		return a.bucketErr
+		return a.policyErr
 	default:
 		return nil
 	}
@@ -304,7 +314,7 @@ func (h *RPCHandler) handleToolsCall(ctx context.Context, params *json.RawMessag
 	}
 
 	var result string
-	err := callParams.Arguments.refusePolicyBucket(callParams.Name)
+	err := callParams.Arguments.refusePolicyCall(callParams.Name)
 	if err == nil {
 		result, err = h.server.CallTool(ctx, callParams.Name, callParams.Arguments.values)
 	}
