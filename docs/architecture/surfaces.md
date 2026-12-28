@@ -91,7 +91,7 @@ A baseline is a committed record of a surface. A guard, which is a Go test that 
 | C header: functions and includes | `c-header.txt` | `TestCHeader` in `internal/surface` |
 | Client SDKs for Python, Ruby, Rust, TypeScript and C#: public types, functions, methods, fields, parameters | `sdk-<name>.txt` | `TestSDKs` in `internal/surface` |
 | `objstore` command: commands, arguments and how many each command accepts, flags, defaults | `command.txt` | `TestCommandSurface` in `cmd/objstore` |
-| REST: the method and path of every served operation | `rest-routes.txt` | `TestRESTSurface` in `pkg/server/rest` |
+| REST: the method and path of every served operation, with the kind of each path parameter | `rest-routes.txt` | `TestRESTSurface` in `pkg/server/rest` |
 | QUIC: fixed requests, what the server reads from them and its responses | `quic.txt` | `TestWireSurface` in `pkg/server/quic` |
 | Unix socket: the same for its messages | `unix-socket.txt` | `TestWireSurface` in `pkg/server/unix` |
 
@@ -131,11 +131,11 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
 
 | SDK | What is public |
 |---|---|
-| Python | The modules of `objstore` without a leading underscore, the names that the package itself exports and the names in its `__all__` |
-| Ruby | The library in `lib`, without the methods below `private` |
+| Python | The modules of `objstore` without a leading underscore, the names that the package itself exports, with the object each one stands for, and the names in its `__all__` |
+| Ruby | The files that `lib/objstore.rb` loads, without the methods below `private` |
 | Rust | The public modules of the crate, from `src/lib.rs` on |
 | TypeScript | What `src/index.ts` exports |
-| C# | The `public` and `protected` members of the public types, with each `get`, `set` and `init` accessor marked when it is `protected` |
+| C# | The `public` and `protected` members of the public types, with each `get`, `set` and `init` accessor marked when it is `protected`, and an `overridable` line for each member that a derived class can override or implement |
 
 - A parameter has its position and its name, so a new name or another order is an incompatible change. A new parameter is an addition only if a caller can leave it out. A C# overload has the types of its parameters in its name, so any new parameter there replaces the overload and is incompatible.
 - Rust, TypeScript and C# lines also hold the types.
