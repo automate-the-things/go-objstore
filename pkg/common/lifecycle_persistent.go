@@ -666,8 +666,8 @@ func (lm *PersistentLifecycleManager) lockPolicyFile() (unlock func(), err error
 // settled reads the policies while no save is under way. The lock is held for
 // the read only.
 //
-// With enforce unset, a process that may not create the lock file reads without
-// it. With enforce set, that is an error as any other lock error is: the
+// With enforce unset, a process that may not create the lock file, or that runs
+// on a platform without file locks, reads without it. With enforce set, that is an error as any other lock error is: the
 // process may still be able to delete an object, and another process may be
 // about to take the policy back.
 // Must be called with mutex locked.
@@ -681,7 +681,8 @@ func (lm *PersistentLifecycleManager) settled(enforce bool) ([]persistedPolicy, 
 			lm.dropDestinations(stored)
 		}
 		return stored, err
-	case !enforce && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS)):
+	case !enforce && (errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS) ||
+		errors.Is(err, ErrNotSupported)):
 	default:
 		return nil, err
 	}

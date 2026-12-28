@@ -15,6 +15,7 @@ package common
 
 import (
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -233,7 +234,7 @@ func TestPersistentLifecycleManager_ReaderWaitsForFailedSave(t *testing.T) {
 }
 
 // TestPersistentLifecycleManager_ReadOnlyStoreStillReads: a process that may
-// not create the lock file still reads the policies. Every other lock error is
+// not create the lock file, or has no file locks, still reads the policies. Every other lock error is
 // an answer, and no error lets a change through.
 func TestPersistentLifecycleManager_ReadOnlyStoreStillReads(t *testing.T) {
 	tests := map[string]struct {
@@ -242,6 +243,7 @@ func TestPersistentLifecycleManager_ReadOnlyStoreStillReads(t *testing.T) {
 	}{
 		"no permission":         {&os.PathError{Op: "openat", Path: "x", Err: syscall.EACCES}, true},
 		"read-only file system": {&os.PathError{Op: "openat", Path: "x", Err: syscall.EROFS}, true},
+		"no lock on platform":   {fmt.Errorf("%w: no file lock", ErrNotSupported), true},
 		"another error":         {errLockFile, false},
 	}
 	for name, tt := range tests {
