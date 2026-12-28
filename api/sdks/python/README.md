@@ -213,7 +213,30 @@ with open("downloaded-file.bin", "wb") as f:
         f.write(chunk)
 ```
 
-A key may contain only letters, digits, `-`, `_`, `.` and `/`. The server decodes the URL before it checks the key, so it refuses `?`, `#`, `%` or a space also when you percent-encode them. The full rules are in [Validation](../../../docs/facade/engineering.md#validation).
+A key may contain only letters, digits, `-`, `_`, `.` and `/`. The full rules are in [Validation](../../../docs/facade/engineering.md#validation).
+
+**Check every key before you pass it to the REST or QUIC client.** These clients put the key into the URL as it is, without a check, so the server can receive a different key and the call still succeeds:
+
+- A raw `?` or `#` ends the key. `delete("report?old")` and `delete("report#1")` delete the object `report`, and a `put` overwrites it.
+- The HTTP library can resolve `.` and `..` segments before it sends the request: `a/../b` then acts on `b`.
+- The server decodes percent-encoded characters and then checks the key. It refuses `%3F`, `%23`, `%25` and `%20`, so encoding does not make `?`, `#`, `%` or a space usable, but it reads `%41` as `A`.
+
+```python
+import re
+
+def check_key(key: str) -> str:
+    if (
+        len(key) > 1024
+        or not re.fullmatch(r"[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*", key)
+        or any(part in (".", "..") for part in key.split("/"))
+    ):
+        raise ValueError(f"invalid object key: {key!r}")
+    return key
+
+client.put(check_key("reports/2026.csv"), b"my-data")
+```
+
+The example is stricter than the server: it also refuses a `.` segment, an empty segment and a `/` at the end.
 
 REST streams in both directions. gRPC streams downloads and buffers uploads. MCP and the Unix socket hold the whole object in memory.
 
