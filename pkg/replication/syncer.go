@@ -386,12 +386,25 @@ func (s *Syncer) Close() error {
 // Only the changes under the source prefix of the policy are applied. Any other one
 // is marked as processed by the policy, so that it does not hold up the rotation of
 // the change log, and no counter of the result includes it.
+// Syncs of one policy on the same JSONLChangeLog file take turns, also those of other
+// processes, because a change that is applied after a later one would undo it. A sync
+// waits for its turn until the context ends. Writers do not wait for a sync. With any
+// other ChangeLog the caller has to run one sync of a policy at a time.
 // An object has the name at the destination under which the source lists it, as after
 // SyncAll, also when a change spells its key in another way.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
 		PolicyID: s.policy.ID,
+	}
+
+	// One sync of the policy at a time, from here to the last acknowledgement
+	if jsonl, ok := changeLog.(*JSONLChangeLog); ok {
+		unlock, err := lockDelivery(ctx, jsonl.filePath, s.policy.ID, jsonl.singleProcess)
+		if err != nil {
+			return nil, fmt.Errorf("failed to lock the change log for the policy %q: %w", s.policy.ID, err)
+		}
+		defer unlock()
 	}
 
 	// Get unprocessed changes for this policy
