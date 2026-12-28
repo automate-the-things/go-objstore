@@ -188,15 +188,20 @@ type directory interface {
 // file holds a file with that name in another letter case. Earlier releases
 // opened the name as configured, so two processes could keep two such files.
 // Which of the policies hold is for the operator to say, so neither file is
-// read. A FileSystem that opens no directory, such as an object store, is not
-// looked through, and neither is one that ignores letter case.
+// read. A FileSystem that has no directories, such as an object store, is not
+// looked through, and neither is one that ignores letter case. A directory that
+// exists and cannot be opened or listed is an error, since such a file may be in
+// it.
 func (lm *PersistentLifecycleManager) refuseOtherCase() error {
 	if lm.policyFile != LifecyclePolicyFile || lm.writesInPlace() {
 		return nil
 	}
 	root, err := lm.fs.OpenFile(".", os.O_RDONLY, 0)
-	if err != nil {
-		return nil //nolint:nilerr // no directory to look through
+	switch {
+	case hasNoDirectory(err):
+		return nil
+	case err != nil:
+		return fmt.Errorf("looking for the lifecycle policy file: %w", err)
 	}
 	defer func() { _ = root.Close() }() // read-only
 	dir, ok := root.(directory)
@@ -235,6 +240,16 @@ func (lm *PersistentLifecycleManager) refuseOtherCase() error {
 	}
 	return fmt.Errorf("%w: the lifecycle policy file is %q, but %q exists too: keep the policies that hold in the first and remove the second",
 		ErrInvalidArgument, LifecyclePolicyFile, other)
+}
+
+// hasNoDirectory reports whether err, of opening the directory of the policy
+// file, says that there is none: the name does not exist, or the FileSystem
+// refuses it or the call.
+func hasNoDirectory(err error) bool {
+	var refused *ValidationError
+	return errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrInvalid) ||
+		errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrInvalidArgument) || errors.As(err, &refused) ||
+		errors.Is(err, errors.ErrUnsupported) || errors.Is(err, ErrNotSupported)
 }
 
 // fileSystemAdapter adapts any filesystem interface with standard OpenFile/Remove/Rename
