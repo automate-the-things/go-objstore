@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -841,6 +842,9 @@ func (h *Handler) handleGetPolicies(w http.ResponseWriter, r *http.Request) {
 			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
 		}
+		if providerrule.Marked(&policy) {
+			policyResults[i]["provider_only"] = true
+		}
 	}
 
 	response := map[string]any{
@@ -888,6 +892,7 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 		Action              string            `json:"action"`
 		DestinationType     string            `json:"destination_type,omitempty"`
 		DestinationSettings map[string]string `json:"destination_settings,omitempty"`
+		ProviderOnly        bool              `json:"provider_only,omitempty"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); errors.Is(err, errNullPrefix) {
@@ -910,6 +915,11 @@ func (h *Handler) handleAddPolicy(w http.ResponseWriter, r *http.Request) {
 
 	if req.Action != actionDelete && req.Action != actionArchive {
 		http.Error(w, "action must be 'delete' or 'archive'", http.StatusBadRequest)
+		return
+	}
+
+	if req.ProviderOnly {
+		writeBackendError(ctx, w, common.ErrProviderOnlyPolicy)
 		return
 	}
 
