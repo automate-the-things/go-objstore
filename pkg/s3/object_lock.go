@@ -19,7 +19,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -149,18 +148,6 @@ var _ aclAPI = (*s3.Client)(nil)
 // bucket with ACLs disabled.
 const codeACLNotSupported = "AccessControlListNotSupported"
 
-// directoryBucketName matches the name of a directory bucket, such as
-// base--use1-az4--x-s3, or of an access point of one. The middle part is the ID of
-// an Availability Zone or a Local Zone.
-var directoryBucketName = regexp.MustCompile(`.--[a-z0-9]+(-[a-z0-9]+)*-az[0-9]+--xa?-s3$`)
-
-// hasNoACLs reports whether bucket names a directory bucket or an access point of
-// one. A name with only the ending is not enough: the ACL of an object in any other
-// bucket must be read.
-func hasNoACLs(bucket string) bool {
-	return directoryBucketName.MatchString(bucket)
-}
-
 // ownerGrant returns the grant header that keeps the access of the owner of the
 // object: a copy belongs to the account that makes it, which may be another one,
 // and has the ACL that its request names. It is nil when the endpoint names no
@@ -174,7 +161,7 @@ func hasNoACLs(bucket string) bool {
 // The objects of a directory bucket have no ACL and always belong to the owner of
 // the bucket. S3 takes neither the query nor a grant there, so the grant is nil.
 func (s *S3) ownerGrant(ctx context.Context, bucket, key *string) (*string, error) {
-	if hasNoACLs(aws.ToString(bucket)) {
+	if isDirectoryBucket(aws.ToString(bucket)) {
 		return nil, nil
 	}
 	api, ok := s.svc.(aclAPI)

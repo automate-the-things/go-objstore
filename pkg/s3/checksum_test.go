@@ -51,6 +51,27 @@ func checksumBackend(t *testing.T, endpoint string) *S3 {
 	return s
 }
 
+// The upload of a part and the metadata update use one rule for the name of a
+// directory bucket: the ending needs the ID of a zone before it.
+func TestIsDirectoryBucket(t *testing.T) {
+	for bucket, want := range map[string]bool{
+		"base--use1-az4--x-s3":         true,
+		"my-base--usw2-lax1-az1--x-s3": true,
+		"point--use1-az4--xa-s3":       true,
+		"base--x-s3":                   false,
+		"point--xa-s3":                 false,
+		"base--backup--x-s3":           false,
+		"--use1-az4--x-s3":             false,
+		"base--use1-az4--x-s3-logs":    false,
+		"test-bucket":                  false,
+		"":                             false,
+	} {
+		if got := isDirectoryBucket(bucket); got != want {
+			t.Errorf("isDirectoryBucket(%q) = %v, want %v", bucket, got, want)
+		}
+	}
+}
+
 // AWS keeps the SDK default checksum; any other host gets one only where the
 // API requires it.
 func TestS3_RequestChecksum_ByEndpoint(t *testing.T) {
