@@ -21,7 +21,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"reflect"
 	"sync"
 	"time"
@@ -46,8 +45,10 @@ const (
 	storageClassArchive = "ARCHIVE"
 
 	// missingBucketMessage is the message of the service for a call on a
-	// bucket that does not exist.
+	// bucket that does not exist, and missingObjectMessage the start of the one
+	// for a missing object. The names of the bucket and the object follow.
 	missingBucketMessage = "The specified bucket does not exist."
+	missingObjectMessage = "No such object: "
 )
 
 // Small internal interfaces to enable unit tests without real GCS.
@@ -76,12 +77,15 @@ type gcsClient interface {
 
 type clientWrapper struct{ *storage.Client }
 type bucketWrapper struct{ *storage.BucketHandle }
-type objectWrapper struct{ *storage.ObjectHandle }
+type objectWrapper struct {
+	*storage.ObjectHandle
+	bucket gcsBucket // the one of the object
+}
 type iteratorWrapper struct{ *storage.ObjectIterator }
 
 func (c clientWrapper) Bucket(name string) gcsBucket { return bucketWrapper{c.Client.Bucket(name)} }
 func (b bucketWrapper) Object(name string) gcsObject {
-	return objectWrapper{b.BucketHandle.Object(name)}
+	return objectWrapper{b.BucketHandle.Object(name), b}
 }
 func (b bucketWrapper) Objects(ctx context.Context, query *storage.Query) gcsIterator {
 	return iteratorWrapper{b.BucketHandle.Objects(ctx, query)}
@@ -121,22 +125,37 @@ func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 // Delete removes the object. A missing object is an error that wraps
 // common.ErrKeyNotFound, and a missing bucket one that wraps
 // common.ErrBucketNotFound.
+//
+// The SDK returns storage.ErrObjectNotExist for every 404, and the reason is
+// "notFound" for both, so only the message of the service tells them apart. The
+// whole message is compared, because the one for an object holds its key. Any
+// other message, such as that of a proxy, says nothing about the object: the
+// bucket is looked up then. When the lookup fails too, the error wraps neither,
+// because a caller takes common.ErrKeyNotFound for a delete that is done.
 func (o objectWrapper) Delete(ctx context.Context) error {
 	err := gcsDeleteFn(o.ObjectHandle, ctx)
-	if isMissingBucket(err) {
+	if !errors.Is(err, storage.ErrObjectNotExist) {
+		return err
+	}
+	message := ""
+	var gerr *googleapi.Error
+	if errors.As(err, &gerr) {
+		message = gerr.Message
+	}
+	switch message {
+	case missingObjectMessage + o.BucketName() + "/" + o.ObjectName():
+		return objectError(err, o.ObjectName())
+	case missingBucketMessage:
 		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
 	}
+	_, lookupErr := o.bucket.Attrs(ctx)
+	if errors.Is(lookupErr, storage.ErrBucketNotExist) {
+		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
+	}
+	if lookupErr != nil {
+		return fmt.Errorf("delete %s: %w; the bucket %s cannot be looked up: %w", o.ObjectName(), err, o.BucketName(), lookupErr)
+	}
 	return objectError(err, o.ObjectName())
-}
-
-// isMissingBucket reports whether the service refused a call on an object
-// because its bucket does not exist. The SDK returns
-// storage.ErrObjectNotExist for every 404, and the reason is "notFound" for a
-// missing object too, so only the message of the service tells them apart. The
-// whole message is compared, because the one for an object holds its key.
-func isMissingBucket(err error) bool {
-	var gerr *googleapi.Error
-	return errors.As(err, &gerr) && gerr.Code == http.StatusNotFound && gerr.Message == missingBucketMessage
 }
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	return gcsAttrsFn(o.ObjectHandle, ctx)
