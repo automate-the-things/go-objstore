@@ -964,8 +964,12 @@ func hasRoot(body []byte, roots []string) bool {
 }
 
 // objectTagging returns the tags of an object in the URL query form that
-// CreateMultipartUpload takes, or nil when it has none.
+// CreateMultipartUpload takes, or nil when it has none. The objects of a directory
+// bucket have no tags, and S3 does not support the query there.
 func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, error) {
+	if isDirectoryBucket(aws.ToString(bucket)) {
+		return nil, nil
+	}
 	out, err := s.svc.GetObjectTagging(ctx, &s3.GetObjectTaggingInput{Bucket: bucket, Key: key}, knownXML(taggingRoot))
 	if err != nil {
 		return nil, fmt.Errorf("s3: read the object tags: %w", objectError(err, aws.ToString(key)))
@@ -986,8 +990,12 @@ func (s *S3) objectTagging(ctx context.Context, bucket, key *string) (*string, e
 // copy would drop. NotImplemented and MethodNotAllowed say nothing about the
 // object: a gateway in front of a store that has annotations can give either
 // answer. Each is an error that wraps common.ErrNotSupported, as is an answer that
-// is not an annotation list.
+// is not an annotation list. The objects of a directory bucket have no annotations,
+// and S3 does not support the query there.
 func (s *S3) hasAnnotations(ctx context.Context, bucket, key *string) (bool, error) {
+	if isDirectoryBucket(aws.ToString(bucket)) {
+		return false, nil
+	}
 	in := &s3.ListObjectAnnotationsInput{Bucket: bucket, Key: key}
 	for {
 		out, err := s.svc.ListObjectAnnotations(ctx, in, knownXML(annotationsRoot, annotationsResultRoot))
