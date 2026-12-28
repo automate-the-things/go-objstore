@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -652,8 +653,10 @@ func (e *noReadBackError) Unwrap() error { return common.ErrNotSupported }
 var errArchiveToSelf = fmt.Errorf("%w: the archive destination is the store itself or a directory in it", common.ErrNotSupported)
 
 // checkArchiveToSelf returns errArchiveToSelf when the objects of destination
-// are in the directory of this store or in one below it. A destination that is no
-// local store, also behind an encrypted wrapper, has no such directory.
+// are in the directory of this store or in one below it. The answer is nil for a
+// destination that localStoreOf finds no local store in: it may be one of a
+// remote service, or a wrapper that does not tell what it forwards to. For such
+// a destination copyApart looks where the copy went.
 func (l *Local) checkArchiveToSelf(destination common.Archiver) error {
 	other := localStoreOf(destination)
 	if other == nil {
@@ -1079,7 +1082,7 @@ func (l *Local) archiveRevision(ctx context.Context, key string, judged time.Tim
 		l.afterArchiveOpen(key)
 	}
 
-	if err := l.copyRevision(ctx, key, name, file, metadata, destination, readBack); err != nil {
+	if err := l.copyApart(ctx, key, name, file, metadata, destination, readBack); err != nil {
 		return err
 	}
 	return l.removeRevision(ctx, key, judged, file, whileAllowed)
@@ -1257,6 +1260,156 @@ func (b *rewindableBody) readRest() error {
 	b.atEnd = false
 	_, err := io.Copy(io.Discard, b)
 	return err
+}
+
+// errArchiveNotApart reports a destination of which nobody can say whether it is
+// the store itself. The source stays.
+var errArchiveNotApart = errors.New("cannot tell the archive destination from the store itself")
+
+// copyApart is copyRevision for a destination that may forward to this store
+// without telling. It looks for the copy in this store, and when it is there it
+// removes the copy and returns errArchiveToSelf. The error wraps
+// errArchiveNotApart when it cannot tell where the copy went. The source may be
+// removed only after nil.
+func (l *Local) copyApart(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+	apart := localStoreOf(destination) != nil // checkArchiveToSelf compared the directories
+	if !apart {
+		var err error
+		if apart, err = l.knownApart(ctx, key, name, readBack); err != nil {
+			return err
+		}
+	}
+	err := l.copyRevision(ctx, key, name, file, metadata, destination, readBack)
+	if !apart {
+		// Also after an error: the copy may be there all the same.
+		if err := l.takeBackCopy(ctx, key, name, file, metadata, destination); err != nil {
+			return err
+		}
+	}
+	return err
+}
+
+// knownApart is called before a copy of key is written under name. It reports
+// false when this store has no object of that name, so one that is there after
+// the copy came with it. When the store has one, a copy would replace it if the
+// destination is this store. Then the answer is true if the destination misses
+// an object this store has, and otherwise the error wraps errArchiveNotApart.
+func (l *Local) knownApart(ctx context.Context, key, name string, readBack archiveReadBack) (bool, error) {
+	there, err := l.hasObject(name)
+	if err != nil {
+		return false, fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
+	}
+	if !there {
+		return false, nil
+	}
+	for _, own := range []string{name, key} {
+		stored, err := readBack.GetWithContext(ctx, own)
+		if ctx.Err() != nil {
+			if err == nil {
+				_ = stored.Close()
+			}
+			return false, ctx.Err()
+		}
+		if err == nil {
+			_ = stored.Close()
+			continue
+		}
+		// The second look excludes an object that was deleted meanwhile.
+		if there, statErr := l.hasObject(own); errors.Is(err, common.ErrKeyNotFound) && statErr == nil && there {
+			return true, nil
+		}
+	}
+	return false, fmt.Errorf("%w: %s: both have an object %s", errArchiveNotApart, key, name)
+}
+
+// takeBackCopy returns nil when this store has no object name, which it did not
+// have before the copy of key was written. An object that is there now is the
+// copy if the destination tells the same time of change for it, or has no times
+// and the object has the content of the source. The copy is removed and the
+// error is errArchiveToSelf. Another object stays, and the error wraps
+// errArchiveNotApart. The end of ctx does not keep the copy in the store.
+func (l *Local) takeBackCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver) error {
+	there, err := l.hasObject(name)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
+	}
+	if !there {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx)
+	found, err := l.GetMetadata(ctx, name)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
+	}
+	var written bool
+	if times, ok := destination.(metadataReader); ok {
+		told, err := times.GetMetadata(ctx, name)
+		written = err == nil && told != nil && told.LastModified.Equal(found.LastModified)
+	} else {
+		written, err = l.sameContent(ctx, key, file, metadata, name, l)
+		if err != nil {
+			return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err)
+		}
+	}
+	if !written {
+		return fmt.Errorf("%w: %s: the store has an object %s", errArchiveNotApart, key, name)
+	}
+	if err := l.removeCopy(ctx, name, found.LastModified); err != nil {
+		return fmt.Errorf("%w: the copy %s was not removed: %v", errArchiveToSelf, name, err)
+	}
+	return errArchiveToSelf
+}
+
+// hasObject reports whether this store has a data file for key.
+func (l *Local) hasObject(key string) (bool, error) {
+	root, err := l.fsRoot()
+	if err != nil {
+		return false, err
+	}
+	info, err := root.Stat(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	return err == nil && info.Mode().IsRegular(), err
+}
+
+// sameContent reports whether store has the content of the open file, a revision
+// of key with metadata, under name.
+func (l *Local) sameContent(ctx context.Context, key string, file *os.File, metadata *common.Metadata, name string, store archiveReadBack) (bool, error) {
+	stored := sha256.New()
+	if err := readCopy(ctx, name, store, stored); err != nil {
+		return false, err
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return false, err
+	}
+	reader, err := l.revisionReader(ctx, key, keptOpen{file}, metadata)
+	if err != nil {
+		return false, err
+	}
+	own := sha256.New()
+	_, err = io.Copy(own, &contextReader{ctx: ctx, r: reader})
+	if err := errors.Join(err, reader.Close()); err != nil {
+		return false, err
+	}
+	return bytes.Equal(own.Sum(nil), stored.Sum(nil)), nil
+}
+
+// removeCopy deletes name if it is still the revision last modified at written.
+// No policy authorizes it: the archive takes back what it wrote.
+func (l *Local) removeCopy(ctx context.Context, name string, written time.Time) error {
+	release, err := l.lockRevision(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := l.checkRevision(name, written); err != nil {
+		if revisionGone(err) {
+			return nil
+		}
+		return err
+	}
+	return l.deleteLocked(name)
 }
 
 // copyRevision sends the open file and its metadata to destination under name,
