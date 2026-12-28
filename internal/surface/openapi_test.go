@@ -96,6 +96,14 @@ components:
   schemas:
     Filter: {type: object, properties: {a: {type: string}, b: {type: number}}}
 `
+	const numbers = `
+paths:
+  /a:
+    get:
+      parameters:
+        - {name: q, in: query, schema: {enum: [1, 2]}}
+        - {name: r, in: query, schema: {enum: ['', a]}}
+`
 	const keyScheme = `
 components: {securitySchemes: {Key: {type: apiKey, in: header, name: X-Key}}}
 `
@@ -148,6 +156,11 @@ components:
 		{"default added to a parameter", operations, "schema: {type: string}", "schema: {type: string, default: x}", false},
 		{"default added to a body field", operations, "a: {type: string}", "a: {type: string, default: x}", false},
 		{"other items of a parameter", values, "enum: [a, b]", "enum: [a]", true},
+		{"items of a parameter joined to one", values, "enum: [a, b]", "enum: ['a|b']", true},
+		{"items of a parameter joined with quotes", values, "enum: [a, b]", "enum: ['a\",\"b']", true},
+		{"actions of a policy joined to one", "", "enum: [delete, archive]", "enum: ['archive|delete']", true},
+		{"number to text in an enum", numbers, "enum: [1, 2]", "enum: ['1', 2]", true},
+		{"empty text to no value in an enum", numbers, "enum: ['', a]", "enum: [null, a]", true},
 		{"other type of a parameter property", values, "b: {type: number}", "b: {type: string}", true},
 		{"parameter property made required", values, "Filter: {type: object,", "Filter: {type: object, required: [a],", true},
 		{"added parameter property", values, "properties: {a:", "properties: {d: {type: string}, a:", false},
@@ -301,7 +314,7 @@ components:
 	for _, want := range []string{
 		"components.schemas.Unused component",
 		"/a.get.query:q ref Name",
-		"/a.get.query:q parameter string enum=a|b",
+		`/a.get.query:q parameter string enum=["a","b"]`,
 		response + ".header:X-Name ref Label",
 		response + ".header:X-Name header string",
 		response + ".application/json.schema ref Node",
@@ -363,6 +376,7 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      responses: {200: {content: {a/b: {schema: {$ref: '#/x'}}}}}\n", "refers to"},
 		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/x'}}]\n", "refers to"},
 		{op + "      parameters: [{name: q, in: query, schema: {type: number, default: .inf}}]\n", "default that is not JSON"},
+		{op + "      parameters: [{name: q, in: query, schema: {type: number, enum: [.inf]}}]\n", "enum that is not JSON"},
 	} {
 		lines, err := openAPILines([]byte(tc.document))
 		if err == nil {

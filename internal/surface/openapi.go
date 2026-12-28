@@ -345,11 +345,8 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 	if format := r.text(at, schema["format"]); format != "" {
 		kind += ":" + format
 	}
-	var values []string
-	r.decode(at, schema["enum"], &values)
-	if len(values) > 0 {
-		slices.Sort(values)
-		kind += " enum=" + strings.Join(values, "|")
+	if node, ok := schema["enum"]; ok {
+		kind += " enum=" + r.enum(at, node)
 	}
 	for _, limit := range []string{"maximum", "minimum"} {
 		if node, ok := schema[limit]; ok {
@@ -357,6 +354,28 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 		}
 	}
 	return kind
+}
+
+// enum writes the values of an enum as a sorted JSON array, which tells a value
+// with a separator in it from two values, and the text "1" from the number 1.
+func (r *openAPIReader) enum(at string, node yaml.Node) string {
+	var values []any
+	r.decode(at, node, &values)
+	texts := make([]string, 0, len(values))
+	for _, value := range values {
+		texts = append(texts, r.json(at, "an enum", value))
+	}
+	slices.Sort(texts)
+	return "[" + strings.Join(texts, ",") + "]"
+}
+
+// json writes a value of the document, which is part of what.
+func (r *openAPIReader) json(at, what string, value any) string {
+	text, err := json.Marshal(value)
+	if err != nil {
+		r.fail("%s has %s that is not JSON: %v", at, what, err)
+	}
+	return string(text)
 }
 
 // addDefault adds the line of the default of a schema. JSON tells the text
@@ -368,12 +387,7 @@ func (r *openAPIReader) addDefault(at string, schema openAPIObject) {
 	}
 	var value any
 	r.decode(at, node, &value)
-	text, err := json.Marshal(value)
-	if err != nil {
-		r.fail("%s has a default that is not JSON: %v", at, err)
-		return
-	}
-	r.add(at, "default", string(text))
+	r.add(at, "default", r.json(at, "a default", value))
 }
 
 // extraLimit writes what additionalProperties lets into an object. In a request
