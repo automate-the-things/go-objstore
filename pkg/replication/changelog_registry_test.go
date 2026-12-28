@@ -15,12 +15,32 @@ package replication
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// A list of policies that is damaged but still valid JSON, or that holds a
+// damaged id, is not taken for a list without the policies it has lost. Nobody
+// gets events or acknowledges one, and the log is not rotated.
+func TestDamagedPolicies(t *testing.T) {
+	for _, damaged := range []string{"null", "null\n", `["q",null]`, "[\"q\xff\"]", `{"q":true}`, `"q"`, ""} {
+		t.Run(damaged, func(t *testing.T) {
+			cl, path := openLogWith(t, lineA+"\n", 1)
+			require.NoError(t, os.WriteFile(path+".policy", []byte(damaged), 0o600))
+
+			_, err := cl.GetUnprocessed("p")
+			require.ErrorContains(t, err, path+".policy")
+			require.ErrorContains(t, cl.MarkProcessed("a", "p"), path+".policy")
+			assertContent(t, path, lineA+"\n")
+			assertContent(t, path+".policy", damaged)
+			assert.Empty(t, backupsOf(t, path))
+		})
+	}
+}
 
 // A policy is registered only when its name in the list is durable. When the
 // directory cannot be synced after the rename, each further try fails too, in
