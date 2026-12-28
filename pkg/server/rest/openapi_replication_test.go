@@ -14,8 +14,11 @@
 package rest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +26,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -112,7 +116,7 @@ func readAPIDocument(t *testing.T) apiDocument {
 }
 
 // resolve follows a reference to a component.
-func (d apiDocument) resolve(t *testing.T, schema apiSchema) apiSchema {
+func (d apiDocument) resolve(t testing.TB, schema apiSchema) apiSchema {
 	t.Helper()
 	if schema.Ref == "" {
 		return schema
@@ -137,7 +141,7 @@ func (d apiDocument) response(t *testing.T, method, path, code string) apiSchema
 // compare reports each difference between a decoded JSON value and its schema.
 // A full value holds every property. Any other value holds only the properties
 // that are always there, so its keys are the required ones.
-func (d apiDocument) compare(t *testing.T, at string, schema apiSchema, value any, full bool) {
+func (d apiDocument) compare(t testing.TB, at string, schema apiSchema, value any, full bool) {
 	t.Helper()
 	schema = d.resolve(t, schema)
 	switch v := value.(type) {
@@ -172,8 +176,14 @@ func (d apiDocument) compare(t *testing.T, at string, schema apiSchema, value an
 		for i := range v {
 			d.compare(t, fmt.Sprintf("%s[%d]", at, i), *schema.Items, v[i], full)
 		}
+	case json.Number:
+		// A client decodes an integer into an integer type, which takes neither
+		// a fraction nor an exponent.
+		if _, err := strconv.ParseInt(v.String(), 10, 64); schema.Type != "integer" || err != nil {
+			t.Errorf("%s is the number %s, the document says %q", at, v, schema.Type)
+		}
 	default:
-		want := map[string]string{"string": "string", "integer": "float64", "boolean": "bool"}[schema.Type]
+		want := map[string]string{"string": "string", "boolean": "bool"}[schema.Type]
 		if got := fmt.Sprintf("%T", value); got != want {
 			t.Errorf("%s is a %s, the document says %q", at, got, schema.Type)
 		}
@@ -237,13 +247,66 @@ func serve(t *testing.T, storage common.Storage, method, path string, body any) 
 	return w
 }
 
+// decodeJSON keeps each number as it is written, so a fraction is not lost.
 func decodeJSON(t *testing.T, data []byte) any {
 	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := decoder.Decode(&value); err != nil {
 		t.Fatalf("%s: %v", data, err)
 	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		t.Fatalf("%s: more than one JSON value", data)
+	}
 	return value
+}
+
+// errorRecorder keeps the errors that compare reports.
+type errorRecorder struct {
+	testing.TB
+	errors []string
+}
+
+func (r *errorRecorder) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+// TestOpenAPIReplicationIntegers changes each integer of a real response to
+// another number.
+func TestOpenAPIReplicationIntegers(t *testing.T) {
+	d := readAPIDocument(t)
+	const id, path = "p", "/replication/status/{id}"
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies[id] = filled[common.ReplicationPolicy](t)
+	status := filled[replication.ReplicationStatus](t)
+	storage.replicationMgr.replicationStatuses[id] = &status
+	w := serve(t, storage, http.MethodGet, strings.Replace(path, "{id}", id, 1), struct{}{})
+	schema := d.response(t, "get", path, "200")
+	response, ok := decodeJSON(t, w.Body.Bytes()).(map[string]any)
+	if !ok {
+		t.Fatalf("%d %s is not an object", w.Code, w.Body)
+	}
+
+	integers := 0
+	for name, property := range schema.Properties {
+		if property.Type != "integer" {
+			continue
+		}
+		integers++
+		for number, valid := range map[string]bool{"2": true, "-2": true, "1.5": false, "1e-1": false, "1e30": false} {
+			changed := maps.Clone(response)
+			changed[name] = decodeJSON(t, []byte(number))
+			recorder := &errorRecorder{TB: t}
+			d.compare(recorder, "response", schema, changed, true)
+			if got := len(recorder.errors) == 0; got != valid {
+				t.Errorf("%s = %s is accepted: %t, want %t (%q)", name, number, got, valid, recorder.errors)
+			}
+		}
+	}
+	if integers == 0 {
+		t.Errorf("GET %s has no integer", path)
+	}
 }
 
 // TestOpenAPIReplicationPolicyRequest sends exactly the required properties of
