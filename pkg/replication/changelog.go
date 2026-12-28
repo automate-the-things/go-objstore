@@ -173,8 +173,8 @@ type JSONLChangeLog struct {
 // A log of maxSize bytes or more is rotated. After a call of SetPolicies it moves to
 // a backup as soon as every policy that was named has processed all its events. Until
 // then it grows beyond maxSize, because a policy does not look for events in a backup.
-// Without a call of SetPolicies nobody knows which policies need the events. The log
-// then moves at once to a segment, the file <log>.seg000001 and so on. The segments
+// Without a call of SetPolicies nobody knows which policies need the events, and after
+// one without a policy the next one is not known yet. The log then moves at once to a segment, the file <log>.seg000001 and so on. The segments
 // still belong to the log: GetUnprocessed and MarkProcessed also work on the events
 // in them, and they stay until SetPolicies names the policies or Rotate is called.
 // The path is resolved once, here: the change log and the files beside it stay
@@ -358,7 +358,7 @@ func (cl *JSONLChangeLog) refreshFile() error {
 // RecordChange records a new change event to the log and syncs it to disk.
 // An event without a key or an operation is an error, and so is one that takes
 // more than 4 MiB in the log. A log that has reached its maximum size first moves to
-// a segment, unless SetPolicies was called. The new event is pending, so nothing
+// a segment, unless SetPolicies has named a policy. The new event is pending, so nothing
 // moves to a backup here but when the event is marked as processed. Safe for
 // concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
@@ -1211,8 +1211,9 @@ func (cl *JSONLChangeLog) rotateMarked(rewrites []*logRewrite, policies []string
 }
 
 // rotateFull moves the log to a segment before the next event is written, when it is
-// full and nobody has named the policies (must be called with the log locked). A log
-// with a line that cannot be read stays where it is.
+// full and no policy is named (must be called with the log locked). That is so before
+// the first call of SetPolicies and after one without a policy: no acknowledgement then
+// moves the log. A log with a line that cannot be read stays where it is.
 func (cl *JSONLChangeLog) rotateFull() error {
 	info, err := cl.file.Stat()
 	if err != nil {
@@ -1221,8 +1222,12 @@ func (cl *JSONLChangeLog) rotateFull() error {
 	if info.Size() == 0 || info.Size() < cl.maxSize {
 		return nil
 	}
-	if _, err := os.Stat(cl.policiesPath()); !errors.Is(err, os.ErrNotExist) {
+	policies, err := cl.readPolicies()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+	if len(policies) > 0 {
+		return nil
 	}
 	var done processedEvents
 	if _, err := cl.scanLog(func(event loggedEvent) { done.add(event.ChangeEvent) }); err != nil {
@@ -1303,8 +1308,8 @@ func (cl *JSONLChangeLog) retireSegment(segment int) error {
 // SetPolicies names the policies that need the events of the log, in the file
 // <log>.policy, and replaces the names from an earlier call. After such a call the log
 // moves to a backup by its size, and only when each of these policies has processed
-// every event. Without one it moves to segments, which stay and still belong to the
-// log. The call moves the segments to backups that these policies have processed, and
+// every event. Without one, or while no policy is named, it moves to segments, which
+// stay and still belong to the log. The call moves the segments to backups that these policies have processed, and
 // the others follow when that is done. So name all policies that use the log, also those of
 // other processes and those that did not run yet, before the first sync and after
 // each change of the policies. A policy that is left out holds up the rotation no
