@@ -634,12 +634,22 @@ func sameDestination(a, b common.Archiver) bool {
 }
 
 // archiveAuthority returns the policies that must still be held when key is
-// removed after its copy. A pass names the one it archives for in ctx. For any
-// other caller it is every archive policy that covers key now, since the
+// removed after its copy. A pass names the one it archives for in ctx, and
+// heldPolicy finds it. The answer is errPolicyChanged, before a copy is made,
+// when the store holds no such policy or one that archives to another place. For
+// any other caller it is every archive policy that covers key now, since the
 // caller may act for one of them.
 func (l *Local) archiveAuthority(ctx context.Context, key string) ([]lifecycle.Held, error) {
 	if policy := lifecycle.AuthorizedBy(ctx); policy != nil {
-		return []lifecycle.Held{*policy}, nil
+		held, err := l.heldPolicy(ctx, policy)
+		if err != nil {
+			return nil, err
+		}
+		// Only a revision stands for the destination too.
+		if policy.Revision == "" && !sameDestination(held.Policy.Destination, policy.Policy.Destination) {
+			return nil, errPolicyChanged
+		}
+		return []lifecycle.Held{held}, nil
 	}
 	if l.lifecycleManager == nil {
 		return nil, nil
@@ -897,8 +907,9 @@ func (c *contextReader) Read(p []byte) (int, error) {
 //
 // The object stays and the call returns an error when the policy a lifecycle
 // pass calls it for was removed or changed before the removal, or the policies
-// cannot be read again. A caller that is no pass may act for any archive policy
-// that covers key, so for it none of them may change during the copy.
+// cannot be read again. When that was so before the copy, nothing is copied. A
+// caller that is no pass may act for any archive policy that covers key, so for
+// it none of them may change during the copy.
 func (l *Local) ArchiveIfUnmodified(ctx context.Context, key string, lastModified time.Time, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
