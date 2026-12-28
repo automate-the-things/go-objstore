@@ -233,7 +233,24 @@ A trigger answers with `success: true` (status `200` on REST and QUIC) even if o
 
 ## Audit log
 
-With audit logging on, the gRPC and REST servers record an event for each added or removed policy and each trigger ([Server configuration](../servers/README.md)). The QUIC, MCP and Unix socket interfaces record only that the request was made. No server records each replicated object.
+With audit logging on ([Server configuration](../servers/README.md)), every server records the request itself. Only the gRPC server also writes a record of its own for a policy change or a trigger. No server records each replicated object.
+
+| Server | Record of an added or removed policy, or a trigger |
+|---|---|
+| gRPC | `REPLICATION_POLICY_ADDED`, `REPLICATION_POLICY_REMOVED` or `REPLICATION_SYNC_TRIGGERED`, with the policy ID in `key`. When the operation fails: `REPLICATION_POLICY_ADD_FAILED`, `REPLICATION_POLICY_REMOVE_FAILED` or `REPLICATION_SYNC_FAILED`. The ID is empty for a trigger of all policies. A request refused before the operation starts, for example one without a policy ID, has only the record of the request. |
+| REST | The record of the request only. Its event type is `OBJECT_CREATED` for a new policy and for a trigger, and `OBJECT_DELETED` for a removed policy. |
+| QUIC, Unix socket | The record of the request only. |
+| MCP | Records of the request only. They do not name the tool that was called. |
+
+To monitor replication on REST, match the `action` field, which holds the method and the path, and check `result`:
+
+| Operation | `action` |
+|---|---|
+| Add a policy | `POST /replication/policies` |
+| Remove a policy | `DELETE /replication/policies/{id}` |
+| Trigger | `POST /replication/trigger` |
+
+A request to a path with the prefix `/api/v1` has that prefix in `action` too. The REST record holds the policy ID only in the path of a removal. The records of all servers are described in [Audit architecture](../audit/architecture.md).
 
 A Go application that sets `ReplicationConfig.AuditLog` gets one event per object:
 
