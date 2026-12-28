@@ -372,7 +372,8 @@ type upgradeObject struct {
 }
 
 // upgradeObjects returns the objects every upgrade data directory holds. A
-// committed directory cannot change, so neither can this list.
+// committed directory cannot change, so neither can this list. upgradeFiles in
+// internal/surface/upgrade.go names the files that hold them.
 func upgradeObjects() []upgradeObject {
 	meta := func(contentType string) *Metadata {
 		return &Metadata{ContentType: contentType, Custom: map[string]string{"owner": "upgrade-test"}}
@@ -434,7 +435,9 @@ func upgradeReleases(root string) ([]string, error) {
 	return releases, nil
 }
 
-// checkUpgradeRecord checks the .commit file of a data directory.
+// checkUpgradeRecord checks the form of the .commit file of a data directory.
+// TestUpgradeData in internal/surface, which runs with the whole history,
+// compares the commit with the release tag.
 func checkUpgradeRecord(release string) error {
 	record, err := os.ReadFile(release + ".commit")
 	if err != nil {
