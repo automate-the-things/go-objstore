@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -30,6 +31,15 @@ import (
 const versionFile = "VERSION"
 
 var semver = regexp.MustCompile(`^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
+
+// baselineDirs hold the baselines. A directory stays in the list when its
+// baselines move, because the main branch may still have them there.
+var baselineDirs = []string{path.Dir(ListFile), commandOutputDir}
+
+// commandOutputDir has one file for each command and output format.
+const commandOutputDir = "cmd/objstore/testdata/output"
+
+var errBaselineGone = errors.New("the main branch has a baseline that the tree does not have")
 
 // Freeze says whether a version allows an incompatible change.
 type Freeze struct {
@@ -141,11 +151,14 @@ func (g Guard) record(root, version string, freeze Freeze) error {
 	if freeze.Frozen {
 		d, err := g.compare(root)
 		if errors.Is(err, fs.ErrNotExist) {
-			trusted, _, trustedErr := trustedBaseline(root, g.File)
+			trusted, commit, trustedErr := trustedBaseline(root, g.File)
 			if trustedErr != nil {
 				return fmt.Errorf("version %s is frozen, and %s has %w", version, g.File, trustedErr)
 			}
 			if trusted == nil {
+				if err := checkKept(root, version, commit, freeze); err != nil {
+					return err
+				}
 				return g.write(root)
 			}
 		}
@@ -164,7 +177,8 @@ func (g Guard) write(root string) error {
 }
 
 // checkFrozen refuses an incompatible change from the committed baseline,
-// which is the difference d, or from the trusted one.
+// which is the difference d, or from the trusted one. It also refuses a tree
+// that lacks another baseline of the main branch: see checkKept.
 func (g Guard) checkFrozen(root, version string, freeze Freeze, d Difference) error {
 	if d.Incompatible() {
 		return g.refusal(d, g.File, version, freeze)
@@ -172,6 +186,9 @@ func (g Guard) checkFrozen(root, version string, freeze Freeze, d Difference) er
 	trusted, commit, err := trustedBaseline(root, g.File)
 	if err != nil {
 		return fmt.Errorf("version %s is frozen, and %s has %w", version, g.File, err)
+	}
+	if err := checkKept(root, version, commit, freeze); err != nil {
+		return err
 	}
 	if trusted == nil {
 		return nil // a new surface
@@ -185,6 +202,32 @@ func (g Guard) checkFrozen(root, version string, freeze Freeze, d Difference) er
 		return g.refusal(d, from, version, freeze)
 	}
 	return nil
+}
+
+// checkKept refuses a tree that lacks a baseline of the main branch, which is
+// at commit. A baseline with another name looks like a new surface and is
+// compared with nothing, so under the freeze every baseline keeps its name.
+func checkKept(root, version, commit string, freeze Freeze) error {
+	out, err := git(root, append([]string{"ls-tree", "-r", "-z", "--name-only", commit, "--"}, baselineDirs...)...)
+	if err != nil {
+		return fmt.Errorf("list the baselines: %w: %w\n%s", errNoTrustedBase, err, fetchTrusted)
+	}
+	var errs []error
+	for file := range strings.SplitSeq(string(out), "\x00") {
+		// The recorded data of the releases has CheckUpgradeUnchanged.
+		if file == "" || file == ListFile || file == ProtoSumFile || strings.HasPrefix(file, UpgradeDir+"/") {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, file)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return fmt.Errorf("version %s is frozen, and %w:\n%w\n"+
+		"restore it from commit %s: a baseline can be renamed or removed only from version %s on",
+		version, errBaselineGone, errors.Join(errs...), commit, freeze.Next)
 }
 
 func (g Guard) refusal(d Difference, from, version string, freeze Freeze) error {

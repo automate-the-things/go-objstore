@@ -319,8 +319,46 @@ func TestBaselineFiles(t *testing.T) {
 	})
 }
 
+// checkCommandFixtures fails when a file in commandOutputDir belongs to no case
+// of the test that compares the output of the commands, whose source is test.
+// Without its case a baseline is compared with nothing.
+func checkCommandFixtures(fsys fs.FS, test string) error {
+	files, err := fs.ReadDir(fsys, commandOutputDir)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	if !strings.Contains(test, `"`+commandOutputDir+`/"`) {
+		errs = append(errs, fmt.Errorf("the test does not read %s", commandOutputDir))
+	}
+	for _, file := range files {
+		name := strings.TrimSuffix(file.Name(), path.Ext(file.Name()))
+		if !strings.Contains(test, `"`+name+`":`) {
+			errs = append(errs, fmt.Errorf("%s/%s has no case", commandOutputDir, file.Name()))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// TestCommandFixtures renames a case and leaves its old baseline in the tree.
+func TestCommandFixtures(t *testing.T) {
+	source, err := fs.ReadFile(repoRoot(), "cmd/objstore/command_test.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	test := string(source)
+	if err := checkCommandFixtures(repoRoot(), test); err != nil {
+		t.Error(err)
+	}
+	renamed := strings.Replace(test, `"get-metadata":`, `"metadata":`, 1)
+	wantErr(t, checkCommandFixtures(repoRoot(), renamed), commandOutputDir+"/get-metadata.json has no case")
+	moved := strings.ReplaceAll(test, commandOutputDir, "cmd/objstore/testdata/other")
+	wantErr(t, checkCommandFixtures(repoRoot(), moved), "does not read "+commandOutputDir)
+}
+
 // TestStoredFormBaselines fails when a stored form names no directory of
 // objects that an earlier version wrote. The golden tests read all of them.
+
 func TestStoredFormBaselines(t *testing.T) {
 	for _, s := range mustLoad(t).Surfaces {
 		if s.Kind != "stored-form" {
