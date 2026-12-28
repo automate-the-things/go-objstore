@@ -1015,29 +1015,81 @@ components:
       type: object
       required:
         - id
+        - source_backend
         - destination_backend
+        - check_interval_seconds
       properties:
         id:
           type: string
+          minLength: 1
           description: Unique replication policy identifier
           example: "replicate-to-backup"
         source_backend:
           type: string
-          description: Source backend name (empty = default backend)
-          example: "default"
+          minLength: 1
+          description: Backend type of the source; there is no default
+          example: "s3"
+        source_settings:
+          type: object
+          description: Source backend settings
+          additionalProperties:
+            type: string
+        source_prefix:
+          type: string
+          description: Replicate only the objects whose key starts with this prefix
+          example: "data/"
         destination_backend:
           type: string
-          description: Destination backend name
-          example: "backup"
+          minLength: 1
+          description: Backend type of the destination
+          example: "gcs"
         destination_settings:
           type: object
           description: Destination backend settings
           additionalProperties:
             type: string
+        check_interval_seconds:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Check interval in whole seconds
+          example: 300
         enabled:
           type: boolean
           description: Whether the policy is active
-          default: true
+          default: false
+        replication_mode:
+          type: string
+          enum: [transparent, opaque]
+          description: How encrypted objects are copied
+          default: transparent
+        encryption:
+          $ref: '#/components/schemas/ReplicationEncryptionPolicy'
+
+    ReplicationEncryptionPolicy:
+      type: object
+      description: Encryption of each layer of a replication
+      properties:
+        backend:
+          $ref: '#/components/schemas/ReplicationEncryptionConfig'
+        source:
+          $ref: '#/components/schemas/ReplicationEncryptionConfig'
+        destination:
+          $ref: '#/components/schemas/ReplicationEncryptionConfig'
+
+    ReplicationEncryptionConfig:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          default: false
+        provider:
+          type: string
+          example: "custom"
+        default_key:
+          type: string
+          description: Key identifier
+          example: "key-1"
 
     ReplicationPolicyResponse:
       type: object
