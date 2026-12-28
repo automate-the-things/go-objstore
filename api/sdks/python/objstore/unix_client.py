@@ -13,6 +13,7 @@ import threading
 from typing import BinaryIO, Dict, Iterator, List, Optional, Union
 
 from objstore._jsonrpc import raise_rpc_error
+from objstore._policies import require_writable
 from objstore.exceptions import (
     ConnectionError,
     ServerError,
@@ -536,8 +537,10 @@ class UnixClient:
             PolicyResponse with operation result
 
         Raises:
+            ProviderOnlyPolicyError: If only the storage provider can apply the policy
             ObjectStoreError: On failure
         """
+        require_writable(policy)
         params: Dict = {
             "id": policy.id,
             "prefix": policy.prefix,
@@ -599,6 +602,7 @@ class UnixClient:
                     prefix=p.get("prefix", ""),
                     action=p.get("action", "delete"),
                     retention_seconds=retention,
+                    provider_only=bool(p.get("provider_only")),
                 )
             )
 
