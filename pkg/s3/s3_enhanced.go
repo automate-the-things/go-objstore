@@ -162,18 +162,18 @@ func init() {
 // mergeMetadata is UpdateMetadata with the metadata that merge returns for the
 // stored one. The encrypted storage uses it, see package metamerge.
 func (s *S3) mergeMetadata(ctx context.Context, key string, merge func(stored *common.Metadata) *common.Metadata) error {
-	if err := common.ValidateKey(key); err != nil {
-		return err
-	}
 	return s.updateMetadata(ctx, key, merge)
 }
 
 // updateMetadata copies the object onto itself with the metadata that merge
 // returns for the stored one. One client and one bucket serve the whole update,
 // from the first read to the last write, and all of it is for the object of that
-// read.
+// read. A key that common.ValidateKey refuses sends no request.
 func (s *S3) updateMetadata(ctx context.Context, key string, merge func(stored *common.Metadata) *common.Metadata) error {
 	s = s.snapshot()
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
 	input := &s3.CopyObjectInput{
 		Bucket: aws.String(s.bucket),
 		// S3 URL-decodes the copy source, so it is sent escaped.
