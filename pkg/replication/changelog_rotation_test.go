@@ -476,8 +476,8 @@ func TestRecordChange_TriggersRotation(t *testing.T) {
 	assert.Greater(t, backupCount, 0, "Should have created at least one backup file")
 }
 
-// Test MarkProcessed with seek error
-func TestMarkProcessed_SeekError(t *testing.T) {
+// Test MarkProcessed with stat error
+func TestMarkProcessed_StatError(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
 
@@ -488,12 +488,12 @@ func TestMarkProcessed_SeekError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close the file to cause a seek error
+	// Close the file to cause a stat error
 	breakFile(t, cl)
 
 	err = cl.MarkProcessed("test", "policy1")
-	assert.Error(t, err)
 	assert.ErrorIs(t, err, os.ErrClosed)
+	assert.ErrorContains(t, err, "failed to stat file")
 }
 
 // Test MarkProcessed with a line that cannot be read
@@ -557,8 +557,8 @@ func TestMarkProcessed_RewriteSuccess(t *testing.T) {
 	assert.True(t, keys["key3"])
 }
 
-// Test GetUnprocessed with seek error
-func TestGetUnprocessed_SeekError(t *testing.T) {
+// Test GetUnprocessed with stat error
+func TestGetUnprocessed_StatError(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
 
@@ -569,12 +569,12 @@ func TestGetUnprocessed_SeekError(t *testing.T) {
 	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
 	require.NoError(t, err)
 
-	// Close the file to cause a seek error
+	// Close the file to cause a stat error
 	breakFile(t, cl)
 
 	_, err = cl.GetUnprocessed("policy1")
-	assert.Error(t, err)
 	assert.ErrorIs(t, err, os.ErrClosed)
+	assert.ErrorContains(t, err, "failed to stat file")
 }
 
 // Test GetUnprocessed with invalid JSON (must not hide the lost change)
@@ -605,7 +605,7 @@ func TestGetUnprocessed_InvalidJSON(t *testing.T) {
 	})
 }
 
-// Test RecordChange with marshal error (should not happen with valid data, but test error path)
+// Test RecordChange with stat error
 func TestRecordChange_StatError(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "changes.jsonl")
@@ -622,38 +622,56 @@ func TestRecordChange_StatError(t *testing.T) {
 
 	// Try to record another event - should fail on stat
 	err = cl.RecordChange(ChangeEvent{Key: "test2", Operation: "put", Timestamp: time.Now()})
-	assert.Error(t, err)
-}
-
-// Test RecordChange write error
-func TestRecordChange_WriteError(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
-
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
-
-	// Close the file to cause a write error
-	breakFile(t, cl)
-
-	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
-	assert.Error(t, err)
 	assert.ErrorIs(t, err, os.ErrClosed)
+	assert.ErrorContains(t, err, "failed to stat file")
 }
 
-// Test RecordChange sync error
+// RecordChange returns the error of a write that fails after the file was checked
+// and locked. The open file is the log, but only for reading.
+func TestRecordChange_WriteError(t *testing.T) {
+	for name, content := range map[string]string{"new event": "", "end of the last line": lineA} {
+		t.Run(name, func(t *testing.T) {
+			cl, path := openLogWith(t, content, 1<<20)
+			readOnly, err := os.Open(path)
+			require.NoError(t, err)
+			cl.closeFile()
+			cl.file = readOnly
+
+			err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
+			require.ErrorContains(t, err, "failed to write event")
+			var failed *os.PathError
+			require.ErrorAs(t, err, &failed)
+			assert.Equal(t, "write", failed.Op)
+			assertContent(t, path, content)
+		})
+	}
+}
+
+// RecordChange returns the error of a sync that fails after the event was written.
 func TestRecordChange_SyncError(t *testing.T) {
-	tmpDir := t.TempDir()
-	logPath := filepath.Join(tmpDir, "changes.jsonl")
+	cl, _ := openLogWith(t, "", 1<<20)
+	failed := errors.New("sync failed")
+	previous := syncLog
+	t.Cleanup(func() { syncLog = previous })
+	syncLog = func(file *os.File) error {
+		info, err := file.Stat()
+		require.NoError(t, err)
+		assert.Positive(t, info.Size(), "the event is written first")
+		return failed
+	}
 
-	cl, err := NewJSONLChangeLog(logPath, 1024*1024)
-	require.NoError(t, err)
+	err := cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
+	require.ErrorIs(t, err, failed)
+	require.ErrorContains(t, err, "failed to sync file")
+}
 
-	// Close the file to cause a sync error
+// A scan returns the error of a seek that fails.
+func TestScanLog_SeekError(t *testing.T) {
+	cl, _ := openLogWith(t, lineA+"\n", 1<<20)
 	breakFile(t, cl)
-
-	err = cl.RecordChange(ChangeEvent{Key: "test", Operation: "put", Timestamp: time.Now()})
-	assert.Error(t, err)
+	_, err := cl.scanLog(func(loggedEvent) { t.Error("an event was read") })
+	require.ErrorIs(t, err, os.ErrClosed)
+	require.ErrorContains(t, err, "failed to seek to start")
 }
 
 // TestRewriteFile_CreateTempError verifies that rewriteFile fails gracefully when

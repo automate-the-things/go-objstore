@@ -77,6 +77,9 @@ const maxLineSize = maxEventSize + maxAckSize
 // field, because a function would end that change logs can be compared with ==.
 var renameLog = os.Rename
 
+// syncLog makes a new event durable. Tests replace it.
+var syncLog = (*os.File).Sync
+
 // syncDir makes the names in a directory durable: after a power loss a file that
 // was created before is still found. Tests replace it. Windows cannot sync a
 // directory, so there the file system alone decides when a name is durable.
@@ -362,7 +365,7 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	}
 
 	// Sync to disk for durability
-	if err := cl.file.Sync(); err != nil {
+	if err := syncLog(cl.file); err != nil {
 		return fmt.Errorf("failed to sync file: %w", err)
 	}
 
