@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -421,6 +422,37 @@ func TestMCPClient_GetPolicies(t *testing.T) {
 	require.Len(t, policies, 1)
 	assert.Equal(t, "p1", policies[0].ID)
 	assert.Equal(t, int64(86400), policies[0].RetentionSeconds)
+}
+
+func TestMCPClient_GetPolicies_Malformed(t *testing.T) {
+	answers := maps.Clone(malformedPolicyLists)
+	answers["no text"] = ""
+	answers["null"] = "null"
+	for name, result := range answers {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(mcpTestHandler(t, "objstore_get_policies", result, ""))
+			defer srv.Close()
+
+			client := newMCPClientForTest(t, srv.URL)
+			defer client.Close()
+
+			policies, err := client.GetPolicies(context.Background(), "")
+			require.ErrorIs(t, err, ErrOperationFailed)
+			assert.Nil(t, policies)
+		})
+	}
+}
+
+func TestMCPClient_GetPolicies_Empty(t *testing.T) {
+	srv := httptest.NewServer(mcpTestHandler(t, "objstore_get_policies", `{"success":true,"policies":[],"count":0}`, ""))
+	defer srv.Close()
+
+	client := newMCPClientForTest(t, srv.URL)
+	defer client.Close()
+
+	policies, err := client.GetPolicies(context.Background(), "")
+	require.NoError(t, err)
+	assert.Empty(t, policies)
 }
 
 // TestMCPClient_ApplyPolicies exercises the objstore_apply_policies tool call.

@@ -398,32 +398,12 @@ func (c *MCPClient) RemovePolicy(ctx context.Context, policyID string) error {
 func (c *MCPClient) GetPolicies(ctx context.Context, prefix string) ([]*LifecyclePolicy, error) {
 	args := map[string]any{"prefix": prefix}
 
-	var result struct {
-		Policies []struct {
-			ID               string `json:"id"`
-			Prefix           string `json:"prefix"`
-			RetentionSeconds int64  `json:"retention_seconds"`
-			Action           string `json:"action"`
-			DestinationType  string `json:"destination_type"`
-		} `json:"policies"`
-	}
-
+	var result policyAnswer
 	if err := c.callTool(ctx, "objstore_get_policies", args, &result); err != nil {
 		return nil, err
 	}
 
-	policies := make([]*LifecyclePolicy, len(result.Policies))
-	for i, p := range result.Policies {
-		policies[i] = &LifecyclePolicy{
-			ID:               p.ID,
-			Prefix:           p.Prefix,
-			RetentionSeconds: p.RetentionSeconds,
-			Action:           p.Action,
-			DestinationType:  p.DestinationType,
-		}
-	}
-
-	return policies, nil
+	return result.policies()
 }
 
 // ApplyPolicies executes all lifecycle policies.
