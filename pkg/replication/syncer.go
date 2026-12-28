@@ -374,7 +374,9 @@ func (s *Syncer) Close() error {
 // This provides efficient incremental replication by processing only new changes
 // since the last sync, rather than scanning all objects.
 // A change that was applied but could not be marked as processed counts as synced
-// or deleted, and the errors of the result name it. The next sync applies it again.
+// or deleted, and the errors of the result name it. The next sync applies it again
+// if it is still in the change log. If the log was rotated in the meantime, the
+// change is in a backup, where no sync looks for it, and is not applied again.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -458,8 +460,9 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	return result, nil
 }
 
-// settle acknowledges a change that was applied. When that fails, the change
-// stays pending and the next sync applies it again. The operation itself has
+// settle acknowledges a change that was applied. When that fails, a change that is
+// still in the log stays pending, and the next sync applies it again. One that was
+// rotated away with the log is not applied again. The operation itself has
 // succeeded, so the result keeps counting it and only gets the error.
 func (s *Syncer) settle(ctx context.Context, result *common.SyncResult, change pendingEvent, acknowledge func(pendingEvent) error) {
 	err := acknowledge(change)
