@@ -14,8 +14,13 @@
 package surface
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"testing/fstest"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 // TestPythonStubNames renames what a caller of the generated Python client
@@ -57,6 +62,98 @@ func TestPythonStubOutsideClass(t *testing.T) {
 	}
 	wantErr(t, err, errSDKSourceForm.Error())
 	wantErr(t, err, "outside a class")
+}
+
+// TestRubyMessageNames changes the constant that a caller of the generated Ruby
+// code makes a message with, and keeps the descriptor.
+func TestRubyMessageNames(t *testing.T) {
+	const file = "lib/objstore/proto/objstore_pb.rb"
+	const lookup = ` = ::Google::Protobuf::DescriptorPool.generated_pool.lookup("objstore.v1.PutRequest").msgclass` + "\n"
+	const put = "    PutRequest" + lookup
+	const recorded = "Objstore.V1.PutRequest message-class objstore.v1.PutRequest"
+	for _, tc := range []struct{ name, old, text, refused string }{
+		{"renamed constant", put, "    Upload" + lookup, recorded},
+		{"removed constant", put, "", recorded},
+		{"other type", `lookup("objstore.v1.PutRequest")`, `lookup("objstore.v1.GetRequest")`, recorded},
+		{"renamed module", "  module V1\n", "  module V2\n", recorded},
+		{"second constant", put, put + "    Upload" + lookup, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "ruby", file, tc.old, tc.text), "ruby")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile("ruby"), lines).Run("../..", false)
+			if tc.refused == "" {
+				wantErr(t, err, errUnrecorded.Error())
+				return
+			}
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, tc.refused)
+		})
+	}
+}
+
+// rubyMessages reads generated Ruby code with a message M, which holds a
+// message N, and an enum E. The constants follow the descriptor.
+func rubyMessages(t *testing.T, constants string) ([]string, error) {
+	t.Helper()
+	data, err := proto.Marshal(&descriptorpb.FileDescriptorProto{
+		Name: proto.String("a.proto"), Package: proto.String("a"),
+		MessageType: []*descriptorpb.DescriptorProto{{
+			Name: proto.String("M"), NestedType: []*descriptorpb.DescriptorProto{{Name: proto.String("N")}},
+		}},
+		EnumType: []*descriptorpb.EnumDescriptorProto{{Name: proto.String("E")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	literal := ""
+	for _, b := range data {
+		literal += fmt.Sprintf(`\x%02x`, b)
+	}
+	return SDKAPI(fstest.MapFS{
+		sdkEntry["ruby"]:             {Data: []byte("require_relative \"objstore/proto/a_pb\"\nclass A\nend\n")},
+		"lib/objstore/proto/a_pb.rb": {Data: []byte("descriptor_data = \"" + literal + "\"\n" + constants)},
+	}, "ruby")
+}
+
+// TestRubyMessageForms reads the constants of a nested message and of an enum.
+func TestRubyMessageForms(t *testing.T) {
+	const pool = " = ::Google::Protobuf::DescriptorPool.generated_pool.lookup"
+	lines, err := rubyMessages(t, "module A\n  M"+pool+"(\"a.M\").msgclass\n  M::N"+pool+"(\"a.M.N\").msgclass\n"+
+		"  module B\n    E"+pool+"(\"a.E\").enummodule\n  end\n  E"+pool+"(\"a.E\").enummodule\nend\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"A.M message-class a.M", "A.M.N message-class a.M.N", "A.B.E enum-module a.E", "A.E enum-module a.E"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("the lines are %q, want %q", lines, want)
+		}
+	}
+}
+
+// TestRubyMessageUnreadable gives the reader constants that it must refuse,
+// because it cannot tell what type a caller gets.
+func TestRubyMessageUnreadable(t *testing.T) {
+	const pool = "::Google::Protobuf::DescriptorPool.generated_pool.lookup"
+	for _, tc := range []struct{ name, constants, want string }{
+		{"other lookup", "module A\n  M = pool.lookup(\"a.M\").msgclass\nend\n", "does not know the line"},
+		{"other statement", "module A\n  private_constant :M\nend\n", "does not know the line"},
+		{"outside a module", "M = make(\"a.M\")\n", "does not know the line"},
+		{"undeclared type", "M = " + pool + "(\"a.X\").msgclass\n", "does not declare"},
+		{"enum as a message", "E = " + pool + "(\"a.E\").msgclass\n", "does not declare"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := rubyMessages(t, tc.constants)
+			if err == nil {
+				t.Fatalf("it is read as %q", lines)
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, tc.want)
+		})
+	}
 }
 
 // TestRubyStubNames changes the constant that a caller of the generated Ruby

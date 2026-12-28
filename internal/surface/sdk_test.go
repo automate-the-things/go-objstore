@@ -303,9 +303,10 @@ export abstract class A extends Error {
 export interface I { a: string; b?: number; m(x?: string): void }
 export enum E { X = 'x', Y = 'y' }
 export type U = 'a' | 'b';
-function hidden(): void {}
 export { hidden as shown };
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; E enum; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown export`},
+function hidden(a: string): void {}
+function unlisted(): void {}
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host field string; A.made static-field optional number; A.q protected-field; A.v getter string; E enum; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string`},
 		{"csharp", `
 using System;
 namespace N;
@@ -390,6 +391,34 @@ func TestPythonTypes(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("the change is %s, want %s:\n%s", got, tc.want, diff)
+			}
+		})
+	}
+}
+
+// TestPythonFieldDefaults records a model field as required unless its Field
+// call holds a default.
+func TestPythonFieldDefaults(t *testing.T) {
+	const optional, required = "a.A.x field int", "a.A.x required-field int"
+	for _, tc := range []struct{ arguments, want string }{
+		{"default=..., description='y'", required},
+		{"description='y', default=...", required},
+		{"default=Ellipsis", required},
+		{"Ellipsis", required},
+		{"...", required},
+		{"default=1", optional},
+		{"default=None", optional},
+		{"default_factory=int", optional},
+		{"1", optional},
+	} {
+		t.Run(tc.arguments, func(t *testing.T) {
+			source := "class A:\n    x: int = Field(" + tc.arguments + ")\n"
+			lines, err := SDKAPI(fstest.MapFS{sdkEntry["python"]: {Data: []byte(source)}}, "python")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(lines, tc.want) {
+				t.Errorf("the lines are %q, want %q", lines, tc.want)
 			}
 		})
 	}
@@ -579,6 +608,70 @@ func TestRustAsyncTrait(t *testing.T) {
 	}
 }
 
+// TestRustConditionalAttributes reads an item with conditional attributes that
+// leave its API as it is.
+func TestRustConditionalAttributes(t *testing.T) {
+	const source = "#![cfg_attr(docsrs, feature(doc_cfg))]\n" +
+		"#[cfg_attr(all(unix, docsrs), doc = \"a, b\", doc(cfg(unix)), allow(dead_code),)]\npub struct A;\n"
+	lines, err := SDKAPI(fstest.MapFS{sdkEntry["rust"]: {Data: []byte(source)}}, "rust")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(lines, "A struct") {
+		t.Errorf("the lines are %q", lines)
+	}
+}
+
+// TestTypeScriptLocalExports refuses a changed declaration that a module
+// exports by a list of names.
+func TestTypeScriptLocalExports(t *testing.T) {
+	for _, tc := range []struct{ name, old, current string }{
+		{"function", "function a(x?: string): void {}\nexport { a as b };", "function a(x: string): void {}\nexport { a as b };"},
+		{"class", "class A { go(): void {} }\nexport { A };", "class A { }\nexport { A };"},
+		{"interface", "interface I { a?: string }\nexport { I };", "interface I { a: string }\nexport { I };"},
+		{"other declaration", "function a(): void {}\nfunction b(x: string): void {}\nexport { a as c };", "function a(): void {}\nfunction b(x: string): void {}\nexport { b as c };"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(source string) []string {
+				lines, err := SDKAPI(fstest.MapFS{sdkEntry["typescript"]: {Data: []byte(source + "\n")}}, "typescript")
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			if diff := CompareLines(read(tc.old), read(tc.current)); !diff.Incompatible() {
+				t.Errorf("the change is not refused:\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestTypeScriptImportedExports follows a name that a module imports and
+// exports to its declaration.
+func TestTypeScriptImportedExports(t *testing.T) {
+	const want = "c function void; c.1 required-parameter x: string"
+	for _, tc := range []struct{ name, source string }{
+		{"name", "import { c } from './b';\nexport { c };\n"},
+		{"renamed import", "import { c as d } from './b';\nexport { d as c };\n"},
+		{"type import", "import type { c } from './b';\nexport { c };\n"},
+		{"type in the list", "import { type c } from './b';\nexport { c };\n"},
+		{"export before the import", "export { c };\nimport { c } from './b';\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{
+				sdkEntry["typescript"]: {Data: []byte(tc.source)},
+				"src/b.ts":             {Data: []byte("export function c(x: string): void {}\n")},
+			}, "typescript")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(lines, "; "); got != want {
+				t.Errorf("the lines are %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // TestSDKUnreadable gives each reader forms that it must refuse, because a
 // public name could be in them.
 func TestSDKUnreadable(t *testing.T) {
@@ -605,12 +698,21 @@ func TestSDKUnreadable(t *testing.T) {
 		{"rust", "make_client!(A);\n", "unknown form"},
 		{"rust", "#[cfg(feature = \"x\")]\npub fn a() {}\n", "a condition"},
 		{"rust", "#[cfg_attr(x, async_trait(?Send))]\npub trait A {}\n", "a condition"},
+		{"rust", "#[cfg_attr(windows, non_exhaustive)]\npub enum A { B }\n", "a condition"},
+		{"rust", "#[cfg_attr(windows, doc = \"x\", derive(Clone))]\npub struct A;\n", "a condition"},
+		{"rust", "#[cfg_attr(all(unix, windows), cfg(test))]\npub struct A;\n", "a condition"},
+		{"rust", "#[cfg_attr(unix, cfg_attr(windows, non_exhaustive))]\npub struct A;\n", "a condition"},
+		{"rust", "pub enum A { #[cfg_attr(windows, non_exhaustive)] B { c: u8 } }\n", "a condition"},
 		{"rust", "mod a { pub struct B; }\npub use a::B;\n", "not public"},
 		{"rust", "pub mod a;\n", "src/a.rs"},
 		{"rust", "pub fn a() {\n", "has no end"},
 		{"typescript", "export default class A {}\n", "unknown form"},
 		{"typescript", "export * from 'package';\n", "from the package"},
 		{"typescript", "export { A } from './a';\n", "src/a.ts"},
+		{"typescript", "export { B };\n", "no module of the package declares it"},
+		{"typescript", "import { B } from 'b';\nexport { B };\n", "no module of the package declares it"},
+		{"typescript", "import * as B from './b';\nexport { B };\n", "no module of the package declares it"},
+		{"typescript", "import { B } from './b';\nexport { B };\n", "src/b.ts"},
 		{"typescript", "class B {}\nexport class A extends B {}\n", "base B, which is not exported"},
 		{"typescript", "export const a = 1\nexport const b = 2;\n", "without a semicolon"},
 		{"csharp", "#if NET\npublic class A { }\n#endif\n", "unknown directive"},
