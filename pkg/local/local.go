@@ -82,23 +82,98 @@ type Local struct {
 // the key the body is encrypted with, so a body must never be read with, or
 // left beside, the sidecar of another body. publishObject and removeObject hold
 // the write side while they change the two files, UpdateMetadata while it reads
-// the sidecar and writes it back. openObject and loadMetadata hold the read side.
+// the sidecar and writes it back. openObject holds the read side while it reads the
+// key ID, and loadMetadata holds it.
 //
 // The locks belong to the process and not to a Local, because several handles
 // can be open on one directory: Buckets.Bucket returns a new one for each call.
-// They do not order the calls of two processes. Keys that share a lock only wait
-// for each other. No lock is held across a caller-supplied io.Reader or an
+// The root of one handle can also be below the root of another, so a lock
+// belongs to the directory that holds the object and not to the key. The locks
+// do not order the calls of two processes. Keys that share a lock only wait for
+// each other. No lock is held across a caller-supplied io.Reader or an
 // encrypter, and no call holds two of them.
 var (
 	objectLocks    [1024]sync.RWMutex
 	objectLockSeed = maphash.MakeSeed()
 )
 
-// objectLock returns the lock of the object with the key. Letter case is set
-// aside, for a file system that does the same.
-func objectLock(key string) *sync.RWMutex {
-	sum := maphash.String(objectLockSeed, strings.ToLower(rootName(key)))
+// directoryID identifies a directory within the process, whatever path leads to
+// it, for as long as the directory exists. The types of the two values differ
+// between platforms. The zero value stands for a directory whose identity is not
+// known: objects with the same file name then share a lock.
+type directoryID struct{ volume, file any }
+
+// objectLock returns the lock of the object with the file name base in the
+// directory. Letter case is set aside, for a file system that does the same.
+func objectLock(dir directoryID, base string) *sync.RWMutex {
+	sum := maphash.Comparable(objectLockSeed, struct {
+		dir  directoryID
+		base string
+	}{dir, strings.ToLower(base)})
 	return &objectLocks[sum%uint64(len(objectLocks))]
+}
+
+// objectDir is the open directory of an object. While it is open, no other
+// directory gets its identity.
+type objectDir struct {
+	*os.Root
+	store *os.Root // the root that name is below
+	name  string
+	lock  *sync.RWMutex // of the object
+}
+
+// openObjectDir opens the directory of an object. The error is fs.ErrNotExist
+// when there is none, and then there is no object either.
+func openObjectDir(root *os.Root, key string) (*objectDir, error) {
+	name, base := filepath.Dir(rootName(key)), filepath.Base(rootName(key))
+	dir, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	id, err := identifyDirectory(dir)
+	if err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return &objectDir{Root: dir, store: root, name: name, lock: objectLock(id, base)}, nil
+}
+
+// errDirectoryReplaced reports that the path of an object leads to another
+// directory than the one whose lock the call holds.
+var errDirectoryReplaced = errors.New("the directory of the object was replaced during the call")
+
+// checked returns the result of a call that used the path of the object, or
+// errDirectoryReplaced when that path no longer leads to the directory. A delete
+// removes an empty directory, and a put makes a new one, which has other locks.
+func (d *objectDir) checked(result error) error {
+	opened, err := d.Stat(".")
+	if err != nil {
+		return err
+	}
+	named, err := d.store.Stat(d.name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err != nil || !os.SameFile(opened, named) {
+		return errDirectoryReplaced
+	}
+	return result
+}
+
+// retryReplaced calls use with the directory of the object, and again when use
+// returns errDirectoryReplaced. use takes the lock.
+func retryReplaced(root *os.Root, key string, use func(dir *objectDir) error) error {
+	for attempt := 1; ; attempt++ {
+		dir, err := openObjectDir(root, key)
+		if err != nil {
+			return err
+		}
+		err = use(dir)
+		_ = dir.Close()
+		if !errors.Is(err, errDirectoryReplaced) || attempt == pruneRetryAttempts {
+			return err
+		}
+	}
 }
 
 // fsRoot returns the store's root, opening it on first use for a Local built
@@ -476,15 +551,20 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 // readMetadata follows this rule, and settleObject brings an object that was
 // left between two steps to its normal form.
 func publishObject(key string, body, sidecar *stagedFile) error {
-	lock := objectLock(key)
-	lock.Lock()
-	defer lock.Unlock()
 	root, name := body.root, rootName(key)
+	// The staged files keep the directory from being removed.
+	dir, err := openObjectDir(root, key)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
 	if err := settleObject(root, key); err != nil {
 		return err
 	}
 	waitingBody, waitingSidecar := waitingNames(key)
-	err := body.publishAs(waitingBody)
+	err = body.publishAs(waitingBody)
 	if err == nil {
 		err = sidecar.publishAs(waitingSidecar)
 	}
@@ -717,21 +797,30 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	if err != nil {
 		return err
 	}
-	lock := objectLock(key)
-	lock.Lock()
-	defer lock.Unlock()
-	info, err := root.Stat(rootName(key))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
-		}
+	if metadata == nil {
+		metadata = &common.Metadata{}
+	}
+	err = retryReplaced(root, key, func(dir *objectDir) error {
+		return l.updateStored(dir, key, metadata)
+	})
+	if os.IsNotExist(err) {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	return err
+}
+
+// updateStored replaces the metadata of the stored object in the directory.
+func (l *Local) updateStored(dir *objectDir, key string, metadata *common.Metadata) error {
+	root := dir.store
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
+	info, statErr := root.Stat(rootName(key))
+	// An object that is there keeps its directory from being removed.
+	if err := dir.checked(statErr); err != nil {
 		return err
 	}
 
 	// Update size and last modified from file
-	if metadata == nil {
-		metadata = &common.Metadata{}
-	}
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
 	metadata.ETag = bodyETag(info)
@@ -762,22 +851,31 @@ func storedCustom(root *os.Root, key string) (map[string]string, error) {
 // sidecar records. The ID is empty when no encrypter is configured, and for an
 // object that records no key, which uses the default key.
 func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) {
-	lock := objectLock(key)
-	lock.RLock()
-	defer lock.RUnlock()
-	file, err := root.Open(rootName(key))
-	if err != nil {
-		return nil, "", err
-	}
 	if l.atRestEncrypterFactory == nil {
-		return file, "", nil
+		file, err := root.Open(rootName(key))
+		return file, "", err
 	}
-	custom, err := storedCustom(root, key)
-	if err != nil {
-		_ = file.Close()
-		return nil, "", fmt.Errorf("failed to read the at-rest key ID: %w", err)
-	}
-	return file, custom[atRestKeyIDEntry], nil
+	var file *os.File
+	var keyID string
+	err := retryReplaced(root, key, func(dir *objectDir) error {
+		dir.lock.RLock()
+		defer dir.lock.RUnlock()
+		opened, err := root.Open(rootName(key))
+		if err != nil {
+			return dir.checked(err)
+		}
+		custom, err := storedCustom(root, key)
+		if err != nil {
+			err = fmt.Errorf("failed to read the at-rest key ID: %w", err)
+		}
+		if err = dir.checked(err); err != nil {
+			_ = opened.Close()
+			return err
+		}
+		file, keyID = opened, custom[atRestKeyIDEntry]
+		return nil
+	})
+	return file, keyID, err
 }
 
 // keepAtRestEntries gives metadata the at-rest entries of the stored object in
@@ -861,29 +959,35 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 // removed, the object keeps the sidecar that names its key. A key that resolves
 // outside the root is refused here rather than unlinked.
 func removeObject(root *os.Root, key string) (int64, error) {
-	name := rootName(key)
-	lock := objectLock(key)
-	lock.Lock()
-	defer lock.Unlock()
+	dir, err := openObjectDir(root, key)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = dir.Close() }()
+	dir.lock.Lock()
+	defer dir.lock.Unlock()
 	var size int64
-	info, err := root.Stat(name)
+	info, err := root.Stat(rootName(key))
 	switch {
 	case err == nil:
 		size = info.Size()
 	case !errors.Is(err, fs.ErrNotExist):
 		return 0, err
 	}
+	// From here on the names are below the directory that the lock belongs to.
+	// Its path can lead to a new directory as soon as the body is gone.
+	name := filepath.Base(rootName(key))
 	// When this fails, one of the two sidecars still belongs to the body.
-	_ = settleObject(root, key)
-	err = root.Remove(name)
+	unsettled := settleObject(dir.Root, name)
+	err = dir.Remove(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return size, err
+		return size, errors.Join(err, unsettled)
 	}
 	// Without its body a sidecar counts for nothing, so one that cannot be
 	// removed does no harm: the next put replaces it.
-	waitingBody, waitingSidecar := waitingNames(key)
+	waitingBody, waitingSidecar := waitingNames(name)
 	for _, leftover := range []string{waitingSidecar, waitingBody, name + metadataSuffix} {
-		_ = root.Remove(leftover)
+		_ = dir.Remove(leftover)
 	}
 	return size, err
 }
@@ -1191,14 +1295,24 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 	if err != nil {
 		return nil, err
 	}
-	lock := objectLock(key)
-	lock.RLock()
-	defer lock.RUnlock()
-	// A delete that stopped after it removed the body leaves the sidecar.
-	if _, err := root.Stat(rootName(key)); errors.Is(err, fs.ErrNotExist) {
+	var metadata *common.Metadata
+	err = retryReplaced(root, key, func(dir *objectDir) error {
+		dir.lock.RLock()
+		defer dir.lock.RUnlock()
+		// A delete that stopped after it removed the body leaves the sidecar.
+		_, err := root.Stat(rootName(key))
+		if !errors.Is(err, fs.ErrNotExist) {
+			metadata, err = readMetadata(root, key)
+		}
+		return dir.checked(err)
+	})
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%w: %s", common.ErrMetadataNotFound, key)
 	}
-	return readMetadata(root, key)
+	if err != nil {
+		return nil, err
+	}
+	return metadata, nil
 }
 
 // readMetadata reads the metadata that belongs to the stored body: the waiting

@@ -1009,6 +1009,81 @@ func TestLocalAtRestKeyOfRacingWrites(t *testing.T) {
 	}
 }
 
+// TestLocalOverlappingRootsShareLock puts one object at the same time through
+// two handles that reach its file by different keys. The sidecar then names the
+// key of the body that is left.
+func TestLocalOverlappingRootsShareLock(t *testing.T) {
+	for name, tc := range map[string]struct{ bRoot, bKey string }{
+		"root in a subdirectory": {bRoot: "sub", bKey: "k"},
+		"symlinked directory":    {bRoot: ".", bKey: "link/k"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dir := newKeyedStorage(t)
+			if err := os.Mkdir(filepath.Join(dir, "sub"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if strings.HasPrefix(tc.bKey, "link/") {
+				if err := os.Symlink("sub", filepath.Join(dir, "link")); err != nil {
+					t.Skipf("no symlinks: %v", err)
+				}
+			}
+			a := openKeyed(t, dir, "a", "b")
+			b := openKeyed(t, filepath.Join(dir, tc.bRoot), "b", "a")
+			for range raceRounds {
+				atOnce(t, nil,
+					func() error { return a.Put("sub/k", strings.NewReader("body")) },
+					func() error { return b.Put(tc.bKey, strings.NewReader("body")) })
+				checkBody(t, a, "sub/k", "body")
+				checkBody(t, b, tc.bKey, "body")
+				checkFiles(t, filepath.Join(dir, "sub"), "k", "k"+metadataSuffix)
+				if t.Failed() {
+					return
+				}
+			}
+		})
+	}
+}
+
+// TestLocalReplacedDirectory removes and makes the directory of an object again
+// while a call holds the lock that belongs to the first one. The call then
+// starts again with the lock of the new directory.
+func TestLocalReplacedDirectory(t *testing.T) {
+	storage, dir := newKeyedStorage(t)
+	put := func(body string) {
+		t.Helper()
+		if err := storage.Put("d/k", strings.NewReader(body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("first")
+	root, err := storage.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []string
+	err = retryReplaced(root, "d/k", func(held *objectDir) error {
+		if len(seen) == 0 {
+			if err := storage.Delete("d/k"); err != nil {
+				t.Fatal(err)
+			}
+			checkFiles(t, dir)
+			put("second")
+		}
+		body, err := root.ReadFile("d/k")
+		seen = append(seen, string(body))
+		return held.checked(err)
+	})
+	if want := []string{"old:second", "old:second"}; err != nil || !slices.Equal(seen, want) {
+		t.Errorf("the call read %q, %v; want %q", seen, err, want)
+	}
+	if err := storage.Delete("d/k"); err != nil {
+		t.Fatal(err)
+	}
+	if err := retryReplaced(root, "d/k", func(*objectDir) error { return nil }); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the call without a directory returns %v, want ErrNotExist", err)
+	}
+}
+
 // TestLocalAtRestKeyOfRacingRead reads an object through one handle while the
 // other one replaces it with a body of another key.
 func TestLocalAtRestKeyOfRacingRead(t *testing.T) {

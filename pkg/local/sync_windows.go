@@ -1,0 +1,40 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build windows
+
+package local
+
+import (
+	"os"
+
+	"golang.org/x/sys/windows"
+)
+
+// identifyDirectory returns the identity of an open directory: the serial number
+// of its volume and its file index.
+func identifyDirectory(dir *os.Root) (directoryID, error) {
+	handle, err := dir.Open(".")
+	if err != nil {
+		return directoryID{}, err
+	}
+	defer func() { _ = handle.Close() }()
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(windows.Handle(handle.Fd()), &info); err != nil {
+		return directoryID{}, err
+	}
+	return directoryID{
+		volume: info.VolumeSerialNumber,
+		file:   uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow),
+	}, nil
+}
