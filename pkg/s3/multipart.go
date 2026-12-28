@@ -489,15 +489,15 @@ func (s *S3) abortTimeoutOrDefault() time.Duration {
 
 // abortFailed aborts the upload that failed with err, bounded by the abort
 // timeout, and returns err. A failed abort is added as text only, so the caller
-// finds the class of err and not that of the cleanup. Only an abort that ran into
-// its timeout is wrapped as well, as context.DeadlineExceeded.
+// finds the class of err and not that of the cleanup. This includes an abort that
+// ran into its timeout: the request itself did not.
 func (s *S3) abortFailed(ctx context.Context, bucket, key, id *string, err error) error {
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.abortTimeoutOrDefault())
 	defer cancel()
 	if _, aerr := s.svc.AbortMultipartUpload(actx, &s3.AbortMultipartUploadInput{
 		Bucket: bucket, Key: key, UploadId: id,
 	}); errors.Is(aerr, context.DeadlineExceeded) {
-		return fmt.Errorf("%w (cleanup: abort of the upload timed out: %w)", err, context.DeadlineExceeded)
+		return fmt.Errorf("%w (cleanup: abort of the upload timed out)", err)
 	} else if aerr != nil {
 		return fmt.Errorf("%w (cleanup: abort of the upload failed: %s)", err, uploadError(aerr, aws.ToString(id)).Error())
 	}
