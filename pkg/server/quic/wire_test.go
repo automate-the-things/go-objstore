@@ -21,6 +21,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,6 +37,12 @@ import (
 )
 
 var updateSurface = flag.Bool("update", false, "write the baseline of the QUIC requests instead of comparing with it")
+
+// The headers that tell a browser what a page may send.
+const (
+	allowMethods = "Access-Control-Allow-Methods"
+	allowHeaders = "Access-Control-Allow-Headers"
+)
 
 var errWireRequest = errors.New("a request needs a method, a path and string values")
 
@@ -79,6 +86,8 @@ var wireRequests = []wire.Request{
 	{Name: "trigger-replication-all", Reaches: []string{"sync"}, Document: `{"method":"POST","path":"/replication/trigger"}`},
 	{Name: "get-replication-status", Reaches: []string{"get_replication_status"}, Document: `{"method":"GET","path":"/replication/status/copy-reports"}`},
 	{Name: "health", Document: `{"method":"GET","path":"/health"}`},
+	{Name: "preflight", Document: `{"method":"OPTIONS","path":"/objects/reports/2026.txt",
+		"header":{"Origin":"https://app.example.com","Access-Control-Request-Method":"PATCH","Access-Control-Request-Headers":"authorization"}}`},
 
 	{Name: "refused-object", Document: `{"method":"GET","path":"/objects/missing"}`},
 	{Name: "refused-exists", Document: `{"method":"HEAD","path":"/exists/missing"}`},
@@ -138,11 +147,7 @@ func httpTransport(t *testing.T, handler http.Handler) wire.Transport {
 	t.Helper()
 	return wire.Transport{
 		Fields: []string{"query", "header", "body"},
-		Varies: []string{
-			"body.message", "text",
-			// Lists that grow with every new method or header.
-			"header.Access-Control-Allow-Headers", "header.Access-Control-Allow-Methods",
-		},
+		Varies: []string{"body.message", "text"},
 		Send: func(document map[string]any) (wire.Reply, error) {
 			r, err := httpRequest(t, document)
 			if err != nil {
@@ -165,7 +170,12 @@ func httpReply(response *http.Response) (wire.Reply, error) {
 	}
 	header := map[string]any{}
 	for name := range response.Header {
-		header[name] = response.Header.Get(name)
+		switch name {
+		case allowMethods, allowHeaders:
+			header[name] = allowed(name, response.Header.Values(name))
+		default:
+			header[name] = response.Header.Get(name)
+		}
 	}
 	refused := response.StatusCode >= http.StatusBadRequest
 	reply := map[string]any{"status": response.StatusCode, "header": header}
@@ -180,6 +190,21 @@ func httpReply(response *http.Response) (wire.Reply, error) {
 		reply["body"] = string(data)
 	}
 	return wire.Reply{Document: reply, Refused: refused}, nil
+}
+
+// allowed returns the methods or headers a CORS header names. Each one has its
+// own line in the baseline, so a new one or another order is compatible and a
+// removed one is not.
+func allowed(name string, values []string) []string {
+	tokens := strings.Split(strings.Join(values, ","), ",")
+	for i, token := range tokens {
+		tokens[i] = strings.TrimSpace(token)
+		if name == allowHeaders {
+			// The case of a header name has no meaning.
+			tokens[i] = http.CanonicalHeaderKey(tokens[i])
+		}
+	}
+	return tokens
 }
 
 func recordWire(t *testing.T, requests []wire.Request, wrap func(http.Handler) http.Handler) []string {
@@ -312,5 +337,51 @@ func renamedServer(t *testing.T, handler http.Handler, names *strings.Replacer) 
 		body := names.Replace(string(data))
 		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
 		handler.ServeHTTP(w, r)
+	})
+}
+
+// TestWireAllowedByCORS changes the methods and headers the server allows a
+// browser to send.
+func TestWireAllowedByCORS(t *testing.T) {
+	recorded := recordWire(t, wireRequests, unchanged)
+	for _, tt := range []struct {
+		name, header, value string
+		incompatible        bool
+	}{
+		{"method removed", allowMethods, "GET, PUT, DELETE, HEAD, POST, OPTIONS", true},
+		{"header removed", allowHeaders, "Content-Type, Content-Length", true},
+		{"method added in another order", allowMethods, "QUERY,OPTIONS,POST,PATCH,HEAD,DELETE,PUT,GET", false},
+		{"header added in another order", allowHeaders, "authorization, range, content-length, content-type", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			lines := recordWire(t, wireRequests, func(handler http.Handler) http.Handler {
+				return headerServer(t, handler, tt.header, tt.value)
+			})
+			if slices.Equal(recorded, lines) {
+				t.Errorf("%s: %s is not recorded", tt.header, tt.value)
+			}
+			if got := surface.CompareLines(recorded, lines).Incompatible(); got != tt.incompatible {
+				t.Errorf("%s: %s is incompatible: %t, want %t", tt.header, tt.value, got, tt.incompatible)
+			}
+		})
+	}
+}
+
+// headerServer stands in for a server that sends another value of a header.
+func headerServer(t *testing.T, handler http.Handler, name, value string) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, r)
+		maps.Copy(w.Header(), answer.Header())
+		w.Header().Set(name, value)
+		w.WriteHeader(answer.Code)
+		// A status such as 204 allows no body, not even an empty one.
+		if answer.Body.Len() == 0 {
+			return
+		}
+		if _, err := w.Write(answer.Body.Bytes()); err != nil {
+			t.Error(err)
+		}
 	})
 }
