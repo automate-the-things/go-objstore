@@ -35,7 +35,9 @@ import (
 //  2. the key's lock (Local.keyMu): the writers of a key in this Local. A key
 //     that hasOtherNames excludes the writers of all keys;
 //  3. the store lock (lockStore): shared to publish or delete an object,
-//     exclusive to judge an object and act on it;
+//     exclusive to judge an object and act on it. Its turn file comes right
+//     before it, and is held only by a caller that waits for the lock
+//     exclusively;
 //  4. the publication lock of the key (lockToPublish): the writers of a key in
 //     every process and every Local on the directory. A key that may be a second
 //     name for the files of another key takes all of them, in ascending order;
@@ -51,6 +53,11 @@ import (
 
 // storeLockRetry is the time between two attempts to take the store lock.
 const storeLockRetry = 2 * time.Millisecond
+
+// storeTurnName is the file in the store's root that is locked by the one
+// caller whose turn it is to get the store lock exclusively. While it is
+// locked no further caller tries to share the store lock.
+const storeTurnName = common.TempFilePrefix + "objstore-turn.lock"
 
 // archiveLockName is the file in the store's root that is locked by the one
 // archive under way in the store.
@@ -99,8 +106,44 @@ var (
 // age and delete it. The caller holds the key's lock already when it needs
 // both, and calls release when it is done. After storeLockWait the error is
 // errStoreLockBusy; see lockRootFile for the rest.
+//
+// Shared holders whose holds overlap never leave the lock free, so a caller
+// that wants it exclusively first locks the turn file, and keeps that until it
+// has the store lock. A caller that wants to share the lock waits until the
+// turn file is free, once, and does not keep it. So an exclusive caller waits
+// only for those that passed the turn file before it, and one that passed takes
+// part in every later release of the store lock, whoever has the turn by then.
 func (l *Local) lockStore(ctx context.Context, exclusive bool) (release func(), err error) {
-	return l.lockRootFile(ctx, common.StoreLockName, exclusive, errStoreLockBusy)
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(storeLockWait)
+	if exclusive {
+		releaseTurn, err := lockFileBelow(ctx, root, storeTurnName, true, deadline, errStoreLockBusy)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseTurn()
+	} else if err := awaitStoreTurn(ctx, root, deadline); err != nil {
+		return nil, err
+	}
+	return lockFileBelow(ctx, root, common.StoreLockName, exclusive, deadline, errStoreLockBusy)
+}
+
+// awaitStoreTurn waits until no caller holds the turn file below root. It has
+// the file locked for no longer than it takes to close it, so that many callers
+// at once still leave it free for the next exclusive one. A file that lost its
+// name meanwhile needs no second look: the turn only orders the callers, and
+// the store lock alone keeps them apart.
+func awaitStoreTurn(ctx context.Context, root *os.Root, deadline time.Time) error {
+	file, err := root.OpenFile(storeTurnName, os.O_RDWR|os.O_CREATE, 0600)
+	if err != nil {
+		return fmt.Errorf("opening the lock file %s: %w", storeTurnName, err)
+	}
+	err = waitFileLock(ctx, file, false, deadline, errStoreLockBusy)
+	_ = file.Close()
+	return err
 }
 
 // lockArchive takes the advisory lock that orders the archives of the store's
@@ -279,10 +322,10 @@ func allPublishLocks() []string {
 
 // removeStoreLock removes the files the store in dir, a directory below root,
 // keeps for itself, so the directory can be removed: the archive ID file, the
-// publication lock files, the archive lock and store lock files, and the lock
-// files of its policy files, whose names in dir are policyLocks. It holds the
-// exclusive lock of the archive, of the store and of the policy files, taken in
-// that order, and does not wait for them: a lock someone holds means the store
+// publication lock files, the archive lock, turn and store lock files, and the
+// lock files of its policy files, whose names in dir are policyLocks. It holds
+// the exclusive lock of the archive, of the turn, of the store and of the policy
+// files, taken in that order, and does not wait for them: a lock someone holds means the store
 // is in use, none of the files is removed, and the error wraps
 // common.ErrUnavailable. A store that waited for a removed file notices, and
 // locks the file that has the name by then. The publication locks have no
@@ -299,7 +342,7 @@ func removeStoreLock(root *os.Root, dir string, policyLocks []string) error {
 			release()
 		}
 	}()
-	for _, lockName := range append([]string{archiveLockName, common.StoreLockName}, policyLocks...) {
+	for _, lockName := range append([]string{archiveLockName, storeTurnName, common.StoreLockName}, policyLocks...) {
 		name := filepath.Join(dir, lockName)
 		release, err := lockToRemove(root, name)
 		if errors.Is(err, fs.ErrNotExist) {

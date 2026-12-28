@@ -90,6 +90,17 @@ func requireStoreLock(t *testing.T, l *Local, exclusive, want bool) {
 	}
 }
 
+// mustLockStoreTurn takes the turn file through l, as a caller that waits for
+// the store lock exclusively does.
+func mustLockStoreTurn(t *testing.T, l *Local) (release func()) {
+	t.Helper()
+	release, err := l.lockRootFile(t.Context(), storeTurnName, true, errStoreLockBusy)
+	if err != nil {
+		t.Fatalf("lockRootFile(%s) = %v", storeTurnName, err)
+	}
+	return release
+}
+
 func TestStoreLock_SharedAndExclusive(t *testing.T) {
 	stores := openStores(t, t.TempDir(), 2)
 	a, b := stores[0], stores[1]
@@ -145,6 +156,7 @@ func TestStoreLock_NameIsReserved(t *testing.T) {
 			t.Helper()
 			return mustLockStore(t, l, true)
 		}},
+		{storeTurnName, mustLockStoreTurn},
 		{archiveLockName, mustLockArchive},
 		{publishLockOf("logs/a"), func(t *testing.T, l *Local) func() {
 			t.Helper()
@@ -241,7 +253,7 @@ const newContentType = "text/new"
 
 // storeFiles returns the names of the files a store keeps in its root.
 func storeFiles() []string {
-	names := []string{common.StoreLockName, archiveLockName, archiveIDName}
+	names := []string{common.StoreLockName, storeTurnName, archiveLockName, archiveIDName}
 	for n := range uint32(publishLocks) {
 		names = append(names, publishLockName(n))
 	}
@@ -800,6 +812,165 @@ func TestStoreLock_PassFinishesBesideSteadyWriters(t *testing.T) {
 	if len(left) != 0 {
 		t.Errorf("%d of %d expired objects are left after one pass", len(left), expired)
 	}
+}
+
+// overlapHolds keeps the store lock shared without a gap: each holder releases
+// only after the next one, in another of stores, has the lock. A next one that
+// is kept waiting for a second does not keep the holder. It returns once the
+// first has the lock; stop ends the holds and returns how many there were.
+func overlapHolds(t *testing.T, stores []*Local) (stop func() (holds int)) {
+	t.Helper()
+	const patience = time.Second
+	type grant struct {
+		release func()
+		err     error
+	}
+	held := mustLockStore(t, stores[0], false)
+	done, ended := make(chan struct{}), make(chan struct{})
+	n := 1
+	go func() {
+		defer close(ended)
+		for {
+			select {
+			case <-done:
+				held()
+				return
+			default:
+			}
+			granted := make(chan grant, 1)
+			go func(l *Local) {
+				release, err := l.lockStore(context.WithoutCancel(t.Context()), false)
+				granted <- grant{release, err}
+			}(stores[n%len(stores)])
+			var next grant
+			select {
+			case next = <-granted:
+				held()
+			case <-time.After(patience):
+				held()
+				next = <-granted
+			}
+			if next.err != nil {
+				t.Errorf("shared holder %d = %v", n, next.err)
+				return
+			}
+			held = next.release
+			n++
+		}
+	}()
+	return func() int {
+		close(done)
+		<-ended
+		return n
+	}
+}
+
+// TestStoreLock_ExclusiveBesideOverlappingHolders: a caller that wants the lock
+// exclusively gets it, time after time, though shared holders in two stores
+// never leave it free by themselves.
+func TestStoreLock_ExclusiveBesideOverlappingHolders(t *testing.T) {
+	stores := openStores(t, t.TempDir(), 3)
+	stop := overlapHolds(t, stores[:2])
+	for i := range 3 {
+		release, err := stores[2].lockStore(t.Context(), true)
+		if err != nil {
+			t.Errorf("exclusive lock %d beside shared holders = %v", i, err)
+			break
+		}
+		release()
+	}
+	if holds := stop(); holds < 2 {
+		t.Errorf("%d shared holds, want some after the first", holds)
+	}
+}
+
+// TestStoreLock_SharedBesideRepeatedExclusive: callers in several stores that
+// take the lock exclusively again and again, as passes do, leave a writer its
+// turn each time.
+func TestStoreLock_SharedBesideRepeatedExclusive(t *testing.T) {
+	const passes, writes = 3, 25
+	stores := openStores(t, t.TempDir(), passes+1)
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	for _, l := range stores[:passes] {
+		wg.Go(func() {
+			for !stop.Load() {
+				release, err := l.lockStore(t.Context(), true)
+				if err != nil {
+					t.Errorf("exclusive lock beside others = %v", err)
+					return
+				}
+				time.Sleep(time.Millisecond)
+				release()
+			}
+		})
+	}
+	for i := range writes {
+		release, err := stores[passes].lockStore(t.Context(), false)
+		if err != nil {
+			t.Errorf("shared lock %d beside exclusive callers = %v", i, err)
+			break
+		}
+		release()
+	}
+	stop.Store(true)
+	wg.Wait()
+}
+
+// TestStoreLock_OneWaitForTurnAndLock: the wait for the turn and the wait for
+// the lock after it are one wait together.
+func TestStoreLock_OneWaitForTurnAndLock(t *testing.T) {
+	stores := openStores(t, t.TempDir(), 2)
+	setStoreLockWait(t, time.Second)
+	holder := mustLockStore(t, stores[0], false)
+	defer holder()
+	turn := mustLockStoreTurn(t, stores[0])
+	timer := time.AfterFunc(storeLockWait*3/5, turn)
+	defer timer.Stop()
+
+	start := time.Now()
+	_, err := stores[1].lockStore(t.Context(), true)
+	took := time.Since(start)
+	if !errors.Is(err, common.ErrUnavailable) {
+		t.Errorf("lockStore beside a holder = %v, want ErrUnavailable", err)
+	}
+	if took < storeLockWait || took >= storeLockWait*3/2 {
+		t.Errorf("lockStore waited %v, want one wait of %v", took, storeLockWait)
+	}
+}
+
+// TestStoreLock_TurnReleasedWhenWaiterIsKilled: a process that dies while it
+// waits for the exclusive lock does not keep the writers waiting.
+func TestStoreLock_TurnReleasedWhenWaiterIsKilled(t *testing.T) {
+	dir := t.TempDir()
+	l := openStores(t, dir, 1)[0]
+	holder := mustLockStore(t, l, false)
+	defer holder()
+
+	waiter := startHelper(t, "hold", "", dir, "")
+	root, err := l.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(signalTimeout); ; time.Sleep(storeLockRetry) {
+		release, err := lockToRemove(root, storeTurnName)
+		if errors.Is(err, common.ErrUnavailable) {
+			break // the other process has the turn
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
+		if time.Now().After(deadline) {
+			t.Fatal("the other process waits without the turn")
+		}
+	}
+	requireStoreLock(t, l, false, false)
+	if err := waiter.cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	<-waiter.done
+	requireStoreLock(t, l, false, true)
 }
 
 // TestDeleteIfUnmodified_SecondStorePutSurvives: a put through another store

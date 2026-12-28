@@ -83,7 +83,7 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	ownFiles := []string{common.StoreLockName, archiveLockName, archiveIDName, publishLockOf("a/b")}
+	ownFiles := []string{common.StoreLockName, storeTurnName, archiveLockName, archiveIDName, publishLockOf("a/b")}
 	requireOwnFiles := func(t *testing.T, bucket string) {
 		t.Helper()
 		for _, name := range ownFiles {
@@ -147,6 +147,7 @@ func TestBuckets_DeleteBucketRemovesStoreLockFile(t *testing.T) {
 			return mustLockStore(t, l, false)
 		},
 		"archiving": mustLockArchive,
+		"waiting":   mustLockStoreTurn,
 	} {
 		t.Run(bucket, func(t *testing.T) {
 			release := lock(t, usedBucket(t, bucket))
@@ -284,7 +285,10 @@ func TestPolicyLock_WaiterLocksTheNewFile(t *testing.T) {
 func TestStoreLock_WaiterLocksTheNewFile(t *testing.T) {
 	for name, lock := range map[string]func(*Local, context.Context) (release func(), err error){
 		common.StoreLockName: func(l *Local, ctx context.Context) (func(), error) { return l.lockStore(ctx, true) },
-		archiveLockName:      (*Local).lockArchive,
+		storeTurnName: func(l *Local, ctx context.Context) (func(), error) {
+			return l.lockRootFile(ctx, storeTurnName, true, errStoreLockBusy)
+		},
+		archiveLockName: (*Local).lockArchive,
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
