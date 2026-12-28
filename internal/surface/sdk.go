@@ -496,6 +496,11 @@ func (r *sdkReader) fail(what string) {
 	sdkFail(r.file, line, "unknown form of %s at %q", what, r.peek())
 }
 
+// refuse fails as fail does, and gives the whole text of r.
+func (r *sdkReader) refuse(what string) {
+	sdkFail(r.file, r.tokens[0].line, "unknown form of %s: %s", what, typeText(r.tokens))
+}
+
 func (r *sdkReader) accept(text string) bool {
 	if r.done() || r.tokens[0].quoted || r.peek() != text {
 		return false
@@ -1434,10 +1439,44 @@ func rubyParameters(file string, line int, symbol, text string) []string {
 
 // Rust.
 
+const (
+	rustManifest = "Cargo.toml"
+	rustEntry    = "src/lib.rs"
+)
+
+// rustGenerated is the body of a module that build.rs generates from the gRPC
+// contract. Any other file could declare what the baseline does not list.
+const rustGenerated = `include!("proto/objstore.v1.rs");`
+
+// checkRustEntry refuses a Cargo.toml that builds the library from another
+// file than src/lib.rs. Without a path, Cargo takes that file.
+func checkRustEntry(fsys fs.FS) {
+	if _, err := fs.Stat(fsys, rustManifest); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	table := ""
+	for i, line := range strings.Split(sdkRead(fsys, rustManifest), "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		line = strings.NewReplacer(" ", "", "\t", "", "\r", "", `"`, "", "'", "").Replace(line)
+		if strings.HasPrefix(line, "[") {
+			table = strings.Trim(line, "[]")
+			continue
+		}
+		key, value, _ := strings.Cut(line, "=")
+		if table != "" {
+			key = table + "." + key
+		}
+		if key == "lib" || key == "lib.path" && value != rustEntry {
+			sdkFail(rustManifest, i+1, "the library is not built from %s: %s", rustEntry, line)
+		}
+	}
+}
+
 // rustAPI lists the public modules of the crate, from src/lib.rs on.
 func rustAPI(fsys fs.FS) []string {
+	checkRustEntry(fsys)
 	c := &rustCrate{fsys: fsys, types: map[string][]string{}}
-	c.items(newReader(fsys, "src/lib.rs", rust), "")
+	c.items(newReader(fsys, rustEntry, rust), "")
 	// An impl block can be in another module than its type.
 	for _, m := range c.members {
 		switch symbols := c.types[m.owner]; {
@@ -1475,6 +1514,9 @@ type rustAttributes struct {
 	// asyncTrait holds the attribute async_trait as it is written. It decides
 	// whether the futures of the trait are Send.
 	asyncTrait string
+	// path is at the attribute #[path], which gives a module another file. It
+	// is nil without one.
+	path *sdkReader
 }
 
 // rustInert holds the attributes that a condition can add, because they change
@@ -1498,6 +1540,13 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			continue
 		}
 		switch in.peek() {
+		case "r": // r#path is another way to write path
+			in.refuse("an attribute")
+		case "path":
+			if inner { // for the modules in this one
+				in.refuse("a module file")
+			}
+			a.path = in
 		case "cfg_attr":
 			in.next()
 			for i, conditional := range in.split(in.group("a condition"), ",") {
@@ -1560,6 +1609,9 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 			c.simple(r, prefix, item, public)
 		case "mod":
 			r.next()
+			if a.path != nil && !a.test {
+				a.path.refuse("a module file")
+			}
 			c.module(r, prefix, public, a.test)
 		case keywordStruct, keywordEnum, "trait":
 			r.next()
@@ -1655,7 +1707,10 @@ func (c *rustCrate) module(r *sdkReader, prefix string, public, test bool) {
 	in := r.inside(r.group("a module"))
 	switch {
 	case !public:
-	case in.peek() == "include": // generated from the gRPC contract
+	case in.peek() == "include":
+		if typeText(in.tokens) != rustGenerated {
+			in.refuse("a generated module")
+		}
 		c.add(symbol, "generated-module", "")
 	default:
 		c.add(symbol, "module", "")
