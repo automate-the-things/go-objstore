@@ -163,6 +163,24 @@ func TestGCS_GetMetadata(t *testing.T) {
 	}
 }
 
+// TestGCS_GetMetadata_ReadError checks that a metadata read that the store
+// refuses is an error and not an object without metadata.
+func TestGCS_GetMetadata_ReadError(t *testing.T) {
+	objs := map[string]*fakeObj{"key": {data: []byte("x"), attrsErr: true}}
+	g := &GCS{client: fakeClient{b: fakeBucket{objs: objs}}, bucket: "test-bucket"}
+
+	metadata, err := g.GetMetadata(context.Background(), "key")
+	if !errors.Is(err, errAttrsError) {
+		t.Fatalf("expected the error of the read, got %v", err)
+	}
+	if errors.Is(err, common.ErrKeyNotFound) {
+		t.Fatalf("a refused read must not count as a missing key, got %v", err)
+	}
+	if metadata != nil {
+		t.Fatalf("expected no metadata, got %+v", metadata)
+	}
+}
+
 // TestGCS_UpdateMetadata tests that metadata updates are applied via
 // ObjectAttrsToUpdate with replace semantics.
 func TestGCS_UpdateMetadata(t *testing.T) {
