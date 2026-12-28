@@ -395,6 +395,34 @@ func TestPythonTypes(t *testing.T) {
 	}
 }
 
+// TestPythonFieldDefaults records a model field as required unless its Field
+// call holds a default.
+func TestPythonFieldDefaults(t *testing.T) {
+	const optional, required = "a.A.x field int", "a.A.x required-field int"
+	for _, tc := range []struct{ arguments, want string }{
+		{"default=..., description='y'", required},
+		{"description='y', default=...", required},
+		{"default=Ellipsis", required},
+		{"Ellipsis", required},
+		{"...", required},
+		{"default=1", optional},
+		{"default=None", optional},
+		{"default_factory=int", optional},
+		{"1", optional},
+	} {
+		t.Run(tc.arguments, func(t *testing.T) {
+			source := "class A:\n    x: int = Field(" + tc.arguments + ")\n"
+			lines, err := SDKAPI(fstest.MapFS{sdkEntry["python"]: {Data: []byte(source)}}, "python")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(lines, tc.want) {
+				t.Errorf("the lines are %q, want %q", lines, tc.want)
+			}
+		})
+	}
+}
+
 // TestRubyLoaded lists only the classes in the files that the gem loads.
 func TestRubyLoaded(t *testing.T) {
 	const class = "\nclass %s\nend\n"

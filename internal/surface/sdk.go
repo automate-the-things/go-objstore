@@ -1111,8 +1111,12 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 			switch {
 			case keyword && strings.HasSuffix(argument.peek(), "alias"):
 				argument.fail("a field")
-			case keyword && strings.HasPrefix(argument.peek(), "default"), i == 0 && !keyword:
-				required = argument.peek() == "..."
+			case keyword && argument.peek() == "default_factory":
+				required = false
+			case keyword && argument.peek() == "default":
+				required = pythonNoDefault(argument.tokens[2:])
+			case i == 0 && !keyword:
+				required = pythonNoDefault(argument.tokens)
 			}
 		}
 	}
@@ -1125,6 +1129,12 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	default:
 		p.add("%s%s constant", prefix, name)
 	}
+}
+
+// pythonNoDefault reports whether the value in place of the default of a model
+// field says that the field has none.
+func pythonNoDefault(value []sdkToken) bool {
+	return slices.Contains([]string{"...", "Ellipsis"}, typeText(value))
 }
 
 // Ruby.
