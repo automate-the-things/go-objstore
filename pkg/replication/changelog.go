@@ -76,10 +76,10 @@ type ChangeLog interface {
 // Any number of change logs can be open on the same path. Each operation holds
 // a lock from its first look at the file to its last write, so no operation
 // undoes what another one has stored. The lock covers all change logs in this
-// process. On Unix systems with flock and on Windows it also covers other
-// processes, by a lock on the file <log>.lock, which stays in place. On other
-// platforms, and on a file system that has no file locks, other processes are
-// not covered: only one process may then use the log.
+// process, and other processes by a lock on the file <log>.lock, which stays in
+// place. On a platform or a file system without file locks NewJSONLChangeLog
+// returns an error. NewSingleProcessJSONLChangeLog opens the log there, for a
+// log that only one process uses.
 type JSONLChangeLog struct {
 	file     *os.File
 	filePath string
@@ -91,17 +91,35 @@ type JSONLChangeLog struct {
 	// a file that is open, or rename another one over it, no matter which
 	// change log or process has it open.
 	closeIdle bool
+
+	// singleProcess says that no other process uses the log, so the log also
+	// works where the file lock cannot be taken.
+	singleProcess bool
 }
 
 // NewJSONLChangeLog creates a new JSONL-based change log.
 // maxSize is the maximum file size before rotation is triggered.
 // A relative path is resolved once, here: the change log and the files beside it
 // stay where they are when the process changes its working directory.
+// Where the lock against other processes cannot be taken, the error says so. It
+// is errors.ErrUnsupported when the platform or the file system has no file locks.
 func NewJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) {
 	return newJSONLChangeLog(filePath, maxSize, runtime.GOOS == "windows")
 }
 
+// NewSingleProcessJSONLChangeLog is NewJSONLChangeLog for a log that no other
+// process uses. The caller has to make sure of that. The log also works where
+// the lock against other processes cannot be taken. Any number of change logs
+// in this process can still be open on the same path.
+func NewSingleProcessJSONLChangeLog(filePath string, maxSize int64) (*JSONLChangeLog, error) {
+	return openJSONLChangeLog(filePath, maxSize, runtime.GOOS == "windows", true)
+}
+
 func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLChangeLog, error) {
+	return openJSONLChangeLog(filePath, maxSize, closeIdle, false)
+}
+
+func openJSONLChangeLog(filePath string, maxSize int64, closeIdle, singleProcess bool) (*JSONLChangeLog, error) {
 	abs, err := absolutePath(filePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve change log file: %w", err)
@@ -116,7 +134,7 @@ func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLCh
 		if target, err := filepath.EvalSymlinks(filePath); err == nil {
 			lockPath = target
 		}
-		unlock, err := lockChangeLog(lockPath)
+		unlock, err := lockChangeLog(lockPath, singleProcess)
 		if err != nil {
 			return nil, fmt.Errorf("failed to lock change log: %w", err)
 		}
@@ -140,14 +158,22 @@ func newJSONLChangeLog(filePath string, maxSize int64, closeIdle bool) (*JSONLCh
 	}
 
 	cl := &JSONLChangeLog{
-		file:      file,
-		filePath:  filePath,
-		maxSize:   maxSize,
-		closeIdle: closeIdle,
+		file:          file,
+		filePath:      filePath,
+		maxSize:       maxSize,
+		closeIdle:     closeIdle,
+		singleProcess: singleProcess,
 	}
 	if closeIdle {
 		cl.closeFile()
+		return cl, nil
 	}
+	// A log that cannot be locked is refused here and not at the first change.
+	unlock, err := cl.lockLog()
+	if err != nil {
+		return nil, errors.Join(err, cl.Close())
+	}
+	unlock()
 	return cl, nil
 }
 
@@ -191,7 +217,7 @@ func (cl *JSONLChangeLog) lockLog() (unlock func(), err error) {
 			return nil, err
 		}
 	}
-	unlockPath, err := lockChangeLog(cl.filePath)
+	unlockPath, err := lockChangeLog(cl.filePath, cl.singleProcess)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lock change log: %w", err)
 	}

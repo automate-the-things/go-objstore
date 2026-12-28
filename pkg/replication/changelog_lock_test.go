@@ -159,9 +159,68 @@ func TestLockRegistryForgets(t *testing.T) {
 
 	blocked := filepath.Join(dir, "log-blocked")
 	require.NoError(t, os.Mkdir(blocked+".lock", 0o700))
-	_, err := lockChangeLog(blocked)
+	_, err := lockChangeLog(blocked, false)
 	require.Error(t, err)
 	assert.Zero(t, registeredLocks(t, dir))
+}
+
+// setLockFile replaces the lock on the lock file during the test.
+func setLockFile(t *testing.T, lock func(*os.File) error) {
+	t.Helper()
+	previous := lockLogFile
+	t.Cleanup(func() { lockLogFile = previous })
+	lockLogFile = lock
+}
+
+// Where the lock against other processes cannot be taken, a change log is
+// refused, unless the caller says that there is no other process.
+func TestNoFileLocks(t *testing.T) {
+	for name, failure := range map[string]error{
+		"no file locks": errors.ErrUnsupported,
+		"lock refused":  errors.New("no locks available"),
+	} {
+		for _, closeIdle := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, closeIdle=%t", name, closeIdle), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "changes.jsonl")
+				before, err := newJSONLChangeLog(path, 1<<20, closeIdle)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = before.Close() })
+				setLockFile(t, func(*os.File) error { return failure })
+
+				_, err = newJSONLChangeLog(path, 1<<20, closeIdle)
+				require.ErrorIs(t, err, failure)
+				require.ErrorIs(t, before.RecordChange(ChangeEvent{Key: "a", Operation: "put"}), failure)
+				_, err = before.GetUnprocessed("p")
+				require.ErrorIs(t, err, failure)
+				assertContent(t, path, "")
+
+				single, err := openJSONLChangeLog(path, 1<<20, closeIdle, true)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = single.Close() })
+				require.NoError(t, single.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
+				require.NoError(t, single.MarkProcessed("a", "p"))
+				assert.Empty(t, unprocessedKeys(t, single))
+				assert.Zero(t, registeredLocks(t, filepath.Dir(path)))
+			})
+		}
+	}
+}
+
+// Change logs for a single process still take turns inside it.
+func TestSingleProcessHandles(t *testing.T) {
+	setLockFile(t, func(*os.File) error { return errors.ErrUnsupported })
+	path := filepath.Join(t.TempDir(), "changes.jsonl")
+	names := []string{"one", "two", "three"}
+	var writers sync.WaitGroup
+	for _, name := range names {
+		cl, err := NewSingleProcessJSONLChangeLog(path, 1<<20)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = cl.Close() })
+		writers.Go(func() { assert.NoError(t, writeAll(cl, name)) })
+	}
+	writers.Wait()
+	setLockFile(t, lockFile)
+	assert.ElementsMatch(t, keysOfWriters(names...), storedKeys(t, path))
 }
 
 // A waiter keeps the entry when the holder leaves, so somebody who comes later
