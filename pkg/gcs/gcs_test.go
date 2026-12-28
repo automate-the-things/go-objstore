@@ -18,6 +18,7 @@ package gcs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -34,8 +35,10 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
+	raw "google.golang.org/api/storage/v1"
 )
 
 // Test error variables
@@ -325,18 +328,16 @@ func TestGCS_RemovePolicy_KeepsPolicyOfFirstPrefix(t *testing.T) {
 // returned as it is.
 func TestGCS_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
 	oldDelete := gcsDeleteFn
-	oldAttrs := gcsGetBucketAttrsFn
-	t.Cleanup(func() { gcsDeleteFn, gcsGetBucketAttrsFn = oldDelete, oldAttrs })
-	gcsGetBucketAttrsFn = func(context.Context, *storage.BucketHandle) (*storage.BucketAttrs, error) {
-		return &storage.BucketAttrs{}, nil
-	}
+	t.Cleanup(func() { gcsDeleteFn = oldDelete })
+	missing := fmt.Errorf("%w: %w", storage.ErrObjectNotExist,
+		&googleapi.Error{Code: http.StatusNotFound, Message: "No such object: b/logs/missing"})
 	g := &GCS{client: clientWrapper{&storage.Client{}}, bucket: "b"}
 	for name, remove := range map[string]func(string) error{
 		"Delete":            g.Delete,
 		"DeleteWithContext": func(key string) error { return g.DeleteWithContext(t.Context(), key) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			gcsDeleteFn = func(*storage.ObjectHandle, context.Context) error { return storage.ErrObjectNotExist }
+			gcsDeleteFn = func(*storage.ObjectHandle, context.Context) error { return missing }
 			err := remove("logs/missing")
 			assertGCSKeyNotFound(t, err)
 			if !strings.Contains(err.Error(), "logs/missing") {
@@ -359,19 +360,23 @@ func TestGCS_Delete_MissingBucketIsNotErrKeyNotFound(t *testing.T) {
 	const noBucket = "The specified bucket does not exist."
 	for _, tc := range []struct {
 		name, key, message string
-		// bucket is the status of a lookup of the bucket, or 0 when the message
-		// is enough and no lookup is expected.
-		bucket int
+		// lookup is the status of a listing of the bucket, or 0 when the message
+		// is enough and no listing is expected.
+		lookup int
+		listed []string // the names in the listing
 		// want is nil when the error is neither of the two.
 		want error
 	}{
-		{"missing bucket", "logs/a", noBucket, 0, common.ErrBucketNotFound},
-		{"missing object", "logs/a", "No such object: b/logs/a", 0, common.ErrKeyNotFound},
-		{"missing object named like the message", noBucket, "No such object: b/" + noBucket, 0, common.ErrKeyNotFound},
-		{"unknown message and the bucket exists", "logs/a", "Not Found", http.StatusOK, common.ErrKeyNotFound},
-		{"unknown message and no bucket", "logs/a", "Not Found", http.StatusNotFound, common.ErrBucketNotFound},
-		{"unknown message and the bucket cannot be read", "logs/a", "Not Found", http.StatusForbidden, nil},
-		{"message about another object", "logs/a", "No such object: b/logs", http.StatusForbidden, nil},
+		{"missing bucket", "logs/a", noBucket, 0, nil, common.ErrBucketNotFound},
+		{"missing object", "logs/a", "No such object: b/logs/a", 0, nil, common.ErrKeyNotFound},
+		{"missing object named like the message", noBucket, "No such object: b/" + noBucket, 0, nil, common.ErrKeyNotFound},
+		{"unknown message and the object is not listed", "logs/a", "Not Found", http.StatusOK, nil, common.ErrKeyNotFound},
+		{"unknown message and a longer name is listed", "logs/a", "Not Found", http.StatusOK, []string{"logs/a/b"}, common.ErrKeyNotFound},
+		{"unknown message and the object is listed", "logs/a", "Not Found", http.StatusOK, []string{"logs/a", "logs/a/b"}, nil},
+		{"unknown message and no bucket", "logs/a", "Not Found", http.StatusNotFound, nil, common.ErrBucketNotFound},
+		{"unknown message and the bucket cannot be listed", "logs/a", "Not Found", http.StatusForbidden, nil, nil},
+		{"message about another object", "logs/a", "No such object: b/logs", http.StatusForbidden, nil, nil},
+		{"message about another object and the object is listed", "logs/a", "No such object: b/logs", http.StatusOK, []string{"logs/a"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var methods []string
@@ -379,12 +384,19 @@ func TestGCS_Delete_MissingBucketIsNotErrKeyNotFound(t *testing.T) {
 				methods = append(methods, r.Method)
 				status := http.StatusNotFound
 				if r.Method == http.MethodGet {
-					status = tc.bucket
+					status = tc.lookup
+					if prefix := r.URL.Query().Get("prefix"); prefix != tc.key {
+						t.Errorf("the listing has the prefix %q, want %q", prefix, tc.key)
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(status)
 				if status == http.StatusOK {
-					_, _ = io.WriteString(w, `{"kind":"storage#bucket","name":"b"}`)
+					listing := raw.Objects{Kind: "storage#objects"}
+					for _, name := range tc.listed {
+						listing.Items = append(listing.Items, &raw.Object{Name: name})
+					}
+					_ = json.NewEncoder(w).Encode(&listing)
 					return
 				}
 				_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":%q,"errors":[{"message":%[2]q,"domain":"global","reason":"notFound"}]}}`, status, tc.message)
@@ -400,13 +412,16 @@ func TestGCS_Delete_MissingBucketIsNotErrKeyNotFound(t *testing.T) {
 			if err == nil {
 				t.Fatal("the delete reports no error")
 			}
+			if !errors.Is(err, storage.ErrObjectNotExist) {
+				t.Errorf("error = %v, which does not wrap the one of the delete", err)
+			}
 			for _, sentinel := range []error{common.ErrKeyNotFound, common.ErrBucketNotFound} {
 				if is := errors.Is(err, sentinel); is != errors.Is(tc.want, sentinel) {
 					t.Errorf("error = %v; is %v: %t", err, sentinel, is)
 				}
 			}
 			want := []string{http.MethodDelete}
-			if tc.bucket != 0 {
+			if tc.lookup != 0 {
 				want = append(want, http.MethodGet)
 			}
 			if !slices.Equal(methods, want) {
