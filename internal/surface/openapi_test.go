@@ -104,6 +104,20 @@ paths:
         - {name: q, in: query, schema: {enum: [1, 2]}}
         - {name: r, in: query, schema: {enum: ['', a]}}
 `
+	const headers = `
+paths:
+  /a:
+    get:
+      responses:
+        200:
+          headers:
+            X-Always: {required: true, schema: {type: string}}
+            X-Name: {required: true, schema: {$ref: '#/components/schemas/Name'}}
+            X-Maybe: {required: false, schema: {type: string}}
+components:
+  schemas:
+    Name: {type: string}
+`
 	const keyScheme = `
 components: {securitySchemes: {Key: {type: apiKey, in: header, name: X-Key}}}
 `
@@ -176,6 +190,10 @@ components:
 		{"other items of a header", values, "items: {type: integer}", "items: {type: string}", true},
 		{"other values of a header", values, "additionalProperties: {type: string}", "additionalProperties: {type: integer}", true},
 		{"other type of a header property", values, "c: {type: boolean}", "c: {type: string}", true},
+		{"header made optional", headers, "required: true", "required: false", true},
+		{"header optional by default", headers, "required: true, ", "", true},
+		{"component header made optional", headers, "required: true, schema: {$ref", "schema: {$ref", true},
+		{"header always there", headers, "required: false", "required: true", false},
 		{"header property always there", values, "{type: object, properties: {c:", "{type: object, required: [c], properties: {c:", false},
 		{"removed response", operations, "        200:", "        201:", true},
 		{"credentials for every operation", operations, "\npaths:", keyed + "\npaths:", true},
@@ -373,6 +391,8 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      security: [{Key: []}]\n" + schemes + "{type: http, scheme: basic, x-realm: a}}}\n", `"x-realm"`},
 		{op + "      parameters: [{$ref: x}]\n", `"$ref"`},
 		{op + "      responses: {200: {content: {a/b: {schema: {allOf: []}}}}}\n", `"allOf"`},
+		{op + "      responses: {200: {content: {a/b: {encoding: {a: {contentType: text/plain}}}}}}\n", `"encoding"`},
+		{op + "      responses: {200: {headers: {X-A: {required: often}}}}\n", ".header:X-A"},
 		{op + "      responses: {200: {content: {a/b: {schema: {$ref: '#/x'}}}}}\n", "refers to"},
 		{op + "      parameters: [{name: q, in: query, schema: {$ref: '#/x'}}]\n", "refers to"},
 		{op + "      parameters: [{name: q, in: query, schema: {type: number, default: .inf}}]\n", "default that is not JSON"},
