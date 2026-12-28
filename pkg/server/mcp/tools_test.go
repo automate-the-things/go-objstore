@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -1095,5 +1096,20 @@ func TestToolExecutor_ExecuteHealth(t *testing.T) {
 
 	if version, ok := resultMap["version"]; !ok || version == "" {
 		t.Error("expected version to be present")
+	}
+}
+
+// TestDirectoryIsNotFound checks that the metadata tool answers a key that
+// names only the directory of nested keys as absent.
+func TestDirectoryIsNotFound(t *testing.T) {
+	storage := storageWithoutMetadata(t)
+	if err := storage.Put("photos/a.jpg", strings.NewReader("data")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	executor := createTestToolExecutor(t, storage)
+
+	_, err := executor.executeGetMetadata(context.Background(), map[string]any{"key": "photos"})
+	if !errors.Is(err, common.ErrMetadataNotFound) {
+		t.Errorf("metadata of a directory: error %v, want %v", err, common.ErrMetadataNotFound)
 	}
 }
