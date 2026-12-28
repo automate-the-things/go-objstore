@@ -29,7 +29,8 @@ var (
 	// store holds no pack, or a chunk with several copies of which none could be
 	// read and opened. The error's Object names the packs. The failure can be a
 	// passing one, so prune replaces and removes nothing. It marks the missing
-	// packs, except in a dry run.
+	// packs, except in a dry run. When that fails, the error Run returns also
+	// matches the failure of the mark.
 	ErrNoGoodCopy = errors.New("prune: no copy of a chunk opens")
 	// ErrRepository reports a storage or key failure.
 	ErrRepository = errors.New("prune: repository failure")
