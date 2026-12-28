@@ -442,7 +442,7 @@ func (lfs *localFileSystem) openFile(name string, flag int, perm os.FileMode) (*
 	var file *os.File
 	for attempt := 1; ; attempt++ {
 		release := holdDirs(lfs.pruneMu)
-		if err := mkdirAllPruneSafe(lfs.root, filepath.Dir(name)); err != nil {
+		if err := lfs.makePolicyFileDir(filepath.Dir(name)); err != nil {
 			release()
 			return nil, err
 		}

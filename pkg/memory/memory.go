@@ -253,8 +253,9 @@ func (m *Memory) DeleteWithContext(ctx context.Context, key string) error {
 }
 
 // DeleteIfUnmodified deletes key only if its LastModified still equals
-// lastModified, checked and deleted under the same lock. It implements
-// common.ConditionalDeleter.
+// lastModified, checked and deleted under the same lock. When a lifecycle pass
+// calls it, the object goes only while the policy the pass acts for is held; see
+// whileAuthorized. It implements common.ConditionalDeleter.
 func (m *Memory) DeleteIfUnmodified(ctx context.Context, key string, lastModified time.Time) error {
 	if err := m.validateKey(key); err != nil {
 		return err
@@ -262,7 +263,12 @@ func (m *Memory) DeleteIfUnmodified(ctx context.Context, key string, lastModifie
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	return m.whileAuthorized(ctx, func() error { return m.deleteRevision(ctx, key, lastModified) })
+}
 
+// deleteRevision deletes key if it still is the revision last modified at
+// lastModified.
+func (m *Memory) deleteRevision(ctx context.Context, key string, lastModified time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

@@ -30,8 +30,6 @@ import (
 // policy files with a custom name.
 const policyDir = common.TempFilePrefix + policyname.Dir
 
-// policyAliasError refuses a key that a link in the store leads to a policy
-// file.
 // belowPolicyFile reports whether key lies below the name of one of the policy
 // files. common.ValidateKey accepts such a key, and a store without files takes
 // it. Here it would make a directory where the policy file belongs.
@@ -41,6 +39,8 @@ func belowPolicyFile(key string) bool {
 		(common.SameKey(segments[0], common.LifecyclePolicyFile) || common.SameKey(segments[0], common.ReplicationPolicyFile))
 }
 
+// policyAliasError refuses a key that a link in the store leads to a policy
+// file.
 func policyAliasError(key string) error {
 	return &common.ValidationError{
 		Field:   fieldKey,
@@ -143,8 +143,12 @@ func (l *Local) isPolicyPlace(root *os.Root, dirs []fs.FileInfo, info fs.FileInf
 
 // policyDirs returns policyDir and every directory below it, also one that a
 // link in it names. The policy file of a store with other settings can be in any
-// of them, so no object belongs there. The store's root is never one of them:
-// where a link leads back to it, isPolicyPlace knows the policy file by name.
+// of them, so no object belongs there.
+//
+// It is an error when a link leads one of them back to the store's root. A
+// policy file would then have the name of an object, and only a store with the
+// same settings could tell the two apart. Until the link is gone, every call on
+// an object or on the policies fails.
 func policyDirs(root *os.Root) ([]fs.FileInfo, error) {
 	top, unreachable := root.Stat(policyDir)
 	if unreachable != nil {
@@ -157,7 +161,11 @@ func policyDirs(root *os.Root) ([]fs.FileInfo, error) {
 	var dirs []fs.FileInfo
 	var add func(name string, info fs.FileInfo) error
 	add = func(name string, info fs.FileInfo) error {
-		if !info.IsDir() || os.SameFile(info, self) || containsDir(dirs, info) {
+		if os.SameFile(info, self) {
+			return fmt.Errorf("%w: the directory %q for lifecycle policy files leads back to the root of the store: remove the link",
+				common.ErrInvalidArgument, name)
+		}
+		if !info.IsDir() || containsDir(dirs, info) {
 			return nil
 		}
 		dirs = append(dirs, info)
@@ -187,6 +195,16 @@ func policyDirs(root *os.Root) ([]fs.FileInfo, error) {
 		return nil, err
 	}
 	return dirs, nil
+}
+
+// makePolicyFileDir makes the directory dir of a policy file, after it checked
+// that no policy directory leads back to the store's root. Every open of a
+// policy file or of its lock file asks it, so a link that comes later counts too.
+func (lfs *localFileSystem) makePolicyFileDir(dir string) error {
+	if _, err := policyDirs(lfs.root); err != nil {
+		return err
+	}
+	return mkdirAllPruneSafe(lfs.root, dir)
 }
 
 // containsDir reports whether info is one of dirs.

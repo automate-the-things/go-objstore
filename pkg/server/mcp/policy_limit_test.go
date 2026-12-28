@@ -72,6 +72,57 @@ func TestPolicyTools_ArgumentsLimit(t *testing.T) {
 	}
 }
 
+// TestPolicyTools_RepeatedArguments: a policy call with more than one arguments
+// entry is refused and changes nothing. The entries are merged, so each could
+// pass the checks that the merged arguments do not.
+func TestPolicyTools_RepeatedArguments(t *testing.T) {
+	const add = `"id":"new","prefix":"a/","retention_seconds":3600,"action":"delete"`
+	half := strings.Repeat("x", policyArgumentsLimit/2+1)
+	for _, tc := range []struct{ name, tool, arguments string }{
+		{"over the limit together", toolAddPolicy, `{"note":"` + half + `"},"arguments":{` + add + `,"more":"` + half + `"}`},
+		{"one bucket in each", toolAddPolicy, `{"bucket":""},"arguments":{` + add + `,"bucket":""}`},
+		{"other case of the name", toolAddPolicy, `{"id":"other"},"Arguments":{` + add + `}`},
+		{"null first", toolAddPolicy, `null,"arguments":{` + add + `}`},
+		{"null last", toolGetPolicies, `{"limit":1},"arguments":null`},
+		{"null twice", toolApplyPolicies, `null,"arguments":null`},
+		{"null in between", toolRemovePolicy, `{"id":"other"},"arguments":null,"arguments":{"id":"p"}`},
+		{"empty objects", toolApplyPolicies, `{},"arguments":{}`},
+		{"bucket in the first", toolApplyPolicies, `{"bucket":"photos"},"arguments":{}`},
+		{"bucket in the last", toolApplyPolicies, `{},"arguments":{"bucket":"photos"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			storage := memory.New()
+			if err := storage.AddPolicy(common.LifecyclePolicy{ID: "p", Prefix: "b/", Retention: time.Hour, Action: "delete"}); err != nil {
+				t.Fatal(err)
+			}
+			handler := NewRPCHandler(createTestServer(t, storage, ModeStdio))
+			params := json.RawMessage(`{"name":"` + tc.tool + `","arguments":` + tc.arguments + `}`)
+			_, err := handler.handleToolsCall(context.Background(), &params)
+			var rpcErr *jsonrpc2.Error
+			if !errors.As(err, &rpcErr) || rpcErr.Code != ErrCodeInvalidParams || !strings.Contains(rpcErr.Message, "one arguments object") {
+				t.Errorf("%s: %v, want invalid params naming the one arguments object", tc.tool, err)
+			}
+			if got, err := storage.GetPolicies(); err != nil || len(got) != 1 || got[0].ID != "p" {
+				t.Errorf("policies = %+v, %v, want p alone", got, err)
+			}
+		})
+	}
+}
+
+// TestToolsCall_OtherToolsMergeRepeatedArguments: the rule of one arguments
+// entry holds for the policy tools alone.
+func TestToolsCall_OtherToolsMergeRepeatedArguments(t *testing.T) {
+	storage := memory.New()
+	handler := NewRPCHandler(createTestServer(t, storage, ModeStdio))
+	params := json.RawMessage(`{"name":"objstore_put","arguments":{"key":"merged"},"arguments":{"data":"eHh4"}}`)
+	if _, err := handler.handleToolsCall(context.Background(), &params); err != nil {
+		t.Fatalf("objstore_put: %v, want no error", err)
+	}
+	if found, err := storage.Exists(context.Background(), "merged"); err != nil || !found {
+		t.Errorf("merged exists = %v, %v, want it stored", found, err)
+	}
+}
+
 // TestToolsCall_OtherToolsAboveThePolicyLimit: the limit holds for the policy
 // tools alone.
 func TestToolsCall_OtherToolsAboveThePolicyLimit(t *testing.T) {
