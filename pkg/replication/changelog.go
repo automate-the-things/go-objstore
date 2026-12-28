@@ -47,6 +47,10 @@ var errChangeEventTooLong = errors.New("change event is too long")
 // errPolicyIDInvalid refuses a policy whose marks the log could not read back.
 var errPolicyIDInvalid = errors.New("policy id is not valid UTF-8")
 
+// errPoliciesTooLong refuses policies whose marks do not fit into each event: an
+// event that one of them can never mark would stay pending and hold up the rotation.
+var errPoliciesTooLong = errors.New("the policy ids are too long to mark an event for each of them")
+
 // errPoliciesDamaged refuses a list of policies that can lack one of them: the
 // rotation would not wait for that policy.
 var errPoliciesDamaged = errors.New("the policies of the change log are not a JSON array of ids")
@@ -60,8 +64,8 @@ var errChangeEventRotated = errors.New("the event is no longer in the change log
 const maxEventSize = 4 << 20
 
 // maxAckSize is how many bytes the policies that process an event later can add
-// to its line. It does not depend on the size of the event, so each event that
-// is accepted can also be acknowledged.
+// to its line. It does not depend on the size of the event, and policies that need
+// more are refused, so each event that is accepted can also be acknowledged.
 const maxAckSize = 4 << 20
 
 // maxLineSize is how many bytes a line of the log has at most, without its
@@ -734,7 +738,8 @@ func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) e
 	if err := checkPolicyID(policyID); err != nil {
 		return err
 	}
-	rewrite := logRewrite{key: key, policyID: policyID, last: last}
+	policies, policiesErr := cl.readPolicies()
+	rewrite := logRewrite{key: key, policyID: policyID, last: last, policies: policies}
 	cut := false
 	tmpName, err := cl.createTemp(func(out *bufio.Writer) error {
 		rewrite.out = out
@@ -754,7 +759,7 @@ func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) e
 	if rewrite.size < cl.maxSize || cut {
 		return nil
 	}
-	if err := cl.rotateProcessed(&rewrite); err != nil {
+	if err := cl.rotateProcessed(&rewrite, policiesErr); err != nil {
 		// The events are marked. An error would say that they are not.
 		slog.Warn("The change log is not rotated", "error", err)
 	}
@@ -767,6 +772,7 @@ func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) e
 type logRewrite struct {
 	key, policyID string
 	last          *pendingEvent
+	policies      []string // from readPolicies, nil without a list
 	out           *bufio.Writer
 
 	lines int
@@ -794,6 +800,13 @@ func (r *logRewrite) add(event loggedEvent) {
 		}
 		event.Processed[r.policyID] = true
 		marked, err := setProcessed(line, event.Processed)
+		if err == nil && len(marked) > maxLineSize && r.policies != nil {
+			// The marks of policies that no longer need the log take the space.
+			maps.DeleteFunc(event.Processed, func(policyID string, _ bool) bool {
+				return policyID != r.policyID && !slices.Contains(r.policies, policyID)
+			})
+			marked, err = setProcessed(line, event.Processed)
+		}
 		if err == nil && len(marked) > maxLineSize {
 			err = errChangeEventTooLong
 		}
@@ -831,10 +844,10 @@ func (r *logRewrite) finish(fragment []byte) error {
 // is still pending for a policy that needs it (must be called with the log locked).
 // Without a list of policies it does not know who needs the events and keeps the
 // log: a log from an earlier version has no list, and its events name only the
-// policies that have processed one of them.
-func (cl *JSONLChangeLog) rotateProcessed(rewrite *logRewrite) error {
-	policies, err := cl.readPolicies()
-	if errors.Is(err, os.ErrNotExist) {
+// policies that have processed one of them. The error policiesErr is that of
+// readPolicies for the policies in rewrite.
+func (cl *JSONLChangeLog) rotateProcessed(rewrite *logRewrite, policiesErr error) error {
+	if errors.Is(policiesErr, os.ErrNotExist) {
 		if !cl.noPoliciesLogged {
 			cl.noPoliciesLogged = true
 			slog.Warn("The change log has reached its maximum size and is not rotated until SetPolicies names its policies",
@@ -842,11 +855,11 @@ func (cl *JSONLChangeLog) rotateProcessed(rewrite *logRewrite) error {
 		}
 		return nil
 	}
-	if err != nil {
-		return err
+	if policiesErr != nil {
+		return policiesErr
 	}
 	// The policy that has just marked an event may not be in the list.
-	for _, policyID := range append(policies, rewrite.policyID) {
+	for _, policyID := range append(rewrite.policies, rewrite.policyID) {
 		if rewrite.lines > 0 && !rewrite.processedBy[policyID] {
 			return nil
 		}
@@ -863,7 +876,8 @@ func (cl *JSONLChangeLog) rotateProcessed(rewrite *logRewrite) error {
 // longer; end its syncs first, because Syncer.SyncIncremental adds its policy to
 // the names. Name a new policy before its first full sync: an event recorded during
 // that sync then stays in the log.
-// After an error the call has to be repeated. Safe for concurrent use.
+// Policies whose ids do not fit together into the 4 MiB that an event has for them
+// are an error. After an error the call has to be repeated. Safe for concurrent use.
 func (cl *JSONLChangeLog) SetPolicies(policyIDs []string) error {
 	policies := make([]string, 0, len(policyIDs))
 	for _, policyID := range policyIDs {
@@ -924,6 +938,25 @@ func checkPolicyID(policyID string) error {
 	return nil
 }
 
+// checkPolicies refuses policies that cannot all mark an event of any size.
+func checkPolicies(policies []string) error {
+	processed := make(map[string]bool, len(policies))
+	for _, policyID := range policies {
+		if err := checkPolicyID(policyID); err != nil {
+			return err
+		}
+		processed[policyID] = true
+	}
+	marks, err := json.Marshal(processed)
+	if err != nil {
+		return fmt.Errorf("failed to marshal the policies of the change log: %w", err)
+	}
+	if len(marks) > maxAckSize {
+		return errPoliciesTooLong
+	}
+	return nil
+}
+
 // enrollPolicy adds a policy that starts a sync to the list of policies (must be
 // called with the log locked). It does not begin a list: with this policy alone the
 // list would lack the others, and the rotation would not wait for them. After an
@@ -931,12 +964,15 @@ func checkPolicyID(policyID string) error {
 func (cl *JSONLChangeLog) enrollPolicy(policyID string) error {
 	policies, err := cl.readPolicies()
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return checkPolicies([]string{policyID})
 	}
 	if err != nil {
 		return err
 	}
 	if slices.Contains(policies, policyID) {
+		if err := checkPolicies(policies); err != nil {
+			return fmt.Errorf("%w: %s", err, cl.policiesPath())
+		}
 		return cl.syncPolicies()
 	}
 	return cl.storePolicies(append(policies, policyID))
@@ -944,10 +980,8 @@ func (cl *JSONLChangeLog) enrollPolicy(policyID string) error {
 
 // storePolicies replaces the list of policies (must be called with the log locked).
 func (cl *JSONLChangeLog) storePolicies(policies []string) error {
-	for _, policyID := range policies {
-		if err := checkPolicyID(policyID); err != nil {
-			return err
-		}
+	if err := checkPolicies(policies); err != nil {
+		return err
 	}
 	data, err := json.Marshal(policies)
 	if err != nil {
