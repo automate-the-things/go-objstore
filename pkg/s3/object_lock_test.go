@@ -426,14 +426,14 @@ func TestS3_UpdateMetadata_DirectoryBucket(t *testing.T) {
 		acl          error
 		grant        string
 	}{
-		{"availability zone", "base--use1-az4--x-s3", noACL, ""},
-		{"local zone", "my-base--usw2-lax1-az1--x-s3", noACL, ""},
-		{"access point", "point--use1-az4--xa-s3", noACL, ""},
-		{"general purpose bucket", "test-bucket", nil, owner},
-		{"no zone", "base--x-s3", nil, owner},
-		{"no zone ID", "base--backup--x-s3", nil, owner},
-		{"no base name", "--use1-az4--x-s3", nil, owner},
-		{"ending inside the name", "base--use1-az4--x-s3-logs", nil, owner},
+		{name: "availability zone", bucket: "base--use1-az4--x-s3", acl: noACL},
+		{name: "local zone", bucket: "my-base--usw2-lax1-az1--x-s3", acl: noACL},
+		{name: "access point", bucket: "point--use1-az4--xa-s3", acl: noACL},
+		{name: "general purpose bucket", bucket: "test-bucket", grant: owner},
+		{name: "no zone", bucket: "base--x-s3", grant: owner},
+		{name: "no zone ID", bucket: "base--backup--x-s3", grant: owner},
+		{name: "no base name", bucket: "--use1-az4--x-s3", grant: owner},
+		{name: "ending inside the name", bucket: "base--use1-az4--x-s3-logs", grant: owner},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := &bucketACLFake{grantedFake: &grantedFake{lockedFake: newLockedFake(1)}, err: tt.acl}
