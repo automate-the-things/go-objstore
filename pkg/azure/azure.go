@@ -32,6 +32,7 @@ import (
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"github.com/Azure/azure-pipeline-go/pipeline"
@@ -608,9 +609,12 @@ func (a *Azure) RemovePolicy(id string) error {
 }
 
 // GetPolicies returns all lifecycle policies by fetching Azure Blob lifecycle management rules.
-// Without a management client it returns ErrLifecycleNotAvailable.
+// Without a management client it returns ErrLifecycleNotAvailable. The read ends
+// with context.DeadlineExceeded when Azure gives no answer within a minute.
 func (a *Azure) GetPolicies() ([]common.LifecyclePolicy, error) {
-	rules, err := a.managementRules()
+	ctx, cancel := context.WithTimeout(context.Background(), providerrule.ReadLimit)
+	defer cancel()
+	rules, err := a.managementRules(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -639,16 +643,35 @@ func init() {
 		}
 		return nil
 	})
+	providerrule.RegisterSource(func(v any) *providerrule.Source[common.LifecyclePolicy] {
+		if source, ok := v.(interface {
+			ruleSource() *providerrule.Source[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleSource()
+		}
+		return nil
+	})
 }
 
 func (a *Azure) ruleReader() providerrule.Reader[common.LifecyclePolicy] { return a.lifecycleRules }
 
-// lifecycleRules returns the policies of the enabled rules that reach the
-// container, and the IDs of those only Azure can apply: the rules a policy does
-// not state in full, and those with no action a policy can name, which are not
-// among the policies.
+func (a *Azure) ruleSource() *providerrule.Source[common.LifecyclePolicy] {
+	return &providerrule.Source[common.LifecyclePolicy]{Store: a, Read: a.lifecycleRulesContext}
+}
+
+// lifecycleRules is lifecycleRulesContext with a limit of its own.
 func (a *Azure) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
-	rules, err := a.managementRules()
+	ctx, cancel := context.WithTimeout(context.Background(), providerrule.ReadLimit)
+	defer cancel()
+	return a.lifecycleRulesContext(ctx)
+}
+
+// lifecycleRulesContext returns the policies of the enabled rules that reach
+// the container, and the IDs of those only Azure can apply: the rules a policy
+// does not state in full, and those with no action a policy can name, which are
+// not among the policies. The read ends with ctx.
+func (a *Azure) lifecycleRulesContext(ctx context.Context) (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	rules, err := a.managementRules(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -688,17 +711,18 @@ func (a *Azure) ruleReaches(rule *armstorage.ManagementPolicyRule) bool {
 
 // managementRules reads the lifecycle rules of the storage account. There are
 // none without a management policy. Without a management client nobody knows, so
-// the answer is ErrLifecycleNotAvailable.
-func (a *Azure) managementRules() ([]*armstorage.ManagementPolicyRule, error) {
+// the answer is ErrLifecycleNotAvailable. The wait for the lock and the call of
+// Azure end with ctx.
+func (a *Azure) managementRules(ctx context.Context) ([]*armstorage.ManagementPolicyRule, error) {
 	// Check if management client is available
 	if a.mgmtClient == nil {
 		return nil, ErrLifecycleNotAvailable
 	}
 
-	a.policiesMutex.RLock()
+	if err := policyrev.Poll(ctx, a.policiesMutex.TryRLock); err != nil {
+		return nil, err
+	}
 	defer a.policiesMutex.RUnlock()
-
-	ctx := context.Background()
 
 	// Get management policy
 	result, err := a.mgmtClient.Get(ctx, a.resourceGroup, a.accountName, armstorage.ManagementPolicyNameDefault, nil)

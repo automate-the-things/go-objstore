@@ -97,11 +97,10 @@ func ReadRules(storage common.Storage) (Rules, error) {
 	return ReadRulesContext(context.Background(), storage)
 }
 
-// policyReadWait bounds the wait for GetPolicies of a storage that can tell the
-// revisions of its policies.
+// policyReadWait bounds one read of the rules, with every call it makes.
 var policyReadWait = 10 * time.Second
 
-// errPolicyReadBusy is the answer when that wait was too long.
+// errPolicyReadBusy is the answer when that read took too long.
 var errPolicyReadBusy = fmt.Errorf("%w: the lifecycle policies are still being read", common.ErrUnavailable)
 
 // ReadRulesContext returns the rules of storage. They are always those its own
@@ -111,32 +110,61 @@ var errPolicyReadBusy = fmt.Errorf("%w: the lifecycle policies are still being r
 //
 // A storage that can tell the revisions of its policies (the local backend) is
 // asked for them first. A pass acts by a rule only at the revision read here.
-// The wait for the policies ends with ctx.
+//
+// The read ends with ctx, and after policyReadWait with an error that wraps
+// common.ErrUnavailable. A cloud store with a providerrule.Source gets the
+// context in its calls. A call that takes no context runs on after the answer,
+// and its result is dropped.
 //
 // The registered providerrule.Reader of a storage names the rules in force, and
 // those only the provider can apply. Without one, such as for a wrapper that
 // hides a cloud store, the marks of the policies tell the latter, and a rule
 // that has no policy is not named then.
 func ReadRulesContext(ctx context.Context, storage common.Storage) (Rules, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, policyReadWait, errPolicyReadBusy)
+	defer cancel()
+	rules, err := readRules(ctx, storage)
+	switch {
+	case err == nil:
+		return rules, nil
+	case ctx.Err() != nil:
+		// A store words the end of its context in its own way.
+		return Rules{}, context.Cause(ctx)
+	default:
+		return Rules{}, err
+	}
+}
+
+// readRules is ReadRulesContext without a deadline of its own.
+func readRules(ctx context.Context, storage common.Storage) (Rules, error) {
 	rules := Rules{revisions: readRevisions(ctx, storage)}
 	if err := rules.revisions.err; err != nil {
 		return Rules{}, err
 	}
+	source := providerrule.SourceOf[common.LifecyclePolicy](storage)
 	var err error
-	if rules.revisions.holder != nil {
-		rules.Policies, err = policiesContext(ctx, storage)
-	} else {
-		rules.Policies, err = storage.GetPolicies()
+	if source != nil && source.Store == any(storage) {
+		// No wrapper is in between, so one read tells all.
+		rules.Policies, rules.ProviderOnly, err = source.Read(ctx)
+		return rules, err
 	}
+	rules.Policies, _, err = readUntilDone(ctx, func() ([]common.LifecyclePolicy, []string, error) {
+		policies, err := storage.GetPolicies()
+		return policies, nil, err
+	})
 	if err != nil {
 		return Rules{}, err
 	}
-	read := providerrule.Of[common.LifecyclePolicy](storage)
-	if read == nil {
+	var inForce []common.LifecyclePolicy
+	var providerOnly []string
+	if source != nil {
+		inForce, providerOnly, err = source.Read(ctx)
+	} else if read := providerrule.Of[common.LifecyclePolicy](storage); read != nil {
+		inForce, providerOnly, err = readUntilDone(ctx, read)
+	} else {
 		rules.ProviderOnly = markedIDs(rules.Policies)
 		return rules, nil
 	}
-	inForce, providerOnly, err := read()
 	if err != nil {
 		return Rules{}, err
 	}
@@ -144,27 +172,36 @@ func ReadRulesContext(ctx context.Context, storage common.Storage) (Rules, error
 	return rules, nil
 }
 
-// policiesContext is storage.GetPolicies with a wait that ends with ctx, and
-// after policyReadWait. The revisions were read right before, so the call waits
-// only for a lock that was taken since then; the next pass that finds the lock
-// taken ends at the revisions and makes no call.
-func policiesContext(ctx context.Context, storage common.Storage) ([]common.LifecyclePolicy, error) {
-	ctx, cancel := context.WithTimeoutCause(ctx, policyReadWait, errPolicyReadBusy)
-	defer cancel()
+// readUntilDone calls read, which takes no context, and returns at the end of
+// ctx also when read has not. No call is made when ctx has ended before. A panic
+// of read goes on in the caller, where a server recovers it.
+func readUntilDone(ctx context.Context, read providerrule.Reader[common.LifecyclePolicy]) ([]common.LifecyclePolicy, []string, error) {
+	if ctx.Err() != nil {
+		return nil, nil, context.Cause(ctx)
+	}
 	type answer struct {
-		policies []common.LifecyclePolicy
-		err      error
+		policies     []common.LifecyclePolicy
+		providerOnly []string
+		err          error
+		panicked     any
 	}
 	answers := make(chan answer, 1)
 	go func() {
-		policies, err := storage.GetPolicies()
-		answers <- answer{policies, err}
+		var got answer
+		defer func() {
+			got.panicked = recover()
+			answers <- got
+		}()
+		got.policies, got.providerOnly, got.err = read()
 	}()
 	select {
 	case got := <-answers:
-		return got.policies, got.err
+		if got.panicked != nil {
+			panic(got.panicked)
+		}
+		return got.policies, got.providerOnly, got.err
 	case <-ctx.Done():
-		return nil, context.Cause(ctx)
+		return nil, nil, context.Cause(ctx)
 	}
 }
 

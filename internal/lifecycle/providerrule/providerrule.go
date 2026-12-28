@@ -23,15 +23,34 @@
 // pkg/common imports this package.
 package providerrule
 
-import "sync"
+import (
+	"context"
+	"sync"
+	"time"
+)
 
 // Reader returns the policies of the rules in force and the IDs of the rules
 // only the provider can apply, both from one read. A rule that no policy can
 // stand for has an ID but no policy.
 type Reader[P any] func() (policies []P, providerOnly []string, err error)
 
+// Source is a store whose rules can be read with a context.
+type Source[P any] struct {
+	// Store is the store the rules belong to. A value that is not Store itself,
+	// such as a type that embeds it, can give other policies than Read does.
+	Store any
+	// Read returns what a Reader does. The wait for a lock and the call of the
+	// provider end with ctx.
+	Read func(ctx context.Context) (policies []P, providerOnly []string, err error)
+}
+
+// ReadLimit bounds a read of the rules that gets no context, so that it ends
+// also when nobody waits for it any more.
+const ReadLimit = time.Minute
+
 var (
-	mutex   sync.RWMutex
+	mutex sync.RWMutex
+	// finders holds the functions of Register and RegisterSource.
 	finders []any
 	// marks is a marker[P]. It is set once, during initialization.
 	marks any
@@ -53,6 +72,28 @@ func Of[P any](v any) Reader[P] {
 		if find, ok := finder.(func(any) Reader[P]); ok {
 			if read := find(v); read != nil {
 				return read
+			}
+		}
+	}
+	return nil
+}
+
+// RegisterSource adds a function that returns the source of a value, or nil for
+// a value it does not know. Packages call it when they are initialized.
+func RegisterSource[P any](find func(v any) *Source[P]) {
+	mutex.Lock()
+	defer mutex.Unlock()
+	finders = append(finders, find)
+}
+
+// SourceOf returns the source of v, and nil when no registered function knows v.
+func SourceOf[P any](v any) *Source[P] {
+	mutex.RLock()
+	defer mutex.RUnlock()
+	for _, finder := range finders {
+		if find, ok := finder.(func(any) *Source[P]); ok {
+			if source := find(v); source != nil {
+				return source
 			}
 		}
 	}

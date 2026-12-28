@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"cloud.google.com/go/storage"
@@ -462,6 +463,8 @@ func rulePolicy(i int, rule *storage.LifecycleRule) (policy common.LifecyclePoli
 }
 
 // GetPolicies returns all lifecycle policies by fetching GCS bucket lifecycle rules.
+// The read ends with context.DeadlineExceeded when GCS gives no answer within a
+// minute.
 func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 	policies, _, err := g.lifecycleRules()
 	return policies, err
@@ -477,18 +480,39 @@ func init() {
 		}
 		return nil
 	})
+	providerrule.RegisterSource(func(v any) *providerrule.Source[common.LifecyclePolicy] {
+		if source, ok := v.(interface {
+			ruleSource() *providerrule.Source[common.LifecyclePolicy]
+		}); ok {
+			return source.ruleSource()
+		}
+		return nil
+	})
 }
 
 func (g *GCS) ruleReader() providerrule.Reader[common.LifecyclePolicy] { return g.lifecycleRules }
 
-// lifecycleRules returns what GetPolicies does, and the IDs of the rules only
-// GCS can apply: those a policy does not state in full, and those with an
-// action no policy can name, which are not among the policies.
+func (g *GCS) ruleSource() *providerrule.Source[common.LifecyclePolicy] {
+	return &providerrule.Source[common.LifecyclePolicy]{Store: g, Read: g.lifecycleRulesContext}
+}
+
+// lifecycleRules is lifecycleRulesContext with a limit of its own.
 func (g *GCS) lifecycleRules() (policies []common.LifecyclePolicy, providerOnly []string, err error) {
-	g.policiesMutex.RLock()
+	ctx, cancel := context.WithTimeout(context.Background(), providerrule.ReadLimit)
+	defer cancel()
+	return g.lifecycleRulesContext(ctx)
+}
+
+// lifecycleRulesContext returns what GetPolicies does, and the IDs of the rules
+// only GCS can apply: those a policy does not state in full, and those with an
+// action no policy can name, which are not among the policies. The wait for the
+// lock and the call of GCS end with ctx.
+func (g *GCS) lifecycleRulesContext(ctx context.Context) (policies []common.LifecyclePolicy, providerOnly []string, err error) {
+	if err := policyrev.Poll(ctx, g.policiesMutex.TryRLock); err != nil {
+		return nil, nil, err
+	}
 	defer g.policiesMutex.RUnlock()
 
-	ctx := context.Background()
 	bucket := g.client.Bucket(g.bucket)
 
 	// Get bucket attributes including lifecycle rules
