@@ -514,3 +514,46 @@ func TestRetentionDays_GuidesNameTheRange(t *testing.T) {
 	assert.Equal(t, time.Duration(last)*day, stored(last))
 	assert.Negative(t, stored(last+1))
 }
+
+// addPolicyOverREST adds a lifecycle policy with the given retention, or without
+// the field when it is nil, and returns the retention that the server stored.
+func addPolicyOverREST(t *testing.T, retention any) time.Duration {
+	t.Helper()
+	body := map[string]any{"id": "range", "prefix": "logs/", "action": "delete"}
+	if retention != nil {
+		body["retention_seconds"] = retention
+	}
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	storage := memory.New()
+	router, _ := setupTestRouter(t, storage)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/policies", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+	policies, err := storage.GetPolicies()
+	require.NoError(t, err)
+	require.Len(t, policies, 1)
+	return policies[0].Retention
+}
+
+// TestPolicySchema_RetentionSeconds holds the published limits of a lifecycle
+// policy's age at what the handler does: a missing age is stored as zero, the
+// maximum as it is, and one second more as a negative age.
+func TestPolicySchema_RetentionSeconds(t *testing.T) {
+	schema := openAPISchemaNamed(t, "PolicyRequest")
+	retention := schema.Properties["retention_seconds"]
+	assert.ElementsMatch(t, []string{"id", "action"}, schema.Required)
+	assert.EqualValues(t, 0, retention.Default)
+	assert.Zero(t, retention.Minimum)
+	require.Equal(t, int64(math.MaxInt64/time.Second), retention.Maximum)
+
+	assert.Zero(t, addPolicyOverREST(t, nil))
+	assert.Equal(t, time.Duration(retention.Maximum)*time.Second, addPolicyOverREST(t, retention.Maximum))
+	assert.Negative(t, addPolicyOverREST(t, retention.Maximum+1))
+
+	guide, err := os.ReadFile("../../../docs/lifecycle/user.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "The largest safe `retention_seconds` is "+strconv.FormatInt(retention.Maximum, 10)+". Callers must not send more")
+}

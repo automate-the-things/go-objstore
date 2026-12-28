@@ -55,6 +55,8 @@ curl -X DELETE http://localhost:8080/api/v1/policies/cleanup-logs
 
 Adding a policy returns `201`. A missing `id` or `action`, a negative `retention_seconds`, or an `archive` policy without a usable destination returns `400`. A missing `retention_seconds` counts as zero: the next apply acts on every object under the prefix.
 
+The largest safe `retention_seconds` is 9223372036. Callers must not send more: the server accepts a larger value with `201` and stores a different age, which can be negative and then acts like zero.
+
 The reply to an apply request holds `policies_count` and `objects_processed`. An object that failed is not counted, and the status is still `200`.
 
 A server binary keeps lifecycle policies in memory. Add them again after a restart.

@@ -961,7 +961,6 @@ components:
       required:
         - id
         - action
-        - retention_seconds
       properties:
         id:
           type: string
@@ -974,7 +973,16 @@ components:
         retention_seconds:
           type: integer
           format: int64
-          description: Retention period in seconds
+          minimum: 0
+          maximum: 9223372036
+          default: 0
+          description: >-
+            Retention period in whole seconds. A missing value counts as zero,
+            and the next apply then acts on every object under the prefix. The
+            maximum is the largest value that is safe to send, and the client
+            must keep to it: the server refuses negative values only. It
+            accepts a larger value with 201 and stores a different period,
+            which can be negative and then acts like zero.
           example: 2592000
         action:
           type: string
