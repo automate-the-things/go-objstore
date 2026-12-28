@@ -212,55 +212,102 @@ err := fs.RemoveAll("path/to/dir")
 | Everything under `.meta/logs/` | The metadata of the files and subdirectories |
 | `.meta/logs` | The metadata of the directory itself |
 
-- End each listed prefix with `/`. The prefix `logs` also matches `logs-old/c.txt`, which is outside the directory.
+- Delete only keys that start with the directory and a `/`. The prefix `logs` also matches `logs-old/c.txt`, which is outside the directory.
 - Delete the metadata too. `Stat` reads it first and still reports a deleted file while its metadata exists.
 - Refuse `.meta` and every path under it. `.meta/` holds the metadata of the whole filesystem, not a directory of it.
+- Refuse a path with a backslash. On Windows the `local` backend lists `.meta\logs` as `.meta/logs`.
+- Read `.meta/logs` before you delete it. A regular file named `logs` has its metadata at the same key, with `isDir` false.
 
-`removeTree` uses `io/fs`, imported as `iofs`:
+`removeTree` uses `encoding/json`, `slices` and `io/fs`, imported as `iofs`:
 
 ```go
+// keysUnder returns every key that starts with prefix, from all pages.
+func keysUnder(ctx context.Context, storage common.Storage, prefix string) ([]string, error) {
+    var keys []string
+    opts := &common.ListOptions{Prefix: prefix}
+    for {
+        page, err := storage.ListWithOptions(ctx, opts)
+        if err != nil {
+            return nil, err
+        }
+        for _, object := range page.Objects {
+            keys = append(keys, object.Key)
+        }
+        if page.NextToken == "" {
+            return keys, nil
+        }
+        opts.ContinueFrom = page.NextToken
+    }
+}
+
+// checkDirectoryRecord returns an error unless the metadata stored at key
+// describes a directory.
+func checkDirectoryRecord(ctx context.Context, storage common.Storage, key string) error {
+    reader, err := storage.GetWithContext(ctx, key)
+    if err != nil {
+        return err
+    }
+    var record struct {
+        IsDir bool `json:"isDir"`
+    }
+    err = json.NewDecoder(reader).Decode(&record)
+    if closeErr := reader.Close(); err == nil {
+        err = closeErr
+    }
+    if err != nil {
+        return fmt.Errorf("read metadata %q: %w", key, err)
+    }
+    if !record.IsDir {
+        return fmt.Errorf("metadata %q belongs to a regular file", key)
+    }
+    return nil
+}
+
 // removeTree deletes the directory dir and everything in it.
 // dir is a clean relative path such as "logs" or "path/to/dir". The function
 // refuses every other path, and ".meta" with all paths under it, before it
-// lists or deletes anything.
+// calls the storage. It refuses the name of a regular file before it deletes
+// anything.
 func removeTree(ctx context.Context, storage common.Storage, dir string) error {
-    if !iofs.ValidPath(dir) || dir == "." {
+    // ValidPath accepts a backslash, which separates directories on Windows
+    if !iofs.ValidPath(dir) || dir == "." || strings.Contains(dir, `\`) {
         return fmt.Errorf("directory %q is not a clean relative path", dir)
     }
     if dir == ".meta" || strings.HasPrefix(dir, ".meta/") {
         return fmt.Errorf("directory %q holds the metadata of the filesystem", dir)
     }
 
-    for _, prefix := range []string{dir + "/", ".meta/" + dir + "/"} {
-        // Collect the keys of all pages first, then delete
-        var keys []string
-        opts := &common.ListOptions{Prefix: prefix}
-        for {
-            page, err := storage.ListWithOptions(ctx, opts)
-            if err != nil {
-                return err
-            }
-            for _, object := range page.Objects {
-                keys = append(keys, object.Key)
-            }
-            if page.NextToken == "" {
-                break
-            }
-            opts.ContinueFrom = page.NextToken
-        }
-        for _, key := range keys {
-            if err := storage.DeleteWithContext(ctx, key); err != nil {
-                return err
-            }
-        }
-    }
-
-    // The directory has its own metadata only when Mkdir or MkdirAll created it
-    exists, err := storage.Exists(ctx, ".meta/"+dir)
-    if err != nil || !exists {
+    keys, err := keysUnder(ctx, storage, dir+"/")
+    if err != nil {
         return err
     }
-    return storage.DeleteWithContext(ctx, ".meta/"+dir)
+    // This prefix has no "/" at the end, so it also finds the metadata of dir
+    // itself, and of neighbors such as "logs-old", which are left out here
+    ownKey := ".meta/" + dir
+    metaKeys, err := keysUnder(ctx, storage, ownKey)
+    if err != nil {
+        return err
+    }
+    for _, key := range metaKeys {
+        if strings.HasPrefix(key, ownKey+"/") {
+            keys = append(keys, key)
+        }
+    }
+    // The directory has its own metadata only when Mkdir or MkdirAll created
+    // it. A regular file named dir has its metadata at the same key
+    if slices.Contains(metaKeys, ownKey) {
+        if err := checkDirectoryRecord(ctx, storage, ownKey); err != nil {
+            return err
+        }
+        keys = append(keys, ownKey)
+    }
+
+    for _, key := range keys {
+        if err := storage.DeleteWithContext(ctx, key); err != nil {
+            return err
+        }
+    }
+    return nil
 }
 ```
 
