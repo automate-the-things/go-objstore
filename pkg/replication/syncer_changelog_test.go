@@ -193,8 +193,18 @@ func TestSyncIncrementalReportsFailedAcknowledgement(t *testing.T) {
 	assert.Empty(t, pendingOperations(t, cl))
 }
 
+// assertAppliedNotMarked checks that a sync counts its one change as synced and
+// says that the change could not be marked as processed.
+func assertAppliedNotMarked(t *testing.T, result *common.SyncResult) {
+	t.Helper()
+	assert.Equal(t, 1, result.Synced)
+	assert.Zero(t, result.Failed)
+	assert.Equal(t, []string{"a: applied but not marked as processed: " + errChangeEventRotated.Error()}, result.Errors)
+}
+
 // When the log is rotated during the copy, the line of the copied change can
-// belong to another change of the same key, which stays pending.
+// belong to another change of the same key, which stays pending. The result says
+// that the copied change was not marked.
 func TestSyncIncrementalAfterRotation(t *testing.T) {
 	cl, path := openLogWith(t, lineA+"\n", 1<<20)
 	writer := openLog(t, path, 1<<20)
@@ -205,15 +215,17 @@ func TestSyncIncrementalAfterRotation(t *testing.T) {
 		require.NoError(t, writer.RecordChange(ChangeEvent{Key: "a", Operation: "put", Timestamp: time.Now()}))
 	})
 
-	assert.Equal(t, 1, sync.run(t, cl).Synced)
+	assertAppliedNotMarked(t, sync.run(t, cl))
 	assert.Equal(t, []string{"put"}, pendingOperations(t, cl))
-	assert.Equal(t, 1, sync.run(t, cl).Synced)
+	result := sync.run(t, cl)
+	assert.Equal(t, 1, result.Synced)
+	assert.Empty(t, result.Errors)
 	assert.Empty(t, pendingOperations(t, cl))
 
 	// An empty new log has no line for the change either.
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"}))
 	sync.afterCopy(func() { require.NoError(t, writer.Rotate()) })
-	assert.Equal(t, 1, sync.run(t, cl).Synced)
+	assertAppliedNotMarked(t, sync.run(t, cl))
 	assertContent(t, path, "")
 }
 
@@ -241,7 +253,7 @@ func TestSyncIncrementalAfterRotationSameFields(t *testing.T) {
 				require.NoError(t, cl.RecordChange(change))
 			})
 
-			assert.Equal(t, 1, sync.run(t, cl).Synced)
+			assertAppliedNotMarked(t, sync.run(t, cl))
 			assert.Equal(t, []string{"put"}, pendingOperations(t, cl))
 			assert.Equal(t, 1, sync.run(t, cl).Synced)
 			assert.Equal(t, "new", string(sync.to.data["a"]))

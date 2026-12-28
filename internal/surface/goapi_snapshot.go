@@ -448,7 +448,7 @@ func (s *snapshot) addType(named *types.Named) {
 		if isComparable(named) {
 			s.add(symbol, "comparable")
 		}
-		s.addFields(symbol, named, u, map[*types.Struct]bool{})
+		s.addFields(symbol, "", named, u, map[*types.Struct]bool{})
 		if order := positional(u); len(order) > 0 {
 			s.add(symbol, "%s %s", kindFieldOrder, strings.Join(order, fieldSeparator))
 		}
@@ -515,12 +515,17 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 
 // addFields lists the exported fields that a selector on named reaches. The
 // fields of an embedded unexported struct count as the outer type's own.
-func (s *snapshot) addFields(symbol string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
+//
+// The line of a field ends with its tag, because the tag decides its name in
+// the serialized form. The tag of an embedded unexported struct does that for
+// all the fields in it, so within, the text of the tags around u, follows.
+func (s *snapshot) addFields(symbol, within string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
 	if seen[u] {
 		return
 	}
 	seen[u] = true
-	for f := range u.Fields() {
+	for i := range u.NumFields() {
+		f, tag := u.Field(i), tagText(u.Tag(i))
 		switch {
 		case f.Exported():
 			if got, _, _ := types.LookupFieldOrMethod(named, true, f.Pkg(), f.Name()); got != f {
@@ -530,13 +535,26 @@ func (s *snapshot) addFields(symbol string, named *types.Named, u *types.Struct,
 			if f.Embedded() {
 				kind = "embedded-field"
 			}
-			s.add(symbol+"."+f.Name(), "%s %s", kind, s.typeText(f.Type()))
+			s.add(symbol+"."+f.Name(), "%s %s%s%s", kind, s.typeText(f.Type()), tag, within)
 		case f.Embedded():
 			if inner, ok := deref(f.Type()).Underlying().(*types.Struct); ok {
-				s.addFields(symbol, named, inner, seen)
+				around := within
+				if tag != "" {
+					around = " in" + tag + within
+				}
+				s.addFields(symbol, around, named, inner, seen)
 			}
 		}
 	}
+}
+
+// tagText returns what the tag of a field adds to its text: nothing when it has
+// none.
+func tagText(tag string) string {
+	if tag == "" {
+		return ""
+	}
+	return " " + strconv.Quote(tag)
 }
 
 // addMethods lists the exported methods of named. The line of an exported
@@ -691,10 +709,7 @@ func (s *snapshot) structText(t *types.Struct) string {
 		if !f.Embedded() {
 			text = f.Name() + " " + text
 		}
-		if tag := t.Tag(i); tag != "" {
-			text += " " + strconv.Quote(tag)
-		}
-		fields = append(fields, text)
+		fields = append(fields, text+tagText(t.Tag(i)))
 	}
 	return "struct{" + strings.Join(fields, "; ") + "}"
 }

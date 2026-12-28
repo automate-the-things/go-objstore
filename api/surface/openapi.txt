@@ -343,15 +343,6 @@
 /policies.post.responses.400.application/json.schema.error present
 /policies.post.responses.400.application/json.schema.error property string
 /policies.post.responses.400.application/json.schema.message property string
-/policies.post.responses.409 response
-/policies.post.responses.409.application/json media
-/policies.post.responses.409.application/json.schema ref ErrorResponse
-/policies.post.responses.409.application/json.schema schema object
-/policies.post.responses.409.application/json.schema.code present
-/policies.post.responses.409.application/json.schema.code property integer
-/policies.post.responses.409.application/json.schema.error present
-/policies.post.responses.409.application/json.schema.error property string
-/policies.post.responses.409.application/json.schema.message property string
 /policies.post.responses.500 response
 /policies.post.responses.500.application/json media
 /policies.post.responses.500.application/json.schema ref ErrorResponse
@@ -519,15 +510,6 @@
 /replication/policies.post.responses.400.application/json.schema.error present
 /replication/policies.post.responses.400.application/json.schema.error property string
 /replication/policies.post.responses.400.application/json.schema.message property string
-/replication/policies.post.responses.409 response
-/replication/policies.post.responses.409.application/json media
-/replication/policies.post.responses.409.application/json.schema ref ErrorResponse
-/replication/policies.post.responses.409.application/json.schema schema object
-/replication/policies.post.responses.409.application/json.schema.code present
-/replication/policies.post.responses.409.application/json.schema.code property integer
-/replication/policies.post.responses.409.application/json.schema.error present
-/replication/policies.post.responses.409.application/json.schema.error property string
-/replication/policies.post.responses.409.application/json.schema.message property string
 /replication/policies.post.responses.500 response
 /replication/policies.post.responses.500.application/json media
 /replication/policies.post.responses.500.application/json.schema ref ErrorResponse
