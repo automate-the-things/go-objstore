@@ -2097,9 +2097,8 @@ type protoToRust struct {
 }
 
 // rustProtoLines lists the types that are generated from the file, in the module
-// symbol. The fields of a generated struct are all public and it is not
-// non_exhaustive, so a new field stops a struct literal from compiling, although
-// the gRPC contract allows it.
+// symbol. The gRPC contract allows a new field, so none is required here, although
+// it stops a struct literal or, in a oneof, an exhaustive match from compiling.
 func rustProtoLines(file *descriptorpb.FileDescriptorProto, symbol string) []string {
 	p := &protoToRust{file: file}
 	for _, message := range file.GetMessageType() {
@@ -2193,7 +2192,7 @@ func (p *protoToRust) message(module, parent string, message *descriptorpb.Descr
 		if field.GetProto3Optional() && !strings.HasPrefix(typ, "Option<") {
 			typ = "Option<" + typ + ">"
 		}
-		p.add(symbol+"."+p.fieldName(field.GetName()), requiredPrefix+"field", typ)
+		p.add(symbol+"."+p.fieldName(field.GetName()), "field", typ)
 	}
 	for i, fields := range oneofs {
 		if len(fields) == 0 {
@@ -2201,11 +2200,11 @@ func (p *protoToRust) message(module, parent string, message *descriptorpb.Descr
 		}
 		name := p.fieldName(message.GetOneofDecl()[i].GetName())
 		enum := inner + "." + camel(name)
-		p.add(symbol+"."+name, requiredPrefix+"field", "Option<"+p.snake(message.GetName())+"::"+camel(name)+">")
+		p.add(symbol+"."+name, "field", "Option<"+p.snake(message.GetName())+"::"+camel(name)+">")
 		p.add(enum, keywordEnum, "")
 		p.add(enum, "exhaustive", "")
 		for _, field := range fields {
-			p.add(enum+"."+camel(p.fieldName(field.GetName())), requiredPrefix+"variant", "("+p.valueType(field)+")")
+			p.add(enum+"."+camel(p.fieldName(field.GetName())), "variant", "("+p.valueType(field)+")")
 		}
 	}
 }
