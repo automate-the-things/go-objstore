@@ -729,13 +729,21 @@ paths:
               $ref: '#/components/schemas/TriggerReplicationRequest'
       responses:
         '200':
-          description: Replication triggered successfully
+          description: >-
+            The sync ran. Objects can still have failed: check result.failed
+            and result.errors.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/SuccessResponse'
+                $ref: '#/components/schemas/TriggerReplicationResponse'
         '400':
           description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Policy not found
           content:
             application/json:
               schema:
@@ -1241,26 +1249,125 @@ components:
           description: Number of workers of a parallel sync; zero or less means 4
           example: 8
 
+    TriggerReplicationResponse:
+      type: object
+      required:
+        - success
+        - result
+        - message
+      properties:
+        success:
+          type: boolean
+          description: Always true in a 200 reply, also when objects failed
+          example: true
+        result:
+          $ref: '#/components/schemas/SyncResultResponse'
+        message:
+          type: string
+          example: "Replication triggered successfully"
+
+    SyncResultResponse:
+      type: object
+      required:
+        - policy_id
+        - synced
+        - deleted
+        - failed
+        - bytes_total
+        - duration
+      properties:
+        policy_id:
+          type: string
+          description: Policy that ran; "all" when every enabled policy ran
+          example: "replicate-to-backup"
+        synced:
+          type: integer
+          description: Number of objects copied
+          example: 150
+        deleted:
+          type: integer
+          description: Number of objects deleted from the destination
+          example: 5
+        failed:
+          type: integer
+          description: Number of failures
+          example: 1
+        bytes_total:
+          type: integer
+          format: int64
+          description: Number of bytes copied
+          example: 1048576
+        duration:
+          type: string
+          description: Duration of the sync as a Go duration
+          example: "5.2s"
+        errors:
+          type: array
+          description: Error messages of the failures; absent when there are none
+          items:
+            type: string
+          example: ["data/report.csv: access denied"]
+
     ReplicationStatusResponse:
       type: object
+      required:
+        - policy_id
+        - source_backend
+        - destination_backend
+        - enabled
+        - total_objects_synced
+        - total_objects_deleted
+        - total_bytes_synced
+        - total_errors
+        - average_sync_duration
+        - sync_count
       properties:
         policy_id:
           type: string
           example: "replicate-to-backup"
-        status:
+        source_backend:
           type: string
-          description: Current replication status
-          example: "completed"
-        objects_replicated:
+          description: Backend type of the source
+          example: "local"
+        destination_backend:
+          type: string
+          description: Backend type of the destination
+          example: "s3"
+        enabled:
+          type: boolean
+          description: Whether the policy is active
+          example: true
+        total_objects_synced:
           type: integer
-          description: Number of objects replicated in the last run
-          example: 42
-        last_run:
+          format: int64
+          description: Number of objects copied since the server started
+          example: 1500
+        total_objects_deleted:
+          type: integer
+          format: int64
+          description: Number of objects deleted from the destination since the server started
+          example: 50
+        total_bytes_synced:
+          type: integer
+          format: int64
+          description: Number of bytes copied since the server started
+          example: 10485760
+        total_errors:
+          type: integer
+          format: int64
+          description: Number of failures since the server started
+          example: 3
+        last_sync_time:
           type: string
           format: date-time
-          description: Timestamp of the last replication run
+          description: Time of the last sync since the server started; absent when there is none
           example: "2025-11-05T10:00:00Z"
-        error:
+        average_sync_duration:
           type: string
-          description: Error message from the last run, if any
-          example: ""
+          description: Average duration of a sync as a Go duration
+          example: "2.5s"
+        sync_count:
+          type: integer
+          format: int64
+          description: Number of syncs since the server started
+          example: 100

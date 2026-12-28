@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/cli"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
+	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	"github.com/jeremyhahn/go-objstore/pkg/server/unix"
 )
 
@@ -51,6 +52,9 @@ type openAPIProperty struct {
 	Enum        []any  `yaml:"enum"`
 	Default     any    `yaml:"default"`
 	Example     any    `yaml:"example"`
+	Items       struct {
+		Type string `yaml:"type"`
+	} `yaml:"items"`
 }
 
 type openAPISchema struct {
@@ -217,6 +221,8 @@ func assertMatchesSchema(t *testing.T, name string, object map[string]any) {
 			want = "integer"
 		case map[string]any:
 			want = "object"
+		case []any:
+			want = "array"
 		}
 		assert.Equal(t, want, property.Type, "type of %s.%s", name, field)
 	}
@@ -321,6 +327,101 @@ func TestReplicationPolicyResponseSchema_UnsupportedMode(t *testing.T) {
 }
 
 // triggerRecorder records which sync a trigger starts.
+// openAPIReplySchema names the schema of the 200 reply of an operation.
+func openAPIReplySchema(t *testing.T, path, method string) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
+	require.NoError(t, err)
+	type operation struct {
+		Responses map[string]struct {
+			Content map[string]struct {
+				Schema openAPIProperty `yaml:"schema"`
+			} `yaml:"content"`
+		} `yaml:"responses"`
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Get  operation `yaml:"get"`
+			Post operation `yaml:"post"`
+		} `yaml:"paths"`
+	}
+	require.NoError(t, binding.YAML.BindBody(raw, &doc))
+	op := doc.Paths[path].Get
+	if method == http.MethodPost {
+		op = doc.Paths[path].Post
+	}
+	name, ok := strings.CutPrefix(op.Responses["200"].Content["application/json"].Schema.Ref, "#/components/schemas/")
+	require.True(t, ok, "%s %s has no reply schema", method, path)
+	return name
+}
+
+// replicationReply sends a request without a body and decodes the 200 reply.
+func replicationReply(t *testing.T, storage *MockStorageWithReplication, method, path string) map[string]any {
+	t.Helper()
+	router, _ := setupTestRouter(t, storage)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(method, path, http.NoBody))
+	require.Equal(t, http.StatusOK, w.Code)
+	var reply map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+	return reply
+}
+
+// TestReplicationTriggerResponseSchema_FailedObject compares the published
+// reply of a trigger with what the server sends for a sync with a failed
+// object, and the required fields with the reply of a sync without one.
+func TestReplicationTriggerResponseSchema_FailedObject(t *testing.T) {
+	const path = "/api/v1/replication/trigger?policy_id=to-dr"
+	name := openAPIReplySchema(t, "/replication/trigger", http.MethodPost)
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies["to-dr"] = common.ReplicationPolicy{ID: "to-dr"}
+	storage.replicationMgr.syncPolicyResult = &common.SyncResult{
+		PolicyID:   "to-dr",
+		Synced:     2,
+		Failed:     1,
+		BytesTotal: 10,
+		Duration:   time.Second,
+		Errors:     []string{"data/report.csv: access denied"},
+	}
+	reply := replicationReply(t, storage, http.MethodPost, path)
+	assertMatchesSchema(t, name, reply)
+	result, ok := reply["result"].(map[string]any)
+	require.True(t, ok)
+	assert.EqualValues(t, 1, result["failed"])
+	assert.Equal(t, []any{"data/report.csv: access denied"}, result["errors"])
+	resultSchema := openAPISchemaNamed(t, "SyncResultResponse")
+	assert.Equal(t, "string", resultSchema.Properties["errors"].Items.Type)
+
+	storage.replicationMgr.syncPolicyResult = &common.SyncResult{}
+	reply = replicationReply(t, storage, http.MethodPost, path)
+	assert.ElementsMatch(t, openAPISchemaNamed(t, name).Required, slices.Collect(maps.Keys(reply)))
+	result, ok = reply["result"].(map[string]any)
+	require.True(t, ok)
+	assert.ElementsMatch(t, resultSchema.Required, slices.Collect(maps.Keys(result)))
+}
+
+// TestReplicationStatusResponseSchema_MatchesResponse compares the published
+// status with what the server sends for a policy that ran, and the required
+// fields with the status of one that did not.
+func TestReplicationStatusResponseSchema_MatchesResponse(t *testing.T) {
+	name := openAPIReplySchema(t, "/replication/status/{id}", http.MethodGet)
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.replicationStatuses["ran"] = &replication.ReplicationStatus{
+		PolicyID:     "ran",
+		TotalErrors:  3,
+		LastSyncTime: time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC),
+		SyncCount:    1,
+	}
+	storage.replicationMgr.replicationStatuses["new"] = &replication.ReplicationStatus{PolicyID: "new"}
+
+	reply := replicationReply(t, storage, http.MethodGet, "/api/v1/replication/status/ran")
+	assertMatchesSchema(t, name, reply)
+	assert.EqualValues(t, 3, reply["total_errors"])
+
+	reply = replicationReply(t, storage, http.MethodGet, "/api/v1/replication/status/new")
+	assert.ElementsMatch(t, openAPISchemaNamed(t, name).Required, slices.Collect(maps.Keys(reply)))
+}
+
 type triggerRecorder struct {
 	common.ReplicationManager
 	calls []string
