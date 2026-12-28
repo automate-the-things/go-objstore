@@ -990,12 +990,56 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 			param.end("a parameter")
 		}
 		if keywordOnly {
-			p.add("%s.%s: %s", symbol, name, requiredIf(required, "keyword-parameter"))
+			symbol := symbol + "." + name + ":"
+			p.add("%s %s", symbol, requiredIf(required, "keyword-parameter"))
+			p.defaultOf(symbol, param)
 			continue
 		}
 		position++
-		p.add("%s.%d %s %s", symbol, position, requiredIf(required, "parameter"), name)
+		symbol := fmt.Sprintf("%s.%d", symbol, position)
+		p.add("%s %s %s", symbol, requiredIf(required, "parameter"), name)
+		p.defaultOf(symbol, param)
 	}
+}
+
+// defaultOf adds the line of the default that value holds. It says what a
+// caller gets that leaves the parameter or field out, so a changed default is
+// incompatible. A name can stand for another value without a change here, so
+// only the members of a class or module and the results of a call are read.
+func (p *pythonReader) defaultOf(symbol string, value *sdkReader) {
+	if value.done() {
+		return
+	}
+	text := func(i int) string {
+		if i < 0 || i >= len(value.tokens) || value.tokens[i].quoted {
+			return ""
+		}
+		return value.tokens[i].text
+	}
+	for i := range value.tokens {
+		first, _ := utf8.DecodeRuneInString(text(i))
+		prefix := i+1 < len(value.tokens) && value.tokens[i+1].quoted // of a string
+		if (first == '_' || unicode.IsLetter(first)) && !prefix && !slices.Contains([]string{"None", "True", "False"}, text(i)) &&
+			text(i-1) != "." && !slices.Contains([]string{".", "(", "="}, text(i+1)) {
+			value.fail("a default")
+		}
+	}
+	p.add("%s default %s", symbol, pythonValue(value.tokens))
+}
+
+// pythonValue writes a value in one way, whatever its line breaks, spaces and
+// quotes are.
+func pythonValue(value []sdkToken) string { return typeText(pythonQuotes(value)) }
+
+// pythonQuotes puts each string of a value in double quotes.
+func pythonQuotes(value []sdkToken) []sdkToken {
+	tokens := slices.Clone(value)
+	for i, t := range tokens {
+		if t.quoted && !strings.Contains(t.text, `"`) && !strings.Contains(t.text, `\`) {
+			tokens[i].text = `"` + strings.Trim(t.text, "'") + `"`
+		}
+	}
+	return tokens
 }
 
 // typeOf writes an annotation in one way, whatever its line breaks, spaces and
@@ -1028,12 +1072,7 @@ func (p *pythonReader) unquoted(annotation []sdkToken) []sdkToken {
 		if t.text == "Annotated" {
 			tokens = append(tokens, p.unquoted(values.until(false, ","))...)
 		}
-		for _, value := range values.tokens {
-			if value.quoted && !strings.Contains(value.text, `"`) && !strings.Contains(value.text, `\`) {
-				value.text = `"` + strings.Trim(value.text, "'") + `"`
-			}
-			tokens = append(tokens, value)
-		}
+		tokens = append(tokens, pythonQuotes(values.tokens)...)
 		tokens = append(tokens, r.tokens[n])
 		r.tokens = r.tokens[n+1:]
 	}
@@ -1100,12 +1139,14 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	}
 	required := !assigned
 	value := typeText(l.tokens)
+	given, factory := l.inside(l.tokens), ""
 	if !pythonPrivate(name) && pythonTypeCall.MatchString(value) {
 		l.fail("a type")
 	}
 	if l.accept("Field") {
 		arguments := l.split(l.group("a field"), ",")
 		required = true
+		given = l.inside(nil)
 		for i, argument := range arguments {
 			keyword := len(argument.tokens) > 1 && argument.tokens[1].text == "="
 			switch {
@@ -1113,10 +1154,13 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 				argument.fail("a field")
 			case keyword && argument.peek() == "default_factory":
 				required = false
+				factory = pythonValue(argument.tokens[2:])
 			case keyword && argument.peek() == "default":
-				required = pythonNoDefault(argument.tokens[2:])
+				given = l.inside(argument.tokens[2:])
+				required = pythonNoDefault(given.tokens)
 			case i == 0 && !keyword:
-				required = pythonNoDefault(argument.tokens)
+				given = argument
+				required = pythonNoDefault(given.tokens)
 			}
 		}
 	}
@@ -1126,6 +1170,12 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 		p.add("%s%s value %s", prefix, name, value)
 	case scope == pythonClass && annotated:
 		p.add("%s%s %s %s", prefix, name, requiredIf(required, "field"), fieldType)
+		switch {
+		case factory != "":
+			p.add("%s%s default-factory %s", prefix, name, factory)
+		case !required:
+			p.defaultOf(prefix+name, given)
+		}
 	default:
 		p.add("%s%s constant", prefix, name)
 	}
