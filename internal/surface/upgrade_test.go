@@ -15,6 +15,7 @@ package surface
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -62,28 +63,103 @@ func recordUpgrade(t *testing.T, root, release string) {
 	writeFile(t, dir+".commit", tag+" "+string(commit))
 }
 
-// TestUpgradeFiles fails when upgradeFiles is not what a release wrote. The
-// conformance suite reads each file of the same directories, and fails when one
-// is missing or not in its own list of objects.
-func TestUpgradeFiles(t *testing.T) {
-	t.Parallel()
-	root := filepath.Join("../..", UpgradeDir)
-	entries, err := os.ReadDir(root)
+// releaseFiles names, for each recorded release, the files that it wrote beside
+// upgradeFiles. A later release can write more files, and the data of an earlier
+// one stays as it is: a new release gets an entry of its own.
+var releaseFiles = map[string][]string{
+	"0.9.2-alpha": nil,
+}
+
+var errInventory = errors.New("the recorded files are not those of the release")
+
+// checkInventory compares the data directory of each release under dir with its
+// entry in extra.
+func checkInventory(dir string, extra map[string][]string) error {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
+	var errs []error
+	missing := maps.Clone(extra)
 	for _, e := range entries {
 		if !e.IsDir() {
 			continue
 		}
-		files, err := readTree(filepath.Join(root, e.Name()))
+		more, ok := extra[e.Name()]
+		if !ok {
+			errs = append(errs, fmt.Errorf("%w: %s has no entry in releaseFiles", errInventory, e.Name()))
+			continue
+		}
+		delete(missing, e.Name())
+		files, err := readTree(filepath.Join(dir, e.Name()))
 		if err != nil {
-			t.Fatal(err)
+			return err
 		}
 		maps.DeleteFunc(files, func(_ string, f *fstest.MapFile) bool { return f.Mode.IsDir() })
-		if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, upgradeFiles) {
-			t.Errorf("release %s wrote %q, the list has %q", e.Name(), got, upgradeFiles)
+		want := slices.Sorted(slices.Values(slices.Concat(upgradeFiles, more)))
+		if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, want) {
+			errs = append(errs, fmt.Errorf("%w: %s has %q, want %q", errInventory, e.Name(), got, want))
 		}
+	}
+	for _, release := range slices.Sorted(maps.Keys(missing)) {
+		errs = append(errs, fmt.Errorf("%w: %s has no data directory", errInventory, release))
+	}
+	return errors.Join(errs...)
+}
+
+// TestUpgradeFiles fails when a data directory does not hold what its release
+// wrote. The conformance suite reads the objects in the same directories.
+func TestUpgradeFiles(t *testing.T) {
+	t.Parallel()
+	if err := checkInventory(filepath.Join("../..", UpgradeDir), releaseFiles); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestUpgradeFilesOfEachRelease has a release that wrote a file more than the
+// one before it.
+func TestUpgradeFilesOfEachRelease(t *testing.T) {
+	t.Parallel()
+	const sidecar = "upgrade/empty.checksum"
+	both := map[string][]string{"1.0.0": nil, "1.1.0": {sidecar}}
+	for _, tc := range []struct {
+		name  string
+		extra map[string][]string
+		// change is the file that is written, or removed when it exists.
+		change string
+		// want is a text of the error. Empty means there is none.
+		want string
+	}{
+		{"a file more in the later release", both, "", ""},
+		{"later release without its new file", both, "1.1.0/" + sidecar, "1.1.0 has"},
+		{"new file in the earlier release", both, "1.0.0/" + sidecar, "1.0.0 has"},
+		{"earlier release without a file", both, "1.0.0/upgrade/empty", "1.0.0 has"},
+		{"release without an entry", map[string][]string{"1.0.0": nil}, "", "1.1.0 has no entry"},
+		{"entry without a release", map[string][]string{"1.0.0": nil, "1.1.0": {sidecar}, "1.2.0": nil}, "", "1.2.0 has no data"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			for release, more := range both {
+				for _, file := range slices.Concat(upgradeFiles, more) {
+					writeFile(t, filepath.Join(dir, release, file), "old")
+				}
+			}
+			if tc.change != "" {
+				file := filepath.Join(dir, tc.change)
+				if err := os.Remove(file); errors.Is(err, os.ErrNotExist) {
+					writeFile(t, file, "new")
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := checkInventory(dir, tc.extra)
+			if tc.want != "" {
+				wantErr(t, err, tc.want)
+			} else if err != nil {
+				t.Error(err)
+			}
+		})
 	}
 }
 
