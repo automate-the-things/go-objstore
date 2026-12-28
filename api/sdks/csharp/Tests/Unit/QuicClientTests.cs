@@ -371,6 +371,20 @@ public class QuicClientTests : IDisposable
         (await _client.GetPoliciesAsync()).Should().BeEmpty();
     }
 
+    /// <summary>A server that cannot list the policies does not look like one without policies.</summary>
+    [Fact]
+    public async Task Quic_GetPolicies_Unavailable_Throws()
+    {
+        _handler.SetupJson(
+            req => req.Method == HttpMethod.Get,
+            """{"error":"operation not supported"}""",
+            HttpStatusCode.NotImplemented);
+
+        var ex = await Assert.ThrowsAsync<OperationFailedException>(() => _client.GetPoliciesAsync());
+        ex.StatusCode.Should().Be(501);
+        ex.Message.Should().Contain("operation not supported");
+    }
+
     [Fact]
     public async Task Quic_GetPolicies_Error()
     {
