@@ -1052,9 +1052,20 @@ func TestMissingPackDropped(t *testing.T) {
 
 // TestMissingPackPartlyUsed loses a pack of which a kept snapshot uses a part.
 // No entry goes while the part has no other pack, and verify names the pack. When
-// the next backup has stored the part again, the entries of the missing pack go.
+// the next backup has stored the part again, the entries of the missing pack go. The
+// run counts them, a dry run too, also when the listing still names the pack.
 func TestMissingPackPartlyUsed(t *testing.T) {
 	t.Parallel()
+	for name, listed := range map[string]bool{"not listed": false, "listed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testMissingPackPartlyUsed(t, listed)
+		})
+	}
+}
+
+func testMissingPackPartlyUsed(t *testing.T, listed bool) {
+	t.Helper()
 	fx := newFixture(t)
 	both := map[string][]byte{"a": content(4, 1<<10), "b": content(5, 1<<10)}
 	b := map[string][]byte{"b": both["b"]}
@@ -1085,7 +1096,11 @@ func TestMissingPackPartlyUsed(t *testing.T) {
 	if err != nil || size == 0 || dry.Partial != 1 || dry.UnusedBytes != size || dry.RemovedBytes != 0 {
 		t.Fatalf("dry run with the pack stored %+v, %v; want %d unused bytes", dry, err, size)
 	}
-	fx.lose(t, packs)
+	if listed {
+		fx.loseListed(t, packs)
+	} else {
+		fx.lose(t, packs)
+	}
 	for _, at := range []time.Time{mark, sweep} {
 		_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return at }})
 		assertPruneError(t, err, ErrNoGoodCopy)
@@ -1103,6 +1118,10 @@ func TestMissingPackPartlyUsed(t *testing.T) {
 	// The source still has the data, so the next backup heals the snapshot.
 	again := fx.backup(t, sweep.Add(time.Hour), b)
 	fx.restored(t, kept, b)
+	dry, err = fx.pr.Run(context.Background(), Policy{Last: 2}, Options{DryRun: true, Now: func() time.Time { return sweep.Add(2 * time.Hour) }})
+	if err != nil || len(dry.Missing) != 1 || dry.Dropped != len(unused) {
+		t.Fatalf("dry run with the pack missing %+v, %v; want %d entries dropped", dry, err, len(unused))
+	}
 	rep := fx.run(t, Policy{Last: 2}, sweep.Add(2*time.Hour))
 	if len(rep.Missing) != 1 || rep.Dropped != len(unused) || rep.Partial != 0 || rep.UnusedBytes != 0 || rep.RemovedBytes != 0 {
 		t.Fatalf("run with the pack missing %+v, want %d entries dropped and no bytes counted", rep, len(unused))
@@ -1110,6 +1129,7 @@ func TestMissingPackPartlyUsed(t *testing.T) {
 	if left := fx.packsOf(t, unused); len(left) != 0 {
 		t.Fatalf("the index names %d missing packs for unused chunks", len(left))
 	}
+	fx.st.stale = nil
 	fx.restored(t, kept, b)
 	fx.restored(t, again, b)
 	fx.verify(t, false)
@@ -1615,23 +1635,36 @@ func TestSecondCopyListedNotStored(t *testing.T) {
 
 // TestUnusedPackListedNotStored prunes with a pack listed and gone that no kept
 // snapshot uses. The run reports it as missing, not as a pack it keeps, and a run
-// after the grace period clears it away.
+// after the grace period clears it away and counts its index entries, as a dry run
+// does.
 func TestUnusedPackListedNotStored(t *testing.T) {
 	t.Parallel()
 	fx := newFixture(t)
 	id := fx.backup(t, t0, map[string][]byte{"c": fileC})
-	_, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
+	index, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
+	entries, err := fx.r.ReadIndex(context.Background(), index)
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("ReadIndex: %d entries, %v", len(entries), err)
+	}
 	fx.loseListed(t, map[seal.ID]bool{packs[0]: true})
 	rep := fx.run(t, Policy{Last: 1}, mark)
-	if !slices.Equal(rep.Missing, packs) || rep.Marked != 0 || len(rep.Removed) != 0 {
-		t.Fatalf("missing %v, %d marked, removed %v; want only %v missing", rep.Missing, rep.Marked, rep.Removed, packs)
+	if !slices.Equal(rep.Missing, packs) || rep.Marked != 0 || len(rep.Removed) != 0 || rep.Dropped != 0 {
+		t.Fatalf("missing %v, %d marked, removed %v, %d dropped; want only %v missing", rep.Missing, rep.Marked, rep.Removed, rep.Dropped, packs)
 	}
 	if got, err := fx.r.Condemned(context.Background()); err != nil || !maps.Equal(got, map[seal.ID]bool{packs[0]: true}) {
 		t.Fatalf("marked packs %v, %v; want %v", got, err, packs)
 	}
-	rep = fx.run(t, Policy{Last: 1}, mark.Add(2*DefaultGrace))
-	if !slices.Equal(rep.Missing, packs) || !slices.Equal(rep.Removed, packs) || rep.RemovedBytes != 0 {
-		t.Fatalf("missing %v, removed %v with %d bytes; want %v with none", rep.Missing, rep.Removed, rep.RemovedBytes, packs)
+	for _, dry := range []bool{true, false} {
+		rep, err = fx.pr.Run(context.Background(), Policy{Last: 1}, Options{DryRun: dry, Now: func() time.Time { return mark.Add(2 * DefaultGrace) }})
+		if err != nil {
+			t.Fatalf("Run with dry run %t: %v", dry, err)
+		}
+		if !slices.Equal(rep.Missing, packs) || !slices.Equal(rep.Removed, packs) || rep.RemovedBytes != 0 {
+			t.Fatalf("missing %v, removed %v with %d bytes; want %v with none", rep.Missing, rep.Removed, rep.RemovedBytes, packs)
+		}
+		if rep.Dropped != len(entries) {
+			t.Fatalf("%d entries dropped with dry run %t, want %d", rep.Dropped, dry, len(entries))
+		}
 	}
 	fx.st.stale = nil
 	fx.restored(t, id, map[string][]byte{"c": fileC})
