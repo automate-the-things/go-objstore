@@ -644,6 +644,7 @@ ObjectStore.ValidationError extends Error
 ObjectStore.self.configuration reader
 ObjectStore.self.configuration= writer
 ObjectStore.self.configure method
+Objstore.V1.ObjectStore.Stub stub-class objstore.v1.ObjectStore
 proto.objstore.v1.AddPolicyRequest message
 proto.objstore.v1.AddPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.LifecyclePolicy
 proto.objstore.v1.AddPolicyResponse message
