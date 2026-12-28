@@ -230,11 +230,11 @@ func TestRecordChangeAfterLineWithoutEvent(t *testing.T) {
 // A new change is still stored in a damaged log that is due for rotation, and
 // the damage stays where the reader reports it.
 func TestRecordChangeDamagedLogNotRotated(t *testing.T) {
-	logged := captureLog(t)
 	cl, path := openLogWith(t, "damaged\n", 1)
 
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
-	assert.Contains(t, logged.String(), "not rotated")
+	require.ErrorIs(t, cl.MarkProcessed("new", "p"), errChangeLogDamaged)
+	assert.Empty(t, backupsOf(t, path))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), "damaged\n{\"key\":\"new\"")
@@ -386,6 +386,7 @@ func TestRecordChangePartialNameDurable(t *testing.T) {
 	captureLog(t)
 	content := lineA + "\n" + cutLine
 	cl, path := openLogWith(t, content, 1<<20)
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, cl)) // writes the list of the policies
 	failed := errors.New("sync failed")
 	var result error
 	synced := 0
