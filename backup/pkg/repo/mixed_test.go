@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,97 +25,137 @@ import (
 	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
-// TestMixedRepository restores and verifies a repository that holds the
-// uncompressed packs of an older agent and new compressed ones.
+// TestMixedRepository restores and verifies a repository that an agent without
+// compression wrote, before and after a backup adds a compressed pack to it.
 func TestMixedRepository(t *testing.T) {
 	ctx := context.Background()
-	r, _ := repo.NewTestRepo(t)
-
-	text := func(kind string, i int) []byte {
-		return bytes.Repeat([]byte(fmt.Sprintf("%s chunk %d. ", kind, i)), 40+7*i)
-	}
-	var oldData, newData [][]byte
-	for i := range 4 {
-		oldData = append(oldData, text("old", i))
-		newData = append(newData, text("new", i))
-	}
-	oldIDs, err := r.WriteVersion1(ctx, oldData...)
+	st, before := loadFixture(t, "testdata/main-b92b917f")
+	r, err := repo.Open(ctx, st, "", repo.Passphrase(t, "correct horse"))
 	if err != nil {
-		t.Fatalf("WriteVersion1: %v", err)
+		t.Fatalf("Open: %v", err)
 	}
-	p := r.NewPacker()
-	var newIDs []seal.ID
-	for _, c := range newData {
-		id, err := r.ChunkID(c)
-		if err != nil {
-			t.Fatalf("ChunkID: %v", err)
-		}
-		if err := p.Add(ctx, id, c); err != nil {
-			t.Fatalf("Add: %v", err)
-		}
-		newIDs = append(newIDs, id)
+	t.Cleanup(func() { _ = r.Close() })
+
+	// testdata/README.md has the program that wrote these files.
+	var oldText, newText []byte
+	for i := range 40 {
+		oldText = fmt.Appendf(oldText, "line %d of the old text. ", i)
+		newText = fmt.Appendf(newText, "line %d of the new text. ", i)
 	}
-	if err := p.Flush(ctx); err != nil {
-		t.Fatalf("Flush: %v", err)
+	files := map[string][]byte{"empty": nil, "repeated": bytes.Repeat([]byte("old. "), 100), "text": oldText}
+	snaps, err := r.ListSnapshots(ctx)
+	if err != nil || len(snaps) != 1 {
+		t.Fatalf("ListSnapshots = %v, %v; want one", snaps, err)
 	}
-	if _, err := r.WriteIndex(ctx, p.Entries()); err != nil {
-		t.Fatalf("WriteIndex: %v", err)
+	oldIndex, err := r.LoadIndex(ctx)
+	if err != nil {
+		t.Fatalf("LoadIndex: %v", err)
+	}
+	const oldChunks = 6
+	assertRestores(t, r, snaps[0], files)
+	rep, err := restore.Verify(ctx, r, restore.VerifyOptions{})
+	if err != nil || len(rep.Problems) != 0 || rep.Snapshots != 1 || rep.Packs != 1 || rep.Chunks != oldChunks || rep.Files != 3 {
+		t.Fatalf("Verify of the fixture = %+v, %v", rep, err)
 	}
 
+	// A compressed backup of the same files and two more. One of these begins
+	// with old chunks and ends with new ones.
+	both := map[string][]byte{"both": slices.Concat(oldText, newText), "new": newText}
+	maps.Copy(both, files)
+	root := t.TempDir()
+	for name, content := range both {
+		if err := os.WriteFile(filepath.Join(root, name), content, 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+	}
+	res, err := backup.Run(ctx, r, root, backup.Options{Host: "h"})
+	if err != nil || res.Stats.PacksWritten != 1 || res.Stats.ChunksNew == 0 || res.Stats.ChunksDeduped <= oldChunks {
+		t.Fatalf("Run = %+v, %v; want one new pack and every old chunk used again", res, err)
+	}
 	ix, err := r.LoadIndex(ctx)
 	if err != nil {
 		t.Fatalf("LoadIndex: %v", err)
 	}
-	for i := range oldIDs {
-		if e, ok := ix.Lookup(oldIDs[i]); !ok || int(e.Plain) != len(oldData[i]) || e.Length <= e.Plain {
-			t.Fatalf("old chunk %d: entry %+v, %v", i, e, ok)
-		}
-		if e, ok := ix.Lookup(newIDs[i]); !ok || int(e.Plain) != len(newData[i]) || e.Length >= e.Plain {
-			t.Fatalf("new chunk %d: entry %+v, %v", i, e, ok)
-		}
-	}
-
-	when := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	snap := &repo.Snapshot{Time: when, Host: "h", Root: "/srv", Nodes: []repo.Node{
-		{Path: ".", Type: repo.NodeDir, Mode: fs.ModeDir | 0o755, ModTime: when},
-	}}
-	want := map[string][]byte{}
-	addFile := func(name string, ids []seal.ID, data [][]byte) {
-		content := bytes.Join(data, nil)
-		sum := sha256.Sum256(content)
-		want[name] = content
-		snap.Nodes = append(snap.Nodes, repo.Node{
-			Path: name, Type: repo.NodeFile, Mode: 0o644, ModTime: when,
-			Size: int64(len(content)), SHA256: hex.EncodeToString(sum[:]), Chunks: ids,
-		})
-	}
-	var bothIDs []seal.ID
-	var bothData [][]byte
-	for i := range oldIDs {
-		bothIDs = append(bothIDs, oldIDs[i], newIDs[i])
-		bothData = append(bothData, oldData[i], newData[i])
-	}
-	addFile("both", bothIDs, bothData)
-	addFile("new", newIDs, newData)
-	addFile("old", oldIDs, oldData)
-	id, err := r.WriteSnapshot(ctx, snap)
+	snap, err := r.ReadSnapshot(ctx, res.Snapshot)
 	if err != nil {
-		t.Fatalf("WriteSnapshot: %v", err)
+		t.Fatalf("ReadSnapshot: %v", err)
 	}
+	for _, n := range snap.Nodes {
+		var plain, compressed int
+		for _, id := range n.Chunks {
+			e, ok := ix.Lookup(id)
+			if !ok {
+				t.Fatalf("%s: chunk %s is not in the index", n.Path, id)
+			}
+			if old, ok := oldIndex.Lookup(id); ok {
+				if e != old || e.Length <= e.Plain {
+					t.Fatalf("%s: old chunk has entry %+v, want the uncompressed %+v", n.Path, e, old)
+				}
+				plain++
+			} else if e.Length < e.Plain {
+				compressed++
+			}
+		}
+		if _, isOld := files[n.Path]; isOld && plain != len(n.Chunks) {
+			t.Fatalf("%s: %d of %d chunks are old, want all", n.Path, plain, len(n.Chunks))
+		}
+		if n.Path == "both" && (plain == 0 || compressed == 0) {
+			t.Fatalf("both has %d old and %d compressed chunks, want some of each", plain, compressed)
+		}
+	}
+	assertRestores(t, r, snaps[0], files)
+	assertRestores(t, r, res.Snapshot, both)
+	rep, err = restore.Verify(ctx, r, restore.VerifyOptions{})
+	if err != nil || len(rep.Problems) != 0 || rep.Snapshots != 2 || rep.Packs != 2 ||
+		rep.Chunks != oldChunks+res.Stats.ChunksNew || rep.Files != len(files)+len(both) {
+		t.Fatalf("Verify of both generations = %+v, %v", rep, err)
+	}
+	for name, want := range before {
+		if got, err := st.Get(ctx, name); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("the backup changed %s, %v", name, err)
+		}
+	}
+}
 
+// loadFixture copies the repository in dir to a memory store, so a test cannot
+// write to the fixture. It returns the store and the objects by name.
+func loadFixture(t *testing.T, dir string) (*store.Memory, map[string][]byte) {
+	t.Helper()
+	st, objects := store.NewMemory(), map[string][]byte{}
+	fsys := os.DirFS(dir)
+	err := fs.WalkDir(fsys, ".", func(name string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(fsys, name)
+		if err != nil {
+			return err
+		}
+		objects[name] = data
+		return st.Put(context.Background(), name, data)
+	})
+	if err != nil {
+		t.Fatalf("load %s: %v", dir, err)
+	}
+	return st, objects
+}
+
+// assertRestores restores the snapshot, which has to hold exactly files.
+func assertRestores(t *testing.T, r *repo.Repository, id seal.ID, files map[string][]byte) {
+	t.Helper()
 	target := filepath.Join(t.TempDir(), "out")
-	if _, err := restore.Restore(ctx, r, id, target, restore.Options{}); err != nil {
+	if _, err := restore.Restore(context.Background(), r, id, target, restore.Options{}); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}
-	for name, content := range want {
-		got, err := os.ReadFile(filepath.Join(target, name))
-		if err != nil || !bytes.Equal(got, content) {
-			t.Fatalf("restored %s: %d bytes, want %d, %v", name, len(got), len(content), err)
-		}
+	entries, err := os.ReadDir(target)
+	if err != nil || len(entries) != len(files) {
+		t.Fatalf("%d files restored, %v; want %d", len(entries), err, len(files))
 	}
-	rep, err := restore.Verify(ctx, r, restore.VerifyOptions{})
-	if err != nil || len(rep.Problems) != 0 || rep.Packs != 2 || rep.Chunks != 8 || rep.Files != 3 {
-		t.Fatalf("Verify = %+v, %v", rep, err)
+	for name, want := range files {
+		got, err := os.ReadFile(filepath.Join(target, name))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("restored %s: %d bytes, want %d, %v", name, len(got), len(want), err)
+		}
 	}
 }
 

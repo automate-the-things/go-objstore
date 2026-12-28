@@ -11,6 +11,9 @@ import (
 // NewTestRepo is newRepo for the external test package.
 var NewTestRepo = newRepo
 
+// Passphrase is passphrase for the external test package.
+var Passphrase = passphrase
+
 // WriteVersion1Pack stores the chunks as an agent without compression did, in
 // one version 1 pack of uncompressed blobs, and writes no index, as a run that
 // stopped early. It returns the pack's entries in order.
