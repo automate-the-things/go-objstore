@@ -51,6 +51,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - lifecycle: REST and QUIC refuse a policy request whose body is not one complete JSON object (400), and one whose body is over the size limit of the server (413), before anything changes. An apply or remove call with a body that could not be read still acted. The Unix socket refuses parameters that are not an object. An empty body is still accepted for apply and remove (#248)
 - lifecycle: REST and QUIC refuse a policy request whose query string cannot be decoded (400). The broken part was left out, so a call that named a bucket acted on the whole store (#248)
 - lifecycle: the body of a policy request on REST and QUIC may have 1 MiB at most, also when the server has no limit or a higher one (413) (#248)
+- lifecycle: a policy added over gRPC, the Unix socket or MCP may have 1 MiB at most; gRPC answers `InvalidArgument` (#248)
 - lifecycle: a policy list request on REST and QUIC obeys the body rules of the other policy calls: 1 MiB at most (413), one JSON object or empty, and no bucket (400). Its body was not checked, so a bucket named there was ignored (#248)
 - rest: the request size limit covers every method, not only PUT and POST (#248)
 - mcp: the lifecycle policy tools refuse an argument of the wrong type, such as a prefix that is null or a number, instead of reading it as empty (#224)
