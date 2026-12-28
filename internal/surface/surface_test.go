@@ -453,6 +453,66 @@ func TestCommandFixtures(t *testing.T) {
 // TestStoredFormBaselines fails when a stored form names no directory of
 // objects that an earlier version wrote. The golden tests read all of them.
 
+// TestRESTParameters looks for each query parameter and header that a REST
+// handler reads or sets in the baseline of the OpenAPI document. One that is
+// missing there could go away without a difference.
+func TestRESTParameters(t *testing.T) {
+	baseline, err := fs.ReadFile(repoRoot(), OpenAPIFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const alias = "\n/objects.get.query:max_results parameter "
+	if !strings.Contains(string(baseline), alias) {
+		t.Errorf("no line %q", strings.TrimSpace(alias))
+	}
+	files, err := fs.Glob(repoRoot(), "pkg/server/rest/*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The form of the name in the baseline, by the method of gin.Context.
+	forms := map[string]string{
+		"Query": ".query:%s parameter ", "GetHeader": ".header:%s parameter ", "Header": ".header:%s header ",
+	}
+	found := map[string]bool{}
+	for _, file := range files {
+		if strings.HasSuffix(file, "_test.go") {
+			continue
+		}
+		source, err := fs.ReadFile(repoRoot(), file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := parser.ParseFile(token.NewFileSet(), file, source, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(parsed, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			method, isMethod := call.Fun.(*ast.SelectorExpr)
+			literal, isLiteral := call.Args[0].(*ast.BasicLit)
+			if !isMethod || !isLiteral || forms[method.Sel.Name] == "" {
+				return true
+			}
+			name := strings.Trim(literal.Value, `"`)
+			found[method.Sel.Name] = true
+			// The media types of the request body stand for its Content-Type.
+			if method.Sel.Name == "GetHeader" && name == "Content-Type" {
+				return true
+			}
+			if want := fmt.Sprintf(forms[method.Sel.Name], name); !strings.Contains(string(baseline), want) {
+				t.Errorf("%s uses %s(%q), and %s has no line with %q", file, method.Sel.Name, name, OpenAPIFile, want)
+			}
+			return true
+		})
+	}
+	if len(found) != len(forms) {
+		t.Errorf("calls found: %v, want each of %v", found, forms)
+	}
+}
+
 func TestStoredFormBaselines(t *testing.T) {
 	for _, s := range mustLoad(t).Surfaces {
 		if s.Kind != "stored-form" {
