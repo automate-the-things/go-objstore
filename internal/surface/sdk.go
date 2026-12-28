@@ -1584,7 +1584,120 @@ func rubyAPI(fsys fs.FS) []string {
 	if lines = append(lines, rubyStubs(loaded)...); len(lines) == 0 { // a gem alone is no API
 		return nil
 	}
+	rubyPackaged(fsys, loaded.files)
 	return append(lines, identity...)
+}
+
+var (
+	rubySetting      = regexp.MustCompile(`^spec\.(\w+)`)
+	rubyFiles        = regexp.MustCompile(`^spec\.files\s*=\s*`)
+	rubyFilesTerm    = regexp.MustCompile(`^(?:Dir\.glob\(\s*(?:"([\w./{},*-]+)"|'([\w./{},*-]+)')\s*\)|%w\[([\w./\s-]*)\])\s*`)
+	rubyRequirePaths = regexp.MustCompile(`^spec\.require_paths\s*=\s*(?:\[\s*(?:"lib"|'lib')\s*\]|%w\[\s*lib\s*\])\s*(?:#.*)?$`)
+
+	// rubyGemInert holds the settings that change neither which files the gem
+	// holds nor where Ruby looks for them.
+	rubyGemInert = []string{
+		"add_dependency", "add_development_dependency", "authors", "description", "email", "homepage", "license",
+		"metadata", "name", "required_ruby_version", "summary", "version",
+	}
+)
+
+// rubyPackaged checks that the gem holds every file that its entry point loads,
+// because rubyAPI reads them from the source, and that Ruby finds them below
+// lib. It knows the settings that the SDK uses, and refuses any other.
+func rubyPackaged(fsys fs.FS, loaded []string) {
+	if !fileExists(fsys, rubyGemspec) {
+		return
+	}
+	var held []*regexp.Regexp
+	at := 0
+	raw := strings.Split(sdkRead(fsys, rubyGemspec), "\n")
+	for i := 0; i < len(raw); i++ {
+		number, text := i+1, strings.TrimSpace(raw[i])
+		tokens := lex(rubyGemspec, text, ruby)
+		for rubyContinues(tokens) && i+1 < len(raw) {
+			i++
+			text += " " + strings.TrimSpace(raw[i])
+			tokens = append(tokens, lex(rubyGemspec, strings.TrimSpace(raw[i]), ruby)...)
+		}
+		setting := ""
+		if m := rubySetting.FindStringSubmatch(text); m != nil {
+			setting = m[1]
+		}
+		places := func(t sdkToken) bool {
+			return !t.quoted && slices.Contains([]string{"files", "require_path", "require_paths"}, t.text)
+		}
+		switch {
+		case len(tokens) == 0, text == "end", text == "Gem::Specification.new do |spec|":
+		case rubyRequirePaths.MatchString(text):
+		case rubyFiles.MatchString(text) && at == 0:
+			held, at = rubyHeld(number, text[len(rubyFiles.FindString(text)):]), number
+		case !slices.Contains(rubyGemInert, setting), slices.ContainsFunc(tokens, places):
+			sdkFail(rubyGemspec, number, "the guard cannot tell which files the gem holds and where Ruby finds them: %s", text)
+		}
+	}
+	for _, file := range loaded {
+		if !slices.ContainsFunc(held, func(pattern *regexp.Regexp) bool { return pattern.MatchString(file) }) {
+			sdkFail(rubyGemspec, at, "the gem lacks %s, which its entry point loads", file)
+		}
+	}
+}
+
+// rubyHeld reads the sum of lists that the files of the gem are set to, and
+// returns a pattern for each name or glob in it.
+func rubyHeld(line int, list string) []*regexp.Regexp {
+	var held []*regexp.Regexp
+	for rest := list; ; {
+		m := rubyFilesTerm.FindStringSubmatch(rest)
+		if m == nil {
+			sdkFail(rubyGemspec, line, "the guard cannot tell which files the gem holds: %s", list)
+		}
+		for _, glob := range strings.Fields(m[1] + m[2] + m[3]) {
+			pattern, err := regexp.Compile(rubyGlob(glob))
+			if err != nil {
+				sdkFail(rubyGemspec, line, "the glob %q cannot be read: %v", glob, err)
+			}
+			held = append(held, pattern)
+		}
+		rest = rest[len(m[0]):]
+		if rest == "" || rest[0] == '#' {
+			return held
+		}
+		if rest[0] != '+' {
+			sdkFail(rubyGemspec, line, "the guard cannot tell which files the gem holds: %s", list)
+		}
+		rest = strings.TrimSpace(rest[1:])
+	}
+}
+
+// rubyGlob writes a glob of Ruby as a regular expression. A wildcard at the
+// start of a name does not match a dot there.
+func rubyGlob(glob string) string {
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(glob); i++ {
+		first := i == 0 || strings.IndexByte("/{,", glob[i-1]) >= 0
+		switch c := glob[i]; {
+		case first && strings.HasPrefix(glob[i:], "**/"):
+			b.WriteString(`(?:[^/.][^/]*/)*`)
+			i += 2
+		case c == '*' && first:
+			b.WriteString(`(?:[^/.][^/]*)?`)
+		case c == '*':
+			b.WriteString(`[^/]*`)
+		case c == '{':
+			depth++
+			b.WriteString(`(?:`)
+		case c == '}':
+			depth--
+			b.WriteString(`)`)
+		case c == ',' && depth > 0:
+			b.WriteString(`|`)
+		default:
+			b.WriteString(regexp.QuoteMeta(string(c)))
+		}
+	}
+	return `^(?:` + b.String() + `)$`
 }
 
 // rubyLoaded is the source of the gem. A pattern finds only the files in it

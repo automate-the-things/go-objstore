@@ -401,6 +401,63 @@ func TestPythonPackaging(t *testing.T) {
 	})
 }
 
+// TestRubyPackaging changes only the specification of the gem, which decides
+// which files a user installs and where Ruby looks for them.
+func TestRubyPackaging(t *testing.T) {
+	const (
+		glob    = `Dir.glob("{lib,spec}/**/*")`
+		files   = "  spec.files = " + glob + " + %w[README.md LICENSE Gemfile]\n"
+		paths   = "  spec.require_paths = [\"lib\"]\n"
+		unknown = "the guard cannot tell which files the gem holds"
+	)
+	for _, tc := range []struct{ name, old, text, unreadable string }{
+		{"file left out", glob, `Dir.glob("lib/{objstore,objstore/{client,errors,version},objstore/{clients,proto}/*}.rb")`, "the gem lacks lib/objstore/models.rb"},
+		{"files left out by a call", glob, glob + `.reject { |f| f.end_with?("models.rb") }`, unknown},
+		{"files left out on the next line", files, files + "    .reject { |f| f }\n", unknown},
+		{"files taken away", glob, glob + ` - ["lib/objstore/models.rb"]`, unknown},
+		{"files taken away later", files, files + "  spec.files -= [\"lib/objstore/models.rb\"]\n", unknown},
+		{"files taken away in a condition", files, files + "  if X\n    spec.files.pop\n  end\n", unknown},
+		{"files taken away in another setting", files, files + "  spec.license = \"a\"; spec.files.pop\n", unknown},
+		{"files set again", files, files + files, unknown},
+		{"files in a condition", "Gemfile]\n", "Gemfile] if X\n", unknown},
+		{"files from a command", glob, "`git ls-files`.split", unknown},
+		{"glob with flags", glob, `Dir.glob("lib/**/*", File::FNM_EXTGLOB)`, unknown},
+		{"glob without an end", glob, `Dir.glob("{lib/**/*")`, "cannot be read"},
+		{"only one level", glob, `Dir.glob("lib/*")`, "the gem lacks lib/objstore/version.rb"},
+		{"only one level below a name", glob, `Dir.glob("lib/**")`, "the gem lacks"},
+		{"only the entry point", glob, "%w[lib/objstore.rb]", "the gem lacks lib/objstore/version.rb"},
+		{"generated code left out", glob, `Dir.glob("lib/{*,objstore/*,objstore/clients/*}.rb")`, "the gem lacks lib/objstore/proto/objstore_services_pb.rb"},
+		{"no files", files, "", "the gem lacks lib/objstore.rb"},
+		{"another require path", paths, "  spec.require_paths = [\"src\"]\n", "where Ruby finds them"},
+		{"second require path", paths, "  spec.require_paths = [\"ext\", \"lib\"]\n", "where Ruby finds them"},
+		{"require path under its other name", paths, "  spec.require_path = \"src\"\n", "where Ruby finds them"},
+		{"further require path", paths, paths + "  spec.require_paths << \"ext\"\n", "where Ruby finds them"},
+		{"extension", paths, paths + "  spec.extensions = [\"ext/extconf.rb\"]\n", "where Ruby finds them"},
+
+		{"other quotes and a comment", glob, `Dir.glob('lib/**/*.rb') + Dir.glob( "spec/**/*" )`, ""},
+		{"list of every file on more lines", glob, "%w[\n    lib/objstore.rb\n  ] + Dir.glob(\"lib/objstore/**/*.rb\")", ""},
+		{"comment after the files", "Gemfile]\n", "Gemfile] # all\n", ""},
+		{"require path in words", paths, "  spec.require_paths = %w[lib] # x\n", ""},
+		{"default require path", paths, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "ruby", rubyGemspec, tc.old, tc.text), "ruby")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("ruby"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
 // TestTypeScriptDefaults changes the default of a parameter.
 func TestTypeScriptDefaults(t *testing.T) {
 	source := func(text string) fstest.MapFS {
