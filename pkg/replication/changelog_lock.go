@@ -14,6 +14,8 @@
 package replication
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -114,13 +116,62 @@ var lockLogFile = lockFile
 // lock that cannot be taken is an error. With singleProcess the caller has said
 // that there is no other process, and the lock inside this one is enough.
 func lockChangeLog(path string, singleProcess bool) (unlock func(), err error) {
+	return lockPath(path, path+".lock", singleProcess)
+}
+
+// deliveryLockPath is the lock file for the syncs of one policy, beside the log. The id
+// of a policy can have any length and any character, so the name has a part of its hash.
+// Two policies with the same part only wait for each other. The suffix is no longer than
+// that of a backup, so it asks for no shorter name of the log.
+func deliveryLockPath(path, policyID string) string {
+	hash := sha256.Sum256([]byte(policyID))
+	return fmt.Sprintf("%s.sync%x", path, hash[:3])
+}
+
+// lockDelivery waits until no other sync of the policy uses the log and keeps them out
+// until unlock is called, also those of other processes. A sync holds it from the look
+// at the log to the last acknowledgement. Otherwise it could apply an old delete after
+// another sync has applied and acknowledged the later put. Writers use another lock, so
+// they go on while objects are copied. When the context ends first, its error is
+// returned, and the lock is released as soon as the wait for it ends.
+func lockDelivery(ctx context.Context, path, policyID string, singleProcess bool) (unlock func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type lock struct {
+		unlock func()
+		err    error
+	}
+	locked := make(chan lock) // without a buffer, so a lock is handed over or released
+	go func() {
+		lockFile := deliveryLockPath(path, policyID)
+		unlock, err := lockPath(lockFile, lockFile, singleProcess)
+		select {
+		case locked <- lock{unlock, err}:
+		case <-ctx.Done():
+			if err == nil {
+				unlock()
+			}
+		}
+	}()
+	select {
+	case lock := <-locked:
+		return lock.unlock, lock.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// lockPath takes the lock for path, first inside this process and then against other
+// processes, on the file lockFile. It makes that file when it is missing.
+func lockPath(path, lockFile string, singleProcess bool) (unlock func(), err error) {
 	key, err := absolutePath(path)
 	if err != nil {
 		return nil, err
 	}
 	unlockInProcess := lockInProcess(key)
 
-	file, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- path from configuration
+	file, err := os.OpenFile(lockFile, os.O_CREATE|os.O_RDWR, 0600) // #nosec G304 -- path from configuration
 	if err != nil {
 		unlockInProcess()
 		return nil, err

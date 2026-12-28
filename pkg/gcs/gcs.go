@@ -349,6 +349,9 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 }
 
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
+// GCS counts whole days, so the retention is rounded up to whole days: the rule
+// never acts before the retention has passed. Two retentions that round up to
+// the same day count are one rule.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
@@ -369,14 +372,8 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
-	}
-
 	// Create new lifecycle rule based on action
-	newRule := storage.LifecycleRule{Condition: policyCondition(days, policy.Prefix)}
+	newRule := storage.LifecycleRule{Condition: policyCondition(retentionDays(policy.Retention), policy.Prefix)}
 
 	// Copy the existing rules, without the one that an earlier AddPolicy wrote
 	// for this prefix and age. A rule that covers more, or less, stays.
@@ -468,6 +465,16 @@ func (g *GCS) RemovePolicy(id string) error {
 	})
 
 	return err
+}
+
+// retentionDays returns a retention in whole days, rounded up, and at least one.
+func retentionDays(retention time.Duration) int64 {
+	const day = 24 * time.Hour
+	days := int64(retention / day)
+	if retention%day > 0 {
+		days++
+	}
+	return max(days, 1)
 }
 
 // policyCondition returns the condition of the rule that AddPolicy writes for a
