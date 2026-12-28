@@ -249,6 +249,11 @@ func (c *MCPClient) List(ctx context.Context, opts *ListOptions) (*ListResult, e
 		return nil, err
 	}
 
+	// An empty page has an empty list of keys.
+	if result.Keys == nil {
+		return nil, errNoObjectList
+	}
+
 	objects := make([]*ObjectInfo, len(result.Keys))
 	for i, k := range result.Keys {
 		objects[i] = &ObjectInfo{Key: k}

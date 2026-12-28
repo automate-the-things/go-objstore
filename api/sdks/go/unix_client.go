@@ -346,7 +346,7 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	}
 	// An empty page has an empty list of objects.
 	if result.Objects == nil {
-		return nil, fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
+		return nil, errNoObjectList
 	}
 
 	objects := make([]*ObjectInfo, len(result.Objects))
