@@ -14,6 +14,8 @@
 package surface
 
 import (
+	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -21,10 +23,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
-// TestUpgradeData fails when the upgrade test has no data of the previous
-// release, although the freeze requires it.
+// TestUpgradeData fails when the upgrade test has no complete data of the
+// previous release, although the freeze requires it, and when recorded data
+// names another commit than its release tag.
 func TestUpgradeData(t *testing.T) {
 	t.Parallel()
 	if err := CheckUpgradeData("../.."); err != nil {
@@ -40,6 +44,176 @@ func release(t *testing.T, root, tag string) {
 	t.Helper()
 	commitAll(t, root, false)
 	runGit(t, root, "tag", tag)
+}
+
+// recordUpgrade writes the complete data of the release, whose tag the
+// repository at root has.
+func recordUpgrade(t *testing.T, root, release string) {
+	t.Helper()
+	dir := filepath.Join(root, UpgradeDir, release)
+	for _, file := range upgradeFiles {
+		writeFile(t, filepath.Join(dir, file), "old")
+	}
+	tag := "v" + release
+	commit, err := git(root, "rev-parse", "--verify", tag+"^{commit}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, dir+".commit", tag+" "+string(commit))
+}
+
+// TestUpgradeFiles fails when upgradeFiles is not what a release wrote. The
+// conformance suite reads each file of the same directories, and fails when one
+// is missing or not in its own list of objects.
+func TestUpgradeFiles(t *testing.T) {
+	t.Parallel()
+	root := filepath.Join("../..", UpgradeDir)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		files, err := readTree(filepath.Join(root, e.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		maps.DeleteFunc(files, func(_ string, f *fstest.MapFile) bool { return f.Mode.IsDir() })
+		if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, upgradeFiles) {
+			t.Errorf("release %s wrote %q, the list has %q", e.Name(), got, upgradeFiles)
+		}
+	}
+}
+
+// TestUpgradeDataComplete has a data directory that lacks a part of what the
+// release wrote. Once the main branch has it, the part cannot be added.
+func TestUpgradeDataComplete(t *testing.T) {
+	t.Parallel()
+	const dir = UpgradeDir + "/1.0.0"
+	remove := func(names ...string) func(root string) error {
+		return func(root string) error {
+			var errs []error
+			for _, name := range names {
+				errs = append(errs, os.RemoveAll(filepath.Join(root, name)))
+			}
+			return errors.Join(errs...)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(root string) error
+		// want are texts of the error. Empty means there is none.
+		want []string
+	}{
+		{"complete", remove(), nil},
+		{"only a README", func(root string) error {
+			if err := remove(dir, dir+".commit")(root); err != nil {
+				return err
+			}
+			if err := os.Mkdir(filepath.Join(root, dir), 0o750); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(root, dir, "README.md"), []byte("later"), 0o600)
+		}, append([]string{"1.0.0.commit"}, upgradeFiles...)},
+		{"no record", remove(dir + ".commit"), []string{"1.0.0.commit"}},
+		{"no object", remove(dir + "/upgrade/empty"), []string{"upgrade/empty:"}},
+		{"no metadata", remove(dir + "/upgrade/by/quic.metadata.json"), []string{"upgrade/by/quic.metadata.json:"}},
+		{"no replication policy", remove(dir + "/.replication-policies.json"), []string{".replication-policies.json:"}},
+		{"linked object", func(root string) error {
+			if err := remove(dir + "/upgrade/empty")(root); err != nil {
+				return err
+			}
+			return os.Symlink("by/rest", filepath.Join(root, dir, "upgrade/empty"))
+		}, []string{"upgrade/empty is a link"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := treeOnce(t, "release with data", func(root string) {
+				writeFile(t, filepath.Join(root, versionFile), "1.1.0\n")
+				release(t, root, "v1.0.0")
+				recordUpgrade(t, root, "1.0.0")
+			})
+			if err := tc.change(root); err != nil {
+				t.Fatal(err)
+			}
+			err := CheckUpgradeData(root)
+			if len(tc.want) == 0 && err != nil {
+				t.Error(err)
+			}
+			for _, want := range tc.want {
+				wantErr(t, err, dir+" is not complete")
+				wantErr(t, err, want)
+			}
+		})
+	}
+}
+
+// TestUpgradeDataRecord has a .commit file that does not name the commit of the
+// release tag. The freeze makes it permanent, so an alpha is checked too.
+func TestUpgradeDataRecord(t *testing.T) {
+	const file = UpgradeDir + "/0.9.2-alpha.commit"
+	const another, missing = "names another commit than the release tag", "the release tags are incomplete"
+	const form = "does not hold the tag and the commit"
+	wrong := strings.Repeat("0123456789", 4)
+	for _, tc := range []struct {
+		name string
+		// record is the content of the file. Empty means the right one.
+		record string
+		// destroy names the thing to remove from the repository.
+		destroy string
+		// local and ci are texts of the error. Empty means there is none.
+		local, ci string
+	}{
+		{"right commit", "", "", "", ""},
+		{"wrong commit", "v0.9.2-alpha " + wrong + "\n", "", another, another},
+		{"tag object", "v0.9.2-alpha TAG\n", "", another, another},
+		{"another tag", "v0.9.1-alpha " + wrong + "\n", "", form, form},
+		{"short id", "v0.9.2-alpha " + wrong[:12] + "\n", "", form, form},
+		{"no tag in the clone", "", "tag", "", missing},
+		{"no tag in the clone, short id", "v0.9.2-alpha " + wrong[:12] + "\n", "tag", form, form},
+		{"source archive", "", "repository", "", ""},
+		{"no record", "", "record", file, file},
+	} {
+		for ci, want := range map[string]string{"": tc.local, "true": tc.ci} {
+			t.Run(tc.name+", CI="+ci, func(t *testing.T) {
+				t.Setenv("CI", ci)
+				root := treeOnce(t, "alpha with data", func(root string) {
+					writeFile(t, filepath.Join(root, versionFile), "0.9.0-alpha\n")
+					commitAll(t, root, false)
+					runGit(t, root, "tag", "--annotate", "--message=t", "v0.9.2-alpha")
+					recordUpgrade(t, root, "0.9.2-alpha")
+				})
+				if tc.record != "" {
+					tag, err := git(root, "rev-parse", "refs/tags/v0.9.2-alpha")
+					if err != nil {
+						t.Fatal(err)
+					}
+					record := strings.Replace(tc.record, "TAG", strings.TrimSpace(string(tag)), 1)
+					writeFile(t, filepath.Join(root, file), record)
+				}
+				var err error
+				switch tc.destroy {
+				case "tag":
+					_, err = git(root, "tag", "--delete", "v0.9.2-alpha")
+				case "repository":
+					err = os.RemoveAll(filepath.Join(root, ".git"))
+				case "record":
+					err = os.Remove(filepath.Join(root, file))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = CheckUpgradeData(root)
+				if want != "" {
+					wantErr(t, err, want)
+				} else if err != nil {
+					t.Error(err)
+				}
+			})
+		}
+	}
 }
 
 // TestCheckUpgradeData makes a repository with one commit for each tag. Its
@@ -85,7 +259,7 @@ func TestCheckUpgradeData(t *testing.T) {
 				release(t, root, tag)
 			}
 			if tc.data != "" {
-				writeFile(t, filepath.Join(root, UpgradeDir, tc.data, "object"), "old")
+				recordUpgrade(t, root, tc.data)
 			}
 			commitAll(t, root, false)
 			err := CheckUpgradeData(root)
@@ -116,8 +290,9 @@ func TestUpgradeDataIsServed(t *testing.T) {
 			t.Parallel()
 			root := treeOnce(t, "release without data", func(root string) {
 				writeFile(t, filepath.Join(root, versionFile), "1.1.0\n")
+				release(t, root, "v1.0.0-rc.1")
 				release(t, root, "v1.0.0")
-				writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
+				recordUpgrade(t, root, "1.0.0-rc.1")
 			})
 			if err := tc.make(root, filepath.Join(root, UpgradeDir, "1.0.0")); err != nil {
 				t.Fatal(err)
@@ -132,8 +307,8 @@ func TestUpgradeDataIsServed(t *testing.T) {
 func TestUpgradeDataHistory(t *testing.T) {
 	t.Parallel()
 	root := guardTree(t, "1.1.0", GoAPIFile, nil)
-	writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0", "object"), "old")
 	release(t, root, "v1.0.0")
+	recordUpgrade(t, root, "1.0.0")
 	commitAll(t, root, true)
 	if err := CheckUpgradeData(root); err != nil {
 		t.Fatal(err)
@@ -194,8 +369,8 @@ func TestReleaseRestoreCommit(t *testing.T) {
 			}
 			root := treeOnce(t, "tagged release", func(root string) {
 				writeFile(t, filepath.Join(root, versionFile), "1.0.0\n")
-				writeFile(t, filepath.Join(root, UpgradeDir, "1.0.0-rc.1", "object"), "old")
 				release(t, root, "v1.0.0-rc.1")
+				recordUpgrade(t, root, "1.0.0-rc.1")
 				commit(root, "backup/go.mod", dropped, "chore(release): v1.0.0")
 				runGit(t, root, "tag", "v1.0.0")
 			})

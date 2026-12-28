@@ -162,6 +162,8 @@ const (
 	keywordInterface = "interface"
 	keywordEnum      = "enum"
 	keywordClass     = "class"
+	keywordStruct    = "struct"
+	keywordAsync     = "async"
 )
 
 type sdkToken struct {
@@ -627,7 +629,7 @@ func pythonAPI(fsys fs.FS) []string {
 		p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file))}
 		switch {
 		case module == "__init__":
-			p.exports()
+			p.exports(fsys)
 		case strings.HasPrefix(module, "_"):
 			continue
 		default:
@@ -689,25 +691,15 @@ func (p *pythonReader) add(format string, args ...any) {
 }
 
 // exports reads __init__.py, where only imports from the package export names.
-func (p *pythonReader) exports() {
+// Each has a line with the declaration it stands for.
+func (p *pythonReader) exports(fsys fs.FS) {
 	for _, l := range p.lines {
 		switch {
 		case l.tokens[0].quoted:
-		case l.accept("from"):
-			l.until(false, "import")
-			l.expect("import", "an import")
-			names := l.tokens
-			if l.peek() == "(" {
-				names = l.group("an import")
-				l.end("an import")
-			}
-			for _, name := range l.split(names, ",") {
-				exported := name.name("an import")
-				if name.accept("as") {
-					exported = name.name("an import")
-				}
-				name.end("an import")
-				p.add("%s export", exported)
+		case l.peek() == "from":
+			module, names := pythonImport(l)
+			for _, name := range names {
+				p.add("%s export %s", name.exported, pythonTarget(fsys, module, name.imported))
 			}
 		case l.accept("__all__"):
 			// `from package import *` takes exactly these names.
@@ -727,6 +719,100 @@ func (p *pythonReader) exports() {
 			l.fail("an export")
 		}
 	}
+}
+
+// pythonName is a name that a module imports, and the name it gets there.
+type pythonName struct{ imported, exported string }
+
+// pythonImport reads `from module import names`. The module has its full name,
+// also when the source gives it relative to the file.
+func pythonImport(l *sdkReader) (module string, names []pythonName) {
+	l.expect("from", "an import")
+	module = typeText(l.until(false, "import"))
+	if name := strings.TrimLeft(module, "."); name != module {
+		dir := path.Dir(l.file)
+		for range len(module) - len(name) - 1 {
+			dir = path.Dir(dir)
+		}
+		module = strings.TrimSuffix(strings.ReplaceAll(dir, "/", ".")+"."+name, ".")
+	}
+	l.expect("import", "an import")
+	list := l.tokens
+	if l.peek() == "(" {
+		list = l.group("an import")
+		l.end("an import")
+	}
+	for _, name := range l.split(list, ",") {
+		imported := name.name("an import")
+		exported := imported
+		if name.accept("as") {
+			exported = name.name("an import")
+		}
+		name.end("an import")
+		names = append(names, pythonName{imported, exported})
+	}
+	return module, names
+}
+
+// pythonTarget returns the declaration that a name of a module stands for, as
+// objstore.module.Name. It follows the imports from one module of the package
+// to the next. A name that the branches of a module bind in more than one way
+// has each target. seen holds the names on the way.
+func pythonTarget(fsys fs.FS, module, name string, seen ...string) string {
+	symbol := module + "." + name
+	if module != "objstore" && !strings.HasPrefix(module, "objstore.") {
+		return symbol
+	}
+	exists := func(file string) bool {
+		_, err := fs.Stat(fsys, file)
+		return err == nil
+	}
+	dir := strings.ReplaceAll(module, ".", "/")
+	if inner := path.Join(dir, name); exists(inner+".py") || exists(inner+"/__init__.py") {
+		return symbol // a module
+	}
+	file := dir + ".py"
+	if !exists(file) {
+		file = dir + "/__init__.py"
+	}
+	if slices.Contains(seen, symbol) {
+		sdkFail(file, 0, "the import of %s leads back to itself", symbol)
+	}
+	seen = append(seen, symbol)
+	var targets []string
+	add := func(target string) {
+		if !slices.Contains(targets, target) {
+			targets = append(targets, target)
+		}
+	}
+	p := &pythonReader{file: file, lines: pythonLines(file, sdkRead(fsys, file))}
+	for len(p.lines) > 0 {
+		l := p.lines[0]
+		p.lines = p.lines[1:]
+		switch first := l.tokens[0]; {
+		case first.quoted:
+		case first.text == "from":
+			from, names := pythonImport(l)
+			for _, n := range names {
+				if n.exported == name {
+					add(pythonTarget(fsys, from, n.imported, seen...))
+				}
+			}
+		case slices.Contains([]string{keywordAsync, "def", keywordClass}, first.text):
+			l.accept(keywordAsync)
+			l.next()
+			if l.peek() == name {
+				add(symbol)
+			}
+			p.skipBody(first.col)
+		case first.text == name && len(l.tokens) > 1 && (l.tokens[1].text == "=" || l.tokens[1].text == ":"):
+			add(symbol)
+		}
+	}
+	if len(targets) == 0 {
+		sdkFail(file, 0, "it does not declare %s, which the package exports", name)
+	}
+	return strings.Join(targets, " or ")
 }
 
 func pythonPrivate(name string) bool {
@@ -763,7 +849,7 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 				l.fail("a decorated class")
 			}
 			p.class(prefix, indent, l)
-		case (first == "def" || first == "async") && declares:
+		case (first == "def" || first == keywordAsync) && declares:
 			p.function(prefix, indent, scope, decorators, l)
 			p.skipBody(indent)
 		case slices.Contains([]string{"try", "except", "else", "finally", "if"}, first) &&
@@ -825,7 +911,7 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 		kind = "method"
 	}
 	receiver := scope != pythonModule
-	async := l.accept("async")
+	async := l.accept(keywordAsync)
 	l.expect("def", "a function")
 	name := l.name("a function")
 	for _, decorator := range decorators {
@@ -1051,7 +1137,7 @@ var (
 	rubyAttribute = regexp.MustCompile(`^attr_(accessor|reader|writer)\s+(.+)$`)
 	rubyMixin     = regexp.MustCompile(`^(include|extend|prepend)\s+([A-Z][\w:]*)$`)
 	rubyAlias     = regexp.MustCompile(`^alias(?:_method)?\s+:?([\w?!]+),?\s+:?([\w?!]+)$`)
-	rubyRequire   = regexp.MustCompile(`^require(_relative)?\s+"[^"]+"$`)
+	rubyRequire   = regexp.MustCompile(`^require(_relative)?\s+["']([^"']+)["']$`)
 	rubyClause    = regexp.MustCompile(`^(rescue|ensure|else)\b`)
 )
 
@@ -1063,20 +1149,83 @@ type rubyBlock struct {
 	method bool
 }
 
-// rubyAPI lists the library and what its generated code in proto offers. The
-// source
-// is read by its indentation: a declaration ends at the "end" below its first
-// letter, and a class has its members two spaces deeper.
+// rubyEntry is the file that `require "objstore"` loads, and rubyStubDir holds
+// the generated code.
+const (
+	rubyEntry   = "lib/objstore.rb"
+	rubyStubDir = "lib/objstore/proto"
+)
+
+// rubyAPI lists what the gem loads from its entry point on, and what the
+// generated code in proto offers that it loads. The source is read by its
+// indentation: a declaration ends at the "end" below its first letter, and a
+// class has its members two spaces deeper.
 func rubyAPI(fsys fs.FS) []string {
 	var lines []string
-	for _, file := range sdkFiles(fsys, "lib", ".rb", "lib/objstore/proto") {
-		lines = append(lines, rubyFile(file, sdkRead(fsys, file))...)
+	loaded := rubyLoaded{FS: fsys, files: []string{rubyEntry}}
+	for i := 0; i < len(loaded.files); i++ { // a file adds those it requires
+		out, required := rubyFile(fsys, loaded.files[i])
+		lines = append(lines, out...)
+		for _, file := range required {
+			if !slices.Contains(loaded.files, file) {
+				loaded.files = append(loaded.files, file)
+			}
+		}
 	}
-	return append(lines, rubyStubs(fsys)...)
+	return append(lines, rubyStubs(loaded)...)
 }
 
-func rubyFile(file, src string) []string {
-	var out []string
+// rubyLoaded is the source of the gem. A pattern finds only the files in it
+// that the gem loads.
+type rubyLoaded struct {
+	fs.FS
+	files []string
+}
+
+func (l rubyLoaded) Glob(pattern string) ([]string, error) {
+	var found []string
+	for _, file := range l.files {
+		match, err := path.Match(pattern, file)
+		if err != nil {
+			return nil, err
+		}
+		if match {
+			found = append(found, file)
+		}
+	}
+	return found, nil
+}
+
+// rubyRequired returns the file of the gem that a line of file loads, or "".
+// A gem file that `require` names is below lib. Any other is of another gem.
+func rubyRequired(fsys fs.FS, file, text string) string {
+	m := rubyRequire.FindStringSubmatch(text)
+	if m == nil {
+		return ""
+	}
+	name := strings.TrimSuffix(m[2], ".rb") + ".rb"
+	if m[1] != "" {
+		return path.Join(path.Dir(file), name)
+	}
+	if _, err := fs.Stat(fsys, path.Join("lib", name)); err != nil {
+		return ""
+	}
+	return path.Join("lib", name)
+}
+
+// rubyFile returns the declarations of a file and the files that it loads.
+// The client loads the generated code in a method, at its first call. No
+// other file counts as loaded there, because its names are missing until then.
+func rubyFile(fsys fs.FS, file string) (out, required []string) {
+	src := sdkRead(fsys, file)
+	if path.Dir(file) == rubyStubDir {
+		for line := range strings.SplitSeq(src, "\n") {
+			if name := rubyRequired(fsys, file, strings.TrimSpace(line)); name != "" {
+				required = append(required, name)
+			}
+		}
+		return nil, required
+	}
 	add := func(format string, args ...any) { out = append(out, strings.TrimSpace(fmt.Sprintf(format, args...))) }
 	blocks := []rubyBlock{{indent: -2}}
 	raw := strings.Split(src, "\n")
@@ -1095,6 +1244,9 @@ func rubyFile(file, src string) []string {
 		if block.method {
 			if indent <= block.indent && !(indent == block.indent && rubyClause.MatchString(text)) {
 				sdkFail(file, number, "a method has no end before %q", text)
+			}
+			if name := rubyRequired(fsys, file, text); path.Dir(name) == rubyStubDir {
+				required = append(required, name)
 			}
 			continue
 		}
@@ -1160,12 +1312,14 @@ func rubyFile(file, src string) []string {
 			block.private = text != keywordPublic
 		} else if !rubyRequire.MatchString(text) {
 			sdkFail(file, number, "unknown form at %q", text)
+		} else if name := rubyRequired(fsys, file, text); name != "" {
+			required = append(required, name)
 		}
 	}
 	if len(blocks) != 1 {
 		sdkFail(file, len(raw), "a declaration has no end")
 	}
-	return out
+	return out, required
 }
 
 func rubyContinues(tokens []sdkToken) bool {
@@ -1319,7 +1473,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 		case "mod":
 			r.next()
 			c.module(r, prefix, public)
-		case "struct", keywordEnum, "trait":
+		case keywordStruct, keywordEnum, "trait":
 			r.next()
 			if !public {
 				r.skip()
@@ -1331,7 +1485,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 				r.fail("an item")
 			}
 			r.skip()
-		case keywordConst, "async", "unsafe", "fn", "extern":
+		case keywordConst, keywordAsync, "unsafe", "fn", "extern":
 			if item == keywordConst && len(r.tokens) > 2 && r.tokens[2].text == ":" {
 				r.next()
 				c.simple(r, prefix, item, public)
@@ -1449,7 +1603,7 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	// fields are all public, unless the type is non_exhaustive. A new variant
 	// or field then stops it from compiling.
 	members := r.split(body, ",")
-	exhaustive := !a.nonExhaustive && (item == keywordEnum || item == "struct" && allPublicFields(members, tuple))
+	exhaustive := !a.nonExhaustive && (item == keywordEnum || item == keywordStruct && allPublicFields(members, tuple))
 	if exhaustive {
 		c.add(symbol, "exhaustive", "")
 	}
@@ -1730,7 +1884,7 @@ func (r *sdkReader) statement() []sdkToken {
 func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 	r.accept("declare")
 	abstract := r.accept(keywordAbstract)
-	async := r.accept("async")
+	async := r.accept(keywordAsync)
 	kind := r.next()
 	switch kind {
 	case keywordClass, keywordInterface:
@@ -1775,7 +1929,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
-		keywordPublic, keywordPrivate, keywordProtected, keywordStatic, keywordAbstract, "async", keywordReadonly, "get", "set", "override", "declare",
+		keywordPublic, keywordPrivate, keywordProtected, keywordStatic, keywordAbstract, keywordAsync, keywordReadonly, "get", "set", "override", "declare",
 	}, r.peek()) && len(r.tokens) > 1 && !slices.Contains([]string{"(", ":", "?", "<", "=", ";"}, r.tokens[1].text) {
 		modifiers[r.next()] = true
 	}
@@ -1884,12 +2038,15 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 // csharpAPI lists the public types of the library. An overload has the types
 // of its parameters in its symbol.
 func csharpAPI(fsys fs.FS) []string {
-	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}}
+	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}, open: map[string]string{}, closed: map[string]bool{}}
 	for _, file := range sdkFiles(fsys, ".", ".cs", "Tests", "bin", "obj") {
 		c.namespace(newReader(fsys, file, csharp), "")
 	}
 	for name, kind := range c.implicit {
 		c.add(!c.constructed[name], name+".new()", kind, "")
+	}
+	for symbol, owner := range c.open {
+		c.add(!c.closed[owner], symbol, "overridable", "")
 	}
 	return c.out
 }
@@ -1900,6 +2057,10 @@ type csharpReader struct {
 	implicit map[string]string
 	// constructed holds the classes that C# supplies no constructor for.
 	constructed map[string]bool
+	// open holds the type of each member whose modifiers allow an override.
+	open map[string]string
+	// closed holds the types that no other type can derive from.
+	closed map[string]bool
 }
 
 const kindConstructor = "constructor"
@@ -1912,7 +2073,7 @@ func (c *csharpReader) add(public bool, symbol, kind, detail string) {
 
 var csharpModifiers = []string{
 	keywordPublic, keywordPrivate, keywordProtected, "internal", keywordStatic, keywordAbstract, "sealed", "virtual", "override",
-	"async", keywordReadonly, keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
+	keywordAsync, keywordReadonly, keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
 func csharpHead(r *sdkReader) map[string]bool {
@@ -1956,7 +2117,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 // typeItem reads a type when there is one at the start of r.
 func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[string]bool, public bool) bool {
 	kind := r.peek()
-	if !slices.Contains([]string{keywordClass, "struct", keywordInterface, keywordEnum, "record", "delegate"}, kind) {
+	if !slices.Contains([]string{keywordClass, keywordStruct, keywordInterface, keywordEnum, "record", "delegate"}, kind) {
 		return false
 	}
 	if !public {
@@ -2007,6 +2168,8 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 		}
 		return true
 	}
+	// Any part of a class can seal it.
+	c.closed[name] = c.closed[name] || declared == keywordStruct || modifiers["sealed"]
 	c.implicitConstructor(name, declared, modifiers)
 	in := r.inside(body)
 	for !in.done() {
@@ -2020,7 +2183,7 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 // instance constructor, so csharpAPI writes it after the last file.
 func (c *csharpReader) implicitConstructor(name, kind string, modifiers map[string]bool) {
 	switch {
-	case kind == "struct":
+	case kind == keywordStruct:
 		c.add(true, name+".new()", kindConstructor, "")
 	case kind != keywordClass:
 	case modifiers[keywordStatic]:
@@ -2084,6 +2247,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	}
 	name := head[len(head)-1].text
 	typ := typeText(head[:len(head)-1])
+	symbol := owner + "." + name
 	switch {
 	case r.peek() == "(":
 		kind := "method"
@@ -2096,16 +2260,16 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 				c.constructed[owner] = true
 			}
 		}
-		c.method(r, public, owner+"."+name+generics, prefix+kind, typ, inInterface)
+		symbol = c.method(r, public, owner+"."+name+generics, prefix+kind, typ, inInterface)
 	case typ == "":
 		r.fail("a member")
 	case r.accept("=>"):
 		r.until(false, ";")
 		r.expect(";", "a property")
-		c.add(public, owner+"."+name, prefix+"property", typ)
-		c.add(public, owner+"."+name, "get", "")
+		c.add(public, symbol, prefix+"property", typ)
+		c.add(public, symbol, "get", "")
 	case r.peek() == "{":
-		c.add(public, owner+"."+name, requiredIf(modifiers["required"] || inInterface, prefix+"property"), typ)
+		c.add(public, symbol, requiredIf(modifiers["required"] || inInterface, prefix+"property"), typ)
 		in := r.inside(r.group("a property"))
 		for !in.done() {
 			limits := csharpHead(in)
@@ -2120,7 +2284,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			if protected {
 				accessor = keywordProtected + "-" + accessor
 			}
-			c.add(public && visible, owner+"."+name, accessor, "")
+			c.add(public && visible, symbol, accessor, "")
 			in.skip()
 		}
 		if r.accept("=") {
@@ -2130,11 +2294,19 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	default:
 		r.until(false, ";")
 		r.expect(";", "a field")
-		c.add(public, owner+"."+name, prefix+"field", typ)
+		c.add(public, symbol, prefix+"field", typ)
+	}
+	// Every member of an interface that is not static can be implemented again,
+	// also one with a body.
+	open := modifiers["virtual"] || modifiers[keywordAbstract] || modifiers["override"] ||
+		inInterface && !modifiers[keywordStatic]
+	if public && open && !modifiers["sealed"] {
+		c.open[symbol] = owner
 	}
 }
 
-func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result string, inInterface bool) {
+// method reads a method or a constructor and returns its symbol.
+func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result string, inInterface bool) string {
 	var types, lines []string
 	for i, param := range r.split(r.group("parameters"), ",") {
 		for param.peek() == "[" {
@@ -2168,4 +2340,5 @@ func (c *csharpReader) method(r *sdkReader, public bool, symbol, kind, result st
 			c.out = append(c.out, symbol+l)
 		}
 	}
+	return symbol
 }
