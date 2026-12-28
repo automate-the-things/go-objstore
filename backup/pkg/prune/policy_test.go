@@ -3,6 +3,7 @@ package prune
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	objstore "github.com/jeremyhahn/go-objstore/api/sdks/go"
 
 	"github.com/jeremyhahn/go-objstore/backup/pkg/seal"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/store"
 )
 
 func TestPolicy(t *testing.T) {
@@ -168,6 +170,59 @@ func TestServerPolicy(t *testing.T) {
 }
 
 // TestServerPolicyNotRead stops the run when the policies cannot be read.
+// policied is a store on a server with lifecycle policies.
+type policied struct {
+	store.Store
+	policies []*objstore.LifecyclePolicy
+}
+
+func (s policied) GetPolicies(context.Context, string) ([]*objstore.LifecyclePolicy, error) {
+	return s.policies, nil
+}
+
+// TestServerPolicyNames checks policies against the names that a repository
+// writes, at the root of the store and under a prefix. A policy for other names
+// beside them does not count.
+func TestServerPolicyNames(t *testing.T) {
+	t.Parallel()
+	for name, covered := range map[string]bool{
+		"":           true,
+		"p":          true,
+		"pack":       true,
+		"packs/":     true,
+		"packs/ab":   true,
+		"keys/":      true,
+		"index/":     true,
+		"snap":       true,
+		"snapshots/": true,
+		"marks/":     true,
+		"conf":       true,
+		"config":     true,
+		"logs/":      false,
+		"configs/":   false,
+		"packs-old/": false,
+		"/":          false,
+	} {
+		for _, root := range []string{"", "backups/site"} {
+			at := name
+			if root != "" {
+				at = root + "/" + name
+			}
+			t.Run(fmt.Sprintf("%q in %q", at, root), func(t *testing.T) {
+				st := policied{Store: store.NewMemory(), policies: []*objstore.LifecyclePolicy{{ID: "expire", Prefix: at, Action: "delete"}}}
+				err := CheckServerPolicies(context.Background(), st, root)
+				if !covered {
+					if err != nil {
+						t.Fatalf("CheckServerPolicies: %v", err)
+					}
+					return
+				}
+				assertPruneError(t, err, ErrServerPolicy)
+			})
+		}
+	}
+}
+
 func TestServerPolicyNotRead(t *testing.T) {
 	t.Parallel()
 	fx := newFixture(t)
