@@ -305,7 +305,7 @@ fmt.Printf("Processed %d objects\n", result.ObjectsProcessed)
 err = client.RemovePolicy(ctx, "delete-old-logs")
 ```
 
-A policy with the action `archive` also needs `DestinationType` and `DestinationSettings`. The Unix client does not send them, so add such a policy over another protocol. `GetPolicies` returns only the ID, prefix, retention and action over every protocol: the server does not send back `DestinationType` or `DestinationSettings`.
+A policy with the action `archive` also needs `DestinationType` and `DestinationSettings`. The Unix client does not send them, so add such a policy over another protocol. `GetPolicies` returns only the ID, prefix, retention and action over every protocol: the server does not send back `DestinationType` or `DestinationSettings`. Over MCP, `RetentionSeconds` comes back in nanoseconds. Before you send such a policy again, divide the value by `1_000_000_000` and, for an `archive` policy, set the destination again.
 
 ### Replication
 
@@ -505,14 +505,17 @@ to obtain it:
 
 ```go
 if streamer, ok := client.(objstore.Streamer); ok {
-    rc, meta, err := streamer.GetStream(ctx, "large-file.bin")
+    meta, err := client.GetMetadata(ctx, "large-file.bin")
+    if err != nil {
+        log.Fatal(err)
+    }
+    fmt.Println("Size:", meta.Size)
+
+    rc, _, err := streamer.GetStream(ctx, "large-file.bin")
     if err != nil {
         log.Fatal(err)
     }
     defer rc.Close()
-    if meta != nil { // over gRPC, ignore meta and call GetMetadata
-        fmt.Println("Size:", meta.Size)
-    }
     if _, err := io.Copy(os.Stdout, rc); err != nil {
         log.Fatal(err)
     }
@@ -534,7 +537,7 @@ if streamer, ok := client.(objstore.Streamer); ok {
 }
 ```
 
-Do not use the metadata that `GetStream` returns over gRPC. The client fills it in the background without synchronization, so it can be `nil` or not, and reading it is a data race that a build with `-race` can report. Call `GetMetadata` instead. A server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
+The example reads the size with `GetMetadata`, which works on every transport. Do not use the metadata that `GetStream` returns over gRPC: the client receives it in the background without synchronization, so it is usually `nil`, and reading it when it is not is a data race. Over gRPC, a server error, such as a missing object, comes from the first `Read` and not from `GetStream`. It is the plain gRPC status error, so `errors.Is` does not match a sentinel. To stop before the end of the object, cancel the context as well as closing the reader.
 
 Pass the exact size to `PutStream` whenever you know it. A size of `-1` means unknown, and the request then declares no length:
 
