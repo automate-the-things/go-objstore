@@ -31,6 +31,24 @@ func (fx *fixture) failGet(fails map[seal.ID]error) {
 // TestEveryCopyGoneWhenRead prunes when both packs of a chunk that the kept
 // snapshot uses are gone as the run reads them, and no mark names either. The run
 // stops, marks both, and the next backup stores the chunk again.
+// onlyMarksAdded checks that the store holds what it held before, and nothing new
+// but marks.
+func (fx *fixture) onlyMarksAdded(t *testing.T, before map[string]string) {
+	t.Helper()
+	after := contents(fx.mem)
+	for name, data := range before {
+		if after[name] != data {
+			t.Fatalf("the stopped run removed or changed %s", name)
+		}
+		delete(after, name)
+	}
+	for name := range after {
+		if !strings.Contains(name, "/marks/") {
+			t.Fatalf("the stopped run wrote %s", name)
+		}
+	}
+}
+
 func TestEveryCopyGoneWhenRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -54,6 +72,86 @@ func TestEveryCopyGoneWhenRead(t *testing.T) {
 	fx.restored(t, id, a)
 	fx.pruneAll(t, func() { fx.restored(t, again, a) })
 	fx.verify(t, false)
+}
+
+// TestOnlyCopyDamagedWhenRead prunes when the only copy of a chunk that the kept
+// snapshot uses does not open, in a pack that the run reads for another reason. The
+// run stops and removes nothing, because the older snapshot is the last one that
+// restores. With the pack good again, the same run forgets the older one.
+func TestOnlyCopyDamagedWhenRead(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	files := map[string][]byte{"a": small, "b": content(6, 1<<10)}
+	older := map[string][]byte{"c": fileC}
+	// flip changes a byte of pack id: the one at offset, from the end when negative.
+	flip := func(t *testing.T, fx *fixture, id seal.ID, offset int) {
+		t.Helper()
+		name := fx.r.Layout().Name(repo.KindPack, id)
+		data, err := fx.mem.Get(context.Background(), name)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		data = bytes.Clone(data)
+		if offset < 0 {
+			offset += len(data)
+		}
+		data[offset] ^= 1
+		fx.mem.Replace(name, data)
+	}
+	// marked backs up files and marks the pack they are in.
+	marked := func(t *testing.T, fx *fixture) seal.ID {
+		t.Helper()
+		_, packs := fx.stopped(t, "h1", files)
+		fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), files)
+		fx.markPacks(t, t0, packs)
+		return packs[0]
+	}
+	for name, prepare := range map[string]func(*testing.T, *fixture) (seal.ID, func()){
+		"chunk in a marked pack": func(t *testing.T, fx *fixture) (seal.ID, func()) {
+			id := marked(t, fx)
+			return id, func() { flip(t, fx, id, 0) }
+		},
+		"trailer of a marked pack": func(t *testing.T, fx *fixture) (seal.ID, func()) {
+			id := marked(t, fx)
+			return id, func() { flip(t, fx, id, -5) }
+		},
+		// The run reads the pack for the chunks of a, which are in another one too.
+		"chunk beside a second copy": func(t *testing.T, fx *fixture) (seal.ID, func()) {
+			_, _, other, both := fx.twoCopies(t, small)
+			fx.markPacks(t, t0, other)
+			fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), files)
+			return both[0], func() { fx.damageLast(t, both[0], nil) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fx := newFixture(t)
+			old := fx.backupOf(t, "h1", "h1", t0, older)
+			bad, damage := prepare(t, fx)
+			badName := fx.r.Layout().Name(repo.KindPack, bad)
+			good, err := fx.mem.Get(context.Background(), badName)
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			good = bytes.Clone(good)
+			damage()
+			before := contents(fx.mem)
+
+			_, err = fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+			if e := assertPruneError(t, err, ErrNoGoodCopy); !strings.Contains(e.Object, badName) {
+				t.Fatalf("error %v does not name the pack %s", e, badName)
+			}
+			fx.onlyMarksAdded(t, before)
+			fx.restored(t, old, older)
+
+			fx.mem.Replace(badName, good)
+			rep := fx.run(t, Policy{Last: 1}, mark)
+			if len(rep.Forgotten) != 1 || rep.Forgotten[0] != old {
+				t.Fatalf("forgotten %v, want %s", rep.Forgotten, old)
+			}
+			fx.restored(t, rep.Kept[0], files)
+		})
+	}
 }
 
 // TestGoneWhenReadThenStops has a run find one copy gone and then stop at a store
