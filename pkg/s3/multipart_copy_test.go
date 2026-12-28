@@ -28,6 +28,7 @@ type selfCopyFake struct {
 	etag        *string                    // ETag HeadObject reports
 	head        func(*s3.HeadObjectOutput) // changes what HeadObject reports
 	completeErr error                      // error of CompleteMultipartUpload
+	abortErr    error                      // error of AbortMultipartUpload
 	creates     int
 	create      *s3.CreateMultipartUploadInput
 	complete    *s3.CompleteMultipartUploadInput
@@ -62,6 +63,9 @@ func (f *selfCopyFake) CompleteMultipartUpload(_ context.Context, in *s3.Complet
 
 func (f *selfCopyFake) AbortMultipartUpload(_ context.Context, in *s3.AbortMultipartUploadInput, _ ...func(*s3.Options)) (*s3.AbortMultipartUploadOutput, error) {
 	f.aborted = append(f.aborted, aws.ToString(in.UploadId))
+	if f.abortErr != nil {
+		return nil, f.abortErr
+	}
 	return &s3.AbortMultipartUploadOutput{}, nil
 }
 
