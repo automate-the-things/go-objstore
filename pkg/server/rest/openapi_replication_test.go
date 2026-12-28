@@ -15,6 +15,7 @@ package rest
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"math"
@@ -181,6 +182,14 @@ func TestReplicationPolicySchema_IntervalAboveMaximum(t *testing.T) {
 		"check_interval_seconds": interval.Maximum + 1,
 	}))
 	assert.Negative(t, storage.replicationMgr.policies["above-maximum"].CheckInterval)
+
+	maximum := strconv.FormatInt(interval.Maximum, 10)
+	guide, err := os.ReadFile("../../../docs/servers/api.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "from 1 through "+maximum+". The client must check the upper bound")
+	guide, err = os.ReadFile("../../../docs/replication/README.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "The largest safe value is "+maximum+" seconds; the client must keep to it")
 }
 
 // assertMatchesSchema compares a decoded JSON object that has every field set
@@ -255,8 +264,8 @@ func TestReplicationPolicyResponseSchema_MatchesResponse(t *testing.T) {
 }
 
 // TestReplicationPolicyResponseSchema_UnixPolicyMode adds a policy through the
-// Unix socket handler, which sets no mode, and reads it over REST: the value
-// is one the response schema allows.
+// Unix socket handler, which sets no mode, and reads it over REST: the value is
+// empty, which the response schema describes.
 func TestReplicationPolicyResponseSchema_UnixPolicyMode(t *testing.T) {
 	router, _ := setupTestRouter(t, NewMockStorageWithReplication())
 	params, err := json.Marshal(unix.ReplicationPolicyParams{
@@ -282,7 +291,112 @@ func TestReplicationPolicyResponseSchema_UnixPolicyMode(t *testing.T) {
 	mode, ok := policy["replication_mode"]
 	require.True(t, ok, "the response has no replication_mode")
 	assert.Equal(t, "", mode)
-	assert.Contains(t, openAPISchemaNamed(t, "ReplicationPolicyResponse").Properties["replication_mode"].Enum, mode)
+	assert.Contains(t, openAPISchemaNamed(t, "ReplicationPolicyResponse").Properties["replication_mode"].Description, "The value is empty for a policy that was added over the Unix socket")
+}
+
+// TestReplicationPolicyResponseSchema_UnsupportedMode reads a stored policy
+// whose mode is neither known value, as a policy file can hold it. REST answers
+// the string as it is, so the response schema must not close the set of values.
+func TestReplicationPolicyResponseSchema_UnsupportedMode(t *testing.T) {
+	const mode = "mirror"
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies["other"] = common.ReplicationPolicy{ID: "other", ReplicationMode: mode}
+	assert.Equal(t, mode, readReplicationPolicy(t, storage, "other")["replication_mode"])
+
+	property := openAPISchemaNamed(t, "ReplicationPolicyResponse").Properties["replication_mode"]
+	assert.Equal(t, "string", property.Type)
+	assert.Empty(t, property.Enum)
+	for _, known := range []common.ReplicationMode{common.ReplicationModeTransparent, common.ReplicationModeOpaque} {
+		assert.Contains(t, property.Description, strconv.Quote(string(known)))
+	}
+
+	// A request with the same mode is refused.
+	assert.Equal(t, http.StatusBadRequest, postReplicationPolicy(t, map[string]any{
+		"id":                     "other",
+		"source_backend":         "local",
+		"destination_backend":    "s3",
+		"check_interval_seconds": 300,
+		"replication_mode":       mode,
+	}))
+}
+
+// triggerRecorder records which sync a trigger starts.
+type triggerRecorder struct {
+	common.ReplicationManager
+	calls []string
+}
+
+func (r *triggerRecorder) SyncAll(context.Context) (*common.SyncResult, error) {
+	r.calls = append(r.calls, "all")
+	return &common.SyncResult{}, nil
+}
+
+func (r *triggerRecorder) SyncPolicy(_ context.Context, id string) (*common.SyncResult, error) {
+	r.calls = append(r.calls, id)
+	return &common.SyncResult{}, nil
+}
+
+func (r *triggerRecorder) SyncPolicyParallel(_ context.Context, id string, workers int) (*common.SyncResult, error) {
+	r.calls = append(r.calls, id+" with "+strconv.Itoa(workers)+" workers")
+	return &common.SyncResult{}, nil
+}
+
+type triggerStorage struct {
+	*MockStorageWithReplication
+	recorder *triggerRecorder
+}
+
+func (s *triggerStorage) GetReplicationManager() (common.ReplicationManager, error) {
+	return s.recorder, nil
+}
+
+// TestReplicationTrigger_PolicySelection sends the triggers that the guide and
+// the API reference describe, and records which policies they run.
+func TestReplicationTrigger_PolicySelection(t *testing.T) {
+	for name, tt := range map[string]struct{ query, body, want string }{
+		"nothing":                             {"", "", "all"},
+		"empty body ID":                       {"", `{"policy_id": ""}`, "all"},
+		"query only":                          {"?policy_id=from-query", "", "from-query"},
+		"body only":                           {"", `{"policy_id": "from-body"}`, "from-body"},
+		"body before query":                   {"?policy_id=from-query", `{"policy_id": "from-body"}`, "from-body"},
+		"invalid JSON":                        {"", `{"policy_id": "from-body"`, "all"},
+		"invalid JSON with query":             {"?policy_id=from-query", `{"policy_id": "from-body"`, "from-query"},
+		"wrong type of another field":         {"?policy_id=from-query", `{"policy_id": "to-dr", "parallel": "yes"}`, "to-dr"},
+		"wrong type of the field before it":   {"", `{"parallel": "yes", "policy_id": "to-dr"}`, "to-dr"},
+		"wrong type of the policy ID":         {"?policy_id=from-query", `{"policy_id": 5}`, "from-query"},
+		"wrong type of the only policy ID":    {"", `{"policy_id": 5}`, "all"},
+		"parallel sync as the guide shows it": {"", `{"policy_id": "to-dr", "parallel": true, "worker_count": 8}`, "to-dr with 8 workers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			recorder := &triggerRecorder{}
+			router, _ := setupTestRouter(t, &triggerStorage{NewMockStorageWithReplication(), recorder})
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/replication/trigger"+tt.query, strings.NewReader(tt.body))
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			assert.Equal(t, http.StatusOK, w.Code)
+			assert.Equal(t, []string{tt.want}, recorder.calls)
+		})
+	}
+
+	guide, err := os.ReadFile("../../../docs/replication/README.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "It runs every enabled policy only when both are empty.")
+	assert.Contains(t, string(guide), "`{\"policy_id\": \"to-dr\", \"parallel\": \"yes\"}` runs `to-dr`, one object at a time")
+	assert.NotContains(t, string(guide), "So does a trigger whose JSON body cannot be parsed")
+}
+
+// TestReplicationTriggerSchema_MatchesRequest compares the published body of a
+// trigger with the type the handler decodes, which requires no field.
+func TestReplicationTriggerSchema_MatchesRequest(t *testing.T) {
+	schema := openAPISchemaNamed(t, "TriggerReplicationRequest")
+	var fields []string
+	typ := reflect.TypeFor[TriggerReplicationRequest]()
+	for i := range typ.NumField() {
+		name, _, _ := strings.Cut(typ.Field(i).Tag.Get("json"), ",")
+		fields = append(fields, name)
+	}
+	assert.ElementsMatch(t, fields, slices.Collect(maps.Keys(schema.Properties)))
+	assert.Empty(t, schema.Required)
 }
 
 // TestReplicationPolicySchema_ModesAreAccepted posts every published mode and
@@ -343,13 +457,15 @@ func TestReplicationPolicyResponseSchema_LastSyncTime(t *testing.T) {
 // the encryption block in the API reference: a server accepts the block, but
 // only an encrypter factory set by a Go application makes it encrypt. What a
 // layer without a factory does is shown in pkg/replication by
-// TestSyncObject_LayersWithoutFactory.
+// TestSyncObject_LayersWithoutFactory, and which backends store the two keys in
+// pkg/s3, pkg/gcs and pkg/azure by their PutWithMetadata_EncryptionKeys tests.
 func TestReplicationEncryptionSchema_NamesEncrypterFactory(t *testing.T) {
 	policy := openAPISchemaNamed(t, "ReplicationEncryptionPolicy")
 	assert.Contains(t, policy.Description, "only in a Go application that sets an encrypter factory")
 	assert.Contains(t, policy.Description, "server binaries do not set factories")
 	assert.Contains(t, policy.Description, "leaves the bytes of the objects unchanged")
-	assert.Contains(t, policy.Description, `sets encryption_algorithm to "none" and encryption_key_id to an empty value`)
+	assert.Contains(t, policy.Description, `On a local or s3 destination, the destination layer, in transparent mode, sets encryption_algorithm to "none" and encryption_key_id to an empty value`)
+	assert.Contains(t, policy.Description, "A gcs or azure destination stores no custom metadata with a copy, so the copy has neither key")
 	assert.Contains(t, policy.Description, "replaces the values copied from the source")
 
 	layer := openAPISchemaNamed(t, "ReplicationEncryptionConfig")
@@ -364,10 +480,14 @@ func TestReplicationEncryption_SDKGuidesNameTheMetadataChange(t *testing.T) {
 		raw, err := os.ReadFile("../../../api/sdks/" + sdk + "/README.md")
 		require.NoError(t, err)
 		guide := string(raw)
-		assert.Contains(t, guide, "it still changes the metadata of the copy", sdk)
-		assert.Contains(t, guide, "replaces the copied `encryption_algorithm` with `none` and the copied `encryption_key_id` with an empty value", sdk)
+		assert.Contains(t, guide, "On a `local` or `s3` destination, the destination layer, in `transparent` mode, replaces the copied `encryption_algorithm` with `none` and the copied `encryption_key_id` with an empty value", sdk)
+		assert.Contains(t, guide, "A `gcs` or `azure` destination stores no custom metadata with a copy", sdk)
 		assert.NotContains(t, guide, "store it without applying it", sdk)
 	}
+	raw, err := os.ReadFile("../../../docs/replication/README.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(raw), "to an empty value on a `local` or `s3` destination")
+	assert.Contains(t, string(raw), "A `gcs` or `azure` destination stores no custom metadata with a copy")
 }
 
 // TestRetentionDays_GuidesNameTheRange adds policies through the CLI command:

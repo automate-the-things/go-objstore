@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -161,6 +162,45 @@ func TestAzure_PutWithMetadata(t *testing.T) {
 }
 
 // TestAzure_GetWithContext tests context-aware get operation
+// TestAzure_PutWithMetadata_EncryptionKeys stores an object with the two keys
+// that name its encryption, in a blob that keeps every metadata call. No call
+// arrives, so the keys are not read back.
+func TestAzure_PutWithMetadata_EncryptionKeys(t *testing.T) {
+	var stored map[string]string
+	uploads := 0
+	blob := &mockBlob{
+		uploadFn: func(context.Context, io.Reader) error {
+			uploads++
+			return nil
+		},
+		setMetadataFn: func(_ context.Context, metadata map[string]string) error {
+			stored = metadata
+			return nil
+		},
+		getPropertiesFn: func(context.Context) (*BlobProperties, error) {
+			return &BlobProperties{Metadata: stored}, nil
+		},
+	}
+	a := &Azure{container: &mockContainerEnhanced{newBlockBlobFn: func(string) BlobAPI { return blob }}}
+
+	err := a.PutWithMetadata(t.Context(), "key", strings.NewReader("data"), &common.Metadata{
+		Custom: map[string]string{"encryption_algorithm": "none", "encryption_key_id": ""},
+	})
+	if err != nil {
+		t.Fatalf("PutWithMetadata() error = %v", err)
+	}
+	if uploads != 1 {
+		t.Fatalf("got %d uploads, want 1", uploads)
+	}
+	metadata, err := a.GetMetadata(t.Context(), "key")
+	if err != nil {
+		t.Fatalf("GetMetadata() error = %v", err)
+	}
+	if len(metadata.Custom) != 0 {
+		t.Errorf("custom metadata = %v, want none", metadata.Custom)
+	}
+}
+
 func TestAzure_GetWithContext(t *testing.T) {
 	mockCont := &mockContainerEnhanced{
 		newBlockBlobFn: func(name string) BlobAPI {
