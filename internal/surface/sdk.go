@@ -1895,6 +1895,9 @@ func typescriptAPI(fsys fs.FS) []string {
 			if l.kind == kindValueExport {
 				continue
 			}
+			if l.kind == kindConstant && l.detail == "" {
+				sdkFail(index, 0, "the constant %s has no type", name)
+			}
 			if strings.HasSuffix(l.kind, keywordClass) || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
 					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
@@ -1906,14 +1909,54 @@ func typescriptAPI(fsys fs.FS) []string {
 		}
 	}
 	for entry, file := range entries {
-		for name, lines := range p.module(file) {
+		offered := p.module(file)
+		for name, lines := range offered {
 			if slices.Contains(lines, typescriptValue) {
 				out = append(out, sdkLine{"", kindValueExport, entry}.at(name))
 			}
 		}
+		if file != index {
+			typescriptImplements(entry, file, exports, offered)
+		}
 	}
 	return out
 }
+
+// typescriptImplements refuses an entry point whose code lacks a part of what
+// the types declare. The compiler reads only the types, so a caller would find
+// out when the program runs. A name that the entry point does not offer has no
+// line for it in the baseline.
+func typescriptImplements(entry, file string, declared, offered map[string][]sdkLine) {
+	at := func(name string, lines []sdkLine) []string {
+		var out []string
+		for _, l := range typesOnly(lines) {
+			out = append(out, l.at(name))
+		}
+		return out
+	}
+	for name, lines := range declared {
+		isClass := func(l sdkLine) bool { return strings.HasSuffix(l.kind, keywordClass) }
+		if offered[name] == nil || !slices.Contains(lines, typescriptValue) && !slices.ContainsFunc(lines, isClass) {
+			continue
+		}
+		if diff := CompareLines(at(name, lines), at(name, offered[name])); diff.Incompatible() {
+			sdkFail(file, 0, "the entry point %s offers another %s than the types declare:\n%s", entry, name, diff)
+		}
+		for _, l := range offered[name] {
+			for _, base := range typescriptBase.FindAllStringSubmatch(l.detail, -1) {
+				if isClass(l) && offered[base[1]] == nil && base[1] != "Error" {
+					sdkFail(file, 0, "%s has the base %s, which the entry point %s does not export", name, base[1], entry)
+				}
+			}
+		}
+	}
+}
+
+// typescriptBase matches the base of a class, and the bound of a type parameter.
+var typescriptBase = regexp.MustCompile(`\bextends ([\w$]+)`)
+
+// kindConstant is the kind of a constant. Its detail is its type.
+const kindConstant = "constant"
 
 // kindValueExport is the kind of a name that code can use as a value, and not
 // only as a type. Its detail is the entry point that offers it.
@@ -2198,7 +2241,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		if in.accept(":") {
 			typ = typeText(in.until(true, "="))
 		}
-		lines = append(lines, sdkLine{"", "constant", typ})
+		lines = append(lines, sdkLine{"", kindConstant, typ})
 	case keywordType:
 		name = r.name("a type")
 		lines = append(lines, sdkLine{"", kind, typeText(r.statement())})

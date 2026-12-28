@@ -777,8 +777,6 @@ func TestTypeScriptImportedExports(t *testing.T) {
 	}
 }
 
-// TestSDKUnreadable gives each reader forms that it must refuse, because a
-// public name could be in them.
 // TestTypeScriptEntryPoints changes only the package.json of the SDK.
 func TestTypeScriptEntryPoints(t *testing.T) {
 	const (
@@ -845,6 +843,50 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 	}
 }
 
+// TestTypeScriptRuntimeClasses gives the entry point import a module of its
+// own. The types and the entry point require stay with src/index.ts.
+func TestTypeScriptRuntimeClasses(t *testing.T) {
+	const (
+		class = "export class A { go(x?: string): void {} }\n"
+		based = "export class B { go(): void {} }\nexport class A extends B {}\n"
+	)
+	for _, tc := range []struct{ name, types, module, want string }{
+		{"same class", class, class, ""},
+		{"more members", class, "export class A { go(x?: string, y?: string): void {} stop(): void {} }\n", ""},
+		{"other interface", class + "export interface I { a: string }\n", class + "export interface I { b: string }\n", ""},
+		{"removed method", class, "export class A {}\n", "A.go method"},
+		{"private method", class, "export class A { private go(x?: string): void {} }\n", "A.go method"},
+		{"method with another parameter", class, "export class A { go(x?: number): void {} }\n", "A.go.1 parameter x: string"},
+		{"method with one more required parameter", class, "export class A { go(x?: string, y: string): void {} }\n", "A.go.2 required-parameter y"},
+		{"removed method behind an export list", class, "class C {}\nexport { C as A };\n", "A.go method"},
+		{"function for a class", class, "export function A(): void {}\n", "A class"},
+		{"removed value of an enum", "export enum E { X = 'x', Y = 'y' }\n", "export enum E { X = 'x' }\n", "E.Y value"},
+		{"function with another parameter", "export function f(x: string): void {}\n", "export function f(x: number): void {}\n", "f.1 required-parameter x: string"},
+		{"removed method of the base", based, "export class B {}\nexport class A extends B {}\n", "B.go method"},
+		{"base that is not exported", based, "class B {}\nexport class A extends B {}\n", "A has the base B"},
+		{"base exported as a type", based, "class B {}\nexport class A extends B {}\nexport type { B };\n", "B.go method"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := SDKAPI(fstest.MapFS{
+				typescriptManifest:     {Data: []byte(strings.ReplaceAll(typescriptPublished, "dist/esm/index.js", "dist/esm/module.js"))},
+				sdkEntry["typescript"]: {Data: []byte(tc.types)},
+				"src/module.ts":        {Data: []byte(tc.module)},
+			}, "typescript")
+			if tc.want == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, "src/module.ts")
+			wantErr(t, err, tc.want)
+		})
+	}
+}
+
+// TestSDKUnreadable gives each reader forms that it must refuse, because a
+// public name could be in them.
 func TestSDKUnreadable(t *testing.T) {
 	for _, tc := range []struct{ sdk, source, want string }{
 		{"python", "@dataclass\nclass A:\n    x: int\n", "a decorated class"},
@@ -888,6 +930,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"typescript", "import * as B from './b';\nexport { B };\n", "no module of the package declares it"},
 		{"typescript", "import { B } from './b';\nexport { B };\n", "src/b.ts"},
 		{"typescript", "class B {}\nexport class A extends B {}\n", "base B, which is not exported"},
+		{"typescript", "export const a = { go() {} };\n", "the constant a has no type"},
 		{"typescript", "export const a = 1\nexport const b = 2;\n", "without a semicolon"},
 		{"csharp", "#if NET\npublic class A { }\n#endif\n", "unknown directive"},
 		{"csharp", "public record A(int X);\n", "unknown form"},
