@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -324,7 +325,11 @@ func TestGCS_RemovePolicy_KeepsPolicyOfFirstPrefix(t *testing.T) {
 // returned as it is.
 func TestGCS_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
 	oldDelete := gcsDeleteFn
-	t.Cleanup(func() { gcsDeleteFn = oldDelete })
+	oldAttrs := gcsGetBucketAttrsFn
+	t.Cleanup(func() { gcsDeleteFn, gcsGetBucketAttrsFn = oldDelete, oldAttrs })
+	gcsGetBucketAttrsFn = func(context.Context, *storage.BucketHandle) (*storage.BucketAttrs, error) {
+		return &storage.BucketAttrs{}, nil
+	}
 	g := &GCS{client: clientWrapper{&storage.Client{}}, bucket: "b"}
 	for name, remove := range map[string]func(string) error{
 		"Delete":            g.Delete,
@@ -347,27 +352,42 @@ func TestGCS_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
 }
 
 // The service answers a delete with 404 and the reason notFound for a missing
-// object and for a missing bucket. Only the first is common.ErrKeyNotFound.
+// object and for a missing bucket. Only a delete of an object that is known to
+// be absent from its bucket is common.ErrKeyNotFound: the replication takes that
+// for a delete that is done.
 func TestGCS_Delete_MissingBucketIsNotErrKeyNotFound(t *testing.T) {
+	const noBucket = "The specified bucket does not exist."
 	for _, tc := range []struct {
 		name, key, message string
-		want, not          error
+		// bucket is the status of a lookup of the bucket, or 0 when the message
+		// is enough and no lookup is expected.
+		bucket int
+		// want is nil when the error is neither of the two.
+		want error
 	}{
-		{"missing bucket", "logs/a", "The specified bucket does not exist.", common.ErrBucketNotFound, common.ErrKeyNotFound},
-		{"missing object", "logs/a", "No such object: b/logs/a", common.ErrKeyNotFound, common.ErrBucketNotFound},
-		{"missing object named like the message", "The specified bucket does not exist.", "No such object: b/The specified bucket does not exist.", common.ErrKeyNotFound, common.ErrBucketNotFound},
+		{"missing bucket", "logs/a", noBucket, 0, common.ErrBucketNotFound},
+		{"missing object", "logs/a", "No such object: b/logs/a", 0, common.ErrKeyNotFound},
+		{"missing object named like the message", noBucket, "No such object: b/" + noBucket, 0, common.ErrKeyNotFound},
+		{"unknown message and the bucket exists", "logs/a", "Not Found", http.StatusOK, common.ErrKeyNotFound},
+		{"unknown message and no bucket", "logs/a", "Not Found", http.StatusNotFound, common.ErrBucketNotFound},
+		{"unknown message and the bucket cannot be read", "logs/a", "Not Found", http.StatusForbidden, nil},
+		{"message about another object", "logs/a", "No such object: b/logs", http.StatusForbidden, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			requests := 0
+			var methods []string
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				requests++
-				if r.Method != http.MethodDelete {
-					t.Errorf("unexpected request %s %s", r.Method, r.URL)
+				methods = append(methods, r.Method)
+				status := http.StatusNotFound
+				if r.Method == http.MethodGet {
+					status = tc.bucket
 				}
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = io.WriteString(w, `{"error":{"code":404,"message":"`+tc.message+
-					`","errors":[{"message":"`+tc.message+`","domain":"global","reason":"notFound"}]}}`)
+				w.WriteHeader(status)
+				if status == http.StatusOK {
+					_, _ = io.WriteString(w, `{"kind":"storage#bucket","name":"b"}`)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":%q,"errors":[{"message":%[2]q,"domain":"global","reason":"notFound"}]}}`, status, tc.message)
 			}))
 			t.Cleanup(server.Close)
 			client, err := storage.NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
@@ -376,11 +396,21 @@ func TestGCS_Delete_MissingBucketIsNotErrKeyNotFound(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = client.Close() })
 			g := &GCS{client: clientWrapper{client}, bucket: "b"}
-			if err := g.DeleteWithContext(t.Context(), tc.key); !errors.Is(err, tc.want) || errors.Is(err, tc.not) {
-				t.Errorf("error = %v, want %v and not %v", err, tc.want, tc.not)
+			err = g.DeleteWithContext(t.Context(), tc.key)
+			if err == nil {
+				t.Fatal("the delete reports no error")
 			}
-			if requests != 1 {
-				t.Errorf("the delete sent %d requests, want 1", requests)
+			for _, sentinel := range []error{common.ErrKeyNotFound, common.ErrBucketNotFound} {
+				if is := errors.Is(err, sentinel); is != errors.Is(tc.want, sentinel) {
+					t.Errorf("error = %v; is %v: %t", err, sentinel, is)
+				}
+			}
+			want := []string{http.MethodDelete}
+			if tc.bucket != 0 {
+				want = append(want, http.MethodGet)
+			}
+			if !slices.Equal(methods, want) {
+				t.Errorf("the delete sent %v, want %v", methods, want)
 			}
 		})
 	}
