@@ -46,6 +46,7 @@ const metadataSuffix = common.MetadataSuffix
 type Local struct {
 	path                   string
 	lifecycleManager       common.LifecycleManager
+	policyFile             string // of a persistent lifecycleManager, as common.PolicyFileName gives it; or empty
 	replicationManager     common.ReplicationManager
 	atRestEncrypterFactory common.EncrypterFactory
 	changeLog              ChangeLog
@@ -290,6 +291,7 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 	l.multipartExpiry = expiry
 	l.buckets = buckets
 	l.lifecycleManager = manager
+	l.policyFile = policyFile
 	l.lifecycleInterval = interval
 	// Initialize logger and audit log with no-op defaults if not set
 	if l.logger == nil {
@@ -537,9 +539,10 @@ func (l *Local) PutWithContext(ctx context.Context, key string, data io.Reader) 
 	return l.PutWithMetadata(ctx, key, data, nil)
 }
 
-// validateKey checks if a key is safe to use (no path traversal attacks) and
-// leaves the place of the policy files free.
-func (l *Local) validateKey(key string) error {
+// validateName checks if a key is safe to use (no path traversal attacks) and
+// leaves the place of the policy files free. It looks at the spelling alone,
+// which is enough for a name that a walk found: a walk follows no link.
+func validateName(key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
 	}
@@ -550,6 +553,16 @@ func (l *Local) validateKey(key string) error {
 		}
 	}
 	return nil
+}
+
+// validateKey is validateName for a key that a caller gave. Such a key can lead
+// to a policy file through a link in the store, which its spelling does not
+// tell; see refusePolicyAlias.
+func (l *Local) validateKey(key string) error {
+	if err := validateName(key); err != nil {
+		return err
+	}
+	return l.refusePolicyAlias(key)
 }
 
 // PutWithMetadata stores an object with associated metadata.
@@ -1031,6 +1044,18 @@ func (l *Local) deleteLocked(key string) error {
 		return err
 	}
 
+	// A lifecycle pass and a rollback come here too, so the directory is checked
+	// here and not with the key alone.
+	dir, err := l.openObjectDir(root, key)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		log.Printf("[LOCAL] ✗ DELETE '%s' failed: %v", key, err)
+		return err
+	}
+	base := filepath.Base(name)
+
 	// The data file goes first. When that fails the object stays as it was, with
 	// its metadata: without the sidecar a later archive would replace a verified
 	// copy with one that lost the metadata.
@@ -1038,14 +1063,15 @@ func (l *Local) deleteLocked(key string) error {
 	if l.unlinkData != nil {
 		unlink = l.unlinkData
 	}
-	err = unlink(root, name)
+	err = unlink(dir, base)
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
-		if serr := root.Remove(name + metadataSuffix); serr != nil && !errors.Is(serr, fs.ErrNotExist) {
+		if serr := dir.Remove(base + metadataSuffix); serr != nil && !errors.Is(serr, fs.ErrNotExist) {
 			log.Printf("[LOCAL] ✗ DELETE '%s': its metadata file was not removed: %v", key, serr)
 		}
 		// Without a data file there is no unfinished object either.
-		_ = root.Remove(unfinishedName(name))
+		_ = dir.Remove(unfinishedName(base))
 	}
+	_ = dir.Close() // before the directory is pruned
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -1632,9 +1658,17 @@ func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, 
 	}
 	defer release()
 
+	dir, err := l.openObjectDir(root, key)
+	if dataTmp == "" && errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
 	name := rootName(key)
 	if dataTmp != "" {
-		return l.publishBoth(root, key, dataTmp, metaTmp)
+		return l.publishBoth(dir, key, filepath.Base(dataTmp), filepath.Base(metaTmp))
 	}
 	info, err := root.Stat(name)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -1646,7 +1680,7 @@ func (l *Local) publishLocked(ctx context.Context, root *os.Root, key, dataTmp, 
 	if !os.SameFile(info, described) || !info.ModTime().Equal(described.ModTime()) || info.Size() != described.Size() {
 		return errDataReplaced
 	}
-	return root.Rename(metaTmp, name+metadataSuffix)
+	return dir.Rename(filepath.Base(metaTmp), filepath.Base(name)+metadataSuffix)
 }
 
 // removeStaged removes the temporary files of a write that failed. One that
@@ -1678,10 +1712,12 @@ var errUnfinishedPublish = errors.New("a write of the object stopped before it w
 // lock sees the marker of a write that stopped, and never one under way. The
 // marker is not flushed on its own: after a power failure it is as recent as
 // the renames on a file system that keeps the order of changes to a directory.
-func (l *Local) publishBoth(root *os.Root, key, dataTmp, metaTmp string) error {
-	name := rootName(key)
+//
+// dir is what openObjectDir returned for key, and holds both staged files.
+func (l *Local) publishBoth(dir *os.Root, key, dataTmp, metaTmp string) error {
+	name := filepath.Base(rootName(key))
 	marker := unfinishedName(name)
-	file, err := root.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	file, err := dir.OpenFile(marker, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	// An earlier write may have left the marker. It says the same for this one.
 	left := errors.Is(err, fs.ErrExist)
 	if err == nil {
@@ -1690,20 +1726,20 @@ func (l *Local) publishBoth(root *os.Root, key, dataTmp, metaTmp string) error {
 	if err != nil && !left {
 		return fmt.Errorf("marking the write as unfinished: %w", err)
 	}
-	if err := root.Rename(dataTmp, name); err != nil {
+	if err := dir.Rename(dataTmp, name); err != nil {
 		if !left {
 			// The object is as it was before this write.
-			_ = root.Remove(marker)
+			_ = dir.Remove(marker)
 		}
 		return err
 	}
 	if l.afterDataRename != nil {
 		l.afterDataRename(key)
 	}
-	if err := root.Rename(metaTmp, name+metadataSuffix); err != nil {
+	if err := dir.Rename(metaTmp, name+metadataSuffix); err != nil {
 		return err
 	}
-	if err := root.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := dir.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// The object is complete. With the marker it only stays longer.
 		l.logLifecycle(slog.LevelWarn, "the object is stored, and no lifecycle policy acts on it until its next write", err,
 			adapters.Field{Key: fieldKey, Value: key})
@@ -1729,7 +1765,7 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 // file it came from. Both are read from one open file, so a sidecar replaced
 // meanwhile never lends its time to the older contents.
 func (l *Local) loadSidecar(key string) (*common.Metadata, time.Time, error) {
-	if err := l.validateKey(key); err != nil {
+	if err := validateName(key); err != nil {
 		return nil, time.Time{}, err
 	}
 
@@ -1908,7 +1944,7 @@ func (l *Local) walkEntries(ctx context.Context, root *os.Root, after string, un
 
 		// A name Get, Put and Delete refuse (a policy file) is never listed
 		// either.
-		if l.validateKey(filepath.ToSlash(name)) != nil {
+		if validateName(filepath.ToSlash(name)) != nil {
 			return nil
 		}
 
