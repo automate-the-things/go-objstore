@@ -15,6 +15,7 @@ package objstore
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -49,7 +50,8 @@ var (
 	errUpgradeData   = errors.New("differs from what the release wrote")
 )
 
-var majorVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.\d+\.\d+(?:[-+].+)?$`)
+// semanticVersion has the three numbers and the pre-release of a version.
+var semanticVersion = regexp.MustCompile(`^(0|[1-9]\d*)\.(\d+)\.(\d+)(?:-([^+]+))?(?:\+.+)?$`)
 
 // gitRepoVariables is the output of `git rev-parse --local-env-vars`. A git
 // hook sets some of them, and they win over the directory git runs in.
@@ -396,22 +398,25 @@ func upgradeReplicationPolicy() *ReplicationPolicy {
 	}
 }
 
-// upgradeReleases returns the data directories in the repository at root whose
-// release has the major version of the VERSION file. A new major version may
-// change the stored forms, so it does not have to read the data of the last.
+// upgradeReleases returns the data directories in the repository at root that the
+// current server must read: those of the major version of the VERSION file. The
+// first release of a major version has none, and the release before it belongs to
+// an earlier one. That release is returned then, as previousRelease in
+// internal/surface requires its data. An alpha of a new major version may still
+// change the stored forms, so it does not have to read them.
 func upgradeReleases(root string) ([]string, error) {
-	major := func(version string) (string, error) {
-		m := majorVersion.FindStringSubmatch(version)
+	parse := func(version string) ([]string, error) {
+		m := semanticVersion.FindStringSubmatch(version)
 		if m == nil {
-			return "", fmt.Errorf("%q: %w", version, errNotAVersion)
+			return nil, fmt.Errorf("%q: %w", version, errNotAVersion)
 		}
-		return m[1], nil
+		return m[1:], nil
 	}
 	version, err := os.ReadFile(filepath.Join(root, "VERSION"))
 	if err != nil {
 		return nil, err
 	}
-	current, err := major(strings.TrimSpace(string(version)))
+	current, err := parse(strings.TrimSpace(string(version)))
 	if err != nil {
 		return nil, fmt.Errorf("VERSION: %w", err)
 	}
@@ -419,20 +424,56 @@ func upgradeReleases(root string) ([]string, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	var releases []string
+	var releases, previous []string
+	var latest []string // the version of previous
 	for _, e := range entries {
 		if !e.IsDir() { // the .commit files
 			continue
 		}
-		release, err := major(e.Name())
+		release, err := parse(e.Name())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", upgradeDir, err)
 		}
-		if release == current {
-			releases = append(releases, filepath.Join(root, upgradeDir, e.Name()))
+		dir := filepath.Join(root, upgradeDir, e.Name())
+		switch c := compareNumbers(release[0], current[0]); {
+		case c == 0:
+			releases = append(releases, dir)
+		case c < 0 && (latest == nil || compareReleases(release, latest) > 0):
+			previous, latest = []string{dir}, release
 		}
 	}
+	if len(releases) == 0 && !slices.Contains(strings.Split(current[3], "."), "alpha") {
+		return previous, nil
+	}
 	return releases, nil
+}
+
+// compareReleases orders two versions, split by semanticVersion, as Semantic
+// Versioning does.
+func compareReleases(a, b []string) int {
+	if c := slices.CompareFunc(a[:3], b[:3], compareNumbers); c != 0 {
+		return c
+	}
+	if a[3] == "" || b[3] == "" { // A release comes after its pre-releases.
+		return cmp.Compare(len(b[3]), len(a[3]))
+	}
+	return slices.CompareFunc(strings.Split(a[3], "."), strings.Split(b[3], "."), func(a, b string) int {
+		aNumber, bNumber := strings.Trim(a, "0123456789") == "", strings.Trim(b, "0123456789") == ""
+		switch {
+		case aNumber && bNumber:
+			return compareNumbers(a, b)
+		case aNumber:
+			return -1
+		case bNumber:
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
+}
+
+// compareNumbers orders two decimal numbers without leading zeros.
+func compareNumbers(a, b string) int {
+	return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
 }
 
 // checkUpgradeRecord checks the form of the .commit file of a data directory.
@@ -472,7 +513,7 @@ func TestConformanceUpgradeMajor(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"0.9.2-alpha", "1.0.0-rc.1", "1.0.0", "1.4.0", "2.0.0-alpha", "10.0.0"} {
+	for _, name := range []string{"0.9.2-alpha", "1.0.0-rc.1", "1.0.0", "1.4.0", "2.0.0-alpha", "10.0.0", "12.9.0", "12.10.0-rc.9", "12.10.0-rc.10", "12.10.0-beta.11", "14.0.0-rc.1", "14.0.0"} {
 		mkdir(name)
 	}
 	if err := os.WriteFile(filepath.Join(root, upgradeDir, "1.0.0.commit"), nil, 0o600); err != nil {
@@ -484,6 +525,14 @@ func TestConformanceUpgradeMajor(t *testing.T) {
 		"2.0.0":       {"2.0.0-alpha"},
 		"3.0.0-alpha": nil,
 		"10.1.0":      {"10.0.0"},
+		// The first release of a major version follows one of an earlier one.
+		"3.0.0-rc.1":     {"2.0.0-alpha"},
+		"4.0.0":          {"2.0.0-alpha"},
+		"11.0.0-beta":    {"10.0.0"},
+		"13.0.0":         {"12.10.0-rc.10"},
+		"13.0.0-alpha":   nil,
+		"15.0.0-rc.1":    {"14.0.0"},
+		"15.0.0-alpha.2": nil,
 	} {
 		setVersion(version)
 		releases, err := upgradeReleases(root)
@@ -507,8 +556,8 @@ func TestConformanceUpgradeMajor(t *testing.T) {
 }
 
 // TestConformanceUpgrade starts the current server on a copy of the data
-// directory each earlier release of the major version wrote. Every transport
-// must read, list, change and delete what is in it. A copy with damaged files
+// directory each earlier release of the major version wrote, or the last release
+// before the major version when it has none yet. Every transport must read, list, change and delete what is in it. A copy with damaged files
 // must not pass.
 func TestConformanceUpgrade(t *testing.T) {
 	root := conformanceRoot(t)
@@ -522,8 +571,8 @@ func TestConformanceUpgrade(t *testing.T) {
 	}
 	if len(releases) == 0 {
 		// Under the freeze, TestUpgradeData in internal/surface fails when the
-		// previous release of the major version has none.
-		t.Skipf("NOT TESTED: no release of this major version has a data directory in %s", upgradeDir)
+		// previous release has none.
+		t.Skipf("NOT TESTED: no release before this version has a data directory in %s", upgradeDir)
 	}
 	binPath := buildServer(t, root)
 	for _, release := range releases {
@@ -563,48 +612,79 @@ func TestConformanceUpgrade(t *testing.T) {
 	}
 }
 
-// damageUpgradeData changes every file of a data directory and returns the
-// start of the error that each change must cause.
+// damageUpgradeData changes the files of what the clients read in a data
+// directory, the objects with their metadata and the replication policy, and
+// returns the start of the error that each change must cause. A release can have
+// written more files, which no client reads: releaseFiles in internal/surface
+// lists them, and they stay as they are.
 func damageUpgradeData(t *testing.T, dir string) []string {
 	t.Helper()
 	var want []string
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return err
-		}
+	damage := func(file, report string, change func(data []byte) []byte) {
+		t.Helper()
+		want = append(want, report)
+		path := filepath.Join(dir, filepath.FromSlash(file))
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return err
+			t.Fatal(err)
 		}
-		rel, err := filepath.Rel(dir, path)
-		if err != nil {
-			return err
-		}
-		key := filepath.ToSlash(rel)
-		damaged := append(slices.Clone(data), 'x')
-		object, isMetadata := strings.CutSuffix(key, ".metadata.json")
-		switch {
-		case isMetadata:
-			want = append(want, "metadata of "+object)
-			damaged = bytes.Replace(data, []byte("upgrade-test"), []byte("damaged"), 1)
-		case key == ".replication-policies.json":
-			want = append(want, "replication policy")
-			damaged = bytes.Replace(data, []byte(`"upgrade/"`), []byte(`"damaged/"`), 1)
-		default:
-			want = append(want, "get "+key)
-		}
+		damaged := change(data)
 		if bytes.Equal(damaged, data) {
-			t.Errorf("%s: nothing to damage in %q", key, data)
+			t.Errorf("%s: nothing to damage in %q", file, data)
 		}
-		return os.WriteFile(path, damaged, 0o600)
-	})
-	if err != nil {
-		t.Fatal(err)
+		if err := os.WriteFile(path, damaged, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if n := 2*len(upgradeObjects()) + 1; len(want) != n {
-		t.Errorf("the data directory has %d files, want %d", len(want), n)
+	replace := func(old, damaged string) func([]byte) []byte {
+		return func(data []byte) []byte { return bytes.Replace(data, []byte(old), []byte(damaged), 1) }
 	}
+	for _, o := range upgradeObjects() {
+		damage(o.key, "get "+o.key, func(data []byte) []byte { return append(slices.Clone(data), 'x') })
+		damage(o.key+".metadata.json", "metadata of "+o.key, replace("upgrade-test", "damaged"))
+	}
+	damage(".replication-policies.json", "replication policy", replace(`"upgrade/"`, `"damaged/"`))
 	return want
+}
+
+// TestConformanceUpgradeDamage damages the data of a release that wrote a file
+// beside an object. Only what a client reads can report damage.
+func TestConformanceUpgradeDamage(t *testing.T) {
+	const sidecar = "upgrade/empty.checksum"
+	files := map[string]string{
+		sidecar:                      "sum",
+		".replication-policies.json": `{"source_prefix":"upgrade/"}`,
+	}
+	want := []string{"replication policy"}
+	for _, o := range upgradeObjects() {
+		files[o.key], files[o.key+".metadata.json"] = string(o.data), `{"owner":"upgrade-test"}`
+		want = append(want, "get "+o.key, "metadata of "+o.key)
+	}
+	dir := t.TempDir()
+	for file, data := range files {
+		path := filepath.Join(dir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := damageUpgradeData(t, dir)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the damage to report is %q, want %q", got, want)
+	}
+	for file, data := range files {
+		now, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(file)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if changed := string(now) != data; changed != (file != sidecar) {
+			t.Errorf("%s: changed = %v: %q", file, changed, now)
+		}
+	}
 }
 
 // checkUpgradeData compares what every transport reads with what the release

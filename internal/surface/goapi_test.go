@@ -83,7 +83,7 @@ type Number interface{ ~int | ~string }
 type Conf struct {
 	base
 	*Other
-	Name   string
+	Name   string ` + "`json:\"name\"`" + `
 	Shared int
 	secret int
 }
@@ -120,7 +120,7 @@ type Bag[T any] struct{ items []T }
 		"P.Conf comparable",
 		"P.Conf struct",
 		"P.Conf.Load method func() error",
-		"P.Conf.Name field string",
+		`P.Conf.Name field string "json:\"name\""`,
 		"P.Conf.Other embedded-field *P.Other",
 		"P.Conf.Reset pointer-method func()",
 		"P.Conf.Save pointer-method func(string) error",
@@ -211,6 +211,45 @@ func TestGoAPIComparable(t *testing.T) {
 				t.Errorf("S%s with the new field %q: incompatible = %v, want %v:\n%s", params, tc.field, d.Incompatible(), tc.incompatible, d)
 			}
 		}
+	}
+}
+
+// TestGoAPITags changes only the tags of a struct. They decide the names in its
+// serialized form, such as that of replication.FileSystemEvent.
+func TestGoAPITags(t *testing.T) {
+	const old = "Path string `json:\"path\"`"
+	for _, tc := range []struct {
+		name, old, current string
+		incompatible       bool
+	}{
+		{"another name", old, "Path string `json:\"file\"`", true},
+		{"another option", old, "Path string `json:\"path,omitempty\"`", true},
+		{"a tag removed", old, "Path string", true},
+		{"a tag added", "Path string", old, true},
+		{"an embedded field", "Base `json:\"base\"`", "Base `json:\"root\"`", true},
+		{"a tag added to an embedded unexported struct", "inner", "inner `json:\"inner\"`", true},
+		{"another tag on an embedded unexported struct", "inner `json:\"a\"`", "inner `json:\"b\"`", true},
+		{"a tag around an embedded unexported struct", "outer", "outer `json:\"outer\"`", true},
+		{"a tag of a field in an anonymous struct", "Anon struct { " + old + " }", "Anon struct { Path string }", true},
+		{"an unexported field", "path string `json:\"a\"`", "path string `json:\"b\"`", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			list := func(fields string) []string {
+				return listSource(t, modulePath+"/p", `package p
+
+type Base struct{ ID int }
+
+type inner struct{ Size int }
+
+type outer struct{ inner }
+
+type S struct { `+fields+" }")
+			}
+			d := CompareLines(list(tc.old), list(tc.current))
+			if d.Incompatible() != tc.incompatible {
+				t.Errorf("incompatible = %v, want %v:\n%s", d.Incompatible(), tc.incompatible, d)
+			}
+		})
 	}
 }
 
