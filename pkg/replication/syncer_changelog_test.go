@@ -236,7 +236,11 @@ func TestSyncIncrementalSettlesCloudDeleteOnRetry(t *testing.T) {
 				switch {
 				case r.Method != http.MethodDelete:
 					w.WriteHeader(http.StatusBadRequest)
-				case deletes.Add(1) > 1:
+				case deletes.Add(1) > 1 && backend == "gcs":
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":{"code":404,"message":"No such object: bucket/a"}}`))
+				case deletes.Load() > 1:
 					w.Header().Set("x-ms-error-code", "BlobNotFound")
 					w.WriteHeader(http.StatusNotFound)
 				case backend == "azure":
