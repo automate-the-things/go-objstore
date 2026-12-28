@@ -812,7 +812,8 @@ func TestGoodCopyNotRead(t *testing.T) {
 }
 
 // TestGoodCopyNotFoundDuringBackup is the same while a backup refers to the
-// chunks and has not stored its snapshot, so no snapshot needs them yet.
+// chunks and has not stored its snapshot, so no snapshot needs them yet. The run
+// that stops marks the pack it did not find, and changes nothing else.
 func TestGoodCopyNotFoundDuringBackup(t *testing.T) {
 	t.Parallel()
 	small := content(5, 2<<10)
@@ -842,7 +843,7 @@ func TestGoodCopyNotFoundDuringBackup(t *testing.T) {
 		before := contents(fx.mem)
 		_, err = fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
 		assertPruneError(t, err, ErrNoGoodCopy)
-		sameContents(t, before, contents(fx.mem))
+		fx.onlyMarksAdded(t, before)
 		fx.st.fail = nil
 	}
 	id := fx.backupOf(t, "h1", "h1", mark, a)
