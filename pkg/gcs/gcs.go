@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"sync"
 	"time"
@@ -43,6 +44,9 @@ const (
 
 	// storageClassArchive is the storage class that an archive policy sets.
 	storageClassArchive = "ARCHIVE"
+
+	// day is the unit of the age in a lifecycle rule.
+	day = 24 * time.Hour
 
 	// missingBucketMessage is the message of the service for a call on a
 	// bucket that does not exist, and missingObjectMessage the start of the one
@@ -469,12 +473,20 @@ func (g *GCS) RemovePolicy(id string) error {
 
 // retentionDays returns a retention in whole days, rounded up, and at least one.
 func retentionDays(retention time.Duration) int64 {
-	const day = 24 * time.Hour
 	days := int64(retention / day)
 	if retention%day > 0 {
 		days++
 	}
 	return max(days, 1)
+}
+
+// daysRetention returns the retention of a rule's age. An age that is longer
+// than a time.Duration can hold gives the longest one.
+func daysRetention(days int64) time.Duration {
+	if days > int64(math.MaxInt64/day) {
+		return math.MaxInt64
+	}
+	return time.Duration(days) * day
 }
 
 // policyCondition returns the condition of the rule that AddPolicy writes for a
@@ -535,7 +547,7 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 
 		// Extract retention from age condition
 		if rule.Condition.AgeInDays > 0 {
-			policy.Retention = time.Duration(rule.Condition.AgeInDays) * 24 * time.Hour
+			policy.Retention = daysRetention(rule.Condition.AgeInDays)
 		}
 
 		// Determine action
