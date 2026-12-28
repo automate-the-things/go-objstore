@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -194,6 +195,80 @@ func TestGuardCheck(t *testing.T) {
 	guard := LineGuard("exported Go API", GoAPIFile, []string{run})
 	wantErr(t, guard.Run(guardTree(t, "0.9.0-alpha", GoAPIFile, nil), false), GoAPIFile)
 	wantErr(t, guard.Run(t.TempDir(), true), versionFile)
+}
+
+// TestFrozenBaselineRenamed takes a field out of the output of a command and
+// gives its baseline another name in the same change, or none at all. The guard
+// of the new name finds no baseline of its own on the main branch.
+func TestFrozenBaselineRenamed(t *testing.T) {
+	t.Parallel()
+	const (
+		old    = commandOutputDir + "/get-metadata.json"
+		full   = `{"key": "a", "size": 1}`
+		less   = `{"key": "a"}`
+		gone   = "get-metadata.json: no such file"
+		frozen = "1.0.0"
+	)
+	for _, tc := range []struct {
+		name, version, file string
+		// keep leaves the old baseline in the tree.
+		keep bool
+		want string
+	}{
+		{"same directory", frozen, commandOutputDir + "/metadata.json", false, gone},
+		{"another directory of baselines", frozen, path.Dir(ListFile) + "/metadata.json", false, gone},
+		{"another directory", frozen, "cmd/objstore/testdata/metadata.json", false, gone},
+		{"new baseline beside the old one", frozen, commandOutputDir + "/metadata.json", true, ""},
+		{"before the freeze", "1.0.0-alpha", commandOutputDir + "/metadata.json", false, ""},
+	} {
+		for mode, update := range map[string]bool{"check": false, "update": true} {
+			t.Run(tc.name+", "+mode, func(t *testing.T) {
+				t.Parallel()
+				root := guardTree(t, tc.version, old, []byte(full))
+				if !tc.keep {
+					if err := os.Remove(filepath.Join(root, old)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				file := filepath.Join(root, tc.file)
+				if update {
+					if err := os.MkdirAll(filepath.Dir(file), 0o750); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					writeFile(t, file, less)
+				}
+				guard, err := OutputGuard("output", tc.file, []byte(less))
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = guard.Run(root, update)
+				if tc.want == "" {
+					if err != nil {
+						t.Error(err)
+					}
+					return
+				}
+				wantErr(t, err, tc.want)
+				wantErr(t, err, "from version 2.0.0-alpha on")
+				if _, err := os.Lstat(file); update && !os.IsNotExist(err) {
+					t.Errorf("the refused update wrote the baseline: %v", err)
+				}
+			})
+		}
+	}
+
+	t.Run("removed without a new one", func(t *testing.T) {
+		t.Parallel()
+		root := guardTree(t, frozen, old, []byte(full))
+		const line = "m/p.Run func()"
+		writeFile(t, filepath.Join(root, GoAPIFile), line+"\n")
+		commitAll(t, root, true)
+		if err := os.Remove(filepath.Join(root, old)); err != nil {
+			t.Fatal(err)
+		}
+		wantErr(t, LineGuard("exported Go API", GoAPIFile, []string{line}).Run(root, false), gone)
+	})
 }
 
 // TestCompareRequired covers an argument that stops or starts being required.
