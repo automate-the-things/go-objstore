@@ -277,6 +277,18 @@ func TestGuides_FileInfoFollowsTheHandle(t *testing.T) {
 	assert.Contains(t, string(guide), "Do not read the `FileInfo` while another goroutine uses the handle")
 }
 
+// TestGuides_GoSDKAuthAndRetry holds what the Go SDK guide says of the calls
+// that send the token and tenant over QUIC, and of the retries of PutStream.
+func TestGuides_GoSDKAuthAndRetry(t *testing.T) {
+	raw, err := os.ReadFile("../../../api/sdks/go/README.md")
+	require.NoError(t, err)
+	guide := string(raw)
+	assert.Contains(t, guide, "| `Put`, `Get`, `PutStream`, `GetStream` | sent |")
+	assert.Contains(t, guide, "| `Delete`, `List`, `Exists`, `GetMetadata`, `UpdateMetadata`, `Health` | not sent |")
+	assert.Contains(t, guide, "`PutStream` sends the body with `Put`, and that `Put` follows the `Retry` setting")
+	assert.NotContains(t, guide, "`GetStream` and `PutStream` are never retried")
+}
+
 // tagEncrypter stands for an authenticated cipher: its ciphertext is longer
 // than the plaintext.
 type tagEncrypter struct{}
