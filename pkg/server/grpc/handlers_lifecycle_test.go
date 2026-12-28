@@ -16,12 +16,18 @@ package grpc
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	_ "github.com/jeremyhahn/go-objstore/pkg/factory" // Import factory to register archivers
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 )
 
 // mockLifecycleStorage extends mockStorage with lifecycle policy management
@@ -380,6 +386,67 @@ func TestAddPolicy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// policyRequestLimit is the largest AddPolicy message that is accepted, 1 MiB.
+const policyRequestLimit = 1 << 20
+
+// addPolicyRequestOfSize returns a valid request whose encoded size is size.
+func addPolicyRequestOfSize(t *testing.T, size int) *objstorepb.AddPolicyRequest {
+	t.Helper()
+	padding := map[string]string{"padding": strings.Repeat("p", size/2)}
+	req := &objstorepb.AddPolicyRequest{Policy: &objstorepb.LifecyclePolicy{
+		Id:                  "large",
+		Prefix:              "logs/",
+		RetentionSeconds:    86400,
+		Action:              "delete",
+		DestinationSettings: padding, // a delete policy does not read them
+	}}
+	// The lengths in front of a value of this size keep their own size.
+	padding["padding"] += strings.Repeat("p", size-proto.Size(req))
+	if got := proto.Size(req); got != size {
+		t.Fatalf("encoded size = %d, want %d", got, size)
+	}
+	return req
+}
+
+// TestAddPolicy_SizeLimit: an AddPolicy message may have 1 MiB, as a policy
+// request of the other transports.
+func TestAddPolicy_SizeLimit(t *testing.T) {
+	_, client, cleanup := setupTestServer(t)
+	defer cleanup()
+	storage := newMockLifecycleStorage()
+	initTestFacade(t, storage) // in place of the store without policies
+
+	_, err := client.AddPolicy(context.Background(), addPolicyRequestOfSize(t, policyRequestLimit+1))
+	if got := status.Code(err); got != codes.InvalidArgument {
+		t.Errorf("one byte over the limit: code = %v, want %v", got, codes.InvalidArgument)
+	}
+	if got := status.Convert(err).Message(); got != policyrequest.ErrMalformed.Error() {
+		t.Errorf("one byte over the limit: message = %q, want %q", got, policyrequest.ErrMalformed)
+	}
+	if len(storage.policies) != 0 {
+		t.Fatalf("a refused request stored %d policies", len(storage.policies))
+	}
+
+	if _, err := client.AddPolicy(context.Background(), addPolicyRequestOfSize(t, policyRequestLimit)); err != nil {
+		t.Fatalf("at the limit: %v", err)
+	}
+	if len(storage.policies) != 1 {
+		t.Errorf("at the limit: %d policies stored, want 1", len(storage.policies))
+	}
+}
+
+// TestPut_OverPolicySizeLimit: the limit of a policy request holds for no other
+// call.
+func TestPut_OverPolicySizeLimit(t *testing.T) {
+	_, client, cleanup := setupTestServer(t)
+	defer cleanup()
+
+	req := &objstorepb.PutRequest{Key: "large", Data: make([]byte, policyRequestLimit+1)}
+	if _, err := client.Put(context.Background(), req); err != nil {
+		t.Errorf("Put() error = %v", err)
 	}
 }
 

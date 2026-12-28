@@ -11,9 +11,9 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package policyrequest holds the checks the REST, QUIC, Unix socket and MCP
-// servers make on a lifecycle policy request before it acts, and the error
-// logger every server gives to a manual policy pass.
+// Package policyrequest holds the checks the servers make on a lifecycle policy
+// request before it acts, and the error logger every server gives to a manual
+// policy pass.
 package policyrequest
 
 import (
@@ -42,18 +42,27 @@ var ErrQueryMalformed = fmt.Errorf("%w: the query of a lifecycle policy request 
 
 // maxBody is the largest body of a lifecycle policy request that is accepted,
 // 1 MiB, also when the server sets no limit or a higher one. For the Unix socket
-// the body is the params of the request, for MCP the arguments of the tool.
+// the body is the params of the request, for MCP the arguments of the tool, for
+// gRPC the encoded message that adds a policy.
 const maxBody = 1 << 20
+
+// RefuseSize refuses a lifecycle policy request whose body has more than maxBody
+// bytes, with an error that wraps ErrMalformed and an *http.MaxBytesError.
+func RefuseSize(size int) error {
+	if size > maxBody {
+		return fmt.Errorf("%w: %w", ErrMalformed, &http.MaxBytesError{Limit: maxBody})
+	}
+	return nil
+}
 
 // RefuseBucket returns ErrNamesBucket when the JSON object of a lifecycle policy
 // request names a bucket, or has more than one bucket entry. A single null or
 // empty name names none. An empty body is accepted. Any other body that is not
 // one JSON object, null among them, is refused with ErrMalformed. A body over
-// maxBody is refused before it is decoded, with an error that wraps ErrMalformed
-// and an *http.MaxBytesError.
+// maxBody is refused with the error of RefuseSize before it is decoded.
 func RefuseBucket(body []byte) error {
-	if len(body) > maxBody {
-		return fmt.Errorf("%w: %w", ErrMalformed, &http.MaxBytesError{Limit: maxBody})
+	if err := RefuseSize(len(body)); err != nil {
+		return err
 	}
 	if len(bytes.TrimSpace(body)) == 0 {
 		return nil
