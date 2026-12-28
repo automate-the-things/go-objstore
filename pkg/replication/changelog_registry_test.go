@@ -55,8 +55,8 @@ func TestDamagedPolicies(t *testing.T) {
 
 // A log from a version without the list of policies does not say that another
 // policy still needs it. The first policy to sync after the upgrade takes the log
-// over its maximum size with its acknowledgement, and the log stays until the other
-// one has applied the delete too. The same holds for a log that was empty at the
+// over its maximum size with its acknowledgement. The log moves to a segment, where
+// the other one still finds the delete. The same holds for a log that was empty at the
 // upgrade.
 func TestUpgradeKeepsPendingDelete(t *testing.T) {
 	deleteB := strings.Replace(lineB, `"put"`, `"delete"`, 1) + "\n"
@@ -85,7 +85,8 @@ func TestUpgradeKeepsPendingDelete(t *testing.T) {
 			assert.NoFileExists(t, path+".policy")
 			assert.Equal(t, 1, second.run(t, cl).Deleted)
 			assert.NotContains(t, second.to.data, "b")
-			assert.Equal(t, 1, strings.Count(logged.String(), "not rotated until SetPolicies"))
+			assert.FileExists(t, cl.segmentPath(1))
+			assert.Contains(t, logged.String(), "has moved to a segment")
 		})
 	}
 }

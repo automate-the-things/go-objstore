@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,6 +274,178 @@ func backupsOf(t *testing.T, path string) []string {
 	backups, err := filepath.Glob(path + ".[0-9]*")
 	require.NoError(t, err)
 	return backups
+}
+
+func recordKeys(t *testing.T, cl *JSONLChangeLog, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "put"}))
+	}
+}
+
+// Without SetPolicies the active log stays small, also while nobody syncs, and a
+// policy that lags or is new finds every event, the oldest first. So does a change log
+// that is opened after a restart.
+func TestSegmentsKeepLogBounded(t *testing.T) {
+	inBothModes(t, func(t *testing.T, closeIdle bool) {
+		path := filepath.Join(t.TempDir(), "changes.jsonl")
+		open := func() *JSONLChangeLog {
+			cl, err := newJSONLChangeLog(path, 300, closeIdle)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = cl.Close() })
+			return cl
+		}
+		cl := open()
+		var keys []string
+		sync, lagging, added := newChangeLogSync(), newChangeLogSync(), newChangeLogSync()
+		lagging.policy.ID, added.policy.ID = "lagging", "added"
+		for i := range 20 {
+			key := fmt.Sprintf("key%02d", i)
+			keys = append(keys, key)
+			for _, to := range []changeLogSync{sync, lagging, added} {
+				to.store(key, "content")
+			}
+			recordKeys(t, cl, key)
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Less(t, info.Size(), int64(600))
+			if i%5 == 4 {
+				assert.Equal(t, 5, sync.run(t, cl).Synced)
+			}
+		}
+		assert.Empty(t, backupsOf(t, path))
+		assert.NoFileExists(t, path+".policy")
+		assert.Empty(t, pendingKeys(t, cl, "p"))
+
+		assert.Equal(t, keys, pendingKeys(t, cl, "lagging"))
+		assert.Equal(t, 20, lagging.run(t, cl).Synced)
+		require.NoError(t, cl.Close())
+
+		cl = open()
+		assert.Empty(t, pendingKeys(t, cl, "p"))
+		assert.Empty(t, pendingKeys(t, cl, "lagging"))
+		assert.Equal(t, keys, pendingKeys(t, cl, "added"))
+		result := added.run(t, cl)
+		assert.Equal(t, 20, result.Synced)
+		assert.Empty(t, result.Errors)
+		assert.Empty(t, pendingKeys(t, cl, "added"))
+	})
+}
+
+// An event is found in the segment to which the log has moved since the event was
+// read. The earlier events of its key are marked in the older files, and a later one
+// stays pending.
+func TestAcknowledgeAfterMoveToSegment(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	recordKeys(t, cl, "a") // moves lineA to the first segment
+	events, err := cl.pending("p")
+	require.NoError(t, err)
+	require.Len(t, events, 2)
+	other := openLog(t, path, 1)
+	recordKeys(t, other, "a", "b")
+
+	require.NoError(t, cl.acknowledge(events[1], "p"))
+	assert.Equal(t, []string{"a", "b"}, pendingKeys(t, cl, "p"))
+	assert.Equal(t, []string{"a", "b"}, pendingKeys(t, other, "p"))
+	assert.Equal(t, []string{"a", "a", "a", "b"}, pendingKeys(t, other, "q"))
+
+	require.NoError(t, other.MarkProcessed("a", "p"))
+	assert.Equal(t, []string{"b"}, pendingKeys(t, cl, "p"))
+
+	require.NoError(t, cl.Rotate())
+	require.ErrorIs(t, cl.acknowledge(events[0], "p"), errChangeEventRotated)
+	assertNoTempFile(t, path)
+}
+
+// Backups of an earlier version are not read again: an old delete in one of them would
+// remove an object that was written since. The events of the old log, which have no
+// id, are kept.
+func TestSegmentsAfterUpgrade(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n"+lineB+"\n", 1)
+	require.NoError(t, os.WriteFile(path+".1700000000", []byte(strings.Replace(lineA, "put", "delete", 1)+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(path+".seg1", []byte("another file"), 0o600))
+	events, err := cl.pending("p")
+	require.NoError(t, err)
+	recordKeys(t, cl, "c")
+
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
+	for _, event := range events {
+		require.NoError(t, cl.acknowledge(event, "p"))
+	}
+	assert.Equal(t, []string{"c"}, pendingKeys(t, cl, "p"))
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "q"))
+}
+
+// Once the policies are named, a segment moves to a backup when all of them have
+// processed it and the older ones. A newer file waits, or a policy could find an old
+// delete without the later put.
+func TestSegmentsRetire(t *testing.T) {
+	cl, path := openLogWith(t, "", 1)
+	recordKeys(t, cl, "a", "b", "c")
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	require.NoError(t, cl.SetPolicies(nil))
+	assert.Empty(t, backupsOf(t, path), "a sync can still add its policy")
+	require.NoError(t, cl.SetPolicies([]string{"p", "q"}))
+	require.NoError(t, cl.MarkProcessed("b", "p"))
+	require.NoError(t, cl.MarkProcessed("b", "q"))
+	require.NoError(t, cl.MarkProcessed("c", "p"))
+	require.NoError(t, cl.MarkProcessed("c", "q"))
+	assert.Empty(t, backupsOf(t, path), "q has not processed a")
+	assert.Equal(t, []string{"a"}, pendingKeys(t, cl, "q"))
+
+	require.NoError(t, cl.MarkProcessed("a", "q"))
+	assert.Len(t, backupsOf(t, path), 3)
+	segments, err := cl.segments()
+	require.NoError(t, err)
+	assert.Empty(t, segments)
+}
+
+// SetPolicies moves what its policies have processed already.
+func TestSetPoliciesRetiresSegments(t *testing.T) {
+	cl, path := openLogWith(t, "", 1)
+	recordKeys(t, cl, "a", "b", "c")
+	require.NoError(t, cl.MarkProcessed("a", "p"))
+	require.NoError(t, cl.SetPolicies([]string{"p"}))
+	assert.Len(t, backupsOf(t, path), 1)
+	assert.Equal(t, []string{"b", "c"}, pendingKeys(t, cl, "p"))
+}
+
+// Rotate moves the segments too, and none of them when one is damaged.
+func TestRotateMovesSegments(t *testing.T) {
+	cl, path := openLogWith(t, "", 1)
+	recordKeys(t, cl, "a", "b", "c")
+	segment, err := os.ReadFile(cl.segmentPath(2))
+	require.NoError(t, err)
+	for _, damaged := range []string{"damaged\n", cutLine} {
+		require.NoError(t, os.WriteFile(cl.segmentPath(2), []byte(damaged), 0o600))
+		require.ErrorIs(t, cl.Rotate(), errChangeLogDamaged)
+		_, err = cl.GetUnprocessed("p")
+		require.ErrorContains(t, err, cl.segmentPath(2))
+		require.ErrorIs(t, cl.MarkProcessed("a", "p"), errChangeLogDamaged)
+		assert.Empty(t, backupsOf(t, path))
+	}
+
+	require.NoError(t, os.WriteFile(cl.segmentPath(2), segment, 0o600))
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
+	require.NoError(t, cl.Rotate())
+	assert.Len(t, backupsOf(t, path), 3)
+	assert.Empty(t, pendingKeys(t, cl, "p"))
+	assertNoTempFile(t, path)
+}
+
+// A failed move to a segment does not lose the new event or an old one, and a failed
+// mark leaves the event pending.
+func TestSegmentRenameFails(t *testing.T) {
+	logged := captureLog(t)
+	cl, path := openLogWith(t, lineA+"\n", 1)
+	recordKeys(t, cl, "b")
+	failed := errors.New("rename failed")
+	setRename(t, func(string, string) error { return failed })
+	recordKeys(t, cl, "c")
+	assert.Contains(t, logged.String(), "not rotated")
+	require.ErrorIs(t, cl.MarkProcessed("a", "p"), failed)
+	assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "p"))
+	assertNoTempFile(t, path)
 }
 
 // Test rotate with successful timestamp backup
