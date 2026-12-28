@@ -172,6 +172,9 @@ func New() common.Storage {
 //     an error, and so is a policy file that an older release left under the
 //     name itself while there is none below that directory. An object that a
 //     client stored under that name is only logged
+//   - bucketRoot: The directory whose subdirectories are the buckets (optional).
+//     It may not be the path or a directory below it, and the path may not be a
+//     bucket or a directory below one: such settings are an error
 //
 // Note: Replication is enabled by calling SetReplicationManager() after Configure().
 // This allows the caller to configure replication with custom settings and avoids
@@ -221,6 +224,13 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 		return common.ErrInvalidLifecycleManagerType
 	}
 
+	// Checked before anything is created, so a refused call leaves no directory.
+	if settings[settingBucketRoot] != "" {
+		if err := requireApart(path, settings[settingBucketRoot]); err != nil {
+			return err
+		}
+	}
+
 	if root == nil {
 		// Ensure directory exists
 		if err := os.MkdirAll(path, 0750); err != nil {
@@ -258,6 +268,12 @@ func (l *Local) configure(settings map[string]string, root *os.Root) (err error)
 	if settings[settingBucketRoot] != "" {
 		buckets, err = NewBuckets(settings)
 		if err != nil {
+			return err
+		}
+		// Again now that both exist: only the file system knows whether two
+		// spellings of a name are one directory.
+		if err := requireApart(path, settings[settingBucketRoot]); err != nil {
+			_ = buckets.dir.Close()
 			return err
 		}
 		buckets.SetAtRestEncrypterFactory(l.atRestEncrypterFactory)
