@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 )
 
@@ -27,12 +28,22 @@ type pathLock struct {
 	users int // holder and waiters, guarded by changeLogLocksMutex
 }
 
+// openLockFile is the lock on one lock file inside this process.
+type openLockFile struct {
+	pathLock
+	info os.FileInfo
+}
+
 // changeLogLocks holds the lock of each log path that somebody holds or waits
 // for. The last one to leave removes the entry, so the map does not grow with
 // the number of logs that the process has ever used.
+// changeLogLockFiles does the same for each lock file, because two paths can
+// name one log: a file system that ignores case takes changes.jsonl and
+// CHANGES.jsonl for the same file.
 var (
 	changeLogLocksMutex sync.Mutex
 	changeLogLocks      = map[string]*pathLock{}
+	changeLogLockFiles  []*openLockFile
 )
 
 // lockInProcess waits until nobody else in this process holds the lock for key
@@ -59,6 +70,39 @@ func lockInProcess(key string) (unlock func()) {
 	}
 }
 
+// lockFileInProcess is lockInProcess for a lock file, whatever its path is. The
+// caller keeps the file open until unlock, so that no other file gets its
+// identity.
+func lockFileInProcess(file *os.File) (unlock func(), err error) {
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	sameFile := func(lock *openLockFile) bool { return os.SameFile(lock.info, info) }
+
+	changeLogLocksMutex.Lock()
+	var lock *openLockFile
+	if i := slices.IndexFunc(changeLogLockFiles, sameFile); i >= 0 {
+		lock = changeLogLockFiles[i]
+	} else {
+		lock = &openLockFile{info: info}
+		changeLogLockFiles = append(changeLogLockFiles, lock)
+	}
+	lock.users++
+	changeLogLocksMutex.Unlock()
+
+	lock.mutex.Lock()
+	return func() {
+		changeLogLocksMutex.Lock()
+		defer changeLogLocksMutex.Unlock()
+		lock.mutex.Unlock()
+		lock.users--
+		if lock.users == 0 {
+			changeLogLockFiles = slices.DeleteFunc(changeLogLockFiles, sameFile)
+		}
+	}, nil
+}
+
 // lockLogFile takes the lock on the open lock file. Tests replace it.
 var lockLogFile = lockFile
 
@@ -81,8 +125,14 @@ func lockChangeLog(path string, singleProcess bool) (unlock func(), err error) {
 		unlockInProcess()
 		return nil, err
 	}
+	unlockFile, err := lockFileInProcess(file)
+	if err != nil {
+		unlockInProcess()
+		return nil, errors.Join(err, file.Close())
+	}
 	// Closing the file releases the lock on it.
 	unlock = func() {
+		unlockFile()
 		_ = file.Close()
 		unlockInProcess()
 	}

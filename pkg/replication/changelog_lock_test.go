@@ -24,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -129,14 +130,15 @@ func lockUsers(key string) int {
 	return 0
 }
 
-// registeredLocks returns the number of entries for logs in dir.
+// registeredLocks returns the number of entries for logs in dir and for lock
+// files. No other test runs at the same time.
 func registeredLocks(t *testing.T, dir string) int {
 	t.Helper()
 	prefix, err := absolutePath(filepath.Join(dir, "log"))
 	require.NoError(t, err)
 	changeLogLocksMutex.Lock()
 	defer changeLogLocksMutex.Unlock()
-	count := 0
+	count := len(changeLogLockFiles)
 	for key := range changeLogLocks {
 		if strings.HasPrefix(key, prefix) {
 			count++
@@ -221,6 +223,42 @@ func TestSingleProcessHandles(t *testing.T) {
 	writers.Wait()
 	setLockFile(t, lockFile)
 	assert.ElementsMatch(t, keysOfWriters(names...), storedKeys(t, path))
+}
+
+// Two paths that name one lock file share the lock inside the process, also
+// where the file lock cannot be taken. The hard link stands in for a file system
+// that ignores case. A log beside them has a lock of its own.
+func TestSingleProcessPathAlias(t *testing.T) {
+	setLockFile(t, func(*os.File) error { return errors.ErrUnsupported })
+	dir := t.TempDir()
+	path, alias := filepath.Join(dir, "changes.jsonl"), filepath.Join(dir, "CHANGES.jsonl")
+	require.NoError(t, os.WriteFile(path+".lock", nil, 0o600))
+	if err := os.Link(path+".lock", alias+".lock"); err != nil {
+		t.Skipf("needs hard links: %v", err)
+	}
+
+	unlock, err := lockChangeLog(path, true)
+	require.NoError(t, err)
+	unlockOther, err := lockChangeLog(filepath.Join(dir, "other.jsonl"), true)
+	require.NoError(t, err)
+	unlockOther()
+
+	second := make(chan func())
+	go func() {
+		unlock, err := lockChangeLog(alias, true)
+		assert.NoError(t, err)
+		second <- unlock
+	}()
+	select {
+	case unlockSecond := <-second:
+		t.Error("two holders at the same time")
+		unlockSecond()
+		unlock()
+	case <-time.After(200 * time.Millisecond):
+		unlock()
+		(<-second)()
+	}
+	assert.Zero(t, registeredLocks(t, dir))
 }
 
 // A waiter keeps the entry when the holder leaves, so somebody who comes later
