@@ -714,8 +714,11 @@ paths:
         Run one replication policy, or every enabled policy. The policy_id of
         the JSON body selects the policy, and the policy_id of the query when
         the body gives none. Every enabled policy runs only when both are
-        empty. An error in the body is not reported: a body that is not valid
-        JSON counts as empty, and a value of the wrong type counts as absent.
+        empty. The server reads only the first JSON value of the body and
+        ignores what follows it, so a complete object with trailing data still
+        selects the policy. An error in the body is not reported: a body whose
+        first value is not complete, valid JSON counts as empty, and a value of
+        the wrong type counts as absent.
       operationId: triggerReplication
       parameters:
         - name: policy_id

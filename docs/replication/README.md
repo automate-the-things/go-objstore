@@ -140,7 +140,8 @@ curl -X DELETE http://127.0.0.1:8080/api/v1/replication/policies/to-dr
 
 A trigger takes the policy ID from the JSON body, and from the query parameter `policy_id` when the body gives none. It runs every enabled policy only when both are empty. The server reports no error for a body it cannot decode:
 
-- A body that is not valid JSON gives no value, so the query parameter selects the policy.
+- The server reads only the first JSON value of the body and ignores what follows it. A complete object with trailing data still selects the policy, ahead of the query parameter.
+- A body whose first value is not complete, valid JSON gives no value, so the query parameter selects the policy.
 - A body with a value of the wrong type still gives its other values. `{"policy_id": "to-dr", "parallel": "yes"}` runs `to-dr`, one object at a time.
 
 ### Go

@@ -327,7 +327,6 @@ func TestReplicationPolicyResponseSchema_UnsupportedMode(t *testing.T) {
 	}))
 }
 
-// triggerRecorder records which sync a trigger starts.
 // openAPIReplySchema names the schema of the 200 reply of an operation.
 func openAPIReplySchema(t *testing.T, path, method string) string {
 	t.Helper()
@@ -423,6 +422,7 @@ func TestReplicationStatusResponseSchema_MatchesResponse(t *testing.T) {
 	assert.ElementsMatch(t, openAPISchemaNamed(t, name).Required, slices.Collect(maps.Keys(reply)))
 }
 
+// triggerRecorder records which sync a trigger starts.
 type triggerRecorder struct {
 	common.ReplicationManager
 	calls []string
@@ -463,6 +463,8 @@ func TestReplicationTrigger_PolicySelection(t *testing.T) {
 		"body before query":                   {"?policy_id=from-query", `{"policy_id": "from-body"}`, "from-body"},
 		"invalid JSON":                        {"", `{"policy_id": "from-body"`, "all"},
 		"invalid JSON with query":             {"?policy_id=from-query", `{"policy_id": "from-body"`, "from-query"},
+		"trailing data with query":            {"?policy_id=from-query", `{"policy_id": "from-body"} trailing`, "from-body"},
+		"second object with query":            {"?policy_id=from-query", `{"policy_id": "from-body"}{"policy_id": "second"}`, "from-body"},
 		"wrong type of another field":         {"?policy_id=from-query", `{"policy_id": "to-dr", "parallel": "yes"}`, "to-dr"},
 		"wrong type of the field before it":   {"", `{"parallel": "yes", "policy_id": "to-dr"}`, "to-dr"},
 		"wrong type of the policy ID":         {"?policy_id=from-query", `{"policy_id": 5}`, "from-query"},
@@ -485,6 +487,13 @@ func TestReplicationTrigger_PolicySelection(t *testing.T) {
 	assert.Contains(t, string(guide), "It runs every enabled policy only when both are empty.")
 	assert.Contains(t, string(guide), "`{\"policy_id\": \"to-dr\", \"parallel\": \"yes\"}` runs `to-dr`, one object at a time")
 	assert.NotContains(t, string(guide), "So does a trigger whose JSON body cannot be parsed")
+
+	const rule = "The server reads only the first JSON value of the body and ignores what follows it"
+	assert.Contains(t, string(guide), rule)
+	assert.Contains(t, string(guide), "A body whose first value is not complete, valid JSON gives no value")
+	description := openAPIPostDescription(t, "/replication/trigger")
+	assert.Contains(t, description, rule)
+	assert.Contains(t, description, "a body whose first value is not complete, valid JSON counts as empty")
 }
 
 // TestReplicationTriggerSchema_MatchesRequest compares the published body of a
@@ -617,8 +626,23 @@ func TestRetentionDays_GuidesNameTheRange(t *testing.T) {
 	assert.Negative(t, stored(last+1))
 }
 
-// firstPageStorage records what an apply lists, and can leave the metadata out
-// of the listing as some backends do.
+// openAPIPostDescription returns the published description of a POST operation.
+func openAPIPostDescription(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
+	require.NoError(t, err)
+	var doc struct {
+		Paths map[string]struct {
+			Post struct {
+				Description string `yaml:"description"`
+			} `yaml:"post"`
+		} `yaml:"paths"`
+	}
+	require.NoError(t, binding.YAML.BindBody(raw, &doc))
+	return doc.Paths[path].Post.Description
+}
+
+// firstPageStorage can leave the metadata out of a listing, as some backends do.
 type firstPageStorage struct {
 	common.Storage
 	withoutMetadata bool
@@ -670,17 +694,7 @@ func TestApplyPoliciesDescription_FirstPage(t *testing.T) {
 	guide, err := os.ReadFile("../../../docs/lifecycle/user.md")
 	require.NoError(t, err)
 	assert.Contains(t, string(guide), limit)
-	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
-	require.NoError(t, err)
-	var doc struct {
-		Paths map[string]struct {
-			Post struct {
-				Description string `yaml:"description"`
-			} `yaml:"post"`
-		} `yaml:"paths"`
-	}
-	require.NoError(t, binding.YAML.BindBody(raw, &doc))
-	apply := doc.Paths["/policies/apply"].Post.Description
+	apply := openAPIPostDescription(t, "/policies/apply")
 	assert.Contains(t, apply, limit)
 	assert.Contains(t, apply, "lists without metadata has no known age and is skipped")
 
