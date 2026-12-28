@@ -1,0 +1,151 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-objstore.
+//
+// go-objstore is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package lifecycle_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/policyrev"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
+)
+
+// guardedLocal embeds a local store, so it has the store's revisions too, and
+// decides itself which rules it gives.
+type guardedLocal struct {
+	*local.Local
+	hidden string // the ID of a rule it leaves out
+	err    error
+}
+
+func (g *guardedLocal) GetPolicies() ([]common.LifecyclePolicy, error) {
+	if g.err != nil {
+		return nil, g.err
+	}
+	policies, err := g.Local.GetPolicies()
+	return slices.DeleteFunc(policies, func(p common.LifecyclePolicy) bool { return p.ID == g.hidden }), err
+}
+
+// plainKeys gives an encrypter that changes nothing.
+type plainKeys struct{}
+
+func (plainKeys) DefaultKeyID() string                          { return "plain" }
+func (plainKeys) GetEncrypter(string) (common.Encrypter, error) { return plainKeys{}, nil }
+func (plainKeys) Close() error                                  { return nil }
+func (plainKeys) Algorithm() string                             { return "plain" }
+func (plainKeys) KeyID() string                                 { return "plain" }
+
+func (plainKeys) Encrypt(_ context.Context, plain io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(plain), nil
+}
+
+func (plainKeys) Decrypt(_ context.Context, stored io.Reader) (io.ReadCloser, error) {
+	return io.NopCloser(stored), nil
+}
+
+// TestReadRules_WrapperOfLocal: a pass acts only by the rules that GetPolicies
+// of the configured storage gives. A wrapper that embeds a local store hides a
+// rule, or refuses the call and so ends the pass, also inside the encrypting
+// wrapper. The local store itself gives all its rules.
+func TestReadRules_WrapperOfLocal(t *testing.T) {
+	denied := errors.New("no permission to read the policies")
+	for name, tc := range map[string]struct {
+		wrap  func(store *local.Local) common.Storage
+		want  error
+		rules []string // the IDs of those given
+		left  []string // the objects left where the store has its lock
+	}{
+		"plain": {wrap: func(store *local.Local) common.Storage { return store }, rules: []string{"audit", "logs"}},
+		"encrypted": {wrap: func(store *local.Local) common.Storage {
+			return common.NewEncryptedStorage(store, plainKeys{})
+		}, rules: []string{"audit", "logs"}},
+		"hides a rule": {wrap: func(store *local.Local) common.Storage {
+			return &guardedLocal{Local: store, hidden: "audit"}
+		}, rules: []string{"logs"}, left: []string{"audit/a"}},
+		"hides a rule, encrypted": {wrap: func(store *local.Local) common.Storage {
+			return common.NewEncryptedStorage(&guardedLocal{Local: store, hidden: "audit"}, plainKeys{})
+		}, rules: []string{"logs"}, left: []string{"audit/a"}},
+		"refuses": {wrap: func(store *local.Local) common.Storage {
+			return &guardedLocal{Local: store, err: denied}
+		}, want: denied, left: []string{"audit/a", "logs/a"}},
+	} {
+		for _, manager := range []string{"memory", "persistent"} {
+			t.Run(name+"/"+manager, func(t *testing.T) {
+				store, ok := local.New().(*local.Local)
+				if !ok {
+					t.Fatal("local.New() is not a *local.Local")
+				}
+				if err := store.Configure(map[string]string{
+					"path":                 t.TempDir(),
+					"lifecycleManagerType": manager,
+				}, common.Credentials{}); err != nil {
+					t.Fatal(err)
+				}
+				storage := tc.wrap(store)
+				if policyrev.Of[common.LifecyclePolicy](storage) == nil {
+					t.Fatal("the storage tells no revisions")
+				}
+				for _, id := range []string{"audit", "logs"} {
+					if err := storage.Put(id+"/a", strings.NewReader("x")); err != nil {
+						t.Fatal(err)
+					}
+					if err := storage.AddPolicy(common.LifecyclePolicy{ID: id, Prefix: id + "/", Retention: time.Nanosecond, Action: "delete"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				time.Sleep(10 * time.Millisecond)
+
+				rules, err := lifecycle.ReadRules(storage)
+				if !errors.Is(err, tc.want) {
+					t.Errorf("ReadRules = %v, want %v", err, tc.want)
+				}
+				if err == nil {
+					applyLocal(t, storage, rules)
+				}
+				want := tc.left
+				if !hasStoreLock() {
+					want = []string{"audit/a", "logs/a"}
+				}
+				var given []string
+				for i := range rules.Policies {
+					given = append(given, rules.Policies[i].ID)
+				}
+				slices.Sort(given)
+				if !slices.Equal(given, tc.rules) {
+					t.Errorf("rules %q, want %q", given, tc.rules)
+				}
+				var left []string
+				for _, key := range []string{"audit/a", "logs/a"} {
+					kept, err := store.Exists(t.Context(), key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if kept {
+						left = append(left, key)
+					}
+				}
+				if !slices.Equal(left, want) {
+					t.Errorf("left %q, want %q", left, want)
+				}
+			})
+		}
+	}
+}

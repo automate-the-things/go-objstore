@@ -72,15 +72,6 @@ func readRevisions(ctx context.Context, storage common.Storage) *revisions {
 	return r
 }
 
-// policies returns the policies that were read.
-func (r *revisions) policies() []common.LifecyclePolicy {
-	policies := make([]common.LifecyclePolicy, len(r.held))
-	for i := range r.held {
-		policies[i] = r.held[i].Policy
-	}
-	return policies
-}
-
 // current looks policy up again at the revision the pass began with. Another
 // revision, also of an equal policy, is not held.
 func (r *revisions) current(ctx context.Context, policy *common.LifecyclePolicy) (Held, bool, error) {
@@ -106,34 +97,96 @@ func ReadRules(storage common.Storage) (Rules, error) {
 	return ReadRulesContext(context.Background(), storage)
 }
 
-// ReadRulesContext returns the rules of storage. A storage that can tell the
-// revisions of its policies (the local backend) is read once: the policies are
-// those of the revisions, and the wait for their lock ends with ctx.
+// policyReadWait bounds the wait for GetPolicies of a storage that can tell the
+// revisions of its policies.
+var policyReadWait = 10 * time.Second
+
+// errPolicyReadBusy is the answer when that wait was too long.
+var errPolicyReadBusy = fmt.Errorf("%w: the lifecycle policies are still being read", common.ErrUnavailable)
+
+// ReadRulesContext returns the rules of storage. They are always those its own
+// GetPolicies gives, so a wrapper that leaves a rule out, or refuses the call,
+// is heard also when the store in it can tell more. What that store tells only
+// narrows the rules down:
 //
-// Any other storage without a registered providerrule.Reader, such as a wrapper
-// that hides a cloud store, answers with GetPolicies. The policies marked there
-// are those only the provider can apply, and a rule that has no policy is not
-// named then.
+// A storage that can tell the revisions of its policies (the local backend) is
+// asked for them first. A pass acts by a rule only at the revision read here.
+// The wait for the policies ends with ctx.
+//
+// The registered providerrule.Reader of a storage names the rules in force, and
+// those only the provider can apply. Without one, such as for a wrapper that
+// hides a cloud store, the marks of the policies tell the latter, and a rule
+// that has no policy is not named then.
 func ReadRulesContext(ctx context.Context, storage common.Storage) (Rules, error) {
 	rules := Rules{revisions: readRevisions(ctx, storage)}
 	if err := rules.revisions.err; err != nil {
 		return Rules{}, err
 	}
 	var err error
-	if read := providerrule.Of[common.LifecyclePolicy](storage); read != nil {
-		rules.Policies, rules.ProviderOnly, err = read()
+	if rules.revisions.holder != nil {
+		rules.Policies, err = policiesContext(ctx, storage)
 	} else {
-		if rules.revisions.holder != nil {
-			rules.Policies = rules.revisions.policies()
-		} else {
-			rules.Policies, err = storage.GetPolicies()
-		}
-		rules.ProviderOnly = markedIDs(rules.Policies)
+		rules.Policies, err = storage.GetPolicies()
 	}
 	if err != nil {
 		return Rules{}, err
 	}
+	read := providerrule.Of[common.LifecyclePolicy](storage)
+	if read == nil {
+		rules.ProviderOnly = markedIDs(rules.Policies)
+		return rules, nil
+	}
+	inForce, providerOnly, err := read()
+	if err != nil {
+		return Rules{}, err
+	}
+	rules.Policies, rules.ProviderOnly = narrow(rules.Policies, inForce, providerOnly)
 	return rules, nil
+}
+
+// policiesContext is storage.GetPolicies with a wait that ends with ctx, and
+// after policyReadWait. The revisions were read right before, so the call waits
+// only for a lock that was taken since then; the next pass that finds the lock
+// taken ends at the revisions and makes no call.
+func policiesContext(ctx context.Context, storage common.Storage) ([]common.LifecyclePolicy, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, policyReadWait, errPolicyReadBusy)
+	defer cancel()
+	type answer struct {
+		policies []common.LifecyclePolicy
+		err      error
+	}
+	answers := make(chan answer, 1)
+	go func() {
+		policies, err := storage.GetPolicies()
+		answers <- answer{policies, err}
+	}()
+	select {
+	case got := <-answers:
+		return got.policies, got.err
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
+// narrow returns the given policies whose rule is in force, and the IDs of
+// providerOnly without those of rules that were not given.
+func narrow(given, inForce []common.LifecyclePolicy, providerOnly []string) (policies []common.LifecyclePolicy, named []string) {
+	has := func(policies []common.LifecyclePolicy, id string) bool {
+		return slices.ContainsFunc(policies, func(p common.LifecyclePolicy) bool { return p.ID == id })
+	}
+	for i := range given {
+		if has(inForce, given[i].ID) {
+			policies = append(policies, given[i])
+		}
+	}
+	for _, id := range providerOnly {
+		// An ID that no policy in force has is that of a rule without a
+		// policy, which GetPolicies cannot give.
+		if has(given, id) || !has(inForce, id) {
+			named = append(named, id)
+		}
+	}
+	return policies, named
 }
 
 // markedIDs returns the IDs of the policies marked as not stating their rule in

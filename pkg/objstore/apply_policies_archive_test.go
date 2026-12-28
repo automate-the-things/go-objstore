@@ -94,6 +94,7 @@ func (r *replacedLocal) ArchiveIfUnmodified(ctx context.Context, key string, las
 // the directory replaces during the pass is neither copied nor removed, and an
 // unchanged one is copied, read back and removed (#224).
 func TestApplyPolicies_ArchiveCopiesListedRevisionOnly(t *testing.T) {
+	needsStoreLock(t)
 	dir := t.TempDir()
 	store, server := openLocal(t, dir), openLocal(t, dir)
 	archiver := &recordingArchiver{}
@@ -149,6 +150,7 @@ func (c *countingLocal) ArchiveIfUnmodified(ctx context.Context, key string, las
 // read back ends its policy after one call that copies nothing. The pass
 // applies the other policy and names the first in its error.
 func TestApplyPolicies_ArchiveDestinationWithOnlyPut(t *testing.T) {
+	needsStoreLock(t)
 	archiver := &putOnlyArchiver{}
 	store := &countingLocal{Local: openLocal(t, t.TempDir())}
 	fill(t, store, []common.LifecyclePolicy{
@@ -186,6 +188,7 @@ func passWarnings(t *testing.T, backend common.Storage) (*ApplyPoliciesResult, i
 // destination is named in the error and logged once, also when none of its
 // objects is due. Its objects stay and the other policy is applied.
 func TestApplyPolicies_ArchiveWithoutDestination(t *testing.T) {
+	needsStoreLock(t)
 	for name, retention := range map[string]time.Duration{"objects due": 1, "no object due": time.Hour} {
 		t.Run(name, func(t *testing.T) {
 			store := &countingLocal{Local: openLocal(t, t.TempDir())}
@@ -293,6 +296,7 @@ func (m *metadataArchiver) GetMetadata(_ context.Context, key string) (*common.M
 // hands over, the bytes being the stored ones, and removes the objects with
 // their sidecars.
 func TestApplyPolicies_EncryptedLocalArchives(t *testing.T) {
+	needsStoreLock(t)
 	dir := t.TempDir()
 	keys := []string{"logs/a", "logs/b"}
 	archiver, direct := &metadataArchiver{}, &metadataArchiver{}
@@ -371,6 +375,7 @@ func (b *busyLocal) ArchiveIfUnmodified(ctx context.Context, key string, lastMod
 // not get the store lock ends the pass for every policy, so the pass waits for
 // the lock once and not once per object.
 func TestApplyPolicies_StopsWhenStoreUnavailable(t *testing.T) {
+	needsStoreLock(t)
 	for _, action := range []string{"delete", "archive"} {
 		t.Run(action, func(t *testing.T) {
 			store := &busyLocal{Local: openLocal(t, t.TempDir())}

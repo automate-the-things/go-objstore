@@ -50,7 +50,7 @@ A store wrapped by `common.NewEncryptedStorage` offers neither capability. The a
 
 | Setting | Backends | Meaning |
 |---|---|---|
-| `bucketRoot` | `local` | Directory that holds the buckets. Without it, bucket calls fail with `ErrBucketRootNotSet`. |
+| `bucketRoot` | `local` | Directory that holds the buckets. Without it, bucket calls fail with `ErrBucketRootNotSet`. It must be apart from the storage path, see [Rules](#rules). |
 | `project` | `gcs` | Project that owns the buckets. Without it, creating and listing fail with `ErrProjectNotSet`. |
 | `multipartExpiry` | all | Go duration after which an open upload counts as aborted. Default `168h`. |
 
@@ -61,6 +61,7 @@ A store wrapped by `common.NewEncryptedStorage` offers neither capability. The a
 - A name has 3 to 63 characters: lowercase letters, digits and single hyphens, with a letter or digit at each end. Anything else is `ErrInvalidBucketName`. The provider can add rules of its own.
 - `DeleteBucket` fails with `ErrBucketNotEmpty` while the bucket holds an object or an open upload.
 - `ListBuckets` returns names in sorted order.
+- On `local`, no bucket shares files with the store of the `path` setting, so no lifecycle policy of that store reaches an object in a bucket. `Configure` fails with `ErrInvalidArgument` when `bucketRoot` is `path` or below it, or when `path` is a bucket or below one. Links and relative paths are resolved first. Put the two side by side, such as `/srv/objstore/store` and `/srv/objstore/buckets`.
 
 **Uploads**
 
