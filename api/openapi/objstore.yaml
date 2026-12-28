@@ -562,9 +562,12 @@ paths:
         - lifecycle
       summary: Apply lifecycle policies
       description: >
-        Evaluate all lifecycle policies against the current object set and
-        execute the configured actions (delete or archive) for matching objects
-        that have exceeded their retention period.
+        Run the action (delete or archive) of each lifecycle policy on the
+        objects under its prefix that are older than its retention period.
+        Each run examines only the first listing page of the store, 1000
+        objects across all prefixes. Objects past it are not reached. The
+        prefix of a policy is compared after that page is read. An object that
+        the backend lists without metadata has no known age and is skipped.
       operationId: applyPolicies
       responses:
         '200':
@@ -986,7 +989,9 @@ components:
           default: 0
           description: >-
             Retention period in whole seconds. A missing value counts as zero,
-            and the next apply then acts on every object under the prefix. The
+            which removes the age requirement. Each apply still examines only
+            the first listing page of the store, 1000 objects across all
+            prefixes, and objects past it are not reached. The
             maximum is the largest value that is safe to send, and the client
             must keep to it: the server refuses negative values only. It
             accepts a larger value with 201 and stores a different period,

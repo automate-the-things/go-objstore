@@ -617,6 +617,79 @@ func TestRetentionDays_GuidesNameTheRange(t *testing.T) {
 	assert.Negative(t, stored(last+1))
 }
 
+// firstPageStorage records what an apply lists, and can leave the metadata out
+// of the listing as some backends do.
+type firstPageStorage struct {
+	common.Storage
+	withoutMetadata bool
+}
+
+func (s *firstPageStorage) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+	result, err := s.Storage.ListWithOptions(ctx, opts)
+	if err == nil && s.withoutMetadata {
+		for _, object := range result.Objects {
+			object.Metadata = nil
+		}
+	}
+	return result, err
+}
+
+// TestApplyPoliciesDescription_FirstPage applies a policy without a retention
+// and holds the API document at what the server does: the policy reaches a new
+// object on the first page of the whole store, none past that page, and none
+// that is listed without metadata.
+func TestApplyPoliciesDescription_FirstPage(t *testing.T) {
+	const limit = "Each run examines only the first listing page of the store, 1000 objects across all prefixes. Objects past it are not reached."
+	for name, tt := range map[string]struct {
+		others          int
+		withoutMetadata bool
+		remains         bool
+	}{
+		"on the first page":   {others: 999},
+		"past the first page": {others: 1000, remains: true},
+		"without metadata":    {withoutMetadata: true, remains: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := &firstPageStorage{Storage: memory.New(), withoutMetadata: tt.withoutMetadata}
+			for i := range tt.others {
+				require.NoError(t, storage.Put("a/"+strconv.Itoa(i), strings.NewReader("")))
+			}
+			require.NoError(t, storage.Put("logs/new", strings.NewReader("")))
+			require.NoError(t, storage.AddPolicy(common.LifecyclePolicy{ID: "zero", Prefix: "logs/", Action: "delete"}))
+			time.Sleep(time.Millisecond)
+			router, _ := setupTestRouter(t, storage)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/policies/apply", http.NoBody))
+			require.Equal(t, http.StatusOK, w.Code)
+			exists, err := storage.Exists(t.Context(), "logs/new")
+			require.NoError(t, err)
+			assert.Equal(t, tt.remains, exists)
+		})
+	}
+
+	guide, err := os.ReadFile("../../../docs/lifecycle/user.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), limit)
+	raw, err := os.ReadFile("../../../api/openapi/objstore.yaml")
+	require.NoError(t, err)
+	var doc struct {
+		Paths map[string]struct {
+			Post struct {
+				Description string `yaml:"description"`
+			} `yaml:"post"`
+		} `yaml:"paths"`
+	}
+	require.NoError(t, binding.YAML.BindBody(raw, &doc))
+	apply := doc.Paths["/policies/apply"].Post.Description
+	assert.Contains(t, apply, limit)
+	assert.Contains(t, apply, "lists without metadata has no known age and is skipped")
+
+	retention := openAPISchemaNamed(t, "PolicyRequest").Properties["retention_seconds"].Description
+	assert.Contains(t, retention, "counts as zero, which removes the age requirement")
+	assert.Contains(t, retention, "only the first listing page of the store, 1000 objects across all prefixes")
+	assert.NotContains(t, retention, "every object under the prefix")
+}
+
 // addPolicyOverREST adds a lifecycle policy with the given retention, or without
 // the field when it is nil, and returns the retention that the server stored.
 func addPolicyOverREST(t *testing.T, retention any) time.Duration {
