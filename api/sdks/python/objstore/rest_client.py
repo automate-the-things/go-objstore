@@ -790,8 +790,10 @@ class RestClient:
 
             if response.status_code == 200:
                 data = response.json()
+                # The server leaves out an empty prefix, which covers the whole store.
                 policies = [
-                    LifecyclePolicy(**policy_data) for policy_data in data.get("policies", [])
+                    LifecyclePolicy(**{"prefix": "", **policy_data})
+                    for policy_data in data.get("policies", [])
                 ]
                 return GetPoliciesResponse(
                     policies=policies,
