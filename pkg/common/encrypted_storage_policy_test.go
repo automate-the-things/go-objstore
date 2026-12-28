@@ -14,11 +14,13 @@
 package common
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 )
 
@@ -113,6 +115,70 @@ func TestNewEncryptedStorage_RevisionHolder(t *testing.T) {
 		if got := policyrev.Of[LifecyclePolicy](NewEncryptedStorage(tc.inner, newKeyedFactory("keyA"))); got != tc.want {
 			t.Errorf("%s: Of() = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// sourceRecorder is a store whose rules can be read with a context.
+type sourceRecorder struct {
+	Storage
+	deleteRecorder
+	read context.Context
+}
+
+func (s *sourceRecorder) testSource() *providerrule.Source[LifecyclePolicy] {
+	return &providerrule.Source[LifecyclePolicy]{
+		Store: s,
+		Read: func(ctx context.Context) ([]LifecyclePolicy, []string, error) {
+			s.read = ctx
+			return nil, nil, ctx.Err()
+		},
+	}
+}
+
+func init() {
+	providerrule.RegisterSource(func(v any) *providerrule.Source[LifecyclePolicy] {
+		if source, ok := v.(interface {
+			testSource() *providerrule.Source[LifecyclePolicy]
+		}); ok {
+			return source.testSource()
+		}
+		return nil
+	})
+}
+
+// TestNewEncryptedStorage_RuleSource: the rules of a store are read with the
+// context of the caller through the wrapper too, also through two. The wrapper
+// is the Store of that read, since it adds nothing to it. A type that embeds the
+// store can hide a rule, so the store stays the Store then.
+func TestNewEncryptedStorage_RuleSource(t *testing.T) {
+	encrypted := func(inner Storage) Storage { return NewEncryptedStorage(inner, newKeyedFactory("keyA")) }
+	store := &sourceRecorder{Storage: newMockUnderlyingStorage()}
+	once := encrypted(store)
+	twice := encrypted(once)
+	for name, tc := range map[string]struct {
+		storage Storage
+		want    any
+	}{
+		"once":     {storage: once, want: once},
+		"twice":    {storage: twice, want: twice},
+		"embedded": {storage: encrypted(&struct{ *sourceRecorder }{store}), want: store},
+	} {
+		source := providerrule.SourceOf[LifecyclePolicy](tc.storage)
+		if source == nil {
+			t.Errorf("%s: the wrapper has no read with a context", name)
+			continue
+		}
+		if source.Store != tc.want {
+			t.Errorf("%s: Store is a %T, want a %T", name, source.Store, tc.want)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if _, _, err := source.Read(ctx); !errors.Is(err, context.Canceled) || store.read != ctx {
+			t.Errorf("%s: Read = %v, want the store to get the context", name, err)
+		}
+	}
+	if source := providerrule.SourceOf[LifecyclePolicy](encrypted(newMockUnderlyingStorage())); source != nil {
+		t.Error("the wrapper of a store without such a read has one")
 	}
 }
 

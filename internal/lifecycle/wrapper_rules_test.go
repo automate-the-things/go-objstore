@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
@@ -147,5 +148,52 @@ func TestReadRules_WrapperOfLocal(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// cloudRules is a cloud store whose read of the rules gets no answer.
+type cloudRules struct {
+	common.Storage
+	calls int   // of GetPolicies
+	ended error // of the context of the read
+}
+
+func (c *cloudRules) GetPolicies() ([]common.LifecyclePolicy, error) {
+	c.calls++
+	return nil, nil
+}
+
+func init() {
+	providerrule.RegisterSource(func(v any) *providerrule.Source[common.LifecyclePolicy] {
+		store, ok := v.(*cloudRules)
+		if !ok {
+			return nil
+		}
+		return &providerrule.Source[common.LifecyclePolicy]{
+			Store: store,
+			Read: func(ctx context.Context) ([]common.LifecyclePolicy, []string, error) {
+				select {
+				case <-ctx.Done():
+					store.ended = ctx.Err()
+				case <-time.After(2 * time.Second):
+				}
+				return nil, nil, ctx.Err()
+			},
+		}
+	})
+}
+
+// TestReadRulesContext_EndsBehindEncryption: the read of a cloud store behind
+// the client-side encryption ends with the caller. The call without a context,
+// which would run on, is not made.
+func TestReadRulesContext_EndsBehindEncryption(t *testing.T) {
+	store := &cloudRules{}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := lifecycle.ReadRulesContext(ctx, common.NewEncryptedStorage(store, plainKeys{})); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("ReadRulesContext error = %v, want %v", err, context.DeadlineExceeded)
+	}
+	if store.calls != 0 || !errors.Is(store.ended, context.DeadlineExceeded) {
+		t.Errorf("%d calls without a context, and the read ended with %v, want none and %v", store.calls, store.ended, context.DeadlineExceeded)
 	}
 }

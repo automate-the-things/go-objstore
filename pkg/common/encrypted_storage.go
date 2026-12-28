@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle/providerrule"
 	"github.com/jeremyhahn/go-objstore/internal/policyrev"
 	"github.com/jeremyhahn/go-objstore/internal/wrappedstore"
 )
@@ -165,6 +166,29 @@ func init() {
 		}
 		return nil
 	})
+	providerrule.RegisterSource(func(v any) *providerrule.Source[LifecyclePolicy] {
+		wrapper, ok := v.(interface {
+			ruleSource() *providerrule.Source[LifecyclePolicy]
+			wrappedStorage() Storage
+		})
+		if !ok {
+			return nil
+		}
+		source := wrapper.ruleSource()
+		if source == nil || source.Store != any(wrapper.wrappedStorage()) {
+			return source
+		}
+		// GetPolicies of the wrapper gives what that of the store does, so the
+		// one read tells all for the wrapper too.
+		return &providerrule.Source[LifecyclePolicy]{Store: v, Read: source.Read}
+	})
+}
+
+// ruleSource returns what reads the rules of the wrapped storage with a context,
+// and nil when nothing does. Its Store is still the store in a wrapper that
+// embeds one, since GetPolicies of that wrapper can give other rules.
+func (e *encryptedStorage) ruleSource() *providerrule.Source[LifecyclePolicy] {
+	return providerrule.SourceOf[LifecyclePolicy](e.underlying)
 }
 
 // wrappedStorage returns the storage that holds the encrypted objects. It is
