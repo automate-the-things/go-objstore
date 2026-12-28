@@ -1483,7 +1483,7 @@ var rustInert = []string{"allow", "deny", "deprecated", "doc", "expect", "featur
 func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 	var a rustAttributes
 	for r.accept("#") {
-		r.accept("!")
+		inner := r.accept("!")
 		in := r.inside(r.group("an attribute"))
 		var text strings.Builder
 		for _, t := range in.tokens {
@@ -1504,7 +1504,7 @@ func (c *rustCrate) attributes(r *sdkReader) rustAttributes {
 			}
 		case "cfg":
 			in.next()
-			if typeText(in.tokens) != "(test)" {
+			if inner || typeText(in.tokens) != "(test)" { // inner is for the whole module
 				in.fail("a condition")
 			}
 			a.test = true
@@ -1557,7 +1557,7 @@ func (c *rustCrate) items(r *sdkReader, prefix string) {
 			c.simple(r, prefix, item, public)
 		case "mod":
 			r.next()
-			c.module(r, prefix, public)
+			c.module(r, prefix, public, a.test)
 		case keywordStruct, keywordEnum, "trait":
 			r.next()
 			if !public {
@@ -1631,10 +1631,13 @@ func (c *rustCrate) simple(r *sdkReader, prefix, item string, public bool) {
 	}
 }
 
-func (c *rustCrate) module(r *sdkReader, prefix string, public bool) {
+func (c *rustCrate) module(r *sdkReader, prefix string, public, test bool) {
 	name := r.name("a module")
 	symbol := prefix + name
 	if r.accept(";") {
+		if test {
+			return
+		}
 		if !public {
 			// Its impl blocks still count.
 			hidden := &rustCrate{fsys: c.fsys, types: map[string][]string{}}
@@ -1680,9 +1683,11 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	if item == "trait" {
 		in := r.inside(body)
 		for !in.done() {
-			c.attributes(in)
+			test := c.attributes(in).test
 			for _, l := range c.function(in, "method") {
-				c.out = append(c.out, l.at(symbol+"."))
+				if !test {
+					c.out = append(c.out, l.at(symbol+"."))
+				}
 			}
 		}
 		return
@@ -1690,20 +1695,19 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	// Other code can match all variants of an enum, and write a struct whose
 	// fields are all public, unless the type is non_exhaustive. A new variant
 	// or field then stops it from compiling.
-	members := r.split(body, ",")
+	members := c.fields(r, body)
 	exhaustive := !a.nonExhaustive && (item == keywordEnum || item == keywordStruct && allPublicFields(members, tuple))
 	if exhaustive {
 		c.add(symbol, "exhaustive", "")
 	}
 	for i, member := range members {
-		from := c.attributes(member).from
 		if item == keywordEnum {
 			variant := member.name("a variant")
-			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, member))
+			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, member.sdkReader))
 			continue
 		}
-		if from {
-			c.conversion(symbol, *member, !tuple)
+		if member.from {
+			c.conversion(symbol, *member.sdkReader, !tuple)
 		}
 		if !member.accept("pub") || member.peek() == "(" && !tuple {
 			continue
@@ -1717,15 +1721,31 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	}
 }
 
+// rustField is a field or a variant without its attributes.
+type rustField struct {
+	*sdkReader
+	// from is set for a field that has the attribute #[from].
+	from bool
+}
+
+// fields reads the attributes of each field or variant in body, and drops
+// those that only a test build has.
+func (c *rustCrate) fields(r *sdkReader, body []sdkToken) []rustField {
+	var fields []rustField
+	for _, member := range r.split(body, ",") {
+		if a := c.attributes(member); !a.test {
+			fields = append(fields, rustField{member, a.from})
+		}
+	}
+	return fields
+}
+
 // allPublicFields reports whether every member of a struct is a public field.
 // It reads copies of the members, so they can be read again.
-func allPublicFields(members []*sdkReader, tuple bool) bool {
+func allPublicFields(members []rustField, tuple bool) bool {
 	for _, member := range members {
-		copied := *member
-		for copied.accept("#") {
-			copied.group("an attribute")
-		}
-		if !copied.done() && (!copied.accept("pub") || copied.peek() == "(" && !tuple) {
+		copied := *member.sdkReader
+		if !copied.accept("pub") || copied.peek() == "(" && !tuple {
 			return false
 		}
 	}
@@ -1756,9 +1776,9 @@ func (c *rustCrate) variant(symbol string, member *sdkReader) string {
 	}
 	open := member.peek()
 	var values []string
-	for _, value := range member.split(member.group("a variant"), ",") {
-		if c.attributes(value).from {
-			c.conversion(symbol, *value, open == "{")
+	for _, value := range c.fields(member, member.group("a variant")) {
+		if value.from {
+			c.conversion(symbol, *value.sdkReader, open == "{")
 		}
 		values = append(values, typeText(value.tokens))
 	}
