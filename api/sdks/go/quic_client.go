@@ -103,9 +103,8 @@ func (c *QUICClient) Put(ctx context.Context, key string, data []byte, metadata 
 			req.Header.Set("X-Meta-"+k, v)
 		}
 	}
-	c.applyAuthHeaders(req)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -140,9 +139,8 @@ func (c *QUICClient) Get(ctx context.Context, key string) (*GetResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.applyAuthHeaders(req)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +170,7 @@ func (c *QUICClient) Delete(ctx context.Context, key string) error {
 		return err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return err
 	}
@@ -214,7 +212,7 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -278,7 +276,7 @@ func (c *QUICClient) Exists(ctx context.Context, key string) (bool, error) {
 		return false, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return false, err
 	}
@@ -305,7 +303,7 @@ func (c *QUICClient) GetMetadata(ctx context.Context, key string) (*Metadata, er
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -333,7 +331,7 @@ func (c *QUICClient) UpdateMetadata(ctx context.Context, key string, metadata *M
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return err
 	}
@@ -353,7 +351,7 @@ func (c *QUICClient) Health(ctx context.Context) (*HealthStatus, error) {
 		return nil, err
 	}
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -736,10 +734,11 @@ func (c *QUICClient) Close() error {
 	return nil
 }
 
-// applyAuthHeaders adds Authorization, custom headers, and X-Tenant-ID to req
-// when they are configured.
-func (c *QUICClient) applyAuthHeaders(req *http.Request) {
+// do adds the configured Authorization, custom and X-Tenant-ID headers to req
+// and sends it.
+func (c *QUICClient) do(req *http.Request) (*http.Response, error) {
 	applyAuthHeaders(req, c.config)
+	return c.httpClient.Do(req)
 }
 
 // doJSON performs an HTTP/3 request with an optional JSON body and returns the response.
@@ -761,9 +760,8 @@ func (c *QUICClient) doJSON(ctx context.Context, method, reqURL string, body int
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	c.applyAuthHeaders(req)
 
-	return c.httpClient.Do(req)
+	return c.do(req)
 }
 
 // GetStream retrieves an object as a streaming io.ReadCloser.
