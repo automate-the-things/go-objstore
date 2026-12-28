@@ -24,10 +24,12 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/listpage"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -367,7 +369,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	// Get file info for ETag (using modification time as simple ETag)
 	info, err := root.Stat(name)
 	if err == nil {
-		metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), size)
+		metadata.ETag = objectETag(info.ModTime(), size)
 	}
 
 	// Add at-rest encryption metadata if encrypted
@@ -535,7 +537,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 	}
 	metadata.Size = info.Size()
 	metadata.LastModified = time.Now()
-	metadata.ETag = fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size())
+	metadata.ETag = objectETag(info.ModTime(), info.Size())
 
 	return l.saveMetadata(key, metadata)
 }
@@ -706,23 +708,17 @@ func (l *Local) ListWithContext(ctx context.Context, prefix string) ([]string, e
 	return keys, err
 }
 
-// ListWithOptions returns a paginated list of objects with full metadata.
+// ListWithOptions returns a paginated list of objects with full metadata. Keys
+// and common prefixes come in byte order and count together against
+// MaxResults; a page resumes after its token even when the token's key is gone.
 func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (*common.ListResult, error) {
 	if opts == nil {
 		opts = &common.ListOptions{}
 	}
 
-	// Validate prefix if not empty (empty prefix is valid for listing all)
-	if opts.Prefix != "" {
-		if err := l.validateKey(opts.Prefix); err != nil {
-			return nil, err
-		}
-	}
-
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	default:
+	keys, err := l.ListWithContext(ctx, opts.Prefix)
+	if err != nil {
+		return nil, err
 	}
 
 	result := &common.ListResult{
@@ -730,103 +726,26 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 		CommonPrefixes: []string{},
 	}
 
-	// Handle delimiter-based hierarchical listing
-	prefixMap := make(map[string]bool)
-	var allObjects []*common.ObjectInfo
+	// The walk returns directory order, in which "a/b" precedes "a.txt".
+	sort.Strings(keys)
+	page := listpage.Page(keys, filepath.ToSlash(opts.Prefix), opts.Delimiter, opts.ContinueFrom, opts.MaxResults)
+	result.CommonPrefixes = append(result.CommonPrefixes, page.CommonPrefixes...)
+	result.Truncated = page.Truncated
+	result.NextToken = page.NextToken
 
-	root, err := l.fsRoot()
-	if errors.Is(err, fs.ErrNotExist) {
-		return result, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	err = l.walkObjects(ctx, root, func(normalizedRel string, d fs.DirEntry) error {
-		normalizedPrefix := filepath.ToSlash(opts.Prefix)
-
-		// Check if this path matches the prefix
-		if !strings.HasPrefix(normalizedRel, normalizedPrefix) {
-			return nil
+	for _, key := range page.Keys {
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-
-		// Handle delimiter
-		if opts.Delimiter != "" {
-			// Get the remainder after the prefix
-			remainder := strings.TrimPrefix(normalizedRel, normalizedPrefix)
-
-			// Check if there's a delimiter in the remainder
-			if idx := strings.Index(remainder, opts.Delimiter); idx >= 0 {
-				// This is a common prefix (directory)
-				commonPrefix := normalizedPrefix + remainder[:idx+len(opts.Delimiter)]
-				if !prefixMap[commonPrefix] {
-					prefixMap[commonPrefix] = true
-					result.CommonPrefixes = append(result.CommonPrefixes, commonPrefix)
-				}
-				return nil
-			}
+		metadata, err := l.listedMetadata(key)
+		if errors.Is(err, fs.ErrNotExist) {
+			// The object was removed since the directory was read.
+			continue
 		}
-
-		// Load metadata
-		metadata, err := l.loadMetadata(normalizedRel)
 		if err != nil {
-			// Create basic metadata if not found. The entry may have been
-			// removed since the directory was read; treat that as absent.
-			info, ierr := d.Info()
-			if ierr != nil {
-				if errors.Is(ierr, fs.ErrNotExist) {
-					return nil
-				}
-				return ierr
-			}
-			metadata = &common.Metadata{
-				Size:         info.Size(),
-				LastModified: info.ModTime(),
-				ETag:         fmt.Sprintf("%d-%d", info.ModTime().Unix(), info.Size()),
-			}
+			return nil, err
 		}
-
-		objInfo := &common.ObjectInfo{
-			Key:      normalizedRel,
-			Metadata: metadata,
-		}
-		allObjects = append(allObjects, objInfo)
-
-		return nil
-	})
-
-	if err != nil {
-		return nil, err
-	}
-
-	// Handle pagination
-	startIdx := 0
-	if opts.ContinueFrom != "" {
-		// Find the starting index based on continuation token
-		for i, obj := range allObjects {
-			if obj.Key == opts.ContinueFrom {
-				startIdx = i + 1
-				break
-			}
-		}
-	}
-
-	maxResults := opts.MaxResults
-	if maxResults <= 0 {
-		maxResults = 1000 // Default max results
-	}
-
-	endIdx := startIdx + maxResults
-	if endIdx > len(allObjects) {
-		endIdx = len(allObjects)
-	}
-
-	result.Objects = allObjects[startIdx:endIdx]
-
-	// Set pagination info
-	if endIdx < len(allObjects) {
-		result.Truncated = true
-		result.NextToken = allObjects[endIdx-1].Key
+		result.Objects = append(result.Objects, &common.ObjectInfo{Key: key, Metadata: metadata})
 	}
 
 	// Log list operation
@@ -838,6 +757,41 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 		prefixStr, len(result.Objects), len(result.CommonPrefixes))
 
 	return result, nil
+}
+
+// KeyTokens reports that a page token is an entry of the listing; see
+// common.KeyTokenLister.
+func (l *Local) KeyTokens() bool {
+	return true
+}
+
+// listedMetadata returns the metadata of a listed object, built from the file
+// itself when the sidecar is missing or unreadable. An object whose file is
+// gone too returns an error wrapping fs.ErrNotExist.
+func (l *Local) listedMetadata(key string) (*common.Metadata, error) {
+	metadata, err := l.loadMetadata(key)
+	if err == nil {
+		return metadata, nil
+	}
+	root, err := l.fsRoot()
+	if err != nil {
+		return nil, err
+	}
+	info, err := root.Lstat(rootName(key))
+	if err != nil {
+		return nil, err
+	}
+	return &common.Metadata{
+		Size:         info.Size(),
+		LastModified: info.ModTime(),
+		ETag:         objectETag(info.ModTime(), info.Size()),
+	}, nil
+}
+
+// objectETag builds the ETag of an object from its write time in nanoseconds
+// and its size, so two writes within one second get different ETags.
+func objectETag(written time.Time, size int64) string {
+	return fmt.Sprintf("%d-%d", written.UnixNano(), size)
 }
 
 // Archive copies an object to another backend for archival.
@@ -1139,6 +1093,12 @@ func writeAtomic(root *os.Root, mu *sync.RWMutex, name string, mode os.FileMode,
 	if err := tmp.Chmod(mode); err != nil {
 		return err
 	}
+
+	// The kernel may stamp files with a clock that ticks only every few
+	// milliseconds, and the ETag of an object is built from this time, so set
+	// it from the precise clock. A filesystem that refuses keeps its own time.
+	now := time.Now()
+	_ = root.Chtimes(tmpName, now, now)
 
 	// Flush file contents to stable storage before the rename so the data is
 	// durable, not just the directory entry.
