@@ -20,6 +20,11 @@
 // as a restore does, and it keeps one in a pack in which it has opened every
 // chunk, when there is one. It stops before it changes anything when no copy of
 // a chunk that a kept snapshot uses opens.
+//
+// A run also stops when the store holds no pack of a chunk that a kept snapshot
+// uses, with one index entry for the chunk or several: an older snapshot can be
+// the only one that still restores. It removes nothing then, and marks the
+// missing packs.
 package prune
 
 import (
@@ -143,8 +148,9 @@ type run struct {
 // are removed. Running again completes an interrupted run.
 //
 // When the store is a PolicyLister, a run, also a dry run, first fails with
-// ErrServerPolicy if a server policy deletes or archives under the repository's
-// prefix.
+// ErrServerPolicy if a server policy deletes or archives objects of the
+// repository. A run, also a dry run, fails with ErrNoGoodCopy when the store
+// holds no pack of a chunk that a kept snapshot uses.
 func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, newError("start", "", ErrCanceled, err)
@@ -293,6 +299,9 @@ func (ru *run) run(pol Policy) error {
 		}
 	}
 	slices.SortFunc(ru.rep.Missing, func(a, b seal.ID) int { return bytes.Compare(a[:], b[:]) })
+	if err := ru.checkStored(live); err != nil {
+		return err
+	}
 	read := len(ru.entries)
 	ru.entries = slices.DeleteFunc(ru.entries, func(e repo.Entry) bool {
 		return !ru.stored[e.Pack] && !live[e.Chunk] && expired(e.Pack)
@@ -347,6 +356,55 @@ func (ru *run) readMarks() error {
 		}
 	}
 	return nil
+}
+
+// checkStored fails when the store holds no pack of a chunk in live. It asks the
+// store only for packs that the listing left out, and it opens none, so a dry run
+// makes the same check. The missing packs get their mark first, except in a dry
+// run, so that the next backup stores their chunks again.
+func (ru *run) checkStored(live map[seal.ID]bool) error {
+	held := make(map[seal.ID]bool)
+	for _, e := range ru.entries {
+		if live[e.Chunk] && ru.stored[e.Pack] {
+			held[e.Chunk] = true
+		}
+	}
+	// exists holds what the store said of each pack it was asked for.
+	exists := make(map[seal.ID]bool)
+	for _, e := range ru.entries {
+		if !live[e.Chunk] || held[e.Chunk] {
+			continue
+		}
+		ok, asked := exists[e.Pack]
+		if !asked {
+			var err error
+			if ok, err = ru.p.st.Exists(ru.ctx, ru.p.r.Layout().Name(repo.KindPack, e.Pack)); err != nil {
+				return fromRepo("check pack", err)
+			}
+			exists[e.Pack] = ok
+		}
+		if ok {
+			held[e.Chunk] = true
+		}
+	}
+	// lost has one entry for each missing pack of a chunk that no pack holds.
+	var lost []repo.Entry
+	seen := make(map[seal.ID]bool)
+	for _, e := range ru.entries {
+		if live[e.Chunk] && !held[e.Chunk] && !seen[e.Pack] {
+			seen[e.Pack] = true
+			lost = append(lost, e)
+		}
+	}
+	if len(lost) == 0 {
+		return nil
+	}
+	if !ru.opts.DryRun {
+		if err := ru.markMissing(); err != nil {
+			return err
+		}
+	}
+	return newError("check copies", ru.packNames(lost), ErrNoGoodCopy, nil)
 }
 
 // account adds the bytes the run removes and the bytes kept packs hold for
