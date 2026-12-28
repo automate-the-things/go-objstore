@@ -403,8 +403,9 @@ func TestEncryptedStorage_GetWithContext_MetadataLookup(t *testing.T) {
 	}{
 		"read failed":     {nil, errLookup, errLookup},
 		"canceled":        {nil, context.Canceled, context.Canceled},
-		"record missing":  {nil, ErrMetadataNotFound, ErrMetadataNotFound},
-		"no record":       {nil, nil, ErrMetadataNotFound},
+		"record missing":  {nil, ErrMetadataNotFound, ErrInternal},
+		"key not found":   {nil, ErrKeyNotFound, ErrInternal},
+		"no record":       {nil, nil, ErrInternal},
 		"record, no key":  {&Metadata{}, nil, nil},
 		"record, key set": {&Metadata{Custom: map[string]string{"encryption_key_id": "keyA"}}, nil, nil},
 	} {
@@ -425,8 +426,8 @@ func TestEncryptedStorage_GetWithContext_MetadataLookup(t *testing.T) {
 			if err == nil {
 				_ = reader.Close()
 			}
-			if !errors.Is(err, tc.want) {
-				t.Errorf("GetWithContext() error = %v, want %v", err, tc.want)
+			if !errors.Is(err, tc.want) || Classify(err) == CodeNotFound {
+				t.Errorf("GetWithContext() error = %v, want %v and not a missing object", err, tc.want)
 			}
 		})
 	}

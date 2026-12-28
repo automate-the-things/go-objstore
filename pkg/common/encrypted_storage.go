@@ -137,10 +137,15 @@ func (e *encryptedStorage) storedMetadata(ctx context.Context, key string) (*Met
 	return metadata, nil
 }
 
+// errRecordMissing is the error of a read or an update of an object that is stored
+// without its metadata record. It is a fault of the store, not an absent object.
+var errRecordMissing = fmt.Errorf("%w: the metadata of a stored object is missing", ErrInternal)
+
 // metadataReadError returns the error of a read whose metadata lookup failed
-// with err. When the lookup found nothing, it opens the data too: an object
-// that is absent is then reported with the error of the data read, as the
-// underlying storage reports it.
+// with err. When the lookup found nothing, it opens the data too: the missing
+// record of a stored object is an internal error, and an object whose data cannot
+// be read is reported with the error of the data read, as the underlying storage
+// reports it.
 func (e *encryptedStorage) metadataReadError(ctx context.Context, key string, err error) error {
 	if Classify(err) != CodeNotFound {
 		return err
@@ -150,7 +155,7 @@ func (e *encryptedStorage) metadataReadError(ctx context.Context, key string, er
 		return dataErr
 	}
 	_ = data.Close()
-	return err
+	return errRecordMissing
 }
 
 // metadataUpdateError returns the error of an update whose metadata lookup
@@ -166,13 +171,14 @@ func (e *encryptedStorage) metadataUpdateError(ctx context.Context, key string, 
 		return existsErr
 	}
 	if exists {
-		return fmt.Errorf("%w: the metadata of a stored object is missing", ErrInternal)
+		return errRecordMissing
 	}
 	return err
 }
 
 // GetWithContext retrieves and decrypts data from the underlying storage with context support.
-// It fails when the metadata that names the key cannot be read.
+// It fails when the metadata that names the key cannot be read, with ErrInternal when
+// the object is stored and its record is not.
 // The returned ReadCloser's Close method closes both the decrypted stream and the underlying
 // encrypted reader, so the caller must not close encryptedData independently.
 func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
