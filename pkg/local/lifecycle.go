@@ -911,10 +911,16 @@ const (
 	// longKeyMarker starts the last part of the name of a copy whose key is not
 	// in its name. The SHA-256 of the key follows, in hexadecimal.
 	longKeyMarker = "long-key-sha256-"
-	// longKeyEntry is the custom entry of such a copy that holds the key. It is
-	// base64, since a key may have characters that no metadata value may have
-	// and that some destinations change.
-	longKeyEntry = "archived_key_base64"
+	// keyEntry is the custom entry that holds the key of a copy whose name may
+	// not tell it. It is base64, since a key may have characters that no
+	// metadata value may have and that some destinations change.
+	keyEntry = "archived_key_base64"
+	// keyEntryRoom is how many bytes the custom metadata of a copy may have with
+	// keyEntry in it. It is the least that a backend takes, that of S3.
+	keyEntryRoom = 2048
+	// keyRecordSuffix ends the name of the object that holds the key where the
+	// metadata has no room for keyEntry, see keyRecordName.
+	keyRecordSuffix = ".key"
 	// foldedKeyMarker starts the directory of a copy whose key a destination
 	// may take for another key, see mayFold. The SHA-256 of the key follows, in
 	// hexadecimal, and the key is the rest of the name.
@@ -960,20 +966,27 @@ func archivedByDigest(key string) bool {
 		strings.HasPrefix(strings.Map(foldToASCII, key), longKeyMarker)
 }
 
-// nameKey adds the entry with key to the metadata of a copy that does not have
-// key in its name. An object that has another value under that name already is
-// not archived, since one of the two would be lost: the error wraps
-// errArchiveMetadata.
-func nameKey(metadata *common.Metadata, key string) error {
+// addKeyEntry adds keyEntry with key to the custom metadata of a copy. It
+// reports false, and adds nothing, when that would take the metadata over a
+// limit or touch an entry of the object: then keepKey stores the key.
+func addKeyEntry(custom map[string]string, key string) bool {
 	value := base64.StdEncoding.EncodeToString([]byte(key))
-	for entry, own := range metadata.Custom {
-		// Some destinations take names that differ in case for one.
-		if strings.EqualFold(entry, longKeyEntry) && own != value {
-			return fmt.Errorf("%w: %s: the entry %q of the object is needed for its key", errArchiveMetadata, key, entry)
-		}
+	if custom[keyEntry] == value {
+		return true // of an object that was restored with the entry
 	}
-	metadata.Custom[longKeyEntry] = value
-	return nil
+	size := len(keyEntry) + len(value)
+	for entry, own := range custom {
+		// Some destinations take names that differ in case for one.
+		if strings.EqualFold(entry, keyEntry) {
+			return false
+		}
+		size += len(entry) + len(own)
+	}
+	if len(custom) >= common.MaxMetadataEntries || size > keyEntryRoom {
+		return false
+	}
+	custom[keyEntry] = value
+	return true
 }
 
 // archiveName returns the name at a destination of the copy of key: the store's
@@ -1013,17 +1026,78 @@ func nameByDigest(id, key string) string {
 	return name
 }
 
-// copyMetadata returns the metadata the copy of key gets under name, from that
-// of the source. A copy without key in its name gets it as an entry, see nameKey.
-func copyMetadata(key, name string, source *common.Metadata) (*common.Metadata, error) {
-	metadata := archivedMetadata(source)
+// keyRecordName returns the name below the archive ID id of the object that
+// holds key itself, all its bytes and nothing else. No copy has this name or one
+// below it: a key that starts with foldedKeyMarker is copied under its digest.
+func keyRecordName(id, key string) string {
+	return fmt.Sprintf("%s/%s%x%s", id, foldedKeyMarker, sha256.Sum256([]byte(key)), keyRecordSuffix)
+}
+
+// nameTellsKey reports whether the key of a copy can be read from its name.
+func nameTellsKey(name string) bool {
 	// No key that is in the name of its copy starts like this.
-	if strings.HasPrefix(name[archiveIDLength+len("/"):], longKeyMarker) {
-		if err := nameKey(metadata, key); err != nil {
-			return nil, err
-		}
+	return !strings.HasPrefix(name[archiveIDLength+len("/"):], longKeyMarker)
+}
+
+// copyMetadata returns the metadata the copy of key gets under name, from that
+// of the source, and whether the name or the metadata tells the key. A copy
+// whose name does not tell it gets it as an entry, if destination keeps metadata
+// and addKeyEntry finds room. Otherwise the key needs a record, see keepKey.
+func copyMetadata(key, name string, source *common.Metadata, destination common.Archiver) (metadata *common.Metadata, tellsKey bool) {
+	metadata = archivedMetadata(source)
+	if nameTellsKey(name) {
+		return metadata, true
 	}
-	return metadata, nil
+	_, writes := destination.(metadataWriter)
+	_, reads := destination.(metadataReader)
+	return metadata, writes && reads && addKeyEntry(metadata.Custom, key)
+}
+
+// keepKey makes sure that the key of the copy under name can be found at
+// destination. When neither the name nor the metadata of the copy tells it, the
+// key is stored as an object of its own, see keyRecordName, and read back. The
+// source may be removed only after nil. The caller has made the copy, so it is
+// known that destination is not this store.
+func keepKey(ctx context.Context, key, name string, source *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
+	if _, tellsKey := copyMetadata(key, name, source, destination); tellsKey {
+		return nil
+	}
+	record := keyRecordName(name[:archiveIDLength], key)
+	want := sha256.Sum256([]byte(key))
+	holds := func() (bool, error) {
+		stored := sha256.New()
+		err := readCopy(ctx, record, readBack, stored)
+		return err == nil && bytes.Equal(stored.Sum(nil), want[:]), err
+	}
+	// An earlier archive of the key may have left the record.
+	if there, _ := holds(); there {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var err error
+	if writer, ok := destination.(metadataWriter); ok {
+		err = writer.PutWithMetadata(ctx, record, strings.NewReader(key), &common.Metadata{})
+	} else {
+		err = destination.Put(record, strings.NewReader(key))
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return copyError(key, err)
+	}
+	there, err := holds()
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
+		return fmt.Errorf("%w: %s: reading the record of its key back: %v", errArchiveNotVerified, key, err)
+	case !there:
+		return fmt.Errorf("%w: %s: the record of its key has other content", errArchiveNotVerified, key)
+	}
+	return nil
 }
 
 // archiveID returns the ID archiveIDName holds, and makes one when there is no
@@ -1297,20 +1371,27 @@ func (e *refusedCopyError) Unwrap() error { return e.err }
 // "reports" and another below "reports/", and the store may archive both keys,
 // one after the other. The copy that comes second gets the name nameByDigest
 // tells, and the first one stays as it is. A copy that is there already is not
-// made again.
+// made again. The key of the copy is kept too, see keepKey.
 func (l *Local) archiveCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) error {
 	second := nameByDigest(name[:archiveIDLength], key)
 	if second == name || !hasOnlySecond(destination, name, second) {
 		err := l.copyApart(ctx, key, name, file, metadata, destination, readBack)
 		var refused *refusedCopyError
+		if err == nil {
+			return keepKey(ctx, key, name, metadata, destination, readBack)
+		}
 		if second == name || !errors.As(err, &refused) || !nameTaken(ctx, name, destination, refused.cause) {
 			return err
 		}
 	}
-	if there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack); there || err != nil {
+	there, err := l.holdsCopy(ctx, key, second, file, metadata, destination, readBack)
+	if err == nil && !there {
+		err = l.copyApart(ctx, key, second, file, metadata, destination, readBack)
+	}
+	if err != nil {
 		return err
 	}
-	return l.copyApart(ctx, key, second, file, metadata, destination, readBack)
+	return keepKey(ctx, key, second, metadata, destination, readBack)
 }
 
 // hasOnlySecond reports whether destination is a local store that has a copy
@@ -1373,12 +1454,9 @@ func firstBelow(ctx context.Context, prefix string, lister copyLister) string {
 
 // holdsCopy reports whether destination has the copy of the open file under name
 // already, with the same content and metadata. An error is the end of ctx, or
-// wraps errArchiveMetadata or errArchiveNotApart.
+// wraps errArchiveNotApart.
 func (l *Local) holdsCopy(ctx context.Context, key, name string, file *os.File, metadata *common.Metadata, destination common.Archiver, readBack archiveReadBack) (bool, error) {
-	sent, err := copyMetadata(key, name, metadata)
-	if err != nil {
-		return false, err
-	}
+	sent, _ := copyMetadata(key, name, metadata, destination)
 	// A copy that cannot be read is made again.
 	if same, err := l.sameContent(ctx, key, file, metadata, name, readBack); err != nil || !same {
 		return false, ctx.Err()
@@ -1579,10 +1657,7 @@ func (l *Local) copyRevision(ctx context.Context, key, name string, file *os.Fil
 	writer, writes := destination.(metadataWriter)
 	metadataBack, reads := destination.(metadataReader)
 	recorded := metadata
-	metadata, err := copyMetadata(key, name, recorded)
-	if err != nil {
-		return err
-	}
+	metadata, _ = copyMetadata(key, name, recorded, destination)
 	if hasMetadata(metadata) && (!writes || !reads) {
 		return fmt.Errorf("%w: %s: destination %T has no calls that store metadata and give it back",
 			errArchiveMetadata, key, destination)
