@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/cli"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 	"github.com/jeremyhahn/go-objstore/pkg/memory"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 	"github.com/jeremyhahn/go-objstore/pkg/server/unix"
@@ -657,4 +658,34 @@ func TestPolicySchema_RetentionSeconds(t *testing.T) {
 	guide, err := os.ReadFile("../../../docs/lifecycle/user.md")
 	require.NoError(t, err)
 	assert.Contains(t, string(guide), "The largest safe `retention_seconds` is "+strconv.FormatInt(retention.Maximum, 10)+". Callers must not send more")
+}
+
+// TestArchivePolicy_CopiesOnLocalAndMemory applies an archive policy on the two
+// backends that the guide names: the object is in the destination and the
+// source stays in place.
+func TestArchivePolicy_CopiesOnLocalAndMemory(t *testing.T) {
+	disk := local.New()
+	require.NoError(t, disk.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+	for name, storage := range map[string]common.Storage{"local": disk, "memory": memory.New()} {
+		destination := memory.New()
+		require.NoError(t, storage.PutWithMetadata(t.Context(), "logs/a", strings.NewReader("data"), &common.Metadata{}))
+		require.NoError(t, storage.AddPolicy(common.LifecyclePolicy{
+			ID: "archive", Prefix: "logs/", Retention: time.Nanosecond, Action: "archive", Destination: destination,
+		}))
+		time.Sleep(10 * time.Millisecond)
+		router, _ := setupTestRouter(t, storage)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/policies/apply", http.NoBody))
+		require.Equal(t, http.StatusOK, w.Code, name)
+		for place, store := range map[string]common.Storage{"source": storage, "destination": destination} {
+			exists, err := store.Exists(t.Context(), "logs/a")
+			require.NoError(t, err, name)
+			assert.True(t, exists, "%s: %s", name, place)
+		}
+	}
+
+	guide, err := os.ReadFile("../../../docs/lifecycle/user.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "`local` and `memory` copy the object to the destination and leave the source in place")
+	assert.Contains(t, string(guide), "`s3`, `gcs` and `azure` do not use the destination")
 }

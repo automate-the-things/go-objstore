@@ -15,7 +15,12 @@ Delete or archive old objects by prefix and age. How each backend enforces a pol
 | Action, `delete` or `archive` | `<action>` | `action` | `Action` |
 | Archive destination | `archive-vault-name` setting | `destination_type`, `destination_settings`; not available over Unix | `Destination` |
 
-`archive` copies the object to the destination and leaves the source in place. `destination_type` is `glacier`, `azurearchive` or `local`. A server refuses `local` unless it runs with `-allow-client-local-archive`, and a type that is not compiled into it.
+What the action `archive` does depends on the backend:
+
+- `local` and `memory` copy the object to the destination and leave the source in place.
+- `s3`, `gcs` and `azure` do not use the destination. The provider moves the object itself to another storage class or tier: `GLACIER` on `s3`, `ARCHIVE` on `gcs`, the archive tier on `azure`.
+
+`destination_type` is `glacier`, `azurearchive` or `local`. A server refuses `local` unless it runs with `-allow-client-local-archive`, and a type that is not compiled into it.
 
 Over a Unix socket:
 
