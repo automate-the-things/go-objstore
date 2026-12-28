@@ -57,6 +57,13 @@ func TestCommandSurface(t *testing.T) {
 
 var outputTime = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
+// binaryData is the object binaryKey. It has zero bytes, bytes that are no
+// UTF-8 text, both line ends, a terminal code and no line end after the last byte.
+const (
+	binaryKey  = "2026.bin"
+	binaryData = "\x00\x01\xff\xfe\r\n%d %s\n\x1b[0m\x80 \n\n\x00\x7f"
+)
+
 // outputStorage holds the fixed data behind the output fixtures. A method that
 // no command under test needs is absent and panics.
 type outputStorage struct{ common.Storage }
@@ -72,7 +79,10 @@ func (s outputStorage) GetMetadata(context.Context, string) (*common.Metadata, e
 	return s.metadata(), nil
 }
 
-func (outputStorage) GetWithContext(context.Context, string) (io.ReadCloser, error) {
+func (outputStorage) GetWithContext(_ context.Context, key string) (io.ReadCloser, error) {
+	if key == binaryKey {
+		return io.NopCloser(strings.NewReader(binaryData)), nil
+	}
 	return io.NopCloser(strings.NewReader("a report")), nil
 }
 
@@ -257,6 +267,53 @@ func TestHealthOutputFrame(t *testing.T) {
 				t.Errorf("the guard returns %v, want a refusal: %v", err, tc.refused)
 			}
 		})
+	}
+}
+
+// TestGetToStdout downloads a binary object to stdout, as a pipe gets it. Any
+// other byte there, such as a status line, damages the download.
+func TestGetToStdout(t *testing.T) {
+	address := startOutputServer(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for source, flags := range map[string][]string{
+		"server": {"--server", address, "--server-protocol", "grpc"},
+		"local":  {"--backend-path", "storage"},
+	} {
+		for destination, args := range map[string][]string{
+			"implicit": {"get", binaryKey},
+			"dash":     {"get", binaryKey, "-"},
+		} {
+			for _, format := range []string{"default", "json", "table"} {
+				t.Run(source+"/"+destination+"/"+format, func(t *testing.T) {
+					t.Parallel()
+					dir := t.TempDir()
+					if err := os.Mkdir(filepath.Join(dir, "storage"), 0o750); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "storage", binaryKey), []byte(binaryData), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					args := slices.Concat(args, flags)
+					if format != "default" {
+						args = append(args, "-o", format)
+					}
+					cmd := exec.CommandContext(t.Context(), exe, args...)
+					cmd.Dir = dir
+					cmd.Env = []string{runMainEnv + "=1", "HOME=" + dir, "TZ=UTC", "GODEBUG=" + os.Getenv("GODEBUG")}
+					var stdout, stderr bytes.Buffer
+					cmd.Stdout, cmd.Stderr = &stdout, &stderr
+					if err := cmd.Run(); err != nil {
+						t.Fatalf("objstore %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+					}
+					if stdout.String() != binaryData {
+						t.Errorf("objstore %s wrote %q, want %q", strings.Join(args, " "), stdout.String(), binaryData)
+					}
+				})
+			}
+		}
 	}
 }
 
