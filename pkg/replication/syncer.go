@@ -380,7 +380,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	}
 
 	// Get unprocessed changes for this policy
-	changes, err := changeLog.GetUnprocessed(s.policy.ID)
+	changes, acknowledge, err := pendingChanges(changeLog, s.policy.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get unprocessed changes: %w", err)
 	}
@@ -409,7 +409,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 				result.Synced++
 				result.BytesTotal += size
 				// Mark as processed
-				if markErr := changeLog.MarkProcessed(change.Key, s.policy.ID); markErr != nil {
+				if markErr := acknowledge(change); markErr != nil {
 					s.logger.Warn(ctx, "Failed to mark change as processed",
 						adapters.Field{Key: fieldKey, Value: change.Key},
 						adapters.Field{Key: fieldError, Value: markErr.Error()})
@@ -433,7 +433,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 					"", "", "", change.Key, "", "", 0, "success", nil)
 
 				// Mark as processed
-				if markErr := changeLog.MarkProcessed(change.Key, s.policy.ID); markErr != nil {
+				if markErr := acknowledge(change); markErr != nil {
 					s.logger.Warn(ctx, "Failed to mark change as processed",
 						adapters.Field{Key: fieldKey, Value: change.Key},
 						adapters.Field{Key: fieldError, Value: markErr.Error()})
@@ -464,4 +464,21 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		adapters.Field{Key: "duration", Value: result.Duration.String()})
 
 	return result, nil
+}
+
+// pendingChanges returns the changes that the policy has not processed yet and
+// the function that acknowledges one of them. A JSONLChangeLog acknowledges the
+// change that was read. Any other change log has only the key to go by.
+func pendingChanges(changeLog ChangeLog, policyID string) ([]pendingEvent, func(pendingEvent) error, error) {
+	if jsonl, ok := changeLog.(*JSONLChangeLog); ok {
+		changes, err := jsonl.pending(policyID)
+		return changes, func(change pendingEvent) error { return jsonl.acknowledge(change, policyID) }, err
+	}
+
+	events, err := changeLog.GetUnprocessed(policyID)
+	changes := make([]pendingEvent, len(events))
+	for i, event := range events {
+		changes[i].ChangeEvent = event
+	}
+	return changes, func(change pendingEvent) error { return changeLog.MarkProcessed(change.Key, policyID) }, err
 }
