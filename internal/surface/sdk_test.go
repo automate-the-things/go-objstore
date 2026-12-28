@@ -78,8 +78,10 @@ func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
 			t.Fatal(err)
 		}
 	}
-	if data, err := fs.ReadFile(source, typescriptManifest); err == nil {
-		changed[typescriptManifest] = &fstest.MapFile{Data: data}
+	for _, name := range []string{typescriptManifest, rustManifest, rustBuildFile} {
+		if data, err := fs.ReadFile(source, name); err == nil {
+			changed[name] = &fstest.MapFile{Data: data}
+		}
 	}
 	if changed[file] == nil || !strings.Contains(string(changed[file].Data), old) {
 		t.Fatalf("%s does not hold %q", file, old)
@@ -183,6 +185,9 @@ func TestSDKChanges(t *testing.T) {
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
 		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
 		{"rust", "field only in tests", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "#[cfg(test)]\n    pub key: String,\n    pub metadata: Metadata,", "types.ObjectInfo.key required-field"},
+		{"rust", "variants in another order", "src/types.rs", "    Serving,\n    NotServing,\n", "    NotServing,\n    Serving,\n", "types.HealthStatus.NotServing required-variant = 2"},
+		{"rust", "renamed library", rustManifest, "name = \"go_objstore\"", "name = \"objstore\"", "crate name go_objstore"},
+		{"rust", "renamed package", rustManifest, "name = \"go-objstore\"", "name = \"objstore\"", "crate package go-objstore"},
 		{"rust", "added variant", "src/types.rs", "NotServing,", "NotServing,\n    Degraded,", "HealthStatus.Degraded required-variant"},
 		{"rust", "added field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    pub extra: u8,\n    pub metadata: Metadata,", "ObjectInfo.extra required-field"},
 		{"rust", "added private field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    extra: u8,\n    pub metadata: Metadata,", "types.ObjectInfo exhaustive"},

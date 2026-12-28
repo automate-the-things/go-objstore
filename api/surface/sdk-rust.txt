@@ -91,6 +91,8 @@ client.ObjectStoreClient.trigger_replication.2 required-parameter parallel: bool
 client.ObjectStoreClient.trigger_replication.3 required-parameter worker_count: i32
 client.ObjectStoreClient.unix method () -> Result<Self>
 client.ObjectStoreClient.unix.1 required-parameter socket_path: impl AsRef<std::path::Path>
+crate name go_objstore
+crate package go-objstore
 duration module
 duration.parse_go_duration_ms function () -> i64
 duration.parse_go_duration_ms.1 required-parameter s: &str
@@ -190,6 +192,280 @@ grpc_client.GrpcClient.update_metadata method async (&self) -> Result<()>
 grpc_client.GrpcClient.update_metadata.1 required-parameter key: String
 grpc_client.GrpcClient.update_metadata.2 required-parameter metadata: Metadata
 grpc_client.pb generated-module
+grpc_client.pb.AddPolicyRequest exhaustive
+grpc_client.pb.AddPolicyRequest struct
+grpc_client.pb.AddPolicyRequest.policy required-field Option<LifecyclePolicy>
+grpc_client.pb.AddPolicyResponse exhaustive
+grpc_client.pb.AddPolicyResponse struct
+grpc_client.pb.AddPolicyResponse.message required-field String
+grpc_client.pb.AddPolicyResponse.success required-field bool
+grpc_client.pb.AddReplicationPolicyRequest exhaustive
+grpc_client.pb.AddReplicationPolicyRequest struct
+grpc_client.pb.AddReplicationPolicyRequest.policy required-field Option<ReplicationPolicy>
+grpc_client.pb.AddReplicationPolicyResponse exhaustive
+grpc_client.pb.AddReplicationPolicyResponse struct
+grpc_client.pb.AddReplicationPolicyResponse.message required-field String
+grpc_client.pb.AddReplicationPolicyResponse.success required-field bool
+grpc_client.pb.ApplyPoliciesRequest exhaustive
+grpc_client.pb.ApplyPoliciesRequest struct
+grpc_client.pb.ApplyPoliciesResponse exhaustive
+grpc_client.pb.ApplyPoliciesResponse struct
+grpc_client.pb.ApplyPoliciesResponse.message required-field String
+grpc_client.pb.ApplyPoliciesResponse.objects_processed required-field i32
+grpc_client.pb.ApplyPoliciesResponse.policies_count required-field i32
+grpc_client.pb.ApplyPoliciesResponse.success required-field bool
+grpc_client.pb.ArchiveRequest exhaustive
+grpc_client.pb.ArchiveRequest struct
+grpc_client.pb.ArchiveRequest.destination_settings required-field HashMap<String, String>
+grpc_client.pb.ArchiveRequest.destination_type required-field String
+grpc_client.pb.ArchiveRequest.key required-field String
+grpc_client.pb.ArchiveResponse exhaustive
+grpc_client.pb.ArchiveResponse struct
+grpc_client.pb.ArchiveResponse.message required-field String
+grpc_client.pb.ArchiveResponse.success required-field bool
+grpc_client.pb.DeleteRequest exhaustive
+grpc_client.pb.DeleteRequest struct
+grpc_client.pb.DeleteRequest.key required-field String
+grpc_client.pb.DeleteResponse exhaustive
+grpc_client.pb.DeleteResponse struct
+grpc_client.pb.DeleteResponse.message required-field String
+grpc_client.pb.DeleteResponse.success required-field bool
+grpc_client.pb.EncryptionConfig exhaustive
+grpc_client.pb.EncryptionConfig struct
+grpc_client.pb.EncryptionConfig.default_key required-field String
+grpc_client.pb.EncryptionConfig.enabled required-field bool
+grpc_client.pb.EncryptionConfig.provider required-field String
+grpc_client.pb.EncryptionPolicy exhaustive
+grpc_client.pb.EncryptionPolicy struct
+grpc_client.pb.EncryptionPolicy.backend required-field Option<EncryptionConfig>
+grpc_client.pb.EncryptionPolicy.destination required-field Option<EncryptionConfig>
+grpc_client.pb.EncryptionPolicy.source required-field Option<EncryptionConfig>
+grpc_client.pb.ExistsRequest exhaustive
+grpc_client.pb.ExistsRequest struct
+grpc_client.pb.ExistsRequest.key required-field String
+grpc_client.pb.ExistsResponse exhaustive
+grpc_client.pb.ExistsResponse struct
+grpc_client.pb.ExistsResponse.exists required-field bool
+grpc_client.pb.GetMetadataRequest exhaustive
+grpc_client.pb.GetMetadataRequest struct
+grpc_client.pb.GetMetadataRequest.key required-field String
+grpc_client.pb.GetPoliciesRequest exhaustive
+grpc_client.pb.GetPoliciesRequest struct
+grpc_client.pb.GetPoliciesRequest.prefix required-field String
+grpc_client.pb.GetPoliciesResponse exhaustive
+grpc_client.pb.GetPoliciesResponse struct
+grpc_client.pb.GetPoliciesResponse.message required-field String
+grpc_client.pb.GetPoliciesResponse.policies required-field Vec<LifecyclePolicy>
+grpc_client.pb.GetPoliciesResponse.success required-field bool
+grpc_client.pb.GetReplicationPoliciesRequest exhaustive
+grpc_client.pb.GetReplicationPoliciesRequest struct
+grpc_client.pb.GetReplicationPoliciesResponse exhaustive
+grpc_client.pb.GetReplicationPoliciesResponse struct
+grpc_client.pb.GetReplicationPoliciesResponse.policies required-field Vec<ReplicationPolicy>
+grpc_client.pb.GetReplicationPolicyRequest exhaustive
+grpc_client.pb.GetReplicationPolicyRequest struct
+grpc_client.pb.GetReplicationPolicyRequest.id required-field String
+grpc_client.pb.GetReplicationPolicyResponse exhaustive
+grpc_client.pb.GetReplicationPolicyResponse struct
+grpc_client.pb.GetReplicationPolicyResponse.policy required-field Option<ReplicationPolicy>
+grpc_client.pb.GetReplicationStatusRequest exhaustive
+grpc_client.pb.GetReplicationStatusRequest struct
+grpc_client.pb.GetReplicationStatusRequest.id required-field String
+grpc_client.pb.GetReplicationStatusResponse exhaustive
+grpc_client.pb.GetReplicationStatusResponse struct
+grpc_client.pb.GetReplicationStatusResponse.message required-field String
+grpc_client.pb.GetReplicationStatusResponse.status required-field Option<ReplicationStatus>
+grpc_client.pb.GetReplicationStatusResponse.success required-field bool
+grpc_client.pb.GetRequest exhaustive
+grpc_client.pb.GetRequest struct
+grpc_client.pb.GetRequest.key required-field String
+grpc_client.pb.GetResponse exhaustive
+grpc_client.pb.GetResponse struct
+grpc_client.pb.GetResponse.data required-field Vec<u8>
+grpc_client.pb.GetResponse.is_last required-field bool
+grpc_client.pb.GetResponse.metadata required-field Option<Metadata>
+grpc_client.pb.HealthRequest exhaustive
+grpc_client.pb.HealthRequest struct
+grpc_client.pb.HealthRequest.service required-field String
+grpc_client.pb.HealthResponse exhaustive
+grpc_client.pb.HealthResponse struct
+grpc_client.pb.HealthResponse.message required-field String
+grpc_client.pb.HealthResponse.status required-field i32
+grpc_client.pb.LifecyclePolicy exhaustive
+grpc_client.pb.LifecyclePolicy struct
+grpc_client.pb.LifecyclePolicy.action required-field String
+grpc_client.pb.LifecyclePolicy.destination_settings required-field HashMap<String, String>
+grpc_client.pb.LifecyclePolicy.destination_type required-field String
+grpc_client.pb.LifecyclePolicy.id required-field String
+grpc_client.pb.LifecyclePolicy.prefix required-field String
+grpc_client.pb.LifecyclePolicy.retention_seconds required-field i64
+grpc_client.pb.ListRequest exhaustive
+grpc_client.pb.ListRequest struct
+grpc_client.pb.ListRequest.continue_from required-field String
+grpc_client.pb.ListRequest.delimiter required-field String
+grpc_client.pb.ListRequest.max_results required-field i32
+grpc_client.pb.ListRequest.prefix required-field String
+grpc_client.pb.ListResponse exhaustive
+grpc_client.pb.ListResponse struct
+grpc_client.pb.ListResponse.common_prefixes required-field Vec<String>
+grpc_client.pb.ListResponse.next_token required-field String
+grpc_client.pb.ListResponse.objects required-field Vec<ObjectInfo>
+grpc_client.pb.ListResponse.truncated required-field bool
+grpc_client.pb.Metadata exhaustive
+grpc_client.pb.Metadata struct
+grpc_client.pb.Metadata.content_encoding required-field String
+grpc_client.pb.Metadata.content_type required-field String
+grpc_client.pb.Metadata.custom required-field HashMap<String, String>
+grpc_client.pb.Metadata.etag required-field String
+grpc_client.pb.Metadata.last_modified required-field Option<prost_types::Timestamp>
+grpc_client.pb.Metadata.size required-field i64
+grpc_client.pb.MetadataResponse exhaustive
+grpc_client.pb.MetadataResponse struct
+grpc_client.pb.MetadataResponse.message required-field String
+grpc_client.pb.MetadataResponse.metadata required-field Option<Metadata>
+grpc_client.pb.MetadataResponse.success required-field bool
+grpc_client.pb.ObjectInfo exhaustive
+grpc_client.pb.ObjectInfo struct
+grpc_client.pb.ObjectInfo.key required-field String
+grpc_client.pb.ObjectInfo.metadata required-field Option<Metadata>
+grpc_client.pb.PutRequest exhaustive
+grpc_client.pb.PutRequest struct
+grpc_client.pb.PutRequest.data required-field Vec<u8>
+grpc_client.pb.PutRequest.key required-field String
+grpc_client.pb.PutRequest.metadata required-field Option<Metadata>
+grpc_client.pb.PutResponse exhaustive
+grpc_client.pb.PutResponse struct
+grpc_client.pb.PutResponse.etag required-field String
+grpc_client.pb.PutResponse.message required-field String
+grpc_client.pb.PutResponse.success required-field bool
+grpc_client.pb.PutStreamHeader exhaustive
+grpc_client.pb.PutStreamHeader struct
+grpc_client.pb.PutStreamHeader.key required-field String
+grpc_client.pb.PutStreamHeader.metadata required-field Option<Metadata>
+grpc_client.pb.PutStreamRequest exhaustive
+grpc_client.pb.PutStreamRequest struct
+grpc_client.pb.PutStreamRequest.payload required-field Option<put_stream_request::Payload>
+grpc_client.pb.RemovePolicyRequest exhaustive
+grpc_client.pb.RemovePolicyRequest struct
+grpc_client.pb.RemovePolicyRequest.id required-field String
+grpc_client.pb.RemovePolicyResponse exhaustive
+grpc_client.pb.RemovePolicyResponse struct
+grpc_client.pb.RemovePolicyResponse.message required-field String
+grpc_client.pb.RemovePolicyResponse.success required-field bool
+grpc_client.pb.RemoveReplicationPolicyRequest exhaustive
+grpc_client.pb.RemoveReplicationPolicyRequest struct
+grpc_client.pb.RemoveReplicationPolicyRequest.id required-field String
+grpc_client.pb.RemoveReplicationPolicyResponse exhaustive
+grpc_client.pb.RemoveReplicationPolicyResponse struct
+grpc_client.pb.RemoveReplicationPolicyResponse.message required-field String
+grpc_client.pb.RemoveReplicationPolicyResponse.success required-field bool
+grpc_client.pb.ReplicationMode enum
+grpc_client.pb.ReplicationMode exhaustive
+grpc_client.pb.ReplicationMode.Opaque required-variant = 1
+grpc_client.pb.ReplicationMode.Transparent required-variant = 0
+grpc_client.pb.ReplicationPolicy exhaustive
+grpc_client.pb.ReplicationPolicy struct
+grpc_client.pb.ReplicationPolicy.check_interval_seconds required-field i64
+grpc_client.pb.ReplicationPolicy.destination_backend required-field String
+grpc_client.pb.ReplicationPolicy.destination_settings required-field HashMap<String, String>
+grpc_client.pb.ReplicationPolicy.enabled required-field bool
+grpc_client.pb.ReplicationPolicy.encryption required-field Option<EncryptionPolicy>
+grpc_client.pb.ReplicationPolicy.id required-field String
+grpc_client.pb.ReplicationPolicy.last_sync_time required-field Option<prost_types::Timestamp>
+grpc_client.pb.ReplicationPolicy.replication_mode required-field i32
+grpc_client.pb.ReplicationPolicy.source_backend required-field String
+grpc_client.pb.ReplicationPolicy.source_prefix required-field String
+grpc_client.pb.ReplicationPolicy.source_settings required-field HashMap<String, String>
+grpc_client.pb.ReplicationStatus exhaustive
+grpc_client.pb.ReplicationStatus struct
+grpc_client.pb.ReplicationStatus.average_sync_duration_ms required-field i64
+grpc_client.pb.ReplicationStatus.destination_backend required-field String
+grpc_client.pb.ReplicationStatus.enabled required-field bool
+grpc_client.pb.ReplicationStatus.last_sync_time required-field Option<prost_types::Timestamp>
+grpc_client.pb.ReplicationStatus.policy_id required-field String
+grpc_client.pb.ReplicationStatus.source_backend required-field String
+grpc_client.pb.ReplicationStatus.sync_count required-field i64
+grpc_client.pb.ReplicationStatus.total_bytes_synced required-field i64
+grpc_client.pb.ReplicationStatus.total_errors required-field i64
+grpc_client.pb.ReplicationStatus.total_objects_deleted required-field i64
+grpc_client.pb.ReplicationStatus.total_objects_synced required-field i64
+grpc_client.pb.SyncResult exhaustive
+grpc_client.pb.SyncResult struct
+grpc_client.pb.SyncResult.bytes_total required-field i64
+grpc_client.pb.SyncResult.deleted required-field i32
+grpc_client.pb.SyncResult.duration_ms required-field i64
+grpc_client.pb.SyncResult.errors required-field Vec<String>
+grpc_client.pb.SyncResult.failed required-field i32
+grpc_client.pb.SyncResult.policy_id required-field String
+grpc_client.pb.SyncResult.synced required-field i32
+grpc_client.pb.TriggerReplicationRequest exhaustive
+grpc_client.pb.TriggerReplicationRequest struct
+grpc_client.pb.TriggerReplicationRequest.parallel required-field bool
+grpc_client.pb.TriggerReplicationRequest.policy_id required-field String
+grpc_client.pb.TriggerReplicationRequest.worker_count required-field i32
+grpc_client.pb.TriggerReplicationResponse exhaustive
+grpc_client.pb.TriggerReplicationResponse struct
+grpc_client.pb.TriggerReplicationResponse.message required-field String
+grpc_client.pb.TriggerReplicationResponse.result required-field Option<SyncResult>
+grpc_client.pb.TriggerReplicationResponse.success required-field bool
+grpc_client.pb.UpdateMetadataRequest exhaustive
+grpc_client.pb.UpdateMetadataRequest struct
+grpc_client.pb.UpdateMetadataRequest.key required-field String
+grpc_client.pb.UpdateMetadataRequest.metadata required-field Option<Metadata>
+grpc_client.pb.UpdateMetadataResponse exhaustive
+grpc_client.pb.UpdateMetadataResponse struct
+grpc_client.pb.UpdateMetadataResponse.message required-field String
+grpc_client.pb.UpdateMetadataResponse.success required-field bool
+grpc_client.pb.health_response.Status enum
+grpc_client.pb.health_response.Status exhaustive
+grpc_client.pb.health_response.Status.NotServing required-variant = 2
+grpc_client.pb.health_response.Status.Serving required-variant = 1
+grpc_client.pb.health_response.Status.Unknown required-variant = 0
+grpc_client.pb.object_store_client.ObjectStoreClient struct <T>
+grpc_client.pb.object_store_client.ObjectStoreClient.add_policy method async (&mut self) -> Result<Response<AddPolicyResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.add_policy.1 required-parameter request: impl IntoRequest<AddPolicyRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.add_replication_policy method async (&mut self) -> Result<Response<AddReplicationPolicyResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.add_replication_policy.1 required-parameter request: impl IntoRequest<AddReplicationPolicyRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.apply_policies method async (&mut self) -> Result<Response<ApplyPoliciesResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.apply_policies.1 required-parameter request: impl IntoRequest<ApplyPoliciesRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.archive method async (&mut self) -> Result<Response<ArchiveResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.archive.1 required-parameter request: impl IntoRequest<ArchiveRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.delete method async (&mut self) -> Result<Response<DeleteResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.delete.1 required-parameter request: impl IntoRequest<DeleteRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.exists method async (&mut self) -> Result<Response<ExistsResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.exists.1 required-parameter request: impl IntoRequest<ExistsRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.get method async (&mut self) -> Result<Response<Streaming<GetResponse>>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.get.1 required-parameter request: impl IntoRequest<GetRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_metadata method async (&mut self) -> Result<Response<MetadataResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_metadata.1 required-parameter request: impl IntoRequest<GetMetadataRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_policies method async (&mut self) -> Result<Response<GetPoliciesResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_policies.1 required-parameter request: impl IntoRequest<GetPoliciesRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_replication_policies method async (&mut self) -> Result<Response<GetReplicationPoliciesResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_replication_policies.1 required-parameter request: impl IntoRequest<GetReplicationPoliciesRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_replication_policy method async (&mut self) -> Result<Response<GetReplicationPolicyResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_replication_policy.1 required-parameter request: impl IntoRequest<GetReplicationPolicyRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_replication_status method async (&mut self) -> Result<Response<GetReplicationStatusResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.get_replication_status.1 required-parameter request: impl IntoRequest<GetReplicationStatusRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.health method async (&mut self) -> Result<Response<HealthResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.health.1 required-parameter request: impl IntoRequest<HealthRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.list method async (&mut self) -> Result<Response<ListResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.list.1 required-parameter request: impl IntoRequest<ListRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.put method async (&mut self) -> Result<Response<PutResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.put.1 required-parameter request: impl IntoRequest<PutRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.put_stream method async (&mut self) -> Result<Response<PutResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.put_stream.1 required-parameter request: impl IntoStreamingRequest<Message = PutStreamRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.remove_policy method async (&mut self) -> Result<Response<RemovePolicyResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.remove_policy.1 required-parameter request: impl IntoRequest<RemovePolicyRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.remove_replication_policy method async (&mut self) -> Result<Response<RemoveReplicationPolicyResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.remove_replication_policy.1 required-parameter request: impl IntoRequest<RemoveReplicationPolicyRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.trigger_replication method async (&mut self) -> Result<Response<TriggerReplicationResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.trigger_replication.1 required-parameter request: impl IntoRequest<TriggerReplicationRequest>
+grpc_client.pb.object_store_client.ObjectStoreClient.update_metadata method async (&mut self) -> Result<Response<UpdateMetadataResponse>, Status>
+grpc_client.pb.object_store_client.ObjectStoreClient.update_metadata.1 required-parameter request: impl IntoRequest<UpdateMetadataRequest>
+grpc_client.pb.put_stream_request.Payload enum
+grpc_client.pb.put_stream_request.Payload exhaustive
+grpc_client.pb.put_stream_request.Payload.Chunk required-variant (Vec<u8>)
+grpc_client.pb.put_stream_request.Payload.Header required-variant (PutStreamHeader)
 mcp_client module
 mcp_client.McpClient derives Clone
 mcp_client.McpClient struct
@@ -305,8 +581,8 @@ quic_client.TlsVerification derives Copy
 quic_client.TlsVerification derives Debug
 quic_client.TlsVerification enum
 quic_client.TlsVerification exhaustive
-quic_client.TlsVerification.Disabled required-variant
-quic_client.TlsVerification.Enabled required-variant
+quic_client.TlsVerification.Disabled required-variant = 1
+quic_client.TlsVerification.Enabled required-variant = 0
 rest_client module
 rest_client.RestClient derives Clone
 rest_client.RestClient struct
@@ -402,9 +678,9 @@ types.HealthStatus derives Eq
 types.HealthStatus derives PartialEq
 types.HealthStatus enum
 types.HealthStatus exhaustive
-types.HealthStatus.NotServing required-variant
-types.HealthStatus.Serving required-variant
-types.HealthStatus.Unknown required-variant
+types.HealthStatus.NotServing required-variant = 2
+types.HealthStatus.Serving required-variant = 1
+types.HealthStatus.Unknown required-variant = 0
 types.LifecyclePolicy derives Clone
 types.LifecyclePolicy derives Debug
 types.LifecyclePolicy derives Deserialize
@@ -476,8 +752,8 @@ types.ReplicationMode derives PartialEq
 types.ReplicationMode derives Serialize
 types.ReplicationMode enum
 types.ReplicationMode exhaustive
-types.ReplicationMode.Opaque required-variant
-types.ReplicationMode.Transparent required-variant
+types.ReplicationMode.Opaque required-variant = 1
+types.ReplicationMode.Transparent required-variant = 0
 types.ReplicationMode.serde required-rename_all "lowercase"
 types.ReplicationPolicy derives Clone
 types.ReplicationPolicy derives Debug

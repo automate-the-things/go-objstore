@@ -27,9 +27,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"google.golang.org/protobuf/types/descriptorpb"
 )
 
 var (
@@ -1511,20 +1514,27 @@ func rubyParameters(file string, line int, symbol, text string) []string {
 // Rust.
 
 const (
-	rustManifest = "Cargo.toml"
-	rustEntry    = "src/lib.rs"
+	rustManifest  = "Cargo.toml"
+	rustBuildFile = "build.rs"
+	rustEntry     = "src/lib.rs"
 )
 
 // rustGenerated is the body of a module that build.rs generates from the gRPC
 // contract. Any other file could declare what the baseline does not list.
 const rustGenerated = `include!("proto/objstore.v1.rs");`
 
-// checkRustEntry refuses a Cargo.toml that builds the library from another
-// file than src/lib.rs. Without a path, Cargo takes that file.
-func checkRustEntry(fsys fs.FS) {
+// rustName is a name of a package or a library in Cargo.toml.
+var rustName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+
+// rustIdentity returns the lines for the name that a caller writes in a path and
+// for the one in its Cargo.toml. It refuses a Cargo.toml that builds the library
+// from another file than src/lib.rs. Without a path, Cargo takes that file, and
+// without a name of the library that of the package, with _ for each -.
+func rustIdentity(fsys fs.FS) []string {
 	if _, err := fs.Stat(fsys, rustManifest); errors.Is(err, fs.ErrNotExist) {
-		return
+		return nil
 	}
+	names := map[string]string{}
 	table := ""
 	for i, line := range strings.Split(sdkRead(fsys, rustManifest), "\n") {
 		line, _, _ = strings.Cut(line, "#")
@@ -1537,15 +1547,29 @@ func checkRustEntry(fsys fs.FS) {
 		if table != "" {
 			key = table + "." + key
 		}
-		if key == "lib" || key == "lib.path" && value != rustEntry {
+		switch {
+		case key == "lib" || key == "lib.path" && value != rustEntry:
 			sdkFail(rustManifest, i+1, "the library is not built from %s: %s", rustEntry, line)
+		case key == "package" || strings.HasPrefix(key, "package.name.") || strings.HasPrefix(key, "lib.name."),
+			(key == "package.name" || key == "lib.name") && !rustName.MatchString(value):
+			sdkFail(rustManifest, i+1, "the guard cannot tell the name of the crate: %s", line)
+		case key == "package.name" || key == "lib.name":
+			names[key] = value
 		}
+	}
+	name := names["package.name"]
+	if name == "" {
+		sdkFail(rustManifest, 0, "the package has no name")
+	}
+	return []string{
+		"crate name " + cmp.Or(names["lib.name"], strings.ReplaceAll(name, "-", "_")),
+		"crate package " + name,
 	}
 }
 
 // rustAPI lists the public modules of the crate, from src/lib.rs on.
 func rustAPI(fsys fs.FS) []string {
-	checkRustEntry(fsys)
+	identity := rustIdentity(fsys)
 	c := &rustCrate{fsys: fsys, types: map[string][]string{}}
 	c.items(newReader(fsys, rustEntry, rust), "")
 	// An impl block can be in another module than its type.
@@ -1560,7 +1584,10 @@ func rustAPI(fsys fs.FS) []string {
 			c.out = append(c.out, m.at(symbols[0]))
 		}
 	}
-	return c.out
+	if len(c.out) == 0 {
+		return nil
+	}
+	return append(c.out, identity...)
 }
 
 // rustSerialized reports whether a trait, as a derive or an impl names it, is
@@ -1841,6 +1868,7 @@ func (c *rustCrate) module(r *sdkReader, prefix string, public, test bool) {
 			in.refuse("a generated module")
 		}
 		c.add(symbol, "generated-module", "")
+		c.out = append(c.out, rustProto(c.fsys, symbol)...)
 	default:
 		c.add(symbol, "module", "")
 		c.items(in, symbol+".")
@@ -1889,11 +1917,19 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 	if exhaustive {
 		c.add(symbol, "exhaustive", "")
 	}
+	var discriminants []string
+	if item == keywordEnum {
+		discriminants = rustDiscriminants(members)
+	}
 	for i, member := range members {
 		if item == keywordEnum {
 			variant := member.name("a variant")
 			c.serde(symbol+"."+variant, "", member.serde)
-			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), c.variant(symbol, variant, member.sdkReader))
+			detail := c.variant(symbol, variant, member.sdkReader)
+			if discriminants != nil {
+				detail = discriminants[i]
+			}
+			c.add(symbol+"."+variant, requiredIf(exhaustive, "variant"), detail)
 			continue
 		}
 		if member.from {
@@ -1919,6 +1955,45 @@ func (c *rustCrate) typeItem(r *sdkReader, prefix, item string, a rustAttributes
 			c.add(symbol+"."+field, "serialized-field", typeText(member.tokens))
 		}
 	}
+}
+
+// rustIntegerSuffix is the type at the end of an integer.
+var rustIntegerSuffix = regexp.MustCompile(`[iu](8|16|32|64|128|size)$`)
+
+// rustDiscriminants returns the value of each variant, such as "= 1", when none
+// has fields, and nil otherwise. Other code can cast such a variant to an integer.
+// A variant without a value has the one of the variant before it plus one, so
+// another order changes values that the source does not show.
+func rustDiscriminants(members []rustField) []string {
+	var values []string
+	next := int64(0)
+	for _, member := range members {
+		variant := *member.sdkReader
+		variant.name("a variant")
+		empty := ""
+		switch text := typeText(variant.tokens); {
+		case text == "()" || text == "{}": // no fields either
+			empty = text + " "
+		case variant.accept("="):
+			whole := variant
+			text = strings.ReplaceAll(typeText(variant.tokens), " ", "")
+			text = strings.TrimLeft(rustIntegerSuffix.ReplaceAllString(strings.ReplaceAll(text, "_", ""), ""), "+")
+			base := 0 // as the prefix says
+			if digits := strings.TrimPrefix(text, "-"); len(digits) > 1 && digits[0] == '0' && digits[1] >= '0' && digits[1] <= '9' {
+				base = 10
+			}
+			value, err := strconv.ParseInt(text, base, 64)
+			if err != nil {
+				whole.fail("the value of a variant")
+			}
+			next = value
+		case text != "":
+			return nil
+		}
+		values = append(values, fmt.Sprintf("%s= %d", empty, next))
+		next++
+	}
+	return values
 }
 
 // rustField is a field or a variant without its attributes.
@@ -1990,6 +2065,251 @@ func (c *rustCrate) variant(symbol, name string, member *sdkReader) string {
 	}
 	member.end("a variant")
 	return open + strings.Join(values, ", ") + closers[open]
+}
+
+// rustBuild is what build.rs tells tonic to generate, without white space. Any
+// other option can change the generated types.
+const rustBuild = `tonic_build::configure().build_server(false).build_client(true).out_dir("src/proto")` +
+	`.compile(&[proto_file],&[proto_dir])?;`
+
+// rustProto lists what the module symbol gets from the gRPC contract. A build
+// generates it, so it is not in the source.
+func rustProto(fsys fs.FS, symbol string) []string {
+	if _, err := fs.Stat(fsys, rustBuildFile); !errors.Is(err, fs.ErrNotExist) {
+		text := strings.Join(strings.Fields(sdkRead(fsys, rustBuildFile)), "")
+		if !strings.Contains(text, rustBuild) || strings.Count(text, "_build::") != 1 {
+			sdkFail(rustBuildFile, 0, "the guard does not know the options for the generated code")
+		}
+	}
+	set, err := ProtoSet()
+	if err != nil {
+		panic(sdkFailure{err})
+	}
+	// The contract is after the files that it imports.
+	return rustProtoLines(set.GetFile()[len(set.GetFile())-1], symbol)
+}
+
+// protoToRust turns a file of the gRPC contract into the public types that
+// prost 0.12 and tonic 0.11 generate from it.
+type protoToRust struct {
+	file *descriptorpb.FileDescriptorProto
+	out  []string
+}
+
+// rustProtoLines lists the types that are generated from the file, in the module
+// symbol. The fields of a generated struct are all public and it is not
+// non_exhaustive, so a new field stops a struct literal from compiling, although
+// the gRPC contract allows it.
+func rustProtoLines(file *descriptorpb.FileDescriptorProto, symbol string) []string {
+	p := &protoToRust{file: file}
+	for _, message := range file.GetMessageType() {
+		p.message(symbol, "."+file.GetPackage(), message)
+	}
+	for _, enum := range file.GetEnumType() {
+		p.enum(symbol, enum)
+	}
+	for _, service := range file.GetService() {
+		p.client(symbol, service)
+	}
+	return p.out
+}
+
+func (p *protoToRust) add(symbol, kind, detail string) {
+	p.out = append(p.out, sdkLine{"", kind, detail}.at(symbol))
+}
+
+func (p *protoToRust) fail(name, what string) {
+	sdkFail(p.file.GetName(), 0, "the guard cannot tell what Rust makes of %s %q", what, name)
+}
+
+var (
+	protoTypeName  = regexp.MustCompile(`^([A-Z][a-z0-9]+)+$`)
+	protoFieldName = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z][a-z0-9]*)*$`)
+	protoValueName = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z][A-Z0-9]*)*$`)
+	protoWordStart = regexp.MustCompile(`([a-z0-9])([A-Z])`)
+)
+
+// rustKeywords cannot name a field as they are.
+var rustKeywords = strings.Fields(`abstract as async await become box break const continue crate do dyn else enum extern
+	false final fn for if impl in let loop macro match mod move mut override priv pub ref return self static struct super
+	trait true try type typeof unsafe unsized use virtual where while yield`)
+
+// typeName returns the name of a type, which Rust keeps in this form.
+func (p *protoToRust) typeName(name string) string {
+	if !protoTypeName.MatchString(name) {
+		p.fail(name, "the type")
+	}
+	return name
+}
+
+// snake returns the name of the module or the method for a type or an RPC.
+func (p *protoToRust) snake(name string) string {
+	return p.fieldName(strings.ToLower(protoWordStart.ReplaceAllString(p.typeName(name), "${1}_${2}")))
+}
+
+func (p *protoToRust) fieldName(name string) string {
+	if !protoFieldName.MatchString(name) || slices.Contains(rustKeywords, name) {
+		p.fail(name, "the name")
+	}
+	return name
+}
+
+// camel returns the name of a variant for a name in snake case of either case.
+func camel(name string) string {
+	var out strings.Builder
+	for word := range strings.SplitSeq(strings.ToLower(name), "_") {
+		out.WriteString(strings.ToUpper(word[:1]) + word[1:])
+	}
+	return out.String()
+}
+
+// message lists the struct of a message in the module, and in a module with the
+// name of the message what is declared inside it. parent is the scope of the
+// message in the contract.
+func (p *protoToRust) message(module, parent string, message *descriptorpb.DescriptorProto) {
+	symbol := module + "." + p.typeName(message.GetName())
+	inner := module + "." + p.snake(message.GetName())
+	parent += "." + message.GetName()
+	p.add(symbol, keywordStruct, "")
+	p.add(symbol, "exhaustive", "")
+	entries := map[string]*descriptorpb.DescriptorProto{}
+	for _, nested := range message.GetNestedType() {
+		if nested.GetOptions().GetMapEntry() {
+			entries[parent+"."+nested.GetName()] = nested
+			continue
+		}
+		p.message(inner, parent, nested)
+	}
+	for _, enum := range message.GetEnumType() {
+		p.enum(inner, enum)
+	}
+	oneofs := make([][]*descriptorpb.FieldDescriptorProto, len(message.GetOneofDecl()))
+	for _, field := range message.GetField() {
+		if field.OneofIndex != nil && !field.GetProto3Optional() {
+			oneofs[field.GetOneofIndex()] = append(oneofs[field.GetOneofIndex()], field)
+			continue
+		}
+		typ := p.fieldType(field, entries)
+		if field.GetProto3Optional() && !strings.HasPrefix(typ, "Option<") {
+			typ = "Option<" + typ + ">"
+		}
+		p.add(symbol+"."+p.fieldName(field.GetName()), requiredPrefix+"field", typ)
+	}
+	for i, fields := range oneofs {
+		if len(fields) == 0 {
+			continue // it stands for an optional field
+		}
+		name := p.fieldName(message.GetOneofDecl()[i].GetName())
+		enum := inner + "." + camel(name)
+		p.add(symbol+"."+name, requiredPrefix+"field", "Option<"+p.snake(message.GetName())+"::"+camel(name)+">")
+		p.add(enum, keywordEnum, "")
+		p.add(enum, "exhaustive", "")
+		for _, field := range fields {
+			p.add(enum+"."+camel(p.fieldName(field.GetName())), requiredPrefix+"variant", "("+p.valueType(field)+")")
+		}
+	}
+}
+
+// protoScalars holds the Rust type of each type that is neither a message nor a
+// group. A field holds an enum as its number.
+var protoScalars = map[descriptorpb.FieldDescriptorProto_Type]string{
+	descriptorpb.FieldDescriptorProto_TYPE_DOUBLE:   "f64",
+	descriptorpb.FieldDescriptorProto_TYPE_FLOAT:    "f32",
+	descriptorpb.FieldDescriptorProto_TYPE_INT32:    "i32",
+	descriptorpb.FieldDescriptorProto_TYPE_SINT32:   "i32",
+	descriptorpb.FieldDescriptorProto_TYPE_SFIXED32: "i32",
+	descriptorpb.FieldDescriptorProto_TYPE_ENUM:     "i32",
+	descriptorpb.FieldDescriptorProto_TYPE_INT64:    "i64",
+	descriptorpb.FieldDescriptorProto_TYPE_SINT64:   "i64",
+	descriptorpb.FieldDescriptorProto_TYPE_SFIXED64: "i64",
+	descriptorpb.FieldDescriptorProto_TYPE_UINT32:   "u32",
+	descriptorpb.FieldDescriptorProto_TYPE_FIXED32:  "u32",
+	descriptorpb.FieldDescriptorProto_TYPE_UINT64:   "u64",
+	descriptorpb.FieldDescriptorProto_TYPE_FIXED64:  "u64",
+	descriptorpb.FieldDescriptorProto_TYPE_BOOL:     "bool",
+	descriptorpb.FieldDescriptorProto_TYPE_STRING:   "String",
+	descriptorpb.FieldDescriptorProto_TYPE_BYTES:    "Vec<u8>",
+}
+
+// valueType returns the type of one value of a field.
+func (p *protoToRust) valueType(field *descriptorpb.FieldDescriptorProto) string {
+	if field.GetType() == descriptorpb.FieldDescriptorProto_TYPE_MESSAGE {
+		return p.messageType(field.GetTypeName())
+	}
+	typ := protoScalars[field.GetType()]
+	if typ == "" {
+		p.fail(field.GetName(), "the type of the field")
+	}
+	return typ
+}
+
+// fieldType returns the type of a field. entries holds the types that stand for
+// a map field, by their full names.
+func (p *protoToRust) fieldType(field *descriptorpb.FieldDescriptorProto, entries map[string]*descriptorpb.DescriptorProto) string {
+	if entry := entries[field.GetTypeName()]; entry != nil {
+		return "HashMap<" + p.valueType(entry.GetField()[0]) + ", " + p.valueType(entry.GetField()[1]) + ">"
+	}
+	typ := p.valueType(field)
+	switch {
+	case field.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED:
+		return "Vec<" + typ + ">"
+	case field.GetType() == descriptorpb.FieldDescriptorProto_TYPE_MESSAGE:
+		return "Option<" + typ + ">"
+	}
+	return typ
+}
+
+// messageType returns the path of a message from the module of the package.
+func (p *protoToRust) messageType(name string) string {
+	if name == ".google.protobuf.Timestamp" {
+		return "prost_types::Timestamp"
+	}
+	local, ok := strings.CutPrefix(name, "."+p.file.GetPackage()+".")
+	if !ok {
+		p.fail(name, "the type")
+	}
+	parts := strings.Split(local, ".")
+	for i := range parts[:len(parts)-1] {
+		parts[i] = p.snake(parts[i])
+	}
+	return strings.Join(parts, "::")
+}
+
+// enum lists an enum. A value loses the name of the enum at its start.
+func (p *protoToRust) enum(module string, enum *descriptorpb.EnumDescriptorProto) {
+	symbol := module + "." + p.typeName(enum.GetName())
+	p.add(symbol, keywordEnum, "")
+	p.add(symbol, "exhaustive", "")
+	for _, value := range enum.GetValue() {
+		if !protoValueName.MatchString(value.GetName()) {
+			p.fail(value.GetName(), "the value")
+		}
+		name := camel(value.GetName())
+		if short, ok := strings.CutPrefix(name, enum.GetName()); ok && short != "" && short[0] >= 'A' && short[0] <= 'Z' {
+			name = short
+		}
+		p.add(symbol+"."+name, requiredPrefix+"variant", fmt.Sprintf("= %d", value.GetNumber()))
+	}
+}
+
+// client lists the client of a service with one method for each RPC.
+func (p *protoToRust) client(module string, service *descriptorpb.ServiceDescriptorProto) {
+	name := p.typeName(service.GetName()) + "Client"
+	symbol := module + "." + p.snake(name) + "." + name
+	p.add(symbol, keywordStruct, "<T>")
+	for _, method := range service.GetMethod() {
+		request := "impl IntoRequest<" + p.messageType(method.GetInputType()) + ">"
+		if method.GetClientStreaming() {
+			request = "impl IntoStreamingRequest<Message = " + p.messageType(method.GetInputType()) + ">"
+		}
+		response := p.messageType(method.GetOutputType())
+		if method.GetServerStreaming() {
+			response = "Streaming<" + response + ">"
+		}
+		rpc := symbol + "." + p.snake(method.GetName())
+		p.add(rpc, "method", "async (&mut self) -> Result<Response<"+response+">, Status>")
+		p.add(rpc+".1", requiredPrefix+"parameter", "request: "+request)
+	}
 }
 
 func (c *rustCrate) impl(r *sdkReader, test bool) {
