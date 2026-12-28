@@ -25,9 +25,10 @@ func TestRESTGuard(t *testing.T) {
 	list := Route{"GET", "/api/v1/policies"}
 	add := Route{"POST", "/api/v1/policies"}
 	apply := Route{"POST", "/api/v1/policies/apply"}
-	remove := Route{"DELETE", "/api/v1/policies/{id}"}
-	old := RESTGuard([]Route{apply, list, add})
-	if got, want := string(old.Current), "/api/v1/policies GET\n/api/v1/policies POST\n/api/v1/policies/apply POST\n"; got != want {
+	get := Route{"GET", "/api/v1/objects/*key"}
+	remove := Route{"DELETE", "/api/v1/policies/:id"}
+	old := RESTGuard([]Route{apply, list, get, add})
+	if got, want := string(old.Current), "/api/v1/objects/*key GET\n/api/v1/policies GET\n/api/v1/policies POST\n/api/v1/policies/apply POST\n"; got != want {
 		t.Fatalf("the baseline is %q, want %q", got, want)
 	}
 	for _, tc := range []struct {
@@ -36,12 +37,13 @@ func TestRESTGuard(t *testing.T) {
 		// want is the text of the refusal. Empty means there is none.
 		want string
 	}{
-		{"same, in another order", []Route{list, add, apply}, ""},
-		{"path removed", []Route{list, add}, "/api/v1/policies/apply POST"},
-		{"method removed", []Route{list, apply}, "/api/v1/policies POST"},
-		{"method changed", []Route{list, add, {"PUT", apply.Path}}, "/api/v1/policies/apply POST"},
-		{"path moved", []Route{list, add, {"POST", "/api/v2/policies/apply"}}, "/api/v1/policies/apply POST"},
-		{"operation added", []Route{list, add, apply, remove}, ""},
+		{"same, in another order", []Route{list, add, apply, get}, ""},
+		{"path removed", []Route{list, add, get}, "/api/v1/policies/apply POST"},
+		{"method removed", []Route{list, apply, get}, "/api/v1/policies POST"},
+		{"method changed", []Route{list, add, get, {"PUT", apply.Path}}, "/api/v1/policies/apply POST"},
+		{"path moved", []Route{list, add, get, {"POST", "/api/v2/policies/apply"}}, "/api/v1/policies/apply POST"},
+		{"parameter of one segment", []Route{list, add, apply, {"GET", "/api/v1/objects/:key"}}, "/api/v1/objects/*key GET"},
+		{"operation added", []Route{list, add, apply, get, remove}, ""},
 	} {
 		for mode, update := range map[string]bool{"check": false, "update": true} {
 			t.Run(tc.name+", "+mode, func(t *testing.T) {

@@ -14,9 +14,11 @@
 package surface
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -99,6 +101,15 @@ func TestSDKChanges(t *testing.T) {
 		{"python", "renamed method", "objstore/mcp_client.py", "def exists(", "def has(", "mcp_client.McpClient.exists method"},
 		{"python", "removed export", "objstore/__init__.py", "from objstore.unix_client import UnixClient\n", "", "UnixClient export"},
 		{
+			"python", "export of another class under the same name", "objstore/__init__.py",
+			"    Metadata,\n    ObjectInfo,\n", "    ObjectInfo as Metadata,\n    ObjectInfo,\n", "Metadata export objstore.models.Metadata",
+		},
+		{
+			"python", "export from another module", "objstore/__init__.py",
+			"from objstore.unix_client import UnixClient\n", "from objstore.mcp_client import McpClient as UnixClient\n",
+			"UnixClient export objstore.unix_client.UnixClient",
+		},
+		{
 			"python", "changed type of a required field", "objstore/models.py",
 			"    key: str = Field(...", "    key: int = Field(...", "models.ObjectInfo.key required-field str",
 		},
@@ -138,6 +149,11 @@ func TestSDKChanges(t *testing.T) {
 		},
 		{"ruby", "renamed keyword", "lib/objstore/client.rb", "def list(prefix: nil", "def list(start: nil", "ObjectStore.Client.list.prefix: keyword-parameter"},
 		{"ruby", "removed attribute", "lib/objstore/models.rb", ":content_encoding, ", "", "ObjectStore.Models.Metadata.content_encoding reader"},
+		{"ruby", "file that the entry point no longer loads", "lib/objstore.rb", "require_relative \"objstore/client\"\n", "", "ObjectStore.Client class"},
+		{
+			"ruby", "generated code that the client no longer loads", "lib/objstore/clients/grpc_client.rb",
+			"require_relative \"../proto/objstore_services_pb\"\n", "", "proto.objstore.v1.ObjectStore.Put rpc",
+		},
 		{"ruby", "added method", "lib/objstore/client.rb", "    def close\n", "    def ping\n    end\n\n    def close\n", ""},
 		{"rust", "renamed method", "src/unix_client.rs", "pub fn new(", "pub fn open(", "unix_client.UnixClient.new method"},
 		{"rust", "removed conversion", "src/error.rs", "Io(#[from] std::io::Error)", "Io(std::io::Error)", "error.Error implements From<std::io::Error>"},
@@ -162,6 +178,11 @@ func TestSDKChanges(t *testing.T) {
 			"public class ObjectInfo\n{\n    public ObjectInfo(string key) { }", "ObjStore.SDK.Models.ObjectInfo.new() constructor",
 		},
 		{"csharp", "added constructor without arguments", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public ObjectInfo() { }\n    public int Added { get; set; }", ""},
+		{
+			"csharp", "sealed override", "Models/ReplicationPolicy.cs", "public override ReplicationMode Read", "public sealed override ReplicationMode Read",
+			"ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions) overridable",
+		},
+		{"csharp", "property that can be overridden", "Models/ObjectInfo.cs", "public string Key { get; set; }", "public virtual string Key { get; set; }", ""},
 		{"csharp", "added property", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public int Added { get; set; }", ""},
 	} {
 		t.Run(tc.sdk+", "+tc.name, func(t *testing.T) {
@@ -183,7 +204,7 @@ func TestSDKChanges(t *testing.T) {
 
 // sdkEntry holds the file that each reader starts at.
 var sdkEntry = map[string]string{
-	"python": "objstore/a.py", "ruby": "lib/a.rb", "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
+	"python": "objstore/a.py", "ruby": rubyEntry, "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
 }
 
 // TestSDKForms gives each reader one small source.
@@ -303,7 +324,7 @@ public sealed class A<T> : IDisposable where T : class
 public interface I { int P { get; } void M(string a); }
 public enum E { X, Y = 5 }
 class Hidden { public int Z; }
-`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P required-property int`},
+`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
 	} {
 		t.Run(tc.sdk, func(t *testing.T) {
 			lines, err := SDKAPI(fstest.MapFS{sdkEntry[tc.sdk]: {Data: []byte(tc.source)}}, tc.sdk)
@@ -372,6 +393,87 @@ func TestPythonTypes(t *testing.T) {
 	}
 }
 
+// TestRubyLoaded lists only the classes in the files that the gem loads.
+func TestRubyLoaded(t *testing.T) {
+	const class = "\nclass %s\nend\n"
+	source := fstest.MapFS{}
+	for file, text := range map[string]string{
+		"lib/objstore.rb":     "require \"json\"\nrequire \"objstore/path\"\nmodule M\n  require_relative \"objstore/one\"\nend\n",
+		"lib/objstore/one.rb": "require_relative 'deep/two.rb'\nclass One\n  def call\n    require_relative \"late\"\n  end\nend\n",
+		// The files load each other.
+		"lib/objstore/deep/two.rb":   "require_relative \"../one\"" + fmt.Sprintf(class, "Two"),
+		"lib/objstore/path.rb":       fmt.Sprintf(class, "Path"),
+		"lib/objstore/late.rb":       fmt.Sprintf(class, "Late"),
+		"lib/objstore/never.rb":      fmt.Sprintf(class, "Never"),
+		"lib/objstore/proto/a_pb.rb": "no file loads it",
+	} {
+		source[file] = &fstest.MapFile{Data: []byte(text)}
+	}
+	lines, err := SDKAPI(source, "ruby")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "M module; One class; One.call method; Path class; Two class"
+	if got := strings.Join(lines, "; "); got != want {
+		t.Errorf("the lines are %q, want %q", got, want)
+	}
+}
+
+// TestPythonExportTargets follows an export of the package to its declaration.
+func TestPythonExportTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, export string
+		// modules holds the other sources of the package by their path.
+		modules map[string]string
+		// want holds the line of the export, or the text of the error.
+		want string
+	}{
+		{"class", "from objstore.a import A", map[string]string{"a.py": "class A:\n    A = 1\n"}, "A export objstore.a.A"},
+		{"function", "from objstore.a import f", map[string]string{"a.py": "async def f(): pass\n"}, "f export objstore.a.f"},
+		{"constant", "from objstore.a import X", map[string]string{"a.py": "X: int = 1\n"}, "X export objstore.a.X"},
+		{"renamed", "from objstore.a import A as B", map[string]string{"a.py": "class A: pass\nclass B: pass\n"}, "B export objstore.a.A"},
+		{
+			"through another module", "from objstore.a import B",
+			map[string]string{"a.py": "\"\"\"Text.\"\"\"\nfrom objstore.b import (\n    A as B,\n    C,\n)\n", "b.py": "class A: pass\n"}, "B export objstore.b.A",
+		},
+		{
+			"through a directory with relative imports", "from .a import A",
+			map[string]string{"a/__init__.py": "from .b import A\n", "a/b.py": "from ..c import A\n", "c.py": "class A: pass\n"}, "A export objstore.c.A",
+		},
+		{
+			"two branches", "from objstore.a import A",
+			map[string]string{"a.py": "try:\n    from fast import A\nexcept ImportError:\n    A = None\n"}, "A export fast.A or objstore.a.A",
+		},
+		{"module", "from . import a", map[string]string{"a.py": "X = 1\n"}, "a export objstore.a"},
+		{"another package", "from typing import Any", nil, "Any export typing.Any"},
+		{"local name of a function", "from objstore.a import A", map[string]string{"a.py": "def f():\n    A = 1\n"}, "does not declare A"},
+		{"missing module", "from objstore.a import A", nil, "file does not exist"},
+		{
+			"circle", "from objstore.a import A",
+			map[string]string{"a.py": "from objstore.b import A\n", "b.py": "from objstore.a import A\n"}, "leads back to itself",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := fstest.MapFS{"objstore/__init__.py": {Data: []byte(tc.export + "\n")}}
+			for file, text := range tc.modules {
+				source["objstore/"+file] = &fstest.MapFile{Data: []byte(text)}
+			}
+			lines, err := SDKAPI(source, "python")
+			if !strings.Contains(tc.want, " export ") {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.want)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(lines, tc.want) {
+				t.Errorf("the lines are %q, want %q", lines, tc.want)
+			}
+		})
+	}
+}
+
 // TestCSharpConstructors reads the constructor that C# supplies when a type
 // declares none.
 func TestCSharpConstructors(t *testing.T) {
@@ -417,6 +519,40 @@ func TestCSharpConstructors(t *testing.T) {
 	}
 }
 
+// TestCSharpOverridable reads whether a derived type can override a member.
+func TestCSharpOverridable(t *testing.T) {
+	for _, tc := range []struct{ name, source, want string }{
+		{"plain", "public class A { public int M() => 1; public int P { get; } public int F; }", ""},
+		{"virtual method", "public class A { public virtual int M(int x) => 1; }", "A.M(int) overridable"},
+		{"virtual property", "public class A { protected virtual int P { get; set; } }", "A.P overridable"},
+		{"virtual property with a body", "public class A { public virtual int P => 1; }", "A.P overridable"},
+		{"override", "public class A : B { public override int M() => 1; }", "A.M() overridable"},
+		{"sealed override", "public class A : B { public sealed override int M() => 1; }", ""},
+		{"sealed override, another order", "public class A : B { public override sealed int M() => 1; }", ""},
+		{"abstract", "public abstract class A { public abstract int M(); }", "A.M() overridable"},
+		{"not public", "public class A { internal virtual int M() => 1; private protected virtual int N() => 1; }", ""},
+		{"sealed class", "public sealed class A : B { public override int M() => 1; }", ""},
+		{"class sealed by another part", "public partial class A : B { public override int M() => 1; }\npublic sealed partial class A { }", ""},
+		{"nested in a sealed class", "public sealed class A { public class B { public virtual int M() => 1; } }", "A.B.M() overridable"},
+		{"struct", "public struct A { public override string ToString() => null; }", ""},
+		{
+			"interface", "public interface A { int M(); int N() => 1; int P { get; } sealed int O() => 1; static int S() => 1; static abstract int T(); }",
+			"A.M() overridable; A.N() overridable; A.P overridable; A.T() overridable",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{sdkEntry["csharp"]: {Data: []byte(tc.source)}}, "csharp")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := slices.DeleteFunc(lines, func(line string) bool { return kindOf(line) != "overridable" })
+			if text := strings.Join(got, "; "); text != tc.want {
+				t.Errorf("the members are %q, want %q", text, tc.want)
+			}
+		})
+	}
+}
+
 // TestSDKUnreadable gives each reader forms that it must refuse, because a
 // public name could be in them.
 func TestSDKUnreadable(t *testing.T) {
@@ -437,6 +573,8 @@ func TestSDKUnreadable(t *testing.T) {
 		{"ruby", "class A\n    def x\n    end\nend\n", "unknown form"},
 		{"ruby", "class A\n  def x\n  end\n", "has no end"},
 		{"ruby", "A = Struct.new(:x)\n", "unknown form"},
+		{"ruby", "require_relative \"a\"\n", "lib/a.rb"},
+		{"ruby", "autoload :A, \"objstore/a\"\n", "unknown form"},
 		{"ruby", "class A\n  attr_reader(*NAMES)\nend\n", "unknown form"},
 		{"rust", "make_client!(A);\n", "unknown form"},
 		{"rust", "#[cfg(feature = \"x\")]\npub fn a() {}\n", "a condition"},
@@ -479,7 +617,7 @@ func TestSDKStubsUnreadable(t *testing.T) {
 		{"ruby", "lib/objstore/proto/a_services_pb.rb", "self.service_name = 'a.S'\nrpc(:Put, A, B)\n", "does not know the RPC"},
 	} {
 		source := fstest.MapFS{
-			sdkEntry[tc.sdk]: {Data: []byte(map[string]string{"python": "def a():\n    pass\n", "ruby": "class A\nend\n"}[tc.sdk])},
+			sdkEntry[tc.sdk]: {Data: []byte(map[string]string{"python": "def a():\n    pass\n", "ruby": "require_relative \"objstore/proto/" + path.Base(tc.file) + "\"\nclass A\nend\n"}[tc.sdk])},
 			tc.file:          {Data: []byte(tc.source)},
 		}
 		lines, err := SDKAPI(source, tc.sdk)

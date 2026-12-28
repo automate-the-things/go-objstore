@@ -19,8 +19,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -46,6 +48,41 @@ var storedDirs = []string{
 	"backup/pkg/repo/testdata/golden",
 }
 
+// upgradeFiles are the files that a complete data directory holds: the objects
+// of upgradeObjects in api/sdks/go/conformance_test.go, each with its metadata,
+// and the replication policy.
+var upgradeFiles = []string{
+	".replication-policies.json",
+	"upgrade/by/grpc",
+	"upgrade/by/grpc.metadata.json",
+	"upgrade/by/mcp",
+	"upgrade/by/mcp.metadata.json",
+	"upgrade/by/quic",
+	"upgrade/by/quic.metadata.json",
+	"upgrade/by/rest",
+	"upgrade/by/rest.metadata.json",
+	"upgrade/by/unix",
+	"upgrade/by/unix.metadata.json",
+	"upgrade/empty",
+	"upgrade/empty.metadata.json",
+	"upgrade/nested/deeply/object.txt",
+	"upgrade/nested/deeply/object.txt.metadata.json",
+}
+
+// errIncomplete refuses a data directory without all of its files. Under the
+// freeze the missing ones could not be added later.
+var errIncomplete = errors.New("is not complete")
+
+// commitLine matches what follows the release tag in a .commit file: the full
+// id of the commit.
+var commitLine = regexp.MustCompile(`^[0-9a-f]{40}\n$`)
+
+// These refuse the .commit file of a data directory.
+var (
+	errRecordForm   = errors.New("does not hold the tag and the commit of the release")
+	errRecordCommit = errors.New("names another commit than the release tag")
+)
+
 // errLinked refuses recorded data that is somewhere else: it can change there,
 // and TestConformanceUpgrade skips a release that is no real directory.
 var errLinked = errors.New("is a link or a special file, not the data itself")
@@ -57,13 +94,20 @@ var errMissingTags = errors.New("the release tags are incomplete")
 // fetchTags says how to get the tags that releaseTags reads.
 const fetchTags = "run `git fetch --tags`, with `--unshallow` in a shallow clone (`fetch-depth: 0` in a workflow)"
 
-// CheckUpgradeData reports a missing data directory of the previous release in
-// the repository at root. It is required once the current version is frozen, if
+// CheckUpgradeData reports what is wrong with the recorded data in the
+// repository at root: missing or incomplete data of the previous release, and
+// before the freeze too, a record with another commit than that of the release
+// tag.
+func CheckUpgradeData(root string) error {
+	return errors.Join(checkPreviousData(root), checkRecords(root))
+}
+
+// checkPreviousData reports missing or incomplete data of the previous release. It is required once the current version is frozen, if
 // both have the same major version, whether the previous release was frozen or
 // not. The previous release is the latest one of the major version that HEAD
 // contains. While HEAD is still the release of the current version, it is the
 // one before that.
-func CheckUpgradeData(root string) error {
+func checkPreviousData(root string) error {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
 		return err
@@ -82,24 +126,89 @@ func CheckUpgradeData(root string) error {
 	if release == "" {
 		return nil
 	}
-	dir := path.Join(UpgradeDir, release)
-	if !hasData(filepath.Join(root, dir)) {
-		return fmt.Errorf("version %s must read the data of release %s, and %s %w: "+
-			"run `make upgrade-data FROM=v%s` and commit it", version, release, dir, errNoUpgradeData, release)
+	if err := checkComplete(root, release); err != nil {
+		return fmt.Errorf("version %s must read the data of release %s, and %w", version, release, err)
 	}
 	return nil
 }
 
-// hasData reports whether dir is a directory with entries. A link to one is
-// not: upgradeReleases in api/sdks/go/conformance_test.go, which lists the data
-// that the conformance suite serves, skips it.
-func hasData(dir string) bool {
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		return false
+// checkComplete reports what the recorded data of release lacks: the directory,
+// one of upgradeFiles, or the record of the commit that wrote them. A link is
+// not the data: upgradeReleases in api/sdks/go/conformance_test.go, which lists
+// the directories that the conformance suite serves, skips one.
+func checkComplete(root, release string) error {
+	dir := path.Join(UpgradeDir, release)
+	record := "run `make upgrade-data FROM=v" + release + "` and commit " + dir + " and " + dir + ".commit"
+	if info, err := os.Lstat(filepath.Join(root, dir)); err != nil || !info.IsDir() {
+		return fmt.Errorf("%s %w: %s", dir, errNoUpgradeData, record)
 	}
-	entries, err := os.ReadDir(dir)
-	return err == nil && len(entries) > 0
+	var errs []error
+	files := []string{dir + ".commit"}
+	for _, file := range upgradeFiles {
+		files = append(files, path.Join(dir, file))
+	}
+	for _, file := range files {
+		if _, err := readUnlinked(root, file); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", file, err))
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s %w: remove it, %s:\n%w", dir, errIncomplete, record, errors.Join(errs...))
+	}
+	return nil
+}
+
+// checkRecords compares the .commit file of each data directory with the
+// release tag.
+func checkRecords(root string) error {
+	entries, err := os.ReadDir(filepath.Join(root, UpgradeDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("list the recorded releases: %w", err)
+	}
+	var errs []error
+	for _, e := range entries {
+		if e.IsDir() {
+			errs = append(errs, checkRecord(root, e.Name()))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// checkRecord refuses a .commit file that does not hold the tag of release and
+// the commit that the tag names. Without the tag it checks the form only, which
+// is enough for a source archive and, outside CI, for a clone without tags.
+func checkRecord(root, release string) error {
+	file, tag := path.Join(UpgradeDir, release+".commit"), "v"+release
+	record, err := readUnlinked(root, file)
+	if err != nil {
+		return fmt.Errorf("%s: %w", file, err)
+	}
+	id, ok := strings.CutPrefix(string(record), tag+" ")
+	if !ok || !commitLine.MatchString(id) {
+		return fmt.Errorf("%s %w: %q", file, errRecordForm, record)
+	}
+	repository, err := findRepository(root)
+	if err != nil {
+		return fmt.Errorf("compare %s with the release: %w", file, err)
+	}
+	if !repository {
+		return nil
+	}
+	// An annotated tag is an object of its own: ^{commit} is what it names.
+	commit, err := git(root, "rev-parse", "--verify", "--quiet", "refs/tags/"+tag+"^{commit}")
+	if err != nil {
+		var exit *exec.ExitError
+		// --quiet exits with 1 and no message for a tag that does not exist.
+		if errors.As(err, &exit) && exit.ExitCode() == 1 && os.Getenv("CI") == "" {
+			return nil
+		}
+		return fmt.Errorf("%w: compare %s with %s: %w: %s", errMissingTags, file, tag, err, fetchTags)
+	}
+	if id != string(commit) {
+		return fmt.Errorf("%s %w: it has %s, and %s is %s",
+			file, errRecordCommit, strings.TrimSpace(id), tag, bytes.TrimSpace(commit))
+	}
+	return nil
 }
 
 // previousRelease returns the latest release of the major version of version
@@ -297,5 +406,5 @@ func readUnlinked(root, file string) ([]byte, error) {
 			return nil, fmt.Errorf("%s %w", name, errLinked)
 		}
 	}
-	return os.ReadFile(filepath.Join(root, file)) // #nosec G304 -- a file the main branch names
+	return os.ReadFile(filepath.Join(root, file)) // #nosec G304 -- a file the main branch or upgradeFiles names
 }
