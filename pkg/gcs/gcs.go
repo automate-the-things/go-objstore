@@ -376,12 +376,7 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	}
 
 	// Create new lifecycle rule based on action
-	newRule := storage.LifecycleRule{
-		Condition: storage.LifecycleCondition{
-			AgeInDays:     days,
-			MatchesPrefix: []string{policy.Prefix},
-		},
-	}
+	newRule := storage.LifecycleRule{Condition: policyCondition(days, policy.Prefix)}
 
 	// Copy the existing rules, without the one that an earlier AddPolicy wrote
 	// for this prefix and age. A rule that covers more, or less, stays.
@@ -422,8 +417,8 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // RemovePolicy removes a lifecycle policy by updating GCS bucket lifecycle rules.
 // GCS lifecycle rules carry no identifiers, so the id must follow the
 // "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
-// identified rule is removed, and with it each policy rule that has the same
-// condition. An id that does not resolve to an existing rule yields an error
+// identified rule is removed. When it is one that AddPolicy writes, each further
+// such rule for the same prefix and age is removed with it. An id that does not resolve to an existing rule yields an error
 // wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
@@ -450,14 +445,17 @@ func (g *GCS) RemovePolicy(id string) error {
 		return fmt.Errorf("%w: %s", common.ErrPolicyNotFound, id)
 	}
 
-	// Remove the resolved rule and the policy rules with the same condition,
-	// which AddPolicy replaces together as well.
-	condition := &attrs.Lifecycle.Rules[index].Condition
+	// Remove the resolved rule. AddPolicy replaces the rules that it wrote for
+	// one prefix and age together, so they are removed together as well. No other
+	// rule has a duplicate: one with the same condition is managed separately.
+	selected := &attrs.Lifecycle.Rules[index]
+	condition := policyCondition(selected.Condition.AgeInDays, rulePrefix(selected))
+	written := condition.AgeInDays > 0 && isPolicyRule(selected, &condition)
 
 	rules := make([]storage.LifecycleRule, 0, len(attrs.Lifecycle.Rules))
 	for i := range attrs.Lifecycle.Rules {
 		rule := &attrs.Lifecycle.Rules[i]
-		if i == index || isPolicyRule(rule, condition) {
+		if i == index || (written && isPolicyRule(rule, &condition)) {
 			continue
 		}
 		rules = append(rules, *rule)
@@ -470,6 +468,12 @@ func (g *GCS) RemovePolicy(id string) error {
 	})
 
 	return err
+}
+
+// policyCondition returns the condition of the rule that AddPolicy writes for a
+// prefix and an age, which is at least one day.
+func policyCondition(days int64, prefix string) storage.LifecycleCondition {
+	return storage.LifecycleCondition{AgeInDays: days, MatchesPrefix: []string{prefix}}
 }
 
 // isPolicyRule reports whether a rule has an action that AddPolicy writes and

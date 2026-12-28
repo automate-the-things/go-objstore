@@ -324,6 +324,65 @@ func TestGCS_RemovePolicy_KeepsPolicyOfFirstPrefix(t *testing.T) {
 	}
 }
 
+// The removal of a rule that AddPolicy cannot have written removes that rule
+// alone, also when another rule has the same condition.
+func TestGCS_RemovePolicy_KeepsRuleWithSameCondition(t *testing.T) {
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	archive := storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}
+	pairs := map[string][2]storage.LifecycleRule{
+		"no prefix": {
+			{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: 1}},
+			{Action: archive, Condition: storage.LifecycleCondition{AgeInDays: 1}},
+		},
+		"no age": {
+			{Action: remove, Condition: storage.LifecycleCondition{MatchesPrefix: []string{"logs/"}}},
+			{Action: archive, Condition: storage.LifecycleCondition{MatchesPrefix: []string{"logs/"}}},
+		},
+	}
+	for name, foreign := range foreignRules() {
+		other := storage.LifecycleRule{Action: archive, Condition: foreign.Condition}
+		pairs[name] = [2]storage.LifecycleRule{foreign, other}
+	}
+	for name, pair := range pairs {
+		t.Run(name, func(t *testing.T) {
+			for i, id := range []string{"rule-0", "rule-1"} {
+				mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+					Lifecycle: storage.Lifecycle{Rules: slices.Clone(pair[:])},
+				}}
+				g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+				if err := g.RemovePolicy(id); err != nil {
+					t.Fatal(err)
+				}
+				want := []storage.LifecycleRule{pair[1-i]}
+				if got := mockBucket.bucketAttrs.Lifecycle.Rules; !reflect.DeepEqual(got, want) {
+					t.Errorf("rules after the removal of %s = %+v, want %+v", id, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Two rules that AddPolicy writes for one prefix and age are one policy, and
+// the removal of either removes both.
+func TestGCS_RemovePolicy_RemovesDuplicateOfPolicy(t *testing.T) {
+	condition := storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}}
+	for _, id := range []string{"rule-0", "rule-1"} {
+		mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+			Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{
+				{Action: storage.LifecycleAction{Type: storage.DeleteAction}, Condition: condition},
+				{Action: storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}, Condition: condition},
+			}},
+		}}
+		g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+		if err := g.RemovePolicy(id); err != nil {
+			t.Fatal(err)
+		}
+		if rules := mockBucket.bucketAttrs.Lifecycle.Rules; len(rules) != 0 {
+			t.Errorf("rules after the removal of %s = %+v, want none", id, rules)
+		}
+	}
+}
+
 // A delete of a missing object is common.ErrKeyNotFound. Any other error is
 // returned as it is.
 func TestGCS_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
