@@ -1003,10 +1003,7 @@ func (l *Local) checkRevision(key string, lastModified time.Time) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
-	switch _, err := root.Lstat(unfinishedName(rootName(key))); {
-	case err == nil:
-		return &sidecarError{err: errUnfinishedPublish}
-	case !errors.Is(err, fs.ErrNotExist):
+	if err := checkFinished(root, key); err != nil {
 		return err
 	}
 	current, err := l.objectMetadata(filepath.FromSlash(key), func() (fs.FileInfo, error) {
@@ -1019,6 +1016,20 @@ func (l *Local) checkRevision(key string, lastModified time.Time) error {
 		return fmt.Errorf("%w: %s", common.ErrObjectChanged, key)
 	}
 	return nil
+}
+
+// checkFinished returns a sidecarError while the marker of an unfinished write of
+// key is there: the sidecar can be that of other data then. The caller holds the
+// key's lock and, where it can be had, the exclusive store lock.
+func checkFinished(root *os.Root, key string) error {
+	_, err := root.Lstat(unfinishedName(rootName(key)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return &sidecarError{err: errUnfinishedPublish}
 }
 
 // deleteLocked removes key, and then its metadata sidecar and the marker of an
@@ -1356,7 +1367,8 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 // The source stays, and the copy is not read back. A destination that takes no
 // metadata gets the bytes alone, but no object with an encryption key ID: that
 // ID is needed to decrypt the copy. An object encrypted at rest with a key this
-// store does not have is refused.
+// store does not have is refused, and so is one whose last write stopped before
+// it was complete.
 //
 // The archive lock is held until the destination has returned, so the copy
 // cannot end after a later archive of the key. When another archive keeps it
@@ -1524,7 +1536,8 @@ func lockCannotBeHad(err error) bool {
 // openToArchive opens the data file of key and returns its metadata, with the
 // at-rest entries that tell how to read the file. Both are taken under the key's
 // lock and the exclusive store lock, so no write lands in between and lends its
-// key ID to other data. A store that cannot have the store lock, because of its
+// key ID to other data. While the marker of an unfinished write is there the two
+// may not belong together, and the error is a sidecarError. A store that cannot have the store lock, because of its
 // platform or because it is read-only, is read under the key's lock alone, which
 // keeps out the writers in this Local.
 func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *common.Metadata, error) {
@@ -1550,6 +1563,10 @@ func (l *Local) openToArchive(ctx context.Context, key string) (*os.File, *commo
 		return nil, nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkFinished(root, key); err != nil {
+		_ = file.Close()
 		return nil, nil, err
 	}
 	if l.betweenArchiveReads != nil {
@@ -1705,8 +1722,8 @@ var errUnfinishedPublish = errors.New("a write of the object stopped before it w
 // publishBoth renames the staged data file of key and then its staged sidecar
 // into place. The marker unfinishedName is there from before the first rename
 // until after the second. When the process stops in between, or the second
-// rename fails, it stays, and checkRevision refuses the object until a later
-// write of the key is complete. Reads and listings take no notice of it.
+// rename fails, it stays, and checkFinished refuses the object, for a delete by age
+// and for every archive, until a later write of the key is complete. Reads and listings take no notice of it.
 //
 // The caller holds what publishLocked takes, so whoever has the exclusive store
 // lock sees the marker of a write that stopped, and never one under way. The
@@ -1741,7 +1758,7 @@ func (l *Local) publishBoth(dir *os.Root, key, dataTmp, metaTmp string) error {
 	}
 	if err := dir.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		// The object is complete. With the marker it only stays longer.
-		l.logLifecycle(slog.LevelWarn, "the object is stored, and no lifecycle policy acts on it until its next write", err,
+		l.logLifecycle(slog.LevelWarn, "the object is stored, and no lifecycle policy and no archive acts on it until its next write", err,
 			adapters.Field{Key: fieldKey, Value: key})
 	}
 	return nil
