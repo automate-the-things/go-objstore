@@ -381,6 +381,7 @@ func appendLine(path string, line []byte) error {
 // A line that cannot be read is an error: the change in it must not be lost
 // without a word. The exception is a last line without a newline, which a
 // crash in the middle of RecordChange leaves: it is logged as a warning.
+// Only the returned events are kept in memory, not the whole log.
 // Safe for concurrent use.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
 	cl.mutex.Lock()
@@ -392,20 +393,18 @@ func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error)
 	}
 	defer unlock()
 
-	all, fragment, err := cl.readLog()
+	var events []ChangeEvent
+	fragment, err := cl.scanLog(func(event ChangeEvent, _ []byte) {
+		if !event.Processed[policyID] {
+			events = append(events, event)
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
 	if len(fragment) > 0 {
 		slog.Warn("The last line of the change log is cut off and is not used",
 			"file", cl.filePath, "bytes", len(fragment))
-	}
-
-	var events []ChangeEvent
-	for _, event := range all {
-		if !event.Processed[policyID] {
-			events = append(events, event.ChangeEvent)
-		}
 	}
 	return events, nil
 }
