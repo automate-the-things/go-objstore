@@ -195,10 +195,7 @@ func TestAcknowledgeRotatesProcessedLog(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cl, path := openLogWith(t, "", 1)
-			for _, policyID := range []string{"p", "q"} {
-				_, err := cl.GetUnprocessed(policyID)
-				require.NoError(t, err)
-			}
+			require.NoError(t, cl.SetPolicies([]string{"p", "q"}))
 			require.NoError(t, os.WriteFile(path, []byte(test.content), 0o600))
 			require.NoError(t, cl.acknowledge(pendingOf(t, cl, "b"), "p"))
 			assert.Len(t, backupsOf(t, path), test.backups)
