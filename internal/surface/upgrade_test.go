@@ -16,6 +16,7 @@ package surface
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -23,8 +24,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
-	"testing/fstest"
+	"time"
 )
 
 // TestUpgradeData fails when the upgrade test has no complete data of the
@@ -72,6 +74,26 @@ var releaseFiles = map[string][]string{
 
 var errInventory = errors.New("the recorded files are not those of the release")
 
+// regularFiles returns the sorted names of the files below dir. It opens none
+// of them, and refuses a link and a special file by its directory entry.
+func regularFiles(dir string) ([]string, error) {
+	var files []string
+	err := fs.WalkDir(os.DirFS(dir), ".", func(name string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir():
+			return nil
+		case !d.Type().IsRegular():
+			return fmt.Errorf("%s %w", name, errLinked)
+		}
+		files = append(files, name)
+		return nil
+	})
+	slices.Sort(files)
+	return files, err
+}
+
 // checkInventory compares the data directory of each release under dir with its
 // entry in extra.
 func checkInventory(dir string, extra map[string][]string) error {
@@ -83,6 +105,9 @@ func checkInventory(dir string, extra map[string][]string) error {
 	missing := maps.Clone(extra)
 	for _, e := range entries {
 		if !e.IsDir() {
+			if !e.Type().IsRegular() {
+				errs = append(errs, fmt.Errorf("%w: %s %w", errInventory, e.Name(), errLinked))
+			}
 			continue
 		}
 		more, ok := extra[e.Name()]
@@ -91,13 +116,13 @@ func checkInventory(dir string, extra map[string][]string) error {
 			continue
 		}
 		delete(missing, e.Name())
-		files, err := readTree(filepath.Join(dir, e.Name()))
+		got, err := regularFiles(filepath.Join(dir, e.Name()))
 		if err != nil {
-			return err
+			errs = append(errs, fmt.Errorf("%w: %s: %w", errInventory, e.Name(), err))
+			continue
 		}
-		maps.DeleteFunc(files, func(_ string, f *fstest.MapFile) bool { return f.Mode.IsDir() })
 		want := slices.Sorted(slices.Values(slices.Concat(upgradeFiles, more)))
-		if got := slices.Sorted(maps.Keys(files)); !slices.Equal(got, want) {
+		if !slices.Equal(got, want) {
 			errs = append(errs, fmt.Errorf("%w: %s has %q, want %q", errInventory, e.Name(), got, want))
 		}
 	}
@@ -158,6 +183,59 @@ func TestUpgradeFilesOfEachRelease(t *testing.T) {
 				wantErr(t, err, tc.want)
 			} else if err != nil {
 				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestUpgradeFilesOpensNothing puts a link or a pipe where a release has a file
+// or a directory. A pipe without a writer blocks whoever opens it.
+func TestUpgradeFilesOpensNothing(t *testing.T) {
+	t.Parallel()
+	pipe := func(name string) error { return syscall.Mkfifo(name, 0o600) }
+	link := func(target string) func(string) error {
+		return func(name string) error { return os.Symlink(target, name) }
+	}
+	for _, tc := range []struct {
+		name, file string
+		make       func(name string) error
+	}{
+		{"link to a file of the release", "1.0.0/upgrade/empty", link("by/rest")},
+		{"link to nothing", "1.0.0/upgrade/empty", link("gone")},
+		{"link to a pipe", "1.0.0/upgrade/empty", link("../../pipe")},
+		{"pipe", "1.0.0/upgrade/empty", pipe},
+		{"link to a directory", "1.0.0/upgrade/by", link("../../other/upgrade/by")},
+		{"release that is a link", "1.1.0", link("1.0.0")},
+		{"release that is a pipe", "1.1.0", pipe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			dir := filepath.Join(root, "releases")
+			for _, file := range upgradeFiles {
+				writeFile(t, filepath.Join(dir, "1.0.0", file), "old")
+				writeFile(t, filepath.Join(root, "other", file), "old")
+			}
+			if err := pipe(filepath.Join(root, "pipe")); err != nil {
+				t.Fatal(err)
+			}
+			extra := map[string][]string{"1.0.0": nil}
+			if err := checkInventory(dir, extra); err != nil {
+				t.Fatalf("before the change: %v", err)
+			}
+			if err := os.RemoveAll(filepath.Join(dir, tc.file)); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.make(filepath.Join(dir, tc.file)); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() { result <- checkInventory(dir, extra) }()
+			select {
+			case err := <-result:
+				wantErr(t, err, path.Base(tc.file)+" is a link")
+			case <-time.After(10 * time.Second):
+				t.Fatal("the inventory waits for a file that it opened")
 			}
 		})
 	}
