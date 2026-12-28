@@ -332,7 +332,7 @@ func TestGRPCClientCanonical(t *testing.T) {
 	t.Run("grpc_get_policies_success", func(t *testing.T) {
 		c, mc := newGRPCMock()
 		mc.On("GetPolicies", ctx, mock.Anything).Return(&objstorepb.GetPoliciesResponse{
-			Success: true, Policies: []*objstorepb.LifecyclePolicy{{Id: "p1", Prefix: "x/"}},
+			Success: true, Policies: []*objstorepb.LifecyclePolicy{{Id: "p1", Prefix: "x/", Action: "delete"}},
 		}, nil)
 		ps, err := c.GetPolicies(ctx, "x/")
 		require.NoError(t, err)
