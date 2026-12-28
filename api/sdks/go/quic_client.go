@@ -223,28 +223,38 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	}
 
 	var result struct {
-		Objects []struct {
-			Key      string `json:"key"`
-			Metadata *struct {
-				ContentType     string            `json:"content_type"`
-				ContentEncoding string            `json:"content_encoding"`
-				Size            int64             `json:"size"`
-				LastModified    time.Time         `json:"last_modified"`
-				ETag            string            `json:"etag"`
-				Custom          map[string]string `json:"custom"`
-			} `json:"metadata,omitempty"`
-		} `json:"objects"`
-		Prefixes  []string `json:"prefixes,omitempty"`
-		NextToken string   `json:"next_token,omitempty"`
-		Truncated bool     `json:"truncated"`
+		Objects   json.RawMessage `json:"objects"`
+		Prefixes  []string        `json:"prefixes,omitempty"`
+		NextToken string          `json:"next_token,omitempty"`
+		Truncated bool            `json:"truncated"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
+	// The server can send null as the list of an empty page, so only an answer
+	// without the field has no list.
+	if result.Objects == nil {
+		return nil, fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
+	}
 
-	objects := make([]*ObjectInfo, len(result.Objects))
-	for i, obj := range result.Objects {
+	var listed []struct {
+		Key      string `json:"key"`
+		Metadata *struct {
+			ContentType     string            `json:"content_type"`
+			ContentEncoding string            `json:"content_encoding"`
+			Size            int64             `json:"size"`
+			LastModified    time.Time         `json:"last_modified"`
+			ETag            string            `json:"etag"`
+			Custom          map[string]string `json:"custom"`
+		} `json:"metadata,omitempty"`
+	}
+	if err := json.Unmarshal(result.Objects, &listed); err != nil {
+		return nil, err
+	}
+
+	objects := make([]*ObjectInfo, len(listed))
+	for i, obj := range listed {
 		info := &ObjectInfo{Key: obj.Key}
 		if obj.Metadata != nil {
 			info.Metadata = &Metadata{

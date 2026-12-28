@@ -275,6 +275,10 @@ func (c *RESTClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
+	// An empty page has an empty list of objects.
+	if result.Objects == nil {
+		return nil, fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
+	}
 
 	objects := make([]*ObjectInfo, len(result.Objects))
 	for i, obj := range result.Objects {

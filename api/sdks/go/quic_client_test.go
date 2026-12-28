@@ -99,6 +99,32 @@ func TestQUICClient_GetPolicies_Empty(t *testing.T) {
 	assert.Empty(t, policies)
 }
 
+// TestQUICClient_List_Page checks answers without objects. The QUIC server
+// sends null for the empty page of a local or memory backend.
+func TestQUICClient_List_Page(t *testing.T) {
+	for name, tc := range map[string]struct {
+		body  string
+		valid bool
+	}{
+		"empty page":   {`{"objects":[],"truncated":false}`, true},
+		"null objects": {`{"objects":null,"truncated":false}`, true},
+		"no objects":   {`{"truncated":false}`, false},
+		"null":         {`null`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			page, err := quicServer(t, answer(tc.body)).List(context.Background(), nil)
+			if !tc.valid {
+				require.ErrorIs(t, err, ErrOperationFailed)
+				assert.Nil(t, page)
+				return
+			}
+			require.NoError(t, err)
+			assert.Empty(t, page.Objects)
+			assert.False(t, page.Truncated)
+		})
+	}
+}
+
 // quicCalls sends one request with each public method of QUICClient.
 var quicCalls = map[string]func(context.Context, *QUICClient) error{
 	"Put": func(ctx context.Context, c *QUICClient) error {
