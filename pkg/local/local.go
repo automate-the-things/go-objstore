@@ -1865,6 +1865,13 @@ func (l *Local) walkObjects(ctx context.Context, root *os.Root, fn func(name str
 // resuming in a flat directory costs the names of all keys in it. A key that
 // was deleted since it was handed out still resumes at the first key after it.
 func (l *Local) walkObjectsAfter(ctx context.Context, root *os.Root, after string, fn func(name string, d fs.DirEntry) error) error {
+	return l.walkEntries(ctx, root, after, func(_ string, err error) error { return err }, fn)
+}
+
+// walkEntries is walkObjectsAfter with the answer to a directory that cannot be
+// read left to unread: an error it returns ends the walk. It is the one place
+// that says which files are objects, for a listing and for a pass.
+func (l *Local) walkEntries(ctx context.Context, root *os.Root, after string, unread func(dir string, err error) error, fn func(name string, d fs.DirEntry) error) error {
 	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
 		l.walkVisits.Add(1)
 		select {
@@ -1877,7 +1884,7 @@ func (l *Local) walkObjectsAfter(ctx context.Context, root *os.Root, after strin
 			if errors.Is(err, fs.ErrNotExist) {
 				return nil
 			}
-			return err
+			return unread(name, err)
 		}
 
 		// Staged multipart state is never an object.

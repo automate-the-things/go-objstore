@@ -444,27 +444,10 @@ func (l *Local) applyLifecycle(ctx context.Context, manager common.LifecycleMana
 // directory that cannot be read does not end it. unread gets that directory with
 // the error, and the walk goes on with what else there is.
 func (l *Local) walkReadable(ctx context.Context, root *os.Root, unread func(dir string, err error), fn func(name string, d fs.DirEntry) error) error {
-	return fs.WalkDir(root.FS(), ".", func(name string, d fs.DirEntry, err error) error {
-		l.walkVisits.Add(1)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) {
-				unread(name, err)
-			}
-			return nil
-		}
-		// Staged multipart state is never an object.
-		if d.IsDir() && name == stagingDir {
-			return fs.SkipDir
-		}
-		if d.IsDir() || strings.HasSuffix(name, metadataSuffix) || strings.HasPrefix(d.Name(), tmpFilePrefix) ||
-			l.validateKey(filepath.ToSlash(name)) != nil {
-			return nil
-		}
-		return fn(name, d)
-	})
+	return l.walkEntries(ctx, root, "", func(dir string, err error) error {
+		unread(dir, err)
+		return nil
+	}, fn)
 }
 
 // expireObject applies policy's action to key, judged expired at age
