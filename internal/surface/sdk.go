@@ -656,6 +656,23 @@ const (
 // pythonTypeCall matches a call that makes a class, whose names are values.
 var pythonTypeCall = regexp.MustCompile(`^([\w.]+\.)?(namedtuple|NamedTuple|TypedDict|Enum|type|make_dataclass|create_model)\(`)
 
+// pythonLimitedType matches a value that is a type with constraints. A field
+// shows only the name of such a type. The other form is a call of Field under
+// the name of its module, whose arguments nothing would read.
+var pythonLimitedType = regexp.MustCompile(`^([\w.]+\.)?(Annotated\[|con(bytes|date|decimal|float|frozenset|int|list|set|str)\()|^[\w.]+\.Field\(`)
+
+// pythonInert holds the arguments of Field that change neither what a model
+// accepts nor what it holds.
+var pythonInert = []string{"deprecated", "description", "examples", "json_schema_extra", "title"}
+
+// pythonModelConfig is the name that holds the configuration of a model.
+const pythonModelConfig = "model_config"
+
+type pythonDecorator struct {
+	name      string
+	arguments *sdkReader
+}
+
 type pythonReader struct {
 	file  string
 	lines []*sdkReader
@@ -830,7 +847,7 @@ func (p *pythonReader) skipBody(indent int) {
 }
 
 func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
-	var decorators []string
+	var decorators []pythonDecorator
 	for len(p.lines) > 0 {
 		l := p.lines[0]
 		switch col := l.tokens[0].col; {
@@ -842,14 +859,19 @@ func (p *pythonReader) block(prefix string, indent int, scope pythonScope) {
 		p.lines = p.lines[1:]
 		declares := scope != pythonBranch
 		switch first := l.peek(); {
+		case first == "from" && strings.Contains(typeText(l.tokens)+" ", " Field as "):
+			l.fail("an import of Field")
 		case l.tokens[0].quoted, first == "import", first == "from", first == "pass", first == "...":
 		case first == "@" && declares:
 			l.next()
-			decorators = append(decorators, typeText(l.until(false, "(")))
+			decorators = append(decorators, pythonDecorator{typeText(l.until(false, "(")), l})
 			continue
 		case first == keywordClass && declares:
 			if decorators != nil {
 				l.fail("a decorated class")
+			}
+			if scope == pythonClass && len(l.tokens) > 1 && l.tokens[1].text == "Config" {
+				l.fail("a model configuration")
 			}
 			p.class(prefix, indent, l)
 		case (first == "def" || first == keywordAsync) && declares:
@@ -874,6 +896,9 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 	var bases []string
 	if l.peek() == "(" {
 		for _, base := range l.split(l.group("a class"), ",") {
+			if len(base.tokens) > 1 && base.tokens[1].text == "=" && base.peek() != "metaclass" {
+				base.fail("a class") // it configures a model
+			}
 			bases = append(bases, typeText(base.tokens))
 		}
 	}
@@ -908,7 +933,7 @@ func (p *pythonReader) class(prefix string, indent int, l *sdkReader) {
 	p.block(prefix+name+".", p.lines[0].tokens[0].col, scope)
 }
 
-func (p *pythonReader) function(prefix string, indent int, scope pythonScope, decorators []string, l *sdkReader) {
+func (p *pythonReader) function(prefix string, indent int, scope pythonScope, decorators []pythonDecorator, l *sdkReader) {
 	kind := "function"
 	if scope != pythonModule {
 		kind = "method"
@@ -918,8 +943,11 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 	l.expect("def", "a function")
 	name := l.name("a function")
 	for _, decorator := range decorators {
-		switch decorator {
-		case "retry", "model_validator", "field_validator": // they keep the parameters
+		switch decorator.name {
+		case "retry": // it keeps the parameters
+		case "model_validator", "field_validator": // a model with it can refuse more values
+			p.known("a validator", decorator.arguments)
+			p.add("%s%s required-validator %s %s", prefix, decorator.name, name, pythonValue(decorator.arguments.tokens))
 		case "property":
 			kind = "property"
 		case "staticmethod":
@@ -929,7 +957,7 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 		case name + ".setter":
 			kind = "setter"
 		default:
-			sdkFail(p.file, l.tokens[0].line, "unknown decorator %q", decorator)
+			sdkFail(p.file, l.tokens[0].line, "unknown decorator %q", decorator.name)
 		}
 	}
 	if async {
@@ -1007,12 +1035,19 @@ func (p *pythonReader) function(prefix string, indent int, scope pythonScope, de
 
 // defaultOf adds the line of the default that value holds. It says what a
 // caller gets that leaves the parameter or field out, so a changed default is
-// incompatible. A name can stand for another value without a change here, so
-// only the members of a class or module and the results of a call are read.
+// incompatible.
 func (p *pythonReader) defaultOf(symbol string, value *sdkReader) {
 	if value.done() {
 		return
 	}
+	p.known("a default", value)
+	p.add("%s default %s", symbol, pythonValue(value.tokens))
+}
+
+// known refuses a value that holds a plain name, which can stand for another
+// value without a change here. Only the members of a class or module and the
+// results of a call are read.
+func (p *pythonReader) known(what string, value *sdkReader) {
 	text := func(i int) string {
 		if i < 0 || i >= len(value.tokens) || value.tokens[i].quoted {
 			return ""
@@ -1024,10 +1059,9 @@ func (p *pythonReader) defaultOf(symbol string, value *sdkReader) {
 		prefix := i+1 < len(value.tokens) && value.tokens[i+1].quoted // of a string
 		if (first == '_' || unicode.IsLetter(first)) && !prefix && !slices.Contains([]string{"None", "True", "False"}, text(i)) &&
 			text(i-1) != "." && !slices.Contains([]string{".", "(", "="}, text(i+1)) {
-			value.fail("a default")
+			value.fail(what)
 		}
 	}
-	p.add("%s default %s", symbol, pythonValue(value.tokens))
 }
 
 // pythonValue writes a value in one way, whatever its line breaks, spaces and
@@ -1146,14 +1180,19 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	if !pythonPrivate(name) && pythonTypeCall.MatchString(value) {
 		l.fail("a type")
 	}
+	if pythonLimitedType.MatchString(value) {
+		l.fail("a type with constraints")
+	}
+	var constraints []string
 	if l.accept("Field") {
 		arguments := l.split(l.group("a field"), ",")
+		l.end("a field")
 		required = true
 		given = l.inside(nil)
 		for i, argument := range arguments {
 			keyword := len(argument.tokens) > 1 && argument.tokens[1].text == "="
 			switch {
-			case keyword && strings.HasSuffix(argument.peek(), "alias"):
+			case strings.HasPrefix(argument.peek(), "*"), keyword && strings.HasSuffix(argument.peek(), "alias"):
 				argument.fail("a field")
 			case keyword && argument.peek() == "default_factory":
 				required = false
@@ -1164,6 +1203,12 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 			case i == 0 && !keyword:
 				given = argument
 				required = pythonNoDefault(given.tokens)
+			case !keyword:
+				argument.fail("a field")
+			case !slices.Contains(pythonInert, argument.peek()):
+				limit := l.inside(argument.tokens[2:])
+				p.known("a constraint", limit)
+				constraints = append(constraints, argument.peek()+" required-constraint "+pythonValue(limit.tokens))
 			}
 		}
 	}
@@ -1171,7 +1216,14 @@ func (p *pythonReader) assignment(prefix string, scope pythonScope, l *sdkReader
 	case pythonPrivate(name):
 	case scope == pythonEnum:
 		p.add("%s%s value %s", prefix, name, value)
+	case scope == pythonClass && name == pythonModelConfig:
+		p.known("a model configuration", given)
+		p.add("%s%s constant", prefix, name)
+		p.add("%s%s required-configuration %s", prefix, name, pythonValue(given.tokens))
 	case scope == pythonClass && annotated:
+		for _, constraint := range constraints {
+			p.add("%s%s.%s", prefix, name, constraint)
+		}
 		p.add("%s%s %s %s", prefix, name, requiredIf(required, "field"), fieldType)
 		switch {
 		case factory != "":
