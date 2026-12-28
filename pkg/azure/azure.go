@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -107,6 +108,10 @@ var (
 	// without a management client, which cannot read or write the rules of its
 	// account. It wraps common.ErrNotSupported.
 	ErrLifecycleNotAvailable = fmt.Errorf("%w: lifecycle management not available: subscriptionID and resourceGroup required in configuration", common.ErrNotSupported)
+
+	// errRuleOfOtherContainers is the answer of RemovePolicy for a rule that
+	// the store shares with others.
+	errRuleOfOtherContainers = fmt.Errorf("%w: the rule also covers blobs outside the container of this store, remove it in the lifecycle management of the storage account", common.ErrInvalidArgument)
 )
 
 // Function variables to enable unit testing without real network I/O.
@@ -550,6 +555,9 @@ func (a *Azure) AddPolicy(policy common.LifecyclePolicy) error {
 }
 
 // RemovePolicy removes a lifecycle policy by updating Azure Blob lifecycle management.
+// The rules belong to the storage account, so a rule that can act on another
+// container too, such as one without a prefix, is refused with an error that
+// wraps common.ErrInvalidArgument, and every rule stays as it was.
 func (a *Azure) RemovePolicy(id string) error {
 	// Check if management client is available
 	if a.mgmtClient == nil {
@@ -581,6 +589,10 @@ func (a *Azure) RemovePolicy(id string) error {
 		// A rule without a name is never the one to remove.
 		if rule.Name == nil || *rule.Name != id {
 			rules = append(rules, rule)
+			continue
+		}
+		if !a.ownsRule(rule) {
+			return fmt.Errorf("%w: %q", errRuleOfOtherContainers, id)
 		}
 	}
 
@@ -707,6 +719,19 @@ func (a *Azure) ruleReaches(rule *armstorage.ManagementPolicyRule) bool {
 	}
 	_, reaches, _ := ruleScope(rule.Definition.Filters, a.containerName+"/")
 	return reaches
+}
+
+// ownsRule reports whether rule can act on no blob outside the container: it
+// has prefixes, and each lies below the container. "box" without a slash is also
+// the start of "box2/".
+func (a *Azure) ownsRule(rule *armstorage.ManagementPolicyRule) bool {
+	if rule.Definition == nil || rule.Definition.Filters == nil {
+		return false
+	}
+	matches := rule.Definition.Filters.PrefixMatch
+	return len(matches) > 0 && !slices.ContainsFunc(matches, func(match *string) bool {
+		return match == nil || !strings.HasPrefix(*match, a.containerName+"/")
+	})
 }
 
 // managementRules reads the lifecycle rules of the storage account. There are
