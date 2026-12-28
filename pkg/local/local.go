@@ -1305,6 +1305,13 @@ func (l *Local) ListWithOptions(ctx context.Context, opts *common.ListOptions) (
 // store, copy without it. A destination that is this store, or another Local on
 // its directory or on one below it, is refused with an error that wraps
 // common.ErrNotSupported.
+//
+// A destination that forwards to this store without telling gets the same error.
+// Nothing is written when it tells the time of change of the object. Otherwise
+// the copy takes the place of the object before the error is returned. When the
+// object was replaced during the copy by something else, and the destination was
+// not known to be another store, the error says that the two cannot be told
+// apart.
 func (l *Local) Archive(key string, destination common.Archiver) error {
 	if err := l.validateKey(key); err != nil {
 		return err
@@ -1334,16 +1341,105 @@ func (l *Local) Archive(key string, destination common.Archiver) error {
 		return fmt.Errorf("%w: %s: destination %T has no call that stores metadata",
 			errArchiveMetadata, key, destination)
 	}
+	apart, err := l.directApart(ctx, key, destination)
+	if err != nil {
+		return err
+	}
 	reader, err := l.revisionReader(ctx, key, keptOpen{file}, metadata)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = reader.Close() }()
-	metadata = archivedMetadata(metadata)
 	if writes {
-		return writer.PutWithMetadata(ctx, key, reader, metadata)
+		err = writer.PutWithMetadata(ctx, key, reader, archivedMetadata(metadata))
+	} else {
+		err = destination.Put(key, reader)
 	}
-	return destination.Put(key, reader)
+	if !apart {
+		// Also after an error: the copy may be there all the same.
+		if self := l.checkNotReplaced(ctx, key, file, metadata, destination); self != nil {
+			return errors.Join(err, self)
+		}
+	}
+	return err
+}
+
+// directApart is called before a direct archive writes key to destination. It
+// reports true when destination is known to be another store. The error is
+// errArchiveToSelf when destination tells the time of change of this store's own
+// object for key, so that nothing is written over the source. False without an
+// error means that only checkNotReplaced can tell, after the copy.
+func (l *Local) directApart(ctx context.Context, key string, destination common.Archiver) (bool, error) {
+	if localStoreOf(destination) != nil {
+		return true, nil // checkArchiveToSelf compared the directories
+	}
+	if l.tellsOwnTime(ctx, key, destination) {
+		return false, errArchiveToSelf
+	}
+	readBack, ok := destination.(archiveReadBack)
+	if !ok {
+		return false, nil
+	}
+	// An error says that the destination has the key too, as after an earlier
+	// archive.
+	apart, err := l.knownApart(ctx, key, key, readBack)
+	return apart && err == nil, nil
+}
+
+// tellsOwnTime reports whether destination tells for key the time of change of
+// the object this store has.
+func (l *Local) tellsOwnTime(ctx context.Context, key string, destination common.Archiver) bool {
+	times, ok := destination.(metadataReader)
+	if !ok {
+		return false
+	}
+	told, err := times.GetMetadata(ctx, key)
+	if err != nil || told == nil || told.LastModified.IsZero() {
+		return false
+	}
+	own, err := l.GetMetadata(ctx, key)
+	return err == nil && own.LastModified.Equal(told.LastModified)
+}
+
+// checkNotReplaced is called after a direct archive wrote key to a destination
+// that may forward to this store without telling. A copy that went to this store
+// took the place of the open file, the revision of key that was sent. The error
+// is errArchiveToSelf when the object that is there now is that copy: the
+// destination tells the same time of change for it, or it has the content that
+// was sent. Another object may be of a user, or a copy that the destination
+// changed, and the error wraps errArchiveNotApart. Nothing is removed, since the
+// object is the only one for key.
+func (l *Local) checkNotReplaced(ctx context.Context, key string, file *os.File, metadata *common.Metadata, destination common.Archiver) error {
+	notApart := func(err error) error { return fmt.Errorf("%w: %s: %v", errArchiveNotApart, key, err) }
+	sent, err := file.Stat()
+	if err != nil {
+		return notApart(err)
+	}
+	root, err := l.fsRoot()
+	if err != nil {
+		return notApart(err)
+	}
+	now, err := root.Stat(rootName(key))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return notApart(err)
+	}
+	if os.SameFile(sent, now) {
+		return nil
+	}
+	if l.tellsOwnTime(ctx, key, destination) {
+		return errArchiveToSelf
+	}
+	same, err := l.sameContent(ctx, key, file, metadata, key, l)
+	if err != nil {
+		return notApart(err)
+	}
+	if same {
+		return errArchiveToSelf
+	}
+	return fmt.Errorf("%w: the object %s was replaced during the copy", errArchiveNotApart, key)
 }
 
 // lockCannotBeHad reports whether err, from taking a lock of the store, says

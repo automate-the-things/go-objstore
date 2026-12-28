@@ -125,7 +125,12 @@ func requireSlowArchiveKeepsNewerRevision(t *testing.T, key string,
 	stores := openStores(t, t.TempDir(), 2)
 	a, b := stores[0], stores[1]
 	putOldObject(t, a, key)
-	destination := &archiveStore{}
+	destination := &archiveStore{onGet: func(name, stored string) (io.Reader, error) {
+		if stored == "" {
+			return nil, fmt.Errorf("%w: %s", common.ErrKeyNotFound, name)
+		}
+		return strings.NewReader(stored), nil
+	}}
 	stopped, letGo := stopFirstPut(t, destination)
 	mustAddPolicy(t, b, archivePolicy(destination))
 
