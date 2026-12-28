@@ -42,11 +42,19 @@ var errChangeEventIncomplete = errors.New("change event has no key or no operati
 // errChangeEventTooLong refuses an event for the same reason.
 var errChangeEventTooLong = errors.New("change event is too long")
 
+// maxEventSize is how many bytes an event has at most when it is recorded. An
+// object key has at most 1024, so no event comes near it.
+const maxEventSize = 4 << 20
+
+// maxAckSize is how many bytes the policies that process an event later can add
+// to its line. It does not depend on the size of the event, so each event that
+// is accepted can also be acknowledged.
+const maxAckSize = 4 << 20
+
 // maxLineSize is how many bytes a line of the log has at most, without its
-// newline. An object key has at most 1024, so no event comes near it. A longer
-// line is a log that has lost its newlines, and it can be as large as the log,
-// so it is never read into memory as a whole.
-const maxLineSize = 4 << 20
+// newline. A longer line is a log that has lost its newlines, and it can be as
+// large as the log, so it is never read into memory as a whole.
+const maxLineSize = maxEventSize + maxAckSize
 
 // renameLog renames a file of the change log. Tests replace it. It is not a
 // field, because a function would end that change logs can be compared with ==.
@@ -314,7 +322,7 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	if err != nil {
 		return fmt.Errorf("failed to marshal event: %w", err)
 	}
-	if len(data) > maxLineSize {
+	if len(data) > maxEventSize {
 		return errChangeEventTooLong
 	}
 

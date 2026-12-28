@@ -436,7 +436,7 @@ func TestLostNewlinesMemory(t *testing.T) {
 				allocated := allocatedBy(func() { err = use(cl) })
 				require.ErrorIs(t, err, errChangeLogDamaged)
 				assert.ErrorContains(t, err, path+": line 2 ")
-				assert.Less(t, allocated, uint64(size/2))
+				assert.Less(t, allocated, uint64(size)) // the line as a whole takes more
 			})
 		}
 	}
@@ -455,8 +455,9 @@ func TestLostNewlinesMemory(t *testing.T) {
 	})
 }
 
-// The log takes no event that it could not read back, and marks none so that it
-// could not.
+// The log takes no event that it could not read back. The longest event that it
+// takes can still be acknowledged, and it leaves the policies as much room as
+// any other. No event is marked so that it could not be read back.
 func TestLongestEvent(t *testing.T) {
 	cl, path := openLogWith(t, "", 1<<30)
 	event := ChangeEvent{Key: "k", Operation: "put", Timestamp: time.Now().UTC()}
@@ -464,20 +465,32 @@ func TestLongestEvent(t *testing.T) {
 	short, err := os.Stat(path)
 	require.NoError(t, err)
 
-	event.Key = strings.Repeat("k", maxLineSize-int(short.Size())+2) // the size counts the newline
+	event.Key = strings.Repeat("k", maxEventSize-int(short.Size())+2) // the size counts the newline
 	require.NoError(t, cl.RecordChange(event))
 	full, err := os.Stat(path)
 	require.NoError(t, err)
-	require.Equal(t, int64(maxLineSize+1), full.Size()-short.Size())
+	require.Equal(t, int64(maxEventSize+1), full.Size()-short.Size())
 
 	tooLong := event
 	tooLong.Key += "k"
 	require.ErrorIs(t, cl.RecordChange(tooLong), errChangeEventTooLong)
-	require.ErrorIs(t, cl.MarkProcessed(event.Key, "p"), errChangeEventTooLong)
+	assert.Len(t, unprocessedKeys(t, cl), 2)
+
+	many := strings.Repeat("q", maxAckSize-100) // stands for the policies that fill the room
+	for _, policy := range []string{"p", many} {
+		require.NoError(t, cl.MarkProcessed(event.Key, policy))
+		events, err := cl.GetUnprocessed(policy)
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		assert.Equal(t, "k", events[0].Key)
+	}
+
+	marked, err := os.Stat(path)
+	require.NoError(t, err)
+	require.ErrorIs(t, cl.MarkProcessed(event.Key, strings.Repeat("r", 100)), errChangeEventTooLong)
 	after, err := os.Stat(path)
 	require.NoError(t, err)
-	assert.Equal(t, full.Size(), after.Size())
-	assert.Len(t, unprocessedKeys(t, cl), 2)
+	assert.Equal(t, marked.Size(), after.Size())
 }
 
 // A sync that meets a damaged line reports it. It copies nothing and marks
