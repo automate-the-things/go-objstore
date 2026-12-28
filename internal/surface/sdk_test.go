@@ -212,6 +212,10 @@ func TestSDKChanges(t *testing.T) {
 			"csharp", "renamed parameter", "Clients/McpClient.cs", "public McpClient(string baseUrl",
 			"public McpClient(string url", "required-parameter baseUrl",
 		},
+		{
+			"csharp", "changed default", "IObjectStoreClient.cs", "string? policyId = null", "string? policyId = \"a\"",
+			"ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,CancellationToken).1 default null",
+		},
 		{"csharp", "hidden class", "Models/ObjectInfo.cs", "public class", "internal class", "ObjStore.SDK.Models.ObjectInfo class"},
 		{
 			"csharp", "hidden generated types", "ObjStore.SDK.csproj", `GrpcServices="Client"`, `GrpcServices="Client" Access="Internal"`,
@@ -490,7 +494,7 @@ public sealed class A<T> : IDisposable where T : class
 public interface I { int P { get; } void M(string a); }
 public enum E { X, Y = 5 }
 class Hidden { public int Z; }
-`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
+`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 default 0; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.S value @"a""}"; N.A<T>.new(string) constructor; N.A<T>.new(string).1 default "{"; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
 	} {
 		t.Run(tc.sdk, func(t *testing.T) {
 			lines, err := SDKAPI(fstest.MapFS{
