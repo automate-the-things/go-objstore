@@ -386,6 +386,8 @@ func (s *Syncer) Close() error {
 // Only the changes under the source prefix of the policy are applied. Any other one
 // is marked as processed by the policy, so that it does not hold up the rotation of
 // the change log, and no counter of the result includes it.
+// An object has the name at the destination under which the source lists it, as after
+// SyncAll, also when a change spells its key in another way.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -403,9 +405,11 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		adapters.Field{Key: "unprocessed_changes", Value: len(changes)})
 
 	// Process each change
+	unsettled := map[string][]pendingEvent{}
 	for _, change := range changes {
-		if !s.inScope(change.Key) {
-			s.settle(ctx, result, change, "outside the source prefix", acknowledge)
+		name := s.listedName(change.Key)
+		if !s.inScope(name) {
+			_ = s.settle(ctx, result, change, "outside the source prefix", acknowledge)
 			continue
 		}
 
@@ -415,8 +419,9 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 		switch change.Operation {
 		case operationPut:
 			// Sync the object
-			size, err = s.SyncObject(ctx, change.Key)
+			size, err = s.SyncObject(ctx, name)
 			if err != nil {
+				unsettled[name] = append(unsettled[name], change)
 				result.Failed++
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 				s.logger.Error(ctx, "Object sync failed",
@@ -426,16 +431,17 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			} else {
 				result.Synced++
 				result.BytesTotal += size
-				s.settle(ctx, result, change, "applied", acknowledge)
+				unsettled[name] = s.settleApplied(ctx, result, unsettled[name], change, acknowledge)
 			}
 
 		case operationDelete:
 			// Delete from destination. An object that is not there needs no
 			// delete: an earlier sync can have deleted it without marking the
 			// change as processed.
-			err = s.dest.DeleteWithContext(ctx, change.Key)
+			err = s.dest.DeleteWithContext(ctx, name)
 			absent := errors.Is(err, common.ErrKeyNotFound)
 			if err != nil && !absent {
+				unsettled[name] = append(unsettled[name], change)
 				result.Failed++
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
 				s.logger.Error(ctx, "Object delete failed",
@@ -447,10 +453,10 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 				if !absent {
 					// Audit log
 					_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
-						"", "", "", change.Key, "", "", 0, "success", nil)
+						"", "", "", name, "", "", 0, "success", nil)
 				}
 
-				s.settle(ctx, result, change, "applied", acknowledge)
+				unsettled[name] = s.settleApplied(ctx, result, unsettled[name], change, acknowledge)
 			}
 
 		default:
@@ -479,32 +485,67 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	return result, nil
 }
 
-// inScope tells whether the policy covers a key of the change log. It compares the key
-// with the source prefix as the listing of the source does, which SyncAll uses. The
-// local backend records a key as the caller has spelled it, and lists the cleaned path.
-func (s *Syncer) inScope(key string) bool {
+// listedName returns the name under which the source lists the object of a key in the
+// change log. SyncAll uses that name at the destination. The local backend records a key
+// as the caller has spelled it, and lists the cleaned path.
+func (s *Syncer) listedName(key string) string {
+	if s.policy.SourceBackend != backendLocal {
+		return key
+	}
+	return strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(key)), "/")
+}
+
+// inScope tells whether the policy covers a listed name. It compares the name with the
+// source prefix as the listing of the source does, which SyncAll uses.
+func (s *Syncer) inScope(name string) bool {
 	prefix := s.policy.SourcePrefix
 	if s.policy.SourceBackend == backendLocal {
-		key = strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(key)), "/")
 		prefix = filepath.ToSlash(prefix)
 	}
-	return strings.HasPrefix(key, prefix)
+	return strings.HasPrefix(name, prefix)
+}
+
+// errEarlierChangePending is the error for a change that was applied and stays pending
+// because an earlier one of the same object does.
+var errEarlierChangePending = errors.New("an earlier change of the same object is still pending")
+
+// settleApplied acknowledges a change that was applied, after the earlier changes of the
+// same object that are not acknowledged yet. An acknowledgement goes by the key, so it
+// leaves out an earlier change with another spelling of it, and a delete that ran again
+// later would remove the object that a newer put has copied. It returns the changes that
+// stay pending. While an earlier one does, so does the new one: the next sync then
+// applies all of them in their order.
+func (s *Syncer) settleApplied(ctx context.Context, result *common.SyncResult, earlier []pendingEvent, change pendingEvent, acknowledge func(pendingEvent) error) []pendingEvent {
+	for i, event := range earlier {
+		if event.Key == change.Key {
+			continue // acknowledged together with the change
+		}
+		if !s.settle(ctx, result, event, "replaced by a later change", acknowledge) {
+			_ = s.settle(ctx, result, change, "applied", func(pendingEvent) error { return errEarlierChangePending })
+			return append(earlier[i:], change)
+		}
+	}
+	if !s.settle(ctx, result, change, "applied", acknowledge) {
+		return []pendingEvent{change}
+	}
+	return nil
 }
 
 // settle acknowledges a change that was applied or that the policy does not cover, as
-// state says. When that fails, a change that is still in the log stays pending, and the
-// next sync handles it again. One that was rotated away with the log is not applied
-// again. An operation that was applied has succeeded, so the result keeps counting it
-// and only gets the error.
-func (s *Syncer) settle(ctx context.Context, result *common.SyncResult, change pendingEvent, state string, acknowledge func(pendingEvent) error) {
+// state says, and tells whether that succeeded. When it fails, a change that is still in
+// the log stays pending, and the next sync handles it again. One that was rotated away
+// with the log is not applied again. An operation that was applied has succeeded, so the
+// result keeps counting it and only gets the error.
+func (s *Syncer) settle(ctx context.Context, result *common.SyncResult, change pendingEvent, state string, acknowledge func(pendingEvent) error) bool {
 	err := acknowledge(change)
 	if err == nil {
-		return
+		return true
 	}
 	result.Errors = append(result.Errors, fmt.Sprintf("%s: %s but not marked as processed: %v", change.Key, state, err))
 	s.logger.Warn(ctx, "Failed to mark change as processed",
 		adapters.Field{Key: fieldKey, Value: change.Key},
 		adapters.Field{Key: fieldError, Value: err.Error()})
+	return false
 }
 
 // pendingChanges returns the changes that the policy has not processed yet and
