@@ -644,7 +644,55 @@ ObjectStore.ValidationError extends Error
 ObjectStore.self.configuration reader
 ObjectStore.self.configuration= writer
 ObjectStore.self.configure method
+Objstore.V1.AddPolicyRequest message-class objstore.v1.AddPolicyRequest
+Objstore.V1.AddPolicyResponse message-class objstore.v1.AddPolicyResponse
+Objstore.V1.AddReplicationPolicyRequest message-class objstore.v1.AddReplicationPolicyRequest
+Objstore.V1.AddReplicationPolicyResponse message-class objstore.v1.AddReplicationPolicyResponse
+Objstore.V1.ApplyPoliciesRequest message-class objstore.v1.ApplyPoliciesRequest
+Objstore.V1.ApplyPoliciesResponse message-class objstore.v1.ApplyPoliciesResponse
+Objstore.V1.ArchiveRequest message-class objstore.v1.ArchiveRequest
+Objstore.V1.ArchiveResponse message-class objstore.v1.ArchiveResponse
+Objstore.V1.DeleteRequest message-class objstore.v1.DeleteRequest
+Objstore.V1.DeleteResponse message-class objstore.v1.DeleteResponse
+Objstore.V1.EncryptionConfig message-class objstore.v1.EncryptionConfig
+Objstore.V1.EncryptionPolicy message-class objstore.v1.EncryptionPolicy
+Objstore.V1.ExistsRequest message-class objstore.v1.ExistsRequest
+Objstore.V1.ExistsResponse message-class objstore.v1.ExistsResponse
+Objstore.V1.GetMetadataRequest message-class objstore.v1.GetMetadataRequest
+Objstore.V1.GetPoliciesRequest message-class objstore.v1.GetPoliciesRequest
+Objstore.V1.GetPoliciesResponse message-class objstore.v1.GetPoliciesResponse
+Objstore.V1.GetReplicationPoliciesRequest message-class objstore.v1.GetReplicationPoliciesRequest
+Objstore.V1.GetReplicationPoliciesResponse message-class objstore.v1.GetReplicationPoliciesResponse
+Objstore.V1.GetReplicationPolicyRequest message-class objstore.v1.GetReplicationPolicyRequest
+Objstore.V1.GetReplicationPolicyResponse message-class objstore.v1.GetReplicationPolicyResponse
+Objstore.V1.GetReplicationStatusRequest message-class objstore.v1.GetReplicationStatusRequest
+Objstore.V1.GetReplicationStatusResponse message-class objstore.v1.GetReplicationStatusResponse
+Objstore.V1.GetRequest message-class objstore.v1.GetRequest
+Objstore.V1.GetResponse message-class objstore.v1.GetResponse
+Objstore.V1.HealthRequest message-class objstore.v1.HealthRequest
+Objstore.V1.HealthResponse message-class objstore.v1.HealthResponse
+Objstore.V1.HealthResponse.Status enum-module objstore.v1.HealthResponse.Status
+Objstore.V1.LifecyclePolicy message-class objstore.v1.LifecyclePolicy
+Objstore.V1.ListRequest message-class objstore.v1.ListRequest
+Objstore.V1.ListResponse message-class objstore.v1.ListResponse
+Objstore.V1.Metadata message-class objstore.v1.Metadata
+Objstore.V1.MetadataResponse message-class objstore.v1.MetadataResponse
+Objstore.V1.ObjectInfo message-class objstore.v1.ObjectInfo
 Objstore.V1.ObjectStore.Stub stub-class objstore.v1.ObjectStore
+Objstore.V1.PutRequest message-class objstore.v1.PutRequest
+Objstore.V1.PutResponse message-class objstore.v1.PutResponse
+Objstore.V1.RemovePolicyRequest message-class objstore.v1.RemovePolicyRequest
+Objstore.V1.RemovePolicyResponse message-class objstore.v1.RemovePolicyResponse
+Objstore.V1.RemoveReplicationPolicyRequest message-class objstore.v1.RemoveReplicationPolicyRequest
+Objstore.V1.RemoveReplicationPolicyResponse message-class objstore.v1.RemoveReplicationPolicyResponse
+Objstore.V1.ReplicationMode enum-module objstore.v1.ReplicationMode
+Objstore.V1.ReplicationPolicy message-class objstore.v1.ReplicationPolicy
+Objstore.V1.ReplicationStatus message-class objstore.v1.ReplicationStatus
+Objstore.V1.SyncResult message-class objstore.v1.SyncResult
+Objstore.V1.TriggerReplicationRequest message-class objstore.v1.TriggerReplicationRequest
+Objstore.V1.TriggerReplicationResponse message-class objstore.v1.TriggerReplicationResponse
+Objstore.V1.UpdateMetadataRequest message-class objstore.v1.UpdateMetadataRequest
+Objstore.V1.UpdateMetadataResponse message-class objstore.v1.UpdateMetadataResponse
 proto.objstore.v1.AddPolicyRequest message
 proto.objstore.v1.AddPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.LifecyclePolicy
 proto.objstore.v1.AddPolicyResponse message
