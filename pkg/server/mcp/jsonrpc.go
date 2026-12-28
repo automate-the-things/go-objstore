@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	servererrors "github.com/jeremyhahn/go-objstore/pkg/server/errors"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/policyrequest"
 	"github.com/jeremyhahn/go-objstore/pkg/server/jsonrpc"
 	"github.com/jeremyhahn/go-objstore/pkg/server/metrics"
 	"github.com/jeremyhahn/go-objstore/pkg/server/middleware"
@@ -265,7 +266,7 @@ func (a *toolArguments) UnmarshalJSON(data []byte) error {
 	}
 	// Null arguments are absent arguments.
 	if a.values != nil && a.bucketErr == nil {
-		a.bucketErr = servererrors.RefusePolicyBucket(data)
+		a.bucketErr = policyrequest.RefuseBucket(data)
 	}
 	return nil
 }

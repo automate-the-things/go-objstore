@@ -11,7 +11,7 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-package errors
+package policyrequest
 
 import (
 	"context"
@@ -20,11 +20,11 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 )
 
-// PolicyErrorLogger returns the callback a transport gives to
+// ErrorLogger returns the callback a transport gives to
 // objstore.ApplyPolicies. It logs each object a policy could not act on. Without
 // a logger it uses slog, which writes to stderr: the default logger of the
 // adapters writes to stdout, where MCP in stdio mode sends its answers.
-func PolicyErrorLogger(ctx context.Context, logger adapters.Logger) func(key, action string, err error) {
+func ErrorLogger(ctx context.Context, logger adapters.Logger) func(key, action string, err error) {
 	return func(key, action string, err error) {
 		msg := "Failed to delete object during policy application"
 		if action == "archive" {
