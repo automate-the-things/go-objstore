@@ -241,15 +241,17 @@ func (w *writer) settle() (map[seal.ID]repo.Entry, error) {
 	seen := map[seal.ID]bool{}
 	for _, n := range w.plan.files {
 		for _, c := range n.Chunks {
-			copies := w.ix.Copies(c)
-			if seen[c] || !slices.ContainsFunc(copies, func(e repo.Entry) bool { return e.Plain != copies[0].Plain }) {
+			if seen[c] {
 				continue
 			}
 			seen[c] = true
-			w.enqueue(placement{entry: copies[0]})
+			copies := w.ix.Copies(c)
+			if slices.ContainsFunc(copies, func(e repo.Entry) bool { return e.Plain != copies[0].Plain }) {
+				w.enqueue(placement{entry: copies[0]})
+			}
 		}
 	}
-	sized := make(map[seal.ID]repo.Entry, len(seen))
+	sized := map[seal.ID]repo.Entry{}
 	err := w.eachPack(func(p *repo.Pack, places []placement) error {
 		for _, pc := range places {
 			if _, err := p.Chunk(pc.entry); err != nil {
