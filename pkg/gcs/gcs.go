@@ -297,6 +297,12 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
+	// Convert retention duration to days (minimum 1 day)
+	days := int64(policy.Retention.Hours() / 24)
+	if days < 1 {
+		days = 1
+	}
+
 	// Copy existing lifecycle rules, removing any with the same ID
 	var rules []storage.LifecycleRule
 	if attrs.Lifecycle.Rules != nil {
@@ -305,17 +311,11 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 			// Skip rules with the same name/condition prefix (our policy ID goes in condition)
 			if len(rule.Condition.MatchesPrefix) > 0 &&
 				rule.Condition.MatchesPrefix[0] == policy.Prefix &&
-				rule.Condition.AgeInDays == int64(policy.Retention.Hours()/24) {
+				rule.Condition.AgeInDays == days {
 				continue
 			}
 			rules = append(rules, *rule)
 		}
-	}
-
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
 	}
 
 	// Create new lifecycle rule based on action

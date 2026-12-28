@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -175,6 +177,54 @@ func TestGCS_AddPolicy_Archive(t *testing.T) {
 	}
 	if policies[0].Action != "archive" {
 		t.Fatalf("expected action 'archive', got %s", policies[0].Action)
+	}
+}
+
+// A policy added again with another action replaces its rule. GCS counts whole
+// days, so a shorter retention is one day in the rule and in the search for it.
+func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		retention time.Duration
+		days      int64
+	}{
+		{"60 seconds", 60 * time.Second, 1},
+		{"just below a day", 24*time.Hour - time.Second, 1},
+		{"one day", 24 * time.Hour, 1},
+		{"a day and a half", 36 * time.Hour, 1},
+		{"seven days", 7 * 24 * time.Hour, 7},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockBucket := &mockGCSBucket{objects: make(map[string][]byte)}
+			g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: tc.retention, Action: "delete"}
+			other := common.LifecyclePolicy{ID: "o", Prefix: "other/", Retention: tc.retention, Action: "delete"}
+			archive := policy
+			archive.Action = "archive"
+			for _, p := range []common.LifecyclePolicy{policy, other, archive} {
+				if err := g.AddPolicy(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			attrs, err := mockBucket.Attrs(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string][]string{}
+			for i := range attrs.Lifecycle.Rules {
+				rule := &attrs.Lifecycle.Rules[i]
+				if rule.Condition.AgeInDays != tc.days {
+					t.Errorf("rule for %v has age %d, want %d", rule.Condition.MatchesPrefix, rule.Condition.AgeInDays, tc.days)
+				}
+				prefix := rule.Condition.MatchesPrefix[0]
+				got[prefix] = append(got[prefix], rule.Action.Type)
+			}
+			want := map[string][]string{"logs/": {"SetStorageClass"}, "other/": {"Delete"}}
+			if !maps.EqualFunc(got, want, slices.Equal) {
+				t.Errorf("actions of the rules by prefix = %v, want %v", got, want)
+			}
+		})
 	}
 }
 
