@@ -42,6 +42,8 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
+	"github.com/jeremyhahn/go-objstore/pkg/memory"
+	"github.com/jeremyhahn/go-objstore/pkg/storagefs"
 )
 
 // openAPIGet is the part of a GET operation that these tests read.
@@ -242,6 +244,37 @@ func TestGuides_CompleteMultipartUploadError(t *testing.T) {
 		assert.NotContains(t, string(guide), "makes the whole object appear, or nothing", path)
 		assert.Contains(t, string(guide), "On `local`", path)
 	}
+}
+
+// TestGuides_FileInfoFollowsTheHandle shows that the FileInfo of an open file
+// changes with later calls on the handle, and that one from the filesystem does
+// not.
+func TestGuides_FileInfoFollowsTheHandle(t *testing.T) {
+	storage := memory.New()
+	require.NoError(t, storage.Put("a.txt", strings.NewReader("")))
+	files := storagefs.New(storage)
+	file, err := files.OpenFile("a.txt", os.O_RDWR, 0o600)
+	require.NoError(t, err)
+	info, err := file.Stat()
+	require.NoError(t, err)
+	_, err = file.Write([]byte("data"))
+	require.NoError(t, err)
+	assert.Zero(t, info.Size(), "Write changed the FileInfo")
+	require.NoError(t, file.Sync())
+	assert.EqualValues(t, 4, info.Size())
+	copied, err := files.Stat("a.txt")
+	require.NoError(t, err)
+	require.NoError(t, file.Truncate(2))
+	assert.EqualValues(t, 2, info.Size())
+	_, err = file.WriteAt([]byte("longer"), 0)
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+	assert.EqualValues(t, 6, info.Size())
+	assert.EqualValues(t, 4, copied.Size())
+
+	guide, err := os.ReadFile("../../../docs/storagefs/README.md")
+	require.NoError(t, err)
+	assert.Contains(t, string(guide), "Do not read the `FileInfo` while another goroutine uses the handle")
 }
 
 // tagEncrypter stands for an authenticated cipher: its ciphertext is longer

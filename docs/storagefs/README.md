@@ -566,6 +566,8 @@ if errors.Is(err, os.ErrExist) {
 
 A `StorageFS` and its files can be used from several goroutines when the storage backend allows it. A call that makes more than one storage request, such as `Close` or `Rename`, is not atomic. `Sync` and `Close` of a file opened for writing store the content first and the metadata second. When two handles flush the same path at the same time, the file can end with the content of one and the size, mode and time of the other. Flush one handle of a path at a time: start the next `Sync` or `Close` only after the one before it has returned. The last flush then sets both.
 
+The `FileInfo` that `Stat` of an open file returns is not a copy. The handle keeps it, and later calls on the same handle update it: `Sync` and `Close` of a file opened for writing set its size and time, and `Truncate` and `Stat` set its size. `Write` does not change it, but the next of these calls sets the size that `Write` led to. Do not read the `FileInfo` while another goroutine uses the handle. Read the values you need first, or call `Stat` on the `StorageFS`, which returns a new `FileInfo` each time.
+
 ## Complete Example
 
 See [examples/storagefs/main.go](../../examples/storagefs/main.go) for a program that shows some of the calls. It does not run to completion: it passes `basePath`, and the `local` backend reads `path`. Its `MkdirAll`, `Create` and `RemoveAll` calls also meet the [known problems](#known-problems).
