@@ -139,7 +139,7 @@ func (s *Server) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_G
 	defer func() { _ = reader.Close() }()
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, s.keyRef(req.Key)))
 	if err != nil {
 		return mapError(s.metadataError(ctx, req.Key, err))
 	}
@@ -287,13 +287,9 @@ func (s *Server) GetMetadata(ctx context.Context, req *objstorepb.GetMetadataReq
 	}
 
 	// Get metadata using facade
-	metadata, err := objstore.GetMetadata(ctx, s.keyRef(req.Key))
+	metadata, err := metaerr.NonNil(objstore.GetMetadata(ctx, s.keyRef(req.Key)))
 	if err != nil {
 		return nil, mapError(s.metadataError(ctx, req.Key, err))
-	}
-
-	if metadata == nil {
-		return nil, status.Error(codes.NotFound, "object not found")
 	}
 
 	return &objstorepb.MetadataResponse{

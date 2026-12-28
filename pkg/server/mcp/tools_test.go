@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/server/internal/metaerr"
 )
 
 // MockStorage implements common.Storage for testing
@@ -1111,5 +1112,33 @@ func TestDirectoryIsNotFound(t *testing.T) {
 	_, err := executor.executeGetMetadata(context.Background(), map[string]any{"key": "photos"})
 	if !errors.Is(err, common.ErrMetadataNotFound) {
 		t.Errorf("metadata of a directory: error %v, want %v", err, common.ErrMetadataNotFound)
+	}
+}
+
+// nilMetadata is a storage that answers every metadata read with nil and no
+// error.
+type nilMetadata struct {
+	common.Storage
+}
+
+func (nilMetadata) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, nil
+}
+
+// TestNilMetadataIsNotAbsent checks that nil metadata of a stored object is an
+// internal error, and that an object that is not stored is still absent.
+func TestNilMetadataIsNotAbsent(t *testing.T) {
+	executor := createTestToolExecutor(t, nilMetadata{storageWithoutMetadata(t)})
+
+	for key, want := range map[string]error{
+		"obj.bin": metaerr.ErrObjectMetadataMissing,
+		"absent":  common.ErrMetadataNotFound,
+	} {
+		t.Run(key, func(t *testing.T) {
+			_, err := executor.executeGetMetadata(context.Background(), map[string]any{"key": key})
+			if !errors.Is(err, want) {
+				t.Errorf("error %v, want %v", err, want)
+			}
+		})
 	}
 }

@@ -556,3 +556,34 @@ func TestDirectoryIsNotFound(t *testing.T) {
 		t.Errorf("GetMetadata: code %v (%v), want %v", got, metadataErr, codes.NotFound)
 	}
 }
+
+// nilMetadata is a storage that answers every metadata read with nil and no
+// error.
+type nilMetadata struct {
+	common.Storage
+}
+
+func (nilMetadata) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, nil
+}
+
+// TestNilMetadataIsNotAbsent checks that nil metadata of a stored object is an
+// internal error, and that an object that is not stored is still absent.
+func TestNilMetadataIsNotAbsent(t *testing.T) {
+	srv, err := newTestServer(t, nilMetadata{storageWithoutMetadata(t)})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	ctx := context.Background()
+
+	for key, want := range map[string]codes.Code{"obj.bin": codes.Internal, "absent": codes.NotFound} {
+		getErr := srv.Get(&objstorepb.GetRequest{Key: key}, &mockGetStream{ctx: ctx})
+		if got := status.Code(getErr); got != want {
+			t.Errorf("Get %s: code %v (%v), want %v", key, got, getErr, want)
+		}
+		_, metadataErr := srv.GetMetadata(ctx, &objstorepb.GetMetadataRequest{Key: key})
+		if got := status.Code(metadataErr); got != want {
+			t.Errorf("GetMetadata %s: code %v (%v), want %v", key, got, metadataErr, want)
+		}
+	}
+}

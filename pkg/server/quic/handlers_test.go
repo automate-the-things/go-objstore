@@ -2190,3 +2190,40 @@ func TestDirectoryIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+// nilMetadata is a storage that answers every metadata read with nil and no
+// error.
+type nilMetadata struct {
+	common.Storage
+}
+
+func (nilMetadata) GetMetadata(context.Context, string) (*common.Metadata, error) {
+	return nil, nil
+}
+
+// TestNilMetadataIsNotAbsent checks that nil metadata of a stored object is an
+// internal error, and that an object that is not stored is still absent.
+func TestNilMetadataIsNotAbsent(t *testing.T) {
+	storage := nilMetadata{storageWithoutMetadata(t)}
+	handler := gapHandlerWithStorage(t, storage)
+
+	for _, tt := range []struct {
+		method, path string
+		want         int
+	}{
+		{http.MethodGet, "/objects/obj.bin", http.StatusInternalServerError},
+		{http.MethodHead, "/objects/obj.bin", http.StatusInternalServerError},
+		{http.MethodGet, "/metadata/obj.bin", http.StatusInternalServerError},
+		{http.MethodGet, "/objects/absent", http.StatusNotFound},
+		{http.MethodHead, "/objects/absent", http.StatusNotFound},
+		{http.MethodGet, "/metadata/absent", http.StatusNotFound},
+	} {
+		t.Run(tt.method+tt.path, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(tt.method, tt.path, http.NoBody))
+			if rec.Code != tt.want {
+				t.Errorf("status %d, want %d", rec.Code, tt.want)
+			}
+		})
+	}
+}

@@ -59,3 +59,30 @@ func TestMetadataError(t *testing.T) {
 		})
 	}
 }
+
+// TestNonNil checks that only nil metadata without an error is changed, into
+// an error that says that the metadata is not found.
+func TestNonNil(t *testing.T) {
+	errRead := errors.New("read failed")
+	stored := &common.Metadata{Size: 4}
+
+	tests := []struct {
+		name     string
+		metadata *common.Metadata
+		err      error
+		wantErr  error
+	}{
+		{"metadata", stored, nil, nil},
+		{"nil metadata", nil, nil, common.ErrMetadataNotFound},
+		{"an error", nil, errRead, errRead},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := NonNil(tt.metadata, tt.err)
+			if got != tt.metadata || !errors.Is(err, tt.wantErr) {
+				t.Errorf("NonNil = %v, %v, want %v, %v", got, err, tt.metadata, tt.wantErr)
+			}
+		})
+	}
+}
