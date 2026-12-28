@@ -66,6 +66,34 @@ func TestPythonStubOutsideClass(t *testing.T) {
 
 // TestRubyMessageNames changes the constant that a caller of the generated Ruby
 // code makes a message with, and keeps the descriptor.
+// TestStubMapFields changes only the descriptor that an SDK ships. The guard of
+// the proto file does not see that.
+func TestStubMapFields(t *testing.T) {
+	const entry = `\x43ustomEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38`
+	for sdk, file := range map[string]string{
+		"python": "objstore/proto/objstore_pb2.py", "ruby": "lib/objstore/proto/objstore_pb.rb",
+	} {
+		t.Run(sdk+" map to list", func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, sdk, file, entry+`\x01`, entry+`\x00`), sdk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile(sdk), lines).Run("../..", false)
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, "proto.objstore.v1.Metadata.CustomEntry map-entry")
+		})
+		// Every field has a presence in proto2, and an enum takes no unknown
+		// value.
+		t.Run(sdk+" syntax", func(t *testing.T) {
+			t.Parallel()
+			_, err := SDKAPI(sdkWith(t, sdk, file, `b\x06proto3`, `b\x06proto2`), sdk)
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, `the syntax "proto2"`)
+		})
+	}
+}
+
 func TestRubyMessageNames(t *testing.T) {
 	const file = "lib/objstore/proto/objstore_pb.rb"
 	const lookup = ` = ::Google::Protobuf::DescriptorPool.generated_pool.lookup("objstore.v1.PutRequest").msgclass` + "\n"
@@ -100,7 +128,7 @@ func TestRubyMessageNames(t *testing.T) {
 func rubyMessages(t *testing.T, constants string) ([]string, error) {
 	t.Helper()
 	data, err := proto.Marshal(&descriptorpb.FileDescriptorProto{
-		Name: proto.String("a.proto"), Package: proto.String("a"),
+		Name: proto.String("a.proto"), Package: proto.String("a"), Syntax: proto.String("proto3"),
 		MessageType: []*descriptorpb.DescriptorProto{{
 			Name: proto.String("M"), NestedType: []*descriptorpb.DescriptorProto{{Name: proto.String("N")}},
 		}},
