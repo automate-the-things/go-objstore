@@ -25,7 +25,8 @@
 // uses, with one index entry for the chunk or several: an older snapshot can be
 // the only one that still restores. It removes nothing then, and marks the
 // missing packs. A listing is no proof that a pack is there, so the run asks the
-// store for a pack of each such chunk before it replaces or removes anything.
+// store for a pack of each such chunk before it replaces or removes anything. The last
+// check covers only the copies that the indexes name after the run.
 package prune
 
 import (
@@ -33,6 +34,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -136,19 +138,44 @@ type run struct {
 	// latest time any of them gives it, which can only delay its removal.
 	marks []seal.ID
 	since map[seal.ID]time.Time
-	// stored are the packs listed, and those that the run read although it took
-	// them as missing. asked holds what the store said of each pack that checkStored
-	// asked it for, or what a later read of the pack showed.
-	stored map[seal.ID]bool
-	asked  map[seal.ID]bool
+	// packs holds what the store has said of each pack so far. changed is set when an
+	// answer changes what the run takes a pack for.
+	packs   map[seal.ID]known
+	changed bool
 	// checked holds the packs read, by check.
 	checked map[seal.ID]checked
-	// indexes are the index objects read and their entries, without those
-	// the run drops.
+	// indexes are the index objects read and entries every entry in them. byPack
+	// holds the same entries by pack.
 	indexes []seal.ID
 	entries []repo.Entry
-	// byPack holds every index entry read, by pack.
-	byPack map[seal.ID][]repo.Entry
+	byPack  map[seal.ID][]repo.Entry
+	// live are the chunks that the kept snapshots use, and livePacks the packs that
+	// hold a copy of one. removed are the packs that the run removes.
+	live, livePacks, removed map[seal.ID]bool
+}
+
+// known is what the store has said of a pack.
+type known struct {
+	// listed is set when the listing named the pack.
+	listed bool
+	// asked is set when the run asked the store whether it holds the pack.
+	asked bool
+	// denied is set when the latest answer, to that question or to a read, is that
+	// the store does not hold the pack.
+	denied bool
+	// back is set when the run read the pack after it had taken it as missing.
+	back bool
+}
+
+// stored reports whether the listing named the pack or a read found it.
+func (k known) stored() bool {
+	return k.listed || k.back
+}
+
+// missing reports whether the listing left out the pack and no read found it, or the
+// store answered that it does not hold it.
+func (k known) missing() bool {
+	return k.denied || !k.stored()
 }
 
 // Run forgets the snapshots pol does not keep and removes what only they
@@ -178,11 +205,13 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 	}
 	ru := &run{
 		p: p, ctx: ctx, opts: opts, now: opts.Now,
-		since:   map[seal.ID]time.Time{},
-		stored:  map[seal.ID]bool{},
-		asked:   map[seal.ID]bool{},
-		checked: map[seal.ID]checked{},
-		byPack:  map[seal.ID][]repo.Entry{},
+		since:     map[seal.ID]time.Time{},
+		packs:     map[seal.ID]known{},
+		checked:   map[seal.ID]checked{},
+		byPack:    map[seal.ID][]repo.Entry{},
+		live:      map[seal.ID]bool{},
+		livePacks: map[seal.ID]bool{},
+		removed:   map[seal.ID]bool{},
 	}
 	if ru.now == nil {
 		ru.now = time.Now
@@ -217,7 +246,7 @@ func (ru *run) run(pol Policy) error {
 		return fromRepo("list packs", err)
 	}
 	for _, id := range packIDs {
-		ru.stored[id] = true
+		ru.packs[id] = known{listed: true}
 	}
 
 	snaps := make([]dated, 0, len(snapIDs))
@@ -245,7 +274,6 @@ func (ru *run) run(pol Policy) error {
 			kept[id] = true
 		}
 	}
-	live := make(map[seal.ID]bool)
 	for _, id := range snapIDs {
 		if !kept[id] {
 			ru.rep.Forgotten = append(ru.rep.Forgotten, id)
@@ -255,7 +283,7 @@ func (ru *run) run(pol Policy) error {
 		nodes := manifests[id].Nodes
 		for i := range nodes {
 			for _, c := range nodes[i].Chunks {
-				live[c] = true
+				ru.live[c] = true
 			}
 		}
 	}
@@ -268,84 +296,37 @@ func (ru *run) run(pol Policy) error {
 		ru.entries = append(ru.entries, entries...)
 	}
 	// Every pack that holds a copy of a live chunk is live.
-	livePacks := make(map[seal.ID]bool)
 	indexed := make(map[seal.ID]bool)
 	for _, e := range ru.entries {
 		ru.byPack[e.Pack] = append(ru.byPack[e.Pack], e)
-		if live[e.Chunk] {
-			livePacks[e.Pack] = true
+		if ru.live[e.Chunk] {
+			ru.livePacks[e.Pack] = true
 			indexed[e.Chunk] = true
 		}
 	}
-	for c := range live {
+	for c := range ru.live {
 		if !indexed[c] {
 			return newError("check index", "", ErrUnindexed, nil)
 		}
 	}
-
-	lost, err := ru.checkStored(live)
-	if err != nil {
-		return err
-	}
-	marked := make(map[seal.ID]bool)
-	removed := make(map[seal.ID]bool)
 	for _, id := range packIDs {
-		if livePacks[id] {
-			continue
-		}
-		marked[id] = true
-		if ru.expired(id) {
-			removed[id] = true
+		if !ru.livePacks[id] && ru.expired(id) {
+			ru.removed[id] = true
 			ru.rep.Removed = append(ru.rep.Removed, id)
 		}
 	}
 
-	// A missing pack is marked also when a kept snapshot uses it, because a
-	// backup that needs it would fail. Its entries stay for the grace period:
-	// the pack can be one that a running backup has just written and the
-	// listing does not show yet.
-	reported := make(map[seal.ID]bool)
-	for _, e := range ru.entries {
-		if ru.missing(e.Pack) && !reported[e.Pack] {
-			reported[e.Pack], marked[e.Pack] = true, true
-			ru.rep.Missing = append(ru.rep.Missing, e.Pack)
-		}
-	}
-	ru.sortMissing()
-	if len(lost) > 0 {
-		return ru.noGoodCopy(lost)
-	}
-	gone := func(e repo.Entry) bool {
-		return ru.missing(e.Pack) && !live[e.Chunk] && ru.expired(e.Pack)
-	}
-	ru.drop(gone)
-
 	// Every pack is read before the first write, so what the reads show can
 	// still stop the run.
-	indexes, named, err := ru.plan(live, marked, removed)
+	pl, err := ru.settle()
 	if err != nil {
-		return ru.stopped(err)
+		return err
 	}
-	if !ru.opts.DryRun {
-		if err := ru.keepMarks(named, marked); err != nil {
-			return ru.stopped(err)
-		}
-		// A failed check says nothing about the packs, so the run writes no mark for
-		// it. When no good copy is left, recheck has marked the missing packs.
-		if err := ru.recheck(live, livePacks, marked, named); err != nil {
-			return err
-		}
-		// The reads can show that more packs are missing than the plan knew. An entry
-		// that goes now is in a pack that also has a chunk of a kept snapshot, with a
-		// copy elsewhere. That takes two indexes, so plan has returned the new ones.
-		if ru.drop(gone) {
-			for i := range indexes {
-				indexes[i] = slices.DeleteFunc(indexes[i], gone)
-			}
-		}
-	}
-	ru.account(live, livePacks, removed)
-	if err := ru.reindex(indexes); err != nil {
+	marked := ru.toMark(pl)
+	ru.rep.Missing = ru.missingPacks()
+	ru.rep.Dropped = pl.dropped
+	ru.account(pl.entries, marked)
+	if err := ru.reindex(pl.indexes); err != nil {
 		return ru.stopped(err)
 	}
 	if ru.opts.DryRun {
@@ -391,84 +372,88 @@ func (ru *run) readMarks() error {
 	return nil
 }
 
-// checkStored asks the store for every pack that an index names and the listing
+// settle returns the plan of the run. It builds the plan from what the store has said
+// of the packs, and reads the packs that the plan needs. When a read or an answer
+// changes what the run takes a pack for, settle builds the plan again, so the drops,
+// the marks and the new indexes all follow the last answer about each pack. The store
+// is asked for a pack once and a pack is read once, so this ends.
+//
+// The last step checks the entries that the indexes have after the run, not those
+// that the plan leaves out: settle fails when a chunk of a kept snapshot has no copy
+// among them.
+func (ru *run) settle() (*plan, error) {
+	for {
+		// A failed check says nothing about the packs, so the run writes no mark for
+		// it.
+		lost, err := ru.checkStored(ru.entries)
+		if err != nil {
+			return nil, err
+		}
+		if len(lost) > 0 {
+			return nil, ru.noGoodCopy(lost)
+		}
+		ru.changed = false
+		pl, lost, err := ru.plan()
+		if err != nil {
+			return nil, ru.stopped(err)
+		}
+		if !ru.changed && len(lost) == 0 {
+			if lost, err = ru.checkStored(pl.published()); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case ru.changed:
+			continue
+		case len(lost) > 0:
+			return nil, ru.noGoodCopy(lost)
+		default:
+			return pl, nil
+		}
+	}
+}
+
+// learn keeps k as what the store has said of the pack id.
+func (ru *run) learn(id seal.ID, k known) {
+	old := ru.packs[id]
+	ru.changed = ru.changed || k.denied != old.denied || k.missing() != old.missing()
+	ru.packs[id] = k
+}
+
+// checkStored asks the store for every pack that entries name and the listing
 // shows, because a listing can name a pack that is gone. A listing can also leave
-// out a pack that is there: such a pack is asked for only when no other pack of a
-// chunk in live is stored. checkStored returns one entry for each pack of the
-// chunks in live of which the store holds no pack. A copy that did not open when
-// the run read its pack counts as not held. checkStored asks for a pack once and
-// opens none, so a dry run makes the same check.
-func (ru *run) checkStored(live map[seal.ID]bool) (lost []repo.Entry, err error) {
+// out a pack that is there: such a pack is asked for only when a read found it or no
+// other pack of a chunk in use is stored. checkStored returns one entry for each pack
+// of the chunks in use of which the store holds no pack in entries. A copy that did
+// not open when the run read its pack counts as not held. checkStored asks for a pack
+// once and opens none, so a dry run makes the same check.
+func (ru *run) checkStored(entries []repo.Entry) (lost []repo.Entry, err error) {
 	held := make(map[seal.ID]bool)
-	for _, listed := range []bool{true, false} {
-		for _, e := range ru.entries {
-			if ru.stored[e.Pack] != listed || (!listed && (!live[e.Chunk] || held[e.Chunk])) {
+	for _, stored := range []bool{true, false} {
+		for _, e := range entries {
+			k := ru.packs[e.Pack]
+			if k.stored() != stored || (!stored && (!ru.live[e.Chunk] || held[e.Chunk])) {
 				continue
 			}
-			ok, asked := ru.asked[e.Pack]
-			if !asked {
-				if ok, err = ru.p.st.Exists(ru.ctx, ru.p.r.Layout().Name(repo.KindPack, e.Pack)); err != nil {
+			if !k.asked {
+				ok, err := ru.p.st.Exists(ru.ctx, ru.p.r.Layout().Name(repo.KindPack, e.Pack))
+				if err != nil {
 					return nil, fromRepo("check pack", err)
 				}
-				ru.asked[e.Pack] = ok
+				k.asked, k.denied = true, !ok
+				ru.learn(e.Pack, k)
 			}
-			held[e.Chunk] = held[e.Chunk] || (ok && !ru.unreadable(e))
+			held[e.Chunk] = held[e.Chunk] || (!k.denied && !ru.unreadable(e))
 		}
 	}
 	seen := make(map[seal.ID]bool)
-	for _, e := range ru.entries {
-		if live[e.Chunk] && !held[e.Chunk] && !seen[e.Pack] {
+	for _, e := range entries {
+		if ru.live[e.Chunk] && !held[e.Chunk] && !seen[e.Pack] {
 			seen[e.Pack] = true
 			lost = append(lost, e)
 		}
 	}
 	return lost, nil
-}
-
-// recheck applies what the reads of the run showed. A pack that the store said it
-// holds can be gone when the run reads it, and then every chunk in it is gone, not
-// only the one the run read it for. recheck takes each such pack as missing and
-// marks it. A pack that the listing left out, or that the store said it does not
-// hold, can be there when the run reads it. Such a pack is not missing. It keeps its
-// mark when no kept snapshot uses it, so it is not in livePacks, or when a chunk in
-// it does not open or an entry in named is not in its trailer. A pack can also be
-// there with a chunk that does not open. recheck fails when a chunk in live has no
-// copy left after that.
-func (ru *run) recheck(live, livePacks, marked map[seal.ID]bool, named map[seal.ID][]repo.Entry) error {
-	var back []seal.ID
-	for id, k := range ru.checked {
-		switch missing := ru.missing(id); {
-		case k.absent:
-			if !missing {
-				ru.rep.Missing = append(ru.rep.Missing, id)
-				marked[id] = true
-			}
-			ru.asked[id] = false
-		case missing:
-			back = append(back, id)
-			ru.stored[id] = true
-			// The read is later than the answer that the store does not hold the pack.
-			// checkStored still asks for a pack that it has not asked for.
-			if _, asked := ru.asked[id]; asked {
-				ru.asked[id] = true
-			}
-		}
-	}
-	lost, err := ru.checkStored(live)
-	if err != nil {
-		return err
-	}
-	if len(lost) > 0 {
-		return ru.noGoodCopy(lost)
-	}
-	for _, id := range back {
-		if !ru.missing(id) && livePacks[id] && ru.checked[id].usable(named[id]) {
-			delete(marked, id)
-		}
-	}
-	ru.rep.Missing = slices.DeleteFunc(ru.rep.Missing, func(id seal.ID) bool { return !ru.missing(id) })
-	ru.sortMissing()
-	return nil
 }
 
 // unreadable reports whether the run read the pack of e, an index entry, and the
@@ -493,15 +478,47 @@ func (ru *run) noGoodCopy(entries []repo.Entry) error {
 	return err
 }
 
-func (ru *run) sortMissing() {
-	slices.SortFunc(ru.rep.Missing, func(a, b seal.ID) int { return bytes.Compare(a[:], b[:]) })
+// missingPacks returns the packs that an index names and that are missing, in the
+// order of their IDs.
+func (ru *run) missingPacks() []seal.ID {
+	var ids []seal.ID
+	for id := range ru.byPack {
+		if ru.packs[id].missing() {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, func(a, b seal.ID) int { return bytes.Compare(a[:], b[:]) })
+	return ids
 }
 
-// missing reports whether the listing left out the pack id or the store answered
-// that it does not hold it.
-func (ru *run) missing(id seal.ID) bool {
-	ok, asked := ru.asked[id]
-	return !ru.stored[id] || (asked && !ok)
+// toMark returns the packs that the mark of the run names. These are the packs that
+// no kept snapshot uses and the missing ones. A missing pack is marked also when a
+// kept snapshot uses it, because a backup that needs it would fail. Its entries stay
+// for the grace period: the pack can be one that a running backup has just written
+// and the listing does not show yet.
+//
+// A pack in use that an earlier mark names keeps its mark, and one that was missing
+// before a read found it gets one, unless the pack is sound and lists every entry as
+// the index does. Without a mark a damaged pack would stop the next backup that needs
+// a chunk in it, and so would one that came back in another layout: the compressed
+// and the uncompressed form of a pack have the same ID.
+func (ru *run) toMark(pl *plan) map[seal.ID]bool {
+	marked := make(map[seal.ID]bool)
+	for id, k := range ru.packs {
+		_, earlier := ru.since[id]
+		named := pl.named[id]
+		c, read := ru.checked[id]
+		switch {
+		case !ru.livePacks[id], k.missing():
+			marked[id] = true
+		case (k.back || earlier && len(named) > 0) && read && !c.usable(named):
+			marked[id] = true
+		}
+	}
+	for _, id := range ru.missingPacks() {
+		marked[id] = true
+	}
+	return marked
 }
 
 // expired reports whether an earlier mark has named the pack id for the grace period.
@@ -512,11 +529,11 @@ func (ru *run) expired(id seal.ID) bool {
 
 // account counts the packs that the run marks and keeps because no kept snapshot
 // uses them, and adds the bytes the run removes and the bytes kept packs hold for
-// no kept snapshot. A missing pack is not counted and holds no bytes, so account
-// runs after recheck, which can find more of them.
-func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
-	for id := range ru.stored {
-		if !livePacks[id] && !removed[id] && !ru.missing(id) {
+// no kept snapshot. entries are those that the run does not drop. A missing pack is
+// not counted and holds no bytes.
+func (ru *run) account(entries []repo.Entry, marked map[seal.ID]bool) {
+	for id := range marked {
+		if !ru.livePacks[id] && !ru.removed[id] && !ru.packs[id].missing() {
 			ru.rep.Marked++
 		}
 	}
@@ -524,17 +541,17 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 	seen := make(map[key]bool)
 	partial := make(map[seal.ID]bool)
 	named := make(map[seal.ID]bool)
-	for _, e := range ru.entries {
+	for _, e := range entries {
 		k := key{e.Pack, e.Chunk}
-		if ru.missing(e.Pack) || seen[k] {
+		if ru.packs[e.Pack].missing() || seen[k] {
 			continue
 		}
 		seen[k] = true
 		named[e.Pack] = true
 		switch {
-		case removed[e.Pack]:
+		case ru.removed[e.Pack]:
 			ru.rep.RemovedBytes += int64(e.Length)
-		case livePacks[e.Pack] && !live[e.Chunk]:
+		case ru.livePacks[e.Pack] && !ru.live[e.Chunk]:
 			partial[e.Pack] = true
 			ru.rep.UnusedBytes += int64(e.Length)
 		}
@@ -554,41 +571,65 @@ func (ru *run) account(live, livePacks, removed map[seal.ID]bool) {
 	}
 }
 
-// plan returns the entries of each index to write: one index of the entries in
-// packs that stay, when packs go, entries were dropped or more than one index was
-// read, and none otherwise. An index has one entry for a chunk, so the other copies
-// that choose returns go in further indexes. named holds the entries that the
-// indexes have from then on, by pack.
-func (ru *run) plan(live, marked, removed map[seal.ID]bool) (indexes [][]repo.Entry, named map[seal.ID][]repo.Entry, err error) {
-	named = make(map[seal.ID][]repo.Entry)
-	if len(removed) == 0 && ru.rep.Dropped == 0 && len(ru.indexes) < 2 {
-		for _, e := range ru.entries {
-			named[e.Pack] = append(named[e.Pack], e)
-		}
-		return nil, named, nil
-	}
-	best, others, err := ru.choose(live, marked, removed)
-	if err != nil {
-		return nil, nil, err
-	}
-	for _, chosen := range append([]map[seal.ID]repo.Entry{best}, others...) {
-		entries := make([]repo.Entry, 0, len(chosen))
-		for _, e := range chosen {
-			entries = append(entries, e)
-			named[e.Pack] = append(named[e.Pack], e)
-		}
-		indexes = append(indexes, entries)
-	}
-	return indexes, named, nil
+// plan is what a run does with the index entries, as far as the run knows the packs.
+type plan struct {
+	// entries are the entries read without those that the run drops, and dropped
+	// counts these.
+	entries []repo.Entry
+	dropped int
+	// indexes holds the entries of each index to write. It is nil when the run
+	// keeps the index it read.
+	indexes [][]repo.Entry
+	// named holds the entries that the indexes have after the run, by pack.
+	named map[seal.ID][]repo.Entry
 }
 
-// drop takes the entries that gone matches off the entries of the run and counts
-// them as dropped. It reports whether there were any.
-func (ru *run) drop(gone func(repo.Entry) bool) bool {
-	read := len(ru.entries)
-	ru.entries = slices.DeleteFunc(ru.entries, gone)
-	ru.rep.Dropped += read - len(ru.entries)
-	return len(ru.entries) < read
+// published returns the entries that the indexes have after the run.
+func (pl *plan) published() []repo.Entry {
+	if pl.indexes == nil {
+		return pl.entries
+	}
+	return slices.Concat(pl.indexes...)
+}
+
+// plan builds the plan from what the run knows of the packs, and reads the packs it
+// needs to know more of. The run writes one index of the entries in packs that stay,
+// when packs go, entries are dropped or more than one index was read, and none
+// otherwise. An index has one entry for a chunk, so the other copies that choose
+// returns go in further indexes. lost is what confirm returns. A dry run reads no
+// pack.
+func (ru *run) plan() (pl *plan, lost []repo.Entry, err error) {
+	pl = &plan{named: make(map[seal.ID][]repo.Entry)}
+	pl.entries = slices.DeleteFunc(slices.Clone(ru.entries), func(e repo.Entry) bool {
+		return ru.packs[e.Pack].missing() && !ru.live[e.Chunk] && ru.expired(e.Pack)
+	})
+	pl.dropped = len(ru.entries) - len(pl.entries)
+	if len(ru.removed) > 0 || pl.dropped > 0 || len(ru.indexes) > 1 {
+		best, others, bad, err := ru.choose(pl.entries)
+		if err != nil {
+			return nil, nil, err
+		}
+		lost = bad
+		for _, chosen := range append([]map[seal.ID]repo.Entry{best}, others...) {
+			pl.indexes = append(pl.indexes, slices.Collect(maps.Values(chosen)))
+		}
+	}
+	for _, e := range pl.published() {
+		pl.named[e.Pack] = append(pl.named[e.Pack], e)
+	}
+	if ru.opts.DryRun {
+		return pl, lost, nil
+	}
+	// toMark has to know whether these packs are sound.
+	for id := range pl.named {
+		if _, ok := ru.since[id]; !ok || !ru.livePacks[id] || ru.packs[id].missing() {
+			continue
+		}
+		if _, err := ru.check(id); err != nil {
+			return nil, nil, err
+		}
+	}
+	return pl, lost, nil
 }
 
 // reindex writes the indexes that plan returned and names those they supersede. A
@@ -619,22 +660,26 @@ func (ru *run) reindex(indexes [][]repo.Entry) error {
 	return nil
 }
 
-// choose returns one entry for each chunk in the packs that stay. A stored pack
-// wins over a missing one, then one that no earlier mark names over one that a
+// choose returns one of entries for each chunk in the packs that stay. A pack that
+// the store holds wins over one that it said it does not hold, a stored pack over one
+// that the listing left out, then one that no earlier mark names over one that a
 // mark names, as in LoadIndex, and then one in use over one this run marks. The
 // packs of the other copies can go in a later run, so confirm checks the pack of
-// the copy that stays, and others holds the copies that have to stay beside it. A
-// dry run opens nothing.
-func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]repo.Entry, others []map[seal.ID]repo.Entry, err error) {
+// the copy that stays, others holds the copies that have to stay beside it, and lost
+// is what confirm returns. A dry run opens nothing.
+func (ru *run) choose(entries []repo.Entry) (best map[seal.ID]repo.Entry, others []map[seal.ID]repo.Entry, lost []repo.Entry, err error) {
 	rank := func(pack seal.ID) int {
 		n := 0
-		if !ru.stored[pack] {
+		if ru.packs[pack].denied {
+			n += 8
+		}
+		if !ru.packs[pack].stored() {
 			n += 4
 		}
 		if _, ok := ru.since[pack]; ok {
 			n += 2
 		}
-		if marked[pack] {
+		if !ru.livePacks[pack] {
 			n++
 		}
 		return n
@@ -642,8 +687,8 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]
 	best = make(map[seal.ID]repo.Entry)
 	// copies holds every entry of the chunks that have more than one.
 	copies := make(map[seal.ID][]repo.Entry)
-	for _, e := range ru.entries {
-		if removed[e.Pack] {
+	for _, e := range entries {
+		if ru.removed[e.Pack] {
 			continue
 		}
 		cur, dup := best[e.Chunk]
@@ -664,10 +709,10 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]
 		best[c] = of[0]
 	}
 	if ru.opts.DryRun {
-		return best, nil, nil
+		return best, nil, nil, nil
 	}
-	others, err = ru.confirm(live, best, copies)
-	return best, others, err
+	others, lost, err = ru.confirm(best, copies)
+	return best, others, lost, err
 }
 
 // confirm sets best to the first copy of each chunk that opens in a sound pack
@@ -676,13 +721,11 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]
 // sound pack. When no copy is in a sound pack, best is the first that opens. A
 // pack is read only when the copies before it are not good, and once.
 //
-// When no copy of a live chunk opens, confirm fails: the new index would name
-// one copy, and a later run would remove the packs of the others, although a
-// failed read can hide a good one. The same holds for a chunk that no snapshot
-// needs yet, when a pack that the store listed was not found: a running backup
-// can refer to that copy until the pack has been marked for the grace period. The
-// missing packs get their mark first, so that the next backup stores their chunks
-// again.
+// When no copy of a live chunk opens, confirm returns its copies in lost, and the run
+// stops: the new index would name one copy, and a later run would remove the packs of
+// the others, although a failed read can hide a good one. The same holds for a chunk
+// that no snapshot needs yet, when a stored pack was not found: a running backup can
+// refer to that copy until the pack has been marked for the grace period.
 //
 // A pack that was not found can be one that a running backup has just written, and
 // its copy can be the only good one, also of a chunk that a kept snapshot uses.
@@ -690,19 +733,19 @@ func (ru *run) choose(live, marked, removed map[seal.ID]bool) (best map[seal.ID]
 // best does not name, each map with one for a chunk, so that none is lost before
 // the pack can be read. The entries of a missing pack are here until it has been
 // marked for the grace period and no kept snapshot uses the chunk.
-func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copies map[seal.ID][]repo.Entry) ([]map[seal.ID]repo.Entry, error) {
-	var others []map[seal.ID]repo.Entry
+func (ru *run) confirm(best map[seal.ID]repo.Entry, copies map[seal.ID][]repo.Entry) (others []map[seal.ID]repo.Entry, lost []repo.Entry, err error) {
 	for c, of := range copies {
-		found, whole, unsure, absent := false, false, live[c], false
+		found, whole, unsure, absent := false, false, ru.live[c], false
 		for _, e := range of {
 			k, err := ru.check(e.Pack)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			unsure = unsure || (k.absent && ru.stored[e.Pack] && !ru.expired(e.Pack))
-			absent = absent || k.absent
-			whole = k.sound && k.listed[e]
-			if !k.opened[e] || (found && !whole) {
+			pack := ru.packs[e.Pack]
+			unsure = unsure || (pack.denied && pack.stored() && !ru.expired(e.Pack))
+			absent = absent || pack.denied
+			whole = !pack.denied && k.sound && k.listed[e]
+			if pack.denied || !k.opened[e] || (found && !whole) {
 				continue
 			}
 			best[c], found = e, true
@@ -711,7 +754,8 @@ func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copie
 			}
 		}
 		if !found && unsure {
-			return nil, ru.noGoodCopy(of)
+			lost = append(lost, of...)
+			continue
 		}
 		if whole || !absent {
 			continue
@@ -724,7 +768,7 @@ func (ru *run) confirm(live map[seal.ID]bool, best map[seal.ID]repo.Entry, copie
 			others[i][c] = e
 		}
 	}
-	return others, nil
+	return others, lost, nil
 }
 
 // packNames returns the object names of the packs that entries are in.
@@ -742,8 +786,6 @@ func (ru *run) packNames(entries []repo.Entry) string {
 type checked struct {
 	// sound is set when the pack is stored and every chunk in it opens.
 	sound bool
-	// absent is set when the store answered that it does not hold the pack.
-	absent bool
 	// listed holds the entries of the trailer, true for those that open.
 	listed map[repo.Entry]bool
 	// opened holds the entries that the indexes have for the pack, true for those
@@ -768,7 +810,7 @@ func (ru *run) check(id seal.ID) (checked, error) {
 	if err != nil {
 		return checked{}, err
 	}
-	k := checked{absent: absent, opened: make(map[repo.Entry]bool)}
+	k := checked{opened: make(map[repo.Entry]bool)}
 	if p != nil {
 		k.sound = true
 		k.listed = make(map[repo.Entry]bool, len(p.Entries))
@@ -792,6 +834,11 @@ func (ru *run) check(id seal.ID) (checked, error) {
 		}
 	}
 	ru.checked[id] = k
+	// The read is later than every other answer about the pack.
+	said := ru.packs[id]
+	said.back = said.back || (!absent && said.missing())
+	said.denied = absent
+	ru.learn(id, said)
 	return k, nil
 }
 
@@ -824,27 +871,6 @@ func (ru *run) opens(p *repo.Pack, e repo.Entry) (bool, error) {
 	default:
 		return false, fromRepo(op, err)
 	}
-}
-
-// keepMarks adds to marked the packs in use that a mark names and the index
-// still does, unless they are sound and list every entry as the index does.
-// Without its mark a damaged pack would stop the next backup that needs a chunk
-// in it, and so would one that came back in another layout: the compressed and
-// the uncompressed form of a pack have the same ID.
-func (ru *run) keepMarks(named map[seal.ID][]repo.Entry, marked map[seal.ID]bool) error {
-	for id, entries := range named {
-		if _, ok := ru.since[id]; !ok || marked[id] {
-			continue
-		}
-		k, err := ru.check(id)
-		if err != nil {
-			return err
-		}
-		if !k.usable(entries) {
-			marked[id] = true
-		}
-	}
-	return nil
 }
 
 // writeMark records the packs marked, each with the time it was first marked.
@@ -884,7 +910,7 @@ func (ru *run) stopped(err error) error {
 }
 
 // markMissing marks the missing packs that the store does not return, for a run
-// that stops before it writes its mark: those reported as missing, and every other
+// that stops before it writes its mark: those that it takes as missing, and every other
 // pack that a read of the run did not find, also when no kept snapshot uses it. A
 // pack that cannot be read keeps no other from its mark, and its error is returned
 // after that, with the error of the mark if that fails too. Without a mark the next
@@ -894,7 +920,7 @@ func (ru *run) stopped(err error) error {
 // just written stays in use. A pack that an earlier mark names keeps that one.
 func (ru *run) markMissing() error {
 	var readErr error
-	for _, id := range ru.rep.Missing {
+	for _, id := range ru.missingPacks() {
 		if _, ok := ru.since[id]; ok {
 			continue
 		}
@@ -903,8 +929,8 @@ func (ru *run) markMissing() error {
 		}
 	}
 	missing := make(map[seal.ID]bool)
-	for id, k := range ru.checked {
-		if _, ok := ru.since[id]; k.absent && !ok {
+	for id := range ru.checked {
+		if _, ok := ru.since[id]; ru.packs[id].denied && !ok {
 			missing[id] = true
 		}
 	}

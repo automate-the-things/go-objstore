@@ -594,3 +594,189 @@ func TestGoodCopyMarkedDuringBackup(t *testing.T) {
 	fx.pruneAll(t, func() { fx.restored(t, id, a) })
 	fx.verify(t, false)
 }
+
+// answers is what the store says of a pack during a run: in the listing, to a
+// question before the read, to the read, and to a question after the read.
+type answers struct {
+	listed, before, read, after bool
+}
+
+// follow has the store hold the pack name, whose bytes are data, as says tells. The
+// run asks for a pack once, so one that it asked for before the read stays as read. The
+// function it returns settles the pack and reports whether the store holds it, and
+// whether the run read it.
+func (fx *fixture) follow(name string, data []byte, says answers) (settle func() (held, read bool)) {
+	hold := func(held bool) {
+		if held {
+			fx.mem.Replace(name, data)
+		} else {
+			fx.mem.Delete(name)
+		}
+	}
+	asked, read, last := false, false, says.before
+	fx.st.hide = map[string]bool{name: !says.listed}
+	if says.listed {
+		fx.st.stale = append(fx.st.stale, name)
+	}
+	hold(last)
+	fx.st.fail = func(op, object string) error {
+		switch {
+		case op == "get" && object == name:
+			hold(says.read)
+			read, last = true, says.after
+			if asked {
+				last = says.read
+			}
+		case op == "exists" && object == name:
+			asked = true
+			hold(last)
+		case op == "put":
+			hold(last)
+		}
+		return nil
+	}
+	return func() (bool, bool) {
+		hold(last)
+		return last, read
+	}
+}
+
+// TestOrdersOfAnswers prunes with every order of answers about one pack of a chunk
+// that the kept snapshot uses, and each state of the pack that holds the other copy.
+// The first pack also holds a chunk that nothing uses. A run stops only when the store
+// holds no good copy, and removes nothing then. Otherwise the kept snapshot restores
+// after the run and after the later ones, and the drops, the missing packs and the
+// unused bytes are those of the last answer about the pack.
+func TestOrdersOfAnswers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	small := content(5, 2<<10)
+	a, older := map[string][]byte{"a": small}, map[string][]byte{"c": fileC}
+	fx := newFixture(t)
+	old := fx.backupOf(t, "h1", "h1", t0, older)
+	var packs, others []seal.ID
+	fx.hook.on = "/packs/"
+	fx.hook.before = func() {
+		_, others = fx.stopped(t, "h3", map[string][]byte{"a": small, "d": content(7, 1<<10)})
+	}
+	_, packs = fx.stopped(t, "h2", map[string][]byte{"a": small, "b": content(6, 1<<10)})
+	kept := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), a)
+	if len(packs) != 1 || len(others) != 1 || packs[0] == others[0] {
+		t.Fatalf("packs %v and %v, want one each", packs, others)
+	}
+	pack, other := packs[0], others[0]
+	packName := fx.r.Layout().Name(repo.KindPack, pack)
+	live := fx.chunksOf(t, kept)
+	// unused returns how many entries the indexes have for the chunks of pack id that
+	// nothing uses, and the bytes of these.
+	unused := func(t *testing.T, id seal.ID) (n int, size int64) {
+		t.Helper()
+		for _, e := range fx.indexed(t, id) {
+			if !live[e.Chunk] {
+				n++
+				size += int64(e.Length)
+			}
+		}
+		return n, size
+	}
+	packUnused, packBytes := unused(t, pack)
+	_, otherBytes := unused(t, other)
+	if packUnused == 0 || otherBytes == 0 {
+		t.Fatal("a pack has no unused chunk")
+	}
+	start := contents(fx.mem)
+
+	const sound, beside, damaged, gone = "sound", "beside a damaged chunk", "damaged", "gone"
+	for name, says := range map[string]answers{
+		"listed, held, read":               {listed: true, before: true, read: true, after: true},
+		"listed, held, gone when read":     {listed: true, before: true},
+		"listed, not held, read":           {listed: true, read: true, after: true},
+		"listed, not held, not read":       {listed: true},
+		"not listed, held, read":           {before: true, read: true, after: true},
+		"not listed, held, gone when read": {before: true},
+		"not listed, read, then not held":  {before: true, read: true},
+		"not listed, not held, read":       {read: true, after: true},
+		"not listed, not held, not read":   {},
+	} {
+		for _, state := range []string{sound, beside, damaged, gone} {
+			for _, marked := range []bool{false, true} {
+				label := name + "/other copy " + state
+				if marked {
+					label += ", marked past grace"
+				}
+				t.Run(label, func(t *testing.T) {
+					fx.st.fail, fx.st.hide, fx.st.stale = nil, nil, nil
+					for object := range contents(fx.mem) {
+						fx.mem.Delete(object)
+					}
+					for object, data := range start {
+						fx.mem.Replace(object, []byte(data))
+					}
+					switch state {
+					case beside:
+						fx.damageLast(t, other, live)
+					case damaged:
+						fx.damage(t, others)
+					case gone:
+						fx.loseListed(t, map[seal.ID]bool{other: true})
+					}
+					if marked {
+						fx.markPacks(t, t0, packs)
+					}
+					before := contents(fx.mem)
+					delete(before, packName)
+					settle := fx.follow(packName, []byte(start[packName]), says)
+
+					rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return sweep }})
+					held, read := settle()
+					fx.st.fail, fx.st.hide, fx.st.stale = nil, nil, nil
+					// The run stops without a read when the store says that it holds neither pack.
+					if (state == gone && !says.before) || (!held && (state == gone || state == damaged)) {
+						assertPruneError(t, err, ErrNoGoodCopy)
+						fx.mem.Delete(packName)
+						fx.onlyMarksAdded(t, before)
+						fx.restored(t, old, older)
+						fx.mem.Replace(packName, []byte(start[packName]))
+						fx.restored(t, kept, a)
+						return
+					}
+					if err != nil {
+						t.Fatalf("Run: %v", err)
+					}
+					fx.restored(t, kept, a)
+
+					var missing []seal.ID
+					var partial, dropped int
+					var bytesUnused int64
+					if state == gone {
+						missing = append(missing, other)
+					} else {
+						partial, bytesUnused = 1, otherBytes
+					}
+					if !held || (!says.listed && !read) {
+						missing = append(missing, pack)
+						if marked {
+							dropped = packUnused
+						}
+					} else {
+						partial, bytesUnused = partial+1, bytesUnused+packBytes
+					}
+					slices.SortFunc(missing, func(a, b seal.ID) int { return bytes.Compare(a[:], b[:]) })
+					if !slices.Equal(rep.Missing, missing) || rep.Dropped != dropped {
+						t.Fatalf("missing %v, %d dropped; want %v and %d", rep.Missing, rep.Dropped, missing, dropped)
+					}
+					if rep.Partial != partial || rep.UnusedBytes != bytesUnused {
+						t.Fatalf("%d packs with %d unused bytes, want %d with %d", rep.Partial, rep.UnusedBytes, partial, bytesUnused)
+					}
+					if n, _ := unused(t, pack); n != packUnused-dropped {
+						t.Fatalf("the indexes name %d unused chunks of the pack, want %d", n, packUnused-dropped)
+					}
+					for i := range 2 {
+						fx.run(t, Policy{Last: 1}, sweep.Add(time.Duration(i+1)*2*DefaultGrace))
+						fx.restored(t, kept, a)
+					}
+				})
+			}
+		}
+	}
+}
