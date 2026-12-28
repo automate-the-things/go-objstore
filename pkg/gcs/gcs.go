@@ -130,8 +130,10 @@ func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 // "notFound" for both, so only the message of the service tells them apart. The
 // whole message is compared, because the one for an object holds its key. Any
 // other message, such as that of a proxy, says nothing about the object: the
-// bucket is looked up then. When the lookup fails too, the error wraps neither,
-// because a caller takes common.ErrKeyNotFound for a delete that is done.
+// object is looked up in a listing then, because a listing without it is an
+// answer of the service, and one more 404 is not. When the object is listed, or
+// the listing fails, the error does not wrap common.ErrKeyNotFound, because a
+// caller takes that for a delete that is done.
 func (o objectWrapper) Delete(ctx context.Context) error {
 	err := gcsDeleteFn(o.ObjectHandle, ctx)
 	if !errors.Is(err, storage.ErrObjectNotExist) {
@@ -148,14 +150,33 @@ func (o objectWrapper) Delete(ctx context.Context) error {
 	case missingBucketMessage:
 		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
 	}
-	_, lookupErr := o.bucket.Attrs(ctx)
-	if errors.Is(lookupErr, storage.ErrBucketNotExist) {
+	listed, lookupErr := o.listed(ctx)
+	switch {
+	case errors.Is(lookupErr, storage.ErrBucketNotExist):
 		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
-	}
-	if lookupErr != nil {
-		return fmt.Errorf("delete %s: %w; the bucket %s cannot be looked up: %w", o.ObjectName(), err, o.BucketName(), lookupErr)
+	case lookupErr != nil:
+		return fmt.Errorf("delete %s: %w; the bucket %s cannot be listed: %w", o.ObjectName(), err, o.BucketName(), lookupErr)
+	case listed:
+		return fmt.Errorf("delete %s: %w; the bucket %s still has the object", o.ObjectName(), err, o.BucketName())
 	}
 	return objectError(err, o.ObjectName())
+}
+
+// listed reports whether a listing of the bucket has the object. The service
+// lists names in lexicographic order, so the name that is the whole prefix comes
+// first.
+func (o objectWrapper) listed(ctx context.Context) (bool, error) {
+	attrs, err := o.bucket.Objects(ctx, &storage.Query{
+		Prefix:     o.ObjectName(),
+		Projection: storage.ProjectionNoACL,
+	}).Next()
+	if errors.Is(err, iterator.Done) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return attrs.Name == o.ObjectName(), nil
 }
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	return gcsAttrsFn(o.ObjectHandle, ctx)
@@ -355,12 +376,7 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	}
 
 	// Create new lifecycle rule based on action
-	newRule := storage.LifecycleRule{
-		Condition: storage.LifecycleCondition{
-			AgeInDays:     days,
-			MatchesPrefix: []string{policy.Prefix},
-		},
-	}
+	newRule := storage.LifecycleRule{Condition: policyCondition(days, policy.Prefix)}
 
 	// Copy the existing rules, without the one that an earlier AddPolicy wrote
 	// for this prefix and age. A rule that covers more, or less, stays.
@@ -401,8 +417,8 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // RemovePolicy removes a lifecycle policy by updating GCS bucket lifecycle rules.
 // GCS lifecycle rules carry no identifiers, so the id must follow the
 // "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
-// identified rule is removed, and with it each policy rule that has the same
-// condition. An id that does not resolve to an existing rule yields an error
+// identified rule is removed. When it is one that AddPolicy writes, each further
+// such rule for the same prefix and age is removed with it. An id that does not resolve to an existing rule yields an error
 // wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
@@ -429,14 +445,17 @@ func (g *GCS) RemovePolicy(id string) error {
 		return fmt.Errorf("%w: %s", common.ErrPolicyNotFound, id)
 	}
 
-	// Remove the resolved rule and the policy rules with the same condition,
-	// which AddPolicy replaces together as well.
-	condition := &attrs.Lifecycle.Rules[index].Condition
+	// Remove the resolved rule. AddPolicy replaces the rules that it wrote for
+	// one prefix and age together, so they are removed together as well. No other
+	// rule has a duplicate: one with the same condition is managed separately.
+	selected := &attrs.Lifecycle.Rules[index]
+	condition := policyCondition(selected.Condition.AgeInDays, rulePrefix(selected))
+	written := condition.AgeInDays > 0 && isPolicyRule(selected, &condition)
 
 	rules := make([]storage.LifecycleRule, 0, len(attrs.Lifecycle.Rules))
 	for i := range attrs.Lifecycle.Rules {
 		rule := &attrs.Lifecycle.Rules[i]
-		if i == index || isPolicyRule(rule, condition) {
+		if i == index || (written && isPolicyRule(rule, &condition)) {
 			continue
 		}
 		rules = append(rules, *rule)
@@ -449,6 +468,12 @@ func (g *GCS) RemovePolicy(id string) error {
 	})
 
 	return err
+}
+
+// policyCondition returns the condition of the rule that AddPolicy writes for a
+// prefix and an age, which is at least one day.
+func policyCondition(days int64, prefix string) storage.LifecycleCondition {
+	return storage.LifecycleCondition{AgeInDays: days, MatchesPrefix: []string{prefix}}
 }
 
 // isPolicyRule reports whether a rule has an action that AddPolicy writes and
