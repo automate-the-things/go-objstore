@@ -169,7 +169,7 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
   - Ruby: `required_ruby_version` in `objstore.gemspec`.
   - Python: `requires-python` or the `python` entry of Poetry in `pyproject.toml`, and `python_requires` in `setup.py`. The line has the versions that all of them allow.
   - TypeScript: `node` in the `engines` of `package.json`. The test refuses any other engine.
-  - Rust: `rust-version` in `Cargo.toml`, and the first Rust version that knows the `edition`.
+  - Rust: `rust-version` in `Cargo.toml`, which the crate must declare, and the first Rust version that knows the `edition`. `rust-version` is the lowest version that builds the library when Cargo chooses dependencies that fit it: `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.85 build --lib` without a `Cargo.lock`.
   - Go: the `go` line in `api/sdks/go/go.mod`. The `runtime` line is in `go-api.txt`.
   - C#: the target frameworks have `assembly` lines, as above.
 

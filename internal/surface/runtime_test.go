@@ -114,12 +114,12 @@ func TestSDKRuntimes(t *testing.T) {
 		gem    = "spec.required_ruby_version = \">= 2.7.0\""
 		python = "python = \"^3.9\""
 		setup  = "python_requires=\">=3.9\","
-		cargo  = "edition = \"2021\""
+		cargo  = "rust-version = \"1.85\""
 		node   = "\"node\": \">=18.0.0\""
 
 		gemLine    = "gem runtime ruby >=2.7"
 		pythonLine = "distribution runtime python >=3.9 <4"
-		rustLine   = "crate runtime rust >=1.56"
+		rustLine   = "crate runtime rust >=1.85"
 		nodeLine   = "package runtime node >=18"
 	)
 	for _, tc := range []struct{ sdk, name, file, old, text, incompatible string }{
@@ -129,9 +129,8 @@ func TestSDKRuntimes(t *testing.T) {
 		{"ruby", "no limit", rubyGemspec, gem, "", ""},
 		{"python", "narrower", pythonManifest, python, "python = \">=3.10,<4\"", pythonLine},
 		{"python", "narrower setup.py", pythonSetup, setup, "python_requires=\">=3.10\",", pythonLine},
-		{"rust", "narrower", rustManifest, cargo, cargo + "\nrust-version = \"1.75\"", rustLine},
-		{"rust", "later edition", rustManifest, cargo, "edition = \"2024\"", rustLine},
-		{"rust", "earlier edition", rustManifest, cargo, "edition = \"2018\"", ""},
+		{"rust", "narrower", rustManifest, cargo, "rust-version = \"1.90\"", rustLine},
+		{"rust", "wider", rustManifest, cargo, "rust-version = \"1.80\"", ""},
 		{"typescript", "narrower", typescriptManifest, node, "\"node\": \">=20\"", nodeLine},
 		{"typescript", "wider", typescriptManifest, node, "\"node\": \"^16 || >=18\"", ""},
 		{"csharp", "other framework", "ObjStore.SDK.csproj", "net9.0", "net10.0", "assembly framework net9.0"},
@@ -189,7 +188,9 @@ func TestRuntimeSources(t *testing.T) {
 		{"python", "expression in setup.py", "[project]\nname = \"a\"\n", "from setuptools import setup\nsetup(\n    python_requires=\">=\" + LOWEST,\n)\n", "", pythonSetup + ":3"},
 		{"python", "no version left", "[project]\nrequires-python = \">=3.9\"\n", "from setuptools import setup\nsetup(python_requires=\"<3.9\")\n", "", pythonSetup + ":2"},
 
-		{"rust", "no edition", "[package]\nname = \"a\"\n", "", ">=1", ""},
+		{"rust", "no version", "[package]\nname = \"a\"\nedition = \"2021\"\n", "", "", rustManifest + ":0"},
+		{"rust", "version of another table", "[package]\nedition = \"2021\"\n[package.metadata.x]\nrust-version = \"1.70\"\n", "", "", rustManifest + ":0"},
+		{"rust", "no edition", "[package]\nname = \"a\"\nrust-version = \"1.20\"\n", "", ">=1.20", ""},
 		{"rust", "later than the edition", "[package]\nedition = \"2021\"\nrust-version = \"1.70\"\n", "", ">=1.70", ""},
 		{"rust", "earlier than the edition", "[package]\nrust-version = \"1.40\"\nedition = \"2021\"\n", "", ">=1.56", ""},
 		{"rust", "unknown edition", "[package]\nedition = \"2030\"\n", "", "", rustManifest + ":2"},
