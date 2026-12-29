@@ -327,6 +327,33 @@ func TestServerPolicyUnopened(t *testing.T) {
 	}
 }
 
+// TestVerifySnapshotRemovedByPolicy verifies a snapshot by the short form of its ID
+// after a lifecycle policy removed its manifest. The error names the policy, or the
+// refused lookup of the policies, next to the ID that is not found.
+func TestVerifySnapshotRemovedByPolicy(t *testing.T) {
+	t.Parallel()
+	srv, addr := newGRPCStore(t)
+	h := newHarness(t)
+	flags := []string{"--address", addr, "--repo", "hosts/a", "--passphrase-file", h.pass}
+	runSDK(t, exitOK, append([]string{"init"}, flags...)...)
+	runSDK(t, exitOK, append([]string{"backup", h.source(map[string]string{"a.txt": "alpha"})}, flags...)...)
+	out, _ := runSDK(t, exitOK, append([]string{"snapshots"}, flags...)...)
+	id := strings.Fields(out)[6]
+	if srv.expire("hosts/a/snapshots/") != 1 {
+		t.Fatal("the repository does not have one snapshot")
+	}
+	verify := append([]string{"verify", id}, flags...)
+
+	srv.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-snapshots", Prefix: "hosts/a/snapshots/", Action: "delete"})
+	if _, errOut := runSDK(t, exitFailure, verify...); !strings.Contains(errOut, `"expire-snapshots"`) || !strings.Contains(errOut, errNoSnapshot.Error()) {
+		t.Errorf("verify = %q, want the policy and the ID that is not found", errOut)
+	}
+	srv.setPolicies(status.Error(codes.PermissionDenied, "no right to read policies"))
+	if _, errOut := runSDK(t, exitFailure, verify...); !strings.Contains(errOut, "check server policies") || !strings.Contains(errOut, errNoSnapshot.Error()) {
+		t.Errorf("verify = %q, want the refused lookup and the ID that is not found", errOut)
+	}
+}
+
 // TestPruneEndsAtPolicyTimeout prunes on a server that answers neither the policy
 // check nor a read, over gRPC and REST and as the service does. The run ends when the
 // check has timed out, and does not open the repository.
