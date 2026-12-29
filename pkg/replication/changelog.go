@@ -31,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -41,6 +42,10 @@ var errChangeLogDamaged = errors.New("change log is damaged")
 
 // errChangeEventIncomplete refuses an event that the log could not read back.
 var errChangeEventIncomplete = errors.New("change event has no key or no operation")
+
+// errChangeKeyInvalid is returned when an event has a key that is not valid UTF-8. JSON
+// has no form for one, so the log would name another object.
+var errChangeKeyInvalid = errors.New("the key of the change event is not valid UTF-8")
 
 // errOperationUnsupported refuses an event that no sync can apply.
 var errOperationUnsupported = errors.New("change event has an operation other than put and delete")
@@ -379,6 +384,9 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	}
 	if !supportedOperation(event.Operation) {
 		return errOperationUnsupported
+	}
+	if !utf8.ValidString(event.Key) {
+		return errChangeKeyInvalid
 	}
 
 	cl.mutex.Lock()
@@ -743,6 +751,7 @@ func readLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
 // that is refused.
 func parseLine(line []byte) (event loggedEvent, err error) {
 	var written struct {
+		Key       json.RawMessage `json:"key"`
 		ID        json.RawMessage `json:"id"`
 		Processed json.RawMessage `json:"processed"`
 	}
@@ -752,7 +761,7 @@ func parseLine(line []byte) (event loggedEvent, err error) {
 		}
 		return loggedEvent{}, errLineUnreadable
 	}
-	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil {
+	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil || !isExact(written.Key) {
 		return loggedEvent{}, errLineUnreadable
 	}
 	if !supportedOperation(event.Operation) {
@@ -760,6 +769,41 @@ func parseLine(line []byte) (event loggedEvent, err error) {
 	}
 	event.id = string(written.ID)
 	return event, nil
+}
+
+// isExact tells whether a valid JSON string stands for exactly one Go string. An escape for
+// one half of a surrogate pair stands for no character. The decoder puts U+FFFD in its
+// place, which is a valid character of another key.
+func isExact(text []byte) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\\' {
+			continue
+		}
+		first, ok := escapedUnit(text[i:])
+		if !ok {
+			i++ // a short escape, such as \\ or \n
+			continue
+		}
+		i += len(`\uffff`) - 1
+		if !utf16.IsSurrogate(first) {
+			continue
+		}
+		second, ok := escapedUnit(text[i+1:])
+		if !ok || utf16.DecodeRune(first, second) == utf8.RuneError {
+			return false
+		}
+		i += len(`\uffff`)
+	}
+	return true
+}
+
+// escapedUnit returns the UTF-16 code unit of the \u escape that text begins with.
+func escapedUnit(text []byte) (rune, bool) {
+	if len(text) < len(`\uffff`) || text[0] != '\\' || text[1] != 'u' {
+		return 0, false
+	}
+	unit, err := strconv.ParseUint(string(text[2:len(`\uffff`)]), 16, 16)
+	return rune(unit), err == nil
 }
 
 // cutOff tells whether the line is the start of a JSON text whose end is missing.

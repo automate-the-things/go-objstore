@@ -41,6 +41,87 @@ func (e plainEncrypter) GetEncrypter(string) (common.Encrypter, error) { return 
 func (e plainEncrypter) DefaultKeyID() string                          { return e.keyID }
 func (plainEncrypter) Close() error                                    { return nil }
 
+// missingKeys is a factory that knows no key and reports no error for it.
+type missingKeys struct{ plainEncrypter }
+
+func (missingKeys) GetEncrypter(string) (common.Encrypter, error) { return nil, nil }
+
+// closeCounter counts the bodies of its store that were opened and not closed.
+type closeCounter struct {
+	common.Storage
+	open int
+}
+
+type countedBody struct {
+	io.ReadCloser
+	store *closeCounter
+}
+
+func (b countedBody) Close() error {
+	b.store.open--
+	return b.ReadCloser.Close()
+}
+
+func (c *closeCounter) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	body, err := c.Storage.GetWithContext(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	c.open++
+	return countedBody{body, c}, nil
+}
+
+// A factory can resolve a key to no encrypter. A read then returns an error that names
+// the key and closes the stored body, and a write returns one and stores nothing.
+func TestEncryptedStorageReportsMissingEncrypter(t *testing.T) {
+	for name, tt := range map[string]struct {
+		custom map[string]string
+		keyID  string
+	}{
+		"recorded key": {map[string]string{"encryption_algorithm": "AES", "encryption_key_id": "old"}, "old"},
+		"default key":  {nil, "current"},
+	} {
+		t.Run("get/"+name, func(t *testing.T) {
+			store := &closeCounter{Storage: memory.New()}
+			if err := store.PutWithMetadata(t.Context(), "obj", strings.NewReader("stored"),
+				&common.Metadata{Custom: tt.custom}); err != nil {
+				t.Fatal(err)
+			}
+			encrypted := common.NewEncryptedStorage(store, missingKeys{plainEncrypter{keyID: "current"}})
+			_, err := encrypted.GetWithContext(t.Context(), "obj")
+			requireMissingEncrypter(t, err, tt.keyID)
+			if store.open != 0 {
+				t.Errorf("the refused read left %d bodies open", store.open)
+			}
+		})
+	}
+	for name, put := range map[string]func(common.Storage) error{
+		"put": func(s common.Storage) error { return s.PutWithContext(t.Context(), "obj", strings.NewReader("new")) },
+		"put with metadata": func(s common.Storage) error {
+			return s.PutWithMetadata(t.Context(), "obj", strings.NewReader("new"), nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := memory.New()
+			err := put(common.NewEncryptedStorage(store, missingKeys{plainEncrypter{keyID: "current"}}))
+			requireMissingEncrypter(t, err, "current")
+			if exists, err := store.Exists(t.Context(), "obj"); err != nil || exists {
+				t.Errorf("Exists after the refused write = %v, %v; want false", exists, err)
+			}
+		})
+	}
+}
+
+func requireMissingEncrypter(t *testing.T, err error, keyID string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("a missing encrypter gave no error")
+	}
+	if text := err.Error(); !strings.Contains(text, "yields no encrypter") || !strings.Contains(text, `"`+keyID+`"`) {
+		t.Errorf("error %q does not name the missing encrypter and the key %q", text, keyID)
+	}
+}
+
 // An encrypter without encryption reads only objects that were stored without it.
 func TestEncryptedStorageRefusesNoopForEncryptedObject(t *testing.T) {
 	tests := map[string]struct {

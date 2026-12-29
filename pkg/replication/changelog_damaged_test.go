@@ -261,6 +261,70 @@ func TestRecordChangeIncompleteEvent(t *testing.T) {
 	assertContent(t, path, lineA+"\n")
 }
 
+// A key that JSON cannot hold is refused, and the log stays as it is. The replacement
+// character is a character like any other.
+func TestRecordChangeKeyNotUTF8(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	for _, key := range []string{"reports/\xff", "\xed\xa0\x80", "a\xc3"} {
+		err := cl.RecordChange(ChangeEvent{Key: key, Operation: "delete"})
+		require.ErrorIs(t, err, errChangeKeyInvalid, "%q", key)
+	}
+	assertContent(t, path, lineA+"\n")
+
+	for _, key := range []string{"reports/\ufffd", "\U0001F600", `a\ud800`, "<\u2028>"} {
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "delete"}))
+	}
+	require.Equal(t, []string{"a", "reports/\ufffd", "\U0001F600", `a\ud800`, "<\u2028>"}, unprocessedKeys(t, cl))
+}
+
+// A key with one half of a surrogate pair is damaged. It does not stand for the key that
+// has the replacement character in that place.
+func TestSyncIncrementalKeyWithHalfPair(t *testing.T) {
+	const replacement = "reports/\ufffd"
+	for name, test := range map[string]struct {
+		key     string // as it is written in the log
+		damaged bool
+	}{
+		"first half at the end":   {key: `reports/\ud83d`, damaged: true},
+		"first half before text":  {key: `reports/\uD83Dxxxxxx`, damaged: true},
+		"second half":             {key: `reports/\ude00`, damaged: true},
+		"two first halves":        {key: `reports/\ud83d\ud83d`, damaged: true},
+		"half after a pair":       {key: `reports/\ud83d\ude00\ude00`, damaged: true},
+		"half after a backslash":  {key: `reports/\\\ud83d`, damaged: true},
+		"replacement character":   {key: replacement},
+		"escaped replacement":     {key: `reports/\ufffd`},
+		"pair":                    {key: `reports/\ud83d\ude00`},
+		"backslash before the u":  {key: `reports/\\ud83d`},
+		"escaped other character": {key: `reports/\u0061\n`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			line := strings.Replace(lineA, `"a","operation":"put"`, `"`+test.key+`","operation":"delete"`, 1) + "\n"
+			cl, path := openLogWith(t, line, 1<<20)
+			dest := newExtendedMockStorage()
+			dest.data[replacement] = []byte("content")
+			dest.objects[replacement] = &common.Metadata{Size: 7}
+			syncer := &Syncer{
+				policy:   common.ReplicationPolicy{ID: "p", SourceBackend: "mock", DestinationBackend: "mock"},
+				source:   newExtendedMockStorage(),
+				dest:     dest,
+				logger:   &mockLogger{},
+				auditLog: &mockAuditLogger{},
+				metrics:  NewReplicationMetrics(),
+			}
+			result, err := syncer.SyncIncremental(context.Background(), cl)
+			if !test.damaged {
+				require.NoError(t, err)
+				require.Zero(t, result.Failed)
+				require.Empty(t, unprocessedKeys(t, cl))
+				return
+			}
+			require.ErrorIs(t, err, errChangeLogDamaged)
+			require.Contains(t, dest.data, replacement)
+			assertContent(t, path, line)
+		})
+	}
+}
+
 // A last line without a newline that is whole and holds no event is damage, as
 // it is in any other place: no crash leaves it. The reader names the file and the
 // line, and the next change does not move the line out of the log.

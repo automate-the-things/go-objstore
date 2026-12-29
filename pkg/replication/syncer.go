@@ -17,10 +17,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
@@ -56,6 +60,9 @@ type Syncer struct {
 	logger   adapters.Logger
 	auditLog auditlog.AuditLogger
 	metrics  *ReplicationMetrics
+
+	// sourcePath is the directory of a local source, or empty when it has none.
+	sourcePath string
 }
 
 // NewSyncer creates a new Syncer with proper encryption wrapping based on the policy.
@@ -113,6 +120,9 @@ func NewSyncerWithProvider(
 		return nil, err
 	}
 
+	// Before a wrapper hides the backend
+	sourcePath := localPath(source, policy)
+
 	// Set backend at-rest encryption if applicable (Layer 1)
 	if policy.Encryption != nil && policy.Encryption.Backend != nil && policy.Encryption.Backend.Enabled {
 		if policy.SourceBackend == backendLocal {
@@ -153,7 +163,22 @@ func NewSyncerWithProvider(
 		logger:   logger,
 		auditLog: auditLog,
 		metrics:  NewReplicationMetrics(),
+
+		sourcePath: sourcePath,
 	}, nil
+}
+
+// localPath returns the directory of the local source of the policy, or an empty string
+// when the source has none. factory.RegisterStorage can put a store of another type in
+// place of the local backend, and then the settings name the directory.
+func localPath(source common.Storage, policy common.ReplicationPolicy) string {
+	if policy.SourceBackend != backendLocal {
+		return ""
+	}
+	if store, ok := source.(common.PathAccessor); ok {
+		return store.LocalPath()
+	}
+	return policy.SourceSettings["path"]
 }
 
 // atRestEncrypted is a backend that encrypts its objects at rest. factory.RegisterStorage
@@ -429,6 +454,10 @@ func (s *Syncer) Close() error {
 // SyncAll, also when a change spells its key in another way. A change whose key the
 // local backend refuses, such as an absolute path, names no object of the source. It
 // counts as failed and stays pending, until MarkProcessed is called for its key.
+// v0.9.2-alpha and earlier recorded the key of the caller. When such a key goes through a
+// link to a directory, the links in the store tell the object. When they do not, as when
+// a link leads out of the store or a deleted object is still there, the change counts as
+// failed and stays pending in the same way.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -462,24 +491,28 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 
 	// Process each change
 	unsettled := map[string][]pendingEvent{}
-	for _, change := range changes {
+	for i, change := range changes {
 		if err := s.validateRecordedKey(change.Key); err != nil {
-			result.Failed++
-			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
-			s.logger.Error(ctx, "Change has an invalid key",
-				adapters.Field{Key: fieldKey, Value: change.Key},
-				adapters.Field{Key: fieldOperation, Value: change.Operation},
-				adapters.Field{Key: fieldError, Value: err.Error()})
+			s.reportFailed(ctx, result, change, "Change has an invalid key", err)
 			continue
 		}
-		name := s.listedName(change.Key)
-		if !s.inScope(name) {
+		name, err := s.listedName(change.Key)
+		if err != nil {
+			s.reportFailed(ctx, result, change, "The object of a change cannot be told", err)
+			continue
+		}
+		covered := s.coveredNames(change, name)
+		if len(covered) == 0 {
 			_ = s.settle(ctx, result, change, "outside the source prefix", acknowledge)
+			continue
+		}
+		if err := s.checkLinkedDelete(ctx, change, name, covered, changes[i+1:]); err != nil {
+			unsettled[name] = append(unsettled[name], change)
+			s.reportFailed(ctx, result, change, "The object of a change cannot be told", err)
 			continue
 		}
 
 		var size int64
-		var err error
 
 		switch change.Operation {
 		case operationPut:
@@ -503,9 +536,8 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			// Delete from destination. An object that is not there needs no
 			// delete: an earlier sync can have deleted it without marking the
 			// change as processed.
-			err = s.dest.DeleteWithContext(ctx, name)
-			absent := errors.Is(err, common.ErrKeyNotFound)
-			if err != nil && !absent {
+			err = s.deleteCovered(ctx, covered)
+			if err != nil {
 				unsettled[name] = append(unsettled[name], change)
 				result.Failed++
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
@@ -515,12 +547,6 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 					adapters.Field{Key: fieldError, Value: err.Error()})
 			} else {
 				result.Deleted++
-				if !absent {
-					// Audit log
-					_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
-						"", "", "", name, "", "", 0, "success", nil)
-				}
-
 				unsettled[name] = s.settleApplied(ctx, result, unsettled[name], change, acknowledge)
 			}
 
@@ -586,14 +612,157 @@ func (s *Syncer) validateRecordedKey(key string) error {
 	return common.ValidateKey(key)
 }
 
-// listedName returns the name under which the source lists the object of a key in the
-// change log. SyncAll uses that name at the destination. The local backend records the
-// name that it lists, or a key that only needs cleaning to become that name.
-func (s *Syncer) listedName(key string) string {
+// errLinkOutside refuses a recorded key whose links lead out of the store.
+var errLinkOutside = errors.New("a symbolic link in the key leads out of the store")
+
+// errTooManyLinks refuses a recorded key whose links lead in a circle.
+var errTooManyLinks = errors.New("too many symbolic links in the key")
+
+// errLinkedObjectStored is the error for a delete that was recorded through a link while
+// the source has the object that the link leads to now.
+var errLinkedObjectStored = errors.New("the delete goes through a symbolic link, and the source still has the object that the link leads to")
+
+// maxLinks is the number of links that listedName follows in one key.
+const maxLinks = 255
+
+// spelledName returns a key in the change log as a clean name with slashes. Only a local
+// source cleans a key.
+func (s *Syncer) spelledName(key string) string {
 	if s.policy.SourceBackend != backendLocal {
 		return key
 	}
 	return strings.TrimPrefix(path.Clean("/"+filepath.ToSlash(key)), "/")
+}
+
+// listedName returns the name under which the source lists the object of a key in the
+// change log. SyncAll uses that name at the destination. The local backend records the
+// name that it lists. The one of v0.9.2-alpha and earlier recorded the key of the caller,
+// which can need cleaning or go through a link to a directory. A record does not say
+// which of them wrote it, so the links in the store decide. A name that is not in the
+// store keeps its spelling.
+func (s *Syncer) listedName(key string) (string, error) {
+	spelled := s.spelledName(key)
+	if s.sourcePath == "" || !strings.Contains(spelled, "/") {
+		return spelled, nil
+	}
+	root, err := os.OpenRoot(s.sourcePath)
+	if err != nil {
+		return "", fmt.Errorf("failed to look for links in the key: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+
+	listed, links := ".", 0
+	pending := strings.Split(spelled, "/")
+	for len(pending) > 1 { // the store lists a link to an object under its own name
+		base := pending[0]
+		pending = pending[1:]
+		if base == ".." { // only a link has it, and listed has no links
+			if listed == "." {
+				return "", errLinkOutside
+			}
+			listed = path.Dir(listed)
+			continue
+		}
+		listed = path.Join(listed, base)
+		target, err := linkTarget(root, listed)
+		if err != nil {
+			return "", fmt.Errorf("failed to look for links in the key: %w", err)
+		}
+		if target == "" {
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", errTooManyLinks
+		}
+		if filepath.IsAbs(target) || path.IsAbs(filepath.ToSlash(target)) {
+			return "", errLinkOutside
+		}
+		listed = path.Dir(listed)
+		pending = append(strings.Split(filepath.ToSlash(target), "/"), pending...)
+	}
+	if links == 0 {
+		return spelled, nil
+	}
+	return path.Join(listed, pending[0]), nil
+}
+
+// linkTarget returns where a name in the store leads, or an empty string when it is no
+// link or is not there.
+func linkTarget(root *os.Root, name string) (string, error) {
+	info, err := root.Lstat(filepath.FromSlash(name))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return "", nil
+	}
+	return root.Readlink(filepath.FromSlash(name))
+}
+
+// coveredNames returns the names at the destination that a change is about and that the
+// policy covers: the listed name of the object, and for a delete also the recorded name
+// when it goes through a link. The directory can have become a link after the delete was
+// recorded, and the source lists no object under such a name.
+func (s *Syncer) coveredNames(change pendingEvent, name string) []string {
+	names := []string{name}
+	if spelled := s.spelledName(change.Key); change.Operation == operationDelete && spelled != name {
+		names = append(names, spelled)
+	}
+	return slices.DeleteFunc(names, func(name string) bool { return !s.inScope(name) })
+}
+
+// checkLinkedDelete returns an error for a delete that was recorded through a link while
+// the source has the object that the link leads to. The link can lead to another
+// directory than at the time of the delete, so the delete may be about another object. A
+// put of the same key later in the log tells that the object is a new one.
+func (s *Syncer) checkLinkedDelete(ctx context.Context, change pendingEvent, name string, covered []string, later []pendingEvent) error {
+	if change.Operation != operationDelete || name == s.spelledName(change.Key) || !slices.Contains(covered, name) {
+		return nil
+	}
+	if slices.ContainsFunc(later, func(other pendingEvent) bool {
+		return other.Key == change.Key && other.Operation == operationPut
+	}) {
+		return nil
+	}
+	stored, err := s.source.Exists(ctx, name)
+	if err != nil {
+		return fmt.Errorf("failed to look for the object of a link: %w", err)
+	}
+	if stored {
+		return errLinkedObjectStored
+	}
+	return nil
+}
+
+// deleteCovered deletes the names at the destination. A name that is not there needs no
+// delete.
+func (s *Syncer) deleteCovered(ctx context.Context, names []string) error {
+	for _, name := range names {
+		err := s.dest.DeleteWithContext(ctx, name)
+		if errors.Is(err, common.ErrKeyNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		// Audit log
+		_ = s.auditLog.LogObjectMutation(ctx, "replication_delete",
+			"", "", "", name, "", "", 0, "success", nil)
+	}
+	return nil
+}
+
+// reportFailed counts a change that stays pending as failed, and its error names it.
+func (s *Syncer) reportFailed(ctx context.Context, result *common.SyncResult, change pendingEvent, message string, err error) {
+	result.Failed++
+	result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", change.Key, err))
+	s.logger.Error(ctx, message,
+		adapters.Field{Key: fieldKey, Value: change.Key},
+		adapters.Field{Key: fieldOperation, Value: change.Operation},
+		adapters.Field{Key: fieldError, Value: err.Error()})
 }
 
 // inScope tells whether the policy covers a listed name. It compares the name with the
