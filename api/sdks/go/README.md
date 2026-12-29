@@ -336,7 +336,8 @@ if status.LastRunObjectsSynced != nil {
 The totals cover every run, and are zero when the server does not send them. Over REST
 and QUIC a server can describe only the last run. `State`, `LastRunObjectsSynced` and
 `LastRunError` hold what it says of that run. `LastRunObjectsSynced` is `nil` when the
-server does not send the number.
+server does not send the number. For a policy that has never run a server can send only
+the policy ID, and every other field then has its zero value.
 
 ### Archive Operations
 
