@@ -204,7 +204,7 @@ policy := common.ReplicationPolicy{
 
 The replication system supports three independent encryption layers. A policy never replicates without the encryption it enables:
 
-- Register an encrypter factory for each enabled layer after you add the policy. The factory must resolve the `default_key` of that layer, which is the key the sync encrypts with. A layer without a `default_key` uses the default key of the factory.
+- Register an encrypter factory for each enabled layer after you add the policy. The factory must resolve the `default_key` of that layer, which is the key the sync encrypts with. A layer without a `default_key` uses the default key that the factory has when the sync starts, for the whole sync. When `DefaultKeyID` of the factory is empty, the sync takes the key ID that the default encrypter reports, if the factory resolves that ID. Without such an ID, a destination layer and a backend layer with a local destination are refused with an error that asks for a `default_key`. A layer that is only read needs no key ID.
 - A sync whose policy enables a layer without a usable key is refused before it reads or writes an object. The error names the policy and the layer.
 - `AddPolicy` refuses a layer that a sync would not encrypt: the provider `noop`, source or destination encryption in opaque mode, backend encryption without a local backend, and a key that an already registered factory cannot resolve.
 
