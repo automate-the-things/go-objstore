@@ -457,7 +457,8 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 		for _, s := range pos {
 			id, err := resolve(ctx, r, s)
 			if err != nil {
-				return exitFailure, err
+				// A policy can have removed the snapshot too.
+				return exitFailure, errors.Join(err, policies(l))
 			}
 			ids = append(ids, id)
 		}
