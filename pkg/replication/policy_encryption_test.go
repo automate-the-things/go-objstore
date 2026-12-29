@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -25,6 +26,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/pkg/adapters"
+	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
@@ -170,6 +173,12 @@ func encryptedPolicy(t *testing.T, side string, config common.EncryptionConfig) 
 // putSource stores the source object in the local store at dir.
 func putSource(t *testing.T, dir string, atRest common.EncrypterFactory) {
 	t.Helper()
+	putObject(t, dir, "obj", atRest)
+}
+
+// putObject stores an object with the plaintext body in the local store at dir.
+func putObject(t *testing.T, dir, key string, atRest common.EncrypterFactory) {
+	t.Helper()
 	store := local.New()
 	if err := store.Configure(map[string]string{fieldPath: dir}, common.Credentials{}); err != nil {
 		t.Fatal(err)
@@ -177,7 +186,7 @@ func putSource(t *testing.T, dir string, atRest common.EncrypterFactory) {
 	if concrete, ok := store.(*local.Local); ok && atRest != nil {
 		concrete.SetAtRestEncrypterFactory(atRest)
 	}
-	if err := store.Put("obj", strings.NewReader(encPlaintext)); err != nil {
+	if err := store.Put(key, strings.NewReader(encPlaintext)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -267,6 +276,72 @@ func TestSyncRefusesEncryptionWithoutUsableKey(t *testing.T) {
 	}
 }
 
+// directSyncer calls the exported constructor with factory on one side and none on the
+// others.
+func directSyncer(policy common.ReplicationPolicy, side string, factory common.EncrypterFactory) (*Syncer, error) {
+	var factories policyFactories
+	switch side {
+	case encBackend:
+		factories.backend = factory
+	case encSource:
+		factories.source = factory
+	case encDest:
+		factories.dest = factory
+	}
+	return NewSyncer(policy, factories.backend, factories.source, factories.dest,
+		adapters.NewNoOpLogger(), auditlog.NewNoOpAuditLogger())
+}
+
+// The exported constructor makes the checks of the manager itself.
+func TestNewSyncerRefusesEncryptionWithoutUsableKey(t *testing.T) {
+	config := common.EncryptionConfig{Enabled: true, Provider: "custom", DefaultKey: encKeyA}
+	for _, side := range []string{encBackend, encSource, encDest} {
+		for name, factory := range map[string]common.EncrypterFactory{
+			"no factory":    nil,
+			"noop factory":  NewNoopEncrypterFactory(),
+			"unknown key":   xorFactory{encKeyB},
+			"nil encrypter": nilFactory{xorFactory{encKeyA}},
+		} {
+			t.Run(side+"/"+name, func(t *testing.T) {
+				policy, _ := encryptedPolicy(t, side, config)
+				syncer, err := directSyncer(policy, side, factory)
+				requireRefused(t, err, side)
+				if syncer != nil {
+					t.Error("the refused constructor returned a syncer")
+				}
+			})
+		}
+	}
+	t.Run("opaque mode", func(t *testing.T) {
+		policy, _ := encryptedPolicy(t, encDest, config)
+		policy.ReplicationMode = common.ReplicationModeOpaque
+		_, err := directSyncer(policy, encDest, xorFactory{encKeyA})
+		requireRefused(t, err, encDest)
+	})
+}
+
+// A syncer from the exported constructor encrypts with the key of the policy and not
+// with another default of the factory.
+func TestNewSyncerEncryptsWithKeyOfPolicy(t *testing.T) {
+	for _, side := range []string{encBackend, encDest} {
+		t.Run(side, func(t *testing.T) {
+			policy, dst := encryptedPolicy(t, side, common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA})
+			if side == encBackend {
+				putSource(t, policy.SourceSettings[fieldPath], xorFactory{encKeyA})
+			}
+			syncer, err := directSyncer(policy, side, xorFactory{encKeyB, encKeyA})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := syncer.SyncAll(context.Background())
+			if err != nil || result.Synced != 1 {
+				t.Fatalf("SyncAll = %+v, %v; want one object", result, err)
+			}
+			requireEncryptedWith(t, filepath.Join(dst, "obj"), encKeyA)
+		})
+	}
+}
+
 func TestSyncRefusalKeepsFactoryErrorReachable(t *testing.T) {
 	policy, _ := encryptedPolicy(t, encDest, common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA})
 	mgr := encryptionManager(t)
@@ -298,17 +373,7 @@ func TestSyncEncryptsWithKeyOfPolicy(t *testing.T) {
 			if err != nil || result.Synced != 1 {
 				t.Fatalf("SyncPolicy = %+v, %v; want one object", result, err)
 			}
-			got, err := os.ReadFile(filepath.Join(dst, "obj"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := io.ReadAll(mustEncrypt(t, encKeyA, encPlaintext))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(got, want) {
-				t.Errorf("stored bytes %q, want the body encrypted with %s", got, encKeyA)
-			}
+			requireEncryptedWith(t, filepath.Join(dst, "obj"), encKeyA)
 			reported, err := mgr.GetPolicy(encPolicyID)
 			if err != nil {
 				t.Fatal(err)
@@ -317,6 +382,88 @@ func TestSyncEncryptsWithKeyOfPolicy(t *testing.T) {
 				t.Errorf("policy reports key %q, want %q", reported.Encryption.Destination.DefaultKey, encKeyA)
 			}
 		})
+	}
+}
+
+// rotatingFactory makes key-b its default key after the lookup with the given number.
+type rotatingFactory struct {
+	xorFactory
+	lookups *atomic.Int32
+	last    int32
+}
+
+func (f rotatingFactory) DefaultKeyID() string {
+	if f.lookups.Load() < f.last {
+		return encKeyA
+	}
+	return encKeyB
+}
+
+func (f rotatingFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
+	if keyID == "" {
+		keyID = f.DefaultKeyID()
+	}
+	f.lookups.Add(1)
+	return f.xorFactory.GetEncrypter(keyID)
+}
+
+// The policy names no key, and the default key of the factory changes after the check
+// of the policy or between the writes of two objects. Both objects are encrypted with the default key of the start.
+func TestSyncKeepsKeyWhenDefaultRotates(t *testing.T) {
+	for _, test := range []struct {
+		side       string
+		afterCheck bool // the key changes after the check and not after the first write
+	}{{encBackend, false}, {encDest, false}, {encBackend, true}, {encDest, true}} {
+		side := test.side
+		t.Run(fmt.Sprintf("%s/after check %t", side, test.afterCheck), func(t *testing.T) {
+			policy, dst := encryptedPolicy(t, side, common.EncryptionConfig{Enabled: true})
+			var atRest common.EncrypterFactory
+			firstWrite := int32(2) // lookup 1 is the check of the policy
+			if side == encBackend {
+				// The source store is encrypted at rest too, so a read is a lookup.
+				atRest = xorFactory{encKeyA}
+				firstWrite++
+			}
+			last := firstWrite
+			if test.afterCheck {
+				last = 1
+			}
+			for _, name := range []string{"obj", "obj2"} {
+				putObject(t, policy.SourceSettings[fieldPath], name, atRest)
+			}
+			mgr := encryptionManager(t)
+			if err := mgr.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			factory := rotatingFactory{xorFactory{encKeyA, encKeyB}, new(atomic.Int32), last}
+			setFactory(t, mgr, side, factory)
+			result, err := mgr.SyncPolicy(context.Background(), encPolicyID)
+			if err != nil || result.Synced != 2 {
+				t.Fatalf("SyncPolicy = %+v, %v; want two objects", result, err)
+			}
+			if factory.DefaultKeyID() != encKeyB {
+				t.Error("the default key did not change during the sync")
+			}
+			for _, name := range []string{"obj", "obj2"} {
+				requireEncryptedWith(t, filepath.Join(dst, name), encKeyA)
+			}
+		})
+	}
+}
+
+// requireEncryptedWith checks that the file at path is the body encrypted with keyID.
+func requireEncryptedWith(t *testing.T, path, keyID string) {
+	t.Helper()
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := io.ReadAll(mustEncrypt(t, keyID, encPlaintext))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Errorf("stored bytes %q, want the body encrypted with %s", got, keyID)
 	}
 }
 

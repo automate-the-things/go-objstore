@@ -617,6 +617,29 @@ func TestConformanceUpgrade(t *testing.T) {
 				}
 			}
 		})
+		t.Run(filepath.Base(release)+" with another interval", func(t *testing.T) {
+			env := serve(t, func(t *testing.T, dir string) {
+				t.Helper()
+				file := filepath.Join(dir, ".replication-policies.json")
+				data, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				changed := bytes.Replace(data, []byte(`"check_interval": 86400000000000`), []byte(`"check_interval": 43200000000000`), 1)
+				if bytes.Equal(changed, data) {
+					t.Fatalf("no interval to change in %q", data)
+				}
+				if err := os.WriteFile(file, changed, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			})
+			got := fmt.Sprint(checkUpgradeData(env))
+			for _, p := range env.protocolNames() {
+				if !strings.Contains(got, "replication policy via "+p+":") {
+					t.Errorf("the interval is not reported via %s", p)
+				}
+			}
+		})
 	}
 }
 
@@ -732,6 +755,7 @@ func checkUpgradeData(env *conformanceEnv) error {
 			continue
 		}
 		if p == "unix" { // Its client returns neither field, on new data too.
+			errs = append(errs, checkUnixSchedule(ctx, client, want))
 			want.SourceBackend, want.CheckIntervalSeconds = policy.SourceBackend, policy.CheckIntervalSeconds
 		}
 		if policy.SourceBackend != want.SourceBackend || policy.SourcePrefix != want.SourcePrefix ||
@@ -741,6 +765,27 @@ func checkUpgradeData(env *conformanceEnv) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkUnixSchedule compares the interval that the Unix server sends for the
+// policy want. The server sends it as the text of a duration, which the client
+// leaves out.
+func checkUnixSchedule(ctx context.Context, client Client, want *ReplicationPolicy) error {
+	unix, ok := client.(*UnixClient)
+	if !ok {
+		return fmt.Errorf("replication policy via unix: %w: the client is a %T", errUpgradeData, client)
+	}
+	var sent struct {
+		Schedule string `json:"schedule"`
+	}
+	if err := unix.call(ctx, "get_replication_policy", map[string]string{"id": want.ID}, &sent); err != nil {
+		return fmt.Errorf("replication policy via unix: %w", err)
+	}
+	interval := (time.Duration(want.CheckIntervalSeconds) * time.Second).String()
+	if sent.Schedule != interval {
+		return fmt.Errorf("replication policy via unix: %w: the schedule %q, want %q", errUpgradeData, sent.Schedule, interval)
+	}
+	return nil
 }
 
 func testUpgrade(t *testing.T, env *conformanceEnv) {

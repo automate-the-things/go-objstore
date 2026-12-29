@@ -71,6 +71,7 @@ func OpenAPIGuard(root string) (Guard, error) {
 //
 //	/objects.get operation
 //	/objects.get operation-id listObjects
+//	/objects.get tag objects
 //	/objects.get no-security
 //	/objects.get.query:limit parameter integer maximum=1000 minimum=1
 //	/objects.get.query:limit default 100
@@ -86,6 +87,10 @@ func OpenAPIGuard(root string) (Guard, error) {
 // client must send. In a response a property or a header that is always there
 // has a second line, "present", so one that can be absent from then on is a
 // removed line.
+//
+// A generator can make a class for each tag, with the operations that have it as
+// methods, and one more class for the operations with no tag. So an operation has
+// a line for each of its tags, or "no-tag".
 //
 // An operation has one line for each security requirement that is enough to call
 // it, "no-security" when a call without credentials is. An operation that starts
@@ -211,6 +216,7 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 			// A generated client names its method after it.
 			r.add(symbol, "operation-id", id)
 		}
+		r.tags(symbol, op["tags"])
 		r.requirements(symbol, op)
 		r.parameters(symbol, item["parameters"], op["parameters"])
 		if body, ok := op["requestBody"]; ok {
@@ -220,6 +226,21 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 			r.content(at, o["content"], true)
 		}
 		r.responses(symbol, op["responses"])
+	}
+}
+
+// tags adds the tags of an operation.
+func (r *openAPIReader) tags(operation string, node yaml.Node) {
+	var names []string
+	r.decode(operation, node, &names)
+	if len(names) == 0 {
+		r.add(operation, "no-tag", "")
+	}
+	for _, name := range names {
+		if name == "" {
+			r.fail("%s has an empty tag", operation)
+		}
+		r.add(operation, "tag", openAPIName(name))
 	}
 }
 
