@@ -93,10 +93,12 @@ func TestQUICClient_GetPolicies_Malformed(t *testing.T) {
 	}
 }
 
-func TestQUICClient_GetPolicies_Empty(t *testing.T) {
-	policies, err := quicServer(t, answer(`{"count":0,"policies":[]}`)).GetPolicies(context.Background(), "")
-	require.NoError(t, err)
-	assert.Empty(t, policies)
+func TestQUICClient_GetPolicies_Complete(t *testing.T) {
+	for name, tc := range completePolicyLists {
+		t.Run(name, func(t *testing.T) {
+			checkPolicyIDs(t, quicServer(t, answer(tc.body)), tc.ids)
+		})
+	}
 }
 
 // TestQUICClient_List_Page tells an empty page from an answer without the list

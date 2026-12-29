@@ -72,13 +72,38 @@ var malformedPolicyLists = map[string]string{
 	"no list and no count": `{}`,
 	"no list":              `{"count":0}`,
 	"null list":            `{"policies":null,"count":0}`,
-	"no count":             `{"policies":[]}`,
+	"null entry, no count": `{"policies":[null]}`,
 	"empty with a count":   `{"count":1,"policies":[]}`,
 	"shorter than count":   `{"count":2,"policies":[{"id":"p1","action":"delete"}]}`,
 	"longer than count":    `{"count":0,"policies":[{"id":"p1","action":"delete"}]}`,
 	"null entry":           `{"count":2,"policies":[{"id":"p1","action":"delete"},null]}`,
 	"no action":            `{"count":1,"policies":[{"id":"p1","prefix":"packs/"}]}`,
 	"empty action":         `{"count":1,"policies":[{"id":"p1","action":""}]}`,
+}
+
+// completePolicyLists are policy answers, over REST, QUIC or MCP, that the API document
+// allows, with the IDs of their policies. The count is optional.
+var completePolicyLists = map[string]struct {
+	body string
+	ids  []string
+}{
+	"empty, no count":   {`{"policies":[]}`, []string{}},
+	"empty, null count": {`{"policies":[],"count":null}`, []string{}},
+	"empty, counted":    {`{"policies":[],"count":0}`, []string{}},
+	"two, no count":     {`{"policies":[{"id":"p1","action":"delete"},{"id":"p2","action":"archive"}]}`, []string{"p1", "p2"}},
+	"two, counted":      {`{"policies":[{"id":"p1","action":"delete"},{"id":"p2","action":"archive"}],"count":2}`, []string{"p1", "p2"}},
+}
+
+// checkPolicyIDs reads the lifecycle policies of a client and compares their IDs.
+func checkPolicyIDs(t *testing.T, c Client, want []string) {
+	t.Helper()
+	policies, err := c.GetPolicies(t.Context(), "")
+	require.NoError(t, err)
+	got := make([]string, len(policies))
+	for i, p := range policies {
+		got[i] = p.ID
+	}
+	assert.Equal(t, want, got)
 }
 
 func answer(body string) http.HandlerFunc {
@@ -98,10 +123,12 @@ func TestRESTClient_GetPolicies_Malformed(t *testing.T) {
 	}
 }
 
-func TestRESTClient_GetPolicies_Empty(t *testing.T) {
-	policies, err := restServer(t, answer(`{"count":0,"policies":[]}`)).GetPolicies(context.Background(), "")
-	require.NoError(t, err)
-	assert.Empty(t, policies)
+func TestRESTClient_GetPolicies_Complete(t *testing.T) {
+	for name, tc := range completePolicyLists {
+		t.Run(name, func(t *testing.T) {
+			checkPolicyIDs(t, restServer(t, answer(tc.body)), tc.ids)
+		})
+	}
 }
 
 func TestRESTClient_List_Page(t *testing.T) {
