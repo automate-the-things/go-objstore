@@ -121,3 +121,5 @@
 - rust sdk: `apply_policies` of the REST, QUIC, Unix and MCP clients returns `Error::OperationFailed` when the server reports failed lifecycle actions. Before, it returned the two counts (#325)
 - encryption: an encrypted read returns an error when the metadata of the object cannot be read. An object without a metadata record is still read with the default key (#325)
 - replication: a complete last line of the change log that is no valid change is an error with file and line. It stays in the log when the next change is recorded. Only a last line that is cut off, or longer than any change, counts as the rest of a crash and moves to `<log>.partial` (#325)
+- typescript sdk: a replication run with failed objects is reported as failed over every transport. Before, the REST, QUIC, MCP and gRPC clients reported success (#325)
+- surfaces: the guard refuses a change that drops a runtime version which an SDK supports. The baselines of the Go, Python, Ruby, Rust and TypeScript SDKs record the supported versions (#325)
