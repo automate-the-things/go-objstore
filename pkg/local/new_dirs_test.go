@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -116,15 +117,45 @@ func TestPutWaitsForDirectoryInCreation(t *testing.T) {
 	require.NoError(t, store.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
 	require.NoError(t, store.Put("new/first", strings.NewReader("content")))
 
-	dirsInCreation.RLock()
+	dirsInCreation.Lock()
 	done := make(chan error, 1)
 	go func() { done <- store.Put("new/second", strings.NewReader("content")) }()
 	select {
 	case err := <-done:
 		t.Errorf("the put did not wait: %v", err)
-		dirsInCreation.RUnlock()
+		dirsInCreation.Unlock()
 	case <-time.After(200 * time.Millisecond):
-		dirsInCreation.RUnlock()
+		dirsInCreation.Unlock()
 		require.NoError(t, <-done)
 	}
+}
+
+// A put below a directory whose name could not be flushed creates and flushes that
+// directory again. It does not go on with the one that the failed put has left.
+func TestPutBelowDirectoryThatWasNotFlushed(t *testing.T) {
+	store := New()
+	require.NoError(t, store.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+	flushing, second := make(chan struct{}), make(chan error, 1)
+	var rootFlushes, durable atomic.Int32
+	setFlushParent(t, func(dir string) error {
+		if dir != "." {
+			return nil
+		}
+		if rootFlushes.Add(1) > 1 {
+			durable.Add(1)
+			return nil
+		}
+		close(flushing)
+		// Time for the second put to go below the new directory.
+		time.Sleep(200 * time.Millisecond)
+		return errBroken
+	})
+	go func() {
+		<-flushing
+		second <- store.Put("a/b/object", strings.NewReader("content"))
+	}()
+
+	require.ErrorIs(t, store.Put("a/object", strings.NewReader("content")), errBroken)
+	require.NoError(t, <-second)
+	assert.Equal(t, int32(1), durable.Load(), "the name of the first directory was not flushed")
 }
