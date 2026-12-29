@@ -378,9 +378,11 @@
 /policies/apply.post.responses.200.application/json media
 /policies/apply.post.responses.200.application/json.schema ref ApplyPoliciesResponse
 /policies/apply.post.responses.200.application/json.schema schema object
+/policies/apply.post.responses.200.application/json.schema.failed_actions property integer
 /policies/apply.post.responses.200.application/json.schema.message property string
 /policies/apply.post.responses.200.application/json.schema.objects_processed property integer
 /policies/apply.post.responses.200.application/json.schema.policies_count property integer
+/policies/apply.post.responses.200.application/json.schema.success property boolean
 /policies/apply.post.responses.500 response
 /policies/apply.post.responses.500.application/json media
 /policies/apply.post.responses.500.application/json.schema ref ErrorResponse

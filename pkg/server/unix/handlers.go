@@ -513,15 +513,16 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 // answer to apply_policies has only counts, so the log is the one place that
 // names the object. A delete can have removed it and still return an error. An
 // object that is gone already is no failure: an earlier policy or another caller
-// removed it.
-func (h *Handler) logActionError(ctx context.Context, action, key string, err error) {
+// removed it. The result reports whether the action failed.
+func (h *Handler) logActionError(ctx context.Context, action, key string, err error) bool {
 	if errors.Is(err, common.ErrKeyNotFound) && (action != "archive" || h.sourceGone(ctx, key)) {
-		return
+		return false
 	}
 	h.logger.Error(ctx, "Failed to "+action+" object during policy application",
 		adapters.Field{Key: "key", Value: key},
 		adapters.Field{Key: fieldError, Value: err.Error()},
 	)
+	return true
 }
 
 // sourceGone reports whether an object no longer exists. An archive also returns the
@@ -540,14 +541,12 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 	}
 
 	if len(policies) == 0 {
-		return h.successResponse(req.ID, &ApplyPoliciesResult{
-			PoliciesCount:    0,
-			ObjectsProcessed: 0,
-		})
+		return h.successResponse(req.ID, &applyPoliciesAnswer{Success: true})
 	}
 
 	// Apply policies by listing objects and checking retention
 	objectsProcessed := 0
+	failed := 0
 	opts := &common.ListOptions{
 		Prefix: "",
 	}
@@ -579,14 +578,18 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
-					h.logActionError(ctx, policy.Action, obj.Key, err)
+					if h.logActionError(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
 					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
-						h.logActionError(ctx, policy.Action, obj.Key, err)
+						if h.logActionError(ctx, policy.Action, obj.Key, err) {
+							failed++
+						}
 						continue
 					}
 					objectsProcessed++
@@ -595,9 +598,13 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 		}
 	}
 
-	return h.successResponse(req.ID, &ApplyPoliciesResult{
-		PoliciesCount:    len(policies),
-		ObjectsProcessed: objectsProcessed,
+	return h.successResponse(req.ID, &applyPoliciesAnswer{
+		ApplyPoliciesResult: ApplyPoliciesResult{
+			PoliciesCount:    len(policies),
+			ObjectsProcessed: objectsProcessed,
+		},
+		Success:       failed == 0,
+		FailedActions: failed,
 	})
 }
 

@@ -156,3 +156,54 @@ func TestApplyPoliciesReportsRefusedArchive(t *testing.T) {
 		})
 	}
 }
+
+// noPolicyStorage holds no lifecycle policy.
+type noPolicyStorage struct{ expiredStorage }
+
+func (*noPolicyStorage) GetPolicies() ([]common.LifecyclePolicy, error) { return nil, nil }
+
+// The answer has the outcome in fields of their own next to the fields it always had.
+func TestApplyPoliciesAnswerFields(t *testing.T) {
+	for name, tc := range map[string]struct {
+		storage common.Storage
+		want    string
+	}{
+		"failed action": {
+			&expiredStorage{action: "delete", gone: map[string]bool{}},
+			`"failed_actions":1,"objects_processed":1,"policies_count":2,"success":false`,
+		},
+		"objects gone": {
+			&expiredStorage{action: "delete", gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+			`"failed_actions":0,"objects_processed":0,"policies_count":2,"success":true`,
+		},
+		"no policies": {
+			&noPolicyStorage{},
+			`"failed_actions":0,"objects_processed":0,"policies_count":0,"success":true`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handler := createHandlerWithStorage(t, tc.storage, 1<<20, time.Minute, time.Minute, adapters.NewNoOpLogger(), &mockAuthenticator{})
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/policies/apply", http.NoBody))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+			}
+			body := w.Body.Bytes()
+			var fields map[string]any
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			if message, ok := fields["message"].(string); !ok || message == "" {
+				t.Errorf("answer = %s, want a message", body)
+			}
+			delete(fields, "message")
+			got, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			if want := "{" + tc.want + "}"; string(got) != want {
+				t.Errorf("answer = %s, want %s", got, want)
+			}
+		})
+	}
+}

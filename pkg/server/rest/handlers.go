@@ -674,6 +674,8 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 			"message":           "No lifecycle policies to apply",
 			"policies_count":    0,
 			"objects_processed": 0,
+			"success":           true,
+			"failed_actions":    0,
 		})
 		return
 	}
@@ -741,6 +743,8 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 		"message":           message,
 		"policies_count":    len(policies),
 		"objects_processed": objectsProcessed,
+		"success":           failed == 0,
+		"failed_actions":    failed,
 	})
 }
 

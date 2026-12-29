@@ -1001,6 +1001,8 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 			fieldMessage:        "no lifecycle policies to apply",
 			"policies_count":    0,
 			"objects_processed": 0,
+			fieldSuccess:        true,
+			"failed_actions":    0,
 		}); err != nil {
 			h.logger.Error(r.Context(), "failed to encode response", adapters.Field{Key: fieldError, Value: err.Error()})
 		}
@@ -1073,6 +1075,8 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 		fieldMessage:        message,
 		"policies_count":    len(policies),
 		"objects_processed": objectsProcessed,
+		fieldSuccess:        failed == 0,
+		"failed_actions":    failed,
 	}); err != nil {
 		h.logger.Error(r.Context(), "failed to encode response", adapters.Field{Key: fieldError, Value: err.Error()})
 	}
