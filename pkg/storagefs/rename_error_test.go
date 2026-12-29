@@ -52,8 +52,7 @@ type lateErrorStorage struct {
 	refusePut    string // the put of this key fails and changes nothing
 	lateMetaPut  bool   // metadata writes return an error after the change
 	rivalPut     string // another writer stores the same content before the put of this key fails
-	untimed      bool   // puts do not report the time they give the object
-	metadataErr  error  // GetMetadata fails
+	afterLookup  func() // runs once, after the next lookup of the metadata of an object
 	existsErr    error  // Exists fails once a delete has returned an error
 	deleteFailed bool
 	puts         int64                      // counts the puts, and gives each its time
@@ -78,9 +77,7 @@ func (s *lateErrorStorage) PutWithMetadata(_ context.Context, key string, data i
 		}
 	}
 	described := s.describe(content)
-	if !s.untimed {
-		metadata.Size, metadata.LastModified, metadata.ETag = described.Size, described.LastModified, described.ETag
-	}
+	metadata.Size, metadata.LastModified, metadata.ETag = described.Size, described.LastModified, described.ETag
 	if (s.refusePut != "" && key == s.refusePut) || (s.rivalPut != "" && key == s.rivalPut) {
 		return errNotRecorded
 	}
@@ -140,14 +137,20 @@ func (s *lateErrorStorage) Exists(ctx context.Context, key string) (bool, error)
 
 // GetMetadata returns what the last put gave the object.
 func (s *lateErrorStorage) GetMetadata(_ context.Context, key string) (*common.Metadata, error) {
-	if s.metadataErr != nil {
-		return nil, s.metadataErr
-	}
 	metadata, ok := s.stored[key]
+	s.runAfterLookup()
 	if !ok {
 		return nil, common.ErrMetadataNotFound
 	}
 	return &metadata, nil
+}
+
+// runAfterLookup runs afterLookup when it has not run yet.
+func (s *lateErrorStorage) runAfterLookup() {
+	if run := s.afterLookup; run != nil {
+		s.afterLookup = nil
+		run()
+	}
 }
 
 // eachRename runs the test for a file and for a directory, both named
@@ -330,54 +333,63 @@ func putOwned(t *testing.T, sfs *StorageFS, dataKey, content string, mode os.Fil
 	}
 }
 
-// requireLikeOld checks that Stat gives both names what it gave the old name
-// before the rename.
-func requireLikeOld(t *testing.T, sfs *StorageFS, want os.FileInfo) {
-	t.Helper()
-	for _, name := range []string{renameOld, renameNew} {
-		got, err := sfs.Stat(name)
-		if err != nil {
-			t.Fatalf("Stat(%q): %v", name, err)
-		}
-		if got.Name() != name || got.Size() != want.Size() || got.Mode() != want.Mode() ||
-			got.IsDir() != want.IsDir() || !got.ModTime().Equal(want.ModTime()) {
-			t.Errorf("Stat(%q) = %s %d %s %s, want %d %s %s", name, got.Name(), got.Size(), got.Mode(), got.ModTime(),
-				want.Size(), want.Mode(), want.ModTime())
-		}
-	}
-}
-
 // A write that was made and returned an error leaves the object under both
-// names, each with the metadata of the object, also when the new name had
-// another owner. The same rename then finishes.
-func TestRenameGivesMetadataWhenPutReportsLate(t *testing.T) {
-	for _, overwrite := range []bool{false, true} {
-		t.Run("overwrite "+strconv.FormatBool(overwrite), func(t *testing.T) {
+// names. The metadata of the new name stays as it was, because another writer
+// can own that name by now, and the error says that the copy can be there. The
+// same rename then finishes.
+func TestRenameLeavesMetadataWhenPutReportsLate(t *testing.T) {
+	for _, owned := range []bool{false, true} {
+		t.Run("with metadata "+strconv.FormatBool(owned), func(t *testing.T) {
 			eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
 				if err := sfs.Chmod(renameOld, 0o600); err != nil {
 					t.Fatalf("Chmod: %v", err)
 				}
-				want, err := sfs.Stat(renameOld)
-				if err != nil {
-					t.Fatalf("Stat: %v", err)
-				}
-				if overwrite {
+				mode := modeOf(t, sfs, renameOld)
+				if owned {
 					putOwned(t, sfs, dataKey(renameNew), recreatedContent, 0o777)
 				}
 				storage.latePut = dataKey(renameNew)
-				if err := sfs.Rename(renameOld, renameNew); !errors.Is(err, errNotRecorded) {
+				err := sfs.Rename(renameOld, renameNew)
+				if !errors.Is(err, errNotRecorded) {
 					t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
 				}
-				requireLikeOld(t, sfs, want)
+				if !strings.Contains(err.Error(), "the new name may hold the copy") {
+					t.Errorf("Rename = %q, want it to say that the new name may hold the copy", err)
+				}
+				requireUnclaimed(t, sfs, storage, dataKey, owned)
+				if got := modeOf(t, sfs, renameOld); got != mode {
+					t.Errorf("mode of the old name = %s, want %s", got, mode)
+				}
 
 				storage.latePut = ""
 				if err := sfs.Rename(renameOld, renameNew); err != nil {
 					t.Fatalf("second Rename: %v", err)
 				}
-				requireMoved(t, sfs, storage, dataKey, want.Mode().String())
+				requireMoved(t, sfs, storage, dataKey, mode)
 			})
 		})
 	}
+}
+
+// Another writer replaces the new object and its metadata after the write of
+// the rename returned its error. A lookup that the rename makes before that
+// still finds the copy, so it must not lead to a write of metadata.
+func TestRenameLeavesMetadataOfLaterWriter(t *testing.T) {
+	eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
+		storage.latePut = dataKey(renameNew)
+		storage.afterLookup = func() {
+			storage.latePut = ""
+			putOwned(t, sfs, dataKey(renameNew), recreatedContent, 0o777)
+		}
+		if err := sfs.Rename(renameOld, renameNew); !errors.Is(err, errNotRecorded) {
+			t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
+		}
+		storage.runAfterLookup() // a rename without a lookup ends before the other writer
+		if got := storedBytes(t, storage, dataKey(renameNew)); got != recreatedContent {
+			t.Errorf("new object = %q, want %q", got, recreatedContent)
+		}
+		requireUnclaimed(t, sfs, storage, dataKey, true)
+	})
 }
 
 // A write that changed nothing leaves both names as they were, also when the
@@ -434,40 +446,6 @@ func TestRenameLeavesMetadataOfOtherWriter(t *testing.T) {
 			})
 		})
 	}
-}
-
-// A storage that does not report the time of a put cannot show that the put
-// stored the object, so the metadata of the new name stays as it is.
-func TestRenameLeavesMetadataWithoutProof(t *testing.T) {
-	for _, owned := range []bool{false, true} {
-		t.Run("with metadata "+strconv.FormatBool(owned), func(t *testing.T) {
-			eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
-				if owned {
-					putOwned(t, sfs, dataKey(renameNew), recreatedContent, 0o777)
-				}
-				storage.untimed = true
-				storage.latePut = dataKey(renameNew)
-				if err := sfs.Rename(renameOld, renameNew); !errors.Is(err, errNotRecorded) {
-					t.Fatalf("Rename = %v, want %v", err, errNotRecorded)
-				}
-				requireUnclaimed(t, sfs, storage, dataKey, owned)
-			})
-		})
-	}
-}
-
-// A lookup that fails after the write is reported with the error of the write,
-// and the new name gets no metadata.
-func TestRenameReportsFailedLookup(t *testing.T) {
-	eachRename(t, func(t *testing.T, sfs *StorageFS, storage *lateErrorStorage, dataKey func(string) string) {
-		storage.latePut = dataKey(renameNew)
-		storage.metadataErr = errNoAnswer
-		err := sfs.Rename(renameOld, renameNew)
-		if !errors.Is(err, errNotRecorded) || !errors.Is(err, errNoAnswer) {
-			t.Fatalf("Rename = %v, want %v and %v", err, errNotRecorded, errNoAnswer)
-		}
-		requireUnclaimed(t, sfs, storage, dataKey, false)
-	})
 }
 
 // requireUnclaimed checks that a rename left both objects and the old metadata,
