@@ -195,170 +195,255 @@ grpc_client.pb generated-module
 grpc_client.pb.AddPolicyRequest exhaustive
 grpc_client.pb.AddPolicyRequest struct
 grpc_client.pb.AddPolicyRequest.policy field Option<LifecyclePolicy>
+grpc_client.pb.AddPolicyRequest.policy required-initializer
 grpc_client.pb.AddPolicyResponse exhaustive
 grpc_client.pb.AddPolicyResponse struct
 grpc_client.pb.AddPolicyResponse.message field String
+grpc_client.pb.AddPolicyResponse.message required-initializer
 grpc_client.pb.AddPolicyResponse.success field bool
+grpc_client.pb.AddPolicyResponse.success required-initializer
 grpc_client.pb.AddReplicationPolicyRequest exhaustive
 grpc_client.pb.AddReplicationPolicyRequest struct
 grpc_client.pb.AddReplicationPolicyRequest.policy field Option<ReplicationPolicy>
+grpc_client.pb.AddReplicationPolicyRequest.policy required-initializer
 grpc_client.pb.AddReplicationPolicyResponse exhaustive
 grpc_client.pb.AddReplicationPolicyResponse struct
 grpc_client.pb.AddReplicationPolicyResponse.message field String
+grpc_client.pb.AddReplicationPolicyResponse.message required-initializer
 grpc_client.pb.AddReplicationPolicyResponse.success field bool
+grpc_client.pb.AddReplicationPolicyResponse.success required-initializer
 grpc_client.pb.ApplyPoliciesRequest exhaustive
 grpc_client.pb.ApplyPoliciesRequest struct
 grpc_client.pb.ApplyPoliciesResponse exhaustive
 grpc_client.pb.ApplyPoliciesResponse struct
 grpc_client.pb.ApplyPoliciesResponse.message field String
+grpc_client.pb.ApplyPoliciesResponse.message required-initializer
 grpc_client.pb.ApplyPoliciesResponse.objects_processed field i32
+grpc_client.pb.ApplyPoliciesResponse.objects_processed required-initializer
 grpc_client.pb.ApplyPoliciesResponse.policies_count field i32
+grpc_client.pb.ApplyPoliciesResponse.policies_count required-initializer
 grpc_client.pb.ApplyPoliciesResponse.success field bool
+grpc_client.pb.ApplyPoliciesResponse.success required-initializer
 grpc_client.pb.ArchiveRequest exhaustive
 grpc_client.pb.ArchiveRequest struct
 grpc_client.pb.ArchiveRequest.destination_settings field HashMap<String, String>
+grpc_client.pb.ArchiveRequest.destination_settings required-initializer
 grpc_client.pb.ArchiveRequest.destination_type field String
+grpc_client.pb.ArchiveRequest.destination_type required-initializer
 grpc_client.pb.ArchiveRequest.key field String
+grpc_client.pb.ArchiveRequest.key required-initializer
 grpc_client.pb.ArchiveResponse exhaustive
 grpc_client.pb.ArchiveResponse struct
 grpc_client.pb.ArchiveResponse.message field String
+grpc_client.pb.ArchiveResponse.message required-initializer
 grpc_client.pb.ArchiveResponse.success field bool
+grpc_client.pb.ArchiveResponse.success required-initializer
 grpc_client.pb.DeleteRequest exhaustive
 grpc_client.pb.DeleteRequest struct
 grpc_client.pb.DeleteRequest.key field String
+grpc_client.pb.DeleteRequest.key required-initializer
 grpc_client.pb.DeleteResponse exhaustive
 grpc_client.pb.DeleteResponse struct
 grpc_client.pb.DeleteResponse.message field String
+grpc_client.pb.DeleteResponse.message required-initializer
 grpc_client.pb.DeleteResponse.success field bool
+grpc_client.pb.DeleteResponse.success required-initializer
 grpc_client.pb.EncryptionConfig exhaustive
 grpc_client.pb.EncryptionConfig struct
 grpc_client.pb.EncryptionConfig.default_key field String
+grpc_client.pb.EncryptionConfig.default_key required-initializer
 grpc_client.pb.EncryptionConfig.enabled field bool
+grpc_client.pb.EncryptionConfig.enabled required-initializer
 grpc_client.pb.EncryptionConfig.provider field String
+grpc_client.pb.EncryptionConfig.provider required-initializer
 grpc_client.pb.EncryptionPolicy exhaustive
 grpc_client.pb.EncryptionPolicy struct
 grpc_client.pb.EncryptionPolicy.backend field Option<EncryptionConfig>
+grpc_client.pb.EncryptionPolicy.backend required-initializer
 grpc_client.pb.EncryptionPolicy.destination field Option<EncryptionConfig>
+grpc_client.pb.EncryptionPolicy.destination required-initializer
 grpc_client.pb.EncryptionPolicy.source field Option<EncryptionConfig>
+grpc_client.pb.EncryptionPolicy.source required-initializer
 grpc_client.pb.ExistsRequest exhaustive
 grpc_client.pb.ExistsRequest struct
 grpc_client.pb.ExistsRequest.key field String
+grpc_client.pb.ExistsRequest.key required-initializer
 grpc_client.pb.ExistsResponse exhaustive
 grpc_client.pb.ExistsResponse struct
 grpc_client.pb.ExistsResponse.exists field bool
+grpc_client.pb.ExistsResponse.exists required-initializer
 grpc_client.pb.GetMetadataRequest exhaustive
 grpc_client.pb.GetMetadataRequest struct
 grpc_client.pb.GetMetadataRequest.key field String
+grpc_client.pb.GetMetadataRequest.key required-initializer
 grpc_client.pb.GetPoliciesRequest exhaustive
 grpc_client.pb.GetPoliciesRequest struct
 grpc_client.pb.GetPoliciesRequest.prefix field String
+grpc_client.pb.GetPoliciesRequest.prefix required-initializer
 grpc_client.pb.GetPoliciesResponse exhaustive
 grpc_client.pb.GetPoliciesResponse struct
 grpc_client.pb.GetPoliciesResponse.message field String
+grpc_client.pb.GetPoliciesResponse.message required-initializer
 grpc_client.pb.GetPoliciesResponse.policies field Vec<LifecyclePolicy>
+grpc_client.pb.GetPoliciesResponse.policies required-initializer
 grpc_client.pb.GetPoliciesResponse.success field bool
+grpc_client.pb.GetPoliciesResponse.success required-initializer
 grpc_client.pb.GetReplicationPoliciesRequest exhaustive
 grpc_client.pb.GetReplicationPoliciesRequest struct
 grpc_client.pb.GetReplicationPoliciesResponse exhaustive
 grpc_client.pb.GetReplicationPoliciesResponse struct
 grpc_client.pb.GetReplicationPoliciesResponse.policies field Vec<ReplicationPolicy>
+grpc_client.pb.GetReplicationPoliciesResponse.policies required-initializer
 grpc_client.pb.GetReplicationPolicyRequest exhaustive
 grpc_client.pb.GetReplicationPolicyRequest struct
 grpc_client.pb.GetReplicationPolicyRequest.id field String
+grpc_client.pb.GetReplicationPolicyRequest.id required-initializer
 grpc_client.pb.GetReplicationPolicyResponse exhaustive
 grpc_client.pb.GetReplicationPolicyResponse struct
 grpc_client.pb.GetReplicationPolicyResponse.policy field Option<ReplicationPolicy>
+grpc_client.pb.GetReplicationPolicyResponse.policy required-initializer
 grpc_client.pb.GetReplicationStatusRequest exhaustive
 grpc_client.pb.GetReplicationStatusRequest struct
 grpc_client.pb.GetReplicationStatusRequest.id field String
+grpc_client.pb.GetReplicationStatusRequest.id required-initializer
 grpc_client.pb.GetReplicationStatusResponse exhaustive
 grpc_client.pb.GetReplicationStatusResponse struct
 grpc_client.pb.GetReplicationStatusResponse.message field String
+grpc_client.pb.GetReplicationStatusResponse.message required-initializer
 grpc_client.pb.GetReplicationStatusResponse.status field Option<ReplicationStatus>
+grpc_client.pb.GetReplicationStatusResponse.status required-initializer
 grpc_client.pb.GetReplicationStatusResponse.success field bool
+grpc_client.pb.GetReplicationStatusResponse.success required-initializer
 grpc_client.pb.GetRequest exhaustive
 grpc_client.pb.GetRequest struct
 grpc_client.pb.GetRequest.key field String
+grpc_client.pb.GetRequest.key required-initializer
 grpc_client.pb.GetResponse exhaustive
 grpc_client.pb.GetResponse struct
 grpc_client.pb.GetResponse.data field Vec<u8>
+grpc_client.pb.GetResponse.data required-initializer
 grpc_client.pb.GetResponse.is_last field bool
+grpc_client.pb.GetResponse.is_last required-initializer
 grpc_client.pb.GetResponse.metadata field Option<Metadata>
+grpc_client.pb.GetResponse.metadata required-initializer
 grpc_client.pb.HealthRequest exhaustive
 grpc_client.pb.HealthRequest struct
 grpc_client.pb.HealthRequest.service field String
+grpc_client.pb.HealthRequest.service required-initializer
 grpc_client.pb.HealthResponse exhaustive
 grpc_client.pb.HealthResponse struct
 grpc_client.pb.HealthResponse.message field String
+grpc_client.pb.HealthResponse.message required-initializer
 grpc_client.pb.HealthResponse.status field i32
+grpc_client.pb.HealthResponse.status required-initializer
 grpc_client.pb.LifecyclePolicy exhaustive
 grpc_client.pb.LifecyclePolicy struct
 grpc_client.pb.LifecyclePolicy.action field String
+grpc_client.pb.LifecyclePolicy.action required-initializer
 grpc_client.pb.LifecyclePolicy.destination_settings field HashMap<String, String>
+grpc_client.pb.LifecyclePolicy.destination_settings required-initializer
 grpc_client.pb.LifecyclePolicy.destination_type field String
+grpc_client.pb.LifecyclePolicy.destination_type required-initializer
 grpc_client.pb.LifecyclePolicy.id field String
+grpc_client.pb.LifecyclePolicy.id required-initializer
 grpc_client.pb.LifecyclePolicy.prefix field String
+grpc_client.pb.LifecyclePolicy.prefix required-initializer
 grpc_client.pb.LifecyclePolicy.retention_seconds field i64
+grpc_client.pb.LifecyclePolicy.retention_seconds required-initializer
 grpc_client.pb.ListRequest exhaustive
 grpc_client.pb.ListRequest struct
 grpc_client.pb.ListRequest.continue_from field String
+grpc_client.pb.ListRequest.continue_from required-initializer
 grpc_client.pb.ListRequest.delimiter field String
+grpc_client.pb.ListRequest.delimiter required-initializer
 grpc_client.pb.ListRequest.max_results field i32
+grpc_client.pb.ListRequest.max_results required-initializer
 grpc_client.pb.ListRequest.prefix field String
+grpc_client.pb.ListRequest.prefix required-initializer
 grpc_client.pb.ListResponse exhaustive
 grpc_client.pb.ListResponse struct
 grpc_client.pb.ListResponse.common_prefixes field Vec<String>
+grpc_client.pb.ListResponse.common_prefixes required-initializer
 grpc_client.pb.ListResponse.next_token field String
+grpc_client.pb.ListResponse.next_token required-initializer
 grpc_client.pb.ListResponse.objects field Vec<ObjectInfo>
+grpc_client.pb.ListResponse.objects required-initializer
 grpc_client.pb.ListResponse.truncated field bool
+grpc_client.pb.ListResponse.truncated required-initializer
 grpc_client.pb.Metadata exhaustive
 grpc_client.pb.Metadata struct
 grpc_client.pb.Metadata.content_encoding field String
+grpc_client.pb.Metadata.content_encoding required-initializer
 grpc_client.pb.Metadata.content_type field String
+grpc_client.pb.Metadata.content_type required-initializer
 grpc_client.pb.Metadata.custom field HashMap<String, String>
+grpc_client.pb.Metadata.custom required-initializer
 grpc_client.pb.Metadata.etag field String
+grpc_client.pb.Metadata.etag required-initializer
 grpc_client.pb.Metadata.last_modified field Option<prost_types::Timestamp>
+grpc_client.pb.Metadata.last_modified required-initializer
 grpc_client.pb.Metadata.size field i64
+grpc_client.pb.Metadata.size required-initializer
 grpc_client.pb.MetadataResponse exhaustive
 grpc_client.pb.MetadataResponse struct
 grpc_client.pb.MetadataResponse.message field String
+grpc_client.pb.MetadataResponse.message required-initializer
 grpc_client.pb.MetadataResponse.metadata field Option<Metadata>
+grpc_client.pb.MetadataResponse.metadata required-initializer
 grpc_client.pb.MetadataResponse.success field bool
+grpc_client.pb.MetadataResponse.success required-initializer
 grpc_client.pb.ObjectInfo exhaustive
 grpc_client.pb.ObjectInfo struct
 grpc_client.pb.ObjectInfo.key field String
+grpc_client.pb.ObjectInfo.key required-initializer
 grpc_client.pb.ObjectInfo.metadata field Option<Metadata>
+grpc_client.pb.ObjectInfo.metadata required-initializer
 grpc_client.pb.PutRequest exhaustive
 grpc_client.pb.PutRequest struct
 grpc_client.pb.PutRequest.data field Vec<u8>
+grpc_client.pb.PutRequest.data required-initializer
 grpc_client.pb.PutRequest.key field String
+grpc_client.pb.PutRequest.key required-initializer
 grpc_client.pb.PutRequest.metadata field Option<Metadata>
+grpc_client.pb.PutRequest.metadata required-initializer
 grpc_client.pb.PutResponse exhaustive
 grpc_client.pb.PutResponse struct
 grpc_client.pb.PutResponse.etag field String
+grpc_client.pb.PutResponse.etag required-initializer
 grpc_client.pb.PutResponse.message field String
+grpc_client.pb.PutResponse.message required-initializer
 grpc_client.pb.PutResponse.success field bool
+grpc_client.pb.PutResponse.success required-initializer
 grpc_client.pb.PutStreamHeader exhaustive
 grpc_client.pb.PutStreamHeader struct
 grpc_client.pb.PutStreamHeader.key field String
+grpc_client.pb.PutStreamHeader.key required-initializer
 grpc_client.pb.PutStreamHeader.metadata field Option<Metadata>
+grpc_client.pb.PutStreamHeader.metadata required-initializer
 grpc_client.pb.PutStreamRequest exhaustive
 grpc_client.pb.PutStreamRequest struct
 grpc_client.pb.PutStreamRequest.payload field Option<put_stream_request::Payload>
+grpc_client.pb.PutStreamRequest.payload required-initializer
 grpc_client.pb.RemovePolicyRequest exhaustive
 grpc_client.pb.RemovePolicyRequest struct
 grpc_client.pb.RemovePolicyRequest.id field String
+grpc_client.pb.RemovePolicyRequest.id required-initializer
 grpc_client.pb.RemovePolicyResponse exhaustive
 grpc_client.pb.RemovePolicyResponse struct
 grpc_client.pb.RemovePolicyResponse.message field String
+grpc_client.pb.RemovePolicyResponse.message required-initializer
 grpc_client.pb.RemovePolicyResponse.success field bool
+grpc_client.pb.RemovePolicyResponse.success required-initializer
 grpc_client.pb.RemoveReplicationPolicyRequest exhaustive
 grpc_client.pb.RemoveReplicationPolicyRequest struct
 grpc_client.pb.RemoveReplicationPolicyRequest.id field String
+grpc_client.pb.RemoveReplicationPolicyRequest.id required-initializer
 grpc_client.pb.RemoveReplicationPolicyResponse exhaustive
 grpc_client.pb.RemoveReplicationPolicyResponse struct
 grpc_client.pb.RemoveReplicationPolicyResponse.message field String
+grpc_client.pb.RemoveReplicationPolicyResponse.message required-initializer
 grpc_client.pb.RemoveReplicationPolicyResponse.success field bool
+grpc_client.pb.RemoveReplicationPolicyResponse.success required-initializer
 grpc_client.pb.ReplicationMode enum
 grpc_client.pb.ReplicationMode exhaustive
 grpc_client.pb.ReplicationMode.Opaque required-variant = 1
@@ -366,56 +451,95 @@ grpc_client.pb.ReplicationMode.Transparent required-variant = 0
 grpc_client.pb.ReplicationPolicy exhaustive
 grpc_client.pb.ReplicationPolicy struct
 grpc_client.pb.ReplicationPolicy.check_interval_seconds field i64
+grpc_client.pb.ReplicationPolicy.check_interval_seconds required-initializer
 grpc_client.pb.ReplicationPolicy.destination_backend field String
+grpc_client.pb.ReplicationPolicy.destination_backend required-initializer
 grpc_client.pb.ReplicationPolicy.destination_settings field HashMap<String, String>
+grpc_client.pb.ReplicationPolicy.destination_settings required-initializer
 grpc_client.pb.ReplicationPolicy.enabled field bool
+grpc_client.pb.ReplicationPolicy.enabled required-initializer
 grpc_client.pb.ReplicationPolicy.encryption field Option<EncryptionPolicy>
+grpc_client.pb.ReplicationPolicy.encryption required-initializer
 grpc_client.pb.ReplicationPolicy.id field String
+grpc_client.pb.ReplicationPolicy.id required-initializer
 grpc_client.pb.ReplicationPolicy.last_sync_time field Option<prost_types::Timestamp>
+grpc_client.pb.ReplicationPolicy.last_sync_time required-initializer
 grpc_client.pb.ReplicationPolicy.replication_mode field i32
+grpc_client.pb.ReplicationPolicy.replication_mode required-initializer
 grpc_client.pb.ReplicationPolicy.source_backend field String
+grpc_client.pb.ReplicationPolicy.source_backend required-initializer
 grpc_client.pb.ReplicationPolicy.source_prefix field String
+grpc_client.pb.ReplicationPolicy.source_prefix required-initializer
 grpc_client.pb.ReplicationPolicy.source_settings field HashMap<String, String>
+grpc_client.pb.ReplicationPolicy.source_settings required-initializer
 grpc_client.pb.ReplicationStatus exhaustive
 grpc_client.pb.ReplicationStatus struct
 grpc_client.pb.ReplicationStatus.average_sync_duration_ms field i64
+grpc_client.pb.ReplicationStatus.average_sync_duration_ms required-initializer
 grpc_client.pb.ReplicationStatus.destination_backend field String
+grpc_client.pb.ReplicationStatus.destination_backend required-initializer
 grpc_client.pb.ReplicationStatus.enabled field bool
+grpc_client.pb.ReplicationStatus.enabled required-initializer
 grpc_client.pb.ReplicationStatus.last_sync_time field Option<prost_types::Timestamp>
+grpc_client.pb.ReplicationStatus.last_sync_time required-initializer
 grpc_client.pb.ReplicationStatus.policy_id field String
+grpc_client.pb.ReplicationStatus.policy_id required-initializer
 grpc_client.pb.ReplicationStatus.source_backend field String
+grpc_client.pb.ReplicationStatus.source_backend required-initializer
 grpc_client.pb.ReplicationStatus.sync_count field i64
+grpc_client.pb.ReplicationStatus.sync_count required-initializer
 grpc_client.pb.ReplicationStatus.total_bytes_synced field i64
+grpc_client.pb.ReplicationStatus.total_bytes_synced required-initializer
 grpc_client.pb.ReplicationStatus.total_errors field i64
+grpc_client.pb.ReplicationStatus.total_errors required-initializer
 grpc_client.pb.ReplicationStatus.total_objects_deleted field i64
+grpc_client.pb.ReplicationStatus.total_objects_deleted required-initializer
 grpc_client.pb.ReplicationStatus.total_objects_synced field i64
+grpc_client.pb.ReplicationStatus.total_objects_synced required-initializer
 grpc_client.pb.SyncResult exhaustive
 grpc_client.pb.SyncResult struct
 grpc_client.pb.SyncResult.bytes_total field i64
+grpc_client.pb.SyncResult.bytes_total required-initializer
 grpc_client.pb.SyncResult.deleted field i32
+grpc_client.pb.SyncResult.deleted required-initializer
 grpc_client.pb.SyncResult.duration_ms field i64
+grpc_client.pb.SyncResult.duration_ms required-initializer
 grpc_client.pb.SyncResult.errors field Vec<String>
+grpc_client.pb.SyncResult.errors required-initializer
 grpc_client.pb.SyncResult.failed field i32
+grpc_client.pb.SyncResult.failed required-initializer
 grpc_client.pb.SyncResult.policy_id field String
+grpc_client.pb.SyncResult.policy_id required-initializer
 grpc_client.pb.SyncResult.synced field i32
+grpc_client.pb.SyncResult.synced required-initializer
 grpc_client.pb.TriggerReplicationRequest exhaustive
 grpc_client.pb.TriggerReplicationRequest struct
 grpc_client.pb.TriggerReplicationRequest.parallel field bool
+grpc_client.pb.TriggerReplicationRequest.parallel required-initializer
 grpc_client.pb.TriggerReplicationRequest.policy_id field String
+grpc_client.pb.TriggerReplicationRequest.policy_id required-initializer
 grpc_client.pb.TriggerReplicationRequest.worker_count field i32
+grpc_client.pb.TriggerReplicationRequest.worker_count required-initializer
 grpc_client.pb.TriggerReplicationResponse exhaustive
 grpc_client.pb.TriggerReplicationResponse struct
 grpc_client.pb.TriggerReplicationResponse.message field String
+grpc_client.pb.TriggerReplicationResponse.message required-initializer
 grpc_client.pb.TriggerReplicationResponse.result field Option<SyncResult>
+grpc_client.pb.TriggerReplicationResponse.result required-initializer
 grpc_client.pb.TriggerReplicationResponse.success field bool
+grpc_client.pb.TriggerReplicationResponse.success required-initializer
 grpc_client.pb.UpdateMetadataRequest exhaustive
 grpc_client.pb.UpdateMetadataRequest struct
 grpc_client.pb.UpdateMetadataRequest.key field String
+grpc_client.pb.UpdateMetadataRequest.key required-initializer
 grpc_client.pb.UpdateMetadataRequest.metadata field Option<Metadata>
+grpc_client.pb.UpdateMetadataRequest.metadata required-initializer
 grpc_client.pb.UpdateMetadataResponse exhaustive
 grpc_client.pb.UpdateMetadataResponse struct
 grpc_client.pb.UpdateMetadataResponse.message field String
+grpc_client.pb.UpdateMetadataResponse.message required-initializer
 grpc_client.pb.UpdateMetadataResponse.success field bool
+grpc_client.pb.UpdateMetadataResponse.success required-initializer
 grpc_client.pb.health_response.Status enum
 grpc_client.pb.health_response.Status exhaustive
 grpc_client.pb.health_response.Status.NotServing required-variant = 2
@@ -464,7 +588,9 @@ grpc_client.pb.object_store_client.ObjectStoreClient.update_metadata method asyn
 grpc_client.pb.object_store_client.ObjectStoreClient.update_metadata.1 required-parameter request: impl IntoRequest<UpdateMetadataRequest>
 grpc_client.pb.put_stream_request.Payload enum
 grpc_client.pb.put_stream_request.Payload exhaustive
+grpc_client.pb.put_stream_request.Payload.Chunk required-match-arm
 grpc_client.pb.put_stream_request.Payload.Chunk variant (Vec<u8>)
+grpc_client.pb.put_stream_request.Payload.Header required-match-arm
 grpc_client.pb.put_stream_request.Payload.Header variant (PutStreamHeader)
 mcp_client module
 mcp_client.McpClient derives Clone

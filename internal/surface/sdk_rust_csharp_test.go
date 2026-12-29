@@ -179,17 +179,27 @@ pb.PutReq exhaustive
 pb.put_req.Part struct
 pb.put_req.Part exhaustive
 pb.PutReq.key field String
+pb.PutReq.key required-initializer
 pb.PutReq.tags field HashMap<String, bool>
+pb.PutReq.tags required-initializer
 pb.PutReq.last_part field Option<put_req::Part>
+pb.PutReq.last_part required-initializer
 pb.PutReq.at field Option<prost_types::Timestamp>
+pb.PutReq.at required-initializer
 pb.PutReq.sizes field Vec<i64>
+pb.PutReq.sizes required-initializer
 pb.PutReq.size field Option<u32>
+pb.PutReq.size required-initializer
 pb.PutReq.mode field i32
+pb.PutReq.mode required-initializer
 pb.PutReq.body field Option<put_req::Body>
+pb.PutReq.body required-initializer
 pb.put_req.Body enum
 pb.put_req.Body exhaustive
 pb.put_req.Body.RawData variant (Vec<u8>)
+pb.put_req.Body.RawData required-match-arm
 pb.put_req.Body.Part variant (put_req::Part)
+pb.put_req.Body.Part required-match-arm
 pb.Mode enum
 pb.Mode exhaustive
 pb.Mode.Fast required-variant = 0
@@ -226,8 +236,8 @@ pb.store_client.StoreClient.get.1 required-parameter request: impl IntoRequest<P
 }
 
 // TestRustGeneratedChanges changes the gRPC contract and compares the types that
-// the Rust SDK then has. A message, field or RPC that is new there is accepted,
-// as the contract itself does.
+// the Rust SDK then has. A new message or RPC is accepted, as in the contract
+// itself. A new field is not: it breaks the literals and matches of a caller.
 func TestRustGeneratedChanges(t *testing.T) {
 	message := func(t *testing.T, file *descriptorpb.FileDescriptorProto, name string) *descriptorpb.DescriptorProto {
 		t.Helper()
@@ -255,20 +265,20 @@ func TestRustGeneratedChanges(t *testing.T) {
 		{"added field", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
 			put := message(t, file, "PutRequest")
 			put.Field = append(put.Field, field("added", 99))
-		}, "grpc_client.pb.PutRequest.added field String", ""},
+		}, "", "grpc_client.pb.PutRequest.added required-initializer"},
 		{"added field in a oneof", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
 			put := message(t, file, "PutStreamRequest")
 			added := field("added", 99)
 			added.OneofIndex = proto.Int32(0)
 			put.Field = append(put.Field, added)
-		}, "grpc_client.pb.put_stream_request.Payload.Added variant (String)", ""},
+		}, "", "grpc_client.pb.put_stream_request.Payload.Added required-match-arm"},
 		{"added oneof", func(t *testing.T, file *descriptorpb.FileDescriptorProto) {
 			put := message(t, file, "PutRequest")
 			added := field("added", 99)
 			added.OneofIndex = proto.Int32(int32(len(put.GetOneofDecl())))
 			put.OneofDecl = append(put.OneofDecl, &descriptorpb.OneofDescriptorProto{Name: proto.String("choice")})
 			put.Field = append(put.Field, added)
-		}, "grpc_client.pb.PutRequest.choice field Option<put_request::Choice>", ""},
+		}, "", "grpc_client.pb.PutRequest.choice required-initializer"},
 		{"added message", func(_ *testing.T, file *descriptorpb.FileDescriptorProto) {
 			file.MessageType = append(file.MessageType, &descriptorpb.DescriptorProto{
 				Name: proto.String("Added"), Field: []*descriptorpb.FieldDescriptorProto{field("key", 1)},
@@ -339,9 +349,9 @@ func TestRustGeneratedChanges(t *testing.T) {
 			after := proto.CloneOf(before)
 			file := after.GetFile()[len(after.GetFile())-1]
 			tc.change(t, file)
-			d := CompareLines(rustProto(fstest.MapFS{}, "grpc_client.pb"), rustProtoLines(file, "grpc_client.pb"))
+			d := CompareLines(rustProtoLines(before.GetFile()[len(before.GetFile())-1], "grpc_client.pb"), rustProtoLines(file, "grpc_client.pb"))
 			if tc.refused != "" {
-				if !d.Incompatible() || !slices.Contains(d.Removed, tc.refused) {
+				if !d.Incompatible() || !slices.Contains(slices.Concat(d.Removed, d.Required), tc.refused) {
 					t.Errorf("the Rust types: %+v\nwant %q refused", d, tc.refused)
 				}
 				return
@@ -364,9 +374,29 @@ func TestRustGeneratedChanges(t *testing.T) {
 			t.Errorf("the API of the SDK has no line %q", want)
 		}
 	})
-	t.Run("other options of the build", func(t *testing.T) {
-		_, err := SDKAPI(sdkWith(t, "rust", rustBuildFile, ".build_server(false)", ".build_server(true)"), "rust")
+	for _, tc := range []struct{ name, file, old, text, refused string }{
+		{"other options of the build", rustBuildFile, ".build_server(false)", ".build_server(true)", `"true"`},
+		{"other contract", rustBuildFile, `("../../proto/objstore.proto",`, `("../../proto/old/objstore.proto",`, "old/objstore.proto"},
+		{"other contract before the build", rustBuildFile, "    // Configure tonic", "    let proto_file = \"old.proto\";\n    // Configure tonic", `"let"`},
+		{"build without its end", rustBuildFile, "    Ok(())\n}\n", "", `"Ok"`},
+		{"other script", rustManifest, "[package]\n", "[package]\nbuild = \"generate.rs\"\n", "generate.rs"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := SDKAPI(sdkWith(t, "rust", tc.file, tc.old, tc.text), "rust")
+			wantErr(t, err, tc.file)
+			wantErr(t, err, tc.refused)
+		})
+	}
+	t.Run("no script", func(t *testing.T) {
+		source := sdkWith(t, "rust", rustBuildFile, "", "")
+		delete(source, rustBuildFile)
+		_, err := SDKAPI(source, "rust")
 		wantErr(t, err, rustBuildFile)
+	})
+	t.Run("another comment", func(t *testing.T) {
+		if _, err := SDKAPI(sdkWith(t, "rust", rustBuildFile, "// Configure tonic", "// Tell tonic"), "rust"); err != nil {
+			t.Error(err)
+		}
 	})
 }
 
@@ -679,6 +709,27 @@ func TestCSharpGeneratedForms(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			wantRead(t, csharpProtobuf(tc.items), "csharp", tc.refused, tc.lines)
+		})
+	}
+}
+
+// TestCSharpEnumValues reads the number of each value, which callers store.
+func TestCSharpEnumValues(t *testing.T) {
+	for _, tc := range []struct{ name, values, refused, lines string }{
+		{"counted", "A, B", "", "E.A value 0; E.B value 1"},
+		{"after a value", "A = 10, B, C = 20", "", "E.A value 10; E.B value 11; E.C value 20"},
+		{"the same in another order", "C = 20, B, A = 10", "", "E.A value 10; E.B value 21; E.C value 20"},
+		{"other forms", "A = 0x1_0UL, B, C = -5, D, F = 010, G = 0b11u", "",
+			"E.A value 16; E.B value 17; E.C value -5; E.D value -4; E.F value 10; E.G value 3"},
+		{"attribute", "[Old] A = 2, [Old] B", "", "E.A value 2; E.B value 3"},
+		{"other value", "A = 1, B = A", "the number of a value", ""},
+		{"expression", "A = 1 | 2, B", "the number of a value", ""},
+		{"no value", "A = , B", "the number of a value", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := fstest.MapFS{"A.cs": {Data: []byte("public enum E { " + tc.values + " }\n")}}
+			wantRead(t, source, "csharp", tc.refused, "E enum; "+tc.lines)
 		})
 	}
 }

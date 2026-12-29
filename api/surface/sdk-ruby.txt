@@ -837,120 +837,196 @@ Objstore.V1.UpdateMetadataResponse message-class objstore.v1.UpdateMetadataRespo
 gem name objstore
 proto.objstore.v1.AddPolicyRequest message
 proto.objstore.v1.AddPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.LifecyclePolicy
+proto.objstore.v1.AddPolicyRequest.policy json-name "policy"
 proto.objstore.v1.AddPolicyResponse message
 proto.objstore.v1.AddPolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.AddPolicyResponse.message json-name "message"
 proto.objstore.v1.AddPolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.AddPolicyResponse.success json-name "success"
 proto.objstore.v1.AddReplicationPolicyRequest message
 proto.objstore.v1.AddReplicationPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.ReplicationPolicy
+proto.objstore.v1.AddReplicationPolicyRequest.policy json-name "policy"
 proto.objstore.v1.AddReplicationPolicyResponse message
 proto.objstore.v1.AddReplicationPolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.AddReplicationPolicyResponse.message json-name "message"
 proto.objstore.v1.AddReplicationPolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.AddReplicationPolicyResponse.success json-name "success"
 proto.objstore.v1.ApplyPoliciesRequest message
 proto.objstore.v1.ApplyPoliciesResponse message
 proto.objstore.v1.ApplyPoliciesResponse.message field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.message json-name "message"
 proto.objstore.v1.ApplyPoliciesResponse.objects_processed field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.objects_processed json-name "objectsProcessed"
 proto.objstore.v1.ApplyPoliciesResponse.policies_count field 2 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.policies_count json-name "policiesCount"
 proto.objstore.v1.ApplyPoliciesResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.success json-name "success"
 proto.objstore.v1.ArchiveRequest message
 proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry map-entry
 proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.key json-name "key"
 proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.value json-name "value"
 proto.objstore.v1.ArchiveRequest.destination_settings field 3 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ArchiveRequest.DestinationSettingsEntry
+proto.objstore.v1.ArchiveRequest.destination_settings json-name "destinationSettings"
 proto.objstore.v1.ArchiveRequest.destination_type field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.destination_type json-name "destinationType"
 proto.objstore.v1.ArchiveRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.key json-name "key"
 proto.objstore.v1.ArchiveResponse message
 proto.objstore.v1.ArchiveResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveResponse.message json-name "message"
 proto.objstore.v1.ArchiveResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ArchiveResponse.success json-name "success"
 proto.objstore.v1.DeleteRequest message
 proto.objstore.v1.DeleteRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.DeleteRequest.key json-name "key"
 proto.objstore.v1.DeleteResponse message
 proto.objstore.v1.DeleteResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.DeleteResponse.message json-name "message"
 proto.objstore.v1.DeleteResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.DeleteResponse.success json-name "success"
 proto.objstore.v1.EncryptionConfig message
 proto.objstore.v1.EncryptionConfig.default_key field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.EncryptionConfig.default_key json-name "defaultKey"
 proto.objstore.v1.EncryptionConfig.enabled field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.EncryptionConfig.enabled json-name "enabled"
 proto.objstore.v1.EncryptionConfig.provider field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.EncryptionConfig.provider json-name "provider"
 proto.objstore.v1.EncryptionPolicy message
 proto.objstore.v1.EncryptionPolicy.backend field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionConfig
+proto.objstore.v1.EncryptionPolicy.backend json-name "backend"
 proto.objstore.v1.EncryptionPolicy.destination field 3 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionConfig
+proto.objstore.v1.EncryptionPolicy.destination json-name "destination"
 proto.objstore.v1.EncryptionPolicy.source field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionConfig
+proto.objstore.v1.EncryptionPolicy.source json-name "source"
 proto.objstore.v1.ExistsRequest message
 proto.objstore.v1.ExistsRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ExistsRequest.key json-name "key"
 proto.objstore.v1.ExistsResponse message
 proto.objstore.v1.ExistsResponse.exists field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ExistsResponse.exists json-name "exists"
 proto.objstore.v1.GetMetadataRequest message
 proto.objstore.v1.GetMetadataRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetMetadataRequest.key json-name "key"
 proto.objstore.v1.GetPoliciesRequest message
 proto.objstore.v1.GetPoliciesRequest.prefix field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetPoliciesRequest.prefix json-name "prefix"
 proto.objstore.v1.GetPoliciesResponse message
 proto.objstore.v1.GetPoliciesResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetPoliciesResponse.message json-name "message"
 proto.objstore.v1.GetPoliciesResponse.policies field 1 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.LifecyclePolicy
+proto.objstore.v1.GetPoliciesResponse.policies json-name "policies"
 proto.objstore.v1.GetPoliciesResponse.success field 2 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.GetPoliciesResponse.success json-name "success"
 proto.objstore.v1.GetReplicationPoliciesRequest message
 proto.objstore.v1.GetReplicationPoliciesResponse message
 proto.objstore.v1.GetReplicationPoliciesResponse.policies field 1 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ReplicationPolicy
+proto.objstore.v1.GetReplicationPoliciesResponse.policies json-name "policies"
 proto.objstore.v1.GetReplicationPolicyRequest message
 proto.objstore.v1.GetReplicationPolicyRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationPolicyRequest.id json-name "id"
 proto.objstore.v1.GetReplicationPolicyResponse message
 proto.objstore.v1.GetReplicationPolicyResponse.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.ReplicationPolicy
+proto.objstore.v1.GetReplicationPolicyResponse.policy json-name "policy"
 proto.objstore.v1.GetReplicationStatusRequest message
 proto.objstore.v1.GetReplicationStatusRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationStatusRequest.id json-name "id"
 proto.objstore.v1.GetReplicationStatusResponse message
 proto.objstore.v1.GetReplicationStatusResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationStatusResponse.message json-name "message"
 proto.objstore.v1.GetReplicationStatusResponse.status field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.ReplicationStatus
+proto.objstore.v1.GetReplicationStatusResponse.status json-name "status"
 proto.objstore.v1.GetReplicationStatusResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationStatusResponse.success json-name "success"
 proto.objstore.v1.GetRequest message
 proto.objstore.v1.GetRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetRequest.key json-name "key"
 proto.objstore.v1.GetResponse message
 proto.objstore.v1.GetResponse.data field 1 TYPE_BYTES LABEL_OPTIONAL
+proto.objstore.v1.GetResponse.data json-name "data"
 proto.objstore.v1.GetResponse.is_last field 3 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.GetResponse.is_last json-name "isLast"
 proto.objstore.v1.GetResponse.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.GetResponse.metadata json-name "metadata"
 proto.objstore.v1.HealthRequest message
 proto.objstore.v1.HealthRequest.service field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.HealthRequest.service json-name "service"
 proto.objstore.v1.HealthResponse message
 proto.objstore.v1.HealthResponse.Status enum
 proto.objstore.v1.HealthResponse.Status.NOT_SERVING value 2
 proto.objstore.v1.HealthResponse.Status.SERVING value 1
 proto.objstore.v1.HealthResponse.Status.UNKNOWN value 0
 proto.objstore.v1.HealthResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.HealthResponse.message json-name "message"
 proto.objstore.v1.HealthResponse.status field 1 TYPE_ENUM LABEL_OPTIONAL .objstore.v1.HealthResponse.Status
+proto.objstore.v1.HealthResponse.status json-name "status"
 proto.objstore.v1.LifecyclePolicy message
 proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry map-entry
 proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.key json-name "key"
 proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.value json-name "value"
 proto.objstore.v1.LifecyclePolicy.action field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.action json-name "action"
 proto.objstore.v1.LifecyclePolicy.destination_settings field 6 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.LifecyclePolicy.DestinationSettingsEntry
+proto.objstore.v1.LifecyclePolicy.destination_settings json-name "destinationSettings"
 proto.objstore.v1.LifecyclePolicy.destination_type field 5 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.destination_type json-name "destinationType"
 proto.objstore.v1.LifecyclePolicy.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.id json-name "id"
 proto.objstore.v1.LifecyclePolicy.prefix field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.prefix json-name "prefix"
 proto.objstore.v1.LifecyclePolicy.retention_seconds field 3 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.retention_seconds json-name "retentionSeconds"
 proto.objstore.v1.ListRequest message
 proto.objstore.v1.ListRequest.continue_from field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.continue_from json-name "continueFrom"
 proto.objstore.v1.ListRequest.delimiter field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.delimiter json-name "delimiter"
 proto.objstore.v1.ListRequest.max_results field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.max_results json-name "maxResults"
 proto.objstore.v1.ListRequest.prefix field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.prefix json-name "prefix"
 proto.objstore.v1.ListResponse message
 proto.objstore.v1.ListResponse.common_prefixes field 2 TYPE_STRING LABEL_REPEATED
+proto.objstore.v1.ListResponse.common_prefixes json-name "commonPrefixes"
 proto.objstore.v1.ListResponse.next_token field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListResponse.next_token json-name "nextToken"
 proto.objstore.v1.ListResponse.objects field 1 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ObjectInfo
+proto.objstore.v1.ListResponse.objects json-name "objects"
 proto.objstore.v1.ListResponse.truncated field 4 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ListResponse.truncated json-name "truncated"
 proto.objstore.v1.Metadata message
 proto.objstore.v1.Metadata.CustomEntry map-entry
 proto.objstore.v1.Metadata.CustomEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.CustomEntry.key json-name "key"
 proto.objstore.v1.Metadata.CustomEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.CustomEntry.value json-name "value"
 proto.objstore.v1.Metadata.content_encoding field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.content_encoding json-name "contentEncoding"
 proto.objstore.v1.Metadata.content_type field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.content_type json-name "contentType"
 proto.objstore.v1.Metadata.custom field 6 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.Metadata.CustomEntry
+proto.objstore.v1.Metadata.custom json-name "custom"
 proto.objstore.v1.Metadata.etag field 5 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.etag json-name "etag"
 proto.objstore.v1.Metadata.last_modified field 4 TYPE_MESSAGE LABEL_OPTIONAL .google.protobuf.Timestamp
+proto.objstore.v1.Metadata.last_modified json-name "lastModified"
 proto.objstore.v1.Metadata.size field 3 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.Metadata.size json-name "size"
 proto.objstore.v1.MetadataResponse message
 proto.objstore.v1.MetadataResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.MetadataResponse.message json-name "message"
 proto.objstore.v1.MetadataResponse.metadata field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.MetadataResponse.metadata json-name "metadata"
 proto.objstore.v1.MetadataResponse.success field 2 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.MetadataResponse.success json-name "success"
 proto.objstore.v1.ObjectInfo message
 proto.objstore.v1.ObjectInfo.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ObjectInfo.key json-name "key"
 proto.objstore.v1.ObjectInfo.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.ObjectInfo.metadata json-name "metadata"
 proto.objstore.v1.ObjectStore.AddPolicy rpc ::Objstore::V1::AddPolicyRequest ::Objstore::V1::AddPolicyResponse
 proto.objstore.v1.ObjectStore.AddReplicationPolicy rpc ::Objstore::V1::AddReplicationPolicyRequest ::Objstore::V1::AddReplicationPolicyResponse
 proto.objstore.v1.ObjectStore.ApplyPolicies rpc ::Objstore::V1::ApplyPoliciesRequest ::Objstore::V1::ApplyPoliciesResponse
@@ -972,74 +1048,129 @@ proto.objstore.v1.ObjectStore.TriggerReplication rpc ::Objstore::V1::TriggerRepl
 proto.objstore.v1.ObjectStore.UpdateMetadata rpc ::Objstore::V1::UpdateMetadataRequest ::Objstore::V1::UpdateMetadataResponse
 proto.objstore.v1.PutRequest message
 proto.objstore.v1.PutRequest.data field 2 TYPE_BYTES LABEL_OPTIONAL
+proto.objstore.v1.PutRequest.data json-name "data"
 proto.objstore.v1.PutRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.PutRequest.key json-name "key"
 proto.objstore.v1.PutRequest.metadata field 3 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.PutRequest.metadata json-name "metadata"
 proto.objstore.v1.PutResponse message
 proto.objstore.v1.PutResponse.etag field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.PutResponse.etag json-name "etag"
 proto.objstore.v1.PutResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.PutResponse.message json-name "message"
 proto.objstore.v1.PutResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.PutResponse.success json-name "success"
 proto.objstore.v1.RemovePolicyRequest message
 proto.objstore.v1.RemovePolicyRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemovePolicyRequest.id json-name "id"
 proto.objstore.v1.RemovePolicyResponse message
 proto.objstore.v1.RemovePolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemovePolicyResponse.message json-name "message"
 proto.objstore.v1.RemovePolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.RemovePolicyResponse.success json-name "success"
 proto.objstore.v1.RemoveReplicationPolicyRequest message
 proto.objstore.v1.RemoveReplicationPolicyRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemoveReplicationPolicyRequest.id json-name "id"
 proto.objstore.v1.RemoveReplicationPolicyResponse message
 proto.objstore.v1.RemoveReplicationPolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemoveReplicationPolicyResponse.message json-name "message"
 proto.objstore.v1.RemoveReplicationPolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.RemoveReplicationPolicyResponse.success json-name "success"
 proto.objstore.v1.ReplicationMode enum
 proto.objstore.v1.ReplicationMode.OPAQUE value 1
 proto.objstore.v1.ReplicationMode.TRANSPARENT value 0
 proto.objstore.v1.ReplicationPolicy message
 proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry map-entry
 proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.key json-name "key"
 proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.value json-name "value"
 proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry map-entry
 proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.key json-name "key"
 proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.value json-name "value"
 proto.objstore.v1.ReplicationPolicy.check_interval_seconds field 7 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.check_interval_seconds json-name "checkIntervalSeconds"
 proto.objstore.v1.ReplicationPolicy.destination_backend field 5 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.destination_backend json-name "destinationBackend"
 proto.objstore.v1.ReplicationPolicy.destination_settings field 6 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ReplicationPolicy.DestinationSettingsEntry
+proto.objstore.v1.ReplicationPolicy.destination_settings json-name "destinationSettings"
 proto.objstore.v1.ReplicationPolicy.enabled field 9 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.enabled json-name "enabled"
 proto.objstore.v1.ReplicationPolicy.encryption field 10 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionPolicy
+proto.objstore.v1.ReplicationPolicy.encryption json-name "encryption"
 proto.objstore.v1.ReplicationPolicy.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.id json-name "id"
 proto.objstore.v1.ReplicationPolicy.last_sync_time field 8 TYPE_MESSAGE LABEL_OPTIONAL .google.protobuf.Timestamp
+proto.objstore.v1.ReplicationPolicy.last_sync_time json-name "lastSyncTime"
 proto.objstore.v1.ReplicationPolicy.replication_mode field 11 TYPE_ENUM LABEL_OPTIONAL .objstore.v1.ReplicationMode
+proto.objstore.v1.ReplicationPolicy.replication_mode json-name "replicationMode"
 proto.objstore.v1.ReplicationPolicy.source_backend field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.source_backend json-name "sourceBackend"
 proto.objstore.v1.ReplicationPolicy.source_prefix field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.source_prefix json-name "sourcePrefix"
 proto.objstore.v1.ReplicationPolicy.source_settings field 3 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ReplicationPolicy.SourceSettingsEntry
+proto.objstore.v1.ReplicationPolicy.source_settings json-name "sourceSettings"
 proto.objstore.v1.ReplicationStatus message
 proto.objstore.v1.ReplicationStatus.average_sync_duration_ms field 10 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.average_sync_duration_ms json-name "averageSyncDurationMs"
 proto.objstore.v1.ReplicationStatus.destination_backend field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.destination_backend json-name "destinationBackend"
 proto.objstore.v1.ReplicationStatus.enabled field 4 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.enabled json-name "enabled"
 proto.objstore.v1.ReplicationStatus.last_sync_time field 9 TYPE_MESSAGE LABEL_OPTIONAL .google.protobuf.Timestamp
+proto.objstore.v1.ReplicationStatus.last_sync_time json-name "lastSyncTime"
 proto.objstore.v1.ReplicationStatus.policy_id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.policy_id json-name "policyId"
 proto.objstore.v1.ReplicationStatus.source_backend field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.source_backend json-name "sourceBackend"
 proto.objstore.v1.ReplicationStatus.sync_count field 11 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.sync_count json-name "syncCount"
 proto.objstore.v1.ReplicationStatus.total_bytes_synced field 7 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_bytes_synced json-name "totalBytesSynced"
 proto.objstore.v1.ReplicationStatus.total_errors field 8 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_errors json-name "totalErrors"
 proto.objstore.v1.ReplicationStatus.total_objects_deleted field 6 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_objects_deleted json-name "totalObjectsDeleted"
 proto.objstore.v1.ReplicationStatus.total_objects_synced field 5 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_objects_synced json-name "totalObjectsSynced"
 proto.objstore.v1.SyncResult message
 proto.objstore.v1.SyncResult.bytes_total field 5 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.bytes_total json-name "bytesTotal"
 proto.objstore.v1.SyncResult.deleted field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.deleted json-name "deleted"
 proto.objstore.v1.SyncResult.duration_ms field 6 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.duration_ms json-name "durationMs"
 proto.objstore.v1.SyncResult.errors field 7 TYPE_STRING LABEL_REPEATED
+proto.objstore.v1.SyncResult.errors json-name "errors"
 proto.objstore.v1.SyncResult.failed field 4 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.failed json-name "failed"
 proto.objstore.v1.SyncResult.policy_id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.policy_id json-name "policyId"
 proto.objstore.v1.SyncResult.synced field 2 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.synced json-name "synced"
 proto.objstore.v1.TriggerReplicationRequest message
 proto.objstore.v1.TriggerReplicationRequest.parallel field 2 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationRequest.parallel json-name "parallel"
 proto.objstore.v1.TriggerReplicationRequest.policy_id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationRequest.policy_id json-name "policyId"
 proto.objstore.v1.TriggerReplicationRequest.worker_count field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationRequest.worker_count json-name "workerCount"
 proto.objstore.v1.TriggerReplicationResponse message
 proto.objstore.v1.TriggerReplicationResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationResponse.message json-name "message"
 proto.objstore.v1.TriggerReplicationResponse.result field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.SyncResult
+proto.objstore.v1.TriggerReplicationResponse.result json-name "result"
 proto.objstore.v1.TriggerReplicationResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationResponse.success json-name "success"
 proto.objstore.v1.UpdateMetadataRequest message
 proto.objstore.v1.UpdateMetadataRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.UpdateMetadataRequest.key json-name "key"
 proto.objstore.v1.UpdateMetadataRequest.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.UpdateMetadataRequest.metadata json-name "metadata"
 proto.objstore.v1.UpdateMetadataResponse message
 proto.objstore.v1.UpdateMetadataResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.UpdateMetadataResponse.message json-name "message"
 proto.objstore.v1.UpdateMetadataResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.UpdateMetadataResponse.success json-name "success"

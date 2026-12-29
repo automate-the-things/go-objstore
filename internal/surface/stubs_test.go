@@ -15,6 +15,7 @@ package surface
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"testing"
 	"testing/fstest"
@@ -258,6 +259,84 @@ func TestPythonStubOutsideClass(t *testing.T) {
 	}
 	wantErr(t, err, errSDKSourceForm.Error())
 	wantErr(t, err, "outside a class")
+}
+
+// TestStubJSONNames changes only the name that a field has in the JSON of the
+// clients. The descriptor of an SDK decides that, and not the proto file.
+func TestStubJSONNames(t *testing.T) {
+	const recorded = `proto.objstore.v1.HealthResponse.message json-name "message"`
+	for sdk, stub := range map[string]struct {
+		file  string
+		start *regexp.Regexp
+	}{
+		"python": {"objstore/proto/objstore_pb2.py", pythonDescriptor},
+		"ruby":   {"lib/objstore/proto/objstore_pb.rb", rubyDescriptor},
+	} {
+		read := func(t *testing.T, name string) []string {
+			t.Helper()
+			source := sdkRead(sdkWith(t, sdk, stub.file, "", ""), stub.file)
+			at := stub.start.FindStringSubmatchIndex(source)
+			if at == nil {
+				t.Fatal("the file has no descriptor")
+			}
+			data, ok := unquoteBytes(source[at[1]:], source[at[2]])
+			if !ok {
+				t.Fatal("the descriptor cannot be read")
+			}
+			var file descriptorpb.FileDescriptorProto
+			if err := proto.Unmarshal(data, &file); err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range file.GetMessageType() {
+				if m.GetName() == "HealthResponse" {
+					m.GetField()[1].JsonName = proto.String(name)
+				}
+			}
+			data, err := proto.Marshal(&file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := at[1]
+			for source[end] != source[at[2]] {
+				if source[end] == '\\' {
+					end++
+				}
+				end++
+			}
+			literal := ""
+			for _, b := range data {
+				literal += fmt.Sprintf(`\x%02x`, b)
+			}
+			lines, err := SDKAPI(sdkWith(t, sdk, stub.file, source[at[1]:end], literal), sdk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return lines
+		}
+		t.Run(sdk+" other name", func(t *testing.T) {
+			t.Parallel()
+			err := LineGuard("API", SDKFile(sdk), read(t, "text")).Run("../..", false)
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, recorded)
+		})
+		t.Run(sdk+" written default", func(t *testing.T) {
+			t.Parallel()
+			if err := LineGuard("API", SDKFile(sdk), read(t, "message")).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestJSONName holds the names that protoc gives.
+func TestJSONName(t *testing.T) {
+	for field, want := range map[string]string{
+		"key": "key", "last_modified": "lastModified", "a__b": "aB", "_a": "A", "a_1b": "a1b", "a_": "a", "a_B": "aB",
+	} {
+		if got := jsonName(field); got != want {
+			t.Errorf("jsonName(%q) = %q, want %q", field, got, want)
+		}
+	}
 }
 
 // TestRubyMessageNames changes the constant that a caller of the generated Ruby
