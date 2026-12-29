@@ -61,7 +61,10 @@ func pythonStubs(fsys fs.FS) []string {
 	var lines []string
 	for _, file := range stubFiles(fsys, "objstore/proto/*_pb2.py") {
 		lines = append(lines, pythonStubModule(file)+" module")
-		lines = append(lines, descriptorLines(file, sdkRead(fsys, file), pythonDescriptor)...)
+		source := sdkRead(fsys, file)
+		d := readDescriptor(file, source, pythonDescriptor)
+		lines = append(lines, descriptorLines(d)...)
+		lines = append(lines, pythonBound(file, source, d)...)
 	}
 	for _, file := range stubFiles(fsys, "objstore/proto/*_pb2_grpc.py") {
 		source := sdkRead(fsys, file)
@@ -75,6 +78,76 @@ func pythonStubs(fsys fs.FS) []string {
 			sdkFail(file, 0, "the reader knows only the type stubs of the generated messages")
 		}
 		lines = append(lines, pythonTypes(file, sdkRead(fsys, file))...)
+	}
+	return lines
+}
+
+// pythonBuild matches the statements of a generated module that make its
+// names, in their order. The last one puts the messages, the enums and their
+// values into the module: the descriptor alone gives a caller none of them.
+var pythonBuild = []*regexp.Regexp{
+	regexp.MustCompile(`^DESCRIPTOR ?= ?_descriptor_pool\.Default\(\)\.AddSerializedFile\(b ?(?s:'.*'|".*")\)$`),
+	regexp.MustCompile(`^_globals ?= ?globals\(\)$`),
+	regexp.MustCompile(`^_builder\.BuildMessageAndEnumDescriptors\(DESCRIPTOR, ?_globals\)$`),
+	regexp.MustCompile(`^_builder\.BuildTopDescriptorsAndMessages\(DESCRIPTOR, ?'([\w.]+)', ?_globals\)$`),
+}
+
+var (
+	// pythonBefore matches what stands before those statements.
+	pythonBefore = regexp.MustCompile(`^(_runtime_version\.ValidateProtobufRuntimeVersion\(.*\)|_sym_db ?= ?_symbol_database\.Default\(\))$`)
+	// pythonAfter matches what changes a descriptor and no name.
+	pythonAfter = regexp.MustCompile(`^(if not _descriptor\._USE_C_DESCRIPTORS ?:|_globals\['\w+'\]\._\w+ ?= ?(None|\d+|b ?(?s:'.*'|".*")))$`)
+	// pythonImported matches the name that a generated module gives to an import.
+	pythonImported = regexp.MustCompile(`^(_\w+|\w+_pb2)$`)
+)
+
+// pythonBound lists the names that a generated module has when it is loaded,
+// and the module that its classes say they come from. Any other statement could
+// bind or remove a name, so it is refused.
+func pythonBound(file, source string, d *descriptorpb.FileDescriptorProto) []string {
+	var lines []string
+	module := pythonStubModule(file)
+	step := 0
+	for _, l := range pythonLines(file, source) {
+		if l.tokens[0].quoted && len(l.tokens) == 1 {
+			continue
+		}
+		text, top := typeText(l.tokens), l.tokens[0].col == 0
+		switch {
+		case top && step < len(pythonBuild) && pythonBuild[step].MatchString(text):
+			if step == len(pythonBuild)-1 {
+				lines = append(lines, module+" classes-of "+pythonBuild[step].FindStringSubmatch(text)[1])
+				lines = append(lines, boundLines(module+".", d)...)
+			}
+			step++
+		case top && step == 0 && l.peek() == importFrom:
+			_, names := pythonImport(l)
+			for _, name := range names {
+				if !pythonImported.MatchString(name.exported) {
+					sdkFail(file, 0, "the reader does not know the import of the public name %s", name.exported)
+				}
+			}
+		case top && step == 0 && pythonBefore.MatchString(text):
+		case step >= len(pythonBuild)-1 && pythonAfter.MatchString(text):
+		default:
+			l.refuse("a statement of a generated module")
+		}
+	}
+	return lines
+}
+
+// boundLines lists the names that the builder of the Python library binds for
+// the top-level declarations of a descriptor.
+func boundLines(prefix string, d *descriptorpb.FileDescriptorProto) []string {
+	var lines []string
+	for _, m := range d.GetMessageType() {
+		lines = append(lines, prefix+m.GetName()+" bound message")
+	}
+	for _, e := range d.GetEnumType() {
+		lines = append(lines, prefix+e.GetName()+" bound enum")
+		for _, v := range e.GetValue() {
+			lines = append(lines, prefix+v.GetName()+" bound value "+strconv.Itoa(int(v.GetNumber())))
+		}
 	}
 	return lines
 }
@@ -278,7 +351,7 @@ func rubyStubs(fsys fs.FS) []string {
 	for _, file := range stubFiles(fsys, "lib/objstore/proto/*_pb.rb") {
 		source := sdkRead(fsys, file)
 		if !strings.HasSuffix(path.Base(file), "_services_pb.rb") {
-			declared := descriptorLines(file, source, rubyDescriptor)
+			declared := descriptorLines(readDescriptor(file, source, rubyDescriptor))
 			lines = append(append(lines, declared...), rubyClasses(file, source, declared)...)
 			continue
 		}
@@ -394,7 +467,7 @@ func stubFiles(fsys fs.FS, pattern string) []string {
 
 // descriptorLines lists the messages and enums of the serialized descriptor
 // that the string literal after start holds.
-func descriptorLines(file, source string, start *regexp.Regexp) []string {
+func readDescriptor(file, source string, start *regexp.Regexp) *descriptorpb.FileDescriptorProto {
 	at := start.FindStringSubmatchIndex(source)
 	if at == nil {
 		sdkFail(file, 0, "it has no serialized descriptor")
@@ -412,6 +485,10 @@ func descriptorLines(file, source string, start *regexp.Regexp) []string {
 	if d.GetSyntax() != "proto3" {
 		sdkFail(file, 0, "the reader does not know the syntax %q", d.GetSyntax())
 	}
+	return &d
+}
+
+func descriptorLines(d *descriptorpb.FileDescriptorProto) []string {
 	prefix := "proto." + d.GetPackage()
 	lines := enumLines(prefix, d.GetEnumType())
 	return append(lines, messageLines(prefix, d.GetMessageType())...)

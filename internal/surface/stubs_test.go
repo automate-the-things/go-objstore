@@ -103,6 +103,59 @@ func TestPythonStubModule(t *testing.T) {
 	wantErr(t, err, "objstore_pb2 module")
 }
 
+// The descriptor alone gives the module no name that a caller can import.
+func TestPythonStubBindings(t *testing.T) {
+	const file = "objstore/proto/objstore_pb2.py"
+	const build = "_builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'objstore_pb2', _globals)\n"
+	for _, tc := range []struct {
+		name, old, text string
+		refused         []string
+	}{
+		{"no classes", build, "", []string{
+			"objstore_pb2.PutRequest bound message", "objstore_pb2.ReplicationMode bound enum",
+			"objstore_pb2.TRANSPARENT bound value 0",
+		}},
+		{
+			"classes of another module", build, "_builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'store_pb2', _globals)\n",
+			[]string{"objstore_pb2 classes-of objstore_pb2"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "python", file, tc.old, tc.text), "python")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile("python"), lines).Run("../..", false)
+			wantErr(t, err, errIncompatible.Error())
+			for _, want := range tc.refused {
+				wantErr(t, err, want)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, old, text string }{
+		{"classes on a condition", build, "if False:\n  " + build},
+		{"classes in other names", build, "_builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'objstore_pb2', {})\n"},
+		{"removed class", build, build + "del PutRequest\n"},
+		{"rebound class", build, build + "PutRequest = None\n"},
+		{"rebound global", build, build + "_globals['PutRequest'] = None\n"},
+		{"class from another module", build, build + "from other_pb2 import PutRequest\n"},
+		{"public import", "_globals = globals()\n", "from other_pb2 import PutRequest\n_globals = globals()\n"},
+		{"public import before the descriptor", "DESCRIPTOR = ", "from other_pb2 import PutRequest\nDESCRIPTOR = "},
+		{"other globals", "_globals = globals()\n", "_globals = {}\n"},
+		{"descriptors of another builder", "_builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "python", file, tc.old, tc.text), "python")
+			if err == nil {
+				t.Fatalf("it is read as %d lines", len(lines))
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+		})
+	}
+}
+
 const pythonTypeStub = "objstore/proto/objstore_pb2.pyi"
 
 // TestPythonTypeStub changes only the type stub, which a type checker reads in

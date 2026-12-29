@@ -306,7 +306,7 @@ module ObjectStore
       def apply_policies
         call_tool("objstore_apply_policies", {}) do |result|
           {
-            success: result.fetch("success", true),
+            success: run_succeeded?(result),
             policies_count: result["policies_count"] || 0,
             objects_processed: result["objects_processed"] || 0,
             message: result["message"]
