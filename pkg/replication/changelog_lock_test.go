@@ -162,7 +162,7 @@ func TestLockRegistryForgets(t *testing.T) {
 
 	blocked := filepath.Join(dir, "log-blocked")
 	require.NoError(t, os.Mkdir(blocked+".lock", 0o700))
-	_, err := lockChangeLog(blocked, false)
+	_, err := lockChangeLog(t.Context(), blocked, false)
 	require.Error(t, err)
 	assert.Zero(t, registeredLocks(t, dir))
 }
@@ -238,15 +238,15 @@ func TestSingleProcessPathAlias(t *testing.T) {
 		t.Skipf("needs hard links: %v", err)
 	}
 
-	unlock, err := lockChangeLog(path, true)
+	unlock, err := lockChangeLog(t.Context(), path, true)
 	require.NoError(t, err)
-	unlockOther, err := lockChangeLog(filepath.Join(dir, "other.jsonl"), true)
+	unlockOther, err := lockChangeLog(t.Context(), filepath.Join(dir, "other.jsonl"), true)
 	require.NoError(t, err)
 	unlockOther()
 
 	second := make(chan func())
 	go func() {
-		unlock, err := lockChangeLog(alias, true)
+		unlock, err := lockChangeLog(t.Context(), alias, true)
 		assert.NoError(t, err)
 		second <- unlock
 	}()

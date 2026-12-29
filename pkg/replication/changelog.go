@@ -16,6 +16,7 @@ package replication
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -29,7 +30,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -157,7 +157,7 @@ type ChangeLog interface {
 type JSONLChangeLog struct {
 	file     *os.File
 	filePath string
-	mutex    sync.Mutex
+	mutex    contextMutex
 	maxSize  int64
 	closed   bool
 
@@ -223,7 +223,7 @@ func openJSONLChangeLog(filePath string, maxSize int64, closeIdle, singleProcess
 		if target, err := filepath.EvalSymlinks(filePath); err == nil {
 			lockPath = target
 		}
-		unlock, err := lockChangeLog(lockPath, singleProcess)
+		unlock, err := lockChangeLog(context.Background(), lockPath, singleProcess)
 		if err != nil {
 			return nil, fmt.Errorf("failed to lock change log: %w", err)
 		}
@@ -258,7 +258,7 @@ func openJSONLChangeLog(filePath string, maxSize int64, closeIdle, singleProcess
 		return cl, nil
 	}
 	// A log that cannot be locked is refused here and not at the first change.
-	unlock, err := cl.lockLog()
+	unlock, err := cl.lockLog(context.Background())
 	if err != nil {
 		return nil, errors.Join(err, cl.Close())
 	}
@@ -318,8 +318,9 @@ func (cl *JSONLChangeLog) syncLogDir() error {
 // lockLog takes the lock that all writers of the log share and makes sure that
 // the open file is the one at the path of the log: another writer can have
 // renamed it before the lock was taken. Nothing that was read from the file
-// before lockLog is valid after it. Must be called with the mutex held.
-func (cl *JSONLChangeLog) lockLog() (unlock func(), err error) {
+// before lockLog is valid after it. When the context ends during the wait for the other
+// writers, its error is returned. Must be called with the mutex held.
+func (cl *JSONLChangeLog) lockLog(ctx context.Context) (unlock func(), err error) {
 	if cl.closed {
 		return nil, ErrChangeLogClosed
 	}
@@ -328,7 +329,7 @@ func (cl *JSONLChangeLog) lockLog() (unlock func(), err error) {
 			return nil, err
 		}
 	}
-	unlockPath, err := lockChangeLog(cl.filePath, cl.singleProcess)
+	unlockPath, err := lockChangeLog(ctx, cl.filePath, cl.singleProcess)
 	if err != nil {
 		return nil, fmt.Errorf("failed to lock change log: %w", err)
 	}
@@ -383,7 +384,7 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
-	unlock, err := cl.lockLog()
+	unlock, err := cl.lockLog(context.Background())
 	if err != nil {
 		return err
 	}
@@ -563,7 +564,7 @@ func appendLine(path string, line io.Reader) error {
 // Safe for concurrent use.
 func (cl *JSONLChangeLog) GetUnprocessed(policyID string) ([]ChangeEvent, error) {
 	var events []ChangeEvent
-	err := cl.scanPending(policyID, false, func(event pendingEvent) {
+	err := cl.scanPending(context.Background(), policyID, false, func(event pendingEvent) {
 		events = append(events, event.ChangeEvent)
 	})
 	if err != nil {
@@ -586,9 +587,9 @@ type pendingEvent struct {
 // pending is GetUnprocessed for a sync, with the place of each event for
 // acknowledge. When the log has a list of policies, the policy is added to it, so
 // the log is not rotated by its size before the policy has processed the events.
-func (cl *JSONLChangeLog) pending(policyID string) ([]pendingEvent, error) {
+func (cl *JSONLChangeLog) pending(ctx context.Context, policyID string) ([]pendingEvent, error) {
 	var events []pendingEvent
-	err := cl.scanPending(policyID, true, func(event pendingEvent) {
+	err := cl.scanPending(ctx, policyID, true, func(event pendingEvent) {
 		events = append(events, event)
 	})
 	if err != nil {
@@ -598,15 +599,18 @@ func (cl *JSONLChangeLog) pending(policyID string) ([]pendingEvent, error) {
 }
 
 // scanPending locks the log and hands each event that the policy has not
-// processed yet to use. With enroll it first adds the policy to the list.
-func (cl *JSONLChangeLog) scanPending(policyID string, enroll bool, use func(event pendingEvent)) error {
+// processed yet to use. With enroll it first adds the policy to the list. When the context
+// ends before the log is locked, its error is returned.
+func (cl *JSONLChangeLog) scanPending(ctx context.Context, policyID string, enroll bool, use func(event pendingEvent)) error {
 	if err := checkPolicyID(policyID); err != nil {
 		return err
 	}
-	cl.mutex.Lock()
+	if err := cl.mutex.lockUntilDone(ctx); err != nil {
+		return fmt.Errorf("failed to lock change log: %w", err)
+	}
 	defer cl.mutex.Unlock()
 
-	unlock, err := cl.lockLog()
+	unlock, err := cl.lockLog(ctx)
 	if err != nil {
 		return err
 	}
@@ -973,7 +977,7 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
-	unlock, err := cl.lockLog()
+	unlock, err := cl.lockLog(context.Background())
 	if err != nil {
 		return err
 	}
@@ -987,11 +991,15 @@ func (cl *JSONLChangeLog) MarkProcessed(key, policyID string) error {
 // event replaces what they have done to the object. A later event stays pending.
 // The event is also found when the log has moved to a segment since it was read. When
 // its line is in a backup, nothing is marked and the error is errChangeEventRotated.
-func (cl *JSONLChangeLog) acknowledge(event pendingEvent, policyID string) error {
-	cl.mutex.Lock()
+// Nothing is marked either when the context ends before the log is locked, and the error
+// is that of the context. A rewrite that has begun is not interrupted.
+func (cl *JSONLChangeLog) acknowledge(ctx context.Context, event pendingEvent, policyID string) error {
+	if err := cl.mutex.lockUntilDone(ctx); err != nil {
+		return fmt.Errorf("failed to lock change log: %w", err)
+	}
 	defer cl.mutex.Unlock()
 
-	unlock, err := cl.lockLog()
+	unlock, err := cl.lockLog(ctx)
 	if err != nil {
 		return err
 	}
@@ -1417,7 +1425,7 @@ func (cl *JSONLChangeLog) SetPolicies(policyIDs []string) error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
-	unlock, err := cl.lockLog()
+	unlock, err := cl.lockLog(context.Background())
 	if err != nil {
 		return err
 	}
@@ -1595,7 +1603,7 @@ func (cl *JSONLChangeLog) Rotate() error {
 	cl.mutex.Lock()
 	defer cl.mutex.Unlock()
 
-	unlock, err := cl.lockLog()
+	unlock, err := cl.lockLog(context.Background())
 	if err != nil {
 		return err
 	}
