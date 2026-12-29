@@ -275,6 +275,8 @@ err := fs.Rename("old/path.txt", "new/path.txt")
 
 A rename copies the object and then deletes the old name. When the delete returns an error, `Rename` returns it and writes no metadata: the new name can then hold the object without its metadata, and the metadata of the old name stays. The storage can have made the delete all the same. When the old object is still there, call `Rename` again to finish. When it is gone, the new name holds the only copy. `Rename` leaves the metadata of both names alone in that case, because another writer can have replaced the copy or created the old name again.
 
+When the write of the new metadata returns an error, `Rename` returns it. The object then has only the new name, which may lack its metadata, and the metadata of the old name stays.
+
 ### Advanced Operations
 
 #### Truncate File
