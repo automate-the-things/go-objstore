@@ -165,13 +165,21 @@ func (p *Packer) Add(ctx context.Context, id seal.ID, data []byte) error {
 	return nil
 }
 
-// Flush writes the current pack, if it holds any chunks. If a pack with the
-// same ID already exists, as after an interrupted run, Flush reads it and
+// Flush writes the current pack, if it holds any chunks. It first reads the
+// pack's name, and it writes only when the store answers that it holds no such
+// pack. If a pack with the same ID is there, as after an interrupted run, Flush
 // uses it when its trailer lists the same chunks with the same plain sizes in
 // the same order and every chunk in it opens. It fails with ErrCorrupt when one
 // does not, and with the context's error when it is canceled during the check.
 // The places of the chunks are then the existing pack's, whose blobs can have
-// other lengths.
+// other lengths. When the read fails in any other way, Flush writes nothing and
+// returns the error.
+//
+// The read and the write are two requests. A pack that another writer stores
+// between them is found only if the store's Put refuses a name that exists. A
+// store that cannot refuse it atomically can replace that pack with this one,
+// which holds the same chunks but can place them differently than the other
+// writer's index says.
 func (p *Packer) Flush(ctx context.Context) error {
 	const op = "write pack"
 	if len(p.pending) == 0 {
@@ -194,32 +202,19 @@ func (p *Packer) Flush(ctx context.Context) error {
 	for i := range p.pending {
 		p.pending[i].Pack = packID
 	}
-	plain, err := encodeTrailer(p.pending)
-	if err != nil {
-		return newError(op, "", ErrCorrupt, err)
+	existing, err := p.r.LoadPack(ctx, packID)
+	if errors.Is(err, store.ErrNotFound) {
+		existing, err = p.write(ctx, packID)
 	}
-	trailer, err := p.r.keys.Seal(seal.TypePack, trailerAD(packID), seal.CompressionNone, plain)
 	if err != nil {
-		return fromSeal(op, "", err)
+		return err
 	}
-	trailerLen, err := conv.Uint32(len(trailer))
-	if err != nil {
-		return newError(op, "", ErrCorrupt, err)
-	}
-	data := append(p.buf, trailer...)
-	data = binary.BigEndian.AppendUint32(data, trailerLen)
-	name := p.r.layout.Name(KindPack, packID)
-	switch err := p.r.st.Put(ctx, name, data); {
-	case err == nil:
+	if existing == nil {
 		p.written++
-	case errors.Is(err, store.ErrExists):
-		existing, rerr := p.r.LoadPack(ctx, packID)
-		if rerr != nil {
-			return rerr
-		}
+	} else {
 		sameChunk := func(a, b Entry) bool { return a.Chunk == b.Chunk && a.Plain == b.Plain }
 		if !slices.EqualFunc(existing.Entries, p.pending, sameChunk) {
-			return newError(op, name, ErrCorrupt, nil)
+			return newError(op, p.r.layout.Name(KindPack, packID), ErrCorrupt, nil)
 		}
 		// The trailer says nothing about the blobs, so each is opened before
 		// the run relies on it.
@@ -228,13 +223,41 @@ func (p *Packer) Flush(ctx context.Context) error {
 		}
 		p.pending = existing.Entries
 		p.reused++
-	default:
-		return fromStore(op, name, err)
 	}
 	p.entries = append(p.entries, p.pending...)
 	p.pending = nil
 	p.buf = nil
 	return nil
+}
+
+// write stores the pending chunks as the pack with ID id. When the store
+// answers that the pack exists after all, write leaves it as it is and returns
+// it, with its chunks not yet checked. Otherwise the returned pack is nil.
+func (p *Packer) write(ctx context.Context, id seal.ID) (*Pack, error) {
+	const op = "write pack"
+	plain, err := encodeTrailer(p.pending)
+	if err != nil {
+		return nil, newError(op, "", ErrCorrupt, err)
+	}
+	trailer, err := p.r.keys.Seal(seal.TypePack, trailerAD(id), seal.CompressionNone, plain)
+	if err != nil {
+		return nil, fromSeal(op, "", err)
+	}
+	trailerLen, err := conv.Uint32(len(trailer))
+	if err != nil {
+		return nil, newError(op, "", ErrCorrupt, err)
+	}
+	data := append(p.buf, trailer...)
+	data = binary.BigEndian.AppendUint32(data, trailerLen)
+	name := p.r.layout.Name(KindPack, id)
+	err = p.r.st.Put(ctx, name, data)
+	if errors.Is(err, store.ErrExists) {
+		return p.r.LoadPack(ctx, id)
+	}
+	if err != nil {
+		return nil, fromStore(op, name, err)
+	}
+	return nil, nil
 }
 
 // Entries returns the entries of every pack the packer has written or
