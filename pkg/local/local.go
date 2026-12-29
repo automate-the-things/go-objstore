@@ -691,7 +691,7 @@ func listedKey(names fs.FS, key string) (string, error) {
 		pending = pending[1:]
 		if base == ".." { // only a link has it, and listed has no links
 			if listed == "." {
-				return "", fmt.Errorf("a link in the path of %q leads out of the store", key)
+				return "", fmt.Errorf("%w: %q", errLinkOutside, listed)
 			}
 			listed = path.Dir(listed)
 			continue
@@ -711,7 +711,7 @@ func listedKey(names fs.FS, key string) (string, error) {
 			}
 			if target != "" {
 				if links++; links > maxLinks {
-					return "", fmt.Errorf("too many links in the path of %q", key)
+					return "", fmt.Errorf("%w: %q", errTooManyLinks, key)
 				}
 				pending = append(strings.Split(target, "/"), pending...)
 				continue
@@ -727,6 +727,11 @@ func listedKey(names fs.FS, key string) (string, error) {
 
 // maxLinks bounds the symbolic links in the path of a key, which can form a loop.
 const maxLinks = 255
+
+var (
+	errLinkOutside  = errors.New("a symbolic link leads out of the store")
+	errTooManyLinks = errors.New("too many symbolic links in the path")
+)
 
 // linkTarget returns the cleaned target of a symbolic link, and an empty string for
 // a name that is no link or is not there.
@@ -746,7 +751,7 @@ func linkTarget(names fs.FS, name string) (string, error) {
 		return "", err
 	}
 	if filepath.IsAbs(target) || path.IsAbs(filepath.ToSlash(target)) {
-		return "", fmt.Errorf("the link %q leads out of the store", name)
+		return "", fmt.Errorf("%w: %q", errLinkOutside, name)
 	}
 	return filepath.ToSlash(target), nil
 }
