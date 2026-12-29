@@ -41,6 +41,10 @@ type expiredStorage struct {
 	action string
 	broken bool // every action fails and leaves the object
 	gone   map[string]bool
+	// refused makes the destination refuse each copy with ErrKeyNotFound.
+	refused bool
+	// lookup is the error of Exists.
+	lookup error
 }
 
 func (s *expiredStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
@@ -72,7 +76,14 @@ func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error 
 	return nil
 }
 
+func (s *expiredStorage) Exists(_ context.Context, key string) (bool, error) {
+	return !s.gone[key], s.lookup
+}
+
 func (s *expiredStorage) Archive(key string, _ common.Archiver) error {
+	if s.refused {
+		return fmt.Errorf("destination: %w", common.ErrKeyNotFound)
+	}
 	return s.DeleteWithContext(context.Background(), key)
 }
 
@@ -139,6 +150,34 @@ func TestApplyPoliciesReportsTotalFailure(t *testing.T) {
 			want := "lifecycle policies applied with errors, failed actions: 4"
 			if answer.Success || answer.ObjectsProcessed != 0 || answer.Message != want {
 				t.Errorf("answer = %v, want no success, no processed object and the message %q", answer, want)
+			}
+		})
+	}
+}
+
+// An archive that the destination refused is a failure, also when its error wraps
+// ErrKeyNotFound: the object still exists, or nobody can tell.
+func TestApplyPoliciesReportsRefusedArchive(t *testing.T) {
+	for name, storage := range map[string]*expiredStorage{
+		"source exists":  {action: "archive", refused: true},
+		"source unknown": {action: "archive", refused: true, lookup: errNotRecorded, gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logger := &errorLog{Logger: adapters.NewNoOpLogger()}
+			server, err := newTestServer(t, storage, WithLogger(logger))
+			if err != nil {
+				t.Fatalf("NewServer: %v", err)
+			}
+			answer, err := server.ApplyPolicies(t.Context(), &objstorepb.ApplyPoliciesRequest{})
+			if err != nil {
+				t.Fatalf("ApplyPolicies: %v", err)
+			}
+			// Two policies take each of the two objects.
+			if answer.Success || !strings.Contains(answer.Message, "failed actions: 4") {
+				t.Errorf("answer = %v, want no success and 4 failed actions", answer)
+			}
+			if len(logger.lines) != 4 {
+				t.Errorf("logged %q, want 4 errors", logger.lines)
 			}
 		})
 	}

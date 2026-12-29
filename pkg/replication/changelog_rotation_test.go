@@ -386,8 +386,6 @@ func TestSegmentsRetire(t *testing.T) {
 	cl, path := openLogWith(t, "", 1)
 	recordKeys(t, cl, "a", "b", "c")
 	require.NoError(t, cl.MarkProcessed("a", "p"))
-	require.NoError(t, cl.SetPolicies(nil))
-	assert.Empty(t, backupsOf(t, path), "a sync can still add its policy")
 	require.NoError(t, cl.SetPolicies([]string{"p", "q"}))
 	require.NoError(t, cl.MarkProcessed("b", "p"))
 	require.NoError(t, cl.MarkProcessed("b", "q"))
@@ -404,8 +402,8 @@ func TestSegmentsRetire(t *testing.T) {
 }
 
 // After the last policy is retired, the active log stays bounded as it does before the
-// first one is named, also when it was full by then. A policy that is added later finds
-// every event, and the segments retire when it has processed them.
+// first one is named, also when it was full by then. A policy that is added later begins
+// after these events, and the segments retire when it is added.
 func TestSegmentsWithoutPolicies(t *testing.T) {
 	inBothModes(t, func(t *testing.T, closeIdle bool) {
 		path := filepath.Join(t.TempDir(), "changes.jsonl")
@@ -438,17 +436,20 @@ func TestSegmentsWithoutPolicies(t *testing.T) {
 		assert.Empty(t, backupsOf(t, path))
 
 		assert.Equal(t, keys, pendingKeys(t, cl, "p"))
-		assert.Equal(t, len(keys), added.run(t, cl).Synced)
+		assert.Zero(t, added.run(t, cl).Synced)
+		assert.Empty(t, pendingKeys(t, cl, "p"))
 		segments, err = cl.segments()
 		require.NoError(t, err)
 		assert.Empty(t, segments)
 		assert.NotEmpty(t, backupsOf(t, path))
+		record(1)
+		assert.Equal(t, 1, added.run(t, cl).Synced)
 	})
 }
 
 // While the list of policies is empty, an acknowledgement moves no event to a backup,
-// neither from the full log nor from a segment: a policy that is added later finds
-// every event, also after the log is opened again.
+// neither from the full log nor from a segment, also after the log is opened again. A
+// policy that is added later begins after these events.
 func TestMarkProcessedWithoutPolicies(t *testing.T) {
 	inBothModes(t, func(t *testing.T, closeIdle bool) {
 		path := filepath.Join(t.TempDir(), "changes.jsonl")
@@ -480,10 +481,8 @@ func TestMarkProcessedWithoutPolicies(t *testing.T) {
 		cl = open()
 		assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "added"))
 		require.NoError(t, cl.SetPolicies([]string{"added"}))
-		assert.Equal(t, []string{"a", "b", "c"}, pendingKeys(t, cl, "added"))
-		for _, key := range []string{"a", "b", "c"} {
-			require.NoError(t, cl.MarkProcessed(key, "added"))
-		}
+		assert.Empty(t, pendingKeys(t, cl, "added"))
+		require.NoError(t, cl.MarkProcessed("c", "added"))
 		segments, err := cl.segments()
 		require.NoError(t, err)
 		assert.Empty(t, segments)
