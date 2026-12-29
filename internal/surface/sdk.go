@@ -2643,15 +2643,30 @@ var csharpModifiers = []string{
 	keywordAsync, keywordReadonly, keywordConst, "partial", "required", "new", "unsafe", "extern", "volatile", "file",
 }
 
-func csharpHead(r *sdkReader) map[string]bool {
+func csharpHead(r *sdkReader) (map[string]bool, []csharpAttribute) {
+	var attributes []csharpAttribute
 	for r.peek() == "[" {
-		r.group("an attribute")
+		for _, in := range r.split(r.group("an attribute"), ",") {
+			attributes = append(attributes, readCSharpAttribute(in))
+		}
 	}
 	modifiers := map[string]bool{}
 	for slices.Contains(csharpModifiers, r.peek()) {
 		modifiers[r.next()] = true
 	}
-	return modifiers
+	return modifiers, attributes
+}
+
+// csharpAttribute is an attribute without its target and its namespace.
+type csharpAttribute struct{ name, arguments string }
+
+func readCSharpAttribute(in *sdkReader) csharpAttribute {
+	if len(in.tokens) > 1 && in.tokens[1].text == ":" { // the target, as in [property: A]
+		in.tokens = in.tokens[2:]
+	}
+	name := typeText(in.until(false, "("))
+	name = name[strings.LastIndexAny(name, ".:")+1:]
+	return csharpAttribute{strings.TrimSuffix(name, "Attribute"), typeText(in.tokens)}
 }
 
 func (c *csharpReader) namespace(r *sdkReader, prefix string) {
@@ -2674,7 +2689,7 @@ func (c *csharpReader) namespace(r *sdkReader, prefix string) {
 			r.group("an attribute")
 			continue
 		}
-		modifiers := csharpHead(r)
+		modifiers, _ := csharpHead(r)
 		if !c.typeItem(r, prefix, modifiers, modifiers[keywordPublic]) {
 			r.fail("a declaration")
 		}
@@ -2763,7 +2778,7 @@ func (c *csharpReader) implicitConstructor(name, kind string, modifiers map[stri
 }
 
 func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bool) {
-	modifiers := csharpHead(r)
+	modifiers, attributes := csharpHead(r)
 	public := modifiers[keywordPublic] || modifiers[keywordProtected] && !modifiers[keywordPrivate] ||
 		inInterface && !modifiers[keywordPrivate] && !modifiers["internal"]
 	if c.typeItem(r, owner+".", modifiers, public) {
@@ -2828,6 +2843,10 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 			}
 		}
 		symbol = c.method(r, public, owner+"."+name+generics, prefix+kind, typ, inInterface)
+		if slices.ContainsFunc(attributes, func(a csharpAttribute) bool { return a.name == "SetsRequiredMembers" }) {
+			// Without it, a caller has to set each required member.
+			c.add(public, symbol, "sets-required-members", "")
+		}
 	case typ == "":
 		r.fail("a member")
 	case r.accept("=>"):
@@ -2839,7 +2858,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 		c.add(public, symbol, requiredIf(modifiers["required"] || inInterface, prefix+"property"), typ)
 		in := r.inside(r.group("a property"))
 		for !in.done() {
-			limits := csharpHead(in)
+			limits, _ := csharpHead(in)
 			accessor := in.next()
 			if !slices.Contains([]string{"get", "set", "init"}, accessor) {
 				sdkFail(r.file, 0, "unknown accessor %q of %s.%s", accessor, owner, name)
@@ -2861,7 +2880,7 @@ func (c *csharpReader) member(r *sdkReader, owner, simple string, inInterface bo
 	default:
 		r.until(false, ";")
 		r.expect(";", "a field")
-		c.add(public, symbol, prefix+"field", typ)
+		c.add(public, symbol, requiredIf(modifiers["required"], prefix+"field"), typ)
 	}
 	// Every member of an interface that is not static can be implemented again,
 	// also one with a body.
