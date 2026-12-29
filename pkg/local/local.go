@@ -120,7 +120,8 @@ type Local struct {
 // always the same:
 //
 //  1. the turn of the object in this process, see takeTurn,
-//  2. the lock file of the object, which orders the processes,
+//  2. the lock file of the object, which orders the processes. A delete on a full disk
+//     holds the directory of the object in its place,
 //  3. the lock of the object from objectLocks.
 //
 // The first two stay held until the change is in the change log, so the log has the
@@ -530,7 +531,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	if metadata == nil {
 		metadata = &common.Metadata{}
 	}
-	err = l.replaceObject(root, key, metadata, encrypter, func(w io.Writer) error {
+	err = l.replaceObject(ctx, root, key, metadata, encrypter, func(w io.Writer) error {
 		_, werr := io.Copy(w, dataToWrite)
 		return werr
 	})
@@ -578,7 +579,7 @@ func (l *Local) recordChange(result error, event ChangeEvent) error {
 //
 // When the new object is in place, the change is recorded, also when the call
 // returns an error.
-func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) error {
+func (l *Local) replaceObject(ctx context.Context, root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) error {
 	key, err := l.storedKey(root, key)
 	if err != nil {
 		return err
@@ -621,12 +622,12 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 	}
 	defer func() { _ = dir.Close() }()
 	// The staged files keep the directory from being removed.
-	release, err := l.lockChange(dir, key)
+	release, err := l.lockChange(ctx, dir, key)
 	if err != nil {
 		return err
 	}
 	defer release()
-	recorded, err := l.publishObject(dir, key, body, sidecar)
+	recorded, err := l.publishObject(ctx, dir, key, body, sidecar)
 	if recorded == "" {
 		return err
 	}
@@ -660,7 +661,7 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 // with an empty key. An error after it leaves the new object in place and comes
 // with the key, because the change has to be recorded. The caller holds the object
 // with lockChange.
-func (l *Local) publishObject(dir *objectDir, key string, body, sidecar *stagedFile) (string, error) {
+func (l *Local) publishObject(ctx context.Context, dir *objectDir, key string, body, sidecar *stagedFile) (string, error) {
 	root, name := body.root, rootName(key)
 	dir.lock.Lock()
 	defer dir.lock.Unlock()
@@ -678,6 +679,9 @@ func (l *Local) publishObject(dir *objectDir, key string, body, sidecar *stagedF
 	}
 	if err == nil {
 		err = flushObject(root, filepath.Dir(name))
+	}
+	if err == nil {
+		err = ctx.Err() // it can have ended while the call waited for its turn
 	}
 	if err == nil {
 		err = root.Rename(waitingBody, name)
@@ -1160,7 +1164,7 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 		metadata = &common.Metadata{}
 	}
 	err = retryReplaced(root, key, func(dir *objectDir) error {
-		return l.updateStored(dir, key, metadata)
+		return l.updateStored(ctx, dir, key, metadata)
 	})
 	if os.IsNotExist(err) {
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
@@ -1169,9 +1173,9 @@ func (l *Local) UpdateMetadata(ctx context.Context, key string, metadata *common
 }
 
 // updateStored replaces the metadata of the stored object in the directory.
-func (l *Local) updateStored(dir *objectDir, key string, metadata *common.Metadata) error {
+func (l *Local) updateStored(ctx context.Context, dir *objectDir, key string, metadata *common.Metadata) error {
 	root := dir.store
-	release, err := l.lockChange(dir, key)
+	release, err := l.lockChange(ctx, dir, key)
 	if err != nil {
 		return err
 	}
@@ -1195,6 +1199,9 @@ func (l *Local) updateStored(dir *objectDir, key string, metadata *common.Metada
 		return err
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err // it can have ended while the call waited for its turn
+	}
 	return l.writeMetadata(root, key, metadata)
 }
 
@@ -1314,7 +1321,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
 
-	size, removed, flushed, err := l.removeObject(root, key)
+	size, removed, flushed, err := l.removeObject(ctx, root, key)
 	if err != nil && !removed {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -1350,10 +1357,10 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 // The change is recorded before the last file of the object goes. An empty
 // directory can be removed by any other delete, and a put then makes a new one,
 // which has other locks: its change could be recorded before this one.
-func (l *Local) removeObject(root *os.Root, key string) (size int64, removed, flushed bool, err error) {
+func (l *Local) removeObject(ctx context.Context, root *os.Root, key string) (size int64, removed, flushed bool, err error) {
 	err = retryReplaced(root, key, func(dir *objectDir) error {
 		var err error
-		size, removed, flushed, err = l.removeFrom(dir, key)
+		size, removed, flushed, err = l.removeFrom(ctx, dir, key)
 		return err
 	})
 	return size, removed, flushed, err
@@ -1361,8 +1368,8 @@ func (l *Local) removeObject(root *os.Root, key string) (size int64, removed, fl
 
 // removeFrom removes the object from the directory. The error is errDirectoryReplaced
 // when that is not the directory of the object any more.
-func (l *Local) removeFrom(dir *objectDir, key string) (size int64, removed, flushed bool, err error) {
-	release, err := l.lockDelete(dir, key)
+func (l *Local) removeFrom(ctx context.Context, dir *objectDir, key string) (size int64, removed, flushed bool, err error) {
+	release, err := l.lockDelete(ctx, dir, key)
 	if err != nil {
 		return 0, false, false, err
 	}
@@ -1373,7 +1380,7 @@ func (l *Local) removeFrom(dir *objectDir, key string) (size int64, removed, flu
 	if l.changeLog != nil {
 		defer keepDir(dir.Root, name)()
 	}
-	recorded, size, flushed, err := l.removeBody(dir, key)
+	recorded, size, flushed, err := l.removeBody(ctx, dir, key)
 	removed = recorded != ""
 	if removed {
 		err = l.recordChange(err, ChangeEvent{
@@ -1396,7 +1403,7 @@ func (l *Local) removeFrom(dir *objectDir, key string) (size int64, removed, flu
 // gone already: the flush of the delete that removed it can have failed. A key
 // that resolves outside the root is refused here rather than unlinked. The caller holds
 // the object with lockDelete.
-func (l *Local) removeBody(dir *objectDir, key string) (recorded string, size int64, flushed bool, err error) {
+func (l *Local) removeBody(ctx context.Context, dir *objectDir, key string) (recorded string, size int64, flushed bool, err error) {
 	dir.lock.Lock()
 	defer dir.lock.Unlock()
 	info, err := dir.store.Stat(rootName(key))
@@ -1412,6 +1419,9 @@ func (l *Local) removeBody(dir *objectDir, key string) (recorded string, size in
 		return "", 0, false, err
 	}
 	name := filepath.Base(rootName(key))
+	if err := ctx.Err(); err != nil {
+		return "", size, false, err // it can have ended while the call waited for its turn
+	}
 	// When this fails, one of the two sidecars still belongs to the body.
 	unsettled := settleObject(dir.Root, name)
 	err = dir.Remove(name)
@@ -1430,7 +1440,8 @@ func (l *Local) removeBody(dir *objectDir, key string) (recorded string, size in
 
 // keepDir keeps the directory of an object from being removed as empty until the
 // returned function is called. A sidecar does that already. When the file for it
-// cannot be created, the delete goes on: a full disk must not stop it.
+// cannot be created, the delete goes on: a full disk must not stop it. The lock that
+// lockDelete takes against other processes keeps the directory too.
 func keepDir(dir *os.Root, name string) (release func()) {
 	if _, err := dir.Lstat(name + metadataSuffix); err == nil {
 		return func() {}
@@ -1444,8 +1455,7 @@ func keepDir(dir *os.Root, name string) (release func()) {
 }
 
 // removeLeftovers removes what a deleted object leaves beside its body. The caller holds
-// the object with lockDelete. That takes no lock file on a full disk, and then another
-// process can have put the object again: the files belong to that one.
+// the object with lockDelete. The files of an object that is there stay.
 func (l *Local) removeLeftovers(dir *objectDir, name string) {
 	dir.lock.Lock()
 	defer dir.lock.Unlock()
@@ -1459,7 +1469,7 @@ func (l *Local) removeLeftovers(dir *objectDir, name string) {
 }
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
-// empty, stopping below the store's own directory. A directory that still holds
+// empty and nobody holds them, stopping below the store's own directory. A directory that still holds
 // an object, a sidecar or an upload is kept, since os.Remove refuses it. It stops
 // at a symbolic link too, which os.Remove would unlink whatever it leads to.
 //
@@ -1476,7 +1486,7 @@ func (l *Local) pruneEmptyDirs(dir string) {
 		if info, err := root.Lstat(dir); err != nil || !info.IsDir() {
 			return
 		}
-		if err := root.Remove(dir); err != nil {
+		if err := removeEmptyDir(root, dir); err != nil {
 			return
 		}
 	}

@@ -14,6 +14,7 @@
 package local
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -38,7 +39,7 @@ func TestLockFileIsNotListed(t *testing.T) {
 		root, err := os.OpenRoot(filepath.Join(dir, name))
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = root.Close() })
-		release, err := holdLockFile(root, lockName("shared"))
+		release, err := holdLockFile(t.Context(), root, lockName("shared"))
 		require.NoError(t, err)
 		t.Cleanup(release)
 		require.FileExists(t, filepath.Join(dir, name, lockName("shared")))
@@ -87,7 +88,8 @@ func TestWaiterOfRemovedLockFile(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = root.Close() })
 	const name = "lock"
-	releaseFirst, err := holdLockFile(root, name)
+	background := context.Background() // its waits do not ask again and again
+	releaseFirst, err := holdLockFile(background, root, name)
 	require.NoError(t, err)
 
 	lock := lockObjectFile
@@ -95,20 +97,20 @@ func TestWaiterOfRemovedLockFile(t *testing.T) {
 	var calls atomic.Int32
 	waiting, again := make(chan struct{}), make(chan struct{})
 	third := make(chan func(), 1)
-	lockObjectFile = func(file *os.File) error {
+	lockObjectFile = func(file *os.File, wait bool) error {
 		switch calls.Add(1) {
 		case 1: // the waiting call
 			close(waiting)
-			if err := lock(file); err != nil {
+			if err := lock(file, wait); err != nil {
 				return err
 			}
-			release, err := holdLockFile(root, name)
+			release, err := holdLockFile(background, root, name)
 			third <- release
 			return err
 		case 3: // the waiting call with the new file
 			close(again)
 		}
-		return lock(file)
+		return lock(file, wait)
 	}
 
 	type held struct {
@@ -117,7 +119,7 @@ func TestWaiterOfRemovedLockFile(t *testing.T) {
 	}
 	second := make(chan held, 1)
 	go func() {
-		release, err := holdLockFile(root, name)
+		release, err := holdLockFile(background, root, name)
 		second <- held{release, err}
 	}()
 	<-waiting

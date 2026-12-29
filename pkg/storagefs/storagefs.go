@@ -248,7 +248,18 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	if oldStays {
 		return fmt.Errorf("the old name may still hold the object, and the new name may hold the copy without its metadata: %w", deleteErr)
 	}
-	return errors.Join(deleteErr, fs.moveMetadata(oldpath, newpath, meta))
+	stored, putErr := fs.putMovedMetadata(newpath, meta)
+
+	// After an unclear delete, another writer can create the old name again at any
+	// time, also right after the lookup. The metadata there can then be the one of
+	// its object, so it stays.
+	if deleteErr != nil {
+		return fmt.Errorf("the new name holds the object, and the metadata of the old name may be left: %w", errors.Join(deleteErr, putErr))
+	}
+	if !stored {
+		return putErr
+	}
+	return errors.Join(putErr, fs.deleteMetadata(oldpath))
 }
 
 // copyRenamed copies the object of oldKey to newKey. A storage can return an
@@ -284,18 +295,15 @@ func (fs *StorageFS) deleteRenamed(oldKey string) (bool, error) {
 	return exists || checkErr != nil, errors.Join(err, checkErr)
 }
 
-// moveMetadata writes meta under newpath and deletes the metadata of oldpath.
-// The old metadata stays when the new one is not stored. A write that was made
-// and still returned an error does not keep the old metadata.
-func (fs *StorageFS) moveMetadata(oldpath, newpath string, meta fileMetadata) error {
+// putMovedMetadata writes meta under newpath and reports whether it is there. A
+// storage can return an error for a write that it has made.
+func (fs *StorageFS) putMovedMetadata(newpath string, meta fileMetadata) (bool, error) {
 	putErr := fs.putMetadataInternal(newpath, meta)
-	if putErr != nil {
-		stored, err := fs.getMetadataInternal(newpath)
-		if err != nil || !stored.equal(meta) {
-			return putErr
-		}
+	if putErr == nil {
+		return true, nil
 	}
-	return errors.Join(putErr, fs.deleteMetadata(oldpath))
+	stored, err := fs.getMetadataInternal(newpath)
+	return err == nil && stored.equal(meta), putErr
 }
 
 // equal reports whether m and other describe the same file.

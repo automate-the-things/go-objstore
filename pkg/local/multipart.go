@@ -448,7 +448,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	}
 
 	md := multipart.CloneMetadata(rec.Metadata)
-	err = l.replaceObject(root, key, md, enc, func(w io.Writer) error {
+	err = l.replaceObject(ctx, root, key, md, enc, func(w io.Writer) error {
 		_, werr := io.Copy(w, in)
 		return werr
 	})

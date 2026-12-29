@@ -14,11 +14,13 @@
 package local
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -29,9 +31,8 @@ import (
 // The store then works on a platform or a file system without file locks.
 const settingSingleProcess = "singleProcess"
 
-// lockObjectFile takes the lock on an open lock file and waits for it. Tests
-// replace it.
-var lockObjectFile = func(file *os.File) error { return filelock.Lock(file, true) }
+// lockObjectFile takes the lock on an open lock file. Tests replace it.
+var lockObjectFile = filelock.Lock
 
 // openLockFile opens the lock file of an object and creates it when it is missing. Tests
 // replace it.
@@ -45,37 +46,86 @@ var errNoLockFile = errors.New("the lock file of the object cannot be opened")
 
 // turn is the place of an object in this process that one change at a time has.
 type turn struct {
-	sync.Mutex
-	users int // the calls that have the turn or wait for it
+	held  chan struct{} // holds one element while a call has the turn
+	base  string        // the file name that the first call has used
+	users int           // the calls that have the turn or wait for it
 }
 
-// turns has the turn of each object that a call changes now. An object has one of its
-// own, so a change log can change other objects while it records.
+// turns has the turn of each object that a call changes now, below the folded name of
+// the object. An object has one of its own, so a change log can change other objects
+// while it records. Two names have one turn only when the directory takes them for one
+// file, and then they have one lock file too.
 var turns = struct {
 	sync.Mutex
-	of map[objectID]*turn
-}{of: make(map[objectID]*turn)}
+	of map[objectID][]*turn
+}{of: make(map[objectID][]*turn)}
 
-// takeTurn waits until no other call of this process changes the object. Without it
-// each waiting call would keep a thread in the wait for the lock file.
-func takeTurn(id objectID) (release func()) {
+// takeTurn waits until no other call of this process changes the object, or until the
+// context ends. Without it each waiting call would ask for the lock file. A store of a
+// single process has no other lock.
+func takeTurn(ctx context.Context, dir *objectDir, base string) (release func(), err error) {
 	turns.Lock()
-	mine := turns.of[id]
-	if mine == nil {
-		mine = &turn{}
-		turns.of[id] = mine
+	all := turns.of[dir.id]
+	at := slices.IndexFunc(all, func(other *turn) bool { return other.base == base })
+	if at < 0 {
+		at = slices.IndexFunc(all, func(other *turn) bool { return isOneName(dir.Root, other.base, base) })
+	}
+	var mine *turn
+	if at >= 0 {
+		mine = all[at]
+	} else {
+		mine = &turn{held: make(chan struct{}, 1), base: base}
+		turns.of[dir.id] = append(all, mine)
 	}
 	mine.users++
 	turns.Unlock()
-	mine.Lock()
-	return func() {
-		mine.Unlock()
+
+	leave := func() {
 		turns.Lock()
 		defer turns.Unlock()
-		if mine.users--; mine.users == 0 {
-			delete(turns.of, id)
+		if mine.users--; mine.users > 0 {
+			return
+		}
+		others := slices.DeleteFunc(turns.of[dir.id], func(other *turn) bool { return other == mine })
+		if turns.of[dir.id] = others; len(others) == 0 {
+			delete(turns.of, dir.id)
 		}
 	}
+	select {
+	case mine.held <- struct{}{}:
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+	return func() {
+		<-mine.held
+		leave()
+	}, nil
+}
+
+// isOneName reports whether the directory takes two file names for one. The objects may
+// not be there, so it makes a file with the first name in it and looks for that with the
+// second. When the disk cannot answer, the names count as one.
+func isOneName(dir *os.Root, first, second string) bool {
+	name := probeName(first)
+	for range pruneRetryAttempts {
+		file, err := dir.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
+		if err != nil {
+			return true
+		}
+		one, err := isNamed(dir, file, probeName(second))
+		// Another process can ask the same and remove the file in between.
+		there, terr := isNamed(dir, file, name)
+		_ = file.Close()
+		_ = dir.Remove(name)
+		if one || err != nil || terr != nil {
+			return true
+		}
+		if there {
+			return false
+		}
+	}
+	return true
 }
 
 // lockChange holds an object for a change: the turn of the object in this process and
@@ -84,14 +134,39 @@ func takeTurn(id objectID) (release func()) {
 // names of the object, settles what an earlier one left and replaces its two files, and
 // the change log has the changes in the order in which they were made. The process that
 // ends gives the lock back. objectLocks has the order of all locks.
-func (l *Local) lockChange(dir *objectDir, key string) (release func(), err error) {
-	leave := takeTurn(dir.id)
+//
+// When the context ends during a wait, its error is returned and nothing is held. It can
+// also end right after the wait, so the caller asks it again before it commits.
+func (l *Local) lockChange(ctx context.Context, dir *objectDir, key string) (release func(), err error) {
+	return l.lockObject(ctx, dir, key, holdObject)
+}
+
+// lockDelete is lockChange for the removal of a body. A full disk must not stop that,
+// so when the disk has no room for the lock file, it holds the directory of the object
+// in place of the file. See holdWithoutRoom.
+func (l *Local) lockDelete(ctx context.Context, dir *objectDir, key string) (release func(), err error) {
+	return l.lockObject(ctx, dir, key, holdWithoutRoom)
+}
+
+// lockObject takes the turn of the object and then, with hold, the lock that the other
+// processes see.
+func (l *Local) lockObject(ctx context.Context, dir *objectDir, key string,
+	hold func(ctx context.Context, dir *objectDir, name string) (func(), error),
+) (release func(), err error) {
+	base := filepath.Base(rootName(key))
+	leave, err := takeTurn(ctx, dir, base)
+	if err != nil {
+		return nil, err
+	}
 	if l.singleProcess {
 		return leave, nil
 	}
-	unlock, err := holdLockFile(dir.Root, lockName(filepath.Base(rootName(key))))
+	unlock, err := hold(ctx, dir, lockName(base))
 	if err != nil {
 		leave()
+		if ended := ctx.Err(); ended != nil {
+			return nil, ended
+		}
 		return nil, dir.checked(err)
 	}
 	return func() {
@@ -100,23 +175,133 @@ func (l *Local) lockChange(dir *objectDir, key string) (release func(), err erro
 	}, nil
 }
 
-// lockDelete is lockChange for the removal of a body. A full disk must not stop that,
-// so it goes on with the turn of this process when the disk has no room for the lock
-// file. No other process has the lock then, because there is no file to lock. The
-// removal takes the body last, so a put of another process that finds room at the same
-// time fails or is removed as well, and no body stays with the sidecar of another.
-//
-// Any other error is returned: the lock file can be there, and another process can
-// hold it.
-func (l *Local) lockDelete(dir *objectDir, key string) (release func(), err error) {
-	release, err = l.lockChange(dir, key)
-	if !errors.Is(err, errNoLockFile) || !isDiskFull(err) {
-		return release, err
-	}
-	if _, serr := dir.Lstat(lockName(filepath.Base(rootName(key)))); !errors.Is(serr, fs.ErrNotExist) {
+// holdObject takes the lock file of an object, and then waits until no other process
+// holds the directory. The order matters: holdWithoutRoom takes the directory first and
+// looks for the lock file then. So of two calls for one object at least one sees the
+// other. The directory is only looked at and not held, so a change log can change
+// another object in it.
+func holdObject(ctx context.Context, dir *objectDir, name string) (release func(), err error) {
+	release, err = holdLockFile(ctx, dir.Root, name)
+	if err != nil {
 		return nil, err
 	}
-	return takeTurn(dir.id), nil
+	if err := waitForDirectory(ctx, dir); err != nil {
+		release()
+		return nil, fmt.Errorf("failed to lock the object: %w", err)
+	}
+	return release, nil
+}
+
+// holdWithoutRoom is holdObject for a disk that can have no room for the lock file. Then
+// it holds the directory, which needs no room. Nobody has the lock of the object when
+// there is no lock file, and a process that finds room and makes one waits in holdObject
+// until the directory is free. When there is a lock file, somebody can have its lock, so
+// the call lets the directory go and takes the file, which needs no room either.
+//
+// The directory stays while it is held, also when it is empty: removeEmptyDir leaves it.
+func holdWithoutRoom(ctx context.Context, dir *objectDir, name string) (release func(), err error) {
+	for attempt := 1; ; attempt++ {
+		release, err = holdObject(ctx, dir, name)
+		if !errors.Is(err, errNoLockFile) || !isDiskFull(err) {
+			return release, err
+		}
+		leave, holdErr := holdDirectory(ctx, dir)
+		if holdErr != nil {
+			return nil, errors.Join(err, holdErr)
+		}
+		_, statErr := dir.Lstat(name)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			// Before this call had the directory, another one can have removed it.
+			if err := dir.checked(nil); err != nil {
+				leave()
+				return nil, err
+			}
+			return leave, nil
+		}
+		leave()
+		if statErr != nil || attempt == pruneRetryAttempts {
+			return nil, errors.Join(err, statErr)
+		}
+	}
+}
+
+// heldDirectory is a directory that this process holds.
+type heldDirectory struct {
+	release func()
+	users   int
+}
+
+// heldDirectories has the directories that this process holds. The deletes of different
+// objects share a hold, and no call waits for the hold of its own process: the calls for
+// one object take turns, and a change log can change another object during a delete.
+var heldDirectories = struct {
+	sync.Mutex
+	of map[directoryID]*heldDirectory
+}{of: make(map[directoryID]*heldDirectory)}
+
+// holdDirectory holds the directory of an object against the other processes. It waits
+// until the context ends.
+func holdDirectory(ctx context.Context, dir *objectDir) (release func(), err error) {
+	id := dir.id.dir
+	var mine *heldDirectory
+	err = filelock.Wait(ctx, func() error {
+		heldDirectories.Lock()
+		defer heldDirectories.Unlock()
+		mine = heldDirectories.of[id]
+		if mine == nil {
+			release, err := filelock.HoldDir(dir.Root, ".")
+			if err != nil {
+				return err
+			}
+			mine = &heldDirectory{release: release}
+			heldDirectories.of[id] = mine
+		}
+		mine.users++
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to hold the directory of the object: %w", err)
+	}
+	return func() {
+		heldDirectories.Lock()
+		defer heldDirectories.Unlock()
+		if mine.users--; mine.users == 0 {
+			delete(heldDirectories.of, id)
+			mine.release()
+		}
+	}, nil
+}
+
+// waitForDirectory waits until no other process holds the directory of an object, or
+// until the context ends.
+func waitForDirectory(ctx context.Context, dir *objectDir) error {
+	err := filelock.Wait(ctx, func() error {
+		heldDirectories.Lock()
+		_, own := heldDirectories.of[dir.id.dir]
+		heldDirectories.Unlock()
+		if own {
+			return nil
+		}
+		return filelock.CheckDir(dir.Root, ".")
+	})
+	if errors.Is(err, errors.ErrUnsupported) {
+		return nil // so nobody can hold it
+	}
+	return err
+}
+
+// removeEmptyDir removes a directory below root when it is empty and nobody holds it. The
+// error is filelock.ErrLocked when somebody does: a delete that is not in the change log
+// yet, and a put in a new directory would not wait for it.
+func removeEmptyDir(root *os.Root, name string) error {
+	release, err := filelock.HoldDir(root, name)
+	if errors.Is(err, filelock.ErrLocked) {
+		return err
+	}
+	if err == nil {
+		defer release()
+	}
+	return root.Remove(name)
 }
 
 // lockName returns the name of the lock file of an object. It is beside the object,
@@ -126,9 +311,16 @@ func lockName(base string) string {
 	return tmpFilePrefix + base + ".lock"
 }
 
-// isLockName reports whether a file name is the one of a lock file.
+// probeName returns the name of the file that isOneName makes for a file name. It is as
+// long as the name of the lock file, and a key cannot have it either.
+func probeName(base string) string {
+	return tmpFilePrefix + base + ".name"
+}
+
+// isLockName reports whether a file name is the one of a lock file, or of a file that
+// isOneName makes.
 func isLockName(name string) bool {
-	return strings.HasPrefix(name, tmpFilePrefix) && strings.HasSuffix(name, ".lock")
+	return strings.HasPrefix(name, tmpFilePrefix) && (strings.HasSuffix(name, ".lock") || strings.HasSuffix(name, ".name"))
 }
 
 // removeUnusedLock removes a lock file that its holder has left. It takes the lock
@@ -161,15 +353,24 @@ func removeUnusedLock(root *os.Root, name string) error {
 	return nil
 }
 
-// holdLockFile creates the lock file when it is missing and waits for its lock. The
-// holder removes the file, so a call that waited for a removed one starts again.
-func holdLockFile(dir *os.Root, name string) (release func(), err error) {
+// waitForLock takes the lock on an open lock file and waits for it until the context ends.
+func waitForLock(ctx context.Context, file *os.File) error {
+	if ctx.Done() == nil {
+		return lockObjectFile(file, true)
+	}
+	return filelock.Wait(ctx, func() error { return lockObjectFile(file, false) })
+}
+
+// holdLockFile creates the lock file when it is missing and waits for its lock until the
+// context ends. The holder removes the file, so a call that waited for a removed one
+// starts again.
+func holdLockFile(ctx context.Context, dir *os.Root, name string) (release func(), err error) {
 	for {
 		file, err := openLockFile(dir, name)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errNoLockFile, err)
 		}
-		if err := lockObjectFile(file); err != nil {
+		if err := waitForLock(ctx, file); err != nil {
 			_ = file.Close()
 			if errors.Is(err, errors.ErrUnsupported) {
 				err = fmt.Errorf("%w; set %s to true when one process uses the store", err, settingSingleProcess)
