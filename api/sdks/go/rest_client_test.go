@@ -270,6 +270,9 @@ func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc)
 		"synced of a fraction": {`{"message":"queued","data":{"synced":3.5,"duration":1.5}}`, &SyncResult{PolicyID: "r"}},
 		"synced, an exponent":  {`{"message":"queued","data":{"synced":3e2,"duration":1.5}}`, &SyncResult{PolicyID: "r"}},
 		"result with a string": {`{"message":"replication triggered","result":{"policy_id":"r","synced":"3","duration":"2s"}}`, nil},
+		"result, null synced":  {`{"message":"queued","result":{"policy_id":"r","synced":null,"duration":"2s"}}`, nil},
+		"data, null errors":    {`{"message":"queued","data":{"synced":3,"errors":null}}`, &SyncResult{PolicyID: "r", Synced: 3}},
+		"result, null errors":  {`{"message":"queued","result":{"policy_id":"r","synced":3,"duration":"2s","errors":null}}`, &SyncResult{PolicyID: "r", Synced: 3, DurationMs: 2000}},
 		"data of a string":     {`{"message":"replication triggered","data":"3"}`, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -282,6 +285,22 @@ func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, got)
 		})
+	}
+
+	for _, form := range []string{
+		`{"message":"queued","data":{"synced":3,"%s":null}}`,
+		`{"message":"queued","result":{"policy_id":"r","synced":3,"duration":"2s","%s":null}}`,
+		`{"result":{"policy_id":"r","synced":3,"duration":"2s","%s":null}}`,
+	} {
+		for _, count := range []string{"deleted", "failed", "bytes_total"} {
+			body := fmt.Sprintf(form, count)
+			t.Run("null count "+body, func(t *testing.T) {
+				got, err := client(t, answer(body)).TriggerReplication(t.Context(), &TriggerReplicationOptions{PolicyID: "r"})
+				require.ErrorIs(t, err, ErrOperationFailed)
+				require.ErrorContains(t, err, "sync result with null in the field "+count)
+				assert.Nil(t, got)
+			})
+		}
 	}
 }
 

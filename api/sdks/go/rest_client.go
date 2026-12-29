@@ -570,8 +570,20 @@ func (a *syncAnswer) syncResult(names ...string) (*SyncResult, error) {
 		return nil, fmt.Errorf("%w: trigger replication answer without a sync result", ErrOperationFailed)
 	}
 
+	return decodeSyncResult(a.Result, names...)
+}
+
+// decodeSyncResult returns the sync result that the JSON object raw describes. A result
+// that lacks a field of names is an error, and so is a null count: it would read as
+// zero, such as a run without failures. A count that raw leaves out is zero, and null
+// for the errors is a run without errors.
+func decodeSyncResult(raw json.RawMessage, names ...string) (*SyncResult, error) {
+	const what = "sync result"
 	var sent syncFields
-	if err := decodeFields(a.Result, &sent, "sync result", names...); err != nil {
+	if err := decodeFields(raw, &sent, what, names...); err != nil {
+		return nil, err
+	}
+	if err := checkOptionalFields(raw, what, "synced", "deleted", "failed", "bytes_total"); err != nil {
 		return nil, err
 	}
 	return sent.result(), nil
@@ -606,7 +618,7 @@ func (f *syncFields) result() *SyncResult {
 
 // decodeTriggerData returns the result in the data beside the message of a trigger
 // answer. Data where synced is an integer is a sync result, and each of its fields must
-// have the right type. The API document allows any other object, also one where synced
+// have the right type and no count may be null. The API document allows any other object, also one where synced
 // has another meaning: none of its fields is of a result, so the result is empty. An
 // error for it would have the caller repeat a run that the server has begun.
 func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
@@ -617,11 +629,7 @@ func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
 	if !isInteger(fields["synced"]) {
 		return &SyncResult{}, nil
 	}
-	var sent syncFields
-	if err := json.Unmarshal(raw, &sent); err != nil {
-		return nil, err
-	}
-	return sent.result(), nil
+	return decodeSyncResult(raw)
 }
 
 // isInteger reports whether a field of a JSON object is there and holds a number
