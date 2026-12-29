@@ -40,6 +40,7 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -569,7 +570,7 @@ func (l *Local) recordChange(result error, event ChangeEvent) error {
 	}
 	if err := l.changeLog.RecordChange(event); err != nil {
 		err = fmt.Errorf("the %s of %q is done, but the change log did not record it: %w", event.Operation, event.Key, err)
-		return errors.Join(result, err)
+		return errors.Join(result, lifecycle.Unrecorded(err))
 	}
 	return result
 }

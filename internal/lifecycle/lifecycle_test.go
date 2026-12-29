@@ -64,6 +64,29 @@ func TestFailed(t *testing.T) {
 	}
 }
 
+// The error of the record of a change is a failure whatever it wraps, also next
+// to another error of the same call, and it stays visible to the caller.
+func TestFailedUnrecorded(t *testing.T) {
+	missing := fmt.Errorf("log: %w", common.ErrKeyNotFound)
+	flush := errors.New("flush")
+	for name, err := range map[string]error{
+		"alone":             Unrecorded(missing),
+		"with a flush":      errors.Join(flush, Unrecorded(missing)),
+		"with a gone one":   errors.Join(missing, Unrecorded(flush)),
+		"wrapped once more": fmt.Errorf("delete: %w", Unrecorded(missing)),
+	} {
+		if !Failed(err) {
+			t.Errorf("%s: Failed(%v) = false, want true", name, err)
+		}
+	}
+	if err := Unrecorded(missing); !errors.Is(err, common.ErrKeyNotFound) || err.Error() != missing.Error() {
+		t.Errorf("error = %v, want one that wraps %v", err, missing)
+	}
+	if err := Unrecorded(nil); err != nil {
+		t.Errorf("Unrecorded(nil) = %v, want nil", err)
+	}
+}
+
 // A policy without a destination keeps the error that the backend has for it.
 func TestDestinationWithoutArchiver(t *testing.T) {
 	if err := memory.New().Archive("a", Destination(nil)); !errors.Is(err, common.ErrArchiveDestinationNil) {

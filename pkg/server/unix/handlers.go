@@ -579,15 +579,18 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 				}
 				objectsProcessed++
 			case "archive":
+				// A policy that was loaded from its file again has no destination.
+				err := common.ErrArchiveDestinationNil
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
-						if h.logActionError(ctx, policy.Action, obj.Key, err) {
-							failed++
-						}
-						continue
-					}
-					objectsProcessed++
+					err = objstore.Archive(h.keyRef(obj.Key), lifecycle.Destination(policy.Destination))
 				}
+				if err != nil {
+					if h.logActionError(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
+					continue
+				}
+				objectsProcessed++
 			}
 		}
 	}

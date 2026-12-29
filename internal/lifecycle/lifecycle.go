@@ -49,12 +49,31 @@ func Destination(destination common.Archiver) common.Archiver {
 	return markedDestination{destination}
 }
 
+// unrecordedError marks an error of the record of a change that is made.
+type unrecordedError struct{ err error }
+
+func (e *unrecordedError) Error() string { return e.err.Error() }
+
+func (e *unrecordedError) Unwrap() error { return e.err }
+
+// Unrecorded marks err as one of the record of a change that is made already. A
+// change log of the application returns any error, also one that wraps
+// ErrKeyNotFound, and Failed must not take that for an object that is gone.
+func Unrecorded(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &unrecordedError{err}
+}
+
 // Failed reports whether err means that the action on an object failed. An
 // object that is gone already is no failure: an earlier policy or another caller
-// removed it. An archive must have had its destination from Destination.
+// removed it. A change that was made and not recorded is one. An archive must
+// have had its destination from Destination.
 func Failed(err error) bool {
 	var refused *destinationError
-	if errors.As(err, &refused) {
+	var unrecorded *unrecordedError
+	if errors.As(err, &refused) || errors.As(err, &unrecorded) {
 		return true
 	}
 	return err != nil && !errors.Is(err, common.ErrKeyNotFound)
