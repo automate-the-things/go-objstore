@@ -520,8 +520,8 @@ func (s *Syncer) validateRecordedKey(key string) error {
 }
 
 // listedName returns the name under which the source lists the object of a key in the
-// change log. SyncAll uses that name at the destination. The local backend records a key
-// as the caller has spelled it, and lists the cleaned path.
+// change log. SyncAll uses that name at the destination. The local backend records the
+// name that it lists, or a key that only needs cleaning to become that name.
 func (s *Syncer) listedName(key string) string {
 	if s.policy.SourceBackend != backendLocal {
 		return key

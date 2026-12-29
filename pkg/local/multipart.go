@@ -428,10 +428,11 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 	}
 
 	md := multipart.CloneMetadata(rec.Metadata)
-	if err := l.replaceObject(root, key, md, enc, func(w io.Writer) error {
+	recorded, err := l.replaceObject(root, key, md, enc, func(w io.Writer) error {
 		_, werr := io.Copy(w, in)
 		return werr
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
@@ -440,7 +441,7 @@ func (l *Local) CompleteMultipartUpload(ctx context.Context, key, uploadID strin
 
 	if l.changeLog != nil {
 		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       key,
+			Key:       recorded,
 			Operation: "put",
 			Timestamp: time.Now(),
 			ETag:      md.ETag,

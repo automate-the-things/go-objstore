@@ -27,10 +27,14 @@ import (
 	"log"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
@@ -65,10 +69,11 @@ type Local struct {
 	changeLog              ChangeLog
 	logger                 adapters.Logger
 	auditLog               auditlog.AuditLogger
-	lifecycleCancel        context.CancelFunc // stops the background lifecycle goroutine
-	multipartExpiry        time.Duration      // age after which an upload in progress is treated as aborted
-	now                    func() time.Time   // time source for upload expiry; nil means time.Now
-	buckets                *Buckets           // set when the bucketRoot setting is present
+	lifecycleCancel        context.CancelFunc   // stops the background lifecycle goroutine
+	multipartExpiry        time.Duration        // age after which an upload in progress is treated as aborted
+	now                    func() time.Time     // time source for upload expiry; nil means time.Now
+	names                  func(*os.Root) fs.FS // the files as the disk names them; nil means Root.FS
+	buckets                *Buckets             // set when the bucketRoot setting is present
 
 	// pruneMu orders directory pruning against writers. A writer holds the
 	// read side from the moment it creates a parent directory until its
@@ -467,10 +472,11 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	if metadata == nil {
 		metadata = &common.Metadata{}
 	}
-	if err := l.replaceObject(root, key, metadata, encrypter, func(w io.Writer) error {
+	recorded, err := l.replaceObject(root, key, metadata, encrypter, func(w io.Writer) error {
 		_, werr := io.Copy(w, dataToWrite)
 		return werr
-	}); err != nil {
+	})
+	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
 	}
@@ -491,7 +497,7 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 	// Record change in changelog if enabled
 	if l.changeLog != nil {
 		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       key,
+			Key:       recorded,
 			Operation: "put",
 			Timestamp: time.Now(),
 			ETag:      metadata.ETag,
@@ -507,15 +513,16 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 // either replaces the stored one, so an error while they are written, metadata
 // that is not valid included, leaves the stored object as it is. It sets the
 // size, the times, the ETag and the at-rest entries of metadata; encrypter is
-// the one that write's data is encrypted with, or nil.
-func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) error {
+// the one that write's data is encrypted with, or nil. It returns the key for the
+// change log.
+func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) (string, error) {
 	name := rootName(key)
 	digest := sha256.New()
 	body, err := stageFile(root, &l.pruneMu, name, 0644, true, func(w io.Writer) error {
 		return write(io.MultiWriter(w, digest))
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer body.discard()
 
@@ -535,14 +542,15 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 		BodySHA256: hex.EncodeToString(digest.Sum(nil)),
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer sidecar.discard()
 
-	if err := publishObject(key, body, sidecar); err != nil {
-		return err
+	recorded, err := l.publishObject(key, body, sidecar)
+	if err != nil {
+		return "", err
 	}
-	return syncDir(root, filepath.Dir(name))
+	return recorded, syncDir(root, filepath.Dir(name))
 }
 
 // publishObject renames a staged body and its staged sidecar into place under
@@ -556,18 +564,21 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 //
 // readMetadata follows this rule, and settleObject brings an object that was
 // left between two steps to its normal form.
-func publishObject(key string, body, sidecar *stagedFile) error {
+//
+// It returns the key for the change log. An error after the commit point leaves
+// the new object in place.
+func (l *Local) publishObject(key string, body, sidecar *stagedFile) (string, error) {
 	root, name := body.root, rootName(key)
 	// The staged files keep the directory from being removed.
 	dir, err := openObjectDir(root, key)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = dir.Close() }()
 	dir.lock.Lock()
 	defer dir.lock.Unlock()
 	if err := settleObject(root, key); err != nil {
-		return err
+		return "", err
 	}
 	waitingBody, waitingSidecar := waitingNames(key)
 	err = body.publishAs(waitingBody)
@@ -584,11 +595,128 @@ func publishObject(key string, body, sidecar *stagedFile) error {
 		// A file that cannot be removed now does no harm: the waiting sidecar
 		// goes first, and the next writer tries again.
 		if serr := settleObject(root, key); serr != nil {
-			return errors.Join(err, serr)
+			return "", errors.Join(err, serr)
 		}
-		return err
+		return "", err
 	}
-	return root.Rename(waitingSidecar, sidecar.name)
+	if err := root.Rename(waitingSidecar, sidecar.name); err != nil {
+		return "", err
+	}
+	return l.recordedKey(root, key)
+}
+
+// recordedKey returns the key under which the change log records a change of an
+// object: the name that List returns for it. That name differs from the key when
+// the disk ignores case and the caller has spelled the object, or one of its
+// directories, in another way. The object is in place, and the caller holds the
+// write side of its lock. Without a change log it returns the key.
+func (l *Local) recordedKey(root *os.Root, key string) (string, error) {
+	if l.changeLog == nil {
+		return key, nil
+	}
+	names := root.FS()
+	if l.names != nil {
+		names = l.names(root)
+	}
+	recorded, err := listedKey(names, key)
+	if err != nil {
+		return "", fmt.Errorf("failed to find the listed name of %q: %w", key, err)
+	}
+	return recorded, nil
+}
+
+// listedKey returns the name under which a walk of names finds the object of a
+// key. A key that differs from it only in what rootName cleans is returned as it
+// is. A part of the key that is not there keeps its spelling.
+func listedKey(names fs.FS, key string) (string, error) {
+	spelled := filepath.ToSlash(rootName(key))
+	listed := "."
+	for base := range strings.SplitSeq(spelled, "/") {
+		entry, err := listedEntry(names, listed, base)
+		if errors.Is(err, fs.ErrNotExist) {
+			entry, err = base, nil
+		}
+		if err != nil {
+			return "", err
+		}
+		listed = path.Join(listed, entry)
+	}
+	if listed == spelled {
+		return key, nil
+	}
+	return listed, nil
+}
+
+// listedEntry returns the name that the directory dir lists for its entry base.
+// It reads the directory only when base in another case leads to the same file.
+// On a disk that respects case that is so only for two links to one file.
+func listedEntry(names fs.FS, dir, base string) (string, error) {
+	other := otherCase(base)
+	if other == base {
+		return base, nil
+	}
+	info, err := fs.Lstat(names, path.Join(dir, other))
+	if errors.Is(err, fs.ErrNotExist) {
+		return base, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	named, err := fs.Lstat(names, path.Join(dir, base))
+	if err != nil {
+		return "", err
+	}
+	if !os.SameFile(info, named) {
+		return base, nil
+	}
+
+	entries, err := fs.ReadDir(names, dir)
+	if err != nil {
+		return "", err
+	}
+	if slices.ContainsFunc(entries, func(entry fs.DirEntry) bool { return entry.Name() == base }) {
+		return base, nil
+	}
+	// The second round finds a name that differs in more than case, such as the
+	// long form of a short name on Windows.
+	for _, anyName := range []bool{false, true} {
+		for _, entry := range entries {
+			if !anyName && !strings.EqualFold(entry.Name(), base) {
+				continue
+			}
+			info, err := entry.Info()
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			if os.SameFile(info, named) {
+				return entry.Name(), nil
+			}
+		}
+	}
+	return base, nil
+}
+
+// otherCase returns name with the case of one letter changed, or name when it has
+// no letter with two cases. It prefers an ASCII letter, because a file system can
+// ignore the case of those only.
+func otherCase(name string) string {
+	for _, limit := range []rune{unicode.MaxASCII, unicode.MaxRune} {
+		for i, letter := range name {
+			other := unicode.ToUpper(letter)
+			if other == letter {
+				other = unicode.ToLower(letter)
+			}
+			size := utf8.RuneLen(letter)
+			// A letter of another size could make the name too long.
+			if letter <= limit && other != letter && utf8.RuneLen(other) == size {
+				return name[:i] + string(other) + name[i+size:]
+			}
+		}
+	}
+	return name
 }
 
 // waitingNames returns the names that the new body and the new sidecar of an
@@ -932,7 +1060,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
 
-	size, err := removeObject(root, key)
+	recorded, size, err := l.removeObject(root, key)
 	if err != nil {
 		// Don't log "not found" errors - these are expected during cleanup
 		// and should be handled by the caller
@@ -951,7 +1079,7 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 	// Record change in changelog if enabled
 	if l.changeLog != nil {
 		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       key,
+			Key:       recorded,
 			Operation: "delete",
 			Timestamp: time.Now(),
 		})
@@ -961,24 +1089,28 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 }
 
 // removeObject removes the body of an object and then its sidecar, if it has one,
-// and returns the size of the body. The body goes first: when it cannot be
-// removed, the object keeps the sidecar that names its key. A key that resolves
-// outside the root is refused here rather than unlinked.
-func removeObject(root *os.Root, key string) (int64, error) {
+// and returns the key for the change log and the size of the body. The body goes
+// first: when it cannot be removed, the object keeps the sidecar that names its
+// key. A key that resolves outside the root is refused here rather than unlinked.
+func (l *Local) removeObject(root *os.Root, key string) (recorded string, size int64, err error) {
 	dir, err := openObjectDir(root, key)
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	defer func() { _ = dir.Close() }()
 	dir.lock.Lock()
 	defer dir.lock.Unlock()
-	var size int64
 	info, err := root.Stat(rootName(key))
 	switch {
 	case err == nil:
 		size = info.Size()
 	case !errors.Is(err, fs.ErrNotExist):
-		return 0, err
+		return "", 0, err
+	}
+	// Nothing lists the name after the delete.
+	recorded, err = l.recordedKey(root, key)
+	if err != nil {
+		return "", 0, err
 	}
 	// From here on the names are below the directory that the lock belongs to.
 	// Its path can lead to a new directory as soon as the body is gone.
@@ -987,7 +1119,7 @@ func removeObject(root *os.Root, key string) (int64, error) {
 	unsettled := settleObject(dir.Root, name)
 	err = dir.Remove(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return size, errors.Join(err, unsettled)
+		return "", size, errors.Join(err, unsettled)
 	}
 	// Without its body a sidecar counts for nothing, so one that cannot be
 	// removed does no harm: the next put replaces it.
@@ -995,7 +1127,7 @@ func removeObject(root *os.Root, key string) (int64, error) {
 	for _, leftover := range []string{waitingSidecar, waitingBody, name + metadataSuffix} {
 		_ = dir.Remove(leftover)
 	}
-	return size, err
+	return recorded, size, err
 }
 
 // pruneEmptyDirs removes dir and then its parents for as long as they are
