@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -165,11 +166,16 @@ func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[stri
 
 	// Without a value, dest would keep its zero value, which reads like an answer.
 	// The server sends a JSON object for every tool.
-	if len(toolResult.Content) == 0 || toolResult.Content[0].Text == "" || toolResult.Content[0].Text == "null" {
+	// JSON allows whitespace around it, also around a null.
+	var text string
+	if len(toolResult.Content) > 0 {
+		text = strings.Trim(toolResult.Content[0].Text, " \t\r\n")
+	}
+	if text == "" || text == "null" {
 		return fmt.Errorf("%w: %s answer without a value", ErrOperationFailed, toolName)
 	}
 
-	if err = json.Unmarshal([]byte(toolResult.Content[0].Text), dest); err != nil {
+	if err = json.Unmarshal([]byte(text), dest); err != nil {
 		return fmt.Errorf("unmarshal tool text payload: %w", err)
 	}
 

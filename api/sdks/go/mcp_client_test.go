@@ -252,6 +252,9 @@ func TestMCPClient_NoValue(t *testing.T) {
 		"no text":       {"content": []map[string]any{{"type": "text"}}},
 		"empty text":    {"content": []map[string]any{{"type": "text", "text": ""}}},
 		"null text":     {"content": []map[string]any{{"type": "text", "text": "null"}}},
+		"padded null":   {"content": []map[string]any{{"type": "text", "text": " null\n"}}},
+		"tabbed null":   {"content": []map[string]any{{"type": "text", "text": "\t\r\nnull\t"}}},
+		"blank text":    {"content": []map[string]any{{"type": "text", "text": " \t\r\n"}}},
 	}
 	for tool, call := range mcpCallsWithValue {
 		t.Run(tool, func(t *testing.T) {
