@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +91,53 @@ func (f xorFactory) Close() error         { return nil }
 type nilFactory struct{ xorFactory }
 
 func (nilFactory) GetEncrypter(string) (common.Encrypter, error) { return nil, nil }
+
+// losingFactory yields an encrypter once, for the check before the sync, and then what
+// lost returns.
+type losingFactory struct {
+	xorFactory
+	lookups *atomic.Int32
+	lost    func() (common.Encrypter, error)
+}
+
+func (f losingFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
+	if f.lookups.Add(1) == 1 {
+		return f.xorFactory.GetEncrypter(keyID)
+	}
+	return f.lost()
+}
+
+// A factory can lose its key between the check of the policy and the copy of an object.
+// The copy then fails and writes no plaintext.
+func TestSyncFailsWhenFactoryLosesKey(t *testing.T) {
+	for name, lost := range map[string]func() (common.Encrypter, error){
+		"no encrypter":   func() (common.Encrypter, error) { return nil, nil },
+		"noop encrypter": func() (common.Encrypter, error) { return NewNoopEncrypterFactory().GetEncrypter("") },
+		"error":          func() (common.Encrypter, error) { return nil, errSecretInFactory },
+	} {
+		for _, side := range []string{encBackend, encDest} {
+			for _, key := range []string{encKeyA, ""} {
+				t.Run(name+"/"+side+"/key "+key, func(t *testing.T) {
+					policy, dst := encryptedPolicy(t, side, common.EncryptionConfig{Enabled: true, DefaultKey: key})
+					mgr := encryptionManager(t)
+					if err := mgr.AddPolicy(policy); err != nil {
+						t.Fatal(err)
+					}
+					factory := losingFactory{xorFactory{encKeyA}, new(atomic.Int32), lost}
+					setFactory(t, mgr, side, factory)
+					result, err := mgr.SyncPolicy(context.Background(), encPolicyID)
+					if err != nil || result.Synced != 0 || result.Failed != 1 {
+						t.Errorf("SyncPolicy = %+v, %v; want one failed object", result, err)
+					}
+					if factory.lookups.Load() < 2 {
+						t.Error("the sync did not look the key up again")
+					}
+					requireEmptyDestination(t, dst)
+				})
+			}
+		}
+	}
+}
 
 // encryptedPolicy returns a policy between two local stores that holds one
 // source object and enables encryption on the given side.

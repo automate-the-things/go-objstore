@@ -16,6 +16,7 @@ package replication
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -430,9 +431,9 @@ func (prm *PersistentReplicationManager) encryptionFactories(
 
 	backend, source, dest = registered.orNoop()
 	if policy.Encryption != nil {
-		backend = pinKey(backend, policy.Encryption.Backend)
-		source = pinKey(source, policy.Encryption.Source)
-		dest = pinKey(dest, policy.Encryption.Destination)
+		backend = requireEncrypter(backend, policy.Encryption.Backend)
+		source = requireEncrypter(source, policy.Encryption.Source)
+		dest = requireEncrypter(dest, policy.Encryption.Destination)
 	}
 	return backend, source, dest, nil
 }
@@ -553,6 +554,51 @@ func pinKey(factory common.EncrypterFactory, config *common.EncryptionConfig) co
 		return factory
 	}
 	return &pinnedKeyFactory{EncrypterFactory: factory, keyID: config.DefaultKey}
+}
+
+// errKeyLost refuses a write or a read of an enabled layer whose encrypter factory
+// yields no encrypter although an earlier check has found one.
+var errKeyLost = errors.New("the encrypter factory of an enabled encryption yields no encrypter for its key")
+
+// requiredFactory is the factory of an enabled layer. A backend takes a missing
+// encrypter for a layer that is not encrypted, so each lookup is checked and not only
+// the one before the sync.
+type requiredFactory struct {
+	common.EncrypterFactory
+	keyID string // the key for writing
+}
+
+// DefaultKeyID is the default key when the sync began, so that a factory cannot
+// change it during the sync.
+func (f *requiredFactory) DefaultKeyID() string {
+	return f.keyID
+}
+
+// GetEncrypter returns an error instead of no encrypter. For the default key, which
+// is the one for writing, an encrypter that does not encrypt is an error too. An
+// object that was written with another key stays readable.
+func (f *requiredFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
+	encrypter, err := f.EncrypterFactory.GetEncrypter(keyID)
+	if err != nil {
+		return nil, err
+	}
+	if encrypter == nil {
+		return nil, errKeyLost
+	}
+	if encrypter.Algorithm() == algorithmNone && (keyID == "" || keyID == f.keyID) {
+		return nil, errKeyLost
+	}
+	return encrypter, nil
+}
+
+// requireEncrypter returns factory with the key of config as its default key. When
+// config is enabled, each lookup of the factory has to yield an encrypter.
+func requireEncrypter(factory common.EncrypterFactory, config *common.EncryptionConfig) common.EncrypterFactory {
+	if config == nil || !config.Enabled {
+		return factory
+	}
+	factory = pinKey(factory, config)
+	return &requiredFactory{EncrypterFactory: factory, keyID: factory.DefaultKeyID()}
 }
 
 // getOrCreateMetrics returns existing metrics or creates new ones for a policy.
