@@ -720,13 +720,14 @@ func TestUnixClient_GetPolicies_NoList(t *testing.T) {
 func TestUnixClient_GetPolicies_NoAction(t *testing.T) {
 	for name, entry := range map[string]any{
 		"null entry":   nil,
-		"no action":    map[string]any{"id": "p2", "prefix": "tmp/"},
-		"empty action": map[string]any{"id": "p2", "prefix": "tmp/", "action": ""},
+		"no action":    map[string]any{"id": "p2", "prefix": "tmp/", "after_days": 1},
+		"empty action": map[string]any{"id": "p2", "prefix": "tmp/", "action": "", "after_days": 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			good := map[string]any{"id": "p1", "prefix": "logs/", "action": "delete"}
+			good := map[string]any{"id": "p1", "prefix": "logs/", "action": "delete", "after_days": 30}
 			policies, err := unixPolicies(t, []any{good, entry}, "logs/")
 			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, "entry 1 of the policy list, has no action")
 			assert.Nil(t, policies)
 		})
 	}
