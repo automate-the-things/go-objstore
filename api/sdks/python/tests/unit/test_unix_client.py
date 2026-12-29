@@ -740,6 +740,7 @@ def test_unix_trigger_replication_success() -> None:
     ({"objects_synced": 1, "objects_failed": 2}, False),
     ({"objects_synced": 1, "objects_failed": 0, "errors": ["refused"]}, False),
     ({"objects_synced": 1, "objects_failed": 0}, True),
+    ({"success": True, "objects_synced": 1, "objects_failed": 2}, False),
 ])
 def test_unix_trigger_replication_returns_the_outcome_of_the_server(answer: dict, expected: bool) -> None:
     sock = _mock_socket(answer)

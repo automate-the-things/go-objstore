@@ -417,6 +417,23 @@ RSpec.describe ObjectStore::Clients::McpClient do
       expect(res[:success]).to be(true)
     end
 
+    {
+      { success: false } => false,
+      { success: true } => true,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 1, bytes_total: 8, duration: "5s",
+                                 errors: ["a: refused"] } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 1, bytes_total: 8, duration: "5s", errors: nil } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 0, bytes_total: 8, duration: "5s",
+                                 errors: ["refused"] } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 0, bytes_total: 8, duration: "5s", errors: nil } } => true
+    }.each do |answer, expected|
+      it "mcp_trigger_replication returns #{expected} for #{answer}" do
+        stub_tool_ok(**answer)
+
+        expect(client.trigger_replication[:success]).to be(expected)
+      end
+    end
+
     it "mcp_trigger_replication_error" do
       stub_tool_error(code: -32603, message: "internal")
       expect { client.trigger_replication }.to raise_error(ObjectStore::ServerError)

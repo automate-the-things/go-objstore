@@ -586,7 +586,8 @@ RSpec.describe ObjectStore::Clients::UnixClient do
       { success: false, objects_synced: 1, objects_failed: 0 } => false,
       { objects_synced: 1, objects_failed: 2 } => false,
       { objects_synced: 1, objects_failed: 0, errors: ["refused"] } => false,
-      { objects_synced: 1, objects_failed: 0 } => true
+      { objects_synced: 1, objects_failed: 0 } => true,
+      { success: true, objects_synced: 1, objects_failed: 2 } => false
     }.each do |answer, expected|
       it "unix_trigger_replication returns #{expected} for #{answer}" do
         t, path = with_fake_server(ok_response(**answer))
