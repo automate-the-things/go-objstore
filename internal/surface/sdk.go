@@ -15,6 +15,7 @@ package surface
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -2579,16 +2580,25 @@ const (
 	csharpTestFiles = csharpTests + "/**"
 )
 
+// The properties that say what a consumer of the library refers to.
+const (
+	propertyAssembly   = "AssemblyName"
+	propertyPackage    = "PackageId"
+	propertyFramework  = "TargetFramework"
+	propertyFrameworks = "TargetFrameworks"
+)
+
 // csharpProperties and csharpItems hold what a project can set without a change
 // of the files that it compiles. Any other property or item is refused.
 var (
 	csharpProperties = []string{
-		"AssemblyName", "Authors", "Company", "Copyright", "Description", "GenerateDocumentationFile", "ImplicitUsings",
-		"LangVersion", "Nullable", "PackageIcon", "PackageId", "PackageLicenseExpression", "PackageProjectUrl",
+		propertyAssembly, "Authors", "Company", "Copyright", "Description", "GenerateDocumentationFile", "ImplicitUsings",
+		"LangVersion", "Nullable", "PackageIcon", propertyPackage, "PackageLicenseExpression", "PackageProjectUrl",
 		"PackageReadmeFile", "PackageReleaseNotes", "PackageTags", "Product", "RepositoryType", "RepositoryUrl",
-		"RootNamespace", "TargetFramework", "Version", "VersionPrefix", "VersionSuffix",
+		"RootNamespace", propertyFramework, propertyFrameworks, "Version", "VersionPrefix", "VersionSuffix",
 	}
-	csharpItems = []string{"Content", "EmbeddedResource", "None", "PackageReference", "Protobuf"}
+	csharpIdentifying = []string{propertyAssembly, propertyPackage, propertyFramework, propertyFrameworks}
+	csharpItems       = []string{"Content", "EmbeddedResource", "None", "PackageReference", "Protobuf"}
 )
 
 // csharpImported returns an error for a file in dir that the build reads
@@ -2603,8 +2613,9 @@ func csharpImported(fsys fs.FS, dir string) error {
 	return nil
 }
 
-// csharpFiles returns the source files that the project compiles.
-func csharpFiles(fsys fs.FS) []string {
+// csharpFiles returns the source files that the project compiles, and the lines
+// that identify the library it builds.
+func csharpFiles(fsys fs.FS) (files, identity []string) {
 	skip := []string{"bin", "obj", csharpTests}
 	if err := csharpImported(fsys, "."); err != nil {
 		panic(sdkFailure{err})
@@ -2616,33 +2627,68 @@ func csharpFiles(fsys fs.FS) []string {
 		if _, err := fs.Stat(fsys, project+".user"); !errors.Is(err, fs.ErrNotExist) {
 			sdkFail(project+".user", 0, "the project imports it")
 		}
-		if !csharpProject(fsys, project) {
+		tests, properties := csharpProject(fsys, project)
+		if !tests {
 			skip = skip[:2]
 		}
+		identity = csharpIdentity(project, properties)
 	}
-	return slices.DeleteFunc(sdkFiles(fsys, ".", ".cs", skip...), func(file string) bool {
+	files = slices.DeleteFunc(sdkFiles(fsys, ".", ".cs", skip...), func(file string) bool {
 		// The build leaves out each directory whose name starts with a dot.
 		return strings.HasPrefix(file, ".") && strings.Contains(file, "/") || strings.Contains(path.Dir(file), "/.")
 	})
+	return files, identity
+}
+
+// csharpIdentity lists the name of the assembly, that of the package and the
+// frameworks that the library supports. The build takes the name of the project
+// for an assembly without one, and that of the assembly for the package.
+func csharpIdentity(project string, properties map[string]string) []string {
+	assembly := cmp.Or(properties[propertyAssembly], strings.TrimSuffix(path.Base(project), path.Ext(project)))
+	lines := []string{
+		"assembly name " + assembly,
+		"assembly package " + cmp.Or(properties[propertyPackage], assembly),
+	}
+	one, several := properties[propertyFramework], properties[propertyFrameworks]
+	if one != "" && several != "" || strings.Contains(one, ";") {
+		sdkFail(project, 0, "the guard cannot tell which frameworks %q and %q are", one, several)
+	}
+	for _, framework := range strings.Split(cmp.Or(one, several), ";") {
+		if framework = strings.TrimSpace(framework); framework != "" {
+			lines = append(lines, "assembly framework "+framework)
+		}
+	}
+	return lines
 }
 
 // csharpProject refuses a project with a rule that can change the compiled
 // files, and reports whether the project leaves out the tests. That is the one
-// such rule that it knows.
-func csharpProject(fsys fs.FS, file string) bool {
-	tests := false
+// such rule that it knows. The properties are those of csharpIdentity.
+func csharpProject(fsys fs.FS, file string) (tests bool, properties map[string]string) {
+	properties = map[string]string{}
+	var value strings.Builder
 	var open []string // the elements around the current one
 	var group xml.StartElement
 	for d := xml.NewDecoder(strings.NewReader(sdkRead(fsys, file))); ; {
 		token, err := d.Token()
 		line, _ := d.InputPos()
 		if errors.Is(err, io.EOF) {
-			return tests
+			return tests, properties
 		}
 		if err != nil {
 			sdkFail(file, line, "%v", err)
 		}
-		if _, ok := token.(xml.EndElement); ok {
+		if text, ok := token.(xml.CharData); ok {
+			value.Write(text)
+			continue
+		}
+		if end, ok := token.(xml.EndElement); ok {
+			if len(open) == 3 && slices.Contains(csharpIdentifying, end.Name.Local) {
+				properties[end.Name.Local] = strings.TrimSpace(value.String())
+				if strings.ContainsAny(value.String(), "$@%") {
+					sdkFail(file, line, "the guard cannot tell the value %q of <%s>", value.String(), strings.Join(open, "/"))
+				}
+			}
 			open = open[:len(open)-1]
 			continue
 		}
@@ -2662,6 +2708,11 @@ func csharpProject(fsys fs.FS, file string) bool {
 			switch {
 			case group.Name.Local == "PropertyGroup":
 				known = slices.Contains(csharpProperties, e.Name.Local)
+				if slices.Contains(csharpIdentifying, e.Name.Local) {
+					// A condition leaves open which value the build takes.
+					known = len(group.Attr) == 0 && len(e.Attr) == 0
+					value.Reset()
+				}
 			case e.Name.Local == "Compile":
 				known = len(group.Attr) == 0 && len(e.Attr) == 1 && e.Attr[0].Name.Local == "Remove" && e.Attr[0].Value == csharpTestFiles
 				tests = true
@@ -2674,7 +2725,7 @@ func csharpProject(fsys fs.FS, file string) bool {
 			for _, a := range e.Attr {
 				fmt.Fprintf(&text, " %s=%q", a.Name.Local, a.Value)
 			}
-			sdkFail(file, line, "the guard cannot tell which files <%s%s> compiles", strings.Join(open, "/"), text.String())
+			sdkFail(file, line, "the guard cannot tell what <%s%s> builds", strings.Join(open, "/"), text.String())
 		}
 	}
 }
@@ -2683,7 +2734,8 @@ func csharpProject(fsys fs.FS, file string) bool {
 // of its parameters in its symbol.
 func csharpAPI(fsys fs.FS) []string {
 	c := &csharpReader{implicit: map[string]string{}, constructed: map[string]bool{}, open: map[string]string{}, closed: map[string]bool{}}
-	for _, file := range csharpFiles(fsys) {
+	files, identity := csharpFiles(fsys)
+	for _, file := range files {
 		c.namespace(newReader(fsys, file, csharp), "")
 	}
 	for name, kind := range c.implicit {
@@ -2692,7 +2744,10 @@ func csharpAPI(fsys fs.FS) []string {
 	for symbol, owner := range c.open {
 		c.add(!c.closed[owner], symbol, "overridable", "")
 	}
-	return c.out
+	if len(c.out) == 0 { // a project alone is no API
+		return nil
+	}
+	return append(c.out, identity...)
 }
 
 type csharpReader struct {

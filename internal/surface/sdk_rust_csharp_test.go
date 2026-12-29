@@ -72,7 +72,7 @@ func TestCSharpCompiledFiles(t *testing.T) {
 	const (
 		start = "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
 		tests = "<ItemGroup><Compile Remove=\"Tests/**\" /></ItemGroup>\n"
-		all   = "A class; A.new() constructor; b.B class; b.B.new() constructor"
+		all   = "A class; A.new() constructor; assembly name A; assembly package A; b.B class; b.B.new() constructor"
 	)
 	group := func(items string) string { return start + tests + "<ItemGroup>" + items + "</ItemGroup>\n</Project>\n" }
 	property := func(text string) string {
@@ -108,11 +108,11 @@ func TestCSharpCompiledFiles(t *testing.T) {
 		{"imported settings of a user", start + tests + "</Project>", "A.csproj.user", "A.csproj.user", ""},
 		{"second project", start + tests + "</Project>", "B.csproj", "B.csproj", ""},
 		{"project in a directory", start + tests + "</Project>", "b/B.csproj", "b/B.csproj", ""},
-		{"tests in the library", start + "</Project>", "", "", "A class; A.new() constructor; T class; T.new() constructor; b.B class; b.B.new() constructor"},
+		{"tests in the library", start + "</Project>", "", "", "A class; A.new() constructor; T class; T.new() constructor; assembly name A; assembly package A; b.B class; b.B.new() constructor"},
 		{"directory with a dot", start + tests + "</Project>", ".b/C.cs", "", all},
 		{"directory with a dot in another", start + tests + "</Project>", "b/.c/C.cs", "", all},
 
-		{"file with a dot", start + tests + "</Project>", ".C.cs", "", "A class; A.new() constructor; C class; C.new() constructor; b.B class; b.B.new() constructor"},
+		{"file with a dot", start + tests + "</Project>", ".C.cs", "", "A class; A.new() constructor; C class; C.new() constructor; assembly name A; assembly package A; b.B class; b.B.new() constructor"},
 		{"other items and properties", start + tests + "<PropertyGroup><Version>1</Version></PropertyGroup><ItemGroup><None Include=\"b\"><Pack>true</Pack></None></ItemGroup></Project>", "", "", all},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -233,6 +233,79 @@ func TestRustSerdeForms(t *testing.T) {
 			t.Parallel()
 			wantRead(t, fstest.MapFS{"src/lib.rs": {Data: []byte(tc.source)}}, "rust", tc.refused, tc.lines)
 		})
+	}
+}
+
+// TestCSharpIdentity checks that the guard refuses a library that a consumer
+// can no longer refer to: another assembly, another package or a framework less.
+func TestCSharpIdentity(t *testing.T) {
+	const net9 = "<TargetFramework>net9.0</TargetFramework>"
+	for _, tc := range []struct {
+		name, file, old, changed string
+		// incompatible holds the line that the guard refuses. Empty means that
+		// the change is an addition.
+		incompatible string
+	}{
+		{"renamed assembly", "A.csproj", "<AssemblyName>B</AssemblyName>", "<AssemblyName>C</AssemblyName>", "assembly name B"},
+		{"assembly that gets the name of the project", "A.csproj", "<AssemblyName>B</AssemblyName>", "", "assembly name B"},
+		{"renamed project", "B.csproj", "", "", "assembly name A"},
+		{"renamed package", "A.csproj", "<PackageId>B</PackageId>", "<PackageId>C</PackageId>", "assembly package B"},
+		{"package with the name of the assembly", "A.csproj", "", "<PackageId>C</PackageId>", "assembly package A"},
+		{"other framework", "A.csproj", net9, "<TargetFramework>net10.0</TargetFramework>", "assembly framework net9.0"},
+		{
+			"framework less", "A.csproj", "<TargetFrameworks>net9.0; net10.0</TargetFrameworks>", "<TargetFramework>net10.0</TargetFramework>",
+			"assembly framework net9.0",
+		},
+		{"one more framework", "A.csproj", net9, "<TargetFrameworks>net9.0;net10.0;</TargetFrameworks>", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantChange(t, "csharp", csharpSource("A.csproj", tc.old), csharpSource(tc.file, tc.changed), tc.incompatible)
+		})
+	}
+}
+
+// TestCSharpIdentityForms checks the values that the reader takes for the name
+// and the frameworks of the library, and those that it refuses.
+func TestCSharpIdentityForms(t *testing.T) {
+	const class = "A class; A.new() constructor; "
+	for _, tc := range []struct {
+		name, properties string
+		// refused holds the text of an error. Without it, lines has the API.
+		refused, lines string
+	}{
+		{"value of another property", "<AssemblyName>$(Company).SDK</AssemblyName>", "$(Company).SDK", ""},
+		{"condition", `<TargetFramework Condition="'$(A)' == ''">net9.0</TargetFramework>`, "Condition=", ""},
+		{"condition of the group", `</PropertyGroup><PropertyGroup Condition="'$(A)' == ''"><AssemblyName>B</AssemblyName>`, "PropertyGroup/AssemblyName", ""},
+		{"one framework and several", "<TargetFramework>net9.0</TargetFramework><TargetFrameworks>net8.0</TargetFrameworks>", "which frameworks", ""},
+		{"several frameworks as one", "<TargetFramework>net9.0;net8.0</TargetFramework>", "which frameworks", ""},
+		{
+			"last value and spaces", "<AssemblyName>B</AssemblyName><AssemblyName>\n C<!-- x -->.D \n</AssemblyName><Company>E</Company>", "",
+			class + "assembly name C.D; assembly package C.D",
+		},
+		{
+			"all of them", "<PackageId>P</PackageId><AssemblyName>B</AssemblyName><TargetFramework>net9.0</TargetFramework>", "",
+			class + "assembly framework net9.0; assembly name B; assembly package P",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wantRead(t, csharpSource("A.csproj", tc.properties), "csharp", tc.refused, tc.lines)
+		})
+	}
+	t.Run("no public type", func(t *testing.T) {
+		t.Parallel()
+		source := csharpSource("A.csproj", "")
+		source["A.cs"].Data = []byte("class A { }\n")
+		wantRead(t, source, "csharp", "no public name", "")
+	})
+}
+
+// csharpSource returns an SDK with one class and a project with properties.
+func csharpSource(project, properties string) fstest.MapFS {
+	return fstest.MapFS{
+		project: {Data: []byte("<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>" + properties + "</PropertyGroup></Project>\n")},
+		"A.cs":  {Data: []byte("public class A { }\n")},
 	}
 }
 
