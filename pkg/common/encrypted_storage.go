@@ -97,6 +97,9 @@ func (e *encryptedStorage) putEncrypted(ctx context.Context, key string, data io
 	if err != nil {
 		return err
 	}
+	if encrypter == nil {
+		return fmt.Errorf("%w: key %q for %q", errNoEncrypter, e.defaultKeyID, key)
+	}
 
 	encryptedData, err := encrypter.Encrypt(ctx, data)
 	if err != nil {
@@ -115,6 +118,10 @@ const noAlgorithm = "none"
 // errNoDecryption refuses a read whose encrypter would return the ciphertext as if
 // it were the content of the object.
 var errNoDecryption = errors.New("the encrypter of an encrypted object does not decrypt")
+
+// errNoEncrypter refuses a write or a read whose key the encrypter factory resolves to
+// no encrypter and no error.
+var errNoEncrypter = errors.New("the encrypter factory yields no encrypter for the key")
 
 // recordEncryption stores the encrypter's algorithm and key ID in the custom
 // metadata; GetWithContext reads encryption_key_id to pick the decryption key.
@@ -164,6 +171,10 @@ func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.R
 	if err != nil {
 		_ = encryptedData.Close()
 		return nil, err
+	}
+	if encrypter == nil {
+		_ = encryptedData.Close()
+		return nil, fmt.Errorf("%w: key %q of %q", errNoEncrypter, keyID, key)
 	}
 	if encrypted && encrypter.Algorithm() == noAlgorithm {
 		_ = encryptedData.Close()
