@@ -24,3 +24,13 @@ import (
 func Lock(*os.File, bool) error {
 	return errors.ErrUnsupported
 }
+
+// HoldDir returns errors.ErrUnsupported, because this platform has no file locks.
+func HoldDir(*os.Root, string) (release func(), err error) {
+	return nil, errors.ErrUnsupported
+}
+
+// CheckDir returns errors.ErrUnsupported, because this platform has no file locks.
+func CheckDir(*os.Root, string) error {
+	return errors.ErrUnsupported
+}
