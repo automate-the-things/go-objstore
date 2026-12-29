@@ -12,6 +12,7 @@
 - surfaces: a new RPC and a new message field are additions in the code generated from the gRPC contract, in the Go API and in the Rust SDK. A removed or renamed one and a changed type are incompatible (#325)
 - surfaces: the baselines of the SDKs record the contents of Ruby constants, the defaults of Ruby, C# and TypeScript parameters, the first values of C# properties and fields, the values of C# constants and the module format of the TypeScript types. The guard refuses Python packaging that can leave a module out (#325)
 - surfaces: the guard also compares the type stub of the Python SDK, checks that the Ruby gem holds every file it loads, and allows a further value in the enum of a request (#325)
+- surfaces: the guard of the TypeScript SDK refuses a build that writes ES modules for `require` or CommonJS for `import`, and a build whose files Node.js would load in the other format (#325)
 
 ### Changed
 
