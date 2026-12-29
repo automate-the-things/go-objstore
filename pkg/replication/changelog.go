@@ -1258,6 +1258,12 @@ func (cl *JSONLChangeLog) rotateToSegment(done processedEvents) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("failed to look for a segment of the change log: %w", err)
 	}
+	// A cut-off last line may just have been removed. After the move nothing
+	// syncs this file again, and a power loss that brought the line back would
+	// make the segment a damaged one.
+	if err := syncLog(cl.file); err != nil {
+		return fmt.Errorf("failed to sync the full change log: %w", err)
+	}
 	if err := cl.moveLog(cl.segmentPath(next)); err != nil {
 		return err
 	}
