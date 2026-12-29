@@ -447,7 +447,7 @@ func (s *Server) GetPolicies(ctx context.Context, req *objstorepb.GetPoliciesReq
 // object and still return an error. An object that is gone already is no
 // failure: an earlier policy or another caller removed it.
 func (s *Server) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
-	if errors.Is(err, common.ErrKeyNotFound) {
+	if errors.Is(err, common.ErrKeyNotFound) && (action != "archive" || s.sourceGone(ctx, key)) {
 		return false
 	}
 	s.opts.Logger.Error(ctx, "Failed to "+action+" object during policy application",
@@ -455,6 +455,13 @@ func (s *Server) lifecycleActionFailed(ctx context.Context, action, key string, 
 		adapters.Field{Key: fieldError, Value: err.Error()},
 	)
 	return true
+}
+
+// sourceGone reports whether an object no longer exists. An archive also returns the
+// errors of its destination, so an error that wraps ErrKeyNotFound does not prove it.
+func (s *Server) sourceGone(ctx context.Context, key string) bool {
+	exists, err := objstore.Exists(ctx, s.keyRef(key))
+	return err == nil && !exists
 }
 
 // ApplyPolicies executes all lifecycle policies.

@@ -46,6 +46,10 @@ type expiredStorage struct {
 	common.Storage
 	action string
 	gone   map[string]bool
+	// refused makes the destination refuse each copy with ErrKeyNotFound.
+	refused bool
+	// lookup is the error of Exists.
+	lookup error
 }
 
 func (s *expiredStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
@@ -74,7 +78,14 @@ func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error 
 	return nil
 }
 
+func (s *expiredStorage) Exists(_ context.Context, key string) (bool, error) {
+	return !s.gone[key], s.lookup
+}
+
 func (s *expiredStorage) Archive(key string, _ common.Archiver) error {
+	if s.refused {
+		return fmt.Errorf("destination: %w", common.ErrKeyNotFound)
+	}
 	return s.DeleteWithContext(context.Background(), key)
 }
 
@@ -127,6 +138,30 @@ func TestApplyPoliciesReportsFailedObject(t *testing.T) {
 			if got := logged.String(); strings.Count(got, "level=ERROR") != 1 ||
 				!strings.Contains(got, "key="+expiredLateKey) || !strings.Contains(got, errNotRecorded.Error()) {
 				t.Errorf("logged %q, want one line for %s", got, expiredLateKey)
+			}
+		})
+	}
+}
+
+// An archive that the destination refused is a failure, also when its error wraps
+// ErrKeyNotFound: the object still exists, or nobody can tell.
+func TestApplyPoliciesReportsRefusedArchive(t *testing.T) {
+	for name, storage := range map[string]*expiredStorage{
+		"source exists":  {action: "archive", refused: true},
+		"source unknown": {action: "archive", refused: true, lookup: errNotRecorded, gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			router := gin.New()
+			router.POST("/apply", newTestHandler(t, storage).ApplyPolicies)
+			logged := captureErrorLog(t)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/apply", http.NoBody))
+			// Two policies take each of the two objects.
+			if !strings.Contains(w.Body.String(), "failed actions: 4") {
+				t.Errorf("answer = %s, want 4 failed actions", w.Body)
+			}
+			if got := strings.Count(logged.String(), "level=ERROR"); got != 4 {
+				t.Errorf("logged %d errors, want 4", got)
 			}
 		})
 	}

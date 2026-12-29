@@ -515,13 +515,20 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 // object that is gone already is no failure: an earlier policy or another caller
 // removed it.
 func (h *Handler) logActionError(ctx context.Context, action, key string, err error) {
-	if errors.Is(err, common.ErrKeyNotFound) {
+	if errors.Is(err, common.ErrKeyNotFound) && (action != "archive" || h.sourceGone(ctx, key)) {
 		return
 	}
 	h.logger.Error(ctx, "Failed to "+action+" object during policy application",
 		adapters.Field{Key: "key", Value: key},
 		adapters.Field{Key: fieldError, Value: err.Error()},
 	)
+}
+
+// sourceGone reports whether an object no longer exists. An archive also returns the
+// errors of its destination, so an error that wraps ErrKeyNotFound does not prove it.
+func (h *Handler) sourceGone(ctx context.Context, key string) bool {
+	exists, err := objstore.Exists(ctx, h.keyRef(key))
+	return err == nil && !exists
 }
 
 // handleApplyPolicies handles the apply_policies method
