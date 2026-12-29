@@ -963,7 +963,7 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 	}
 	name := rootName(key)
 	path := filepath.Join(l.path, name)
-	file, keyID, err := l.openObject(root, key)
+	file, stored, err := l.openObject(root, key)
 	if err != nil {
 		// Don't log "not found" errors - these are expected during initialization
 		// and should be handled by the caller. Only return a wrapped error.
@@ -975,7 +975,11 @@ func (l *Local) GetWithContext(ctx context.Context, key string) (io.ReadCloser, 
 		return nil, err
 	}
 
-	encrypter, err := l.encrypterFor(keyID)
+	resolve := l.encrypterFor
+	if stored.encrypted() {
+		resolve = l.decrypterFor
+	}
+	encrypter, err := resolve(stored.keyID)
 	if err != nil {
 		_ = file.Close()
 		return nil, err
@@ -1097,16 +1101,25 @@ func storedCustom(root *os.Root, key string) (map[string]string, error) {
 	return stored.Custom, nil
 }
 
-// openObject opens the body of an object and returns the at-rest key ID that its
-// sidecar records. The ID is empty when no encrypter is configured, and for an
-// object that records no key, which uses the default key.
-func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) {
+// atRestRecord is what the sidecar of an object says about its encryption.
+type atRestRecord struct{ algorithm, keyID string }
+
+// encrypted reports whether the record names an encryption. The algorithm
+// "none" is the one of an encrypter that does not encrypt.
+func (r atRestRecord) encrypted() bool {
+	return r.keyID != "" || (r.algorithm != "" && r.algorithm != "none")
+}
+
+// openObject opens the body of an object and returns the at-rest entries that
+// its sidecar records. They are empty when no encrypter is configured, and for
+// an object that records no key, which uses the default key.
+func (l *Local) openObject(root *os.Root, key string) (*os.File, atRestRecord, error) {
 	if l.atRestEncrypterFactory == nil {
 		file, err := root.Open(rootName(key))
-		return file, "", err
+		return file, atRestRecord{}, err
 	}
 	var file *os.File
-	var keyID string
+	var stored atRestRecord
 	err := retryReplaced(root, key, func(dir *objectDir) error {
 		dir.lock.RLock()
 		defer dir.lock.RUnlock()
@@ -1122,10 +1135,11 @@ func (l *Local) openObject(root *os.Root, key string) (*os.File, string, error) 
 			_ = opened.Close()
 			return err
 		}
-		file, keyID = opened, custom[atRestKeyIDEntry]
+		file = opened
+		stored = atRestRecord{algorithm: custom[atRestAlgorithmEntry], keyID: custom[atRestKeyIDEntry]}
 		return nil
 	})
-	return file, keyID, err
+	return file, stored, err
 }
 
 // keepAtRestEntries gives metadata the at-rest entries of the stored object in
