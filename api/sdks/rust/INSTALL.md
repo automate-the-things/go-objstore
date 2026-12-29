@@ -5,7 +5,7 @@
 
 ## Requirements
 
-- A stable Rust toolchain with edition 2021 support. The crate declares no minimum version.
+- A stable Rust toolchain, 1.85 or later (`rust-version` in `Cargo.toml`), with edition 2021 support.
 - `protoc`, for example from the `protobuf-compiler` package. `build.rs` generates the gRPC client from `api/proto/objstore.proto`.
 - Docker with Compose, only for `make test` and `make integration-test`.
 
