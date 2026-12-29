@@ -30,6 +30,36 @@ func Lock(file *os.File, wait bool) error {
 	if !wait {
 		how |= unix.LOCK_NB
 	}
+	return flock(file, how)
+}
+
+// HoldDir takes the exclusive hold on a directory below root and does not wait: it
+// returns ErrLocked when somebody has it. The hold needs no room on the disk. It ends
+// with release or with the process. Nothing keeps a caller out that does not ask.
+func HoldDir(root *os.Root, name string) (release func(), err error) {
+	dir, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := flock(dir, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return func() { _ = dir.Close() }, nil // gives the lock back
+}
+
+// CheckDir returns ErrLocked when somebody holds the directory with HoldDir. A HoldDir
+// at the same moment can fail, so its caller has to ask again.
+func CheckDir(root *os.Root, name string) error {
+	dir, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }() // gives the lock back
+	return flock(dir, unix.LOCK_SH|unix.LOCK_NB)
+}
+
+func flock(file *os.File, how int) error {
 	for {
 		err := unix.Flock(int(file.Fd()), how) // #nosec G115 -- a file descriptor fits in an int
 		switch {
