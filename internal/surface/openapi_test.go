@@ -341,6 +341,7 @@ func TestOpenAPIFrozenUpdate(t *testing.T) {
 paths:
   /a:
     post:
+      parameters: [{name: q, in: query, schema: {type: string}}]
       requestBody:
         content:
           application/json:
@@ -358,6 +359,9 @@ components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 	for _, tc := range []struct{ name, old, text, want string }{
 		{"credentials for every operation", "\npaths:", "\nsecurity: [{Key: []}]\npaths:", "/a.post no-security"},
 		{"required name without a property", "required: [a]", "required: [a, e]", "/a.post.request.application/json.schema.e required-property any"},
+		{"required parameter with a dot", "[{name: q,", "[{name: client.version, in: query, required: true}, {name: q,", "/a.post.query:client%2Eversion required-parameter any"},
+		{"optional parameter with a dot", "[{name: q,", "[{name: client.version, in: query}, {name: q,", ""},
+		{"required property with a dot", "required: [a]", "required: [a, e.f]", "/a.post.request.application/json.schema.e%2Ef required-property any"},
 		{"further value of an enum", "enum: [x, y]", "enum: [w, x, y]", ""},
 		{"lost value of an enum", "enum: [x, y]", "enum: [x]", `/a.post.request.application/json.schema.b accepts "y"`},
 		{"optional credentials", "\npaths:", "\nsecurity: [{}, {Key: []}]\npaths:", ""},
@@ -373,6 +377,36 @@ components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// TestOpenAPINames checks that names which differ only in a character that the
+// list writes in another way have lines of their own.
+func TestOpenAPINames(t *testing.T) {
+	t.Parallel()
+	lines, err := openAPILines([]byte(`
+paths:
+  /a:
+    get:
+      parameters: [{name: a.b, in: query}, {name: a%2Eb, in: query}, {name: a b, in: query}]
+      responses:
+        200: {content: {application/x.y: {}, application/x_y: {}}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/a.get no-security",
+		"/a.get operation",
+		"/a.get.query:a%20b parameter any",
+		"/a.get.query:a%252Eb parameter any",
+		"/a.get.query:a%2Eb parameter any",
+		"/a.get.responses.200 response",
+		"/a.get.responses.200.application/x%2Ey media",
+		"/a.get.responses.200.application/x_y media",
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the lines are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
