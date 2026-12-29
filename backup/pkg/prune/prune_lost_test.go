@@ -559,6 +559,76 @@ func TestKeptChunkWithoutGoodCopy(t *testing.T) {
 // of a chunk and has not stored its snapshot, and the read does not find the pack of
 // that copy. The run marks the pack, and it stays in use: the snapshot restores then
 // and after every later run.
+// TestMarkedPackNotListed prunes when the listing leaves out the packs of the kept
+// snapshot, which an earlier mark names, and the store answers that it holds them. The
+// run reads them: it changes nothing when they are damaged, and takes them as stored
+// when they are sound. A dry run reads none of them.
+func TestMarkedPackNotListed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		dry, damaged bool
+	}{
+		"damaged":          {damaged: true},
+		"sound":            {},
+		"damaged, dry run": {dry: true, damaged: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			older, a := map[string][]byte{"b": fileB}, map[string][]byte{"a": fileA}
+			fx := newFixture(t)
+			old := fx.backup(t, t0, older)
+			kept := fx.backup(t, t0.Add(time.Hour), a)
+			packs := slices.Collect(maps.Keys(fx.packsOf(t, fx.chunksOf(t, kept))))
+			fx.markPacks(t, t0, packs)
+			if tc.damaged {
+				fx.damage(t, packs)
+			}
+			fx.st.hide = map[string]bool{}
+			for _, id := range packs {
+				fx.st.hide[fx.r.Layout().Name(repo.KindPack, id)] = true
+			}
+			reads := 0
+			fx.st.fail = func(op, object string) error {
+				if op == "get" && fx.st.hide[object] {
+					reads++
+				}
+				return nil
+			}
+			before := contents(fx.mem)
+
+			rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{DryRun: tc.dry, Now: func() time.Time { return mark }})
+			switch {
+			case tc.dry:
+				if err != nil || reads != 0 || len(rep.Missing) != len(packs) {
+					t.Fatalf("report %+v, %v after %d reads; want %d missing packs and no read", rep, err, reads, len(packs))
+				}
+				sameContents(t, before, contents(fx.mem))
+			case tc.damaged:
+				e := assertPruneError(t, err, ErrNoGoodCopy)
+				for object := range fx.st.hide {
+					if !strings.Contains(e.Object, object) {
+						t.Fatalf("error %v does not name the pack %s", e, object)
+					}
+				}
+				sameContents(t, before, contents(fx.mem))
+				fx.restored(t, old, older)
+			default:
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if len(rep.Missing) != 0 || !slices.Equal(rep.Forgotten, []seal.ID{old}) {
+					t.Fatalf("missing %v, forgotten %v; want none missing and %s forgotten", rep.Missing, rep.Forgotten, old)
+				}
+				if got, err := fx.r.Condemned(ctx); err != nil || slices.ContainsFunc(packs, func(id seal.ID) bool { return got[id] }) {
+					t.Fatalf("marked packs %v, %v; want none of the packs that were read", got, err)
+				}
+				fx.restored(t, kept, a)
+			}
+		})
+	}
+}
+
 func TestGoodCopyMarkedDuringBackup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
