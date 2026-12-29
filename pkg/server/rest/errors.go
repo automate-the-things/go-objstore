@@ -21,6 +21,9 @@ import (
 var (
 	// ErrStorageRequired is returned when storage backend is required but not provided.
 	ErrStorageRequired = errors.New("storage backend is required")
+
+	// errNullTrigger is returned for a replication trigger that is null or has a null field.
+	errNullTrigger = errors.New("the request and its fields must not be null")
 )
 
 // TrustedProxiesError is returned by NewServer when the configured trusted
