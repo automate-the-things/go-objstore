@@ -665,6 +665,8 @@ func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 }
 
 // GetReplicationStatus retrieves replication status via GET /replication/status/{id}.
+// An answer in the form of the API document tells only of the last run: the synced total
+// is then its number of objects, and the error total is one when it names an error.
 func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) (*ReplicationStatus, error) {
 	reqURL := fmt.Sprintf("%s/replication/status/%s", c.baseURL, url.PathEscape(policyID))
 
@@ -678,47 +680,7 @@ func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) 
 		return nil, httpStatusError("GET replication status", resp.StatusCode)
 	}
 
-	var result struct {
-		Success             bool   `json:"success"`
-		PolicyID            string `json:"policy_id"`
-		SourceBackend       string `json:"source_backend"`
-		DestinationBackend  string `json:"destination_backend"`
-		Enabled             bool   `json:"enabled"`
-		TotalObjectsSynced  int64  `json:"total_objects_synced"`
-		TotalObjectsDeleted int64  `json:"total_objects_deleted"`
-		TotalBytesSynced    int64  `json:"total_bytes_synced"`
-		TotalErrors         int64  `json:"total_errors"`
-		LastSyncTime        string `json:"last_sync_time,omitempty"`
-		AverageSyncDuration string `json:"average_sync_duration"`
-		SyncCount           int64  `json:"sync_count"`
-	}
-
-	if err := decodeBodyFields(resp.Body, &result, "replication status answer",
-		"policy_id", "total_objects_synced", "average_sync_duration"); err != nil {
-		return nil, err
-	}
-
-	status := &ReplicationStatus{
-		PolicyID:            result.PolicyID,
-		SourceBackend:       result.SourceBackend,
-		DestinationBackend:  result.DestinationBackend,
-		Enabled:             result.Enabled,
-		TotalObjectsSynced:  result.TotalObjectsSynced,
-		TotalObjectsDeleted: result.TotalObjectsDeleted,
-		TotalBytesSynced:    result.TotalBytesSynced,
-		TotalErrors:         result.TotalErrors,
-		SyncCount:           result.SyncCount,
-	}
-	if d, err := time.ParseDuration(result.AverageSyncDuration); err == nil {
-		status.AverageSyncDurationMs = d.Milliseconds()
-	}
-	if result.LastSyncTime != "" {
-		if t, err := time.Parse(time.RFC3339, result.LastSyncTime); err == nil {
-			status.LastSyncTime = t
-		}
-	}
-
-	return status, nil
+	return decodeStatusAnswer(resp.Body, policyID)
 }
 
 // Close closes the QUIC connection.

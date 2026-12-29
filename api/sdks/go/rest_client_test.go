@@ -11,6 +11,7 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -241,6 +242,63 @@ func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc)
 
 func TestRESTClient_TriggerReplication_Answers(t *testing.T) {
 	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
+}
+
+// checkStatusAnswers asks for the status of the policy r on a client of a server that
+// sends the answer of the API document, that of the servers of this project, and some
+// that are neither.
+func checkStatusAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
+	t.Helper()
+	last := time.Date(2025, 11, 5, 10, 0, 0, 0, time.UTC)
+	for name, tc := range map[string]struct {
+		body string
+		want *ReplicationStatus
+	}{
+		"documented": {
+			`{"policy_id":"r","status":"completed","objects_replicated":42,"last_run":"2025-11-05T10:00:00Z","error":""}`,
+			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 42, LastSyncTime: last},
+		},
+		"documented without a policy": {
+			`{"status":"completed","objects_replicated":42,"last_run":"2025-11-05T10:00:00Z"}`,
+			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 42, LastSyncTime: last},
+		},
+		"documented with an error": {
+			`{"policy_id":"r","status":"failed","objects_replicated":0,"error":"no route"}`,
+			&ReplicationStatus{PolicyID: "r", TotalErrors: 1},
+		},
+		"status only": {`{"status":"running"}`, &ReplicationStatus{PolicyID: "r"}},
+		"totals": {
+			`{"success":true,"policy_id":"r","source_backend":"local","destination_backend":"s3","enabled":true,"total_objects_synced":7,"total_objects_deleted":1,"total_bytes_synced":9,"total_errors":2,"last_sync_time":"2025-11-05T10:00:00Z","average_sync_duration":"2s","sync_count":3}`,
+			&ReplicationStatus{
+				PolicyID: "r", SourceBackend: "local", DestinationBackend: "s3", Enabled: true,
+				TotalObjectsSynced: 7, TotalObjectsDeleted: 1, TotalBytesSynced: 9, TotalErrors: 2,
+				LastSyncTime: last, AverageSyncDurationMs: 2000, SyncCount: 3,
+			},
+		},
+		"totals and the last run": {
+			`{"policy_id":"r","status":"failed","objects_replicated":4,"error":"no route","total_objects_synced":7,"total_errors":2,"average_sync_duration":"2s"}`,
+			&ReplicationStatus{PolicyID: "r", TotalObjectsSynced: 7, TotalErrors: 2, AverageSyncDurationMs: 2000},
+		},
+		"null":              {`null`, nil},
+		"null status":       {`{"policy_id":"r","status":null,"objects_replicated":42}`, nil},
+		"no status":         {`{"policy_id":"r","objects_replicated":42}`, nil},
+		"count of a string": {`{"policy_id":"r","status":"completed","objects_replicated":"42"}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := client(t, answer(tc.body)).GetReplicationStatus(t.Context(), "r")
+			if tc.want == nil {
+				require.Error(t, err)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRESTClient_GetReplicationStatus_Answers(t *testing.T) {
+	checkStatusAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
 }
 
 // checkAnswers gives each answer to its call on a client of a server that sends it.
