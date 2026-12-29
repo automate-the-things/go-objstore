@@ -49,6 +49,8 @@ type openAPIObject map[string]yaml.Node
 // know stops it.
 type openAPIReader struct {
 	schemas map[string]yaml.Node
+	// servers applies to a path that has no list of its own.
+	servers yaml.Node
 	// security applies to an operation that has no requirement of its own.
 	security        yaml.Node
 	securitySchemes map[string]yaml.Node
@@ -78,6 +80,7 @@ func OpenAPIGuard(root string) (Guard, error) {
 //	/objects.get operation-id listObjects
 //	/objects.get tag objects
 //	/objects.get no-security
+//	/objects.get server 0 http://localhost:8080
 //	/objects.get.query:limit parameter integer maximum=1000 minimum=1
 //	/objects.get.query:limit default 100
 //	/objects.get.query:tags parameter array
@@ -102,6 +105,11 @@ func OpenAPIGuard(root string) (Guard, error) {
 // to need credentials loses that line. The schemes that the requirements name
 // have a line each.
 //
+// An operation has a line for each server that a client can send it to, with the
+// place of the server in the list. A generated client sends to the first one
+// when it is told nothing else, and its caller can choose another one by its
+// place. So a server can only be added at the end.
+//
 // The enum of a request has a line for each value, "accepts", so a further value
 // is an addition and a lost one is not. The enum of a response is one line,
 // because a client can fail on a value that it does not know. A schema that both
@@ -119,6 +127,7 @@ func openAPILines(data []byte) ([]string, error) {
 	var doc struct {
 		OpenAPI    string                   `yaml:"openapi"`
 		Paths      map[string]openAPIObject `yaml:"paths"`
+		Servers    yaml.Node                `yaml:"servers"`
 		Security   yaml.Node                `yaml:"security"`
 		Components struct {
 			Schemas         map[string]yaml.Node `yaml:"schemas"`
@@ -133,6 +142,7 @@ func openAPILines(data []byte) ([]string, error) {
 	}
 	r := &openAPIReader{
 		schemas:         doc.Components.Schemas,
+		servers:         doc.Servers,
 		security:        doc.Security,
 		securitySchemes: doc.Components.SecuritySchemes,
 	}
@@ -227,6 +237,7 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 		}
 		r.tags(symbol, op["tags"])
 		r.requirements(symbol, op)
+		r.serverLines(symbol, item, op)
 		r.parameters(symbol, item["parameters"], op["parameters"])
 		if body, ok := op["requestBody"]; ok {
 			at := symbol + ".request"
@@ -250,6 +261,34 @@ func (r *openAPIReader) tags(operation string, node yaml.Node) {
 			r.fail("%s has an empty tag", operation)
 		}
 		r.add(operation, "tag", openAPIName(name))
+	}
+}
+
+// serverLines adds the servers of an operation: its own ones, else those of its
+// path, else those of the document. OpenAPI has the server "/" for a document
+// without any.
+func (r *openAPIReader) serverLines(operation string, item, op openAPIObject) {
+	node := r.servers
+	for _, o := range []openAPIObject{item, op} {
+		if own, ok := o["servers"]; ok {
+			node = own
+		}
+	}
+	var list []yaml.Node
+	r.decode(operation, node, &list)
+	if len(list) == 0 {
+		if !node.IsZero() {
+			r.fail("%s has a servers key without a server", operation)
+		}
+		r.add(operation, "server", "0 /")
+	}
+	for i, node := range list {
+		at := fmt.Sprintf("%s server %d", operation, i)
+		url := r.text(at, r.object(at, node, "url", "description")["url"])
+		if url == "" || strings.ContainsAny(url, "{} \n") {
+			r.fail("%s has the URL %q", at, url)
+		}
+		r.add(operation, "server", fmt.Sprintf("%d %s", i, url))
 	}
 }
 
