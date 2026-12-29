@@ -252,7 +252,12 @@ func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc)
 		"message of a number":  {`{"message":1}`, nil},
 		"no success":           {`{"success":false,"message":"replication failed"}`, nil},
 		"error answer":         {`{"error":"Internal Server Error","code":500,"message":"replication failed"}`, nil},
-		"count of a string":    {`{"message":"replication triggered","data":{"synced":"3"}}`, nil},
+		"synced of a string":   {`{"message":"replication triggered","data":{"synced":"3"}}`, &SyncResult{PolicyID: "r"}},
+		"synced of a boolean":  {`{"message":"queued","data":{"synced":false}}`, &SyncResult{PolicyID: "r"}},
+		"synced of an object":  {`{"message":"queued","data":{"synced":{"at":"now"},"duration":1.5}}`, &SyncResult{PolicyID: "r"}},
+		"synced of null":       {`{"message":"queued","data":{"synced":null,"duration":1.5}}`, &SyncResult{PolicyID: "r"}},
+		"synced, bad count":    {`{"message":"replication triggered","data":{"synced":3,"failed":"1"}}`, nil},
+		"synced out of range":  {`{"message":"replication triggered","data":{"synced":3000000000}}`, nil},
 		"result with a string": {`{"message":"replication triggered","result":{"policy_id":"r","synced":"3","duration":"2s"}}`, nil},
 		"data of a string":     {`{"message":"replication triggered","data":"3"}`, nil},
 	} {
