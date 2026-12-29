@@ -2,6 +2,7 @@
 name = "go-objstore"
 version = "0.9.0-alpha"
 edition = "2021"
+rust-version = "1.85"
 authors = ["Go ObjectStore Contributors"]
 description = "Rust SDK for go-objstore with REST, gRPC, and QUIC/HTTP3 support"
 license = "AGPL-3.0"
