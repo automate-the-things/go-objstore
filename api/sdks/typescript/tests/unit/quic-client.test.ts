@@ -1,5 +1,6 @@
 import { QuicClient } from '../../src/clients/quic-client';
 import { HealthStatus, ReplicationMode } from '../../src/types';
+import { applyOutcomes, triggerOutcomes } from './outcomes';
 
 /**
  * Canonical QUIC/HTTP3 client unit-test matrix.
@@ -386,6 +387,15 @@ describe('QuicClient', () => {
       resolveError();
       await expect(client.applyPolicies()).rejects.toThrow('QUIC/HTTP3 error (500)');
     });
+
+    it.each(applyOutcomes)('quic_apply_policies_outcome: %s', async (_name, outcome, success) => {
+      resolveJson({ policies_count: 2, objects_processed: 1, ...outcome });
+
+      const response = await client.applyPolicies();
+
+      expect(response.success).toBe(success);
+      expect(response.objectsProcessed).toBe(1);
+    });
   });
 
   // --------------------------------------------------------------------------
@@ -542,6 +552,15 @@ describe('QuicClient', () => {
       await expect(
         client.triggerReplication({ policyId: 'r1' })
       ).rejects.toThrow('QUIC/HTTP3 error (500)');
+    });
+
+    it.each(triggerOutcomes)('quic_trigger_replication_outcome: %s', async (_name, outcome, success) => {
+      resolveJson({ result: { policy_id: 'r1', failed: 1 }, ...outcome });
+
+      const response = await client.triggerReplication({ policyId: 'r1' });
+
+      expect(response.success).toBe(success);
+      expect(response.result?.failed).toBe(1);
     });
   });
 
