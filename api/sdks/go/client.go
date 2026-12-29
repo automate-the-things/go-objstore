@@ -160,7 +160,8 @@ const (
 
 // ReplicationPolicy defines a replication configuration between storage backends.
 type ReplicationPolicy struct {
-	ID                   string
+	ID string
+	// SourceBackend is empty for the default backend of the server.
 	SourceBackend        string
 	SourceSettings       map[string]string
 	SourcePrefix         string

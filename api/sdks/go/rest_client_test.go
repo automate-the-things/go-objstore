@@ -187,7 +187,8 @@ var replicationAnswers = []answerCase{
 	{"GetReplicationPolicies", `{"policies":[{"id":"r","source_backend":"local"}],"count":1}`, "without the field destination_backend"},
 	{"GetReplicationPolicies", `{"policies":[],"count":0}`, ""},
 	{"GetReplicationPolicy", `{}`, "without the field id"},
-	{"GetReplicationPolicy", `{"id":"r","destination_backend":"s3"}`, "without the field source_backend"},
+	{"GetReplicationPolicy", `{"id":"r"}`, "without the field destination_backend"},
+	{"GetReplicationPolicy", `{"id":"r","source_backend":null,"destination_backend":"s3"}`, "null in the field source_backend"},
 	{"TriggerReplication", `{"success":true}`, "without a sync result"},
 	{"TriggerReplication", `{"success":true,"result":null}`, "without a sync result"},
 	{"TriggerReplication", `{"success":true,"result":{}}`, "without the field policy_id"},
@@ -235,6 +236,29 @@ func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc)
 
 func TestRESTClient_TriggerReplication_Answers(t *testing.T) {
 	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
+}
+
+// checkDefaultSource reads policies without a source backend, alone and in a list, on a
+// client of a server that sends them.
+func checkDefaultSource(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
+	t.Helper()
+	const first, second = `{"id":"r","destination_backend":"s3","enabled":true}`, `{"id":"q","source_backend":"local","destination_backend":"gcs"}`
+	want := &ReplicationPolicy{ID: "r", DestinationBackend: "s3", Enabled: true}
+
+	t.Run("policy", func(t *testing.T) {
+		got, err := client(t, answer(first)).GetReplicationPolicy(t.Context(), "r")
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	})
+	t.Run("list", func(t *testing.T) {
+		got, err := client(t, answer(`{"policies":[`+first+`,`+second+`],"count":2}`)).GetReplicationPolicies(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, []*ReplicationPolicy{want, {ID: "q", SourceBackend: "local", DestinationBackend: "gcs"}}, got)
+	})
+}
+
+func TestRESTClient_ReplicationPolicy_DefaultSource(t *testing.T) {
+	checkDefaultSource(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
 }
 
 // checkApplyAnswers applies the policies on a client of a server that sends each form of
