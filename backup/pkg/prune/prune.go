@@ -143,8 +143,10 @@ type run struct {
 	// answer changes what the run takes a pack for.
 	packs   map[seal.ID]known
 	changed bool
-	// checked holds the packs read, by check.
+	// checked holds the packs read, by check. failed holds the error of each pack whose
+	// last read failed.
 	checked map[seal.ID]checked
+	failed  map[seal.ID]error
 	// indexes are the index objects read and entries every entry in them. byPack
 	// holds the same entries by pack.
 	indexes []seal.ID
@@ -210,6 +212,7 @@ func (p *Pruner) Run(ctx context.Context, pol Policy, opts Options) (*Report, er
 		since:     map[seal.ID]time.Time{},
 		packs:     map[seal.ID]known{},
 		checked:   map[seal.ID]checked{},
+		failed:    map[seal.ID]error{},
 		byPack:    map[seal.ID][]repo.Entry{},
 		live:      map[seal.ID]bool{},
 		livePacks: map[seal.ID]bool{},
@@ -467,22 +470,27 @@ func (ru *run) unreadable(e repo.Entry) bool {
 
 // noGoodCopy returns the error of a run that stops because the store holds no
 // good copy of a chunk whose copies are at entries. It first reads the packs of
-// entries and the missing ones. It returns nil when such a read changes what the run
-// takes a pack for, because the plan can then use that pack. Otherwise the missing
-// packs get their mark, so that the next backup stores their chunks again. When a read
-// or the mark fails too, the error it returns holds both. A dry run reads and marks
-// nothing.
+// entries and the missing ones. When the read of a missing pack fails, the run stops
+// with the errors of these reads and writes no mark, also when another read changes
+// what the run takes a pack for. Without such an error it returns nil after a change,
+// because the plan can then use that pack. Otherwise the missing packs get their mark,
+// so that the next backup stores their chunks again. When a read or the mark fails and
+// nothing changed, the error it returns holds both. A dry run reads and marks nothing.
 func (ru *run) noGoodCopy(entries []repo.Entry) error {
 	err := newError("check copies", ru.packNames(entries), ErrNoGoodCopy, nil)
 	if ru.opts.DryRun {
 		return err
 	}
 	ru.changed = false
-	readErr := ru.readMissing(entries)
-	if ru.changed {
-		return nil
+	ru.readMissing(entries)
+	failed := errors.Join(ru.unread()...)
+	switch {
+	case ru.changed:
+		return failed
+	case failed != nil:
+		return errors.Join(err, failed)
 	}
-	if markErr := errors.Join(readErr, ru.markDenied()); markErr != nil {
+	if markErr := ru.markDenied(); markErr != nil {
 		return errors.Join(err, markErr)
 	}
 	return err
@@ -811,16 +819,24 @@ func (k checked) usable(entries []repo.Entry) bool {
 
 // check reads the pack id and opens every chunk in it, and the chunks at the index
 // entries of the pack, which can differ from its trailer. It keeps what it found,
-// so a pack is read once in a run.
-func (ru *run) check(id seal.ID) (checked, error) {
+// so a pack is read once in a run. It keeps the error of a read that fails until a
+// later read of the same pack does not.
+func (ru *run) check(id seal.ID) (k checked, err error) {
 	if k, ok := ru.checked[id]; ok {
 		return k, nil
 	}
+	defer func() {
+		if err != nil {
+			ru.failed[id] = err
+			return
+		}
+		delete(ru.failed, id)
+	}()
 	p, absent, err := ru.load(id)
 	if err != nil {
 		return checked{}, err
 	}
-	k := checked{opened: make(map[repo.Entry]bool)}
+	k = checked{opened: make(map[repo.Entry]bool)}
 	if p != nil {
 		k.sound = true
 		k.listed = make(map[repo.Entry]bool, len(p.Entries))
@@ -906,31 +922,31 @@ func (ru *run) writeMark(marked map[seal.ID]bool) (seal.ID, error) {
 
 // stopped returns err, the error of a run that ends before it writes its mark, but
 // not because the store failed to say whether it holds a pack. The missing packs get
-// their mark first, as in noGoodCopy, which has marked them when err is
-// ErrNoGoodCopy. When the mark fails too, the error it returns holds both. A dry run
-// marks nothing.
+// their mark first, those that the run takes as missing and every other pack that a
+// read of the run did not find, also when no kept snapshot uses it. noGoodCopy has
+// done this when err is ErrNoGoodCopy. When the read of a missing pack fails, the run
+// writes no mark. The error it returns holds the errors of these reads or that of the
+// mark too. A dry run reads and marks nothing.
 func (ru *run) stopped(err error) error {
 	if ru.opts.DryRun || errors.Is(err, ErrNoGoodCopy) {
 		return err
 	}
-	if markErr := ru.markMissing(); markErr != nil {
+	ru.readMissing(nil)
+	if failed := ru.unread(); len(failed) > 0 {
+		// err can be the error of such a read.
+		failed = slices.DeleteFunc(failed, func(e error) bool { return errors.Is(err, e) })
+		return errors.Join(append([]error{err}, failed...)...)
+	}
+	if markErr := ru.markDenied(); markErr != nil {
 		return errors.Join(err, markErr)
 	}
 	return err
 }
 
-// markMissing marks the missing packs that the store does not return, for a run
-// that stops before it writes its mark: those that it takes as missing, and every other
-// pack that a read of the run did not find, also when no kept snapshot uses it. A
-// pack that cannot be read keeps no other from its mark, and its error is returned
-// after that, with the error of the mark if that fails too.
-func (ru *run) markMissing() error {
-	return errors.Join(ru.readMissing(nil), ru.markDenied())
-}
-
 // readMissing reads the packs of entries, and the missing packs that no earlier mark
-// names. It goes on after a read that fails, and returns the first such error.
-func (ru *run) readMissing(entries []repo.Entry) error {
+// names. It goes on after a read that fails, unless the run was canceled. unread
+// returns the errors.
+func (ru *run) readMissing(entries []repo.Entry) {
 	var ids []seal.ID
 	for _, e := range entries {
 		ids = append(ids, e.Pack)
@@ -940,13 +956,23 @@ func (ru *run) readMissing(entries []repo.Entry) error {
 			ids = append(ids, id)
 		}
 	}
-	var readErr error
 	for _, id := range ids {
-		if _, err := ru.check(id); err != nil && readErr == nil {
-			readErr = err
+		if _, err := ru.check(id); err != nil && ru.ctx.Err() != nil {
+			return
 		}
 	}
-	return readErr
+}
+
+// unread returns the error of each missing pack whose last read failed, in the order
+// of the pack IDs. The run does not know whether the store holds such a pack.
+func (ru *run) unread() []error {
+	var errs []error
+	for _, id := range ru.missingPacks() {
+		if err := ru.failed[id]; err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errs
 }
 
 // markDenied marks the packs that a read of the run did not find. Without a mark the

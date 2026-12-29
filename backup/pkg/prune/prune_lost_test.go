@@ -3,6 +3,7 @@ package prune
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -387,7 +388,8 @@ func TestStopsWithoutMark(t *testing.T) {
 }
 
 // TestMissingPackNotReadable loses both packs of a chunk that the kept snapshot
-// uses, and the read of the first one fails. The other one gets its mark.
+// uses, and the read of the first one fails. The run returns that error and changes
+// nothing. Once the store answers the read, the next run marks both packs.
 func TestMissingPackNotReadable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -402,12 +404,119 @@ func TestMissingPackNotReadable(t *testing.T) {
 	}
 	fx.lose(t, map[seal.ID]bool{first: true, last: true})
 	fx.failGet(map[seal.ID]error{first: errDown})
+	before := contents(fx.mem)
 
-	_, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
-	assertPruneError(t, err, ErrRepository, errDown)
-	if got, err := fx.r.Condemned(ctx); err != nil || !maps.Equal(got, map[seal.ID]bool{last: true}) {
-		t.Fatalf("marked packs %v, %v; want %s", got, err, last)
+	opts := Options{Now: func() time.Time { return mark }}
+	_, err := fx.pr.Run(ctx, Policy{Last: 1}, opts)
+	assertPruneError(t, err, ErrNoGoodCopy, ErrRepository, errDown)
+	sameContents(t, before, contents(fx.mem))
+
+	fx.st.fail = nil
+	_, err = fx.pr.Run(ctx, Policy{Last: 1}, opts)
+	assertPruneError(t, err, ErrNoGoodCopy)
+	if got, err := fx.r.Condemned(ctx); err != nil || !maps.Equal(got, map[seal.ID]bool{first: true, last: true}) {
+		t.Fatalf("marked packs %v, %v; want %s and %s", got, err, first, last)
 	}
+}
+
+// TestUnrelatedPackNotReadable has the store answer that it holds no pack of the kept
+// snapshot, and a read then finds them, while the read of a missing pack that no
+// snapshot uses fails. Each run returns that error and changes nothing, and the next
+// one reads the pack again. Once the read says that the pack is gone, the run marks it
+// and forgets the older snapshot.
+func TestUnrelatedPackNotReadable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fx := newFixture(t)
+	_, unread, _ := fx.lost(t)
+	files := map[string][]byte{"c": fileC}
+	kept := fx.backup(t, t0.Add(2*time.Hour), files)
+	held := fx.lose(t, fx.packsOf(t, fx.chunksOf(t, kept)))
+	before := contents(fx.mem)
+	fails := make(map[string]error, len(unread))
+	for id := range unread {
+		fails[fx.r.Layout().Name(repo.KindPack, id)] = errDown
+	}
+	reads := map[string]int{}
+	fx.st.fail = func(op, name string) error {
+		if op != "get" {
+			return nil
+		}
+		reads[name]++
+		if data, ok := held[name]; ok {
+			fx.mem.Replace(name, data)
+		}
+		return fails[name]
+	}
+
+	for i := range 2 {
+		for name := range held {
+			fx.mem.Delete(name)
+		}
+		rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+		if err == nil {
+			t.Fatalf("run %d: no error, forgot %v and took %v as missing", i, rep.Forgotten, rep.Missing)
+		}
+		assertPruneError(t, err, ErrRepository, errDown)
+		if errors.Is(err, ErrNoGoodCopy) {
+			t.Fatalf("run %d: error %v; the read found the packs of the kept snapshot", i, err)
+		}
+		for name := range held {
+			fx.mem.Delete(name)
+		}
+		sameContents(t, before, contents(fx.mem))
+		for name := range fails {
+			if reads[name] != i+1 {
+				t.Fatalf("run %d: %d reads of %s, want one in each run", i, reads[name], name)
+			}
+		}
+	}
+
+	clear(fails)
+	rep := fx.run(t, Policy{Last: 1}, mark)
+	if len(rep.Forgotten) != 1 || len(rep.Missing) != len(unread) {
+		t.Fatalf("forgot %v, missing %v; want one snapshot and %d packs", rep.Forgotten, rep.Missing, len(unread))
+	}
+	got, err := fx.r.Condemned(ctx)
+	if err != nil {
+		t.Fatalf("Condemned: %v", err)
+	}
+	for id := range unread {
+		if !got[id] {
+			t.Fatalf("marked packs %v; want %s among them", got, id)
+		}
+	}
+	fx.restored(t, kept, files)
+}
+
+// TestStopsWithMissingPackNotReadable has the write of the index fail after a read
+// found one pack gone, and then the read of another missing pack. The run returns both
+// errors and changes nothing.
+func TestStopsWithMissingPackNotReadable(t *testing.T) {
+	t.Parallel()
+	small := content(5, 2<<10)
+	errPut := errors.New("write refused")
+	fx := newFixture(t)
+	_, _, other, gone := fx.twoCopies(t, small)
+	_, unread := fx.stopped(t, "h3", map[string][]byte{"c": content(7, 1<<10)})
+	fx.markPacks(t, t0, other)
+	fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), map[string][]byte{"a": small})
+	fx.lose(t, map[seal.ID]bool{unread[0]: true})
+	fx.failGet(map[seal.ID]error{gone[0]: store.ErrNotFound, unread[0]: errDown})
+	get := fx.st.fail
+	fx.st.fail = func(op, name string) error {
+		if op == "put" && strings.Contains(name, "/index/") {
+			return errPut
+		}
+		return get(op, name)
+	}
+	before := contents(fx.mem)
+
+	_, err := fx.pr.Run(context.Background(), Policy{Last: 1}, Options{Now: func() time.Time { return mark }})
+	if e := assertPruneError(t, err, ErrRepository, errPut, errDown); e.Op != "write index" {
+		t.Fatalf("op %q, want the error that stopped the run first", e.Op)
+	}
+	sameContents(t, before, contents(fx.mem))
 }
 
 // TestUnusedChunkWithoutGoodCopy has a pack go as the run reads it, while the store
@@ -711,7 +820,8 @@ func (fx *fixture) follow(name string, data []byte, says answers) (settle func()
 }
 
 // TestConfirmingReadFindsPack checks what a run does when the store answers that it
-// holds no pack of a chunk in use, and a read then finds one.
+// holds no pack of a chunk in use, and a read then finds one. When the read of the pack
+// with the other copy fails, the run returns that error and changes nothing.
 func TestConfirmingReadFindsPack(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -719,7 +829,7 @@ func TestConfirmingReadFindsPack(t *testing.T) {
 		want                    error
 	}{
 		"good":                             {},
-		"good, other copy cannot be read":  {otherDown: true},
+		"good, other copy cannot be read":  {otherDown: true, want: errDown},
 		"damaged":                          {damaged: true, want: ErrNoGoodCopy},
 		"damaged, other copy not readable": {damaged: true, otherDown: true, want: errDown},
 		"dry run":                          {dry: true, want: ErrNoGoodCopy},
@@ -772,11 +882,14 @@ func TestConfirmingReadFindsPack(t *testing.T) {
 				fx.pruneAll(t, func() { fx.restored(t, kept, a) })
 				return
 			}
-			assertPruneError(t, err, ErrNoGoodCopy, tc.want)
+			assertPruneError(t, err, tc.want)
 			if tc.dry && (reads != 0 || !maps.Equal(contents(fx.mem), before)) {
 				t.Fatalf("a dry run read a pack %d times or changed the store", reads)
 			}
 			fx.mem.Delete(packName)
+			if tc.otherDown {
+				sameContents(t, before, contents(fx.mem))
+			}
 			fx.onlyMarksAdded(t, before)
 		})
 	}
