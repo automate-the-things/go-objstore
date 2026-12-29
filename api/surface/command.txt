@@ -7,9 +7,12 @@ objstore.--backend-region persistent-flag string = ""
 objstore.--backend-secret persistent-flag string = ""
 objstore.--backend-url persistent-flag string = ""
 objstore.--config persistent-flag string = ""
+objstore.--help flag bool = "false"
+objstore.--help without-value "true"
 objstore.--output-format persistent-flag string = "text"
 objstore.--server persistent-flag string = ""
 objstore.--server-protocol persistent-flag string = "rest"
+objstore.-h shorthand --help
 objstore.-o shorthand --output-format
 objstore/archive accepts 2 arguments
 objstore/archive command
@@ -20,51 +23,84 @@ objstore/archive.--destination-path flag string = ""
 objstore/archive.--destination-region flag string = ""
 objstore/archive.--destination-secret flag string = ""
 objstore/archive.--destination-url flag string = ""
+objstore/archive.--help flag bool = "false"
+objstore/archive.--help without-value "true"
+objstore/archive.-h shorthand --help
 objstore/archive.1 required-argument <key>
 objstore/archive.2 required-argument <destination-backend>
 objstore/completion command
+objstore/completion.--help flag bool = "false"
+objstore/completion.--help without-value "true"
+objstore/completion.-h shorthand --help
 objstore/completion/bash accepts 0 arguments
 objstore/completion/bash command
 objstore/completion/bash runs
+objstore/completion/bash.--help flag bool = "false"
+objstore/completion/bash.--help without-value "true"
 objstore/completion/bash.--no-descriptions flag bool = "false"
 objstore/completion/bash.--no-descriptions without-value "true"
+objstore/completion/bash.-h shorthand --help
 objstore/completion/fish accepts 0 arguments
 objstore/completion/fish command
 objstore/completion/fish runs
+objstore/completion/fish.--help flag bool = "false"
+objstore/completion/fish.--help without-value "true"
 objstore/completion/fish.--no-descriptions flag bool = "false"
 objstore/completion/fish.--no-descriptions without-value "true"
+objstore/completion/fish.-h shorthand --help
 objstore/completion/powershell accepts 0 arguments
 objstore/completion/powershell command
 objstore/completion/powershell runs
+objstore/completion/powershell.--help flag bool = "false"
+objstore/completion/powershell.--help without-value "true"
 objstore/completion/powershell.--no-descriptions flag bool = "false"
 objstore/completion/powershell.--no-descriptions without-value "true"
+objstore/completion/powershell.-h shorthand --help
 objstore/completion/zsh accepts 0 arguments
 objstore/completion/zsh command
 objstore/completion/zsh runs
+objstore/completion/zsh.--help flag bool = "false"
+objstore/completion/zsh.--help without-value "true"
 objstore/completion/zsh.--no-descriptions flag bool = "false"
 objstore/completion/zsh.--no-descriptions without-value "true"
+objstore/completion/zsh.-h shorthand --help
 objstore/config accepts 0 arguments
 objstore/config command
 objstore/config runs
+objstore/config.--help flag bool = "false"
+objstore/config.--help without-value "true"
+objstore/config.-h shorthand --help
 objstore/delete accepts 1 arguments
 objstore/delete command
 objstore/delete runs
+objstore/delete.--help flag bool = "false"
+objstore/delete.--help without-value "true"
+objstore/delete.-h shorthand --help
 objstore/delete.1 required-argument <key>
 objstore/exists accepts 1 arguments
 objstore/exists command
 objstore/exists runs
+objstore/exists.--help flag bool = "false"
+objstore/exists.--help without-value "true"
+objstore/exists.-h shorthand --help
 objstore/exists.1 required-argument <key>
 objstore/get accepts 1 arguments
 objstore/get accepts 2 arguments
 objstore/get command
 objstore/get runs
+objstore/get.--help flag bool = "false"
+objstore/get.--help without-value "true"
 objstore/get.--metadata flag bool = "false"
 objstore/get.--metadata without-value "true"
+objstore/get.-h shorthand --help
 objstore/get.1 required-argument <key>
 objstore/get.2 argument [output-file]
 objstore/health accepts 0 arguments
 objstore/health command
 objstore/health runs
+objstore/health.--help flag bool = "false"
+objstore/health.--help without-value "true"
+objstore/health.-h shorthand --help
 objstore/help accepts 0 arguments
 objstore/help accepts 1 arguments
 objstore/help accepts 2 arguments
@@ -77,16 +113,28 @@ objstore/help accepts 8 arguments
 objstore/help accepts more arguments
 objstore/help command
 objstore/help runs
+objstore/help.--help flag bool = "false"
+objstore/help.--help without-value "true"
+objstore/help.-h shorthand --help
 objstore/help.1 argument [command]
 objstore/list accepts 0 arguments
 objstore/list accepts 1 arguments
 objstore/list command
 objstore/list runs
+objstore/list.--help flag bool = "false"
+objstore/list.--help without-value "true"
+objstore/list.-h shorthand --help
 objstore/list.1 argument [prefix]
 objstore/policy command
+objstore/policy.--help flag bool = "false"
+objstore/policy.--help without-value "true"
+objstore/policy.-h shorthand --help
 objstore/policy/add accepts 4 arguments
 objstore/policy/add command
 objstore/policy/add runs
+objstore/policy/add.--help flag bool = "false"
+objstore/policy/add.--help without-value "true"
+objstore/policy/add.-h shorthand --help
 objstore/policy/add.1 required-argument <id>
 objstore/policy/add.2 required-argument <prefix>
 objstore/policy/add.3 required-argument <retention-days>
@@ -94,12 +142,21 @@ objstore/policy/add.4 required-argument <action>
 objstore/policy/apply accepts 0 arguments
 objstore/policy/apply command
 objstore/policy/apply runs
+objstore/policy/apply.--help flag bool = "false"
+objstore/policy/apply.--help without-value "true"
+objstore/policy/apply.-h shorthand --help
 objstore/policy/list accepts 0 arguments
 objstore/policy/list command
 objstore/policy/list runs
+objstore/policy/list.--help flag bool = "false"
+objstore/policy/list.--help without-value "true"
+objstore/policy/list.-h shorthand --help
 objstore/policy/remove accepts 1 arguments
 objstore/policy/remove command
 objstore/policy/remove runs
+objstore/policy/remove.--help flag bool = "false"
+objstore/policy/remove.--help without-value "true"
+objstore/policy/remove.-h shorthand --help
 objstore/policy/remove.1 required-argument <id>
 objstore/put accepts 2 arguments
 objstore/put command
@@ -107,9 +164,15 @@ objstore/put runs
 objstore/put.--content-encoding flag string = ""
 objstore/put.--content-type flag string = ""
 objstore/put.--custom flag stringToString = "[]"
+objstore/put.--help flag bool = "false"
+objstore/put.--help without-value "true"
+objstore/put.-h shorthand --help
 objstore/put.1 required-argument <source-file>
 objstore/put.2 required-argument <destination-key>
 objstore/replication command
+objstore/replication.--help flag bool = "false"
+objstore/replication.--help without-value "true"
+objstore/replication.-h shorthand --help
 objstore/replication/add accepts 3 arguments
 objstore/replication/add command
 objstore/replication/add runs
@@ -118,6 +181,8 @@ objstore/replication/add.--dest-bucket flag string = ""
 objstore/replication/add.--dest-dek flag string = ""
 objstore/replication/add.--dest-path flag string = ""
 objstore/replication/add.--dest-region flag string = ""
+objstore/replication/add.--help flag bool = "false"
+objstore/replication/add.--help without-value "true"
 objstore/replication/add.--interval flag string = "1h"
 objstore/replication/add.--mode flag string = "transparent"
 objstore/replication/add.--prefix flag string = ""
@@ -125,26 +190,42 @@ objstore/replication/add.--source-bucket flag string = ""
 objstore/replication/add.--source-dek flag string = ""
 objstore/replication/add.--source-path flag string = ""
 objstore/replication/add.--source-region flag string = ""
+objstore/replication/add.-h shorthand --help
 objstore/replication/add.1 required-argument <id>
 objstore/replication/add.2 required-argument <source-backend>
 objstore/replication/add.3 required-argument <destination-backend>
 objstore/replication/get accepts 1 arguments
 objstore/replication/get command
 objstore/replication/get runs
+objstore/replication/get.--help flag bool = "false"
+objstore/replication/get.--help without-value "true"
+objstore/replication/get.-h shorthand --help
 objstore/replication/get.1 required-argument <id>
 objstore/replication/list accepts 0 arguments
 objstore/replication/list command
 objstore/replication/list runs
+objstore/replication/list.--help flag bool = "false"
+objstore/replication/list.--help without-value "true"
+objstore/replication/list.-h shorthand --help
 objstore/replication/remove accepts 1 arguments
 objstore/replication/remove command
 objstore/replication/remove runs
+objstore/replication/remove.--help flag bool = "false"
+objstore/replication/remove.--help without-value "true"
+objstore/replication/remove.-h shorthand --help
 objstore/replication/remove.1 required-argument <id>
 objstore/replication/status accepts 1 arguments
 objstore/replication/status command
 objstore/replication/status runs
+objstore/replication/status.--help flag bool = "false"
+objstore/replication/status.--help without-value "true"
+objstore/replication/status.-h shorthand --help
 objstore/replication/status.1 required-argument <policy-id>
 objstore/replication/trigger accepts 0 arguments
 objstore/replication/trigger accepts 1 arguments
 objstore/replication/trigger command
 objstore/replication/trigger runs
+objstore/replication/trigger.--help flag bool = "false"
+objstore/replication/trigger.--help without-value "true"
+objstore/replication/trigger.-h shorthand --help
 objstore/replication/trigger.1 argument [policy-id]

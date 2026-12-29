@@ -111,6 +111,8 @@ The two `TestWireSurface` tests send requests that are written out in `wire_test
 
 `TestRESTParameters` compares the query and header parameters that the document gives each operation with those that the handler of its route reads, in both directions. A handler that serves several routes is compared with each of their operations.
 
+The help flag has lines at every command like any other flag: its type, its shorthand and the value it takes when none is given. They describe the flag that `cobra` adds, or the one that the command defines itself.
+
 A flag group is a rule about flags that a command takes together. `command.txt` has a line for each at every command that runs and has all the flags of the group:
 
 - `required-exclusion`: a call cannot have both flags.
@@ -167,7 +169,7 @@ A struct that `==` accepts has a second line, `comparable`. An unexported field 
   - Ruby: `required_ruby_version` in `objstore.gemspec`.
   - Python: `requires-python` or the `python` entry of Poetry in `pyproject.toml`, and `python_requires` in `setup.py`. The line has the versions that all of them allow.
   - TypeScript: `node` in the `engines` of `package.json`. The test refuses any other engine.
-  - Rust: `rust-version` in `Cargo.toml`, and the first Rust version that knows the `edition`.
+  - Rust: `rust-version` in `Cargo.toml`, which the crate must declare, and the first Rust version that knows the `edition`. `rust-version` is the lowest version that builds the library when Cargo chooses dependencies that fit it: `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.85 build --lib` without a `Cargo.lock`.
   - Go: the `go` line in `api/sdks/go/go.mod`. The `runtime` line is in `go-api.txt`.
   - C#: the target frameworks have `assembly` lines, as above.
 

@@ -492,19 +492,26 @@ func pythonRuntime(fsys fs.FS) string {
 var rustEditions = map[string]string{"2015": "1.0", "2018": "1.31", "2021": "1.56", "2024": "1.85"}
 
 // rustRuntime returns the line of the Rust versions that can build the crate:
-// those from rust-version on that know its edition.
+// those from rust-version on that know its edition. It refuses a manifest
+// without rust-version, because the code and the dependencies of the crate can
+// need a later version than its edition does.
 func rustRuntime(fsys fs.FS) string {
 	supported := sdkRange(rustManifest, 0, minimumRange, rustEditions["2015"])
+	declared := false
 	for _, setting := range tomlSettings(rustManifest, sdkRead(fsys, rustManifest)) {
 		key, value := setting.key, setting.value
 		switch {
 		case key == "package.rust-version":
+			declared = true
 			supported = supported.and(sdkRange(rustManifest, setting.line, minimumRange, value))
 		case key == "package.edition" && rustEditions[value] != "":
 			supported = supported.and(sdkRange(rustManifest, setting.line, minimumRange, rustEditions[value]))
 		case key == "package.edition", strings.HasPrefix(key, "package.edition."), strings.HasPrefix(key, "package.rust-version."):
 			sdkFail(rustManifest, setting.line, "the guard cannot tell the Rust versions in %s = %s", key, value)
 		}
+	}
+	if !declared {
+		sdkFail(rustManifest, 0, "the crate declares no rust-version")
 	}
 	return runtimeLine("crate", "rust", supported)
 }
