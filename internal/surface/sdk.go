@@ -2668,6 +2668,61 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 `
 
+// rustGenerators holds the crates that decide what the build generates, with the
+// table of Cargo.toml and the version that protoToRust and rustClient know.
+// tonic-build brings its own prost-build, and the generated code uses the others.
+var rustGenerators = []struct{ table, crate, version string }{
+	{"build-dependencies", "tonic-build", "0.11"},
+	{"dependencies", "tonic", "0.11"},
+	{"dependencies", "prost", "0.12"},
+	{"dependencies", "prost-types", "0.12"},
+}
+
+// rustClient is the client that tonic-build 0.11 generates for every service,
+// without its RPCs. "Client" stands for the name.
+const rustClient = `
+#[derive(Debug, Clone)]
+pub struct Client<T> { inner: Grpc<T> }
+
+impl Client<Channel> {
+    pub async fn connect<D>(dst: D) -> Result<Self, transport::Error>
+        where D: TryInto<Endpoint>, D::Error: Into<StdError> {}
+}
+
+impl<T> Client<T> {
+    pub fn new(inner: T) -> Self {}
+    pub fn with_origin(inner: T, origin: Uri) -> Self {}
+    pub fn with_interceptor<F>(inner: T, interceptor: F) -> Client<InterceptedService<T, F>>
+        where F: Interceptor, T::ResponseBody: Default,
+              T: Service<Request<BoxBody>, Response = Response<<T as GrpcService<BoxBody>>::ResponseBody>>,
+              <T as Service<Request<BoxBody>>>::Error: Into<StdError> + Send + Sync {}
+    pub fn send_compressed(mut self, encoding: CompressionEncoding) -> Self {}
+    pub fn accept_compressed(mut self, encoding: CompressionEncoding) -> Self {}
+    pub fn max_decoding_message_size(mut self, limit: usize) -> Self {}
+    pub fn max_encoding_message_size(mut self, limit: usize) -> Self {}
+}
+`
+
+// rustGeneratedWith returns a line for each of rustGenerators, and refuses
+// another version: it can generate another API from the same contract.
+func rustGeneratedWith(fsys fs.FS, symbol string) []string {
+	versions := map[string]string{}
+	for _, setting := range tomlSettings(rustManifest, sdkRead(fsys, rustManifest)) {
+		if strings.HasPrefix(setting.key, "patch.") || strings.HasPrefix(setting.key, "replace.") {
+			sdkFail(rustManifest, setting.line, "the guard cannot tell which crate %s takes", setting.key)
+		}
+		versions[setting.key] = setting.value
+	}
+	var out []string
+	for _, g := range rustGenerators {
+		if got := versions[g.table+"."+g.crate]; got != g.version {
+			sdkFail(rustManifest, 0, "the guard knows what %s %s generates, not %q", g.crate, g.version, got)
+		}
+		out = append(out, sdkLine{"", "generated-with", g.crate + " " + g.version}.at(symbol))
+	}
+	return out
+}
+
 // checkRustBuild refuses a build script that differs from rustBuild in more than
 // its comments and white space, and an SDK without one.
 func checkRustBuild(fsys fs.FS) {
@@ -2692,7 +2747,7 @@ func rustProto(fsys fs.FS, symbol string) []string {
 		panic(sdkFailure{err})
 	}
 	// The contract is after the files that it imports.
-	return rustProtoLines(set.GetFile()[len(set.GetFile())-1], symbol)
+	return append(rustGeneratedWith(fsys, symbol), rustProtoLines(set.GetFile()[len(set.GetFile())-1], symbol)...)
 }
 
 // protoToRust turns a file of the gRPC contract into the public types that
@@ -2906,11 +2961,18 @@ func (p *protoToRust) enum(module string, enum *descriptorpb.EnumDescriptorProto
 	}
 }
 
-// client lists the client of a service with one method for each RPC.
+// client lists the client of a service with one method for each RPC, after what
+// every client has.
 func (p *protoToRust) client(module string, service *descriptorpb.ServiceDescriptorProto) {
 	name := p.typeName(service.GetName()) + "Client"
 	symbol := module + "." + p.snake(name) + "." + name
-	p.add(symbol, keywordStruct, "<T>")
+	source := strings.ReplaceAll(rustClient, "Client<", name+"<")
+	every := &rustCrate{types: map[string][]string{}}
+	every.items(&sdkReader{file: rustBuildFile, lang: rust, tokens: lex(rustBuildFile, source, rust)}, strings.TrimSuffix(symbol, name))
+	p.out = append(p.out, every.out...)
+	for _, m := range every.members {
+		p.out = append(p.out, m.at(symbol))
+	}
 	for _, method := range service.GetMethod() {
 		request := "impl IntoRequest<" + p.messageType(method.GetInputType()) + ">"
 		if method.GetClientStreaming() {
