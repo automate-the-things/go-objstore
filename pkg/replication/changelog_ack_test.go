@@ -31,7 +31,7 @@ import (
 var markCalls = map[string]func(t *testing.T, cl *JSONLChangeLog) error{
 	"MarkProcessed": func(_ *testing.T, cl *JSONLChangeLog) error { return cl.MarkProcessed("b", "p") },
 	"acknowledge": func(t *testing.T, cl *JSONLChangeLog) error {
-		return cl.acknowledge(pendingOf(t, cl, "b"), "p")
+		return cl.acknowledge(t.Context(), pendingOf(t, cl, "b"), "p")
 	},
 }
 
@@ -43,7 +43,7 @@ var markedB = strings.Replace(lineB, "{}", `{"p":true}`, 1)
 // events are processed.
 func pendingOf(t *testing.T, cl *JSONLChangeLog, key string) pendingEvent {
 	t.Helper()
-	events, err := cl.pending("p")
+	events, err := cl.pending(t.Context(), "p")
 	require.NoError(t, err)
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i].Key == key {
@@ -132,7 +132,7 @@ func TestAcknowledgeRotatedEvent(t *testing.T) {
 			require.NoError(t, cl.Rotate())
 			require.NoError(t, os.WriteFile(path, []byte(now), 0o600))
 
-			require.ErrorIs(t, cl.acknowledge(event, "p"), errChangeEventRotated)
+			require.ErrorIs(t, cl.acknowledge(t.Context(), event, "p"), errChangeEventRotated)
 			assertContent(t, path, now)
 			assert.Len(t, backupsOf(t, path), 1)
 			assertNoTempFile(t, path)
@@ -161,7 +161,7 @@ func TestAcknowledgeFailureKeepsLog(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(test.content), 0o600))
 			setRename(t, test.rename)
 
-			require.ErrorIs(t, cl.acknowledge(event, "p"), test.want)
+			require.ErrorIs(t, cl.acknowledge(t.Context(), event, "p"), test.want)
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.True(t, test.content == string(got), "the log has not changed")
@@ -174,7 +174,7 @@ func TestAcknowledgeFailureKeepsLog(t *testing.T) {
 func TestAcknowledgeKeepsCutLastLine(t *testing.T) {
 	captureLog(t)
 	cl, path := openLogWith(t, lineB+"\n"+cutLine, 1)
-	require.NoError(t, cl.acknowledge(pendingOf(t, cl, "b"), "p"))
+	require.NoError(t, cl.acknowledge(t.Context(), pendingOf(t, cl, "b"), "p"))
 	assertContent(t, path, markedB+"\n"+cutLine)
 	assert.Empty(t, backupsOf(t, path))
 	assertNoTempFile(t, path)
@@ -199,7 +199,7 @@ func TestAcknowledgeRotatesProcessedLog(t *testing.T) {
 			cl, path := openLogWith(t, "", 1)
 			require.NoError(t, cl.SetPolicies([]string{"p", "q"}))
 			require.NoError(t, os.WriteFile(path, []byte(test.content), 0o600))
-			require.NoError(t, cl.acknowledge(pendingOf(t, cl, "b"), "p"))
+			require.NoError(t, cl.acknowledge(t.Context(), pendingOf(t, cl, "b"), "p"))
 			assert.Len(t, backupsOf(t, path), test.backups)
 		})
 	}
@@ -276,7 +276,7 @@ func TestMarkSyncFails(t *testing.T) {
 	})
 
 	for _, try := range []*JSONLChangeLog{cl, cl, other} {
-		require.ErrorIs(t, try.acknowledge(event, "p"), failed)
+		require.ErrorIs(t, try.acknowledge(t.Context(), event, "p"), failed)
 		assert.Equal(t, []bool{true, false, false}, markedFiles(t, path, 2))
 		assertNoTempFile(t, path)
 	}
@@ -284,7 +284,7 @@ func TestMarkSyncFails(t *testing.T) {
 	assert.Equal(t, []bool{true, false, false}, markedFiles(t, path, 2))
 
 	setSyncDir(t, func(string) error { return nil })
-	require.NoError(t, other.acknowledge(event, "p"))
+	require.NoError(t, other.acknowledge(t.Context(), event, "p"))
 	assert.Equal(t, []bool{true, true, true}, markedFiles(t, path, 2))
 }
 
@@ -301,15 +301,15 @@ func TestAcknowledgeNotDurable(t *testing.T) {
 			}
 			event := pendingOf(t, cl, "b")
 			setSyncDir(t, func(string) error { return failed })
-			require.ErrorIs(t, cl.acknowledge(event, "p"), failed)
+			require.ErrorIs(t, cl.acknowledge(t.Context(), event, "p"), failed)
 			require.ErrorIs(t, cl.MarkProcessed("b", "p"), failed)
 			for _, try := range []*JSONLChangeLog{cl, openLog(t, path, 1<<20)} {
-				_, err := try.pending("p")
+				_, err := try.pending(t.Context(), "p")
 				require.ErrorIs(t, err, failed)
 			}
 
 			setSyncDir(t, func(string) error { return nil })
-			events, err := cl.pending("p")
+			events, err := cl.pending(t.Context(), "p")
 			require.NoError(t, err)
 			assert.Empty(t, events)
 			assertContent(t, path, markedB+"\n")
