@@ -43,6 +43,9 @@ type grpcStore struct {
 	policyErr error
 	// policyToken, if set, is the bearer token GetPolicies requires.
 	policyToken string
+	// tokenPolicies are the policies of the tenants that a bearer token names.
+	// They stand in for policies when the call has such a token.
+	tokenPolicies map[string][]*objstorepb.LifecyclePolicy
 	// policyHang makes GetPolicies wait until the call is canceled.
 	policyHang bool
 	// getHang makes Get wait until the call is canceled.
@@ -64,6 +67,11 @@ func (s *grpcStore) GetPolicies(ctx context.Context, _ *objstorepb.GetPoliciesRe
 	}
 	if s.policyErr != nil {
 		return nil, s.policyErr
+	}
+	for _, auth := range metadata.ValueFromIncomingContext(ctx, "authorization") {
+		if policies, ok := s.tokenPolicies[strings.TrimPrefix(auth, "Bearer ")]; ok {
+			return &objstorepb.GetPoliciesResponse{Success: true, Policies: policies}, nil
+		}
 	}
 	return &objstorepb.GetPoliciesResponse{Success: true, Policies: s.policies}, nil
 }
@@ -469,24 +477,94 @@ func TestServiceCheckServerPolicy(t *testing.T) {
 	}
 }
 
-// TestServiceCheckPruneIdentity checks a service configuration whose identities
-// connect to one address, where only the prune identity may read policies.
-func TestServiceCheckPruneIdentity(t *testing.T) {
+// TestServiceCheckPolicyRight checks a service configuration whose identities
+// connect to one address, where a token is needed to read policies. The backup
+// identity needs that right as well as the prune identity.
+func TestServiceCheckPolicyRight(t *testing.T) {
 	t.Parallel()
 	srv, addr := newGRPCStore(t)
-	srv.policyToken = "pruner"
+	srv.policyToken = "reader"
 	h := newHarness(t)
 	src := h.source(map[string]string{"a.txt": "alpha"})
-	token := h.file("prune.token", "pruner", 0o600)
-	config := func(name, tenant string) []string {
-		return []string{"service", "--check", "--config", h.file(name, fmt.Sprintf(`{"connection": {"address": %q},
+	token := h.file("reader.token", "reader", 0o600)
+	config := func(name, backupToken, pruneToken, pruneTenant string) []string {
+		return []string{"service", "--check", "--config", h.file(name, fmt.Sprintf(`{"connection": {"address": %q, "token_file": %q},
   "repo": "hosts/a", "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"},
-  "prune": {"connection": {"address": %q, "token_file": %q, "tenant": %q}, "keep_last": 1}}`, addr, h.pass, src, addr, token, tenant), 0o600)}
+  "prune": {"connection": {"address": %q, "token_file": %q, "tenant": %q}, "keep_last": 1}}`,
+			addr, backupToken, h.pass, src, addr, pruneToken, pruneTenant), 0o600)}
 	}
-	runSDK(t, exitOK, config("same.json", "")...)
-	// Another tenant can be another store, so the backup identity asks too.
-	if _, errOut := runSDK(t, exitFailure, config("tenant.json", "other")...); !strings.Contains(errOut, " connection: prune check server policies") {
-		t.Errorf("--check with another prune tenant: %s", errOut)
+	runSDK(t, exitOK, config("same.json", token, token, "")...)
+	runSDK(t, exitOK, config("tenant.json", token, token, "other")...)
+	for _, tenant := range []string{"", "other"} {
+		if _, errOut := runSDK(t, exitFailure, config("backup"+tenant+".json", "", token, tenant)...); !strings.Contains(errOut, " connection: prune check server policies") {
+			t.Errorf("--check with prune tenant %q and no right for the backup identity: %s", tenant, errOut)
+		}
+	}
+	if _, errOut := runSDK(t, exitFailure, config("prune.json", token, "", "")...); !strings.Contains(errOut, " prune.connection: prune check server policies") {
+		t.Errorf("--check with no right for the prune identity: %s", errOut)
+	}
+}
+
+// TestServiceCheckTokenTenants checks a service configuration whose identities
+// connect to one address without a tenant setting, on a server that takes the
+// tenant from the token. A policy of either tenant fails the check.
+func TestServiceCheckTokenTenants(t *testing.T) {
+	t.Parallel()
+	covering := []*objstorepb.LifecyclePolicy{{Id: "expire-hosts", Prefix: "hosts/", Action: "delete"}}
+	for name, tc := range map[string]struct {
+		policies map[string][]*objstorepb.LifecyclePolicy
+		code     int
+		want     string
+	}{
+		"backup tenant": {map[string][]*objstorepb.LifecyclePolicy{"writer": covering, "pruner": nil}, exitFailure, ` connection: prune check server policies "expire-hosts"`},
+		"prune tenant":  {map[string][]*objstorepb.LifecyclePolicy{"writer": nil, "pruner": covering}, exitFailure, ` prune.connection: prune check server policies "expire-hosts"`},
+		"no policy":     {map[string][]*objstorepb.LifecyclePolicy{"writer": nil, "pruner": nil}, exitOK, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, addr := newGRPCStore(t)
+			srv.tokenPolicies = tc.policies
+			h := newHarness(t)
+			config := h.file("service.json", fmt.Sprintf(`{"connection": {"address": %q, "token_file": %q},
+  "repo": "hosts/a", "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"},
+  "prune": {"connection": {"address": %q, "token_file": %q}, "keep_last": 1}}`,
+				addr, h.file("backup.token", "writer", 0o600), h.pass, h.source(nil),
+				addr, h.file("prune.token", "pruner", 0o600)), 0o600)
+			if _, errOut := runSDK(t, tc.code, "service", "--check", "--config", config); !strings.Contains(errOut, tc.want) {
+				t.Errorf("--check = %q, want %q", errOut, tc.want)
+			}
+		})
+	}
+}
+
+// TestSameIdentity changes one connection setting at a time. Only the timeout
+// leaves two connections the same identity.
+func TestSameIdentity(t *testing.T) {
+	t.Parallel()
+	base := connFlags{
+		prefix: "connection.", protocol: "grpc", address: "a:1", tls: true, caFile: "/ca", certFile: "/cert",
+		keyFile: "/key", tokenFile: "/token", tenant: "t1", timeout: time.Second,
+	}
+	for name, tc := range map[string]struct {
+		change func(*connFlags)
+		want   bool
+	}{
+		"prefix":     {func(c *connFlags) { c.prefix = "prune.connection." }, true},
+		"timeout":    {func(c *connFlags) { c.timeout = time.Minute }, true},
+		"protocol":   {func(c *connFlags) { c.protocol = "rest" }, false},
+		"address":    {func(c *connFlags) { c.address = "b:1" }, false},
+		"tls":        {func(c *connFlags) { c.tls = false }, false},
+		"ca file":    {func(c *connFlags) { c.caFile = "/ca2" }, false},
+		"cert file":  {func(c *connFlags) { c.certFile = "/cert2" }, false},
+		"key file":   {func(c *connFlags) { c.keyFile = "/key2" }, false},
+		"token file": {func(c *connFlags) { c.tokenFile = "" }, false},
+		"tenant":     {func(c *connFlags) { c.tenant = "" }, false},
+	} {
+		other := base
+		tc.change(&other)
+		if got := other.sameIdentity(&base); got != tc.want {
+			t.Errorf("sameIdentity with another %s = %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
