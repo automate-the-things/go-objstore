@@ -249,6 +249,47 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 	}
 }
 
+// GetPolicies names a policy by the index of its rule, so an update changes the
+// rule where it is and the ID of each other rule stays.
+func TestGCS_AddPolicy_KeepsIDsOfRules(t *testing.T) {
+	logs := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
+	other := common.LifecyclePolicy{ID: "o", Prefix: "other/", Retention: 24 * time.Hour, Action: "delete"}
+	archive := logs
+	archive.Action = "archive"
+	duplicate := storage.LifecycleRule{
+		Action:    storage.LifecycleAction{Type: storage.DeleteAction},
+		Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}},
+	}
+	for name, tc := range map[string]struct {
+		rules []storage.LifecycleRule
+		want  map[string]string
+	}{
+		"one rule":   {nil, map[string]string{"rule-0": "logs/ archive", "rule-1": "other/ delete"}},
+		"duplicates": {[]storage.LifecycleRule{duplicate, duplicate}, map[string]string{"rule-0": "logs/ archive", "rule-1": "logs/ archive", "rule-2": "other/ delete"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{Lifecycle: storage.Lifecycle{Rules: tc.rules}}}
+			g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+			for _, p := range []common.LifecyclePolicy{logs, other, archive} {
+				if err := g.AddPolicy(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			policies, err := g.GetPolicies()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, p := range policies {
+				got[p.ID] = p.Prefix + " " + p.Action
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("policies by ID = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // Earlier versions cut the retention to whole days. A policy whose cut rule is
 // still in the bucket is refused, because the old rule would go on acting beside
 // the new one. After the removal of the old rule the policy can be added.

@@ -23,6 +23,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -388,17 +389,6 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		}
 	}
 
-	// Copy the existing rules, without the one that an earlier AddPolicy wrote
-	// for this prefix and age. A rule that covers more, or less, stays.
-	var rules []storage.LifecycleRule
-	for i := range attrs.Lifecycle.Rules {
-		rule := &attrs.Lifecycle.Rules[i]
-		if isPolicyRule(rule, &newRule.Condition) {
-			continue
-		}
-		rules = append(rules, *rule)
-	}
-
 	switch policy.Action {
 	case "delete":
 		newRule.Action = storage.LifecycleAction{
@@ -412,7 +402,20 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		}
 	}
 
-	rules = append(rules, newRule)
+	// The ID of a policy is the index of its rule, so the rule that an earlier
+	// AddPolicy wrote for this prefix and age is replaced where it is, as is each
+	// duplicate of it. A rule that covers more, or less, stays.
+	rules := slices.Clone(attrs.Lifecycle.Rules)
+	replaced := false
+	for i := range rules {
+		if isPolicyRule(&rules[i], &newRule.Condition) {
+			rules[i] = newRule
+			replaced = true
+		}
+	}
+	if !replaced {
+		rules = append(rules, newRule)
+	}
 
 	// Update the bucket with the new lifecycle configuration
 	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
