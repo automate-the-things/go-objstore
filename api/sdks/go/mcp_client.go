@@ -87,6 +87,16 @@ func newMCPClient(config *ClientConfig) (*MCPClient, error) {
 	}, nil
 }
 
+// callToolFields is callTool for a result that must have the fields of names, which
+// the server sends for every success.
+func (c *MCPClient) callToolFields(ctx context.Context, toolName string, args map[string]any, dest any, names ...string) error {
+	var raw json.RawMessage
+	if err := c.callTool(ctx, toolName, args, &raw); err != nil {
+		return err
+	}
+	return decodeFields(raw, dest, toolName+" answer", names...)
+}
+
 // callTool invokes an MCP tool and unmarshals the JSON result text into dest.
 // dest may be nil when the caller does not need the result payload. An answer
 // without a result, or with the ID of another request, is an error, also when dest
@@ -220,7 +230,7 @@ func (c *MCPClient) Get(ctx context.Context, key string) (*GetResult, error) {
 		Size int64  `json:"size"`
 	}
 
-	if err := c.callTool(ctx, "objstore_get", args, &result); err != nil {
+	if err := c.callToolFields(ctx, "objstore_get", args, &result, "data", "size"); err != nil {
 		return nil, err
 	}
 
@@ -330,7 +340,9 @@ func (c *MCPClient) GetMetadata(ctx context.Context, key string) (*Metadata, err
 		Custom          map[string]string `json:"custom"`
 	}
 
-	if err := c.callTool(ctx, "objstore_get_metadata", args, &result); err != nil {
+	// The server sends null for the custom metadata of an object that has none.
+	if err := c.callToolFields(ctx, "objstore_get_metadata", args, &result,
+		"size", "content_type", "content_encoding", "last_modified", "etag"); err != nil {
 		return nil, err
 	}
 
@@ -374,7 +386,7 @@ func (c *MCPClient) Health(ctx context.Context) (*HealthStatus, error) {
 		Version string `json:"version"`
 	}
 
-	if err := c.callTool(ctx, "objstore_health", map[string]any{}, &result); err != nil {
+	if err := c.callToolFields(ctx, "objstore_health", map[string]any{}, &result, "status", "version"); err != nil {
 		return nil, err
 	}
 
@@ -447,7 +459,8 @@ func (c *MCPClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, er
 		Message          string `json:"message"`
 	}
 
-	if err := c.callTool(ctx, "objstore_apply_policies", map[string]any{}, &result); err != nil {
+	if err := c.callToolFields(ctx, "objstore_apply_policies", map[string]any{}, &result,
+		"policies_count", "objects_processed", "message"); err != nil {
 		return nil, err
 	}
 
@@ -505,6 +518,7 @@ func (c *MCPClient) RemoveReplicationPolicy(ctx context.Context, policyID string
 func (c *MCPClient) GetReplicationPolicies(ctx context.Context) ([]*ReplicationPolicy, error) {
 	var result struct {
 		Policies []mcpReplicationPolicy `json:"policies"`
+		Count    *int                   `json:"count"`
 	}
 
 	if err := c.callTool(ctx, "objstore_list_replication_policies", map[string]any{}, &result); err != nil {
@@ -513,6 +527,10 @@ func (c *MCPClient) GetReplicationPolicies(ctx context.Context) ([]*ReplicationP
 	// The server sends an empty list when it has no policies.
 	if result.Policies == nil {
 		return nil, errNoPolicyList
+	}
+
+	if result.Count != nil && *result.Count != len(result.Policies) {
+		return nil, fmt.Errorf("%w: policy answer with %d policies and a count of %d", ErrOperationFailed, len(result.Policies), *result.Count)
 	}
 
 	policies := make([]*ReplicationPolicy, len(result.Policies))
@@ -549,39 +567,13 @@ func (c *MCPClient) TriggerReplication(ctx context.Context, opts *TriggerReplica
 		"policy_id": opts.PolicyID,
 	}
 
-	var result struct {
-		Result *struct {
-			PolicyID   string   `json:"policy_id"`
-			Synced     int32    `json:"synced"`
-			Deleted    int32    `json:"deleted"`
-			Failed     int32    `json:"failed"`
-			BytesTotal int64    `json:"bytes_total"`
-			Duration   string   `json:"duration"`
-			Errors     []string `json:"errors"`
-		} `json:"result"`
-	}
-
+	var result syncAnswer
 	if err := c.callTool(ctx, "objstore_trigger_replication", args, &result); err != nil {
 		return nil, err
 	}
 
-	if result.Result == nil {
-		return nil, fmt.Errorf("%w: trigger replication answer without a sync result", ErrOperationFailed)
-	}
-
-	syncResult := &SyncResult{
-		PolicyID:   result.Result.PolicyID,
-		Synced:     result.Result.Synced,
-		Deleted:    result.Result.Deleted,
-		Failed:     result.Result.Failed,
-		BytesTotal: result.Result.BytesTotal,
-		Errors:     result.Result.Errors,
-	}
-	if d, err := time.ParseDuration(result.Result.Duration); err == nil {
-		syncResult.DurationMs = d.Milliseconds()
-	}
-
-	return syncResult, nil
+	// The server sends null for the errors of a run without errors.
+	return result.syncResult("policy_id", "synced", "deleted", "failed", "bytes_total", "duration")
 }
 
 // GetReplicationStatus retrieves replication status.
@@ -606,7 +598,10 @@ func (c *MCPClient) GetReplicationStatus(ctx context.Context, policyID string) (
 		SyncCount           int64  `json:"sync_count"`
 	}
 
-	if err := c.callTool(ctx, "objstore_get_replication_status", args, &result); err != nil {
+	if err := c.callToolFields(ctx, "objstore_get_replication_status", args, &result,
+		"policy_id", "source_backend", "destination_backend", "enabled",
+		"total_objects_synced", "total_objects_deleted", "total_bytes_synced", "total_errors",
+		"last_sync_time", "average_sync_duration", "sync_count"); err != nil {
 		return nil, err
 	}
 
@@ -652,6 +647,15 @@ type mcpReplicationPolicy struct {
 	LastSyncTime        string            `json:"last_sync_time,omitempty"`
 	Enabled             bool              `json:"enabled"`
 	ReplicationMode     string            `json:"replication_mode"`
+}
+
+// UnmarshalJSON decodes a replication policy and fails when a field is missing that
+// the server sends for every policy. It sends null for settings that are not set.
+func (p *mcpReplicationPolicy) UnmarshalJSON(raw []byte) error {
+	type plain mcpReplicationPolicy
+	return decodeFields(raw, (*plain)(p), "replication policy",
+		"id", "source_backend", "source_prefix", "destination_backend",
+		"check_interval", "last_sync_time", "enabled", "replication_mode")
 }
 
 // toModel converts the MCP wire representation into the SDK ReplicationPolicy type.
