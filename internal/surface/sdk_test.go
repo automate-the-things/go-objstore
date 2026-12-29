@@ -748,7 +748,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 default 1; A.constructor.2 parameter port: number; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field RegExp; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; package types-format cjs; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 default 1; A.constructor.2 parameter port: number; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field RegExp; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; package runtime node any; package types-format cjs; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -1250,8 +1250,8 @@ func TestTypeScriptLocalExports(t *testing.T) {
 // exports to its declaration.
 func TestTypeScriptImportedExports(t *testing.T) {
 	const (
-		typeOnly = "c function void; c.1 required-parameter x: string; package name @a/b; package types-format cjs"
-		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string; package name @a/b; package types-format cjs"
+		typeOnly = "c function void; c.1 required-parameter x: string; package name @a/b; package runtime node any; package types-format cjs"
+		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string; package name @a/b; package runtime node any; package types-format cjs"
 	)
 	for _, tc := range []struct{ name, source, want string }{
 		{"name", "import { c } from './b';\nexport { c };\n", value},

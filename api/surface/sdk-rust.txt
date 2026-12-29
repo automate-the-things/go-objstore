@@ -93,6 +93,7 @@ client.ObjectStoreClient.unix method () -> crate::error::Result<Self>
 client.ObjectStoreClient.unix.1 required-parameter socket_path: impl AsRef<std::path::Path>
 crate name go_objstore
 crate package go-objstore
+crate runtime rust >=1.56
 duration module
 duration.parse_go_duration_ms function () -> i64
 duration.parse_go_duration_ms.1 required-parameter s: &str

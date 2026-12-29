@@ -637,6 +637,7 @@ ValidationError value-export types
 ValidationError.constructor method
 ValidationError.constructor.1 required-parameter message: string
 package name @go-objstore/client
+package runtime node >=18
 package types-format cjs
 replicationModeToString function string
 replicationModeToString value-export import
