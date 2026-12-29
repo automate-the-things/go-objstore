@@ -34,6 +34,9 @@ const settingSingleProcess = "singleProcess"
 // lockObjectFile takes the lock on an open lock file. Tests replace it.
 var lockObjectFile = filelock.Lock
 
+// holdDir takes the hold on a directory. Tests replace it.
+var holdDir = filelock.HoldDir
+
 // openLockFile opens the lock file of an object and creates it when it is missing. Tests
 // replace it.
 var openLockFile = func(dir *os.Root, name string) (*os.File, error) {
@@ -43,6 +46,10 @@ var openLockFile = func(dir *os.Root, name string) (*os.File, error) {
 // errNoLockFile reports that the lock file of an object cannot be opened. The
 // lock itself has not been tried.
 var errNoLockFile = errors.New("the lock file of the object cannot be opened")
+
+// errHoldUnknown reports that a directory cannot be asked for its hold, so somebody can
+// have it.
+var errHoldUnknown = errors.New("it is not known whether a change holds the directory")
 
 // turn is the place of an object in this process that one change at a time has.
 type turn struct {
@@ -249,7 +256,7 @@ func holdDirectory(ctx context.Context, dir *objectDir) (release func(), err err
 		defer heldDirectories.Unlock()
 		mine = heldDirectories.of[id]
 		if mine == nil {
-			release, err := filelock.HoldDir(dir.Root, ".")
+			release, err := holdDir(dir.Root, ".")
 			if err != nil {
 				return err
 			}
@@ -292,14 +299,19 @@ func waitForDirectory(ctx context.Context, dir *objectDir) error {
 
 // removeEmptyDir removes a directory below root when it is empty and nobody holds it. The
 // error is filelock.ErrLocked when somebody does: a delete that is not in the change log
-// yet, and a put in a new directory would not wait for it.
+// yet, and a put in a new directory would not wait for it. When the hold cannot be
+// taken for another reason, the directory stays too, and the error is errHoldUnknown.
+// Only where directories have no hold at all, nobody can have it.
 func removeEmptyDir(root *os.Root, name string) error {
-	release, err := filelock.HoldDir(root, name)
-	if errors.Is(err, filelock.ErrLocked) {
-		return err
-	}
-	if err == nil {
+	release, err := holdDir(root, name)
+	switch {
+	case err == nil:
 		defer release()
+	case errors.Is(err, errors.ErrUnsupported):
+	case errors.Is(err, filelock.ErrLocked), errors.Is(err, fs.ErrNotExist):
+		return err
+	default:
+		return fmt.Errorf("%w: %w", errHoldUnknown, err)
 	}
 	return root.Remove(name)
 }
