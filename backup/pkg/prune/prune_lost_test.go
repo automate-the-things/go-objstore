@@ -555,10 +555,6 @@ func TestKeptChunkWithoutGoodCopy(t *testing.T) {
 	}
 }
 
-// TestGoodCopyMarkedDuringBackup prunes while a backup refers to the only good copy
-// of a chunk and has not stored its snapshot, and the read does not find the pack of
-// that copy. The run marks the pack, and it stays in use: the snapshot restores then
-// and after every later run.
 // TestMarkedPackNotListed prunes when the listing leaves out the packs of the kept
 // snapshot, which an earlier mark names, and the store answers that it holds them. The
 // run reads them: it changes nothing when they are damaged, and takes them as stored
@@ -629,6 +625,10 @@ func TestMarkedPackNotListed(t *testing.T) {
 	}
 }
 
+// TestGoodCopyMarkedDuringBackup prunes while a backup refers to the only good copy
+// of a chunk and has not stored its snapshot, and the read does not find the pack of
+// that copy. The run marks the pack, and it stays in use: the snapshot restores then
+// and after every later run.
 func TestGoodCopyMarkedDuringBackup(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -710,12 +710,6 @@ func (fx *fixture) follow(name string, data []byte, says answers) (settle func()
 	}
 }
 
-// TestOrdersOfAnswers prunes with every order of answers about one pack of a chunk
-// that the kept snapshot uses, and each state of the pack that holds the other copy.
-// The first pack also holds a chunk that nothing uses. A run stops only when the store
-// holds no good copy, and removes nothing then. Otherwise the kept snapshot restores
-// after the run and after the later ones, and the drops, the missing packs and the
-// unused bytes are those of the last answer about the pack.
 // TestConfirmingReadFindsPack checks what a run does when the store answers that it
 // holds no pack of a chunk in use, and a read then finds one.
 func TestConfirmingReadFindsPack(t *testing.T) {
@@ -788,6 +782,12 @@ func TestConfirmingReadFindsPack(t *testing.T) {
 	}
 }
 
+// TestOrdersOfAnswers prunes with every order of answers about one pack of a chunk
+// that the kept snapshot uses, and each state of the pack that holds the other copy.
+// The first pack also holds a chunk that nothing uses. A run stops only when the store
+// holds no good copy, and removes nothing then. Otherwise the kept snapshot restores
+// after the run and after the later ones, and the drops, the missing packs and the
+// unused bytes are those of the last answer about the pack.
 func TestOrdersOfAnswers(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
