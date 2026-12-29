@@ -186,8 +186,8 @@ func TestChangeNeedsFileLock(t *testing.T) {
 	require.NoError(t, single.Delete(sharedKey))
 }
 
-// A lock file that cannot be created stops an overwrite and not a delete. One that a
-// stopped process left behind stops neither.
+// A lock file that cannot be opened stops an overwrite and a delete. One that a stopped
+// process left behind stops neither.
 func TestLockFileOfObject(t *testing.T) {
 	dir := t.TempDir()
 	store := sharedStore(t, dir, "parent")
@@ -204,6 +204,11 @@ func TestLockFileOfObject(t *testing.T) {
 	writer, err := readShared(store)
 	require.NoError(t, err)
 	require.Equal(t, "parent", writer)
+	require.ErrorIs(t, store.Delete(sharedKey), errNoLockFile)
+	_, err = readShared(store)
+	require.NoError(t, err)
+
+	require.NoError(t, os.Remove(lock))
 	require.NoError(t, store.Delete(sharedKey))
 	_, err = store.Get(sharedKey)
 	require.ErrorIs(t, err, common.ErrKeyNotFound)

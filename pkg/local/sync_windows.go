@@ -16,6 +16,7 @@
 package local
 
 import (
+	"errors"
 	"os"
 
 	"golang.org/x/sys/windows"
@@ -27,6 +28,13 @@ import (
 // before the last write, and that write had returned without an error.
 func syncDir(*os.Root, string) error {
 	return nil
+}
+
+// isDiskFull reports whether the error says that the disk, or the share of it that the
+// user can have, has no room for a new file.
+func isDiskFull(err error) bool {
+	return errors.Is(err, windows.ERROR_DISK_FULL) || errors.Is(err, windows.ERROR_HANDLE_DISK_FULL) ||
+		errors.Is(err, windows.ERROR_DISK_QUOTA_EXCEEDED)
 }
 
 // identifyDirectory returns the identity of an open directory: the serial number

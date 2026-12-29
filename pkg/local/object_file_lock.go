@@ -32,6 +32,12 @@ const settingSingleProcess = "singleProcess"
 // replace it.
 var lockObjectFile = func(file *os.File) error { return filelock.Lock(file, true) }
 
+// openLockFile opens the lock file of an object and creates it when it is missing. Tests
+// replace it.
+var openLockFile = func(dir *os.Root, name string) (*os.File, error) {
+	return dir.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
+}
+
 // errNoLockFile reports that the lock file of an object cannot be opened. The
 // lock itself has not been tried.
 var errNoLockFile = errors.New("the lock file of the object cannot be opened")
@@ -93,16 +99,23 @@ func (l *Local) lockChange(dir *objectDir, key string) (release func(), err erro
 	}, nil
 }
 
-// lockDelete is lockChange for the removal of a body. When the lock file cannot be
-// created, the removal goes on with the turn of this process: a full disk must not
-// stop it. It then removes the body last, so a put of another process at the same
+// lockDelete is lockChange for the removal of a body. A full disk must not stop that,
+// so it goes on with the turn of this process when the disk has no room for the lock
+// file. No other process has the lock then, because there is no file to lock. The
+// removal takes the body last, so a put of another process that finds room at the same
 // time fails or is removed as well, and no body stays with the sidecar of another.
+//
+// Any other error is returned: the lock file can be there, and another process can
+// hold it.
 func (l *Local) lockDelete(dir *objectDir, key string) (release func(), err error) {
 	release, err = l.lockChange(dir, key)
-	if errors.Is(err, errNoLockFile) {
-		return takeTurn(dir.id), nil
+	if !errors.Is(err, errNoLockFile) || !isDiskFull(err) {
+		return release, err
 	}
-	return release, err
+	if _, serr := dir.Lstat(lockName(filepath.Base(rootName(key)))); !errors.Is(serr, fs.ErrNotExist) {
+		return nil, err
+	}
+	return takeTurn(dir.id), nil
 }
 
 // lockName returns the name of the lock file of an object. It is beside the object,
@@ -116,7 +129,7 @@ func lockName(base string) string {
 // holder removes the file, so a call that waited for a removed one starts again.
 func holdLockFile(dir *os.Root, name string) (release func(), err error) {
 	for {
-		file, err := dir.OpenFile(name, os.O_RDWR|os.O_CREATE, 0600)
+		file, err := openLockFile(dir, name)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errNoLockFile, err)
 		}
