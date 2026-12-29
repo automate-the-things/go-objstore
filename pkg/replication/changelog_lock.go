@@ -64,6 +64,43 @@ func (l *pathLock) acquire(ctx context.Context, remove func()) (unlock func(), e
 	}, nil
 }
 
+// contextMutex is a mutex whose wait can end with a context. A goroutine that has it can
+// itself wait for another process, so a sync must be able to give up here too. The zero
+// value is an unlocked mutex.
+type contextMutex struct {
+	once sync.Once
+	held chan struct{} // holds one element while somebody has the mutex
+}
+
+func (m *contextMutex) holder() chan struct{} {
+	m.once.Do(func() { m.held = make(chan struct{}, 1) })
+	return m.held
+}
+
+// Lock waits for the mutex, however long that takes.
+func (m *contextMutex) Lock() {
+	m.holder() <- struct{}{}
+}
+
+// lockUntilDone is Lock until the context ends. It then returns the error of the context,
+// also when the mutex is free, and the mutex is not locked.
+func (m *contextMutex) lockUntilDone(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	select {
+	case m.holder() <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Unlock releases the mutex for the next one that waits.
+func (m *contextMutex) Unlock() {
+	<-m.holder()
+}
+
 // openLockFile is the lock on one lock file inside this process.
 type openLockFile struct {
 	pathLock
@@ -169,9 +206,10 @@ func lockFileUntilDone(ctx context.Context, file *os.File) error {
 // a writer that waits for it would then hold a lock that nobody else sees.
 // Without the file lock another process could undo what this one stores, so a
 // lock that cannot be taken is an error. With singleProcess the caller has said
-// that there is no other process, and the lock inside this one is enough.
-func lockChangeLog(path string, singleProcess bool) (unlock func(), err error) {
-	return lockPath(context.Background(), path, path+".lock", singleProcess)
+// that there is no other process, and the lock inside this one is enough. When the
+// context ends during the wait, its error is returned.
+func lockChangeLog(ctx context.Context, path string, singleProcess bool) (unlock func(), err error) {
+	return lockPath(ctx, path, path+".lock", singleProcess)
 }
 
 // deliveryLockPath is the lock file for the syncs of one policy, beside the log. The id

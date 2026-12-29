@@ -320,13 +320,13 @@ func TestPolicyRegistrationDurable(t *testing.T) {
 	require.ErrorIs(t, cl.SetPolicies([]string{"p"}), failed)
 	require.ErrorIs(t, cl.SetPolicies([]string{"p"}), failed)
 	for _, try := range []*JSONLChangeLog{cl, other} {
-		_, err := try.pending("p")
+		_, err := try.pending(t.Context(), "p")
 		require.ErrorIs(t, err, failed)
 	}
 
 	result, synced = nil, 0
 	require.NoError(t, cl.SetPolicies([]string{"p"}))
-	events, err := other.pending("p")
+	events, err := other.pending(t.Context(), "p")
 	require.NoError(t, err)
 	assert.Len(t, events, 1)
 	assert.Equal(t, 2, synced)
