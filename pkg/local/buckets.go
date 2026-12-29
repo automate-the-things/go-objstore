@@ -168,8 +168,9 @@ func removeEmptyDirs(root *os.Root, dir string) error {
 		switch {
 		case e.IsDir():
 			failed = append(failed, removeEmptyDirs(root, name))
-			if err := removeEmptyDir(root, name); err != nil {
-				continue // as wanted, while the directory holds anything
+			// Any other error is as wanted, while the directory holds anything.
+			if err := removeEmptyDir(root, name); errors.Is(err, errHoldUnknown) {
+				failed = append(failed, err)
 			}
 		case e.Type().IsRegular() && isLockName(e.Name()):
 			failed = append(failed, removeUnusedLock(root, name))
