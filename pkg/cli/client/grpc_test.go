@@ -15,6 +15,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1001,6 +1002,60 @@ func TestTriggerReplicationReadsServerAnswer(t *testing.T) {
 		defer server.Close()
 		check(t, newQUICTestClient(t, server.URL))
 	})
+}
+
+// An answer without a result is an error, also when the server says success. A
+// result that an older server sends without a field of its own is read.
+func TestTriggerReplicationNeedsResult(t *testing.T) {
+	older := common.SyncResult{PolicyID: "p", Synced: 3, BytesTotal: 1024, Duration: 1500 * time.Millisecond}
+	encoded, err := json.Marshal(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		body string
+		want *common.SyncResult
+	}{
+		"null result":            {`{"success":true,"result":null}`, nil},
+		"null result and counts": {`{"result":null,"synced":3,"deleted":0,"failed":0}`, nil},
+		"empty result":           {`{"success":true,"result":{}}`, nil},
+		"result of null fields":  {`{"result":{"policy_id":"p","synced":null,"deleted":null,"failed":null}}`, nil},
+		"no result":              {`{"success":true,"message":"accepted"}`, nil},
+		"empty answer":           {`{}`, nil},
+		"null answer":            {`null`, nil},
+		"result of older server": {string(encoded), &older},
+	} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(tc.body))
+		})
+		check := func(t *testing.T, c Client) {
+			t.Helper()
+			result, err := c.TriggerReplication(t.Context(), "p")
+			if tc.want == nil {
+				if !errors.Is(err, ErrNoSyncResult) {
+					t.Errorf("TriggerReplication = %+v, %v; want ErrNoSyncResult", result, err)
+				}
+				return
+			}
+			if err != nil || !reflect.DeepEqual(result, tc.want) {
+				t.Errorf("TriggerReplication = %+v, %v; want %+v", result, err, tc.want)
+			}
+		}
+		t.Run(name+"/rest", func(t *testing.T) {
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			c, err := NewRESTClient(&Config{ServerURL: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, c)
+		})
+		t.Run(name+"/quic", func(t *testing.T) {
+			server := newHTTP3TestServer(t, handler)
+			defer server.Close()
+			check(t, newQUICTestClient(t, server.URL))
+		})
+	}
 }
 
 func TestGRPCClient_TriggerReplication_NilResult(t *testing.T) {
