@@ -167,11 +167,50 @@ func (p *protoReader) message(r *sdkReader, scope string) *descriptorpb.Descript
 			f := p.field(in, scope)
 			f.Label = descriptorpb.FieldDescriptorProto_LABEL_REPEATED.Enum()
 			m.Field = append(m.Field, f)
+		case in.accept("optional"):
+			f := p.field(in, scope)
+			if p.file.GetSyntax() == "proto3" { // proto2 has it for every single field
+				f.Proto3Optional = new(true)
+			}
+			m.Field = append(m.Field, f)
 		default:
 			m.Field = append(m.Field, p.field(in, scope))
 		}
 	}
+	addSyntheticOneofs(m)
 	return m
+}
+
+// addSyntheticOneofs gives each proto3 field with the word optional a oneof of
+// its own, as protoc does: after those of the source and in the order of the
+// fields. The name is that of the field with an underscore before it, and with
+// an X before that for as long as a field or a oneof has the name.
+func addSyntheticOneofs(m *descriptorpb.DescriptorProto) {
+	taken := map[string]bool{}
+	for _, f := range m.GetField() {
+		taken[f.GetName()] = true
+	}
+	index := int32(0)
+	for _, o := range m.GetOneofDecl() {
+		taken[o.GetName()] = true
+		index++
+	}
+	for _, f := range m.GetField() {
+		if !f.GetProto3Optional() {
+			continue
+		}
+		name := f.GetName()
+		if !strings.HasPrefix(name, "_") {
+			name = "_" + name
+		}
+		for taken[name] {
+			name = "X" + name
+		}
+		taken[name] = true
+		f.OneofIndex = new(index)
+		index++
+		m.OneofDecl = append(m.OneofDecl, &descriptorpb.OneofDescriptorProto{Name: &name})
+	}
 }
 
 func (p *protoReader) field(r *sdkReader, scope string) *descriptorpb.FieldDescriptorProto {

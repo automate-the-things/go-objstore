@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/descriptorpb"
 )
@@ -101,7 +102,9 @@ func TestStaleGeneratedCode(t *testing.T) {
 		{"extension", option, "extend GetRequest {}\n" + option, "an item"},
 		{"other option", option, "option java_package = \"a\";\n" + option, "an option"},
 		{"field option", "custom = 6;", "custom = 6 [deprecated = true];", protoField},
-		{"optional field", "message GetRequest {", "message GetRequest {\n  optional int64 extra = 9;", protoField},
+		{"optional field", "message GetRequest {", "message GetRequest {\n  optional int64 extra = 9;", stale},
+		{"optional field of a oneof", "oneof payload {", "oneof payload {\n    optional bytes extra = 9;", protoField},
+		{"optional map", "map<string, string> custom", "optional map<string, string> custom", protoField},
 		{"reserved number", "message GetRequest {", "message GetRequest {\n  reserved 9;", protoField},
 		{"message option", "message GetRequest {", "message GetRequest {\n  option deprecated = true;", protoField},
 		{"unknown type", "message GetRequest {", "message GetRequest {\n  Missing extra = 9;", "a type"},
@@ -131,6 +134,78 @@ func TestStaleGeneratedCode(t *testing.T) {
 			}
 			wantErr(t, err, tc.want)
 		})
+	}
+}
+
+// TestProtoExplicitPresence adds a message with optional fields to the .proto
+// file. The source must read as protoc compiles it, equal the code generated
+// from it, and be an addition to the released contract.
+func TestProtoExplicitPresence(t *testing.T) {
+	t.Parallel()
+	root := protoTree(t)
+	name := filepath.Join(root, ProtoSourceFile)
+	writeFile(t, name, readFile(t, name)+`
+message ExplicitPresence {
+  optional int64 count = 1;
+  optional GetRequest request = 2;
+  oneof _count {
+    string text = 3;
+    bytes data = 4;
+  }
+  optional bool _flag = 5;
+  string plain = 6;
+}
+`)
+	message := &descriptorpb.DescriptorProto{}
+	if err := prototext.Unmarshal([]byte(`
+		name: "ExplicitPresence"
+		field { name: "count" number: 1 label: LABEL_OPTIONAL type: TYPE_INT64 json_name: "count" proto3_optional: true oneof_index: 1 }
+		field { name: "request" number: 2 label: LABEL_OPTIONAL type: TYPE_MESSAGE type_name: ".objstore.v1.GetRequest" json_name: "request" proto3_optional: true oneof_index: 2 }
+		field { name: "text" number: 3 label: LABEL_OPTIONAL type: TYPE_STRING json_name: "text" oneof_index: 0 }
+		field { name: "data" number: 4 label: LABEL_OPTIONAL type: TYPE_BYTES json_name: "data" oneof_index: 0 }
+		field { name: "_flag" number: 5 label: LABEL_OPTIONAL type: TYPE_BOOL json_name: "Flag" proto3_optional: true oneof_index: 3 }
+		field { name: "plain" number: 6 label: LABEL_OPTIONAL type: TYPE_STRING json_name: "plain" }
+		oneof_decl { name: "_count" }
+		oneof_decl { name: "X_count" }
+		oneof_decl { name: "_request" }
+		oneof_decl { name: "X_flag" }
+	`), message); err != nil {
+		t.Fatal(err)
+	}
+	released, err := ProtoSet()
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated, ok := proto.Clone(released).(*descriptorpb.FileDescriptorSet)
+	if !ok {
+		t.Fatal("the clone has another type")
+	}
+	file := generated.GetFile()[len(generated.GetFile())-1]
+	file.MessageType = append(file.MessageType, message)
+
+	source, err := readProto(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGenerated(source, generated); err != nil {
+		t.Errorf("%v\ngot %v\nwant %v", err, source.GetMessageType()[len(source.GetMessageType())-1], message)
+	}
+	if _, err := exec.LookPath("protoc"); err == nil {
+		compiled, err := compileProto(t.Context(), root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := checkGenerated(compiled, generated); err != nil {
+			t.Errorf("protoc: %v", err)
+		}
+	}
+
+	difference, err := CompareProto(released, generated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if difference.Empty() || difference.Incompatible() {
+		t.Errorf("a new message with optional fields is no addition: %v", difference)
 	}
 }
 
