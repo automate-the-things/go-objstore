@@ -7,7 +7,6 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
-  writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -15,35 +14,62 @@ import * as source from '../../src';
 
 const root = join(__dirname, '..', '..');
 
-// The image of the unit tests has no objstore.proto, and the client needs only
-// the name of the service from it.
-const contract = 'syntax = "proto3"; package objstore.v1; service ObjectStore {}';
+// The one source of the contract, which the build copies into the package.
+const contract = join(root, '..', '..', 'proto', 'objstore.proto');
 
-// Creates the client without a server: gRPC connects with the first call.
-const createClient = `
-  const client = new sdk.GrpcClient({ address: 'localhost:1' });
-  const proto = client.protoPath;
-  client.close();`;
+// Calls a server that implements one RPC of the contract in the repository. The
+// client knows this RPC only from the contract that the package ships.
+const callServer = `
+  const call = async (sdk, grpc, loader) => {
+    const loaded = grpc.loadPackageDefinition(loader.loadSync(${JSON.stringify(contract)}));
+    const server = new grpc.Server();
+    server.addService(loaded.objstore.v1.ObjectStore.service, {
+      exists: ({ request }, reply) => reply(null, { exists: request.key === 'a/key' }),
+    });
+    const port = await new Promise((resolve, reject) =>
+      server.bindAsync('127.0.0.1:0', grpc.ServerCredentials.createInsecure(), (error, bound) =>
+        error ? reject(error) : resolve(bound)
+      )
+    );
+    const client = new sdk.GrpcClient({ address: '127.0.0.1:' + port });
+    try {
+      return { proto: client.protoPath, exists: (await client.exists({ key: 'a/key' })).exists };
+    } finally {
+      client.close();
+      server.forceShutdown();
+    }
+  };`;
+
+interface Loaded {
+  file: string;
+  names: string[];
+  proto: string;
+  exists: boolean;
+}
 
 // The build runs on a copy, so it leaves the dist of the checkout alone and
-// never tests an old one. Node.js loads the package by its name, through the
-// "exports" of package.json, as it does for a user.
-describe('Built package', () => {
+// never tests an old one. The tests use the archive that npm would publish, and
+// put nothing beside it: Node.js loads the package by its name from a project
+// that has it in node_modules, as it does for a user.
+describe('Packed package', () => {
   let dir: string;
+  let project: string;
+  let installed: string;
 
   const node = (...args: string[]) => {
-    const out = execFileSync(process.execPath, args, { cwd: dir, encoding: 'utf8' });
-    return JSON.parse(out) as { file: string; names: string[]; proto: string };
+    const out = execFileSync(process.execPath, args, { cwd: project, encoding: 'utf8' });
+    return JSON.parse(out) as Loaded;
   };
 
   // Node.js before 22.7 reads a file in the format that this says, and guesses none.
   const format = (output: string) => {
-    const manifest = readFileSync(join(dir, 'dist', output, 'package.json'), 'utf8');
+    const manifest = readFileSync(join(installed, 'dist', output, 'package.json'), 'utf8');
     return (JSON.parse(manifest) as { type: string }).type;
   };
 
   beforeAll(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'objstore-package-')));
+    const build = join(dir, 'sdks', 'typescript');
     for (const name of [
       'package.json',
       'tsconfig.json',
@@ -52,12 +78,23 @@ describe('Built package', () => {
       'scripts',
       'src',
     ]) {
-      cpSync(join(root, name), join(dir, name), { recursive: true });
+      cpSync(join(root, name), join(build, name), { recursive: true });
     }
-    mkdirSync(join(dir, 'proto'));
-    writeFileSync(join(dir, 'proto', 'objstore.proto'), contract);
+    cpSync(contract, join(dir, 'proto', 'objstore.proto'));
+    // Node.js and npm also look in the directories above for the dependencies.
     symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'));
-    execFileSync('npm', ['run', 'build'], { cwd: dir, stdio: 'pipe' });
+    execFileSync('npm', ['run', 'build'], { cwd: build, stdio: 'pipe' });
+
+    const packed = execFileSync('npm', ['pack', '--json', '--pack-destination', dir], {
+      cwd: build,
+      encoding: 'utf8',
+      stdio: 'pipe',
+    });
+    const [{ filename }] = JSON.parse(packed) as { filename: string }[];
+    project = join(dir, 'project');
+    installed = join(project, 'node_modules', '@go-objstore', 'client');
+    mkdirSync(installed, { recursive: true });
+    execFileSync('tar', ['-xzf', join(dir, filename), '-C', installed, '--strip-components=1']);
   }, 180000);
 
   afterAll(() => {
@@ -66,34 +103,47 @@ describe('Built package', () => {
     }
   });
 
-  it('loads with import', () => {
+  it('ships the contract of the repository', () => {
+    const shipped = readFileSync(join(installed, 'dist', 'proto', 'objstore.proto'), 'utf8');
+
+    expect(shipped).toBe(readFileSync(contract, 'utf8'));
+  });
+
+  it('calls a server when loaded with import', () => {
     const loaded = node(
       '--input-type=module',
       '--eval',
       `import * as sdk from '@go-objstore/client';
+      import grpc from '@grpc/grpc-js';
+      import loader from '@grpc/proto-loader';
       import { fileURLToPath } from 'url';
-      const file = fileURLToPath(import.meta.resolve('@go-objstore/client'));${createClient}
-      console.log(JSON.stringify({ file, proto, names: Object.keys(sdk).sort() }));`
+      const file = fileURLToPath(import.meta.resolve('@go-objstore/client'));${callServer}
+      const called = await call(sdk, grpc, loader);
+      console.log(JSON.stringify({ file, names: Object.keys(sdk).sort(), ...called }));`
     );
 
-    expect(loaded.file).toBe(join(dir, 'dist', 'esm', 'index.js'));
+    expect(loaded.file).toBe(join(installed, 'dist', 'esm', 'index.js'));
     expect(format('esm')).toBe('module');
-    expect(loaded.proto).toBe(join(dir, 'proto', 'objstore.proto'));
     expect(loaded.names).toEqual(Object.keys(source).sort());
+    expect(loaded.proto).toBe(join(installed, 'dist', 'proto', 'objstore.proto'));
+    expect(loaded.exists).toBe(true);
   });
 
-  it('loads with require', () => {
+  it('calls a server when loaded with require', () => {
     const loaded = node(
       '--input-type=commonjs',
       '--eval',
       `const sdk = require('@go-objstore/client');
-      const file = require.resolve('@go-objstore/client');${createClient}
-      console.log(JSON.stringify({ file, proto, names: Object.keys(sdk).sort() }));`
+      const file = require.resolve('@go-objstore/client');${callServer}
+      call(sdk, require('@grpc/grpc-js'), require('@grpc/proto-loader')).then((called) =>
+        console.log(JSON.stringify({ file, names: Object.keys(sdk).sort(), ...called }))
+      );`
     );
 
-    expect(loaded.file).toBe(join(dir, 'dist', 'cjs', 'index.js'));
+    expect(loaded.file).toBe(join(installed, 'dist', 'cjs', 'index.js'));
     expect(format('cjs')).toBe('commonjs');
-    expect(loaded.proto).toBe(join(dir, 'proto', 'objstore.proto'));
     expect(loaded.names).toEqual(Object.keys(source).sort());
+    expect(loaded.proto).toBe(join(installed, 'dist', 'proto', 'objstore.proto'));
+    expect(loaded.exists).toBe(true);
   });
 });

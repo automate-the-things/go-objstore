@@ -1,7 +1,7 @@
 import { Readable } from 'stream';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
-import { accessSync } from 'fs';
+import { existsSync } from 'fs';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -118,27 +118,12 @@ export class GrpcClient implements IObjectStoreClient {
   private callMeta: grpc.Metadata;
 
   constructor(config: GrpcClientConfig) {
-    // Try multiple paths to find the proto file
-    // 1. In Docker container: /app/proto/objstore.proto
-    // 2. In local development: ../../../proto/objstore.proto (from dist)
-    // 3. In source: ../../proto/objstore.proto (from src)
+    // The build puts the contract into dist/proto of the package. The source has
+    // none beside it in the repository, and reads the one in api/proto.
     const directory = moduleDirectory();
-    const possiblePaths = [
-      '/app/proto/objstore.proto',
-      join(directory, '../../../proto/objstore.proto'),
-      join(directory, '../../proto/objstore.proto'),
-    ];
-
-    this.protoPath = possiblePaths[0]; // Default to Docker path
-    for (const path of possiblePaths) {
-      try {
-        accessSync(path);
-        this.protoPath = path;
-        break;
-      } catch {
-        // Continue to next path
-      }
-    }
+    const packaged = join(directory, '../../proto/objstore.proto');
+    const repository = join(directory, '../../../../proto/objstore.proto');
+    this.protoPath = !existsSync(packaged) && existsSync(repository) ? repository : packaged;
 
     const packageDefinition = protoLoader.loadSync(this.protoPath, {
       keepCase: false,
