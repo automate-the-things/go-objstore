@@ -165,7 +165,7 @@ func TestChangeNeedsFileLock(t *testing.T) {
 	store := sharedStore(t, dir, "parent")
 	require.NoError(t, store.Put(sharedKey, strings.NewReader("parent")))
 
-	lockObjectFile = func(*os.File) error { return errors.ErrUnsupported }
+	lockObjectFile = func(*os.File, bool) error { return errors.ErrUnsupported }
 	for name, change := range map[string]func(*Local) error{
 		"put":    func(l *Local) error { return l.Put(sharedKey, strings.NewReader("other")) },
 		"update": func(l *Local) error { return l.UpdateMetadata(t.Context(), sharedKey, nil) },

@@ -24,6 +24,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/filelock"
 	"github.com/jeremyhahn/go-objstore/internal/multipart"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
@@ -137,7 +138,10 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	// change leaves the lock file of the object. Only those go: os.Remove
 	// refuses a directory that still holds an object, a sidecar or an upload.
 	lockErr := removeEmptyDirs(dir, name)
-	if err := dir.Remove(name); err != nil {
+	if err := removeEmptyDir(dir, name); err != nil {
+		if errors.Is(err, filelock.ErrLocked) {
+			return fmt.Errorf("%w: %s: a delete is not complete", common.ErrBucketNotEmpty, name)
+		}
 		if entries, rerr := fs.ReadDir(dir.FS(), name); rerr == nil && len(entries) > 0 {
 			if lockErr != nil {
 				return fmt.Errorf("%w: %s: %w", common.ErrBucketNotEmpty, name, lockErr)
@@ -164,7 +168,9 @@ func removeEmptyDirs(root *os.Root, dir string) error {
 		switch {
 		case e.IsDir():
 			failed = append(failed, removeEmptyDirs(root, name))
-			_ = root.Remove(name) // fails, as wanted, while the directory holds anything
+			if err := removeEmptyDir(root, name); err != nil {
+				continue // as wanted, while the directory holds anything
+			}
 		case e.Type().IsRegular() && isLockName(e.Name()):
 			failed = append(failed, removeUnusedLock(root, name))
 		}
