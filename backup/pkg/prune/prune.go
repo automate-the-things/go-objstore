@@ -978,22 +978,18 @@ func (ru *run) markDenied() error {
 	return err
 }
 
-// remove deletes each object of kind k. An object already gone counts as
-// removed, so a rerun completes an interrupted run. A backend can answer the
-// delete of a missing object with an error of its own, so after a failed delete
-// remove reads the object. The error stands unless the store answers the read
-// with ErrNotFound. An existence check is not enough: a store can deny an object
-// that it still returns, and a run that went on would remove the packs of a
-// snapshot that is still stored.
+// remove deletes each object of kind k. An object that the store answers with
+// ErrNotFound is already gone and counts as removed. Every other error stops the
+// run, without a read of the object: a server can answer a read with not found
+// because its backend failed, and a run that went on would remove the packs of a
+// snapshot that is still stored. A rerun lists the store again, so it does not
+// delete an object that is gone.
 func (ru *run) remove(k repo.Kind, ids []seal.ID) error {
 	op := "remove " + kindName(k)
 	for _, id := range ids {
 		name := ru.p.r.Layout().Name(k, id)
 		err := ru.p.st.Remove(ru.ctx, name)
 		if err == nil || errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if _, readErr := ru.p.st.Get(ru.ctx, name); errors.Is(readErr, store.ErrNotFound) {
 			continue
 		}
 		e := fromRepo(op, err)
