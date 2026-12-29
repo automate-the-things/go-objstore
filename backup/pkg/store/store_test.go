@@ -296,6 +296,13 @@ func TestSDK(t *testing.T) {
 	}
 }
 
+// TestMemoryGetPolicies has a store without a server answer that it has no policies.
+func TestMemoryGetPolicies(t *testing.T) {
+	if got, err := NewMemory().GetPolicies(context.Background(), ""); err != nil || len(got) != 0 {
+		t.Fatalf("GetPolicies = %v, %v, want no policies", got, err)
+	}
+}
+
 func TestSDKGetPolicies(t *testing.T) {
 	f := newFakeClient()
 	f.policies = []*objstore.LifecyclePolicy{{ID: "a", Prefix: "p/"}, {ID: "b", Prefix: "q/"}}
