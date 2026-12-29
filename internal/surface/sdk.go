@@ -2439,18 +2439,7 @@ func rustDiscriminants(members []rustField) []string {
 		case text == "()" || text == "{}": // no fields either
 			empty = text + " "
 		case variant.accept("="):
-			whole := variant
-			text = strings.ReplaceAll(typeText(variant.tokens), " ", "")
-			text = strings.TrimLeft(rustIntegerSuffix.ReplaceAllString(strings.ReplaceAll(text, "_", ""), ""), "+")
-			base := 0 // as the prefix says
-			if digits := strings.TrimPrefix(text, "-"); len(digits) > 1 && digits[0] == '0' && digits[1] >= '0' && digits[1] <= '9' {
-				base = 10
-			}
-			value, err := strconv.ParseInt(text, base, 64)
-			if err != nil {
-				whole.fail("the value of a variant")
-			}
-			next = value
+			next = variant.integer("the value of a variant", rustIntegerSuffix)
 		case text != "":
 			return nil
 		}
@@ -2458,6 +2447,23 @@ func rustDiscriminants(members []rustField) []string {
 		next++
 	}
 	return values
+}
+
+// integer returns the number that the rest of r writes, without the suffix that
+// gives its type. It refuses an expression: the baseline would not show a change
+// of what that refers to.
+func (r *sdkReader) integer(what string, suffix *regexp.Regexp) int64 {
+	text := strings.ReplaceAll(strings.ReplaceAll(typeText(r.tokens), " ", ""), "_", "")
+	text = strings.TrimLeft(suffix.ReplaceAllString(text, ""), "+")
+	base := 0 // as the prefix says
+	if digits := strings.TrimPrefix(text, "-"); len(digits) > 1 && digits[0] == '0' && digits[1] >= '0' && digits[1] <= '9' {
+		base = 10
+	}
+	value, err := strconv.ParseInt(text, base, 64)
+	if err != nil {
+		r.fail(what)
+	}
+	return value
 }
 
 // rustField is a field or a variant without its attributes.
@@ -4083,15 +4089,20 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	}
 	body := r.group("a type")
 	if strings.HasSuffix(kind, keywordEnum) {
-		for i, value := range r.split(body, ",") {
+		// A value without a number has the one of the value before it plus one,
+		// so another order changes numbers that the source does not show.
+		next := int64(0)
+		for _, value := range r.split(body, ",") {
 			_, attributes := csharpHead(value)
 			label := value.name("a value")
 			c.json(name+"."+label, attributes)
-			number := fmt.Sprint(i)
 			if value.accept("=") {
-				number = typeText(value.tokens)
+				next = value.integer("the number of a value", csharpIntegerSuffix)
+			} else if !value.done() {
+				value.fail("a value")
 			}
-			c.add(true, name+"."+label, "value", number)
+			c.add(true, name+"."+label, "value", strconv.FormatInt(next, 10))
+			next++
 		}
 		return true
 	}
@@ -4104,6 +4115,9 @@ func (c *csharpReader) typeItem(r *sdkReader, prefix string, modifiers map[strin
 	}
 	return true
 }
+
+// csharpIntegerSuffix is the type at the end of an integer.
+var csharpIntegerSuffix = regexp.MustCompile(`(?i)(u|l|ul|lu)$`)
 
 // implicitConstructor notes the constructor without parameters that C# gives a
 // type. A struct always has it. A class has it when no part declares an

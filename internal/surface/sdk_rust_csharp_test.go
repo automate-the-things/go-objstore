@@ -683,6 +683,27 @@ func TestCSharpGeneratedForms(t *testing.T) {
 	}
 }
 
+// TestCSharpEnumValues reads the number of each value, which callers store.
+func TestCSharpEnumValues(t *testing.T) {
+	for _, tc := range []struct{ name, values, refused, lines string }{
+		{"counted", "A, B", "", "E.A value 0; E.B value 1"},
+		{"after a value", "A = 10, B, C = 20", "", "E.A value 10; E.B value 11; E.C value 20"},
+		{"the same in another order", "C = 20, B, A = 10", "", "E.A value 10; E.B value 21; E.C value 20"},
+		{"other forms", "A = 0x1_0UL, B, C = -5, D, F = 010, G = 0b11u", "",
+			"E.A value 16; E.B value 17; E.C value -5; E.D value -4; E.F value 10; E.G value 3"},
+		{"attribute", "[Old] A = 2, [Old] B", "", "E.A value 2; E.B value 3"},
+		{"other value", "A = 1, B = A", "the number of a value", ""},
+		{"expression", "A = 1 | 2, B", "the number of a value", ""},
+		{"no value", "A = , B", "the number of a value", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := fstest.MapFS{"A.cs": {Data: []byte("public enum E { " + tc.values + " }\n")}}
+			wantRead(t, source, "csharp", tc.refused, "E enum; "+tc.lines)
+		})
+	}
+}
+
 // csharpProtobuf returns an SDK with one class and a project with items.
 func csharpProtobuf(items string) fstest.MapFS {
 	return csharpSource("A.csproj", "</PropertyGroup><ItemGroup>"+items+"</ItemGroup><PropertyGroup>")
