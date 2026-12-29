@@ -32,6 +32,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -56,7 +57,8 @@ const (
 // Local is a storage backend that stores files on the local disk.
 //
 // A write flushes the contents of the object and of its metadata to disk, and
-// then the directory that holds the two files. Windows cannot flush a directory.
+// then the directory that holds the two files. Before that, it flushes the parent
+// of each directory that it creates below the root. Windows cannot flush a directory.
 // There the contents are flushed, and the file system decides when the names are
 // on disk: a power loss right after a write can bring back the previous object,
 // or none for a new key.
@@ -1635,20 +1637,75 @@ const pruneRetryAttempts = 100
 // a prune by another process sharing the same root, which no in-process lock
 // can order. Each retry follows a prune that has already completed, and the
 // number of prunes is bounded by the deletes in flight, but the bound is not
-// a guarantee. EEXIST is retried too: MkdirAll reports it when the directory
+// a guarantee. EEXIST is retried too: createDir reports it when the directory
 // it found was pruned again before its follow-up stat. A caller still has to
 // retry its own create step after this returns, since a prune can land
 // between the two.
+//
+// It flushes the parent of each directory that it creates, so that the new
+// names are durable. When it returns, the directories that other calls in the
+// process were creating at that moment are durable as well: dir can be below one.
 func mkdirAllPruneSafe(root *os.Root, dir string) error {
 	if dir == "." || dir == "" {
 		return nil
 	}
 	for attempt := 1; ; attempt++ {
-		err := root.MkdirAll(dir, 0750)
-		if err == nil || !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
+		info, err := root.Stat(dir)
+		if err == nil && info.IsDir() {
+			break
+		}
+		if err == nil {
+			return &fs.PathError{Op: "mkdir", Path: dir, Err: syscall.ENOTDIR}
+		}
+		dirsInCreation.RLock()
+		err = createDir(root, dir)
+		dirsInCreation.RUnlock()
+		if err == nil {
+			break
+		}
+		if !(errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrExist)) || attempt == pruneRetryAttempts {
 			return err
 		}
 	}
+	dirsInCreation.Lock()
+	defer dirsInCreation.Unlock()
+	return nil
+}
+
+// dirsInCreation is held for reading while directories are created and their names
+// are flushed. Who takes the write side waits until those names are durable. Like
+// the object locks it belongs to the process, because two roots can overlap.
+var dirsInCreation sync.RWMutex
+
+// flushParent flushes the directory that holds a new directory. Tests replace it.
+var flushParent = syncDir
+
+// createDir creates dir, and its parents when they are missing, and flushes the
+// parent of each directory that it creates. A directory whose name cannot be
+// flushed is removed again, so that the next call does not take it for durable.
+func createDir(root *os.Root, dir string) error {
+	parent := filepath.Dir(dir)
+	err := root.Mkdir(dir, 0750)
+	if errors.Is(err, fs.ErrNotExist) && parent != "." {
+		if err := createDir(root, parent); err != nil {
+			return err
+		}
+		err = root.Mkdir(dir, 0750)
+	}
+	if errors.Is(err, fs.ErrExist) {
+		// Another call has created it in the meantime.
+		if info, serr := root.Stat(dir); serr == nil && info.IsDir() {
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := flushParent(root, parent); err != nil {
+		_ = root.Remove(dir)
+		return err
+	}
+	return nil
 }
 
 // stagedFile is a complete temporary file, flushed to stable storage, that
