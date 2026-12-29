@@ -15,6 +15,8 @@ package common
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 )
@@ -107,6 +109,13 @@ func (e *encryptedStorage) putEncrypted(ctx context.Context, key string, data io
 	return e.underlying.PutWithMetadata(ctx, key, encryptedData, metadata)
 }
 
+// noAlgorithm is the algorithm of an encrypter that does not encrypt.
+const noAlgorithm = "none"
+
+// errNoDecryption refuses a read whose encrypter would return the ciphertext as if
+// it were the content of the object.
+var errNoDecryption = errors.New("the encrypter of an encrypted object does not decrypt")
+
 // recordEncryption stores the encrypter's algorithm and key ID in the custom
 // metadata; GetWithContext reads encryption_key_id to pick the decryption key.
 func recordEncryption(metadata *Metadata, encrypter Encrypter) {
@@ -128,10 +137,12 @@ func (e *encryptedStorage) Get(key string) (io.ReadCloser, error) {
 func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
 	// Get metadata to determine which key was used for encryption
 	metadata, err := e.underlying.GetMetadata(ctx, key)
-	var keyID string
+	var keyID, algorithm string
 	if err == nil && metadata != nil && metadata.Custom != nil {
 		keyID = metadata.Custom["encryption_key_id"]
+		algorithm = metadata.Custom["encryption_algorithm"]
 	}
+	encrypted := algorithm != noAlgorithm && (algorithm != "" || keyID != "")
 	// If no key ID found in metadata, use default
 	if keyID == "" {
 		keyID = e.defaultKeyID
@@ -148,6 +159,10 @@ func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.R
 	if err != nil {
 		_ = encryptedData.Close()
 		return nil, err
+	}
+	if encrypted && encrypter.Algorithm() == noAlgorithm {
+		_ = encryptedData.Close()
+		return nil, fmt.Errorf("%w: key %q of %q", errNoDecryption, keyID, key)
 	}
 
 	// Decrypt the data — close encryptedData on any error path.

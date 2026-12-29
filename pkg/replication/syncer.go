@@ -27,7 +27,6 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
-	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
 var (
@@ -117,13 +116,13 @@ func NewSyncerWithProvider(
 	// Set backend at-rest encryption if applicable (Layer 1)
 	if policy.Encryption != nil && policy.Encryption.Backend != nil && policy.Encryption.Backend.Enabled {
 		if policy.SourceBackend == backendLocal {
-			if localBackend, ok := source.(*local.Local); ok {
-				localBackend.SetAtRestEncrypterFactory(backendFactory)
+			if err := setAtRestFactory(source, backendFactory, policy.ID, SourceSide); err != nil {
+				return nil, err
 			}
 		}
 		if policy.DestinationBackend == backendLocal {
-			if localBackend, ok := dest.(*local.Local); ok {
-				localBackend.SetAtRestEncrypterFactory(backendFactory)
+			if err := setAtRestFactory(dest, backendFactory, policy.ID, DestinationSide); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -155,6 +154,25 @@ func NewSyncerWithProvider(
 		auditLog: auditLog,
 		metrics:  NewReplicationMetrics(),
 	}, nil
+}
+
+// atRestEncrypted is a backend that encrypts its objects at rest. factory.RegisterStorage
+// can put a store of another type, such as one that holds a *local.Local, in place of the
+// local backend.
+type atRestEncrypted interface {
+	SetAtRestEncrypterFactory(factory common.EncrypterFactory)
+}
+
+// setAtRestFactory gives the backend the at-rest factory that the policy needs. A backend
+// that does not take one would store plaintext, so it is refused.
+func setAtRestFactory(backend common.Storage, encrypters common.EncrypterFactory, policyID string, side TargetSide) error {
+	encrypted, ok := backend.(atRestEncrypted)
+	if !ok {
+		return fmt.Errorf("%w: policy %s enables backend encryption, but its %s backend does not support it",
+			common.ErrInvalidArgument, policyID, side)
+	}
+	encrypted.SetAtRestEncrypterFactory(encrypters)
+	return nil
 }
 
 // newBackend configures one target's backend. The provider's handles live only
