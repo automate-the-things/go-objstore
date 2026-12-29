@@ -792,9 +792,12 @@ func (m *lifecycleRunStorage) DeleteWithContext(_ context.Context, key string) e
 	return m.failures[key]
 }
 
-func (m *lifecycleRunStorage) Archive(key string, _ common.Archiver) error {
+func (m *lifecycleRunStorage) Archive(key string, destination common.Archiver) error {
 	m.acted = append(m.acted, key)
-	return m.failures[key]
+	if err := m.failures[key]; err != nil {
+		return err
+	}
+	return destination.Put(key, strings.NewReader("data"))
 }
 
 // noArchive is the destination of the archive policy.
@@ -833,5 +836,26 @@ func TestApplyPoliciesCommandReportsFailedActions(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// refusingArchive answers each copy with ErrKeyNotFound, as a destination without
+// its bucket can.
+type refusingArchive struct{}
+
+func (refusingArchive) Put(key string, _ io.Reader) error {
+	return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+}
+
+// An archive that the destination refused is a failure, also when its error wraps
+// ErrKeyNotFound.
+func TestApplyPoliciesCommandReportsRefusedArchive(t *testing.T) {
+	storage := &lifecycleRunStorage{mockLifecycleStorage: newMockLifecycleStorage()}
+	storage.policies = []common.LifecyclePolicy{{
+		ID: "logs", Prefix: "logs/", Retention: time.Hour, Action: "archive", Destination: refusingArchive{},
+	}}
+	err := (&CommandContext{Storage: storage, Config: &Config{Backend: BackendLocal}}).ApplyPoliciesCommand()
+	if !errors.Is(err, errPolicyActionsFailed) || !strings.HasSuffix(err.Error(), "failed actions: 2") {
+		t.Errorf("error = %v, want one that counts 2 failed actions", err)
 	}
 }
