@@ -1017,7 +1017,11 @@ class RestClient:
             if response.status_code == 200:
                 data = response.json()
                 result_data = data.get("result")
-                sync_result = SyncResult(**result_data) if result_data else None
+                sync_result = None
+                if result_data:
+                    # Null errors mean none.
+                    errors = result_data.get("errors") or []
+                    sync_result = SyncResult(**{**result_data, "errors": errors})
                 return TriggerReplicationResponse(
                     success=run_succeeded(data),
                     result=sync_result,

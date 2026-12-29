@@ -558,6 +558,18 @@ async def test_quic_trigger_replication_returns_the_outcome_of_the_server(answer
     assert result.message == answer["message"]
 
 
+async def test_quic_trigger_replication_reads_null_errors_as_empty() -> None:
+    answer = {"success": True, "message": "done", "result": {
+        "policy_id": "r1", "synced": 2, "deleted": 0, "failed": 0, "bytes_total": 8,
+        "duration": "5s", "errors": None}}
+    client = _client()
+    _mock(client, "post").return_value = _resp(200, json=answer)
+    result = await client.trigger_replication(_opts())
+    assert result.success is True
+    assert result.result is not None
+    assert result.result.errors == []
+
+
 async def test_quic_trigger_replication_error() -> None:
     client = _client()
     _mock(client, "post").return_value = _resp(500, json={"message": "boom"})
