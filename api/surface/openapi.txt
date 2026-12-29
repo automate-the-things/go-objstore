@@ -147,8 +147,8 @@
 /objects.get operation-id listObjects
 /objects.get.query:delimiter parameter string
 /objects.get.query:limit default 100
-/objects.get.query:limit parameter integer maximum=1000 minimum=1
-/objects.get.query:max_results parameter integer maximum=1000 minimum=1
+/objects.get.query:limit parameter integer minimum=0
+/objects.get.query:max_results parameter integer minimum=0
 /objects.get.query:prefix parameter string
 /objects.get.query:token parameter string
 /objects.get.responses.200 response
