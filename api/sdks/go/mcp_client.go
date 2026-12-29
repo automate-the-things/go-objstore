@@ -43,6 +43,8 @@ type mcpToolsCallResult struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
+	// IsError says that the tool ran and failed. The content then tells why.
+	IsError bool `json:"isError"`
 }
 
 // newMCPClient creates a new MCP HTTP client.
@@ -99,8 +101,9 @@ func (c *MCPClient) callToolFields(ctx context.Context, toolName string, args ma
 
 // callTool invokes an MCP tool and unmarshals the JSON result text into dest.
 // dest may be nil when the caller does not need the result payload. An answer
-// without a result, or with the ID of another request, is an error, also when dest
-// is nil. A result without a value is an error unless dest is nil.
+// without a result, with the ID of another request, with a result that is not a tool
+// result, or with a tool result that reports a failure, is an error, also when dest is
+// nil. A result without a value is an error unless dest is nil.
 func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[string]any, dest any) error {
 	id := c.nextID.Add(1)
 
@@ -169,16 +172,31 @@ func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[stri
 	if len(resp.Result) == 0 || string(resp.Result) == "null" {
 		return fmt.Errorf("%w: %s answer without a result", ErrOperationFailed, toolName)
 	}
+
+	var toolResult mcpToolsCallResult
+	if err = json.Unmarshal(resp.Result, &toolResult); err != nil {
+		return fmt.Errorf("%w: unmarshal %s tool result: %w", ErrOperationFailed, toolName, err)
+	}
+
+	// A tool that fails reports it inside the result. Its text is for people and has
+	// no code, so it never becomes a more precise error such as ErrObjectNotFound.
+	if toolResult.IsError {
+		reason := "no reason given"
+		if len(toolResult.Content) > 0 && toolResult.Content[0].Text != "" {
+			reason = toolResult.Content[0].Text
+		}
+		return fmt.Errorf("%w: %s reports a failure: %s", ErrOperationFailed, toolName, reason)
+	}
+
 	if dest == nil {
+		// Every tool result has a content list, so an object without one is something else.
+		if toolResult.Content == nil {
+			return fmt.Errorf("%w: %s answer without a content list", ErrOperationFailed, toolName)
+		}
 		return nil
 	}
 
 	// Unwrap the result: result.content[0].text contains a JSON string.
-	var toolResult mcpToolsCallResult
-	if err = json.Unmarshal(resp.Result, &toolResult); err != nil {
-		return fmt.Errorf("unmarshal tool result: %w", err)
-	}
-
 	// Without a value, dest would keep its zero value, which reads like an answer.
 	// The server sends a JSON object for every tool.
 	// JSON allows whitespace around it, also around a null.

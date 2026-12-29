@@ -301,6 +301,81 @@ func TestMCPClient_NoValue(t *testing.T) {
 }
 
 // TestMCPClient_Interface verifies compile-time interface satisfaction.
+// TestMCPClient_ToolFailure has the server answer every call with a tool result that
+// reports a failure. The caller gets the text as a failed operation, also when the text
+// reads like a missing object.
+func TestMCPClient_ToolFailure(t *testing.T) {
+	const text = "object not found"
+	content := []map[string]any{{"type": "text", "text": text}, {"type": "text", "text": "more"}}
+	value := []map[string]any{{"type": "text", "text": `{"success":true}`}}
+	calls := maps.Clone(mcpCallsWithoutValue)
+	maps.Copy(calls, mcpCallsWithValue)
+	for tool, call := range calls {
+		t.Run(tool, func(t *testing.T) {
+			for reason, result := range map[string]map[string]any{
+				text:               {"isError": true, "content": content},
+				`{"success":true}`: {"isError": true, "content": value},
+				"no reason given":  {"isError": true, "content": []any{}},
+			} {
+				client := newMCPAnswerClient(t, tool, func(id any) map[string]any {
+					return map[string]any{"jsonrpc": "2.0", "result": result, "id": id}
+				})
+
+				err := call(t.Context(), client)
+				require.ErrorIs(t, err, ErrOperationFailed)
+				require.EqualError(t, err, "operation failed: "+tool+" reports a failure: "+reason)
+				require.NotErrorIs(t, err, ErrObjectNotFound)
+			}
+		})
+	}
+}
+
+// TestMCPClient_NotAToolResult has the server answer every call that needs no value
+// with a result that is not a tool result.
+func TestMCPClient_NotAToolResult(t *testing.T) {
+	content := []map[string]any{{"type": "text", "text": `{"success":true}`}}
+	for tool, call := range mcpCallsWithoutValue {
+		t.Run(tool, func(t *testing.T) {
+			for name, result := range map[string]any{
+				"boolean":           true,
+				"string":            "ok",
+				"list":              content,
+				"no content list":   map[string]any{"success": true},
+				"null content list": map[string]any{"content": nil},
+				"text content":      map[string]any{"content": "ok"},
+				"text isError":      map[string]any{"content": content, "isError": "true"},
+			} {
+				client := newMCPAnswerClient(t, tool, func(id any) map[string]any {
+					return map[string]any{"jsonrpc": "2.0", "result": result, "id": id}
+				})
+
+				err := call(t.Context(), client)
+				require.ErrorIs(t, err, ErrOperationFailed, name)
+				require.ErrorContains(t, err, tool, name)
+			}
+		})
+	}
+}
+
+// TestMCPClient_ToolSuccess has the server answer with a tool result that reports no
+// failure: isError is false or not there.
+func TestMCPClient_ToolSuccess(t *testing.T) {
+	calls := maps.Clone(mcpCallsWithoutValue)
+	calls["objstore_exists"] = mcpCallsWithValue["objstore_exists"]
+	for tool, call := range calls {
+		t.Run(tool, func(t *testing.T) {
+			result := map[string]any{"content": []map[string]any{{"type": "text", "text": `{"exists":true}`}}}
+			client := newMCPAnswerClient(t, tool, func(id any) map[string]any {
+				return map[string]any{"jsonrpc": "2.0", "result": result, "id": id}
+			})
+			require.NoError(t, call(t.Context(), client))
+
+			result["isError"] = false
+			require.NoError(t, call(t.Context(), client))
+		})
+	}
+}
+
 func TestMCPClient_Interface(t *testing.T) {
 	var _ Client = (*MCPClient)(nil)
 }
