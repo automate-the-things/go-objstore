@@ -524,7 +524,7 @@ const typescriptPublished = `{
   "main": "dist/cjs/index.js", "module": "dist/esm/index.js", "types": "dist/cjs/index.d.ts",
   "exports": {".": {"types": "./dist/cjs/index.d.ts", "import": "./dist/esm/index.js", "require": "./dist/cjs/index.js"}},
   "files": ["dist"],
-  "scripts": {"build": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json"}
+  "scripts": {"build": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && node scripts/fix-esm.cjs"}
 }`
 
 // The settings files of the TypeScript compiler: one for each build, and the
@@ -538,11 +538,11 @@ const (
 // typescriptSource returns a package with the settings of both builds. files
 // holds its other files by their path.
 func typescriptSource(manifest string, files map[string]string) fstest.MapFS {
-	const settings = `{"compilerOptions": {"rootDir": "src", "outDir": "dist/%s", "declaration": true}, "include": ["src/**/*"]}`
+	const settings = `{"compilerOptions": {"module": "%s", "rootDir": "src", "outDir": "dist/%s", "declaration": true}, "include": ["src/**/*"]}`
 	source := fstest.MapFS{
 		typescriptManifest:   {Data: []byte(manifest)},
-		typescriptForRequire: {Data: fmt.Appendf(nil, settings, "cjs")},
-		typescriptForImport:  {Data: fmt.Appendf(nil, settings, "esm")},
+		typescriptForRequire: {Data: fmt.Appendf(nil, settings, "commonjs", "cjs")},
+		typescriptForImport:  {Data: fmt.Appendf(nil, settings, "es2020", "esm")},
 	}
 	for name, text := range files {
 		source[name] = &fstest.MapFile{Data: []byte(text)}
@@ -1298,6 +1298,93 @@ func TestTypeScriptBuild(t *testing.T) {
 		_, err := SDKAPI(source, "typescript")
 		wantErr(t, err, `the entry point types is "./dist/esm/index.d.ts", which no compiler settings`)
 	})
+}
+
+// TestTypeScriptModuleFormat changes the module format of a build. A file that
+// package.json names for require must be CommonJS, and one that it names for
+// import must be an ES module.
+func TestTypeScriptModuleFormat(t *testing.T) {
+	const (
+		common     = `"module": "commonjs"`
+		modern     = `"module": "ES2020"`
+		main       = `"main":`
+		esm        = "tsc -p tsconfig.esm.json"
+		fix        = " && node scripts/fix-esm.cjs"
+		noRequire  = `the entry point require is "./dist/cjs/index.js", which tsconfig.cjs.json writes in the format module`
+		noImport   = `the entry point import is "./dist/esm/index.js", which tsconfig.esm.json writes in the format commonjs`
+		loadImport = `the entry point import is "./dist/esm/index.js", which Node.js loads in the format commonjs`
+	)
+	for _, tc := range []struct {
+		name, file, old, text string
+		// unreadable holds a text of the error. Without it, the change leaves
+		// the API as it is.
+		unreadable string
+	}{
+		{"ES modules for require", typescriptForRequire, common, `"module": "ES2020"`, noRequire},
+		{"newest ES modules for require", typescriptForRequire, common, `"module": "ESNext"`, noRequire},
+		{"CommonJS for import", typescriptForImport, modern, `"module": "CommonJS"`, noImport},
+		{"shared CommonJS for import", typescriptForImport, modern, `"sourceMap": true`, noImport},
+		{"shared CommonJS for require", typescriptForRequire, common, `"sourceMap": true`, ""},
+		{"other ES modules for import", typescriptForImport, modern, `"module": "es2022"`, ""},
+		{"format of the package for import", typescriptForImport, modern, `"module": "node16"`, noImport},
+		{"format of the package for require", typescriptForRequire, common, `"module": "NodeNext"`, ""},
+		{"no format", typescriptForRequire, common, `"module": null`, "the compiler option module is missing"},
+		{"another format", typescriptForRequire, common, `"module": "umd"`, `the value "umd" of the compiler option module`},
+		{"package of ES modules", typescriptManifest, main, `"type": "module", "main":`, ""},
+		{"package of CommonJS", typescriptManifest, main, `"type": "commonjs", "main":`, ""},
+		{"package of another type", typescriptManifest, main, `"type": "esm", "main":`, `the type "esm" of the package`},
+		{"builds without their format", typescriptManifest, fix, "", loadImport},
+		{"compiler after the format", typescriptManifest, esm + fix, "node scripts/fix-esm.cjs && " + esm, `the command "tsc -p tsconfig.esm.json"`},
+		{"both builds in one directory", typescriptForImport, "./dist/esm", "./dist/cjs", `the entry point import is`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "typescript", tc.file, tc.old, tc.text), "typescript")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("typescript"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	typed := strings.Replace(typescriptPublished, main, `"type": "module", "main":`, 1)
+	for _, tc := range []struct{ name, manifest, file, old, text, unreadable string }{
+		{"package of ES modules decides for require", typed, typescriptForRequire, "commonjs", "node16", noRequire},
+		{"package of ES modules decides for import", typed, typescriptForImport, "es2020", "node16", ""},
+		{
+			"package of ES modules without the format of require", strings.Replace(typed, fix, "", 1), typescriptForImport, "", "",
+			`the entry point require is "./dist/cjs/index.js", which Node.js loads in the format module`,
+		},
+		{
+			"build that replaces another", strings.Replace(typescriptPublished, fix, " && tsc -p last.json"+fix, 1),
+			"last.json", "", `{"extends": "./tsconfig.cjs.json", "compilerOptions": {"module": "es2020"}}`,
+			`the entry point require is "./dist/cjs/index.js", which last.json writes in the format module`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := typescriptSource(tc.manifest, map[string]string{sdkEntry["typescript"]: "export interface A { b: string }\n"})
+			if source[tc.file] == nil {
+				source[tc.file] = &fstest.MapFile{}
+			}
+			source[tc.file].Data = []byte(strings.Replace(string(source[tc.file].Data), tc.old, tc.text, 1))
+			_, err := SDKAPI(source, "typescript")
+			if tc.unreadable == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, tc.unreadable)
+		})
+	}
 }
 
 // TestTypeScriptParameterProperties changes the parameter of a constructor that
