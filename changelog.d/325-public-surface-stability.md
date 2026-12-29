@@ -17,7 +17,8 @@
 - surfaces: the baselines of the Python and Ruby SDKs record the name that each message field has in JSON (#325)
 - surfaces: the guard of the Rust SDK refuses a missing build script and one that differs from the script it knows, because the script chooses the gRPC contract that the crate is built from (#325)
 - surfaces: `make upgrade-data` refuses a link in the path of the directory that holds the recorded data, `api/surface/upgrade`, because git records nothing behind a link (#325)
-- TypeScript SDK: a unit test builds the package and loads it with `import` and with `require` (#325)
+- surfaces: the guard of the TypeScript SDK refuses a package that does not ship the gRPC contract, which its gRPC client reads (#325)
+- TypeScript SDK: a unit test packs the package as npm publishes it, loads it with `import` and with `require`, and calls a gRPC server with each (#325)
 
 ### Changed
 
@@ -44,6 +45,7 @@
 - replication: while `SetPolicies` names no policy, an acknowledgement moves no change to a backup. Before, `MarkProcessed` by a policy that was retired could move a full log or a segment there, and a policy that was added later missed those changes (#325)
 - replication: a full change log is synced before it moves to a segment. Before, a power loss right after the repair of a cut-off last line could bring the line back in the segment, which then counted as damaged and stopped replication (#325)
 - TypeScript SDK: `GrpcClient` works when the package is loaded with `import`. Before, creating it failed with `__dirname is not defined` (#325)
+- TypeScript SDK: the package ships the gRPC contract. Before, creating a `GrpcClient` of an installed package failed, because `objstore.proto` was missing (#325)
 - docs: the recovery procedure of the replication guide records a delete only for a key that the policy is known to have replicated. Before, it removed objects at the destination that something else had written (#325)
 - docs: the replication guide replaces changes that were lost with their keys by a put for each key of the source and a delete for each missing one. Before, it named a full sync, which can skip an object that was replaced by one of the same size in the same second (#325)
 - replication: a change is reported as processed only when the file that holds the mark also keeps its name after a power loss. The files of the change log are replaced one after the other, the oldest first, and a sync of the directory that fails is an error. Windows cannot sync a directory, so there the file system decides when a name is on disk (#325)

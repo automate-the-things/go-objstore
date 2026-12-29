@@ -3087,7 +3087,7 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 		Private                         bool
 		Files                           []string
 		Exports                         json.RawMessage
-		Scripts                         map[string]string
+		Scripts, Dependencies           map[string]string
 		Typings, TypesVersions, Browser json.RawMessage
 		Type                            string
 	}
@@ -3116,7 +3116,12 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 	if scope != formatCommonJS && scope != formatModule {
 		fail("the guard does not know the type %q of the package", scope)
 	}
-	builds, marked := typescriptBuilds(manifest.Scripts)
+	builds, marked, copied := typescriptBuilds(manifest.Scripts)
+	published := func(file string) bool {
+		return manifest.Files == nil || slices.ContainsFunc(manifest.Files, func(entry string) bool {
+			return strings.HasPrefix(path.Clean(file)+"/", path.Clean(entry)+"/")
+		})
+	}
 	entries = map[string]string{}
 	for _, e := range []struct{ name, file, oldName, old, dir, ext, format string }{
 		{"types", exports.Root.Types, "types", manifest.Types, "", ".d.ts", ""},
@@ -3128,8 +3133,7 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 			if len(m) == 0 || e.dir != "" && m[1] != e.dir || m[3] != e.ext {
 				fail("the entry point %s is %q, which the build does not write for it", e.name, file)
 			}
-			published := func(dir string) bool { return strings.HasPrefix(path.Clean(file), path.Clean(dir)+"/") }
-			if manifest.Files != nil && !slices.ContainsFunc(manifest.Files, published) {
+			if !published(file) {
 				fail("the entry point %s is %q, which the field files leaves out", e.name, file)
 			}
 			source := "src/" + m[2] + ".ts"
@@ -3160,16 +3164,39 @@ func typescriptEntries(fsys fs.FS) (name, format string, entries map[string]stri
 			fail("the field %s leads to %s, but the entry point %s to %s", e.oldName, old, e.name, entries[e.name])
 		}
 	}
+	// The gRPC client reads the contract when it starts.
+	if manifest.Dependencies[typescriptLoader] != "" {
+		if !copied {
+			fail("the build does not write %s, which the gRPC client reads", typescriptContract)
+		}
+		if !published(typescriptContract) || slices.ContainsFunc(manifest.Files, func(entry string) bool { return strings.HasPrefix(entry, "!") }) {
+			fail("the field files can leave out %s, which the gRPC client reads", typescriptContract)
+		}
+	}
 	return manifest.Name, typescriptBuilt.FindStringSubmatch(exports.Root.Types)[1], entries
 }
+
+// typescriptLoader is the module that reads a .proto file when the program
+// runs, so a package that depends on it must ship the contract.
+const typescriptLoader = "@grpc/proto-loader"
+
+// typescriptContract is the contract in the package. The script
+// typescriptCopy of the package.json, with the text typescriptCopyText, copies
+// it there from its one source.
+const (
+	typescriptContract = "dist/proto/objstore.proto"
+	typescriptCopy     = "copy:proto"
+	typescriptCopyText = "mkdir -p dist/proto && cp ../../proto/objstore.proto " + typescriptContract
+)
 
 // typescriptBuilds returns the settings files of the compiler runs in the
 // script build. A command that the guard does not know could remove or replace
 // what the compiler wrote, so it is an error. marked says that the build ends
 // with the script that writes a package.json with the module format into the
 // directory of each build. That script also completes the paths of the imports,
-// so no compiler run can follow it.
-func typescriptBuilds(scripts map[string]string) (builds []string, marked bool) {
+// so no compiler run can follow it. copied says that the build copies the
+// contract into the package.
+func typescriptBuilds(scripts map[string]string) (builds []string, marked, copied bool) {
 	fail := func(format string, args ...any) { sdkFail(typescriptManifest, 0, format, args...) }
 	if scripts["postbuild"] != "" {
 		fail("the script postbuild can change the files of the build")
@@ -3179,14 +3206,16 @@ func typescriptBuilds(scripts map[string]string) (builds []string, marked bool) 
 		switch command = strings.Join(words, " "); {
 		case len(words) == 3 && strings.HasPrefix(command, "tsc -p ") && !marked:
 			builds = append(builds, words[2])
-		case command == "npm run clean:dist" && builds == nil && !marked:
+		case command == "npm run clean:dist" && builds == nil && !marked && !copied:
 		case command == "node scripts/fix-esm.cjs":
 			marked = true
+		case command == "npm run "+typescriptCopy && scripts[typescriptCopy] == typescriptCopyText:
+			copied = true
 		default:
 			fail("the guard does not know the command %q at its place in the script build", command)
 		}
 	}
-	return builds, marked
+	return builds, marked, copied
 }
 
 // The module formats of a JavaScript file, by their names in the field type of
