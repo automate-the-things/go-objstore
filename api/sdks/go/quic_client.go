@@ -589,11 +589,19 @@ func (c *QUICClient) GetReplicationPolicies(ctx context.Context) ([]*Replication
 	var result struct {
 		Success  bool                    `json:"success"`
 		Policies []quicReplicationPolicy `json:"policies"`
-		Count    int                     `json:"count"`
+		Count    *int                    `json:"count"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
+	}
+
+	// The server sends an empty list when it has no policies.
+	if result.Policies == nil {
+		return nil, errNoPolicyList
+	}
+	if result.Count != nil && *result.Count != len(result.Policies) {
+		return nil, fmt.Errorf("%w: policy answer with %d policies and a count of %d", ErrOperationFailed, len(result.Policies), *result.Count)
 	}
 
 	policies := make([]*ReplicationPolicy, len(result.Policies))
@@ -649,38 +657,12 @@ func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 		return nil, httpStatusError("TRIGGER replication", resp.StatusCode)
 	}
 
-	var result struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Result  *struct {
-			PolicyID   string   `json:"policy_id"`
-			Synced     int32    `json:"synced"`
-			Deleted    int32    `json:"deleted"`
-			Failed     int32    `json:"failed"`
-			BytesTotal int64    `json:"bytes_total"`
-			Duration   string   `json:"duration"`
-			Errors     []string `json:"errors,omitempty"`
-		} `json:"result,omitempty"`
-	}
-
+	var result syncAnswer
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
 
-	syncResult := &SyncResult{}
-	if result.Result != nil {
-		syncResult.PolicyID = result.Result.PolicyID
-		syncResult.Synced = result.Result.Synced
-		syncResult.Deleted = result.Result.Deleted
-		syncResult.Failed = result.Result.Failed
-		syncResult.BytesTotal = result.Result.BytesTotal
-		syncResult.Errors = result.Result.Errors
-		if d, err := time.ParseDuration(result.Result.Duration); err == nil {
-			syncResult.DurationMs = d.Milliseconds()
-		}
-	}
-
-	return syncResult, nil
+	return result.syncResult("policy_id", "synced", "duration")
 }
 
 // GetReplicationStatus retrieves replication status via GET /replication/status/{id}.
@@ -842,6 +824,13 @@ type quicReplicationPolicy struct {
 	LastSyncTime        string            `json:"last_sync_time,omitempty"`
 	Enabled             bool              `json:"enabled"`
 	ReplicationMode     string            `json:"replication_mode"`
+}
+
+// UnmarshalJSON decodes a replication policy and fails when it does not say which
+// policy it is or which backends it joins, as a null entry of a list does not.
+func (p *quicReplicationPolicy) UnmarshalJSON(raw []byte) error {
+	type plain quicReplicationPolicy
+	return decodeFields(raw, (*plain)(p), "replication policy", "id", "source_backend", "destination_backend")
 }
 
 // toModel converts the QUIC wire representation into the SDK ReplicationPolicy type.

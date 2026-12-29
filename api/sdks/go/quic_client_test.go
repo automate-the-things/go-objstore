@@ -129,6 +129,10 @@ func TestQUICClient_List_Page(t *testing.T) {
 	}
 }
 
+func TestQUICClient_ReplicationFieldMissing(t *testing.T) {
+	checkAnswers(t, replicationCalls, replicationAnswers, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
+}
+
 // quicCalls sends one request with each public method of QUICClient.
 var quicCalls = map[string]func(context.Context, *QUICClient) error{
 	"Put": func(ctx context.Context, c *QUICClient) error {

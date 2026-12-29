@@ -129,3 +129,61 @@ func TestRESTClient_List_Page(t *testing.T) {
 		})
 	}
 }
+
+// replicationCalls has the calls that read replication answers.
+var replicationCalls = map[string]func(context.Context, Client) error{
+	"GetReplicationPolicies": func(ctx context.Context, c Client) error {
+		_, err := c.GetReplicationPolicies(ctx)
+		return err
+	},
+	"GetReplicationPolicy": func(ctx context.Context, c Client) error {
+		_, err := c.GetReplicationPolicy(ctx, "r")
+		return err
+	},
+	"TriggerReplication": func(ctx context.Context, c Client) error {
+		_, err := c.TriggerReplication(ctx, nil)
+		return err
+	},
+}
+
+// answerCase is an answer to a call and the error it must give, or "" for a valid
+// answer.
+type answerCase struct{ call, body, want string }
+
+// replicationAnswers has answers with and without the fields that a REST or QUIC
+// server always sends for the calls of replicationCalls.
+var replicationAnswers = []answerCase{
+	{"GetReplicationPolicies", `{"count":0}`, "without a policy list"},
+	{"GetReplicationPolicies", `{"policies":null,"count":0}`, "without a policy list"},
+	{"GetReplicationPolicies", `{"policies":[],"count":1}`, "0 policies and a count of 1"},
+	{"GetReplicationPolicies", `{"policies":[null],"count":1}`, "without the field id"},
+	{"GetReplicationPolicies", `{"policies":[{"id":"r","source_backend":"local"}],"count":1}`, "without the field destination_backend"},
+	{"GetReplicationPolicies", `{"policies":[],"count":0}`, ""},
+	{"GetReplicationPolicy", `{}`, "without the field id"},
+	{"GetReplicationPolicy", `{"id":"r","destination_backend":"s3"}`, "without the field source_backend"},
+	{"TriggerReplication", `{"success":true}`, "without a sync result"},
+	{"TriggerReplication", `{"success":true,"result":null}`, "without a sync result"},
+	{"TriggerReplication", `{"success":true,"result":{}}`, "without the field policy_id"},
+	{"TriggerReplication", `{"result":{"policy_id":"r","duration":"1s"}}`, "without the field synced"},
+	{"TriggerReplication", `{"result":{"policy_id":"","synced":0,"deleted":0,"failed":0,"bytes_total":0,"duration":"0s"}}`, ""},
+}
+
+// checkAnswers gives each answer to its call on a client of a server that sends it.
+func checkAnswers(t *testing.T, calls map[string]func(context.Context, Client) error, answers []answerCase, client func(*testing.T, http.HandlerFunc) Client) {
+	t.Helper()
+	for _, tc := range answers {
+		t.Run(tc.call+" "+tc.body, func(t *testing.T) {
+			err := calls[tc.call](t.Context(), client(t, answer(tc.body)))
+			if tc.want == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, ErrOperationFailed)
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
+}
+
+func TestRESTClient_ReplicationFieldMissing(t *testing.T) {
+	checkAnswers(t, replicationCalls, replicationAnswers, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
+}
