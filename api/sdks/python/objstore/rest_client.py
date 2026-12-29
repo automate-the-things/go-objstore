@@ -8,6 +8,7 @@ import requests
 from tenacity import retry, stop_after_attempt, wait_exponential
 
 from objstore._http import build_auth_headers, handle_http_error
+from objstore._outcome import run_succeeded
 from objstore.exceptions import (
     ConnectionError,
     ObjectNotFoundError,
@@ -819,7 +820,7 @@ class RestClient:
             if response.status_code == 200:
                 data = response.json()
                 return ApplyPoliciesResponse(
-                    success=True,
+                    success=run_succeeded(data),
                     policies_count=data.get("policies_count", 0),
                     objects_processed=data.get("objects_processed", 0),
                     message=data.get("message", "Policies applied successfully"),
@@ -1018,7 +1019,7 @@ class RestClient:
                 result_data = data.get("result")
                 sync_result = SyncResult(**result_data) if result_data else None
                 return TriggerReplicationResponse(
-                    success=True,
+                    success=run_succeeded(data),
                     result=sync_result,
                     message=data.get("message", "Replication triggered successfully"),
                 )

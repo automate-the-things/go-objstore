@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -932,6 +934,73 @@ func (s *mockNilResultGRPCServer) TriggerReplication(ctx context.Context, req *o
 	return &objstorepb.TriggerReplicationResponse{
 		Result: nil,
 	}, nil
+}
+
+// unacknowledgedGRPCServer answers a sync that copied an object and could not
+// mark its change as done.
+type unacknowledgedGRPCServer struct{ mockGRPCServer }
+
+const unacknowledged = "acknowledge change of a: disk error"
+
+func (*unacknowledgedGRPCServer) TriggerReplication(context.Context, *objstorepb.TriggerReplicationRequest) (*objstorepb.TriggerReplicationResponse, error) {
+	return &objstorepb.TriggerReplicationResponse{
+		Success: true,
+		Result:  &objstorepb.SyncResult{PolicyId: "p", Synced: 1, Errors: []string{unacknowledged}},
+	}, nil
+}
+
+func TestGRPCClient_TriggerReplication_KeepsErrors(t *testing.T) {
+	conn := serveGRPC(t, &unacknowledgedGRPCServer{})
+	defer func() { _ = conn.Close() }()
+	client := &GRPCClient{conn: conn, client: objstorepb.NewObjectStoreClient(conn)}
+
+	result, err := client.TriggerReplication(t.Context(), "p")
+	if err != nil {
+		t.Fatalf("TriggerReplication: %v", err)
+	}
+	if result.Synced != 1 || result.Failed != 0 {
+		t.Errorf("synced %d and failed %d, want 1 and 0", result.Synced, result.Failed)
+	}
+	if len(result.Errors) != 1 || result.Errors[0] != unacknowledged {
+		t.Errorf("errors = %q, want %q", result.Errors, unacknowledged)
+	}
+}
+
+// The REST and QUIC servers put the result in a field of its own.
+func TestTriggerReplicationReadsServerAnswer(t *testing.T) {
+	want := common.SyncResult{
+		PolicyID: "p", Synced: 3, Deleted: 2, Failed: 1, BytesTotal: 1024,
+		Duration: 1500 * time.Millisecond, Errors: []string{unacknowledged},
+	}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"success":true,"message":"replication triggered successfully","result":{` +
+			`"policy_id":"p","synced":3,"deleted":2,"failed":1,"bytes_total":1024,"duration":"1.5s",` +
+			`"errors":["` + unacknowledged + `"]}}`))
+	})
+	check := func(t *testing.T, c Client) {
+		t.Helper()
+		result, err := c.TriggerReplication(t.Context(), "p")
+		if err != nil {
+			t.Fatalf("TriggerReplication: %v", err)
+		}
+		if !reflect.DeepEqual(*result, want) {
+			t.Errorf("result = %+v, want %+v", *result, want)
+		}
+	}
+	t.Run("rest", func(t *testing.T) {
+		server := httptest.NewServer(handler)
+		defer server.Close()
+		c, err := NewRESTClient(&Config{ServerURL: server.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, c)
+	})
+	t.Run("quic", func(t *testing.T) {
+		server := newHTTP3TestServer(t, handler)
+		defer server.Close()
+		check(t, newQUICTestClient(t, server.URL))
+	})
 }
 
 func TestGRPCClient_TriggerReplication_NilResult(t *testing.T) {

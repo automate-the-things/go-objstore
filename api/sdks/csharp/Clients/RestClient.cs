@@ -619,7 +619,7 @@ public class RestClient : IObjectStoreClient
                 return (false, 0, 0);
 
             return (
-                true,
+                JsonHelpers.RunSucceeded(result.GetValueOrDefault("success"), result.GetValueOrDefault("failed_actions")),
                 result.GetValueOrDefault("policies_count").GetInt32(),
                 result.GetValueOrDefault("objects_processed").GetInt32()
             );

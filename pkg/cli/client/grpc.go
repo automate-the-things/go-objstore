@@ -532,6 +532,7 @@ func (c *GRPCClient) TriggerReplication(ctx context.Context, policyID string) (*
 		Failed:     int(resp.Result.Failed),
 		BytesTotal: resp.Result.BytesTotal,
 		Duration:   time.Duration(resp.Result.DurationMs) * time.Millisecond,
+		Errors:     resp.Result.Errors,
 	}, nil
 }
 

@@ -15,6 +15,7 @@ package local
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log"
 	"log/slog"
@@ -28,9 +29,9 @@ import (
 )
 
 // brokenArchive is an archive that takes no object.
-type brokenArchive struct{}
+type brokenArchive struct{ err error }
 
-func (brokenArchive) Put(string, io.Reader) error { return errBroken }
+func (a brokenArchive) Put(string, io.Reader) error { return a.err }
 
 // captureErrors collects what is logged at error level during the test.
 func captureErrors(t *testing.T) *bytes.Buffer {
@@ -88,12 +89,20 @@ func TestLifecyclePassReportsDeleteError(t *testing.T) {
 // An archive that takes no object is reported once for each object, and not
 // for the metadata beside it.
 func TestLifecyclePassReportsArchiveError(t *testing.T) {
-	policy := common.LifecyclePolicy{Action: actionArchive, Destination: brokenArchive{}}
-	store, logged := expiredPass(t, policy, nil)
-	requireLogged(t, logged)
-	keys, err := store.List("logs/")
-	require.NoError(t, err)
-	assert.Len(t, keys, 2)
+	for name, refusal := range map[string]error{
+		"other error": errBroken,
+		// The destination has no such key; the source is there.
+		"key not found": fmt.Errorf("%w: %w", common.ErrKeyNotFound, errBroken),
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy := common.LifecyclePolicy{Action: actionArchive, Destination: brokenArchive{refusal}}
+			store, logged := expiredPass(t, policy, nil)
+			requireLogged(t, logged)
+			keys, err := store.List("logs/")
+			require.NoError(t, err)
+			assert.Len(t, keys, 2)
+		})
+	}
 }
 
 // A pass without a failure logs no error.
