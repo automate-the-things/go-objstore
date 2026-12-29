@@ -194,11 +194,13 @@ type sdkToken struct {
 	line, col int
 	// quoted is set for a string or character literal.
 	quoted bool
+	// full is set for a name that is written with its module, as in ./a.B.
+	full bool
 }
 
 func (t sdkToken) word() bool {
 	r, _ := utf8.DecodeRuneInString(t.text)
-	return t.quoted || isWordRune(r) || r == '\'' || r == '$'
+	return t.quoted || t.full || isWordRune(r) || r == '\'' || r == '$'
 }
 
 func isWordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
@@ -3084,10 +3086,13 @@ func (c *rustCrate) function(r *sdkReader, kind string) []sdkLine {
 
 // typescriptAPI lists the name of the package and what its entry points export.
 func typescriptAPI(fsys fs.FS) []string {
-	p := &typescriptPackage{fsys: fsys, modules: map[string]map[string][]sdkLine{}}
+	p := &typescriptPackage{
+		fsys: fsys, modules: map[string]map[string][]sdkLine{}, names: map[string]*typescriptNames{}, published: map[string]string{},
+	}
 	var out []string
 	packageName, format, entries := typescriptEntries(fsys)
 	index := entries["types"]
+	p.publish(index)
 	exports := p.module(index)
 	for name, lines := range exports {
 		for _, l := range lines {
@@ -3102,8 +3107,9 @@ func typescriptAPI(fsys fs.FS) []string {
 			}
 			if strings.HasSuffix(l.kind, keywordClass) || l.kind == kindInterface {
 				for _, base := range typescriptName.FindAllString(l.detail, -1) {
+					base = strings.TrimPrefix(base, typescriptOwn)
 					if exports[base] == nil && !slices.Contains([]string{"extends", "implements", "Error"}, base) {
-						sdkFail(index, 0, "%s has the base %s, which is not exported", name, base)
+						sdkFail(index, 0, "%s has the base %s, which is not exported", name, base[strings.LastIndex(base, ".")+1:])
 					}
 				}
 			}
@@ -3199,8 +3205,9 @@ func typescriptImplements(entry, file string, declared, offered map[string][]sdk
 		}
 		for _, l := range offered[name] {
 			for _, base := range typescriptBase.FindAllStringSubmatch(l.detail, -1) {
-				if isClass(l) && offered[base[1]] == nil && base[1] != "Error" {
-					sdkFail(file, 0, "%s has the base %s, which the entry point %s does not export", name, base[1], entry)
+				full := strings.TrimPrefix(base[1], typescriptOwn)
+				if isClass(l) && offered[full] == nil && full != "Error" {
+					sdkFail(file, 0, "%s has the base %s, which the entry point %s does not export", name, full[strings.LastIndex(full, ".")+1:], entry)
 				}
 			}
 		}
@@ -3208,7 +3215,7 @@ func typescriptImplements(entry, file string, declared, offered map[string][]sdk
 }
 
 // typescriptBase matches the base of a class, and the bound of a type parameter.
-var typescriptBase = regexp.MustCompile(`\bextends ([\w$]+)`)
+var typescriptBase = regexp.MustCompile(`\bextends ([\w$./@-]+)`)
 
 // kindConstant is the kind of a constant. Its detail is its type.
 const kindConstant = "constant"
@@ -3548,12 +3555,198 @@ func typescriptWrites(fsys fs.FS, file, module string) []string {
 	return files
 }
 
-var typescriptName = regexp.MustCompile(`[\w$]+`)
+// typescriptName matches a name in a type, also one with its module.
+var typescriptName = regexp.MustCompile(`[\w$./@-]+`)
 
 type typescriptPackage struct {
 	fsys fs.FS
 	// modules holds the exports of each module that was read, by name.
 	modules map[string]map[string][]sdkLine
+	// names holds what the names in each module stand for.
+	names map[string]*typescriptNames
+	// published holds the name that the package exports a declaration under, by
+	// its full name.
+	published map[string]string
+}
+
+// typescriptNames says where the names in a module come from.
+type typescriptNames struct {
+	// locals holds each name that the module declares or imports. One that it
+	// declares has the empty import.
+	locals map[string]typescriptImport
+	// exports holds the names that the module offers, and all the modules of
+	// which it offers everything.
+	exports map[string]typescriptImport
+	all     []string
+}
+
+// bindings reads the names of a module, and none of its types.
+func (p *typescriptPackage) bindings(file string) *typescriptNames {
+	if names := p.names[file]; names != nil {
+		return names
+	}
+	names := &typescriptNames{locals: map[string]typescriptImport{}, exports: map[string]typescriptImport{}}
+	p.names[file] = names
+	var plain *typescriptPackage
+	r := newReader(p.fsys, file, typescript)
+	for !r.done() {
+		if r.accept("import") {
+			r.inside(r.statement()).imports(names.locals)
+			continue
+		}
+		public := r.accept("export")
+		if public && r.typesListed() {
+			r.next()
+		}
+		switch {
+		case public && r.accept("*"):
+			names.all = append(names.all, r.from())
+		case public && r.peek() == "{":
+			listed := r.split(r.group("an export"), ",")
+			file := ""
+			if !r.accept(";") {
+				file = r.from()
+			}
+			for _, n := range listed {
+				name, exported, _ := n.typescriptItem("an export", nil)
+				names.exports[exported] = typescriptImport{file: file, name: name}
+			}
+		default:
+			name, _ := plain.declaration(r)
+			names.locals[name] = typescriptImport{}
+			if public {
+				names.exports[name] = typescriptImport{name: name}
+			}
+		}
+	}
+	return names
+}
+
+// typesListed reports whether the word type comes before a list of exports, and
+// so declares nothing.
+func (r *sdkReader) typesListed() bool {
+	return r.peek() == keywordType && len(r.tokens) > 1 && slices.Contains([]string{"*", "{"}, r.tokens[1].text)
+}
+
+// exported returns the full name of the declaration that a module offers under
+// a name, or nothing when it offers none. seen holds the names on the way, as
+// two modules can offer everything of each other.
+func (p *typescriptPackage) exported(file, name string, seen ...string) string {
+	at := file + " " + name
+	if slices.Contains(seen, at) {
+		return ""
+	}
+	seen = append(slices.Clone(seen), at)
+	names := p.bindings(file)
+	if from, ok := names.exports[name]; ok {
+		if from.file != "" {
+			return p.exported(from.file, from.name, seen...)
+		}
+		return p.local(file, from.name, seen...)
+	}
+	for _, from := range names.all {
+		if full := p.exported(from, name, seen...); full != "" {
+			return full
+		}
+	}
+	return ""
+}
+
+// local returns the full name of what a name in a module stands for: its module
+// and the name there. It returns nothing for a name that the module does not
+// bind, such as one that is built in.
+func (p *typescriptPackage) local(file, name string, seen ...string) string {
+	from, ok := p.bindings(file).locals[name]
+	switch {
+	case !ok:
+		return ""
+	case from.module != "":
+		return strings.TrimSuffix(from.module+"."+from.name, ".")
+	case from.file == "":
+		return "./" + strings.TrimSuffix(file, ".ts") + "." + name
+	case from.name == "": // the module as a whole
+		return "./" + strings.TrimSuffix(from.file, ".ts")
+	}
+	full := p.exported(from.file, from.name, seen...)
+	if full == "" {
+		sdkFail(file, 0, "%q is imported from %s, which does not export it", from.name, from.file)
+	}
+	return full
+}
+
+// publish records the names that the package exports. A caller knows a type by
+// that name, so the file that declares it can change.
+func (p *typescriptPackage) publish(index string) {
+	names := map[string]bool{}
+	var add func(file string, seen ...string)
+	add = func(file string, seen ...string) {
+		if slices.Contains(seen, file) {
+			return
+		}
+		for name := range p.bindings(file).exports {
+			names[name] = true
+		}
+		for _, from := range p.bindings(file).all {
+			add(from, append(slices.Clone(seen), file)...)
+		}
+	}
+	add(index)
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		full := p.exported(index, name)
+		if p.published[full] == "" || strings.HasSuffix(full, "."+name) {
+			p.published[full] = typescriptOwn + name
+		}
+	}
+}
+
+// typescriptOwn comes before a name that the package exports.
+const typescriptOwn = "package."
+
+// typeText writes a type of r with the full name of each type in it, because an
+// import can change while the name that it gives stays.
+func (p *typescriptPackage) typeText(r *sdkReader, tokens []sdkToken) string {
+	if p == nil {
+		return typeText(tokens)
+	}
+	var out []sdkToken
+	for i := 0; i < len(tokens); i++ {
+		t := tokens[i]
+		full := ""
+		if t.word() && !t.quoted && !typescriptLabel(tokens, i) {
+			full = p.local(r.file, t.text)
+		}
+		if full == "" {
+			out = append(out, t)
+			continue
+		}
+		from := p.bindings(r.file).locals[t.text]
+		if from.file != "" && from.name == "" && i+2 < len(tokens) && tokens[i+1].text == "." {
+			i += 2
+			if full = p.exported(from.file, tokens[i].text); full == "" {
+				sdkFail(r.file, t.line, "%s does not export %q", from.file, tokens[i].text)
+			}
+		}
+		if name := p.published[full]; name != "" {
+			full = name
+		}
+		t.text, t.full = full, true
+		out = append(out, t)
+	}
+	return typeText(out)
+}
+
+// typescriptLabel reports whether the word at i in a type names a member or a
+// parameter, and no type.
+func typescriptLabel(tokens []sdkToken, i int) bool {
+	is := func(i int, texts ...string) bool {
+		return i >= 0 && i < len(tokens) && !tokens[i].quoted && slices.Contains(texts, tokens[i].text)
+	}
+	if is(i-1, ".", "{", ";") || is(i+1, "(", "in", "is") {
+		return true
+	}
+	colon := is(i+1, ":") || is(i+1, "?") && is(i+2, ":")
+	// After one of these, the colon belongs to a conditional type.
+	return colon && !is(i-1, "?", "|", "&", "=>", "keyof", "typeof")
 }
 
 func (p *typescriptPackage) module(file string) map[string][]sdkLine {
@@ -3564,7 +3757,7 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 	p.modules[file] = exports
 	// locals holds every declaration of the module by its name in it.
 	locals := map[string][]sdkLine{}
-	imports := map[string]typescriptImport{}
+	imports := p.bindings(file).locals
 	// all holds what `export *` offers. A name that the module exports itself
 	// takes the place of one in it.
 	all := map[string][]sdkLine{}
@@ -3572,24 +3765,24 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 	r := newReader(p.fsys, file, typescript)
 	for !r.done() {
 		if r.accept("import") {
-			r.inside(r.statement()).imports(imports)
+			r.statement()
 			continue
 		}
 		public := r.accept("export")
 		as := slices.Clone[[]sdkLine]
-		if public && r.peek() == keywordType && len(r.tokens) > 1 && slices.Contains([]string{"*", "{"}, r.tokens[1].text) {
+		if public && r.typesListed() {
 			r.next()
 			as = typesOnly
 		}
 		switch {
 		case public && r.accept("*"):
-			for name, lines := range p.from(r) {
+			for name, lines := range p.module(r.from()) {
 				all[name] = append(all[name], as(lines)...)
 			}
 		case public && r.peek() == "{":
 			listed = append(listed, p.list(r, exports, as)...)
 		default:
-			name, lines := typescriptDeclaration(r)
+			name, lines := p.declaration(r)
 			locals[name] = append(locals[name], lines...)
 			if public {
 				exports[name] = append(exports[name], lines...)
@@ -3598,7 +3791,7 @@ func (p *typescriptPackage) module(file string) map[string][]sdkLine {
 	}
 	for _, l := range listed { // a declaration can follow its export
 		lines := locals[l.name]
-		if from, ok := imports[l.name]; ok {
+		if from := imports[l.name]; from.file != "" && from.name != "" {
 			lines = from.as(p.module(from.file)[from.name])
 		}
 		if lines == nil {
@@ -3626,10 +3819,12 @@ type typescriptExport struct {
 	as             typescriptAs
 }
 
-// typescriptImport is a name that another module of the package exports.
+// typescriptImport is a name of another module. One of the package has a file,
+// and any other the module as the source names it. Without a name it stands for
+// the whole module.
 type typescriptImport struct {
-	file, name string
-	as         typescriptAs
+	file, module, name string
+	as                 typescriptAs
 }
 
 // typescriptItem reads one name of an import or export list, and the name it
@@ -3647,27 +3842,40 @@ func (r *sdkReader) typescriptItem(what string, as typescriptAs) (name, renamed 
 	return name, renamed, as
 }
 
-// imports adds the names that an import statement takes by a list from another
-// module of the package. Any other import gives a name without a declaration
-// that can be read, so the module cannot export it.
+// imports adds the names that an import statement gives to its module.
 func (r *sdkReader) imports(names map[string]typescriptImport) {
-	var as typescriptAs = slices.Clone[[]sdkLine]
-	if r.accept(keywordType) {
-		as = typesOnly
-	}
-	if r.peek() != "{" {
+	if !r.done() && r.tokens[0].quoted { // it only runs the module
 		return
 	}
-	list := r.split(r.group("an import"), ",")
+	from := typescriptImport{as: slices.Clone[[]sdkLine]}
+	if r.accept(keywordType) {
+		from.as = typesOnly
+	}
+	clause := r.until(false, importFrom)
 	r.expect(importFrom, "an import")
 	module := strings.Trim(r.next(), `'"`)
 	r.end("an import")
-	if !strings.HasPrefix(module, ".") {
-		return
+	if strings.HasPrefix(module, ".") {
+		from.file = typescriptFile(r.file, module)
+	} else {
+		from.module = module
 	}
-	for _, n := range list {
-		name, local, as := n.typescriptItem("an import", as)
-		names[local] = typescriptImport{typescriptFile(r.file, module), name, as}
+	for _, part := range r.split(clause, ",") {
+		switch {
+		case part.accept("*"):
+			part.expect("as", "an import")
+			names[part.name("an import")] = from
+		case part.peek() == "{":
+			for _, n := range r.split(part.group("an import"), ",") {
+				name, local, as := n.typescriptItem("an import", from.as)
+				names[local] = typescriptImport{from.file, from.module, name, as}
+			}
+		default:
+			whole := from
+			whole.name = "default"
+			names[part.name("an import")] = whole
+		}
+		part.end("an import")
 	}
 }
 
@@ -3676,8 +3884,9 @@ func typescriptFile(from, module string) string {
 	return path.Join(path.Dir(from), strings.TrimSuffix(module, ".js")) + ".ts"
 }
 
-// from reads the module that the rest of an export statement names.
-func (p *typescriptPackage) from(r *sdkReader) map[string][]sdkLine {
+// from returns the file of the module that the rest of an export statement
+// names.
+func (r *sdkReader) from() string {
 	r.expect(importFrom, "an export")
 	if r.done() || !r.tokens[0].quoted {
 		r.fail("an export")
@@ -3687,7 +3896,7 @@ func (p *typescriptPackage) from(r *sdkReader) map[string][]sdkLine {
 	if !strings.HasPrefix(name, ".") {
 		sdkFail(r.file, 0, "an export from the package %q", name)
 	}
-	return p.module(typescriptFile(r.file, name))
+	return typescriptFile(r.file, name)
 }
 
 // list reads an export list. It adds the names of another module to exports,
@@ -3697,7 +3906,7 @@ func (p *typescriptPackage) list(r *sdkReader, exports map[string][]sdkLine, as 
 	names := r.split(r.group("an export"), ",")
 	var source map[string][]sdkLine
 	if !r.accept(";") {
-		source = p.from(r)
+		source = p.module(r.from())
 	}
 	for _, n := range names {
 		line := n.tokens[0].line
@@ -3728,7 +3937,9 @@ func (r *sdkReader) statement() []sdkToken {
 	return tokens
 }
 
-func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
+// declaration reads one declaration. With p it writes each type in it in full,
+// and without p as the source has it.
+func (p *typescriptPackage) declaration(r *sdkReader) (name string, lines []sdkLine) {
 	declared := r.accept("declare") // the declaration of a value that is elsewhere
 	abstract := r.accept(keywordAbstract)
 	async := r.accept(keywordAsync)
@@ -3739,10 +3950,10 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		if abstract {
 			kind = "abstract-class"
 		}
-		lines = append(lines, sdkLine{"", kind, typeText(r.until(true, "{"))})
+		lines = append(lines, sdkLine{"", kind, p.typeText(r, r.until(true, "{"))})
 		in := r.inside(r.group("a type"))
 		for !in.done() {
-			lines = append(lines, typescriptMember(in, kind == keywordInterface)...)
+			lines = append(lines, p.member(in, kind == keywordInterface)...)
 		}
 	case keywordEnum:
 		name = r.name("an enum")
@@ -3753,18 +3964,18 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		if async {
 			kind = "async-function"
 		}
-		lines = typescriptFunction(r, "", kind, false)
+		lines = p.function(r, "", kind, false)
 	case keywordConst, "let":
 		name = r.name("a constant")
 		in := r.inside(r.statement())
 		typ := ""
 		if in.accept(":") {
-			typ = typeText(in.until(true, "="))
+			typ = p.typeText(r, in.until(true, "="))
 		}
 		lines = append(lines, sdkLine{"", kindConstant, typ})
 	case keywordType:
 		name = r.name("a type")
-		lines = append(lines, sdkLine{"", kind, typeText(r.statement())})
+		lines = append(lines, sdkLine{"", kind, p.typeText(r, r.statement())})
 	default:
 		sdkFail(r.file, 0, "unknown form of a declaration: %q before %q", kind, r.peek())
 	}
@@ -3801,7 +4012,7 @@ func (r *sdkReader) typescriptValues(body []sdkToken) []sdkLine {
 	return lines
 }
 
-func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
+func (p *typescriptPackage) member(r *sdkReader, inInterface bool) []sdkLine {
 	modifiers := map[string]bool{}
 	for slices.Contains([]string{
 		keywordPublic, keywordPrivate, keywordProtected, keywordStatic, keywordAbstract, keywordAsync, keywordReadonly, "get", "set", "override", "declare",
@@ -3810,9 +4021,12 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 	}
 	prefix := typescriptPrefix(modifiers)
 	private := modifiers[keywordPrivate] || r.accept("#")
+	if private {
+		p = nil // no caller sees its types
+	}
 	var lines []sdkLine
 	if inInterface && r.peek() == "[" {
-		lines = []sdkLine{{".[]", "index", typeText(r.until(true, ";", ","))}}
+		lines = []sdkLine{{".[]", "index", p.typeText(r, r.until(true, ";", ","))}}
 		if !r.accept(";") {
 			r.expect(",", "an index")
 		}
@@ -3832,14 +4046,14 @@ func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
 		if inInterface && !optional {
 			kind = requiredPrefix + kind
 		}
-		lines = typescriptFunction(r, "."+name, prefix+kind, name == "constructor")
+		lines = p.function(r, "."+name, prefix+kind, name == "constructor")
 		if optional { // a caller has to check that the method is there
 			lines[0].detail = strings.TrimSpace("optional " + lines[0].detail)
 		}
 	default:
 		typ := ""
 		if r.accept(":") {
-			typ = typeText(r.until(true, "=", ";", ","))
+			typ = p.typeText(r, r.until(true, "=", ";", ","))
 		}
 		if optional {
 			typ = strings.TrimSpace("optional " + typ)
@@ -3870,16 +4084,16 @@ func typescriptPrefix(modifiers map[string]bool) string {
 	return prefix
 }
 
-func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []sdkLine {
+func (p *typescriptPackage) function(r *sdkReader, suffix, kind string, constructor bool) []sdkLine {
 	generics := ""
 	if r.peek() == "<" {
-		generics = "<" + typeText(r.group("a function")) + ">"
+		generics = "<" + p.typeText(r, r.group("a function")) + ">"
 	}
 	parameters := r.split(r.group("a function"), ",")
 	result := ""
 	if r.peek() == ":" {
 		tokens := r.until(true, "{", ";", ",")
-		result = typeText(tokens[1:])
+		result = p.typeText(r, tokens[1:])
 	}
 	// The last method of an interface can go without a separator.
 	if !r.accept(";") && !r.accept(",") && !r.done() {
@@ -3897,7 +4111,7 @@ func typescriptFunction(r *sdkReader, suffix, kind string, constructor bool) []s
 		undefined := param.accept("?")
 		typ := ""
 		if param.accept(":") {
-			typ = typeText(param.until(true, "="))
+			typ = p.typeText(r, param.until(true, "="))
 		}
 		value := param.accept("=")
 		optional := value || undefined || rest
