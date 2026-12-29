@@ -16,7 +16,6 @@ package storagefs
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -238,7 +237,7 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	}
 	if copied, err := fs.copyRenamed(oldKey, newKey); err != nil {
 		if copied {
-			// Both names have the object, so both have their metadata.
+			// This rename stored the new object, so both names have their metadata.
 			err = errors.Join(err, fs.putMetadataInternal(newpath, meta))
 		}
 		return err
@@ -253,11 +252,11 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	return errors.Join(deleteErr, fs.moveMetadata(oldpath, newpath, meta))
 }
 
-// copyRenamed copies the object of oldKey to newKey, and reports whether newKey
-// holds the copy. A storage can return an error for a write that it has made, for
-// example when the change was not recorded. Such a write counts as made only when
-// the storage reports another version of newKey than before, with the content of
-// oldKey. When the storage cannot tell, it does not count.
+// copyRenamed copies the object of oldKey to newKey, and reports whether this
+// call stored the copy. A storage can return an error for a write that it has
+// made, for example when the change was not recorded. Such a write counts as made
+// only when storedAs finds it. The content of newKey and a new version of it say
+// nothing about that: another writer can have stored the same bytes.
 func (fs *StorageFS) copyRenamed(oldKey, newKey string) (bool, error) {
 	data, err := fs.storage.Get(oldKey)
 	if err != nil {
@@ -265,77 +264,34 @@ func (fs *StorageFS) copyRenamed(oldKey, newKey string) (bool, error) {
 	}
 	defer func() { _ = data.Close() }()
 
-	before, beforeErr := fs.versionOf(newKey)
-	putErr := fs.storage.Put(newKey, data)
+	written := &common.Metadata{}
+	putErr := fs.storage.PutWithMetadata(context.Background(), newKey, data, written)
 	if putErr == nil {
 		return true, nil
 	}
-	if beforeErr != nil {
-		return false, errors.Join(putErr, beforeErr)
-	}
-	after, err := fs.versionOf(newKey)
-	if err != nil || !after.replaces(before) {
-		return false, errors.Join(putErr, err)
-	}
-	same, err := fs.sameContent(oldKey, newKey)
-	return same, errors.Join(putErr, err)
+	stored, err := fs.storedAs(newKey, written)
+	return stored, errors.Join(putErr, err)
 }
 
-// objectVersion is what a storage reports about the object of a key.
-type objectVersion struct {
-	exists       bool
-	etag         string
-	size         int64
-	lastModified time.Time
-}
-
-// versionOf returns the version of the object that key has now.
-func (fs *StorageFS) versionOf(key string) (objectVersion, error) {
-	exists, err := fs.storage.Exists(context.Background(), key)
-	if err != nil || !exists {
-		return objectVersion{}, err
+// storedAs reports whether the object of key is the one that a put stored.
+// written is the metadata that was handed to that put. A storage that sets the
+// time of a write itself puts it in there before it stores the object, and
+// returns the same time with the object, so the time names that one write. A
+// storage that leaves written without a time cannot tell its writes apart, and
+// then the answer is no.
+func (fs *StorageFS) storedAs(key string, written *common.Metadata) (bool, error) {
+	if written.LastModified.IsZero() {
+		return false, nil
 	}
-	metadata, err := fs.storage.GetMetadata(context.Background(), key)
-	if err != nil {
-		return objectVersion{}, err
+	stored, err := fs.storage.GetMetadata(context.Background(), key)
+	if errors.Is(err, common.ErrKeyNotFound) || errors.Is(err, common.ErrMetadataNotFound) {
+		return false, nil
 	}
-	version := objectVersion{exists: true}
-	if metadata != nil {
-		version.etag, version.size, version.lastModified = metadata.ETag, metadata.Size, metadata.LastModified
-	}
-	return version, nil
-}
-
-// replaces reports whether v is an object that was written after before was read.
-func (v objectVersion) replaces(before objectVersion) bool {
-	if !v.exists || !before.exists {
-		return v.exists
-	}
-	return v.etag != before.etag || v.size != before.size || !v.lastModified.Equal(before.lastModified)
-}
-
-// sameContent reports whether two keys have the same content.
-func (fs *StorageFS) sameContent(key, other string) (bool, error) {
-	want, err := fs.contentHash(key)
-	if err != nil {
+	if err != nil || stored == nil {
 		return false, err
 	}
-	got, err := fs.contentHash(other)
-	return err == nil && got == want, err
-}
-
-// contentHash returns the SHA-256 of the content of key.
-func (fs *StorageFS) contentHash(key string) ([sha256.Size]byte, error) {
-	data, err := fs.storage.Get(key)
-	if err != nil {
-		return [sha256.Size]byte{}, err
-	}
-	defer func() { _ = data.Close() }()
-	digest := sha256.New()
-	if _, err := io.Copy(digest, data); err != nil {
-		return [sha256.Size]byte{}, err
-	}
-	return [sha256.Size]byte(digest.Sum(nil)), nil
+	return stored.LastModified.Equal(written.LastModified) &&
+		stored.ETag == written.ETag && stored.Size == written.Size, nil
 }
 
 // deleteRenamed deletes oldKey after its content was copied to its new name,
