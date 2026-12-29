@@ -25,6 +25,14 @@ cd api/sdks/rust
 cargo build
 ```
 
+With a compiler older than the newest releases of the dependencies need, first let Cargo choose releases that fit `rust-version`:
+
+```bash
+CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update
+```
+
+`make test` builds the library this way with Rust 1.85, the lowest version, before it runs the unit tests. `LOWEST_RUST` in the `Dockerfile` names that version, and the build fails when `Cargo.toml` names another one.
+
 ## Run an example
 
 Start a server from the repository root, with REST on 8080 and gRPC on 50051:

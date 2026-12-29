@@ -249,11 +249,15 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	if err := fs.storage.Delete(oldKey); err != nil {
 		return fmt.Errorf("the old name may still hold the object, the new name may hold it without its metadata, and the metadata of the old name stays: %w", err)
 	}
-	stored, err := fs.putMovedMetadata(newpath, meta)
-	if !stored {
-		return err
+
+	// The same holds for the metadata: a storage can return an error for a write
+	// that it has made. A lookup that finds the record under the new name says
+	// nothing about the old name, which another writer can have created again since
+	// the delete. So the metadata of the old name stays.
+	if err := fs.putMetadataInternal(newpath, meta); err != nil {
+		return fmt.Errorf("the new name holds the object and may hold its metadata, and the metadata of the old name stays: %w", err)
 	}
-	return errors.Join(err, fs.deleteMetadata(oldpath))
+	return fs.deleteMetadata(oldpath)
 }
 
 // copyRenamed copies the object of oldKey to newKey. A storage can return an
@@ -272,23 +276,6 @@ func (fs *StorageFS) copyRenamed(oldKey, newKey string) error {
 		return fmt.Errorf("the new name may hold the copy: %w", err)
 	}
 	return nil
-}
-
-// putMovedMetadata writes meta under newpath and reports whether it is there. A
-// storage can return an error for a write that it has made.
-func (fs *StorageFS) putMovedMetadata(newpath string, meta fileMetadata) (bool, error) {
-	putErr := fs.putMetadataInternal(newpath, meta)
-	if putErr == nil {
-		return true, nil
-	}
-	stored, err := fs.getMetadataInternal(newpath)
-	return err == nil && stored.equal(meta), putErr
-}
-
-// equal reports whether m and other describe the same file.
-func (m fileMetadata) equal(other fileMetadata) bool {
-	return m.Name == other.Name && m.Size == other.Size && m.Mode == other.Mode &&
-		m.ModTime.Equal(other.ModTime) && m.IsDir == other.IsDir
 }
 
 // Stat returns a FileInfo describing the named file.

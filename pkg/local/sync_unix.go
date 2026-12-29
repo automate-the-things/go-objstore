@@ -17,28 +17,9 @@ package local
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"syscall"
 )
-
-// syncDir flushes a directory, so that a rename in it is durable.
-func syncDir(root *os.Root, dir string) error {
-	d, err := root.Open(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		// A concurrent delete removed the renamed file and pruned the now
-		// empty directory; there is nothing left to make durable.
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := d.Sync(); err != nil {
-		_ = d.Close()
-		return err
-	}
-	return d.Close()
-}
 
 // isDiskFull reports whether the error says that the disk, or the share of it that the
 // user can have, has no room for a new file.
