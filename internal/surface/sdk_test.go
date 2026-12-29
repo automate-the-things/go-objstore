@@ -1417,6 +1417,40 @@ func TestTypeScriptOptionalMethods(t *testing.T) {
 	}
 }
 
+// TestTypeScriptEnumNumbers changes the number of an enum member that the
+// source does not write out.
+func TestTypeScriptEnumNumbers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, old, current, refused string }{
+		{"member before the others", "X, Y", "W, X, Y", "E.X value = 0"},
+		{"another order", "X, Y", "Y, X", "E.X value = 0"},
+		{"first number", "X = 1, Y", "X = 2, Y", "E.Y value = 2"},
+		{"member after the others", "X, Y", "X, Y, Z", ""},
+		{"number written out", "X, Y = 0x5, Z", "X = 0, Y = 5, Z = 6,", ""},
+		{"number after a text", "X = 'x', Y = -1, Z", "Z = 0, Y = -1, X = 'x'", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := func(members string) []string {
+				lines, err := typescriptLines("export enum E { "+members+" }\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			diff := CompareLines(read(tc.old), read(tc.current))
+			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
+				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
+			}
+		})
+	}
+	for _, members := range []string{"X = 'x', Y", "X = 1 << 2", "X = 'a'.length", "X = 'a' + 'b'", "X = Z", "X = `a`", "X ="} {
+		if lines, err := typescriptLines("export enum E { "+members+" }\n", nil); err == nil {
+			t.Errorf("%q must be refused, got %q", members, lines)
+		}
+	}
+}
+
 func TestTypeScriptParameterProperties(t *testing.T) {
 	for _, tc := range []struct{ name, old, current, refused string }{
 		{"readonly", "public a: string", "public readonly a: string", "A.a field string"},
