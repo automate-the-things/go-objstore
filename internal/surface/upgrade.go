@@ -81,6 +81,7 @@ var commitLine = regexp.MustCompile(`^[0-9a-f]{40}\n$`)
 
 // These refuse the .commit file of a data directory.
 var (
+	errRecordAlone  = errors.New("has no data directory")
 	errRecordForm   = errors.New("does not hold the tag and the commit of the release")
 	errRecordCommit = errors.New("names another commit than the release tag")
 )
@@ -171,9 +172,33 @@ func checkRecords(root string) error {
 	for _, e := range entries {
 		if e.IsDir() {
 			errs = append(errs, checkRecord(root, e.Name()))
+		} else if release, ok := strings.CutSuffix(e.Name(), ".commit"); ok {
+			errs = append(errs, checkRecordedData(root, release))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkRecordedData reports the .commit file of a release without its data.
+// Under the freeze nothing can be added to a release that the main branch has,
+// and `make upgrade-data` does not write over the file.
+func checkRecordedData(root, release string) error {
+	dir := path.Join(UpgradeDir, release)
+	info, err := os.Lstat(filepath.Join(root, dir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("find the data of %s.commit: %w", dir, err)
+	}
+	if err == nil && info.IsDir() {
+		// git does not keep an empty directory.
+		files, err := os.ReadDir(filepath.Join(root, dir))
+		if err != nil {
+			return fmt.Errorf("find the data of %s.commit: %w", dir, err)
+		}
+		if len(files) > 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s.commit %w: remove it, run `make upgrade-data FROM=v%s` and commit both", dir, errRecordAlone, release)
 }
 
 // checkRecord refuses a .commit file that does not hold the tag of release and
