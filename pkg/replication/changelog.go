@@ -42,7 +42,13 @@ var errChangeLogDamaged = errors.New("change log is damaged")
 // errChangeEventIncomplete refuses an event that the log could not read back.
 var errChangeEventIncomplete = errors.New("change event has no key or no operation")
 
-// errChangeEventTooLong refuses an event for the same reason.
+// errOperationUnsupported refuses an event that no sync can apply.
+var errOperationUnsupported = errors.New("change event has an operation other than put and delete")
+
+// errLineUnreadable is the error of parseLine for a line that is not a whole event.
+var errLineUnreadable = errors.New("line cannot be read")
+
+// errChangeEventTooLong refuses an event for the same reason as errChangeEventIncomplete.
 var errChangeEventTooLong = errors.New("change event is too long")
 
 // errPolicyIDInvalid refuses a policy whose marks the log could not read back.
@@ -356,14 +362,17 @@ func (cl *JSONLChangeLog) refreshFile() error {
 }
 
 // RecordChange records a new change event to the log and syncs it to disk.
-// An event without a key or an operation is an error, and so is one that takes
-// more than 4 MiB in the log. A log that has reached its maximum size first moves to
+// An event without a key or with an operation other than "put" and "delete" is an
+// error, and so is one that takes more than 4 MiB in the log. A log that has reached its maximum size first moves to
 // a segment, unless SetPolicies has named a policy. The new event is pending, so nothing
 // moves to a backup here but when the event is marked as processed. Safe for
 // concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	if event.Key == "" || event.Operation == "" {
 		return errChangeEventIncomplete
+	}
+	if !supportedOperation(event.Operation) {
+		return errOperationUnsupported
 	}
 
 	cl.mutex.Lock()
@@ -437,7 +446,8 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 // can lack its newline. A whole event gets the newline. A fragment would turn
 // into a damaged line that stops the replication, so it moves to the file
 // <log>.partial, where it can still be looked at. So does a last line that is
-// longer than any event.
+// longer than any event. An event with an operation that is not supported is whole, so it
+// stays, and the next sync names its line.
 func (cl *JSONLChangeLog) endLastLine() error {
 	info, err := cl.file.Stat()
 	if err != nil {
@@ -465,7 +475,7 @@ func (cl *JSONLChangeLog) endLastLine() error {
 		if _, err := cl.file.ReadAt(line, start); err != nil {
 			return fmt.Errorf("failed to read the last line: %w", err)
 		}
-		if _, ok := parseLine(line); ok {
+		if _, err := parseLine(line); !errors.Is(err, errLineUnreadable) {
 			if _, err := cl.file.Write([]byte{'\n'}); err != nil {
 				return fmt.Errorf("failed to end the last line: %w", err)
 			}
@@ -677,11 +687,13 @@ func scanFile(file *os.File, path string, use func(event loggedEvent)) (fragment
 			return nil, nil
 		}
 
-		event, ok := parseLine(line)
+		event, err := parseLine(line)
 		switch {
-		case ok:
+		case err == nil:
 			event.line = bytes.TrimSuffix(line, []byte{'\n'})
 			use(event)
+		case errors.Is(err, errOperationUnsupported):
+			return nil, fmt.Errorf("%w: %s: line %d has an operation other than put and delete", errChangeLogDamaged, path, number)
 		case atEnd:
 			return line, nil
 		default:
@@ -716,20 +728,30 @@ func readLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
 // UTF-8, and encoding/json would replace a damaged byte in a key without an
 // error, so a line that is not valid UTF-8 is refused. So is a line without one
 // of the fields that every event has, such as null or {}. Other fields may be
-// missing, and unknown ones, from a later version, are allowed.
-func parseLine(line []byte) (event loggedEvent, ok bool) {
+// missing, and unknown ones, from a later version, are allowed. The error is
+// errOperationUnsupported for a whole event that no sync can apply, and
+// errLineUnreadable for any other line that is refused.
+func parseLine(line []byte) (event loggedEvent, err error) {
 	var written struct {
 		ID        json.RawMessage `json:"id"`
 		Processed json.RawMessage `json:"processed"`
 	}
 	if !utf8.Valid(line) || json.Unmarshal(line, &event.ChangeEvent) != nil || json.Unmarshal(line, &written) != nil {
-		return loggedEvent{}, false
+		return loggedEvent{}, errLineUnreadable
 	}
 	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil {
-		return loggedEvent{}, false
+		return loggedEvent{}, errLineUnreadable
+	}
+	if !supportedOperation(event.Operation) {
+		return loggedEvent{}, errOperationUnsupported
 	}
 	event.id = string(written.ID)
-	return event, true
+	return event, nil
+}
+
+// supportedOperation tells whether a sync can apply the operation.
+func supportedOperation(operation string) bool {
+	return operation == operationPut || operation == operationDelete
 }
 
 // processedEvents collects which policies have processed every event of a file.
@@ -962,21 +984,35 @@ func sameChange(a, b ChangeEvent) bool {
 // markEvents rewrites the log with the events of the key marked as processed by
 // the policy (must be called with the log locked). It marks them up to the event
 // last, or all of them when last is nil. Then it rotates the log when that is due.
-// Each new file is written line by line beside the old one. They replace the old ones
-// only when all of them were written and last was found in its line. After any error
-// before that the log is as it was. The oldest file is replaced first, and its new
-// name is on disk before the next one is replaced. So an error or a power loss in
-// between leaves only later events pending, which the policy then processes again.
 func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) error {
 	if err := checkPolicyID(policyID); err != nil {
 		return err
 	}
 	policies, policiesErr := cl.readPolicies()
-	segments, err := cl.segments()
+	rewrites, err := cl.replaceMarked(logRewrite{key: key, policyIDs: []string{policyID}, last: last, policies: policies})
 	if err != nil {
 		return err
 	}
-	rewrites, err := cl.rewriteFiles(segments, logRewrite{key: key, policyID: policyID, last: last, policies: policies})
+	if err := cl.rotateMarked(rewrites, policies, policyID, policiesErr); err != nil {
+		// The events are marked. An error would say that they are not.
+		slog.Warn("The change log is not rotated", "error", err)
+	}
+	return nil
+}
+
+// replaceMarked replaces the files of the log that have an event to mark (must be called
+// with the log locked) and returns what it has written, the oldest file first.
+// Each new file is written line by line beside the old one. They replace the old ones
+// only when all of them were written and last was found in its line. After any error
+// before that the log is as it was. The oldest file is replaced first, and its new
+// name is on disk before the next one is replaced. So an error or a power loss in
+// between leaves only later events pending, which the policy then processes again.
+func (cl *JSONLChangeLog) replaceMarked(mark logRewrite) ([]*logRewrite, error) {
+	segments, err := cl.segments()
+	if err != nil {
+		return nil, err
+	}
+	rewrites, err := cl.rewriteFiles(segments, mark)
 	defer func() {
 		for _, rewrite := range rewrites {
 			if rewrite.tmpName != "" {
@@ -985,13 +1021,13 @@ func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) e
 		}
 	}()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(segments) > 0 {
 		// An earlier call, also one of another process, can have marked a segment and
 		// then failed to sync its name. That mark has to be durable before a newer one.
 		if err := cl.syncLogDir(); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	for _, rewrite := range rewrites {
@@ -1003,19 +1039,15 @@ func (cl *JSONLChangeLog) markEvents(key, policyID string, last *pendingEvent) e
 			err = cl.replaceSegment(rewrite.segment, tmpName, rewrite.done)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	if err := cl.rotateMarked(rewrites, policies, policyID, policiesErr); err != nil {
-		// The events are marked. An error would say that they are not.
-		slog.Warn("The change log is not rotated", "error", err)
-	}
-	return nil
+	return rewrites, nil
 }
 
-// rewriteFiles writes the new files for markEvents and returns them, the oldest
+// rewriteFiles writes the new files for replaceMarked and returns them, the oldest
 // first, also when there is an error. It leaves out a segment without an event to
-// mark. The active log is always written when all events of the key are to be marked.
+// mark. The active log is always written when no last event is given.
 func (cl *JSONLChangeLog) rewriteFiles(segments []int, mark logRewrite) ([]*logRewrite, error) {
 	newest, err := cl.rewriteNewest(segments, mark)
 	if err != nil {
@@ -1028,12 +1060,14 @@ func (cl *JSONLChangeLog) rewriteFiles(segments []int, mark logRewrite) ([]*logR
 		if newest.segment != 0 && segment >= newest.segment {
 			break
 		}
-		if done, ok := cl.knownSegment(segment); ok && done.by(mark.policyID) {
+		if done, ok := cl.knownSegment(segment); ok && done.by(mark.policyIDs...) {
 			continue
 		}
 		found := false
 		err := cl.scanSegment(segment, func(event loggedEvent) {
-			found = found || event.Key == mark.key && !event.Processed[mark.policyID]
+			found = found || mark.covers(event.Key) && slices.ContainsFunc(mark.policyIDs, func(policyID string) bool {
+				return !event.Processed[policyID]
+			})
 		})
 		if err != nil {
 			return append(rewrites, newest), err
@@ -1100,22 +1134,29 @@ func (cl *JSONLChangeLog) writeMarked(segment int, mark logRewrite) (*logRewrite
 	return rewrite, nil
 }
 
-// logRewrite writes the lines of a file of the log to out, with the events that markEvents
+// logRewrite writes the lines of a file of the log to out, with the events that replaceMarked
 // has to mark changed. It keeps no event, so its memory does not grow with the log.
 // A failed write needs no check here: out keeps the error and returns it from Flush.
 type logRewrite struct {
-	key, policyID string
-	last          *pendingEvent
-	policies      []string // from readPolicies, nil without a list
-	segment       int      // 0 for the active log
-	tmpName       string   // from createTemp
-	out           *bufio.Writer
+	key       string
+	all       bool     // every key, not only key
+	policyIDs []string // the policies that get the marks
+	last      *pendingEvent
+	policies  []string // those that need the log, nil without a list
+	segment   int      // 0 for the active log
+	tmpName   string   // from createTemp
+	out       *bufio.Writer
 
 	lines int
 	size  int64
 	cut   bool // the last line is cut off
 	done  processedEvents
 	err   error
+}
+
+// covers tells whether the events of the key are to be marked.
+func (r *logRewrite) covers(key string) bool {
+	return r.all || key == r.key
 }
 
 // add takes the next event of the log. After an error it writes nothing more.
@@ -1130,16 +1171,18 @@ func (r *logRewrite) add(event loggedEvent) {
 	}
 
 	line := event.line
-	if event.Key == r.key && (r.last == nil || r.lines <= r.last.line) {
+	if r.covers(event.Key) && (r.last == nil || r.lines <= r.last.line) {
 		if event.Processed == nil {
 			event.Processed = make(map[string]bool)
 		}
-		event.Processed[r.policyID] = true
+		for _, policyID := range r.policyIDs {
+			event.Processed[policyID] = true
+		}
 		marked, err := setProcessed(line, event.Processed)
 		if err == nil && len(marked) > maxLineSize && r.policies != nil {
 			// The marks of policies that no longer need the log take the space.
 			maps.DeleteFunc(event.Processed, func(policyID string, _ bool) bool {
-				return policyID != r.policyID && !slices.Contains(r.policies, policyID)
+				return !slices.Contains(r.policyIDs, policyID) && !slices.Contains(r.policies, policyID)
 			})
 			marked, err = setProcessed(line, event.Processed)
 		}
@@ -1177,7 +1220,8 @@ func (r *logRewrite) finish(fragment []byte) error {
 // of it (must be called with the log locked). Without a list of policies nobody knows
 // who needs the events: a log from an earlier version has no list, and its events name
 // only the policies that have processed one of them. An empty list says that the next
-// policy is not known yet, and that one needs every event. So in both cases a full log
+// policy is not known yet, and a sync that reads the log before it is added needs every
+// event. So in both cases a full log
 // moves to a segment, and no segment moves to a backup. With a policy in the list, a
 // file moves to a backup when each policy of the list and policyID, which has marked the
 // events, have processed every event in it and in the older files. The error policiesErr
@@ -1325,8 +1369,14 @@ func (cl *JSONLChangeLog) retireSegment(segment int) error {
 // other processes and those that did not run yet, before the first sync and after
 // each change of the policies. A policy that is left out holds up the rotation no
 // longer; end its syncs first, because Syncer.SyncIncremental adds its policy to
-// the names. Name a new policy before its first full sync: an event recorded during
-// that sync then stays in the log.
+// the names.
+// A policy that the list does not have yet begins after the events that the log has
+// now. They are marked as processed by it, so it applies no delete from before its
+// time, and a full sync after the call brings the objects. An event that is recorded
+// after the call reaches it. So does a policy that a sync adds begin. A policy that the
+// list has already keeps its pending events. So do all policies of a call that finds no list, or a
+// damaged one, because it does not say which of them are new. In that case name the
+// policies that use the log already, or none, and add the new one with a second call.
 // Policies whose ids do not fit together into the 4 MiB that an event has for them
 // are an error. After an error the call has to be repeated. Safe for concurrent use.
 func (cl *JSONLChangeLog) SetPolicies(policyIDs []string) error {
@@ -1345,6 +1395,36 @@ func (cl *JSONLChangeLog) SetPolicies(policyIDs []string) error {
 		return err
 	}
 	defer unlock()
+	named, err := cl.readPolicies()
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errPoliciesDamaged) {
+		// Nobody knows which policies are new. One that is not would lose its
+		// pending events.
+		return cl.namePolicies(policies, nil)
+	}
+	if err != nil {
+		return err
+	}
+	added := slices.DeleteFunc(slices.Clone(policies), func(policyID string) bool {
+		return slices.Contains(named, policyID)
+	})
+	return cl.namePolicies(policies, added)
+}
+
+// namePolicies replaces the list of policies and moves the segments to backups that
+// they have processed (must be called with the log locked). The events that the log
+// has now were recorded before the added policies began: a delete among them can be of
+// an object that such a policy has never replicated. So they are marked as processed
+// by the added policies, which a sync of any version understands. The marks come first.
+// When the list cannot be stored after that, the policies are still new to the next call.
+func (cl *JSONLChangeLog) namePolicies(policies, added []string) error {
+	if err := checkPolicies(policies); err != nil {
+		return err
+	}
+	if len(added) > 0 {
+		if _, err := cl.replaceMarked(logRewrite{all: true, policyIDs: added, policies: policies}); err != nil {
+			return fmt.Errorf("failed to begin a new policy after the events of the change log: %w", err)
+		}
+	}
 	if err := cl.storePolicies(policies); err != nil {
 		return err
 	}
@@ -1379,7 +1459,7 @@ func (cl *JSONLChangeLog) readPolicies() ([]string, error) {
 	// a damaged byte in an id, all without an error.
 	var ids []*string
 	if err := json.Unmarshal(data, &ids); err != nil {
-		return nil, fmt.Errorf("failed to read the policies of the change log: %s: %w", cl.policiesPath(), err)
+		return nil, fmt.Errorf("%w: %s: %w", errPoliciesDamaged, cl.policiesPath(), err)
 	}
 	if ids == nil || slices.Contains(ids, nil) || !utf8.Valid(data) {
 		return nil, fmt.Errorf("%w: %s", errPoliciesDamaged, cl.policiesPath())
@@ -1419,7 +1499,8 @@ func checkPolicies(policies []string) error {
 }
 
 // enrollPolicy adds a policy that starts a sync to the list of policies (must be
-// called with the log locked). It does not begin a list: with this policy alone the
+// called with the log locked). The policy begins after the events that the log has now,
+// as with SetPolicies. It does not begin a list: with this policy alone the
 // list would lack the others, and the rotation would not wait for them. After an
 // error the policy is not registered, also when its id is already in the file.
 // In each case the directory is synced: an acknowledgement that failed to do so has
@@ -1441,7 +1522,9 @@ func (cl *JSONLChangeLog) enrollPolicy(policyID string) error {
 		}
 		return cl.syncPolicies()
 	}
-	return cl.storePolicies(append(policies, policyID))
+	slog.Warn("A sync has added its policy to the change log. The policy begins after the changes that the log has now, "+
+		"so it needs a full sync", "file", cl.filePath, "policy", policyID)
+	return cl.namePolicies(append(policies, policyID), []string{policyID})
 }
 
 // storePolicies replaces the list of policies (must be called with the log locked).

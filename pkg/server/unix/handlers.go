@@ -513,15 +513,23 @@ func (h *Handler) handleGetPolicies(ctx context.Context, req *Request) *Response
 // answer to apply_policies has only counts, so the log is the one place that
 // names the object. A delete can have removed it and still return an error. An
 // object that is gone already is no failure: an earlier policy or another caller
-// removed it.
-func (h *Handler) logActionError(ctx context.Context, action, key string, err error) {
-	if errors.Is(err, common.ErrKeyNotFound) {
-		return
+// removed it. The result reports whether the action failed.
+func (h *Handler) logActionError(ctx context.Context, action, key string, err error) bool {
+	if errors.Is(err, common.ErrKeyNotFound) && (action != "archive" || h.sourceGone(ctx, key)) {
+		return false
 	}
 	h.logger.Error(ctx, "Failed to "+action+" object during policy application",
 		adapters.Field{Key: "key", Value: key},
 		adapters.Field{Key: fieldError, Value: err.Error()},
 	)
+	return true
+}
+
+// sourceGone reports whether an object no longer exists. An archive also returns the
+// errors of its destination, so an error that wraps ErrKeyNotFound does not prove it.
+func (h *Handler) sourceGone(ctx context.Context, key string) bool {
+	exists, err := objstore.Exists(ctx, h.keyRef(key))
+	return err == nil && !exists
 }
 
 // handleApplyPolicies handles the apply_policies method
@@ -533,14 +541,12 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 	}
 
 	if len(policies) == 0 {
-		return h.successResponse(req.ID, &ApplyPoliciesResult{
-			PoliciesCount:    0,
-			ObjectsProcessed: 0,
-		})
+		return h.successResponse(req.ID, &applyPoliciesAnswer{Success: true})
 	}
 
 	// Apply policies by listing objects and checking retention
 	objectsProcessed := 0
+	failed := 0
 	opts := &common.ListOptions{
 		Prefix: "",
 	}
@@ -572,14 +578,18 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
-					h.logActionError(ctx, policy.Action, obj.Key, err)
+					if h.logActionError(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
 					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
-						h.logActionError(ctx, policy.Action, obj.Key, err)
+						if h.logActionError(ctx, policy.Action, obj.Key, err) {
+							failed++
+						}
 						continue
 					}
 					objectsProcessed++
@@ -588,9 +598,13 @@ func (h *Handler) handleApplyPolicies(ctx context.Context, req *Request) *Respon
 		}
 	}
 
-	return h.successResponse(req.ID, &ApplyPoliciesResult{
-		PoliciesCount:    len(policies),
-		ObjectsProcessed: objectsProcessed,
+	return h.successResponse(req.ID, &applyPoliciesAnswer{
+		ApplyPoliciesResult: ApplyPoliciesResult{
+			PoliciesCount:    len(policies),
+			ObjectsProcessed: objectsProcessed,
+		},
+		Success:       failed == 0,
+		FailedActions: failed,
 	})
 }
 
@@ -720,7 +734,13 @@ func (h *Handler) handleGetReplicationPolicies(ctx context.Context, req *Request
 func (h *Handler) handleTriggerReplication(ctx context.Context, req *Request) *Response {
 	var params ReplicationPolicyIDParams
 	if req.Params != nil {
-		if err := json.Unmarshal(req.Params, &params); err != nil {
+		// Go reads null as the zero value, and a request without a policy means
+		// all policies, so null is refused here.
+		var fields struct {
+			ID json.RawMessage `json:"id"`
+		}
+		if json.Unmarshal(req.Params, &params) != nil || json.Unmarshal(req.Params, &fields) != nil ||
+			string(req.Params) == "null" || string(fields.ID) == "null" {
 			return h.errorResponse(req.ID, ErrCodeInvalidParams, "invalid parameters")
 		}
 	}

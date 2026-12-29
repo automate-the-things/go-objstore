@@ -16,6 +16,7 @@ package storagefs
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -230,44 +231,19 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	// Update the name in metadata
 	meta.Name = path.Base(newpath)
 
-	// Whether the old name still has an object, and the error of its delete.
-	var oldStays bool
-	var deleteErr error
+	oldKey, newKey := oldpath, newpath
 	if isDir {
 		// For directories, move the marker
-		oldMarker := path.Join(oldpath, dirMarker)
-		newMarker := path.Join(newpath, dirMarker)
-
-		// Read old marker
-		data, err := fs.storage.Get(oldMarker)
-		if err != nil {
-			return err
-		}
-		_ = data.Close() // #nosec G104 -- Closing read-only resource, error not actionable
-
-		// Write new marker
-		if err := fs.storage.Put(newMarker, bytes.NewReader([]byte{})); err != nil {
-			return err
-		}
-
-		// Delete old marker
-		oldStays, deleteErr = fs.deleteRenamed(oldMarker)
-	} else {
-		// For files, move the data
-		data, err := fs.storage.Get(oldpath)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = data.Close() }()
-
-		// Write to new location
-		if err := fs.storage.Put(newpath, data); err != nil {
-			return err
-		}
-
-		// Delete old location
-		oldStays, deleteErr = fs.deleteRenamed(oldpath)
+		oldKey, newKey = path.Join(oldpath, dirMarker), path.Join(newpath, dirMarker)
 	}
+	if copied, err := fs.copyRenamed(oldKey, newKey); err != nil {
+		if copied {
+			// Both names have the object, so both have their metadata.
+			err = errors.Join(err, fs.putMetadataInternal(newpath, meta))
+		}
+		return err
+	}
+	oldStays, deleteErr := fs.deleteRenamed(oldKey)
 
 	// The new object stays whatever the delete reported, so it gets its
 	// metadata. The old metadata goes only with the old object.
@@ -275,6 +251,91 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 		return errors.Join(deleteErr, fs.putMetadataInternal(newpath, meta))
 	}
 	return errors.Join(deleteErr, fs.moveMetadata(oldpath, newpath, meta))
+}
+
+// copyRenamed copies the object of oldKey to newKey, and reports whether newKey
+// holds the copy. A storage can return an error for a write that it has made, for
+// example when the change was not recorded. Such a write counts as made only when
+// the storage reports another version of newKey than before, with the content of
+// oldKey. When the storage cannot tell, it does not count.
+func (fs *StorageFS) copyRenamed(oldKey, newKey string) (bool, error) {
+	data, err := fs.storage.Get(oldKey)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = data.Close() }()
+
+	before, beforeErr := fs.versionOf(newKey)
+	putErr := fs.storage.Put(newKey, data)
+	if putErr == nil {
+		return true, nil
+	}
+	if beforeErr != nil {
+		return false, errors.Join(putErr, beforeErr)
+	}
+	after, err := fs.versionOf(newKey)
+	if err != nil || !after.replaces(before) {
+		return false, errors.Join(putErr, err)
+	}
+	same, err := fs.sameContent(oldKey, newKey)
+	return same, errors.Join(putErr, err)
+}
+
+// objectVersion is what a storage reports about the object of a key.
+type objectVersion struct {
+	exists       bool
+	etag         string
+	size         int64
+	lastModified time.Time
+}
+
+// versionOf returns the version of the object that key has now.
+func (fs *StorageFS) versionOf(key string) (objectVersion, error) {
+	exists, err := fs.storage.Exists(context.Background(), key)
+	if err != nil || !exists {
+		return objectVersion{}, err
+	}
+	metadata, err := fs.storage.GetMetadata(context.Background(), key)
+	if err != nil {
+		return objectVersion{}, err
+	}
+	version := objectVersion{exists: true}
+	if metadata != nil {
+		version.etag, version.size, version.lastModified = metadata.ETag, metadata.Size, metadata.LastModified
+	}
+	return version, nil
+}
+
+// replaces reports whether v is an object that was written after before was read.
+func (v objectVersion) replaces(before objectVersion) bool {
+	if !v.exists || !before.exists {
+		return v.exists
+	}
+	return v.etag != before.etag || v.size != before.size || !v.lastModified.Equal(before.lastModified)
+}
+
+// sameContent reports whether two keys have the same content.
+func (fs *StorageFS) sameContent(key, other string) (bool, error) {
+	want, err := fs.contentHash(key)
+	if err != nil {
+		return false, err
+	}
+	got, err := fs.contentHash(other)
+	return err == nil && got == want, err
+}
+
+// contentHash returns the SHA-256 of the content of key.
+func (fs *StorageFS) contentHash(key string) ([sha256.Size]byte, error) {
+	data, err := fs.storage.Get(key)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	defer func() { _ = data.Close() }()
+	digest := sha256.New()
+	if _, err := io.Copy(digest, data); err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return [sha256.Size]byte(digest.Sum(nil)), nil
 }
 
 // deleteRenamed deletes oldKey after its content was copied to its new name,

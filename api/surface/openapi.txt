@@ -378,9 +378,11 @@
 /policies/apply.post.responses.200.application/json media
 /policies/apply.post.responses.200.application/json.schema ref ApplyPoliciesResponse
 /policies/apply.post.responses.200.application/json.schema schema object
+/policies/apply.post.responses.200.application/json.schema.failed_actions property integer
 /policies/apply.post.responses.200.application/json.schema.message property string
 /policies/apply.post.responses.200.application/json.schema.objects_processed property integer
 /policies/apply.post.responses.200.application/json.schema.policies_count property integer
+/policies/apply.post.responses.200.application/json.schema.success property boolean
 /policies/apply.post.responses.500 response
 /policies/apply.post.responses.500.application/json media
 /policies/apply.post.responses.500.application/json.schema ref ErrorResponse
@@ -483,7 +485,7 @@
 /replication/policies.post.request.application/json media
 /replication/policies.post.request.application/json.schema ref ReplicationPolicyRequest
 /replication/policies.post.request.application/json.schema schema object
-/replication/policies.post.request.application/json.schema.check_interval_seconds required-property integer:int64 minimum=1
+/replication/policies.post.request.application/json.schema.check_interval_seconds required-property integer:int64 maximum=9223372036 minimum=1
 /replication/policies.post.request.application/json.schema.destination_backend required-property string
 /replication/policies.post.request.application/json.schema.destination_settings property object additionalProperties=schema
 /replication/policies.post.request.application/json.schema.destination_settings.{} values string

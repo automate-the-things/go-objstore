@@ -151,9 +151,11 @@ apply-policies.request.method fixed string "POST"
 apply-policies.request.path fixed string "/policies/apply"
 apply-policies.response object
 apply-policies.response.body object
+apply-policies.response.body.failed_actions number 0
 apply-policies.response.body.message string of any value
 apply-policies.response.body.objects_processed number 1
 apply-policies.response.body.policies_count number 1
+apply-policies.response.body.success boolean true
 apply-policies.response.header object
 apply-policies.response.header.Access-Control-Allow-Headers list
 apply-policies.response.header.Access-Control-Allow-Headers.[] string "Authorization"
