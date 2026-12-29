@@ -19,12 +19,14 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -79,11 +81,44 @@ func requireLogged(t *testing.T, logged string) {
 
 // A delete that was made and not recorded is reported, and the pass goes on.
 func TestLifecyclePassReportsDeleteError(t *testing.T) {
-	store, logged := expiredPass(t, common.LifecyclePolicy{Action: actionDelete}, errBroken)
-	requireLogged(t, logged)
-	keys, err := store.List("logs/")
-	require.NoError(t, err)
-	assert.Empty(t, keys)
+	for name, refusal := range map[string]error{
+		"other error": errBroken,
+		// The change log of an application can answer with any error.
+		"key not found": fmt.Errorf("%w: %w", common.ErrKeyNotFound, errBroken),
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, logged := expiredPass(t, common.LifecyclePolicy{Action: actionDelete}, refusal)
+			requireLogged(t, logged)
+			keys, err := store.List("logs/")
+			require.NoError(t, err)
+			assert.Empty(t, keys)
+		})
+	}
+}
+
+// A delete that was made is a failed action when the change log refuses it,
+// with and without an error of the flush, and a missing object is none.
+func TestDeleteWithoutRecordIsFailedAction(t *testing.T) {
+	for name, flushErr := range map[string]error{"record": nil, "record and flush": errBroken} {
+		t.Run(name, func(t *testing.T) {
+			store, changes := newRecordedStore(t)
+			require.NoError(t, store.Put("logs/a", strings.NewReader(oldContent)))
+			changes.err = fmt.Errorf("change log: %w", common.ErrKeyNotFound)
+			if flushErr != nil {
+				setFlushObject(t, func(*os.Root, string) error { return flushErr })
+			}
+
+			err := store.Delete("logs/a")
+			require.ErrorIs(t, err, common.ErrKeyNotFound)
+			if flushErr != nil {
+				require.ErrorIs(t, err, flushErr)
+			}
+			assert.True(t, lifecycle.Failed(err), "%v", err)
+		})
+	}
+
+	store, _ := newRecordedStore(t)
+	assert.False(t, lifecycle.Failed(store.Delete("logs/a")))
 }
 
 // An archive that takes no object is reported once for each object, and not

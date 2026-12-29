@@ -514,15 +514,18 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 				}
 				objectsProcessed++
 			case "archive":
+				// A policy that was loaded from its file again has no destination.
+				err := common.ErrArchiveDestinationNil
 				if policy.Destination != nil {
-					if err := objstore.Archive(s.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
-						if s.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
-							failed++
-						}
-						continue
-					}
-					objectsProcessed++
+					err = objstore.Archive(s.keyRef(obj.Key), lifecycle.Destination(policy.Destination))
 				}
+				if err != nil {
+					if s.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
+					continue
+				}
+				objectsProcessed++
 			}
 		}
 	}

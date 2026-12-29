@@ -945,15 +945,18 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 				}
 				objectsProcessed++
 			case "archive":
+				// A policy that was loaded from its file again has no destination.
+				err := common.ErrArchiveDestinationNil
 				if policy.Destination != nil {
-					if err := objstore.Archive(e.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
-						if e.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
-							failed++
-						}
-						continue
-					}
-					objectsProcessed++
+					err = objstore.Archive(e.keyRef(obj.Key), lifecycle.Destination(policy.Destination))
 				}
+				if err != nil {
+					if e.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
+					continue
+				}
+				objectsProcessed++
 			}
 		}
 	}

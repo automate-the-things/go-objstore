@@ -1014,7 +1014,7 @@ func TestHandleApplyPoliciesObjectTooNew(t *testing.T) {
 }
 
 // TestHandleApplyPoliciesArchiveNilDestination verifies the "archive" case
-// where policy.Destination is nil: the object is skipped (lines 556–560).
+// where policy.Destination is nil: the action on the object fails.
 func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	storage := NewMockStorage()
 	storage.objects["logs/old.txt"] = []byte("data")
@@ -1040,8 +1040,8 @@ func TestHandleApplyPoliciesArchiveNilDestination(t *testing.T) {
 	if !ok {
 		t.Fatal("result is not *applyPoliciesAnswer")
 	}
-	if result.ObjectsProcessed != 0 {
-		t.Errorf("expected 0 processed (nil destination), got %d", result.ObjectsProcessed)
+	if result.Success || result.FailedActions != 1 || result.ObjectsProcessed != 0 {
+		t.Errorf("result = %+v, want no success and 1 failed action", result)
 	}
 }
 
