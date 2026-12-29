@@ -154,7 +154,8 @@ client.add_policy(LifecyclePolicy {
 let (policies, objects) = client.apply_policies().await?;
 ```
 
-The server runs policies only when `apply_policies` is called.
+The server runs policies only when `apply_policies` is called. When the server reports that some actions
+failed, the call returns `Error::OperationFailed` with the number of failed actions and of processed objects.
 
 ### Archive
 
