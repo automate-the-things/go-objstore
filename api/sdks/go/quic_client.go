@@ -511,6 +511,7 @@ func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		Message          string `json:"message"`
 		PoliciesCount    int32  `json:"policies_count"`
 		ObjectsProcessed int32  `json:"objects_processed"`
+		Success          *bool  `json:"success"` // nil from a server that does not report it
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -518,7 +519,7 @@ func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 	}
 
 	return &ApplyPoliciesResult{
-		Success:          true,
+		Success:          result.Success == nil || *result.Success,
 		PoliciesCount:    result.PoliciesCount,
 		ObjectsProcessed: result.ObjectsProcessed,
 		Message:          result.Message,

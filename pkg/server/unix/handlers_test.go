@@ -845,9 +845,9 @@ func TestHandleApplyPolicies(t *testing.T) {
 		return
 	}
 
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Error("result is not *ApplyPoliciesResult")
+		t.Error("result is not *applyPoliciesAnswer")
 		return
 	}
 
@@ -1502,9 +1502,9 @@ func TestHandleApplyPoliciesWithObjects(t *testing.T) {
 		return
 	}
 
-	result, ok := resp.Result.(*ApplyPoliciesResult)
+	result, ok := resp.Result.(*applyPoliciesAnswer)
 	if !ok {
-		t.Error("result is not *ApplyPoliciesResult")
+		t.Error("result is not *applyPoliciesAnswer")
 		return
 	}
 
