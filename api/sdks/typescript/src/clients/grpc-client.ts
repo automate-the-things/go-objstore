@@ -94,21 +94,32 @@ import {
 
 // Returns the directory of this file. An ES module has no __dirname, and the
 // source is also compiled to CommonJS, where import.meta is a syntax error. So
-// in an ES module the name comes from the call site: a file URL.
+// in an ES module the name comes from the call site: a file URL. A program can
+// turn stack traces off or lock these settings, so both are defined anew for
+// this one call, and are put back as they were.
 function moduleDirectory(): string {
   if (typeof __dirname !== 'undefined') {
     return __dirname;
   }
-  const prepare = Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace');
+  const prepareStackTrace: typeof Error.prepareStackTrace = (_error, sites): unknown =>
+    sites[0].getFileName();
+  const before = {
+    stackTraceLimit: Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit'),
+    prepareStackTrace: Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace'),
+  };
   try {
-    Error.prepareStackTrace = (_error, sites): unknown => sites[0].getFileName();
+    for (const [name, value] of Object.entries({ stackTraceLimit: 1, prepareStackTrace })) {
+      Object.defineProperty(Error, name, { value, writable: true, configurable: true });
+    }
     return dirname(fileURLToPath(new Error().stack as string));
   } finally {
-    Object.defineProperty(
-      Error,
-      'prepareStackTrace',
-      prepare || { value: undefined, writable: true, configurable: true }
-    );
+    for (const [name, descriptor] of Object.entries(before)) {
+      if (descriptor) {
+        Object.defineProperty(Error, name, descriptor);
+      } else {
+        Reflect.deleteProperty(Error, name);
+      }
+    }
   }
 }
 

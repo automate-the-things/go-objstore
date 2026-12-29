@@ -45,6 +45,8 @@ interface Loaded {
   names: string[];
   proto: string;
   exists: boolean;
+  before?: unknown;
+  after?: unknown;
 }
 
 // The build runs on a copy, so it leaves the dist of the checkout alone and
@@ -127,6 +129,40 @@ describe('Packed package', () => {
     expect(loaded.names).toEqual(Object.keys(source).sort());
     expect(loaded.proto).toBe(join(installed, 'dist', 'proto', 'objstore.proto'));
     expect(loaded.exists).toBe(true);
+  });
+
+  it.each([
+    ['are off', 'Error.stackTraceLimit = 0;'],
+    [
+      'are off and locked',
+      "Object.defineProperty(Error, 'stackTraceLimit', { value: 0, writable: false });",
+    ],
+    ['have a format of their own', "Error.prepareStackTrace = () => 'own';"],
+    [
+      'have a locked format',
+      "Object.defineProperty(Error, 'prepareStackTrace', { value: () => 'own', writable: false, configurable: true });",
+    ],
+  ])('calls a server when loaded with import while stack traces %s', (_name, setting) => {
+    const loaded = node(
+      '--input-type=module',
+      '--eval',
+      `import * as sdk from '@go-objstore/client';
+      import grpc from '@grpc/grpc-js';
+      import loader from '@grpc/proto-loader';${callServer}
+      const settings = () =>
+        ['stackTraceLimit', 'prepareStackTrace'].map((name) => {
+          const found = Object.getOwnPropertyDescriptor(Error, name);
+          return found ? { ...found, value: String(found.value) } : null;
+        });
+      ${setting}
+      const before = settings();
+      const called = await call(sdk, grpc, loader);
+      console.log(JSON.stringify({ before, after: settings(), ...called }));`
+    );
+
+    expect(loaded.proto).toBe(join(installed, 'dist', 'proto', 'objstore.proto'));
+    expect(loaded.exists).toBe(true);
+    expect(loaded.after).toEqual(loaded.before);
   });
 
   it('calls a server when loaded with require', () => {
