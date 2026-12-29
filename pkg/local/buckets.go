@@ -133,11 +133,15 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	}
 
 	// Directories that held objects, and the staging directory once its
-	// uploads are gone, are left behind empty. Only those go: os.Remove
+	// uploads are gone, are left behind empty. A process that ends during a
+	// change leaves the lock file of the object. Only those go: os.Remove
 	// refuses a directory that still holds an object, a sidecar or an upload.
-	removeEmptyDirs(dir, name)
+	lockErr := removeEmptyDirs(dir, name)
 	if err := dir.Remove(name); err != nil {
 		if entries, rerr := fs.ReadDir(dir.FS(), name); rerr == nil && len(entries) > 0 {
+			if lockErr != nil {
+				return fmt.Errorf("%w: %s: %w", common.ErrBucketNotEmpty, name, lockErr)
+			}
 			return fmt.Errorf("%w: %s", common.ErrBucketNotEmpty, name)
 		}
 		return err
@@ -145,21 +149,27 @@ func (b *Buckets) DeleteBucket(ctx context.Context, name string) error {
 	return nil
 }
 
-// removeEmptyDirs removes the directories below dir that hold nothing, deepest
-// first. dir itself stays.
-func removeEmptyDirs(root *os.Root, dir string) {
+// removeEmptyDirs removes the lock files in and below dir that nobody holds, and then
+// the directories below dir that hold nothing, deepest first. dir itself stays. The
+// error says why a directory or a lock file could not be looked at. A lock file that a
+// change holds stays without an error.
+func removeEmptyDirs(root *os.Root, dir string) error {
 	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
 	if err != nil {
-		return
+		return err
 	}
+	var failed []error
 	for _, e := range entries {
-		if !e.IsDir() {
-			continue
+		name := filepath.Join(dir, e.Name())
+		switch {
+		case e.IsDir():
+			failed = append(failed, removeEmptyDirs(root, name))
+			_ = root.Remove(name) // fails, as wanted, while the directory holds anything
+		case e.Type().IsRegular() && isLockName(e.Name()):
+			failed = append(failed, removeUnusedLock(root, name))
 		}
-		sub := filepath.Join(dir, e.Name())
-		removeEmptyDirs(root, sub)
-		_ = root.Remove(sub) // fails, as wanted, while the directory holds anything
 	}
+	return errors.Join(failed...)
 }
 
 // ListBuckets returns the buckets under the root, sorted by name. The
