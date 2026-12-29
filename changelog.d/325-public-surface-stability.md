@@ -16,6 +16,7 @@
 - surfaces: the guard of the C# SDK records the number that each value of an enum has, also when the source leaves it to the value before (#325)
 - surfaces: the baselines of the Python and Ruby SDKs record the name that each message field has in JSON (#325)
 - surfaces: the guard of the Rust SDK refuses a missing build script and one that differs from the script it knows, because the script chooses the gRPC contract that the crate is built from (#325)
+- surfaces: `make upgrade-data` refuses a link in the path of the directory that holds the recorded data, `api/surface/upgrade`, because git records nothing behind a link (#325)
 
 ### Changed
 
