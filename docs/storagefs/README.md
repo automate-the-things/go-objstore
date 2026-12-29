@@ -273,7 +273,7 @@ err := fs.Chtimes("file.txt", newTime, newTime)
 err := fs.Rename("old/path.txt", "new/path.txt")
 ```
 
-A rename copies the object and then deletes the old name. When the delete fails and the old object is still there, `Rename` returns an error and writes no metadata: the new name can then hold the copy without its metadata. Call `Rename` again to finish. When the delete returns an error and the old object is gone, the new name has the object and its metadata, and `Rename` returns an error that says that the metadata of the old name may be left. `Rename` does not remove it, because another writer can have created the old name again.
+A rename copies the object and then deletes the old name. When the delete returns an error, `Rename` returns it and writes no metadata: the new name can then hold the object without its metadata, and the metadata of the old name stays. The storage can have made the delete all the same. When the old object is still there, call `Rename` again to finish. When it is gone, the new name holds the only copy. `Rename` leaves the metadata of both names alone in that case, because another writer can have replaced the copy or created the old name again.
 
 ### Advanced Operations
 
