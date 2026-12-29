@@ -815,6 +815,9 @@ func (cl *JSONLChangeLog) segmentPath(segment int) string {
 // nobody had named the policies that need its events. The segments and the active log
 // together have every event since the last rotation to a backup, without a gap: a
 // policy that found an old delete but not the later put would delete a live object.
+// The oldest segments move to backups first, and each move is durable before the next
+// one. So the first number can be any, also after a crash, but a number that is missing
+// between two others is damage: the error names the file, and no caller uses the rest.
 // A name counts as the file system reads it: where changes.jsonl opens a log that is
 // called Changes.jsonl, the segments of both spellings are those of one log.
 func (cl *JSONLChangeLog) segments() ([]int, error) {
@@ -847,7 +850,13 @@ func (cl *JSONLChangeLog) segments() ([]int, error) {
 		segments = append(segments, segment)
 	}
 	slices.Sort(segments)
-	return slices.Compact(segments), nil
+	segments = slices.Compact(segments)
+	for i, segment := range segments[min(1, len(segments)):] {
+		if missing := segments[i] + 1; missing != segment {
+			return nil, fmt.Errorf("%w: the segment %s is missing", errChangeLogDamaged, cl.segmentPath(missing))
+		}
+	}
+	return segments, nil
 }
 
 // scanSegment is scanFile for a segment. A log moves to a segment only with a whole
@@ -1615,6 +1624,12 @@ func (cl *JSONLChangeLog) rotate() error {
 	fragment, err := cl.scanLog(func(loggedEvent) {})
 	if err != nil {
 		return err
+	}
+	if len(segments) > 0 {
+		// An earlier call can have moved an older segment and then failed to sync that.
+		if err := cl.syncLogDir(); err != nil {
+			return err
+		}
 	}
 	for _, segment := range segments {
 		if err := cl.retireSegment(segment); err != nil {
