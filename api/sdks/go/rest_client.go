@@ -624,10 +624,14 @@ func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
 	return sent.result(), nil
 }
 
-// isInteger reports whether a field of a JSON object is there and holds an integer.
+// isInteger reports whether a field of a JSON object is there and holds a number
+// without a fraction or an exponent. The size of the number has no part in it: one that
+// no integer type holds is an integer too, and its decode is then an error.
 func isInteger(raw json.RawMessage) bool {
-	var n *int64
-	return json.Unmarshal(raw, &n) == nil && n != nil
+	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
+		return false
+	}
+	return !bytes.ContainsAny(raw, ".eE")
 }
 
 // triggerAnswer is the answer to a replication trigger over REST or QUIC. The API
