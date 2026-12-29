@@ -236,11 +236,11 @@ func formatReplicationPoliciesTable(policies []common.ReplicationPolicy) string 
 	}
 
 	var output strings.Builder
-	output.WriteString("┌────────────────────────────────────────────────────────────────────────────────────────┐\n")
-	output.WriteString("│ Replication Policies                                                                   │\n")
-	output.WriteString("├──────────────┬─────────────┬─────────────┬────────────┬─────────┬──────────────────────┤\n")
-	output.WriteString("│ ID           │ Source      │ Destination │ Mode       │ Enabled │ Last Sync            │\n")
-	output.WriteString("├──────────────┼─────────────┼─────────────┼────────────┼─────────┼──────────────────────┤\n")
+	output.WriteString("┌─────────────────────────────────────────────────────────────────────────────────────────┐\n")
+	output.WriteString("│ Replication Policies                                                                    │\n")
+	output.WriteString("├──────────────┬─────────────┬─────────────┬─────────────┬─────────┬──────────────────────┤\n")
+	output.WriteString("│ ID           │ Source      │ Destination │ Mode        │ Enabled │ Last Sync            │\n")
+	output.WriteString("├──────────────┼─────────────┼─────────────┼─────────────┼─────────┼──────────────────────┤\n")
 
 	for i := range policies {
 		p := &policies[i]
@@ -253,16 +253,16 @@ func formatReplicationPoliciesTable(policies []common.ReplicationPolicy) string 
 			enabled = "No"
 		}
 
-		output.WriteString(fmt.Sprintf("│ %-12s │ %-11s │ %-11s │ %-10s │ %-7s │ %-20s │\n",
+		output.WriteString(fmt.Sprintf("│ %-12s │ %-11s │ %-11s │ %-11s │ %-7s │ %-20s │\n",
 			truncateString(p.ID, 12),
 			truncateString(p.SourceBackend, 11),
 			truncateString(p.DestinationBackend, 11),
-			truncateString(string(p.ReplicationMode), 10),
+			truncateString(string(p.ReplicationMode), 11),
 			enabled,
 			lastSync))
 	}
 
-	output.WriteString("└──────────────┴─────────────┴─────────────┴────────────┴─────────┴──────────────────────┘\n")
+	output.WriteString("└──────────────┴─────────────┴─────────────┴─────────────┴─────────┴──────────────────────┘\n")
 	return output.String()
 }
 

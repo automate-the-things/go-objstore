@@ -16,10 +16,12 @@ package local
 import (
 	"context"
 	"io/fs"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -95,6 +97,10 @@ func (lm *LifecycleManager) Run(ctx context.Context, storage *Local) {
 }
 
 // Process runs a single pass applying lifecycle policies to the storage.
+// An object whose delete or archive returns an error does not stop the pass.
+// The pass has no caller that takes an error, so each one is logged at error
+// level with the key of its object. A delete can have removed the object and
+// still return an error, and then no later pass sees that object again.
 func (lm *LifecycleManager) Process(storage *Local) {
 	// Uploads past their expiry are dropped on the same schedule as the
 	// retention policies.
@@ -121,6 +127,11 @@ func (lm *LifecycleManager) Process(storage *Local) {
 				}
 				return nil
 			}
+			// A name that Delete and Archive always refuse, as a metadata
+			// sidecar, is not an object: there is nothing to do or to report.
+			if storage.validateKey(relPath) != nil {
+				return nil
+			}
 			info, err := d.Info()
 			if err != nil {
 				return nil
@@ -128,18 +139,30 @@ func (lm *LifecycleManager) Process(storage *Local) {
 
 			if strings.HasPrefix(relPath, policy.Prefix) {
 				if time.Since(info.ModTime()) > policy.Retention {
+					var actionErr error
 					switch policy.Action {
 					case actionDelete:
-						_ = storage.Delete(relPath)
+						actionErr = storage.Delete(relPath)
 					case actionArchive:
 						if policy.Destination != nil {
-							_ = storage.Archive(relPath, policy.Destination)
+							actionErr = storage.Archive(relPath, lifecycle.Destination(policy.Destination))
 						}
 					}
+					logActionError(policy, relPath, actionErr)
 				}
 			}
 			return nil
 		}
 		_ = fs.WalkDir(root.FS(), ".", walkFn)
 	}
+}
+
+// logActionError logs the error of a policy action on the object at key. An
+// object that is gone already is no error: another caller removed it.
+func logActionError(policy common.LifecyclePolicy, key string, err error) {
+	if !lifecycle.Failed(err) {
+		return
+	}
+	slog.Error("The lifecycle action returned an error",
+		"action", policy.Action, "key", key, "policy", policy.ID, "error", err)
 }

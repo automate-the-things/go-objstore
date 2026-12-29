@@ -1,4 +1,5 @@
 require "grpc"
+require_relative "run_outcome"
 
 module ObjectStore
   module Clients
@@ -7,6 +8,8 @@ module ObjectStore
     #
     # @api private
     class GrpcClient
+      include RunOutcome
+
       attr_reader :host, :port, :use_ssl, :timeout
 
       # Initialize a new gRPC client
@@ -469,9 +472,10 @@ module ObjectStore
         )
         response = @stub.trigger_replication(request, deadline: grpc_deadline, metadata: grpc_metadata)
 
+        result = parse_sync_result(response.result)
         {
-          success: response.success,
-          result: parse_sync_result(response.result),
+          success: run_succeeded?("success" => response.success, "result" => result.transform_keys(&:to_s)),
+          result: result,
           message: response.message
         }
       rescue GRPC::BadStatus => e

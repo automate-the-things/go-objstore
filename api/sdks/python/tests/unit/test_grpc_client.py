@@ -554,6 +554,36 @@ def test_grpc_trigger_replication_success(grpc_client: GrpcClient) -> None:
     assert result.result.synced == 10
 
 
+@pytest.mark.parametrize(
+    "success,failed,errors,expected",
+    [
+        (True, 1, ["a: refused"], False),
+        (True, 1, [], False),
+        (True, 0, ["refused"], False),
+        (False, 0, [], False),
+        (True, 0, [], True),
+    ],
+)
+def test_grpc_trigger_replication_returns_the_outcome_of_the_run(
+    grpc_client: GrpcClient, success: bool, failed: int, errors: list, expected: bool
+) -> None:
+    result_proto = SimpleNamespace(
+        policy_id="r1",
+        synced=2,
+        deleted=0,
+        failed=failed,
+        bytes_total=8,
+        duration_ms=50,
+        errors=errors,
+    )
+    resp = SimpleNamespace(success=success, result=result_proto, message="done")
+    resp.HasField = Mock(return_value=True)
+    grpc_client.stub.TriggerReplication.return_value = resp
+    result = grpc_client.trigger_replication(_trigger_opts())
+    assert result.success is expected
+    assert result.result.failed == failed
+
+
 def test_grpc_trigger_replication_error(grpc_client: GrpcClient) -> None:
     grpc_client.stub.TriggerReplication.side_effect = _internal()
     with pytest.raises(ServerError):

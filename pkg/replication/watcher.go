@@ -287,7 +287,7 @@ func (w *FSNotifyWatcher) handleEvent(event fsnotify.Event) {
 	case w.events <- *fsEvent:
 		w.logger.Debug(w.ctx, "Filesystem event emitted",
 			adapters.Field{Key: fieldPath, Value: fsEvent.Path},
-			adapters.Field{Key: "operation", Value: fsEvent.Operation})
+			adapters.Field{Key: fieldOperation, Value: fsEvent.Operation})
 	default:
 		w.logger.Warn(w.ctx, "Event channel full, dropping event",
 			adapters.Field{Key: fieldPath, Value: event.Name})

@@ -260,7 +260,7 @@ func TestChangeLog_RecordChange_MultipleOperations(t *testing.T) {
 	require.NoError(t, err)
 	defer cl.Close()
 
-	operations := []string{"put", "delete", "copy", "move"}
+	operations := []string{"put", "delete"}
 	for _, op := range operations {
 		err = cl.RecordChange(ChangeEvent{
 			Key:       "test-key",
@@ -272,10 +272,14 @@ func TestChangeLog_RecordChange_MultipleOperations(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Verify all operations were recorded
+	for _, op := range []string{"copy", "move"} {
+		require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "test-key", Operation: op}), errOperationUnsupported)
+	}
+
+	// Only the operations that a sync can apply were recorded
 	events, err := cl.GetUnprocessed("test-policy")
 	require.NoError(t, err)
-	assert.Len(t, events, 4)
+	assert.Len(t, events, 2)
 }
 
 // Test reopening existing changelog

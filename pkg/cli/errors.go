@@ -41,6 +41,9 @@ var (
 	// ErrPolicyManagedByProvider is returned when trying to apply policies that are managed by the cloud provider.
 	ErrPolicyManagedByProvider = errors.New("policy application is managed by cloud provider")
 
+	// errPolicyActionsFailed is returned when some actions of the lifecycle policies failed.
+	errPolicyActionsFailed = errors.New("lifecycle policies applied with errors, failed actions")
+
 	// ErrMetadataNotFound is returned when metadata is not found.
 	ErrMetadataNotFound = errors.New("metadata not found")
 

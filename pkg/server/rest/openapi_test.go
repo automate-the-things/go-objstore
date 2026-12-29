@@ -14,19 +14,25 @@
 package rest
 
 import (
+	"context"
 	"flag"
 	"fmt"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/jeremyhahn/go-objstore/internal/surface"
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 const openAPIFile = "../../../api/openapi/objstore.yaml"
@@ -309,6 +315,127 @@ func TestRESTSurfaceParameterKind(t *testing.T) {
 
 // TestOpenAPIMatchesRoutes compares the routes the server registers with the
 // OpenAPI document.
+// TestOpenAPIObjectHeaders compares the headers that GET and HEAD send for an
+// object with every field set with the headers the document lists for them.
+func TestOpenAPIObjectHeaders(t *testing.T) {
+	data, err := os.ReadFile(openAPIFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answers struct {
+		Responses map[string]struct {
+			Headers map[string]yaml.Node `yaml:"headers"`
+		} `yaml:"responses"`
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Get  answers `yaml:"get"`
+			Head answers `yaml:"head"`
+		} `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("%s: %v", openAPIFile, err)
+	}
+
+	storage := NewMockStorage()
+	handler := newTestHandler(t, storage)
+	if err := storage.PutWithMetadata(t.Context(), "test.txt", strings.NewReader("test content"), &common.Metadata{
+		ContentType:     "text/plain",
+		ContentEncoding: "gzip",
+		Custom:          map[string]string{"author": "me"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	router := gin.New()
+	router.GET("/objects/*key", handler.GetObject)
+	router.HEAD("/objects/*key", handler.HeadObject)
+
+	object := doc.Paths["/objects/{key}"]
+	for method, listed := range map[string]answers{http.MethodGet: object.Get, http.MethodHead: object.Head} {
+		t.Run(method, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(method, "/objects/test.txt", nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want %d", w.Code, http.StatusOK)
+			}
+			var documented []string
+			for name := range listed.Responses["200"].Headers {
+				documented = append(documented, http.CanonicalHeaderKey(name))
+			}
+			slices.Sort(documented)
+			if sent := slices.Sorted(maps.Keys(w.Header())); !slices.Equal(sent, documented) {
+				t.Errorf("sent headers = %q, documented = %q", sent, documented)
+			}
+		})
+	}
+}
+
+// TestOpenAPIListLimits sends values at and beyond the limits of the page size.
+// A value that the document allows must be answered, and one that it does not
+// allow refused. A higher value than the cap counts as the cap.
+func TestOpenAPIListLimits(t *testing.T) {
+	data, err := os.ReadFile(openAPIFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type parameter struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
+		Schema      struct {
+			Minimum *int `yaml:"minimum"`
+			Maximum *int `yaml:"maximum"`
+		} `yaml:"schema"`
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Get struct {
+				Parameters []parameter `yaml:"parameters"`
+			} `yaml:"get"`
+		} `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("%s: %v", openAPIFile, err)
+	}
+
+	storage := NewMockStorage()
+	asked := 0
+	storage.listFunc = func(_ context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+		asked = opts.MaxResults
+		return &common.ListResult{}, nil
+	}
+	router := gin.New()
+	router.GET("/objects", newTestHandler(t, storage).ListObjects)
+
+	for _, name := range []string{"limit", "max_results"} {
+		index := slices.IndexFunc(doc.Paths["/objects"].Get.Parameters, func(p parameter) bool { return p.Name == name })
+		if index < 0 {
+			t.Errorf("no parameter %s", name)
+			continue
+		}
+		documented := doc.Paths["/objects"].Get.Parameters[index]
+		if limit := strconv.Itoa(MaxListLimit); !strings.Contains(documented.Description, "counts as "+limit) {
+			t.Errorf("the description of %s does not name the cap %s", name, limit)
+		}
+		for value, want := range map[int]int{
+			-1: -1, 0: 0, 1: 1, MaxListLimit: MaxListLimit, MaxListLimit + 1: MaxListLimit, 50 * MaxListLimit: MaxListLimit,
+		} {
+			t.Run(fmt.Sprintf("%s=%d", name, value), func(t *testing.T) {
+				asked = -1
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/objects?%s=%d", name, value), nil))
+				low, high := documented.Schema.Minimum, documented.Schema.Maximum
+				allowed := (low == nil || value >= *low) && (high == nil || value <= *high)
+				if served := w.Code == http.StatusOK; served != allowed {
+					t.Errorf("status = %d, but the document allows the value: %t", w.Code, allowed)
+				}
+				if asked != want {
+					t.Errorf("page size = %d, want %d", asked, want)
+				}
+			})
+		}
+	}
+}
+
 func TestOpenAPIMatchesRoutes(t *testing.T) {
 	served := servedOperations(t)
 	data, err := os.ReadFile(openAPIFile)

@@ -95,13 +95,29 @@ paths:
             example: "documents/"
         - name: limit
           in: query
-          description: Maximum number of results to return
+          description: >
+            Maximum number of results to return. It takes precedence over
+            max_results. A page has at most 1000 results: a higher value is
+            accepted and counts as 1000. With 0 the storage backend chooses the
+            size of the page, up to 1000. A negative value is refused.
           required: false
           schema:
             type: integer
-            minimum: 1
-            maximum: 1000
+            minimum: 0
             default: 100
+            example: 50
+        - name: max_results
+          in: query
+          description: >
+            Another name for limit. It is read only when limit is absent or
+            empty, and the default of limit applies when both are. As with
+            limit, a value above 1000 is accepted and counts as 1000, with 0 the
+            storage backend chooses the size of the page, up to 1000, and a
+            negative value is refused.
+          required: false
+          schema:
+            type: integer
+            minimum: 0
             example: 50
         - name: token
           in: query
@@ -145,11 +161,32 @@ paths:
           schema:
             type: string
             example: "documents/file.pdf"
+        - name: Content-Encoding
+          in: header
+          description: >
+            Encoding to store with the object. It is not read from a
+            multipart/form-data request.
+          required: false
+          schema:
+            type: string
+            example: "gzip"
+        - name: X-Object-Metadata
+          in: header
+          description: >
+            Custom metadata, as a JSON object whose values are strings. It is
+            not read from a multipart/form-data request, which has the metadata
+            field.
+          required: false
+          schema:
+            type: string
+            example: '{"author":"John Doe"}'
       requestBody:
         content:
           multipart/form-data:
             schema:
               type: object
+              required:
+                - file
               properties:
                 file:
                   type: string
@@ -166,6 +203,11 @@ paths:
       responses:
         '201':
           description: Object uploaded successfully
+          headers:
+            ETag:
+              schema:
+                type: string
+              description: Entity tag of the stored object, when the backend has one
           content:
             application/json:
               schema:
@@ -223,6 +265,14 @@ paths:
               schema:
                 type: string
               description: Last modification timestamp
+            Content-Encoding:
+              schema:
+                type: string
+              description: Encoding stored with the object
+            X-Object-Metadata:
+              schema:
+                type: string
+              description: Custom metadata, as a JSON object whose values are strings
           content:
             application/octet-stream:
               schema:
@@ -307,6 +357,14 @@ paths:
               schema:
                 type: string
               description: Last modification timestamp
+            Content-Encoding:
+              schema:
+                type: string
+              description: Encoding stored with the object
+            X-Object-Metadata:
+              schema:
+                type: string
+              description: Custom metadata, as a JSON object whose values are strings
         '404':
           description: Object not found
 
@@ -486,9 +544,11 @@ paths:
         - lifecycle
       summary: Add lifecycle policy
       description: >-
-        Create a lifecycle policy. A policy with an existing ID replaces the stored one.
-        Google Cloud Storage keeps no policy IDs: there the new policy replaces the rule
-        with the same prefix and retention.
+        Create a lifecycle policy. The storage backend decides what a policy with an
+        existing ID does: it replaces the stored one and the answer is 201, or the
+        backend refuses it, the answer is 409 and the stored one stays. The backends of
+        this project replace it. Google Cloud Storage keeps no policy IDs: there the new
+        policy replaces the rule with the same prefix and retention.
       operationId: addPolicy
       requestBody:
         required: true
@@ -505,6 +565,12 @@ paths:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A policy with this ID exists and the backend does not replace it
           content:
             application/json:
               schema:
@@ -600,7 +666,11 @@ paths:
       tags:
         - replication
       summary: Add replication policy
-      description: Create a replication policy. A policy with an existing ID replaces the stored one.
+      description: >-
+        Create a replication policy. The replication manager of the storage backend decides
+        what a policy with an existing ID does: it replaces the stored one and the answer is
+        201, or the manager refuses it, the answer is 409 and the stored one stays. The
+        manager of this project replaces it.
       operationId: addReplicationPolicy
       requestBody:
         required: true
@@ -617,6 +687,12 @@ paths:
                 $ref: '#/components/schemas/SuccessResponse'
         '400':
           description: Bad request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: A policy with this ID exists and the backend does not replace it
           content:
             application/json:
               schema:
@@ -1029,6 +1105,14 @@ components:
           type: integer
           description: Number of objects affected
           example: 5
+        success:
+          type: boolean
+          description: False when at least one action failed. An answer without this field comes from a server that does not report the outcome.
+          example: true
+        failed_actions:
+          type: integer
+          description: Number of actions that failed. The server logs each of them.
+          example: 0
 
     ReplicationPolicyRequest:
       type: object
@@ -1068,6 +1152,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 9223372036
           description: >-
             Interval of the policy in seconds. It is stored and returned, but it sets no
             schedule: all enabled policies run together, on the interval of the server.

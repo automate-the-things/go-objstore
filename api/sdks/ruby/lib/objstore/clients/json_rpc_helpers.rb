@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "run_outcome"
+
 module ObjectStore
   module Clients
     # Shared helpers for the JSON-RPC 2.0 based protocol clients (MCP, Unix).
@@ -13,6 +15,8 @@ module ObjectStore
     #
     # @api private
     module JsonRpcHelpers
+      include RunOutcome
+
       private
 
       def next_id

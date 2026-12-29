@@ -243,7 +243,7 @@ func TestWriteFileAtomic_SyncError(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// saveMetadata – MkdirAll failure path (76.5 %)
+// PutWithMetadata – MkdirAll failure path
 // ---------------------------------------------------------------------------
 
 func TestLocal_SaveMetadata_MkdirFails(t *testing.T) {
@@ -255,7 +255,7 @@ func TestLocal_SaveMetadata_MkdirFails(t *testing.T) {
 	s := newConfigured(t, dir)
 
 	// Put a file at a path whose parent is a file (not a dir), so that
-	// os.MkdirAll inside saveMetadata fails.
+	// creating the directory of the object fails.
 	blockingFile := filepath.Join(dir, "block")
 	if err := os.WriteFile(blockingFile, []byte("x"), 0600); err != nil {
 		t.Fatal(err)
@@ -914,35 +914,37 @@ func TestLocal_ListWithOptions_PrefixFilter(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// saveMetadata – nil metadata early-return (internal; triggered by direct call)
+// UpdateMetadata – nil metadata
 // ---------------------------------------------------------------------------
 
 func TestLocal_SaveMetadata_NilMetadataInternal(t *testing.T) {
 	dir := t.TempDir()
 	s := newConfigured(t, dir)
 
-	// saveMetadata returns nil immediately when metadata is nil.
-	if err := s.saveMetadata("some/key.txt", nil); err != nil {
-		t.Fatalf("saveMetadata(nil): %v", err)
+	if err := s.Put("some/key.txt", bytes.NewBufferString("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateMetadata(t.Context(), "some/key.txt", nil); err != nil {
+		t.Fatalf("UpdateMetadata(nil): %v", err)
 	}
 }
 
 // ---------------------------------------------------------------------------
-// saveMetadata – validateKey error path (line 730)
+// UpdateMetadata – validateKey error path
 // ---------------------------------------------------------------------------
 
 func TestLocal_SaveMetadata_InvalidKey(t *testing.T) {
 	dir := t.TempDir()
 	s := newConfigured(t, dir)
 
-	err := s.saveMetadata("../escape.txt", &common.Metadata{ContentType: "text/plain"})
+	err := s.UpdateMetadata(t.Context(), "../escape.txt", &common.Metadata{ContentType: "text/plain"})
 	if err == nil {
-		t.Fatal("expected validateKey error in saveMetadata")
+		t.Fatal("expected validateKey error in UpdateMetadata")
 	}
 }
 
 // ---------------------------------------------------------------------------
-// saveMetadata – MkdirAll fails (parent is a regular file)
+// writeMetadata – MkdirAll fails (parent is a regular file)
 // ---------------------------------------------------------------------------
 
 func TestLocal_SaveMetadata_MkdirAllFails(t *testing.T) {
@@ -957,9 +959,13 @@ func TestLocal_SaveMetadata_MkdirAllFails(t *testing.T) {
 
 	// The key "blocker/k.txt" needs its parent to be a directory, but
 	// "blocker" is already a file, so os.MkdirAll must fail.
-	err := s.saveMetadata("blocker/k.txt", &common.Metadata{ContentType: "text/plain"})
+	root, err := s.fsRoot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.writeMetadata(root, "blocker/k.txt", &common.Metadata{ContentType: "text/plain"})
 	if err == nil {
-		t.Fatal("expected error when MkdirAll fails in saveMetadata")
+		t.Fatal("expected error when MkdirAll fails in writeMetadata")
 	}
 }
 

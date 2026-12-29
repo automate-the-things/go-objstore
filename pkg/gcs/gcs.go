@@ -21,6 +21,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
+	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 )
 
@@ -38,6 +42,18 @@ const (
 
 const (
 	lifecycleActionArchive = "archive"
+
+	// storageClassArchive is the storage class that an archive policy sets.
+	storageClassArchive = "ARCHIVE"
+
+	// day is the unit of the age in a lifecycle rule.
+	day = 24 * time.Hour
+
+	// missingBucketMessage is the message of the service for a call on a
+	// bucket that does not exist, and missingObjectMessage the start of the one
+	// for a missing object. The names of the bucket and the object follow.
+	missingBucketMessage = "The specified bucket does not exist."
+	missingObjectMessage = "No such object: "
 )
 
 // Small internal interfaces to enable unit tests without real GCS.
@@ -66,12 +82,15 @@ type gcsClient interface {
 
 type clientWrapper struct{ *storage.Client }
 type bucketWrapper struct{ *storage.BucketHandle }
-type objectWrapper struct{ *storage.ObjectHandle }
+type objectWrapper struct {
+	*storage.ObjectHandle
+	bucket gcsBucket // the one of the object
+}
 type iteratorWrapper struct{ *storage.ObjectIterator }
 
 func (c clientWrapper) Bucket(name string) gcsBucket { return bucketWrapper{c.Client.Bucket(name)} }
 func (b bucketWrapper) Object(name string) gcsObject {
-	return objectWrapper{b.BucketHandle.Object(name)}
+	return objectWrapper{b.BucketHandle.Object(name), b}
 }
 func (b bucketWrapper) Objects(ctx context.Context, query *storage.Query) gcsIterator {
 	return iteratorWrapper{b.BucketHandle.Objects(ctx, query)}
@@ -107,7 +126,63 @@ func (o objectWrapper) NewWriter(ctx context.Context) io.WriteCloser {
 func (o objectWrapper) NewReader(ctx context.Context) (io.ReadCloser, error) {
 	return gcsNewReaderFn(o.ObjectHandle, ctx)
 }
-func (o objectWrapper) Delete(ctx context.Context) error { return gcsDeleteFn(o.ObjectHandle, ctx) }
+
+// Delete removes the object. A missing object is an error that wraps
+// common.ErrKeyNotFound, and a missing bucket one that wraps
+// common.ErrBucketNotFound.
+//
+// The SDK returns storage.ErrObjectNotExist for every 404, and the reason is
+// "notFound" for both, so only the message of the service tells them apart. The
+// whole message is compared, because the one for an object holds its key. Any
+// other message, such as that of a proxy, says nothing about the object: the
+// object is looked up in a listing then, because a listing without it is an
+// answer of the service, and one more 404 is not. When the object is listed, or
+// the listing fails, the error does not wrap common.ErrKeyNotFound, because a
+// caller takes that for a delete that is done.
+func (o objectWrapper) Delete(ctx context.Context) error {
+	err := gcsDeleteFn(o.ObjectHandle, ctx)
+	if !errors.Is(err, storage.ErrObjectNotExist) {
+		return err
+	}
+	message := ""
+	var gerr *googleapi.Error
+	if errors.As(err, &gerr) {
+		message = gerr.Message
+	}
+	switch message {
+	case missingObjectMessage + o.BucketName() + "/" + o.ObjectName():
+		return objectError(err, o.ObjectName())
+	case missingBucketMessage:
+		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
+	}
+	listed, lookupErr := o.listed(ctx)
+	switch {
+	case errors.Is(lookupErr, storage.ErrBucketNotExist):
+		return fmt.Errorf("%w: %s: %w", common.ErrBucketNotFound, o.BucketName(), err)
+	case lookupErr != nil:
+		return fmt.Errorf("delete %s: %w; the bucket %s cannot be listed: %w", o.ObjectName(), err, o.BucketName(), lookupErr)
+	case listed:
+		return fmt.Errorf("delete %s: %w; the bucket %s still has the object", o.ObjectName(), err, o.BucketName())
+	}
+	return objectError(err, o.ObjectName())
+}
+
+// listed reports whether a listing of the bucket has the object. The service
+// lists names in lexicographic order, so the name that is the whole prefix comes
+// first.
+func (o objectWrapper) listed(ctx context.Context) (bool, error) {
+	attrs, err := o.bucket.Objects(ctx, &storage.Query{
+		Prefix:     o.ObjectName(),
+		Projection: storage.ProjectionNoACL,
+	}).Next()
+	if errors.Is(err, iterator.Done) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return attrs.Name == o.ObjectName(), nil
+}
 func (o objectWrapper) Attrs(ctx context.Context) (*storage.ObjectAttrs, error) {
 	return gcsAttrsFn(o.ObjectHandle, ctx)
 }
@@ -222,7 +297,9 @@ func objectError(err error, key string) error {
 	return err
 }
 
-// Delete removes an object from the backend.
+// Delete removes an object from the backend. A missing key returns an error
+// that wraps common.ErrKeyNotFound, and a missing bucket one that wraps
+// common.ErrBucketNotFound.
 func (g *GCS) Delete(key string) error {
 	if err := common.ValidateKey(key); err != nil {
 		return err
@@ -277,6 +354,12 @@ func (g *GCS) Archive(key string, destination common.Archiver) error {
 }
 
 // AddPolicy adds a new lifecycle policy by configuring GCS bucket lifecycle rules.
+// GCS counts whole days, so the retention is rounded up to whole days: the rule
+// never acts before the retention has passed. Two retentions that round up to
+// the same day count are one rule. Earlier versions cut the retention to whole
+// days. When the bucket has a rule for the prefix and the cut age, it can be the
+// earlier rule of this policy or a rule of its own, so AddPolicy returns an error
+// and leaves the bucket as it is.
 func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 	if policy.ID == "" {
 		return common.ErrInvalidPolicy
@@ -297,33 +380,13 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		return err
 	}
 
-	// Convert retention duration to days (minimum 1 day)
-	days := int64(policy.Retention.Hours() / 24)
-	if days < 1 {
-		days = 1
-	}
-
-	// Copy existing lifecycle rules, removing any with the same ID
-	var rules []storage.LifecycleRule
-	if attrs.Lifecycle.Rules != nil {
-		for i := range attrs.Lifecycle.Rules {
-			rule := &attrs.Lifecycle.Rules[i]
-			// Skip rules with the same name/condition prefix (our policy ID goes in condition)
-			if len(rule.Condition.MatchesPrefix) > 0 &&
-				rule.Condition.MatchesPrefix[0] == policy.Prefix &&
-				rule.Condition.AgeInDays == days {
-				continue
-			}
-			rules = append(rules, *rule)
-		}
-	}
-
 	// Create new lifecycle rule based on action
-	newRule := storage.LifecycleRule{
-		Condition: storage.LifecycleCondition{
-			AgeInDays:     days,
-			MatchesPrefix: []string{policy.Prefix},
-		},
+	days := retentionDays(policy.Retention)
+	newRule := storage.LifecycleRule{Condition: policyCondition(days, policy.Prefix)}
+	if cut := max(int64(policy.Retention/day), 1); cut != days {
+		if err := refuseCutRule(attrs.Lifecycle.Rules, cut, policy); err != nil {
+			return err
+		}
 	}
 
 	switch policy.Action {
@@ -335,11 +398,24 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 		// Transition to Archive storage class
 		newRule.Action = storage.LifecycleAction{
 			Type:         storage.SetStorageClassAction,
-			StorageClass: "ARCHIVE",
+			StorageClass: storageClassArchive,
 		}
 	}
 
-	rules = append(rules, newRule)
+	// The ID of a policy is the index of its rule, so the rule that an earlier
+	// AddPolicy wrote for this prefix and age is replaced where it is, as is each
+	// duplicate of it. A rule that covers more, or less, stays.
+	rules := slices.Clone(attrs.Lifecycle.Rules)
+	replaced := false
+	for i := range rules {
+		if isPolicyRule(&rules[i], &newRule.Condition) {
+			rules[i] = newRule
+			replaced = true
+		}
+	}
+	if !replaced {
+		rules = append(rules, newRule)
+	}
 
 	// Update the bucket with the new lifecycle configuration
 	_, err = bucket.Update(ctx, storage.BucketAttrsToUpdate{
@@ -354,8 +430,8 @@ func (g *GCS) AddPolicy(policy common.LifecyclePolicy) error {
 // RemovePolicy removes a lifecycle policy by updating GCS bucket lifecycle rules.
 // GCS lifecycle rules carry no identifiers, so the id must follow the
 // "rule-<index>" scheme that GetPolicies uses to synthesize policy IDs. The
-// identified rule's translated condition (prefix + age, the same condition
-// AddPolicy writes) determines which rule(s) are removed. An id that does not
+// identified rule is removed. When it is one that AddPolicy writes, each further
+// such rule for the same prefix and age is removed with it. An id that does not
 // resolve to an existing rule yields an error wrapping common.ErrPolicyNotFound.
 func (g *GCS) RemovePolicy(id string) error {
 	g.policiesMutex.Lock()
@@ -382,16 +458,17 @@ func (g *GCS) RemovePolicy(id string) error {
 		return fmt.Errorf("%w: %s", common.ErrPolicyNotFound, id)
 	}
 
-	// Remove every rule matching the resolved rule's condition (prefix + age),
-	// mirroring the condition AddPolicy uses to translate a policy into a rule.
-	target := &attrs.Lifecycle.Rules[index]
-	prefix := rulePrefix(target)
-	age := target.Condition.AgeInDays
+	// Remove the resolved rule. AddPolicy replaces the rules that it wrote for
+	// one prefix and age together, so they are removed together as well. No other
+	// rule has a duplicate: one with the same condition is managed separately.
+	selected := &attrs.Lifecycle.Rules[index]
+	condition := policyCondition(selected.Condition.AgeInDays, rulePrefix(selected))
+	written := condition.AgeInDays > 0 && isPolicyRule(selected, &condition)
 
 	rules := make([]storage.LifecycleRule, 0, len(attrs.Lifecycle.Rules))
 	for i := range attrs.Lifecycle.Rules {
 		rule := &attrs.Lifecycle.Rules[i]
-		if rulePrefix(rule) == prefix && rule.Condition.AgeInDays == age {
+		if i == index || (written && isPolicyRule(rule, &condition)) {
 			continue
 		}
 		rules = append(rules, *rule)
@@ -404,6 +481,57 @@ func (g *GCS) RemovePolicy(id string) error {
 	})
 
 	return err
+}
+
+// retentionDays returns a retention in whole days, rounded up, and at least one.
+func retentionDays(retention time.Duration) int64 {
+	days := int64(retention / day)
+	if retention%day > 0 {
+		days++
+	}
+	return max(days, 1)
+}
+
+// daysRetention returns the retention of a rule's age. An age that is longer
+// than a time.Duration can hold gives the longest one.
+func daysRetention(days int64) time.Duration {
+	if days > int64(math.MaxInt64/day) {
+		return math.MaxInt64
+	}
+	return time.Duration(days) * day
+}
+
+// policyCondition returns the condition of the rule that AddPolicy writes for a
+// prefix and an age, which is at least one day.
+func policyCondition(days int64, prefix string) storage.LifecycleCondition {
+	return storage.LifecycleCondition{AgeInDays: days, MatchesPrefix: []string{prefix}}
+}
+
+// isPolicyRule reports whether a rule has an action that AddPolicy writes and
+// exactly the given condition, with no further prefix and no further test.
+func isPolicyRule(rule *storage.LifecycleRule, condition *storage.LifecycleCondition) bool {
+	switch rule.Action {
+	case storage.LifecycleAction{Type: storage.DeleteAction},
+		storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: storageClassArchive}:
+		return reflect.DeepEqual(&rule.Condition, condition)
+	default:
+		return false
+	}
+}
+
+// refuseCutRule returns an error when the rules hold one that a policy has
+// written for the prefix of the given policy and its retention cut to days.
+func refuseCutRule(rules []storage.LifecycleRule, days int64, policy common.LifecyclePolicy) error {
+	condition := policyCondition(days, policy.Prefix)
+	for i := range rules {
+		if isPolicyRule(&rules[i], &condition) {
+			return fmt.Errorf("%w: lifecycle policy rule-%d for the prefix %q and an age of %d days, "+
+				"which an earlier version can have written for the retention %v: "+
+				"remove that policy first, or use a retention of whole days",
+				common.ErrAlreadyExists, i, policy.Prefix, days, policy.Retention)
+		}
+	}
+	return nil
 }
 
 // rulePrefix returns the first prefix of a lifecycle rule condition, or the
@@ -440,17 +568,13 @@ func (g *GCS) GetPolicies() ([]common.LifecyclePolicy, error) {
 		rule := &attrs.Lifecycle.Rules[i]
 		policy := common.LifecyclePolicy{
 			// GCS doesn't have rule IDs, so we use index as ID
-			ID: fmt.Sprintf("rule-%d", i),
-		}
-
-		// Extract prefix from condition
-		if len(rule.Condition.MatchesPrefix) > 0 {
-			policy.Prefix = rule.Condition.MatchesPrefix[0]
+			ID:     fmt.Sprintf("rule-%d", i),
+			Prefix: rulePrefix(rule),
 		}
 
 		// Extract retention from age condition
 		if rule.Condition.AgeInDays > 0 {
-			policy.Retention = time.Duration(rule.Condition.AgeInDays) * 24 * time.Hour
+			policy.Retention = daysRetention(rule.Condition.AgeInDays)
 		}
 
 		// Determine action

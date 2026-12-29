@@ -11,17 +11,11 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-//go:build windows
+package objstore
 
-package replication
-
-import (
-	"os"
-
-	"golang.org/x/sys/windows"
-)
-
-// lockFile waits for the exclusive lock on the file.
-func lockFile(file *os.File) error {
-	return windows.LockFileEx(windows.Handle(file.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, new(windows.Overlapped))
+// runSucceeded reports the outcome of a policy run from the answer of a server. A run with
+// failed actions is a failure, also when the answer has no success field. An older server
+// sends neither field, and its answer counts as a success.
+func runSucceeded(success *bool, failedActions int64) bool {
+	return failedActions <= 0 && (success == nil || *success)
 }

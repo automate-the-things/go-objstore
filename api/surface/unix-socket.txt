@@ -75,8 +75,10 @@ apply_policies.response object
 apply_policies.response.id number 1
 apply_policies.response.jsonrpc string "2.0"
 apply_policies.response.result object
+apply_policies.response.result.failed_actions number 0
 apply_policies.response.result.objects_processed number 1
 apply_policies.response.result.policies_count number 1
+apply_policies.response.result.success boolean true
 apply_policies.storage.delete object
 apply_policies.storage.delete.key string "reports/2026.txt"
 archive.request fixed object

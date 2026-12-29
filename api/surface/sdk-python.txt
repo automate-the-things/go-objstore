@@ -81,22 +81,22 @@ client.ObjectStoreClient.__init__.1 parameter protocol
 client.ObjectStoreClient.__init__.1 type Protocol
 client.ObjectStoreClient.__init__.10 default None
 client.ObjectStoreClient.__init__.10 parameter token
-client.ObjectStoreClient.__init__.10 type Optional[str]
+client.ObjectStoreClient.__init__.10 type typing.Optional[str]
 client.ObjectStoreClient.__init__.11 default None
 client.ObjectStoreClient.__init__.11 parameter headers
-client.ObjectStoreClient.__init__.11 type Optional[Dict[str, str]]
+client.ObjectStoreClient.__init__.11 type typing.Optional[typing.Dict[str, str]]
 client.ObjectStoreClient.__init__.12 default None
 client.ObjectStoreClient.__init__.12 parameter tenant_id
-client.ObjectStoreClient.__init__.12 type Optional[str]
+client.ObjectStoreClient.__init__.12 type typing.Optional[str]
 client.ObjectStoreClient.__init__.2 default None
 client.ObjectStoreClient.__init__.2 parameter base_url
-client.ObjectStoreClient.__init__.2 type Optional[str]
+client.ObjectStoreClient.__init__.2 type typing.Optional[str]
 client.ObjectStoreClient.__init__.3 default None
 client.ObjectStoreClient.__init__.3 parameter host
-client.ObjectStoreClient.__init__.3 type Optional[str]
+client.ObjectStoreClient.__init__.3 type typing.Optional[str]
 client.ObjectStoreClient.__init__.4 default None
 client.ObjectStoreClient.__init__.4 parameter port
-client.ObjectStoreClient.__init__.4 type Optional[int]
+client.ObjectStoreClient.__init__.4 type typing.Optional[int]
 client.ObjectStoreClient.__init__.5 default "v1"
 client.ObjectStoreClient.__init__.5 parameter api_version
 client.ObjectStoreClient.__init__.5 type str
@@ -111,19 +111,19 @@ client.ObjectStoreClient.__init__.8 parameter verify_ssl
 client.ObjectStoreClient.__init__.8 type bool
 client.ObjectStoreClient.__init__.9 default None
 client.ObjectStoreClient.__init__.9 parameter socket_path
-client.ObjectStoreClient.__init__.9 type Optional[str]
+client.ObjectStoreClient.__init__.9 type typing.Optional[str]
 client.ObjectStoreClient.add_policy method
-client.ObjectStoreClient.add_policy returns PolicyResponse
+client.ObjectStoreClient.add_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.add_policy.1 required-parameter policy
-client.ObjectStoreClient.add_policy.1 type LifecyclePolicy
+client.ObjectStoreClient.add_policy.1 type objstore.models.LifecyclePolicy
 client.ObjectStoreClient.add_replication_policy method
-client.ObjectStoreClient.add_replication_policy returns PolicyResponse
+client.ObjectStoreClient.add_replication_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.add_replication_policy.1 required-parameter policy
-client.ObjectStoreClient.add_replication_policy.1 type ReplicationPolicy
+client.ObjectStoreClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 client.ObjectStoreClient.apply_policies method
-client.ObjectStoreClient.apply_policies returns ApplyPoliciesResponse
+client.ObjectStoreClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 client.ObjectStoreClient.archive method
-client.ObjectStoreClient.archive returns ArchiveResponse
+client.ObjectStoreClient.archive returns objstore.models.ArchiveResponse
 client.ObjectStoreClient.archive.1 required-parameter key
 client.ObjectStoreClient.archive.1 type str
 client.ObjectStoreClient.archive.2 required-parameter destination_type
@@ -133,46 +133,46 @@ client.ObjectStoreClient.archive.3 type dict[str, str]
 client.ObjectStoreClient.close method
 client.ObjectStoreClient.close returns None
 client.ObjectStoreClient.delete method
-client.ObjectStoreClient.delete returns DeleteResponse
+client.ObjectStoreClient.delete returns objstore.models.DeleteResponse
 client.ObjectStoreClient.delete.1 required-parameter key
 client.ObjectStoreClient.delete.1 type str
 client.ObjectStoreClient.exists method
-client.ObjectStoreClient.exists returns ExistsResponse
+client.ObjectStoreClient.exists returns objstore.models.ExistsResponse
 client.ObjectStoreClient.exists.1 required-parameter key
 client.ObjectStoreClient.exists.1 type str
 client.ObjectStoreClient.get method
-client.ObjectStoreClient.get returns tuple[bytes, Metadata]
+client.ObjectStoreClient.get returns tuple[bytes, objstore.models.Metadata]
 client.ObjectStoreClient.get.1 required-parameter key
 client.ObjectStoreClient.get.1 type str
 client.ObjectStoreClient.get_metadata method
-client.ObjectStoreClient.get_metadata returns Metadata
+client.ObjectStoreClient.get_metadata returns objstore.models.Metadata
 client.ObjectStoreClient.get_metadata.1 required-parameter key
 client.ObjectStoreClient.get_metadata.1 type str
 client.ObjectStoreClient.get_policies method
-client.ObjectStoreClient.get_policies returns GetPoliciesResponse
+client.ObjectStoreClient.get_policies returns objstore.models.GetPoliciesResponse
 client.ObjectStoreClient.get_policies.1 default ""
 client.ObjectStoreClient.get_policies.1 parameter prefix
 client.ObjectStoreClient.get_policies.1 type str
 client.ObjectStoreClient.get_replication_policies method
-client.ObjectStoreClient.get_replication_policies returns GetReplicationPoliciesResponse
+client.ObjectStoreClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 client.ObjectStoreClient.get_replication_policy method
-client.ObjectStoreClient.get_replication_policy returns ReplicationPolicy
+client.ObjectStoreClient.get_replication_policy returns objstore.models.ReplicationPolicy
 client.ObjectStoreClient.get_replication_policy.1 required-parameter policy_id
 client.ObjectStoreClient.get_replication_policy.1 type str
 client.ObjectStoreClient.get_replication_status method
-client.ObjectStoreClient.get_replication_status returns GetReplicationStatusResponse
+client.ObjectStoreClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 client.ObjectStoreClient.get_replication_status.1 required-parameter policy_id
 client.ObjectStoreClient.get_replication_status.1 type str
 client.ObjectStoreClient.get_stream method
-client.ObjectStoreClient.get_stream returns Iterator[bytes]
+client.ObjectStoreClient.get_stream returns typing.Iterator[bytes]
 client.ObjectStoreClient.get_stream.1 required-parameter key
 client.ObjectStoreClient.get_stream.1 type str
 client.ObjectStoreClient.health method
-client.ObjectStoreClient.health returns HealthResponse
+client.ObjectStoreClient.health returns objstore.models.HealthResponse
 client.ObjectStoreClient.is_async property
 client.ObjectStoreClient.is_async returns bool
 client.ObjectStoreClient.list method
-client.ObjectStoreClient.list returns ListResponse
+client.ObjectStoreClient.list returns objstore.models.ListResponse
 client.ObjectStoreClient.list.1 default ""
 client.ObjectStoreClient.list.1 parameter prefix
 client.ObjectStoreClient.list.1 type str
@@ -184,48 +184,48 @@ client.ObjectStoreClient.list.3 parameter max_results
 client.ObjectStoreClient.list.3 type int
 client.ObjectStoreClient.list.4 default None
 client.ObjectStoreClient.list.4 parameter continue_from
-client.ObjectStoreClient.list.4 type Optional[str]
+client.ObjectStoreClient.list.4 type typing.Optional[str]
 client.ObjectStoreClient.max_retries attribute
 client.ObjectStoreClient.protocol attribute
 client.ObjectStoreClient.put method
-client.ObjectStoreClient.put returns PutResponse
+client.ObjectStoreClient.put returns objstore.models.PutResponse
 client.ObjectStoreClient.put.1 required-parameter key
 client.ObjectStoreClient.put.1 type str
 client.ObjectStoreClient.put.2 required-parameter data
-client.ObjectStoreClient.put.2 type Union[bytes, BinaryIO]
+client.ObjectStoreClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 client.ObjectStoreClient.put.3 default None
 client.ObjectStoreClient.put.3 parameter metadata
-client.ObjectStoreClient.put.3 type Optional[Metadata]
+client.ObjectStoreClient.put.3 type typing.Optional[objstore.models.Metadata]
 client.ObjectStoreClient.put_stream method
-client.ObjectStoreClient.put_stream returns PutResponse
+client.ObjectStoreClient.put_stream returns objstore.models.PutResponse
 client.ObjectStoreClient.put_stream.1 required-parameter key
 client.ObjectStoreClient.put_stream.1 type str
 client.ObjectStoreClient.put_stream.2 required-parameter data
-client.ObjectStoreClient.put_stream.2 type Union[bytes, BinaryIO]
+client.ObjectStoreClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 client.ObjectStoreClient.put_stream.3 default None
 client.ObjectStoreClient.put_stream.3 parameter metadata
-client.ObjectStoreClient.put_stream.3 type Optional[Metadata]
+client.ObjectStoreClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 client.ObjectStoreClient.remove_policy method
-client.ObjectStoreClient.remove_policy returns PolicyResponse
+client.ObjectStoreClient.remove_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.remove_policy.1 required-parameter policy_id
 client.ObjectStoreClient.remove_policy.1 type str
 client.ObjectStoreClient.remove_replication_policy method
-client.ObjectStoreClient.remove_replication_policy returns PolicyResponse
+client.ObjectStoreClient.remove_replication_policy returns objstore.models.PolicyResponse
 client.ObjectStoreClient.remove_replication_policy.1 required-parameter policy_id
 client.ObjectStoreClient.remove_replication_policy.1 type str
 client.ObjectStoreClient.timeout attribute
 client.ObjectStoreClient.trigger_replication method
-client.ObjectStoreClient.trigger_replication returns TriggerReplicationResponse
+client.ObjectStoreClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 client.ObjectStoreClient.trigger_replication.1 required-parameter opts
-client.ObjectStoreClient.trigger_replication.1 type TriggerReplicationOptions
+client.ObjectStoreClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 client.ObjectStoreClient.update_metadata method
-client.ObjectStoreClient.update_metadata returns PolicyResponse
+client.ObjectStoreClient.update_metadata returns objstore.models.PolicyResponse
 client.ObjectStoreClient.update_metadata.1 required-parameter key
 client.ObjectStoreClient.update_metadata.1 type str
 client.ObjectStoreClient.update_metadata.2 required-parameter metadata
-client.ObjectStoreClient.update_metadata.2 type Metadata
+client.ObjectStoreClient.update_metadata.2 type objstore.models.Metadata
 client.Protocol class
-client.Protocol extends Enum
+client.Protocol extends enum.Enum
 client.Protocol extends str
 client.Protocol.GRPC value "grpc"
 client.Protocol.MCP value "mcp"
@@ -233,6 +233,8 @@ client.Protocol.QUIC value "quic"
 client.Protocol.REST value "rest"
 client.Protocol.UNIX value "unix"
 client.T constant
+distribution name go-objstore-sdk
+distribution runtime python >=3.9 <4
 exceptions.AlreadyExistsError class
 exceptions.AlreadyExistsError extends ObjectStoreError
 exceptions.AlreadyExistsError.__init__ method
@@ -266,7 +268,7 @@ exceptions.ObjectStoreError.__init__.1 required-parameter message
 exceptions.ObjectStoreError.__init__.1 type str
 exceptions.ObjectStoreError.__init__.2 default None
 exceptions.ObjectStoreError.__init__.2 parameter status_code
-exceptions.ObjectStoreError.__init__.2 type Optional[int]
+exceptions.ObjectStoreError.__init__.2 type typing.Optional[int]
 exceptions.ObjectStoreError.message attribute
 exceptions.ObjectStoreError.status_code attribute
 exceptions.RateLimitError class
@@ -307,25 +309,25 @@ grpc_client.GrpcClient.__init__.4 parameter max_retries
 grpc_client.GrpcClient.__init__.4 type int
 grpc_client.GrpcClient.__init__.5 default None
 grpc_client.GrpcClient.__init__.5 parameter token
-grpc_client.GrpcClient.__init__.5 type Optional[str]
+grpc_client.GrpcClient.__init__.5 type typing.Optional[str]
 grpc_client.GrpcClient.__init__.6 default None
 grpc_client.GrpcClient.__init__.6 parameter headers
-grpc_client.GrpcClient.__init__.6 type Optional[Dict[str, str]]
+grpc_client.GrpcClient.__init__.6 type typing.Optional[typing.Dict[str, str]]
 grpc_client.GrpcClient.__init__.7 default None
 grpc_client.GrpcClient.__init__.7 parameter tenant_id
-grpc_client.GrpcClient.__init__.7 type Optional[str]
+grpc_client.GrpcClient.__init__.7 type typing.Optional[str]
 grpc_client.GrpcClient.add_policy method
-grpc_client.GrpcClient.add_policy returns PolicyResponse
+grpc_client.GrpcClient.add_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.add_policy.1 required-parameter policy
-grpc_client.GrpcClient.add_policy.1 type LifecyclePolicy
+grpc_client.GrpcClient.add_policy.1 type objstore.models.LifecyclePolicy
 grpc_client.GrpcClient.add_replication_policy method
-grpc_client.GrpcClient.add_replication_policy returns PolicyResponse
+grpc_client.GrpcClient.add_replication_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.add_replication_policy.1 required-parameter policy
-grpc_client.GrpcClient.add_replication_policy.1 type ReplicationPolicy
+grpc_client.GrpcClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 grpc_client.GrpcClient.apply_policies method
-grpc_client.GrpcClient.apply_policies returns ApplyPoliciesResponse
+grpc_client.GrpcClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 grpc_client.GrpcClient.archive method
-grpc_client.GrpcClient.archive returns ArchiveResponse
+grpc_client.GrpcClient.archive returns objstore.models.ArchiveResponse
 grpc_client.GrpcClient.archive.1 required-parameter key
 grpc_client.GrpcClient.archive.1 type str
 grpc_client.GrpcClient.archive.2 required-parameter destination_type
@@ -336,46 +338,46 @@ grpc_client.GrpcClient.channel attribute
 grpc_client.GrpcClient.close method
 grpc_client.GrpcClient.close returns None
 grpc_client.GrpcClient.delete method
-grpc_client.GrpcClient.delete returns DeleteResponse
+grpc_client.GrpcClient.delete returns objstore.models.DeleteResponse
 grpc_client.GrpcClient.delete.1 required-parameter key
 grpc_client.GrpcClient.delete.1 type str
 grpc_client.GrpcClient.exists method
-grpc_client.GrpcClient.exists returns ExistsResponse
+grpc_client.GrpcClient.exists returns objstore.models.ExistsResponse
 grpc_client.GrpcClient.exists.1 required-parameter key
 grpc_client.GrpcClient.exists.1 type str
 grpc_client.GrpcClient.extra_headers attribute
 grpc_client.GrpcClient.get method
-grpc_client.GrpcClient.get returns tuple[bytes, Metadata]
+grpc_client.GrpcClient.get returns tuple[bytes, objstore.models.Metadata]
 grpc_client.GrpcClient.get.1 required-parameter key
 grpc_client.GrpcClient.get.1 type str
 grpc_client.GrpcClient.get_metadata method
-grpc_client.GrpcClient.get_metadata returns Metadata
+grpc_client.GrpcClient.get_metadata returns objstore.models.Metadata
 grpc_client.GrpcClient.get_metadata.1 required-parameter key
 grpc_client.GrpcClient.get_metadata.1 type str
 grpc_client.GrpcClient.get_policies method
-grpc_client.GrpcClient.get_policies returns GetPoliciesResponse
+grpc_client.GrpcClient.get_policies returns objstore.models.GetPoliciesResponse
 grpc_client.GrpcClient.get_policies.1 default ""
 grpc_client.GrpcClient.get_policies.1 parameter prefix
 grpc_client.GrpcClient.get_policies.1 type str
 grpc_client.GrpcClient.get_replication_policies method
-grpc_client.GrpcClient.get_replication_policies returns GetReplicationPoliciesResponse
+grpc_client.GrpcClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 grpc_client.GrpcClient.get_replication_policy method
-grpc_client.GrpcClient.get_replication_policy returns ReplicationPolicy
+grpc_client.GrpcClient.get_replication_policy returns objstore.models.ReplicationPolicy
 grpc_client.GrpcClient.get_replication_policy.1 required-parameter policy_id
 grpc_client.GrpcClient.get_replication_policy.1 type str
 grpc_client.GrpcClient.get_replication_status method
-grpc_client.GrpcClient.get_replication_status returns GetReplicationStatusResponse
+grpc_client.GrpcClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 grpc_client.GrpcClient.get_replication_status.1 required-parameter policy_id
 grpc_client.GrpcClient.get_replication_status.1 type str
 grpc_client.GrpcClient.get_stream method
-grpc_client.GrpcClient.get_stream returns Iterator[bytes]
+grpc_client.GrpcClient.get_stream returns typing.Iterator[bytes]
 grpc_client.GrpcClient.get_stream.1 required-parameter key
 grpc_client.GrpcClient.get_stream.1 type str
 grpc_client.GrpcClient.health method
-grpc_client.GrpcClient.health returns HealthResponse
+grpc_client.GrpcClient.health returns objstore.models.HealthResponse
 grpc_client.GrpcClient.host attribute
 grpc_client.GrpcClient.list method
-grpc_client.GrpcClient.list returns ListResponse
+grpc_client.GrpcClient.list returns objstore.models.ListResponse
 grpc_client.GrpcClient.list.1 default ""
 grpc_client.GrpcClient.list.1 parameter prefix
 grpc_client.GrpcClient.list.1 type str
@@ -387,33 +389,33 @@ grpc_client.GrpcClient.list.3 parameter max_results
 grpc_client.GrpcClient.list.3 type int
 grpc_client.GrpcClient.list.4 default None
 grpc_client.GrpcClient.list.4 parameter continue_from
-grpc_client.GrpcClient.list.4 type Optional[str]
+grpc_client.GrpcClient.list.4 type typing.Optional[str]
 grpc_client.GrpcClient.max_retries attribute
 grpc_client.GrpcClient.port attribute
 grpc_client.GrpcClient.put method
-grpc_client.GrpcClient.put returns PutResponse
+grpc_client.GrpcClient.put returns objstore.models.PutResponse
 grpc_client.GrpcClient.put.1 required-parameter key
 grpc_client.GrpcClient.put.1 type str
 grpc_client.GrpcClient.put.2 required-parameter data
 grpc_client.GrpcClient.put.2 type bytes
 grpc_client.GrpcClient.put.3 default None
 grpc_client.GrpcClient.put.3 parameter metadata
-grpc_client.GrpcClient.put.3 type Optional[Metadata]
+grpc_client.GrpcClient.put.3 type typing.Optional[objstore.models.Metadata]
 grpc_client.GrpcClient.put_stream method
-grpc_client.GrpcClient.put_stream returns PutResponse
+grpc_client.GrpcClient.put_stream returns objstore.models.PutResponse
 grpc_client.GrpcClient.put_stream.1 required-parameter key
 grpc_client.GrpcClient.put_stream.1 type str
 grpc_client.GrpcClient.put_stream.2 required-parameter data
-grpc_client.GrpcClient.put_stream.2 type Union[bytes, BinaryIO]
+grpc_client.GrpcClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 grpc_client.GrpcClient.put_stream.3 default None
 grpc_client.GrpcClient.put_stream.3 parameter metadata
-grpc_client.GrpcClient.put_stream.3 type Optional[Metadata]
+grpc_client.GrpcClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 grpc_client.GrpcClient.remove_policy method
-grpc_client.GrpcClient.remove_policy returns PolicyResponse
+grpc_client.GrpcClient.remove_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.remove_policy.1 required-parameter policy_id
 grpc_client.GrpcClient.remove_policy.1 type str
 grpc_client.GrpcClient.remove_replication_policy method
-grpc_client.GrpcClient.remove_replication_policy returns PolicyResponse
+grpc_client.GrpcClient.remove_replication_policy returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.remove_replication_policy.1 required-parameter policy_id
 grpc_client.GrpcClient.remove_replication_policy.1 type str
 grpc_client.GrpcClient.stub attribute
@@ -421,15 +423,15 @@ grpc_client.GrpcClient.tenant_id attribute
 grpc_client.GrpcClient.timeout attribute
 grpc_client.GrpcClient.token attribute
 grpc_client.GrpcClient.trigger_replication method
-grpc_client.GrpcClient.trigger_replication returns TriggerReplicationResponse
+grpc_client.GrpcClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 grpc_client.GrpcClient.trigger_replication.1 required-parameter opts
-grpc_client.GrpcClient.trigger_replication.1 type TriggerReplicationOptions
+grpc_client.GrpcClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 grpc_client.GrpcClient.update_metadata method
-grpc_client.GrpcClient.update_metadata returns PolicyResponse
+grpc_client.GrpcClient.update_metadata returns objstore.models.PolicyResponse
 grpc_client.GrpcClient.update_metadata.1 required-parameter key
 grpc_client.GrpcClient.update_metadata.1 type str
 grpc_client.GrpcClient.update_metadata.2 required-parameter metadata
-grpc_client.GrpcClient.update_metadata.2 type Metadata
+grpc_client.GrpcClient.update_metadata.2 type objstore.models.Metadata
 mcp_client.McpClient class
 mcp_client.McpClient.__enter__ method
 mcp_client.McpClient.__enter__ returns McpClient
@@ -449,74 +451,74 @@ mcp_client.McpClient.__init__.3 parameter max_retries
 mcp_client.McpClient.__init__.3 type int
 mcp_client.McpClient.__init__.4 default None
 mcp_client.McpClient.__init__.4 parameter token
-mcp_client.McpClient.__init__.4 type Optional[str]
+mcp_client.McpClient.__init__.4 type typing.Optional[str]
 mcp_client.McpClient.__init__.5 default None
 mcp_client.McpClient.__init__.5 parameter headers
-mcp_client.McpClient.__init__.5 type Optional[Dict[str, str]]
+mcp_client.McpClient.__init__.5 type typing.Optional[typing.Dict[str, str]]
 mcp_client.McpClient.__init__.6 default None
 mcp_client.McpClient.__init__.6 parameter tenant_id
-mcp_client.McpClient.__init__.6 type Optional[str]
+mcp_client.McpClient.__init__.6 type typing.Optional[str]
 mcp_client.McpClient.add_policy method
-mcp_client.McpClient.add_policy returns PolicyResponse
+mcp_client.McpClient.add_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.add_policy.1 required-parameter policy
-mcp_client.McpClient.add_policy.1 type LifecyclePolicy
+mcp_client.McpClient.add_policy.1 type objstore.models.LifecyclePolicy
 mcp_client.McpClient.add_replication_policy method
-mcp_client.McpClient.add_replication_policy returns PolicyResponse
+mcp_client.McpClient.add_replication_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.add_replication_policy.1 required-parameter policy
-mcp_client.McpClient.add_replication_policy.1 type ReplicationPolicy
+mcp_client.McpClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 mcp_client.McpClient.apply_policies method
-mcp_client.McpClient.apply_policies returns ApplyPoliciesResponse
+mcp_client.McpClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 mcp_client.McpClient.archive method
-mcp_client.McpClient.archive returns ArchiveResponse
+mcp_client.McpClient.archive returns objstore.models.ArchiveResponse
 mcp_client.McpClient.archive.1 required-parameter key
 mcp_client.McpClient.archive.1 type str
 mcp_client.McpClient.archive.2 required-parameter destination_type
 mcp_client.McpClient.archive.2 type str
 mcp_client.McpClient.archive.3 required-parameter settings
-mcp_client.McpClient.archive.3 type Dict[str, str]
+mcp_client.McpClient.archive.3 type typing.Dict[str, str]
 mcp_client.McpClient.base_url attribute
 mcp_client.McpClient.close method
 mcp_client.McpClient.close returns None
 mcp_client.McpClient.delete method
-mcp_client.McpClient.delete returns DeleteResponse
+mcp_client.McpClient.delete returns objstore.models.DeleteResponse
 mcp_client.McpClient.delete.1 required-parameter key
 mcp_client.McpClient.delete.1 type str
 mcp_client.McpClient.exists method
-mcp_client.McpClient.exists returns ExistsResponse
+mcp_client.McpClient.exists returns objstore.models.ExistsResponse
 mcp_client.McpClient.exists.1 required-parameter key
 mcp_client.McpClient.exists.1 type str
 mcp_client.McpClient.extra_headers attribute
 mcp_client.McpClient.get method
-mcp_client.McpClient.get returns tuple[bytes, Metadata]
+mcp_client.McpClient.get returns tuple[bytes, objstore.models.Metadata]
 mcp_client.McpClient.get.1 required-parameter key
 mcp_client.McpClient.get.1 type str
 mcp_client.McpClient.get_metadata method
-mcp_client.McpClient.get_metadata returns Metadata
+mcp_client.McpClient.get_metadata returns objstore.models.Metadata
 mcp_client.McpClient.get_metadata.1 required-parameter key
 mcp_client.McpClient.get_metadata.1 type str
 mcp_client.McpClient.get_policies method
-mcp_client.McpClient.get_policies returns GetPoliciesResponse
+mcp_client.McpClient.get_policies returns objstore.models.GetPoliciesResponse
 mcp_client.McpClient.get_policies.1 default ""
 mcp_client.McpClient.get_policies.1 parameter prefix
 mcp_client.McpClient.get_policies.1 type str
 mcp_client.McpClient.get_replication_policies method
-mcp_client.McpClient.get_replication_policies returns GetReplicationPoliciesResponse
+mcp_client.McpClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 mcp_client.McpClient.get_replication_policy method
-mcp_client.McpClient.get_replication_policy returns ReplicationPolicy
+mcp_client.McpClient.get_replication_policy returns objstore.models.ReplicationPolicy
 mcp_client.McpClient.get_replication_policy.1 required-parameter policy_id
 mcp_client.McpClient.get_replication_policy.1 type str
 mcp_client.McpClient.get_replication_status method
-mcp_client.McpClient.get_replication_status returns GetReplicationStatusResponse
+mcp_client.McpClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 mcp_client.McpClient.get_replication_status.1 required-parameter policy_id
 mcp_client.McpClient.get_replication_status.1 type str
 mcp_client.McpClient.get_stream method
-mcp_client.McpClient.get_stream returns Iterator[bytes]
+mcp_client.McpClient.get_stream returns typing.Iterator[bytes]
 mcp_client.McpClient.get_stream.1 required-parameter key
 mcp_client.McpClient.get_stream.1 type str
 mcp_client.McpClient.health method
-mcp_client.McpClient.health returns HealthResponse
+mcp_client.McpClient.health returns objstore.models.HealthResponse
 mcp_client.McpClient.list method
-mcp_client.McpClient.list returns ListResponse
+mcp_client.McpClient.list returns objstore.models.ListResponse
 mcp_client.McpClient.list.1 default ""
 mcp_client.McpClient.list.1 parameter prefix
 mcp_client.McpClient.list.1 type str
@@ -528,32 +530,32 @@ mcp_client.McpClient.list.3 parameter max_results
 mcp_client.McpClient.list.3 type int
 mcp_client.McpClient.list.4 default None
 mcp_client.McpClient.list.4 parameter continue_from
-mcp_client.McpClient.list.4 type Optional[str]
+mcp_client.McpClient.list.4 type typing.Optional[str]
 mcp_client.McpClient.max_retries attribute
 mcp_client.McpClient.put method
-mcp_client.McpClient.put returns PutResponse
+mcp_client.McpClient.put returns objstore.models.PutResponse
 mcp_client.McpClient.put.1 required-parameter key
 mcp_client.McpClient.put.1 type str
 mcp_client.McpClient.put.2 required-parameter data
-mcp_client.McpClient.put.2 type Union[bytes, BinaryIO]
+mcp_client.McpClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 mcp_client.McpClient.put.3 default None
 mcp_client.McpClient.put.3 parameter metadata
-mcp_client.McpClient.put.3 type Optional[Metadata]
+mcp_client.McpClient.put.3 type typing.Optional[objstore.models.Metadata]
 mcp_client.McpClient.put_stream method
-mcp_client.McpClient.put_stream returns PutResponse
+mcp_client.McpClient.put_stream returns objstore.models.PutResponse
 mcp_client.McpClient.put_stream.1 required-parameter key
 mcp_client.McpClient.put_stream.1 type str
 mcp_client.McpClient.put_stream.2 required-parameter data
-mcp_client.McpClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
+mcp_client.McpClient.put_stream.2 type typing.Union[typing.Iterator[bytes], typing.BinaryIO]
 mcp_client.McpClient.put_stream.3 default None
 mcp_client.McpClient.put_stream.3 parameter metadata
-mcp_client.McpClient.put_stream.3 type Optional[Metadata]
+mcp_client.McpClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 mcp_client.McpClient.remove_policy method
-mcp_client.McpClient.remove_policy returns PolicyResponse
+mcp_client.McpClient.remove_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.remove_policy.1 required-parameter policy_id
 mcp_client.McpClient.remove_policy.1 type str
 mcp_client.McpClient.remove_replication_policy method
-mcp_client.McpClient.remove_replication_policy returns PolicyResponse
+mcp_client.McpClient.remove_replication_policy returns objstore.models.PolicyResponse
 mcp_client.McpClient.remove_replication_policy.1 required-parameter policy_id
 mcp_client.McpClient.remove_replication_policy.1 type str
 mcp_client.McpClient.session attribute
@@ -561,213 +563,213 @@ mcp_client.McpClient.tenant_id attribute
 mcp_client.McpClient.timeout attribute
 mcp_client.McpClient.token attribute
 mcp_client.McpClient.trigger_replication method
-mcp_client.McpClient.trigger_replication returns TriggerReplicationResponse
+mcp_client.McpClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 mcp_client.McpClient.trigger_replication.1 required-parameter opts
-mcp_client.McpClient.trigger_replication.1 type TriggerReplicationOptions
+mcp_client.McpClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 mcp_client.McpClient.update_metadata method
-mcp_client.McpClient.update_metadata returns PolicyResponse
+mcp_client.McpClient.update_metadata returns objstore.models.PolicyResponse
 mcp_client.McpClient.update_metadata.1 required-parameter key
 mcp_client.McpClient.update_metadata.1 type str
 mcp_client.McpClient.update_metadata.2 required-parameter metadata
-mcp_client.McpClient.update_metadata.2 type Metadata
+mcp_client.McpClient.update_metadata.2 type objstore.models.Metadata
 models.ApplyPoliciesResponse class
-models.ApplyPoliciesResponse extends BaseModel
+models.ApplyPoliciesResponse extends pydantic.BaseModel
 models.ApplyPoliciesResponse.message default None
-models.ApplyPoliciesResponse.message field Optional[str]
+models.ApplyPoliciesResponse.message field typing.Optional[str]
 models.ApplyPoliciesResponse.model_config constant
-models.ApplyPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ApplyPoliciesResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ApplyPoliciesResponse.objects_processed required-field int
 models.ApplyPoliciesResponse.policies_count required-field int
 models.ApplyPoliciesResponse.success required-field bool
 models.ArchiveResponse class
-models.ArchiveResponse extends BaseModel
+models.ArchiveResponse extends pydantic.BaseModel
 models.ArchiveResponse.message default None
-models.ArchiveResponse.message field Optional[str]
+models.ArchiveResponse.message field typing.Optional[str]
 models.ArchiveResponse.model_config constant
-models.ArchiveResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ArchiveResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ArchiveResponse.success required-field bool
 models.DeleteResponse class
-models.DeleteResponse extends BaseModel
+models.DeleteResponse extends pydantic.BaseModel
 models.DeleteResponse.message default None
-models.DeleteResponse.message field Optional[str]
+models.DeleteResponse.message field typing.Optional[str]
 models.DeleteResponse.model_config constant
-models.DeleteResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.DeleteResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.DeleteResponse.success required-field bool
 models.EncryptionConfig class
-models.EncryptionConfig extends BaseModel
+models.EncryptionConfig extends pydantic.BaseModel
 models.EncryptionConfig.default_key default None
-models.EncryptionConfig.default_key field Optional[str]
+models.EncryptionConfig.default_key field typing.Optional[str]
 models.EncryptionConfig.enabled default False
 models.EncryptionConfig.enabled field bool
 models.EncryptionConfig.model_config constant
-models.EncryptionConfig.model_config required-configuration ConfigDict(populate_by_name = True)
+models.EncryptionConfig.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.EncryptionConfig.provider default "noop"
 models.EncryptionConfig.provider field str
 models.EncryptionPolicy class
-models.EncryptionPolicy extends BaseModel
+models.EncryptionPolicy extends pydantic.BaseModel
 models.EncryptionPolicy.backend default None
-models.EncryptionPolicy.backend field Optional[EncryptionConfig]
+models.EncryptionPolicy.backend field typing.Optional[EncryptionConfig]
 models.EncryptionPolicy.destination default None
-models.EncryptionPolicy.destination field Optional[EncryptionConfig]
+models.EncryptionPolicy.destination field typing.Optional[EncryptionConfig]
 models.EncryptionPolicy.model_config constant
-models.EncryptionPolicy.model_config required-configuration ConfigDict(populate_by_name = True)
+models.EncryptionPolicy.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.EncryptionPolicy.source default None
-models.EncryptionPolicy.source field Optional[EncryptionConfig]
+models.EncryptionPolicy.source field typing.Optional[EncryptionConfig]
 models.ExistsResponse class
-models.ExistsResponse extends BaseModel
+models.ExistsResponse extends pydantic.BaseModel
 models.ExistsResponse.exists required-field bool
 models.ExistsResponse.model_config constant
-models.ExistsResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ExistsResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetPoliciesResponse class
-models.GetPoliciesResponse extends BaseModel
+models.GetPoliciesResponse extends pydantic.BaseModel
 models.GetPoliciesResponse.message default None
-models.GetPoliciesResponse.message field Optional[str]
+models.GetPoliciesResponse.message field typing.Optional[str]
 models.GetPoliciesResponse.model_config constant
-models.GetPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.GetPoliciesResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetPoliciesResponse.policies default-factory list
-models.GetPoliciesResponse.policies field List[LifecyclePolicy]
+models.GetPoliciesResponse.policies field typing.List[LifecyclePolicy]
 models.GetPoliciesResponse.success required-field bool
 models.GetReplicationPoliciesResponse class
-models.GetReplicationPoliciesResponse extends BaseModel
+models.GetReplicationPoliciesResponse extends pydantic.BaseModel
 models.GetReplicationPoliciesResponse.model_config constant
-models.GetReplicationPoliciesResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.GetReplicationPoliciesResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetReplicationPoliciesResponse.policies default-factory list
-models.GetReplicationPoliciesResponse.policies field List[ReplicationPolicy]
+models.GetReplicationPoliciesResponse.policies field typing.List[ReplicationPolicy]
 models.GetReplicationStatusResponse class
-models.GetReplicationStatusResponse extends BaseModel
+models.GetReplicationStatusResponse extends pydantic.BaseModel
 models.GetReplicationStatusResponse.message default None
-models.GetReplicationStatusResponse.message field Optional[str]
+models.GetReplicationStatusResponse.message field typing.Optional[str]
 models.GetReplicationStatusResponse.model_config constant
-models.GetReplicationStatusResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.GetReplicationStatusResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.GetReplicationStatusResponse.status default None
-models.GetReplicationStatusResponse.status field Optional[ReplicationStatus]
+models.GetReplicationStatusResponse.status field typing.Optional[ReplicationStatus]
 models.GetReplicationStatusResponse.success required-field bool
 models.HealthResponse class
-models.HealthResponse extends BaseModel
+models.HealthResponse extends pydantic.BaseModel
 models.HealthResponse.message default None
-models.HealthResponse.message field Optional[str]
+models.HealthResponse.message field typing.Optional[str]
 models.HealthResponse.model_config constant
-models.HealthResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.HealthResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.HealthResponse.status required-field HealthStatus
 models.HealthStatus class
-models.HealthStatus extends Enum
+models.HealthStatus extends enum.Enum
 models.HealthStatus extends str
 models.HealthStatus.NOT_SERVING value "NOT_SERVING"
 models.HealthStatus.SERVING value "SERVING"
 models.HealthStatus.UNKNOWN value "UNKNOWN"
 models.LifecyclePolicy class
-models.LifecyclePolicy extends BaseModel
+models.LifecyclePolicy extends pydantic.BaseModel
 models.LifecyclePolicy.action required-field str
 models.LifecyclePolicy.days_after_creation default None
-models.LifecyclePolicy.days_after_creation field Optional[int]
+models.LifecyclePolicy.days_after_creation field typing.Optional[int]
 models.LifecyclePolicy.days_after_creation.exclude required-constraint True
 models.LifecyclePolicy.destination_settings default-factory dict
-models.LifecyclePolicy.destination_settings field Dict[str, str]
+models.LifecyclePolicy.destination_settings field typing.Dict[str, str]
 models.LifecyclePolicy.destination_type default None
-models.LifecyclePolicy.destination_type field Optional[str]
+models.LifecyclePolicy.destination_type field typing.Optional[str]
 models.LifecyclePolicy.enabled default True
 models.LifecyclePolicy.enabled field bool
 models.LifecyclePolicy.id required-field str
 models.LifecyclePolicy.model_config constant
-models.LifecyclePolicy.model_config required-configuration ConfigDict(populate_by_name = True)
+models.LifecyclePolicy.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.LifecyclePolicy.model_post_init method
 models.LifecyclePolicy.model_post_init returns None
 models.LifecyclePolicy.model_post_init.1 required-parameter __context
-models.LifecyclePolicy.model_post_init.1 type Any
+models.LifecyclePolicy.model_post_init.1 type typing.Any
 models.LifecyclePolicy.prefix required-field str
 models.LifecyclePolicy.retention_seconds default None
-models.LifecyclePolicy.retention_seconds field Optional[int]
+models.LifecyclePolicy.retention_seconds field typing.Optional[int]
 models.ListResponse class
-models.ListResponse extends BaseModel
+models.ListResponse extends pydantic.BaseModel
 models.ListResponse.common_prefixes default-factory list
-models.ListResponse.common_prefixes field List[str]
+models.ListResponse.common_prefixes field typing.List[str]
 models.ListResponse.model_config constant
-models.ListResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ListResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ListResponse.next_token default None
-models.ListResponse.next_token field Optional[str]
+models.ListResponse.next_token field typing.Optional[str]
 models.ListResponse.objects default-factory list
-models.ListResponse.objects field List[ObjectInfo]
+models.ListResponse.objects field typing.List[ObjectInfo]
 models.ListResponse.truncated default False
 models.ListResponse.truncated field bool
 models.Metadata class
-models.Metadata extends BaseModel
+models.Metadata extends pydantic.BaseModel
 models.Metadata.content_encoding default None
-models.Metadata.content_encoding field Optional[str]
+models.Metadata.content_encoding field typing.Optional[str]
 models.Metadata.content_type default None
-models.Metadata.content_type field Optional[str]
+models.Metadata.content_type field typing.Optional[str]
 models.Metadata.custom default-factory dict
-models.Metadata.custom field Dict[str, str]
+models.Metadata.custom field typing.Dict[str, str]
 models.Metadata.etag default None
-models.Metadata.etag field Optional[str]
+models.Metadata.etag field typing.Optional[str]
 models.Metadata.last_modified default None
-models.Metadata.last_modified field Optional[datetime]
+models.Metadata.last_modified field typing.Optional[datetime.datetime]
 models.Metadata.model_config constant
-models.Metadata.model_config required-configuration ConfigDict(populate_by_name = True)
+models.Metadata.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.Metadata.size default None
-models.Metadata.size field Optional[int]
+models.Metadata.size field typing.Optional[int]
 models.ObjectInfo class
-models.ObjectInfo extends BaseModel
+models.ObjectInfo extends pydantic.BaseModel
 models.ObjectInfo.key required-field str
 models.ObjectInfo.metadata default None
-models.ObjectInfo.metadata field Optional[Metadata]
+models.ObjectInfo.metadata field typing.Optional[Metadata]
 models.ObjectInfo.model_config constant
-models.ObjectInfo.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ObjectInfo.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.PolicyResponse class
-models.PolicyResponse extends BaseModel
+models.PolicyResponse extends pydantic.BaseModel
 models.PolicyResponse.message default None
-models.PolicyResponse.message field Optional[str]
+models.PolicyResponse.message field typing.Optional[str]
 models.PolicyResponse.model_config constant
-models.PolicyResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.PolicyResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.PolicyResponse.success required-field bool
 models.PutResponse class
-models.PutResponse extends BaseModel
+models.PutResponse extends pydantic.BaseModel
 models.PutResponse.etag default None
-models.PutResponse.etag field Optional[str]
+models.PutResponse.etag field typing.Optional[str]
 models.PutResponse.message default None
-models.PutResponse.message field Optional[str]
+models.PutResponse.message field typing.Optional[str]
 models.PutResponse.model_config constant
-models.PutResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.PutResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.PutResponse.success required-field bool
 models.ReplicationMode class
-models.ReplicationMode extends Enum
+models.ReplicationMode extends enum.Enum
 models.ReplicationMode extends str
 models.ReplicationMode.OPAQUE value "opaque"
 models.ReplicationMode.TRANSPARENT value "transparent"
 models.ReplicationPolicy class
-models.ReplicationPolicy extends BaseModel
+models.ReplicationPolicy extends pydantic.BaseModel
 models.ReplicationPolicy.check_interval_seconds default 0
 models.ReplicationPolicy.check_interval_seconds field int
 models.ReplicationPolicy.destination_backend required-field str
 models.ReplicationPolicy.destination_settings default-factory dict
-models.ReplicationPolicy.destination_settings field Dict[str, str]
+models.ReplicationPolicy.destination_settings field typing.Dict[str, str]
 models.ReplicationPolicy.enabled default True
 models.ReplicationPolicy.enabled field bool
 models.ReplicationPolicy.encryption default None
-models.ReplicationPolicy.encryption field Optional[EncryptionPolicy]
+models.ReplicationPolicy.encryption field typing.Optional[EncryptionPolicy]
 models.ReplicationPolicy.id required-field str
 models.ReplicationPolicy.last_sync_time default None
-models.ReplicationPolicy.last_sync_time field Optional[datetime]
+models.ReplicationPolicy.last_sync_time field typing.Optional[datetime.datetime]
 models.ReplicationPolicy.model_config constant
-models.ReplicationPolicy.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ReplicationPolicy.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ReplicationPolicy.replication_mode default ReplicationMode.TRANSPARENT
 models.ReplicationPolicy.replication_mode field ReplicationMode
 models.ReplicationPolicy.source_backend required-field str
 models.ReplicationPolicy.source_prefix default ""
-models.ReplicationPolicy.source_prefix field Optional[str]
+models.ReplicationPolicy.source_prefix field typing.Optional[str]
 models.ReplicationPolicy.source_settings default-factory dict
-models.ReplicationPolicy.source_settings field Dict[str, str]
+models.ReplicationPolicy.source_settings field typing.Dict[str, str]
 models.ReplicationStatus class
-models.ReplicationStatus extends BaseModel
+models.ReplicationStatus extends pydantic.BaseModel
 models.ReplicationStatus.average_sync_duration default None
-models.ReplicationStatus.average_sync_duration field Optional[str]
+models.ReplicationStatus.average_sync_duration field typing.Optional[str]
 models.ReplicationStatus.average_sync_duration_ms default None
-models.ReplicationStatus.average_sync_duration_ms field Optional[int]
+models.ReplicationStatus.average_sync_duration_ms field typing.Optional[int]
 models.ReplicationStatus.destination_backend required-field str
 models.ReplicationStatus.enabled required-field bool
 models.ReplicationStatus.last_sync_time default None
-models.ReplicationStatus.last_sync_time field Optional[datetime]
+models.ReplicationStatus.last_sync_time field typing.Optional[datetime.datetime]
 models.ReplicationStatus.model_config constant
-models.ReplicationStatus.model_config required-configuration ConfigDict(populate_by_name = True)
+models.ReplicationStatus.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.ReplicationStatus.model_validator required-validator _normalise_avg_duration (mode = "after")
 models.ReplicationStatus.policy_id required-field str
 models.ReplicationStatus.source_backend required-field str
@@ -777,247 +779,1478 @@ models.ReplicationStatus.total_errors required-field int
 models.ReplicationStatus.total_objects_deleted required-field int
 models.ReplicationStatus.total_objects_synced required-field int
 models.SyncResult class
-models.SyncResult extends BaseModel
+models.SyncResult extends pydantic.BaseModel
 models.SyncResult.bytes_total required-field int
 models.SyncResult.deleted required-field int
 models.SyncResult.duration default None
-models.SyncResult.duration field Optional[str]
+models.SyncResult.duration field typing.Optional[str]
 models.SyncResult.duration_ms default None
-models.SyncResult.duration_ms field Optional[int]
+models.SyncResult.duration_ms field typing.Optional[int]
 models.SyncResult.errors default-factory list
-models.SyncResult.errors field List[str]
+models.SyncResult.errors field typing.List[str]
 models.SyncResult.failed required-field int
 models.SyncResult.model_config constant
-models.SyncResult.model_config required-configuration ConfigDict(populate_by_name = True)
+models.SyncResult.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.SyncResult.model_validator required-validator _normalise_duration (mode = "after")
 models.SyncResult.policy_id required-field str
 models.SyncResult.synced required-field int
 models.TriggerReplicationOptions class
-models.TriggerReplicationOptions extends BaseModel
+models.TriggerReplicationOptions extends pydantic.BaseModel
 models.TriggerReplicationOptions.model_config constant
-models.TriggerReplicationOptions.model_config required-configuration ConfigDict(populate_by_name = True)
+models.TriggerReplicationOptions.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.TriggerReplicationOptions.parallel default False
 models.TriggerReplicationOptions.parallel field bool
 models.TriggerReplicationOptions.policy_id required-field str
 models.TriggerReplicationOptions.worker_count default 1
 models.TriggerReplicationOptions.worker_count field int
 models.TriggerReplicationResponse class
-models.TriggerReplicationResponse extends BaseModel
+models.TriggerReplicationResponse extends pydantic.BaseModel
 models.TriggerReplicationResponse.message default None
-models.TriggerReplicationResponse.message field Optional[str]
+models.TriggerReplicationResponse.message field typing.Optional[str]
 models.TriggerReplicationResponse.model_config constant
-models.TriggerReplicationResponse.model_config required-configuration ConfigDict(populate_by_name = True)
+models.TriggerReplicationResponse.model_config required-configuration pydantic.ConfigDict(populate_by_name = True)
 models.TriggerReplicationResponse.result default None
-models.TriggerReplicationResponse.result field Optional[SyncResult]
+models.TriggerReplicationResponse.result field typing.Optional[SyncResult]
 models.TriggerReplicationResponse.success required-field bool
+objstore_pb2 classes-of objstore_pb2
+objstore_pb2 module
+objstore_pb2.AddPolicyRequest bound message
+objstore_pb2.AddPolicyRequest class
+objstore_pb2.AddPolicyRequest extends google.protobuf.message.Message
+objstore_pb2.AddPolicyRequest.POLICY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.AddPolicyRequest.__init__ method
+objstore_pb2.AddPolicyRequest.__init__.policy: keyword-parameter typing.Optional[typing.Union[LifecyclePolicy, typing.Mapping]]
+objstore_pb2.AddPolicyRequest.policy attribute LifecyclePolicy
+objstore_pb2.AddPolicyResponse bound message
+objstore_pb2.AddPolicyResponse class
+objstore_pb2.AddPolicyResponse extends google.protobuf.message.Message
+objstore_pb2.AddPolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.AddPolicyResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.AddPolicyResponse.__init__ method
+objstore_pb2.AddPolicyResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.AddPolicyResponse.__init__.success: keyword-parameter bool
+objstore_pb2.AddPolicyResponse.message attribute str
+objstore_pb2.AddPolicyResponse.success attribute bool
+objstore_pb2.AddReplicationPolicyRequest bound message
+objstore_pb2.AddReplicationPolicyRequest class
+objstore_pb2.AddReplicationPolicyRequest extends google.protobuf.message.Message
+objstore_pb2.AddReplicationPolicyRequest.POLICY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.AddReplicationPolicyRequest.__init__ method
+objstore_pb2.AddReplicationPolicyRequest.__init__.policy: keyword-parameter typing.Optional[typing.Union[ReplicationPolicy, typing.Mapping]]
+objstore_pb2.AddReplicationPolicyRequest.policy attribute ReplicationPolicy
+objstore_pb2.AddReplicationPolicyResponse bound message
+objstore_pb2.AddReplicationPolicyResponse class
+objstore_pb2.AddReplicationPolicyResponse extends google.protobuf.message.Message
+objstore_pb2.AddReplicationPolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.AddReplicationPolicyResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.AddReplicationPolicyResponse.__init__ method
+objstore_pb2.AddReplicationPolicyResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.AddReplicationPolicyResponse.__init__.success: keyword-parameter bool
+objstore_pb2.AddReplicationPolicyResponse.message attribute str
+objstore_pb2.AddReplicationPolicyResponse.success attribute bool
+objstore_pb2.ApplyPoliciesRequest bound message
+objstore_pb2.ApplyPoliciesRequest class
+objstore_pb2.ApplyPoliciesRequest extends google.protobuf.message.Message
+objstore_pb2.ApplyPoliciesRequest.__init__ method
+objstore_pb2.ApplyPoliciesResponse bound message
+objstore_pb2.ApplyPoliciesResponse class
+objstore_pb2.ApplyPoliciesResponse extends google.protobuf.message.Message
+objstore_pb2.ApplyPoliciesResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ApplyPoliciesResponse.OBJECTS_PROCESSED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ApplyPoliciesResponse.POLICIES_COUNT_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ApplyPoliciesResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ApplyPoliciesResponse.__init__ method
+objstore_pb2.ApplyPoliciesResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.ApplyPoliciesResponse.__init__.objects_processed: keyword-parameter typing.Optional[int]
+objstore_pb2.ApplyPoliciesResponse.__init__.policies_count: keyword-parameter typing.Optional[int]
+objstore_pb2.ApplyPoliciesResponse.__init__.success: keyword-parameter bool
+objstore_pb2.ApplyPoliciesResponse.message attribute str
+objstore_pb2.ApplyPoliciesResponse.objects_processed attribute int
+objstore_pb2.ApplyPoliciesResponse.policies_count attribute int
+objstore_pb2.ApplyPoliciesResponse.success attribute bool
+objstore_pb2.ArchiveRequest bound message
+objstore_pb2.ArchiveRequest class
+objstore_pb2.ArchiveRequest extends google.protobuf.message.Message
+objstore_pb2.ArchiveRequest.DESTINATION_SETTINGS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ArchiveRequest.DESTINATION_TYPE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry class
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry extends google.protobuf.message.Message
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry.VALUE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry.__init__ method
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry.__init__.value: keyword-parameter typing.Optional[str]
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry.key attribute str
+objstore_pb2.ArchiveRequest.DestinationSettingsEntry.value attribute str
+objstore_pb2.ArchiveRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ArchiveRequest.__init__ method
+objstore_pb2.ArchiveRequest.__init__.destination_settings: keyword-parameter typing.Optional[typing.Mapping[str, str]]
+objstore_pb2.ArchiveRequest.__init__.destination_type: keyword-parameter typing.Optional[str]
+objstore_pb2.ArchiveRequest.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.ArchiveRequest.destination_settings attribute google.protobuf.internal.containers.ScalarMap[str, str]
+objstore_pb2.ArchiveRequest.destination_type attribute str
+objstore_pb2.ArchiveRequest.key attribute str
+objstore_pb2.ArchiveResponse bound message
+objstore_pb2.ArchiveResponse class
+objstore_pb2.ArchiveResponse extends google.protobuf.message.Message
+objstore_pb2.ArchiveResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ArchiveResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ArchiveResponse.__init__ method
+objstore_pb2.ArchiveResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.ArchiveResponse.__init__.success: keyword-parameter bool
+objstore_pb2.ArchiveResponse.message attribute str
+objstore_pb2.ArchiveResponse.success attribute bool
+objstore_pb2.DESCRIPTOR attribute google.protobuf.descriptor.FileDescriptor
+objstore_pb2.DeleteRequest bound message
+objstore_pb2.DeleteRequest class
+objstore_pb2.DeleteRequest extends google.protobuf.message.Message
+objstore_pb2.DeleteRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.DeleteRequest.__init__ method
+objstore_pb2.DeleteRequest.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.DeleteRequest.key attribute str
+objstore_pb2.DeleteResponse bound message
+objstore_pb2.DeleteResponse class
+objstore_pb2.DeleteResponse extends google.protobuf.message.Message
+objstore_pb2.DeleteResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.DeleteResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.DeleteResponse.__init__ method
+objstore_pb2.DeleteResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.DeleteResponse.__init__.success: keyword-parameter bool
+objstore_pb2.DeleteResponse.message attribute str
+objstore_pb2.DeleteResponse.success attribute bool
+objstore_pb2.EncryptionConfig bound message
+objstore_pb2.EncryptionConfig class
+objstore_pb2.EncryptionConfig extends google.protobuf.message.Message
+objstore_pb2.EncryptionConfig.DEFAULT_KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.EncryptionConfig.ENABLED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.EncryptionConfig.PROVIDER_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.EncryptionConfig.__init__ method
+objstore_pb2.EncryptionConfig.__init__.default_key: keyword-parameter typing.Optional[str]
+objstore_pb2.EncryptionConfig.__init__.enabled: keyword-parameter bool
+objstore_pb2.EncryptionConfig.__init__.provider: keyword-parameter typing.Optional[str]
+objstore_pb2.EncryptionConfig.default_key attribute str
+objstore_pb2.EncryptionConfig.enabled attribute bool
+objstore_pb2.EncryptionConfig.provider attribute str
+objstore_pb2.EncryptionPolicy bound message
+objstore_pb2.EncryptionPolicy class
+objstore_pb2.EncryptionPolicy extends google.protobuf.message.Message
+objstore_pb2.EncryptionPolicy.BACKEND_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.EncryptionPolicy.DESTINATION_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.EncryptionPolicy.SOURCE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.EncryptionPolicy.__init__ method
+objstore_pb2.EncryptionPolicy.__init__.backend: keyword-parameter typing.Optional[typing.Union[EncryptionConfig, typing.Mapping]]
+objstore_pb2.EncryptionPolicy.__init__.destination: keyword-parameter typing.Optional[typing.Union[EncryptionConfig, typing.Mapping]]
+objstore_pb2.EncryptionPolicy.__init__.source: keyword-parameter typing.Optional[typing.Union[EncryptionConfig, typing.Mapping]]
+objstore_pb2.EncryptionPolicy.backend attribute EncryptionConfig
+objstore_pb2.EncryptionPolicy.destination attribute EncryptionConfig
+objstore_pb2.EncryptionPolicy.source attribute EncryptionConfig
+objstore_pb2.ExistsRequest bound message
+objstore_pb2.ExistsRequest class
+objstore_pb2.ExistsRequest extends google.protobuf.message.Message
+objstore_pb2.ExistsRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ExistsRequest.__init__ method
+objstore_pb2.ExistsRequest.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.ExistsRequest.key attribute str
+objstore_pb2.ExistsResponse bound message
+objstore_pb2.ExistsResponse class
+objstore_pb2.ExistsResponse extends google.protobuf.message.Message
+objstore_pb2.ExistsResponse.EXISTS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ExistsResponse.__init__ method
+objstore_pb2.ExistsResponse.__init__.exists: keyword-parameter bool
+objstore_pb2.ExistsResponse.exists attribute bool
+objstore_pb2.GetMetadataRequest bound message
+objstore_pb2.GetMetadataRequest class
+objstore_pb2.GetMetadataRequest extends google.protobuf.message.Message
+objstore_pb2.GetMetadataRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetMetadataRequest.__init__ method
+objstore_pb2.GetMetadataRequest.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.GetMetadataRequest.key attribute str
+objstore_pb2.GetPoliciesRequest bound message
+objstore_pb2.GetPoliciesRequest class
+objstore_pb2.GetPoliciesRequest extends google.protobuf.message.Message
+objstore_pb2.GetPoliciesRequest.PREFIX_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetPoliciesRequest.__init__ method
+objstore_pb2.GetPoliciesRequest.__init__.prefix: keyword-parameter typing.Optional[str]
+objstore_pb2.GetPoliciesRequest.prefix attribute str
+objstore_pb2.GetPoliciesResponse bound message
+objstore_pb2.GetPoliciesResponse class
+objstore_pb2.GetPoliciesResponse extends google.protobuf.message.Message
+objstore_pb2.GetPoliciesResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetPoliciesResponse.POLICIES_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetPoliciesResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetPoliciesResponse.__init__ method
+objstore_pb2.GetPoliciesResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.GetPoliciesResponse.__init__.policies: keyword-parameter typing.Optional[typing.Iterable[typing.Union[LifecyclePolicy, typing.Mapping]]]
+objstore_pb2.GetPoliciesResponse.__init__.success: keyword-parameter bool
+objstore_pb2.GetPoliciesResponse.message attribute str
+objstore_pb2.GetPoliciesResponse.policies attribute google.protobuf.internal.containers.RepeatedCompositeFieldContainer[LifecyclePolicy]
+objstore_pb2.GetPoliciesResponse.success attribute bool
+objstore_pb2.GetReplicationPoliciesRequest bound message
+objstore_pb2.GetReplicationPoliciesRequest class
+objstore_pb2.GetReplicationPoliciesRequest extends google.protobuf.message.Message
+objstore_pb2.GetReplicationPoliciesRequest.__init__ method
+objstore_pb2.GetReplicationPoliciesResponse bound message
+objstore_pb2.GetReplicationPoliciesResponse class
+objstore_pb2.GetReplicationPoliciesResponse extends google.protobuf.message.Message
+objstore_pb2.GetReplicationPoliciesResponse.POLICIES_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetReplicationPoliciesResponse.__init__ method
+objstore_pb2.GetReplicationPoliciesResponse.__init__.policies: keyword-parameter typing.Optional[typing.Iterable[typing.Union[ReplicationPolicy, typing.Mapping]]]
+objstore_pb2.GetReplicationPoliciesResponse.policies attribute google.protobuf.internal.containers.RepeatedCompositeFieldContainer[ReplicationPolicy]
+objstore_pb2.GetReplicationPolicyRequest bound message
+objstore_pb2.GetReplicationPolicyRequest class
+objstore_pb2.GetReplicationPolicyRequest extends google.protobuf.message.Message
+objstore_pb2.GetReplicationPolicyRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetReplicationPolicyRequest.__init__ method
+objstore_pb2.GetReplicationPolicyRequest.__init__.id: keyword-parameter typing.Optional[str]
+objstore_pb2.GetReplicationPolicyRequest.id attribute str
+objstore_pb2.GetReplicationPolicyResponse bound message
+objstore_pb2.GetReplicationPolicyResponse class
+objstore_pb2.GetReplicationPolicyResponse extends google.protobuf.message.Message
+objstore_pb2.GetReplicationPolicyResponse.POLICY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetReplicationPolicyResponse.__init__ method
+objstore_pb2.GetReplicationPolicyResponse.__init__.policy: keyword-parameter typing.Optional[typing.Union[ReplicationPolicy, typing.Mapping]]
+objstore_pb2.GetReplicationPolicyResponse.policy attribute ReplicationPolicy
+objstore_pb2.GetReplicationStatusRequest bound message
+objstore_pb2.GetReplicationStatusRequest class
+objstore_pb2.GetReplicationStatusRequest extends google.protobuf.message.Message
+objstore_pb2.GetReplicationStatusRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetReplicationStatusRequest.__init__ method
+objstore_pb2.GetReplicationStatusRequest.__init__.id: keyword-parameter typing.Optional[str]
+objstore_pb2.GetReplicationStatusRequest.id attribute str
+objstore_pb2.GetReplicationStatusResponse bound message
+objstore_pb2.GetReplicationStatusResponse class
+objstore_pb2.GetReplicationStatusResponse extends google.protobuf.message.Message
+objstore_pb2.GetReplicationStatusResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetReplicationStatusResponse.STATUS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetReplicationStatusResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetReplicationStatusResponse.__init__ method
+objstore_pb2.GetReplicationStatusResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.GetReplicationStatusResponse.__init__.status: keyword-parameter typing.Optional[typing.Union[ReplicationStatus, typing.Mapping]]
+objstore_pb2.GetReplicationStatusResponse.__init__.success: keyword-parameter bool
+objstore_pb2.GetReplicationStatusResponse.message attribute str
+objstore_pb2.GetReplicationStatusResponse.status attribute ReplicationStatus
+objstore_pb2.GetReplicationStatusResponse.success attribute bool
+objstore_pb2.GetRequest bound message
+objstore_pb2.GetRequest class
+objstore_pb2.GetRequest extends google.protobuf.message.Message
+objstore_pb2.GetRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetRequest.__init__ method
+objstore_pb2.GetRequest.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.GetRequest.key attribute str
+objstore_pb2.GetResponse bound message
+objstore_pb2.GetResponse class
+objstore_pb2.GetResponse extends google.protobuf.message.Message
+objstore_pb2.GetResponse.DATA_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetResponse.IS_LAST_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetResponse.METADATA_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.GetResponse.__init__ method
+objstore_pb2.GetResponse.__init__.data: keyword-parameter typing.Optional[bytes]
+objstore_pb2.GetResponse.__init__.is_last: keyword-parameter bool
+objstore_pb2.GetResponse.__init__.metadata: keyword-parameter typing.Optional[typing.Union[Metadata, typing.Mapping]]
+objstore_pb2.GetResponse.data attribute bytes
+objstore_pb2.GetResponse.is_last attribute bool
+objstore_pb2.GetResponse.metadata attribute Metadata
+objstore_pb2.HealthRequest bound message
+objstore_pb2.HealthRequest class
+objstore_pb2.HealthRequest extends google.protobuf.message.Message
+objstore_pb2.HealthRequest.SERVICE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.HealthRequest.__init__ method
+objstore_pb2.HealthRequest.__init__.service: keyword-parameter typing.Optional[str]
+objstore_pb2.HealthRequest.service attribute str
+objstore_pb2.HealthResponse bound message
+objstore_pb2.HealthResponse class
+objstore_pb2.HealthResponse extends google.protobuf.message.Message
+objstore_pb2.HealthResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.HealthResponse.NOT_SERVING attribute HealthResponse.Status
+objstore_pb2.HealthResponse.SERVING attribute HealthResponse.Status
+objstore_pb2.HealthResponse.STATUS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.HealthResponse.Status class
+objstore_pb2.HealthResponse.Status extends int
+objstore_pb2.HealthResponse.Status extends metaclass = google.protobuf.internal.enum_type_wrapper.EnumTypeWrapper
+objstore_pb2.HealthResponse.Status.NOT_SERVING attribute typing.ClassVar[HealthResponse.Status]
+objstore_pb2.HealthResponse.Status.SERVING attribute typing.ClassVar[HealthResponse.Status]
+objstore_pb2.HealthResponse.Status.UNKNOWN attribute typing.ClassVar[HealthResponse.Status]
+objstore_pb2.HealthResponse.UNKNOWN attribute HealthResponse.Status
+objstore_pb2.HealthResponse.__init__ method
+objstore_pb2.HealthResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.HealthResponse.__init__.status: keyword-parameter typing.Optional[typing.Union[HealthResponse.Status, str]]
+objstore_pb2.HealthResponse.message attribute str
+objstore_pb2.HealthResponse.status attribute HealthResponse.Status
+objstore_pb2.LifecyclePolicy bound message
+objstore_pb2.LifecyclePolicy class
+objstore_pb2.LifecyclePolicy extends google.protobuf.message.Message
+objstore_pb2.LifecyclePolicy.ACTION_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.DESTINATION_SETTINGS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.DESTINATION_TYPE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry class
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry extends google.protobuf.message.Message
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry.VALUE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry.__init__ method
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry.__init__.value: keyword-parameter typing.Optional[str]
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry.key attribute str
+objstore_pb2.LifecyclePolicy.DestinationSettingsEntry.value attribute str
+objstore_pb2.LifecyclePolicy.ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.PREFIX_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.RETENTION_SECONDS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.LifecyclePolicy.__init__ method
+objstore_pb2.LifecyclePolicy.__init__.action: keyword-parameter typing.Optional[str]
+objstore_pb2.LifecyclePolicy.__init__.destination_settings: keyword-parameter typing.Optional[typing.Mapping[str, str]]
+objstore_pb2.LifecyclePolicy.__init__.destination_type: keyword-parameter typing.Optional[str]
+objstore_pb2.LifecyclePolicy.__init__.id: keyword-parameter typing.Optional[str]
+objstore_pb2.LifecyclePolicy.__init__.prefix: keyword-parameter typing.Optional[str]
+objstore_pb2.LifecyclePolicy.__init__.retention_seconds: keyword-parameter typing.Optional[int]
+objstore_pb2.LifecyclePolicy.action attribute str
+objstore_pb2.LifecyclePolicy.destination_settings attribute google.protobuf.internal.containers.ScalarMap[str, str]
+objstore_pb2.LifecyclePolicy.destination_type attribute str
+objstore_pb2.LifecyclePolicy.id attribute str
+objstore_pb2.LifecyclePolicy.prefix attribute str
+objstore_pb2.LifecyclePolicy.retention_seconds attribute int
+objstore_pb2.ListRequest bound message
+objstore_pb2.ListRequest class
+objstore_pb2.ListRequest extends google.protobuf.message.Message
+objstore_pb2.ListRequest.CONTINUE_FROM_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListRequest.DELIMITER_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListRequest.MAX_RESULTS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListRequest.PREFIX_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListRequest.__init__ method
+objstore_pb2.ListRequest.__init__.continue_from: keyword-parameter typing.Optional[str]
+objstore_pb2.ListRequest.__init__.delimiter: keyword-parameter typing.Optional[str]
+objstore_pb2.ListRequest.__init__.max_results: keyword-parameter typing.Optional[int]
+objstore_pb2.ListRequest.__init__.prefix: keyword-parameter typing.Optional[str]
+objstore_pb2.ListRequest.continue_from attribute str
+objstore_pb2.ListRequest.delimiter attribute str
+objstore_pb2.ListRequest.max_results attribute int
+objstore_pb2.ListRequest.prefix attribute str
+objstore_pb2.ListResponse bound message
+objstore_pb2.ListResponse class
+objstore_pb2.ListResponse extends google.protobuf.message.Message
+objstore_pb2.ListResponse.COMMON_PREFIXES_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListResponse.NEXT_TOKEN_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListResponse.OBJECTS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListResponse.TRUNCATED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ListResponse.__init__ method
+objstore_pb2.ListResponse.__init__.common_prefixes: keyword-parameter typing.Optional[typing.Iterable[str]]
+objstore_pb2.ListResponse.__init__.next_token: keyword-parameter typing.Optional[str]
+objstore_pb2.ListResponse.__init__.objects: keyword-parameter typing.Optional[typing.Iterable[typing.Union[ObjectInfo, typing.Mapping]]]
+objstore_pb2.ListResponse.__init__.truncated: keyword-parameter bool
+objstore_pb2.ListResponse.common_prefixes attribute google.protobuf.internal.containers.RepeatedScalarFieldContainer[str]
+objstore_pb2.ListResponse.next_token attribute str
+objstore_pb2.ListResponse.objects attribute google.protobuf.internal.containers.RepeatedCompositeFieldContainer[ObjectInfo]
+objstore_pb2.ListResponse.truncated attribute bool
+objstore_pb2.Metadata bound message
+objstore_pb2.Metadata class
+objstore_pb2.Metadata extends google.protobuf.message.Message
+objstore_pb2.Metadata.CONTENT_ENCODING_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.CONTENT_TYPE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.CUSTOM_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.CustomEntry class
+objstore_pb2.Metadata.CustomEntry extends google.protobuf.message.Message
+objstore_pb2.Metadata.CustomEntry.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.CustomEntry.VALUE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.CustomEntry.__init__ method
+objstore_pb2.Metadata.CustomEntry.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.Metadata.CustomEntry.__init__.value: keyword-parameter typing.Optional[str]
+objstore_pb2.Metadata.CustomEntry.key attribute str
+objstore_pb2.Metadata.CustomEntry.value attribute str
+objstore_pb2.Metadata.ETAG_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.LAST_MODIFIED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.SIZE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.Metadata.__init__ method
+objstore_pb2.Metadata.__init__.content_encoding: keyword-parameter typing.Optional[str]
+objstore_pb2.Metadata.__init__.content_type: keyword-parameter typing.Optional[str]
+objstore_pb2.Metadata.__init__.custom: keyword-parameter typing.Optional[typing.Mapping[str, str]]
+objstore_pb2.Metadata.__init__.etag: keyword-parameter typing.Optional[str]
+objstore_pb2.Metadata.__init__.last_modified: keyword-parameter typing.Optional[typing.Union[google.protobuf.timestamp_pb2.Timestamp, typing.Mapping]]
+objstore_pb2.Metadata.__init__.size: keyword-parameter typing.Optional[int]
+objstore_pb2.Metadata.content_encoding attribute str
+objstore_pb2.Metadata.content_type attribute str
+objstore_pb2.Metadata.custom attribute google.protobuf.internal.containers.ScalarMap[str, str]
+objstore_pb2.Metadata.etag attribute str
+objstore_pb2.Metadata.last_modified attribute google.protobuf.timestamp_pb2.Timestamp
+objstore_pb2.Metadata.size attribute int
+objstore_pb2.MetadataResponse bound message
+objstore_pb2.MetadataResponse class
+objstore_pb2.MetadataResponse extends google.protobuf.message.Message
+objstore_pb2.MetadataResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.MetadataResponse.METADATA_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.MetadataResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.MetadataResponse.__init__ method
+objstore_pb2.MetadataResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.MetadataResponse.__init__.metadata: keyword-parameter typing.Optional[typing.Union[Metadata, typing.Mapping]]
+objstore_pb2.MetadataResponse.__init__.success: keyword-parameter bool
+objstore_pb2.MetadataResponse.message attribute str
+objstore_pb2.MetadataResponse.metadata attribute Metadata
+objstore_pb2.MetadataResponse.success attribute bool
+objstore_pb2.OPAQUE attribute ReplicationMode
+objstore_pb2.OPAQUE bound value 1
+objstore_pb2.ObjectInfo bound message
+objstore_pb2.ObjectInfo class
+objstore_pb2.ObjectInfo extends google.protobuf.message.Message
+objstore_pb2.ObjectInfo.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ObjectInfo.METADATA_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ObjectInfo.__init__ method
+objstore_pb2.ObjectInfo.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.ObjectInfo.__init__.metadata: keyword-parameter typing.Optional[typing.Union[Metadata, typing.Mapping]]
+objstore_pb2.ObjectInfo.key attribute str
+objstore_pb2.ObjectInfo.metadata attribute Metadata
+objstore_pb2.PutRequest bound message
+objstore_pb2.PutRequest class
+objstore_pb2.PutRequest extends google.protobuf.message.Message
+objstore_pb2.PutRequest.DATA_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.PutRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.PutRequest.METADATA_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.PutRequest.__init__ method
+objstore_pb2.PutRequest.__init__.data: keyword-parameter typing.Optional[bytes]
+objstore_pb2.PutRequest.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.PutRequest.__init__.metadata: keyword-parameter typing.Optional[typing.Union[Metadata, typing.Mapping]]
+objstore_pb2.PutRequest.data attribute bytes
+objstore_pb2.PutRequest.key attribute str
+objstore_pb2.PutRequest.metadata attribute Metadata
+objstore_pb2.PutResponse bound message
+objstore_pb2.PutResponse class
+objstore_pb2.PutResponse extends google.protobuf.message.Message
+objstore_pb2.PutResponse.ETAG_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.PutResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.PutResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.PutResponse.__init__ method
+objstore_pb2.PutResponse.__init__.etag: keyword-parameter typing.Optional[str]
+objstore_pb2.PutResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.PutResponse.__init__.success: keyword-parameter bool
+objstore_pb2.PutResponse.etag attribute str
+objstore_pb2.PutResponse.message attribute str
+objstore_pb2.PutResponse.success attribute bool
+objstore_pb2.RemovePolicyRequest bound message
+objstore_pb2.RemovePolicyRequest class
+objstore_pb2.RemovePolicyRequest extends google.protobuf.message.Message
+objstore_pb2.RemovePolicyRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.RemovePolicyRequest.__init__ method
+objstore_pb2.RemovePolicyRequest.__init__.id: keyword-parameter typing.Optional[str]
+objstore_pb2.RemovePolicyRequest.id attribute str
+objstore_pb2.RemovePolicyResponse bound message
+objstore_pb2.RemovePolicyResponse class
+objstore_pb2.RemovePolicyResponse extends google.protobuf.message.Message
+objstore_pb2.RemovePolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.RemovePolicyResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.RemovePolicyResponse.__init__ method
+objstore_pb2.RemovePolicyResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.RemovePolicyResponse.__init__.success: keyword-parameter bool
+objstore_pb2.RemovePolicyResponse.message attribute str
+objstore_pb2.RemovePolicyResponse.success attribute bool
+objstore_pb2.RemoveReplicationPolicyRequest bound message
+objstore_pb2.RemoveReplicationPolicyRequest class
+objstore_pb2.RemoveReplicationPolicyRequest extends google.protobuf.message.Message
+objstore_pb2.RemoveReplicationPolicyRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.RemoveReplicationPolicyRequest.__init__ method
+objstore_pb2.RemoveReplicationPolicyRequest.__init__.id: keyword-parameter typing.Optional[str]
+objstore_pb2.RemoveReplicationPolicyRequest.id attribute str
+objstore_pb2.RemoveReplicationPolicyResponse bound message
+objstore_pb2.RemoveReplicationPolicyResponse class
+objstore_pb2.RemoveReplicationPolicyResponse extends google.protobuf.message.Message
+objstore_pb2.RemoveReplicationPolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.RemoveReplicationPolicyResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.RemoveReplicationPolicyResponse.__init__ method
+objstore_pb2.RemoveReplicationPolicyResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.RemoveReplicationPolicyResponse.__init__.success: keyword-parameter bool
+objstore_pb2.RemoveReplicationPolicyResponse.message attribute str
+objstore_pb2.RemoveReplicationPolicyResponse.success attribute bool
+objstore_pb2.ReplicationMode bound enum
+objstore_pb2.ReplicationMode class
+objstore_pb2.ReplicationMode extends int
+objstore_pb2.ReplicationMode extends metaclass = google.protobuf.internal.enum_type_wrapper.EnumTypeWrapper
+objstore_pb2.ReplicationMode.OPAQUE attribute typing.ClassVar[ReplicationMode]
+objstore_pb2.ReplicationMode.TRANSPARENT attribute typing.ClassVar[ReplicationMode]
+objstore_pb2.ReplicationPolicy bound message
+objstore_pb2.ReplicationPolicy class
+objstore_pb2.ReplicationPolicy extends google.protobuf.message.Message
+objstore_pb2.ReplicationPolicy.CHECK_INTERVAL_SECONDS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.DESTINATION_BACKEND_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.DESTINATION_SETTINGS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry class
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry extends google.protobuf.message.Message
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry.VALUE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry.__init__ method
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry.__init__.value: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry.key attribute str
+objstore_pb2.ReplicationPolicy.DestinationSettingsEntry.value attribute str
+objstore_pb2.ReplicationPolicy.ENABLED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.ENCRYPTION_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.LAST_SYNC_TIME_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.REPLICATION_MODE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.SOURCE_BACKEND_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.SOURCE_PREFIX_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.SOURCE_SETTINGS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry class
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry extends google.protobuf.message.Message
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry.VALUE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry.__init__ method
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry.__init__.value: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry.key attribute str
+objstore_pb2.ReplicationPolicy.SourceSettingsEntry.value attribute str
+objstore_pb2.ReplicationPolicy.__init__ method
+objstore_pb2.ReplicationPolicy.__init__.check_interval_seconds: keyword-parameter typing.Optional[int]
+objstore_pb2.ReplicationPolicy.__init__.destination_backend: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.__init__.destination_settings: keyword-parameter typing.Optional[typing.Mapping[str, str]]
+objstore_pb2.ReplicationPolicy.__init__.enabled: keyword-parameter bool
+objstore_pb2.ReplicationPolicy.__init__.encryption: keyword-parameter typing.Optional[typing.Union[EncryptionPolicy, typing.Mapping]]
+objstore_pb2.ReplicationPolicy.__init__.id: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.__init__.last_sync_time: keyword-parameter typing.Optional[typing.Union[google.protobuf.timestamp_pb2.Timestamp, typing.Mapping]]
+objstore_pb2.ReplicationPolicy.__init__.replication_mode: keyword-parameter typing.Optional[typing.Union[ReplicationMode, str]]
+objstore_pb2.ReplicationPolicy.__init__.source_backend: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.__init__.source_prefix: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationPolicy.__init__.source_settings: keyword-parameter typing.Optional[typing.Mapping[str, str]]
+objstore_pb2.ReplicationPolicy.check_interval_seconds attribute int
+objstore_pb2.ReplicationPolicy.destination_backend attribute str
+objstore_pb2.ReplicationPolicy.destination_settings attribute google.protobuf.internal.containers.ScalarMap[str, str]
+objstore_pb2.ReplicationPolicy.enabled attribute bool
+objstore_pb2.ReplicationPolicy.encryption attribute EncryptionPolicy
+objstore_pb2.ReplicationPolicy.id attribute str
+objstore_pb2.ReplicationPolicy.last_sync_time attribute google.protobuf.timestamp_pb2.Timestamp
+objstore_pb2.ReplicationPolicy.replication_mode attribute ReplicationMode
+objstore_pb2.ReplicationPolicy.source_backend attribute str
+objstore_pb2.ReplicationPolicy.source_prefix attribute str
+objstore_pb2.ReplicationPolicy.source_settings attribute google.protobuf.internal.containers.ScalarMap[str, str]
+objstore_pb2.ReplicationStatus bound message
+objstore_pb2.ReplicationStatus class
+objstore_pb2.ReplicationStatus extends google.protobuf.message.Message
+objstore_pb2.ReplicationStatus.AVERAGE_SYNC_DURATION_MS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.DESTINATION_BACKEND_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.ENABLED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.LAST_SYNC_TIME_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.POLICY_ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.SOURCE_BACKEND_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.SYNC_COUNT_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.TOTAL_BYTES_SYNCED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.TOTAL_ERRORS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.TOTAL_OBJECTS_DELETED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.TOTAL_OBJECTS_SYNCED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.ReplicationStatus.__init__ method
+objstore_pb2.ReplicationStatus.__init__.average_sync_duration_ms: keyword-parameter typing.Optional[int]
+objstore_pb2.ReplicationStatus.__init__.destination_backend: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationStatus.__init__.enabled: keyword-parameter bool
+objstore_pb2.ReplicationStatus.__init__.last_sync_time: keyword-parameter typing.Optional[typing.Union[google.protobuf.timestamp_pb2.Timestamp, typing.Mapping]]
+objstore_pb2.ReplicationStatus.__init__.policy_id: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationStatus.__init__.source_backend: keyword-parameter typing.Optional[str]
+objstore_pb2.ReplicationStatus.__init__.sync_count: keyword-parameter typing.Optional[int]
+objstore_pb2.ReplicationStatus.__init__.total_bytes_synced: keyword-parameter typing.Optional[int]
+objstore_pb2.ReplicationStatus.__init__.total_errors: keyword-parameter typing.Optional[int]
+objstore_pb2.ReplicationStatus.__init__.total_objects_deleted: keyword-parameter typing.Optional[int]
+objstore_pb2.ReplicationStatus.__init__.total_objects_synced: keyword-parameter typing.Optional[int]
+objstore_pb2.ReplicationStatus.average_sync_duration_ms attribute int
+objstore_pb2.ReplicationStatus.destination_backend attribute str
+objstore_pb2.ReplicationStatus.enabled attribute bool
+objstore_pb2.ReplicationStatus.last_sync_time attribute google.protobuf.timestamp_pb2.Timestamp
+objstore_pb2.ReplicationStatus.policy_id attribute str
+objstore_pb2.ReplicationStatus.source_backend attribute str
+objstore_pb2.ReplicationStatus.sync_count attribute int
+objstore_pb2.ReplicationStatus.total_bytes_synced attribute int
+objstore_pb2.ReplicationStatus.total_errors attribute int
+objstore_pb2.ReplicationStatus.total_objects_deleted attribute int
+objstore_pb2.ReplicationStatus.total_objects_synced attribute int
+objstore_pb2.SyncResult bound message
+objstore_pb2.SyncResult class
+objstore_pb2.SyncResult extends google.protobuf.message.Message
+objstore_pb2.SyncResult.BYTES_TOTAL_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.SyncResult.DELETED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.SyncResult.DURATION_MS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.SyncResult.ERRORS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.SyncResult.FAILED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.SyncResult.POLICY_ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.SyncResult.SYNCED_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.SyncResult.__init__ method
+objstore_pb2.SyncResult.__init__.bytes_total: keyword-parameter typing.Optional[int]
+objstore_pb2.SyncResult.__init__.deleted: keyword-parameter typing.Optional[int]
+objstore_pb2.SyncResult.__init__.duration_ms: keyword-parameter typing.Optional[int]
+objstore_pb2.SyncResult.__init__.errors: keyword-parameter typing.Optional[typing.Iterable[str]]
+objstore_pb2.SyncResult.__init__.failed: keyword-parameter typing.Optional[int]
+objstore_pb2.SyncResult.__init__.policy_id: keyword-parameter typing.Optional[str]
+objstore_pb2.SyncResult.__init__.synced: keyword-parameter typing.Optional[int]
+objstore_pb2.SyncResult.bytes_total attribute int
+objstore_pb2.SyncResult.deleted attribute int
+objstore_pb2.SyncResult.duration_ms attribute int
+objstore_pb2.SyncResult.errors attribute google.protobuf.internal.containers.RepeatedScalarFieldContainer[str]
+objstore_pb2.SyncResult.failed attribute int
+objstore_pb2.SyncResult.policy_id attribute str
+objstore_pb2.SyncResult.synced attribute int
+objstore_pb2.TRANSPARENT attribute ReplicationMode
+objstore_pb2.TRANSPARENT bound value 0
+objstore_pb2.TriggerReplicationRequest bound message
+objstore_pb2.TriggerReplicationRequest class
+objstore_pb2.TriggerReplicationRequest extends google.protobuf.message.Message
+objstore_pb2.TriggerReplicationRequest.PARALLEL_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.TriggerReplicationRequest.POLICY_ID_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.TriggerReplicationRequest.WORKER_COUNT_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.TriggerReplicationRequest.__init__ method
+objstore_pb2.TriggerReplicationRequest.__init__.parallel: keyword-parameter bool
+objstore_pb2.TriggerReplicationRequest.__init__.policy_id: keyword-parameter typing.Optional[str]
+objstore_pb2.TriggerReplicationRequest.__init__.worker_count: keyword-parameter typing.Optional[int]
+objstore_pb2.TriggerReplicationRequest.parallel attribute bool
+objstore_pb2.TriggerReplicationRequest.policy_id attribute str
+objstore_pb2.TriggerReplicationRequest.worker_count attribute int
+objstore_pb2.TriggerReplicationResponse bound message
+objstore_pb2.TriggerReplicationResponse class
+objstore_pb2.TriggerReplicationResponse extends google.protobuf.message.Message
+objstore_pb2.TriggerReplicationResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.TriggerReplicationResponse.RESULT_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.TriggerReplicationResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.TriggerReplicationResponse.__init__ method
+objstore_pb2.TriggerReplicationResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.TriggerReplicationResponse.__init__.result: keyword-parameter typing.Optional[typing.Union[SyncResult, typing.Mapping]]
+objstore_pb2.TriggerReplicationResponse.__init__.success: keyword-parameter bool
+objstore_pb2.TriggerReplicationResponse.message attribute str
+objstore_pb2.TriggerReplicationResponse.result attribute SyncResult
+objstore_pb2.TriggerReplicationResponse.success attribute bool
+objstore_pb2.UpdateMetadataRequest bound message
+objstore_pb2.UpdateMetadataRequest class
+objstore_pb2.UpdateMetadataRequest extends google.protobuf.message.Message
+objstore_pb2.UpdateMetadataRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.UpdateMetadataRequest.METADATA_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.UpdateMetadataRequest.__init__ method
+objstore_pb2.UpdateMetadataRequest.__init__.key: keyword-parameter typing.Optional[str]
+objstore_pb2.UpdateMetadataRequest.__init__.metadata: keyword-parameter typing.Optional[typing.Union[Metadata, typing.Mapping]]
+objstore_pb2.UpdateMetadataRequest.key attribute str
+objstore_pb2.UpdateMetadataRequest.metadata attribute Metadata
+objstore_pb2.UpdateMetadataResponse bound message
+objstore_pb2.UpdateMetadataResponse class
+objstore_pb2.UpdateMetadataResponse extends google.protobuf.message.Message
+objstore_pb2.UpdateMetadataResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.UpdateMetadataResponse.SUCCESS_FIELD_NUMBER attribute typing.ClassVar[int]
+objstore_pb2.UpdateMetadataResponse.__init__ method
+objstore_pb2.UpdateMetadataResponse.__init__.message: keyword-parameter typing.Optional[str]
+objstore_pb2.UpdateMetadataResponse.__init__.success: keyword-parameter bool
+objstore_pb2.UpdateMetadataResponse.message attribute str
+objstore_pb2.UpdateMetadataResponse.success attribute bool
+objstore_pb2_grpc.ObjectStore class
+objstore_pb2_grpc.ObjectStore extends object
+objstore_pb2_grpc.ObjectStore.AddPolicy static-method
+objstore_pb2_grpc.ObjectStore.AddPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.AddPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.AddPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.AddPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.AddPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.AddPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.AddPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.AddPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.AddPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.AddPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.AddPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.AddPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.AddPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy static-method
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.AddReplicationPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.ApplyPolicies static-method
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.10 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.3 default ()
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.3 parameter options
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.4 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.5 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.6 default False
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.7 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.7 parameter compression
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.8 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.9 default None
+objstore_pb2_grpc.ObjectStore.ApplyPolicies.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Archive static-method
+objstore_pb2_grpc.ObjectStore.Archive.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Archive.10 default None
+objstore_pb2_grpc.ObjectStore.Archive.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Archive.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Archive.3 default ()
+objstore_pb2_grpc.ObjectStore.Archive.3 parameter options
+objstore_pb2_grpc.ObjectStore.Archive.4 default None
+objstore_pb2_grpc.ObjectStore.Archive.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Archive.5 default None
+objstore_pb2_grpc.ObjectStore.Archive.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Archive.6 default False
+objstore_pb2_grpc.ObjectStore.Archive.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Archive.7 default None
+objstore_pb2_grpc.ObjectStore.Archive.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Archive.8 default None
+objstore_pb2_grpc.ObjectStore.Archive.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Archive.9 default None
+objstore_pb2_grpc.ObjectStore.Archive.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Delete static-method
+objstore_pb2_grpc.ObjectStore.Delete.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Delete.10 default None
+objstore_pb2_grpc.ObjectStore.Delete.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Delete.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Delete.3 default ()
+objstore_pb2_grpc.ObjectStore.Delete.3 parameter options
+objstore_pb2_grpc.ObjectStore.Delete.4 default None
+objstore_pb2_grpc.ObjectStore.Delete.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Delete.5 default None
+objstore_pb2_grpc.ObjectStore.Delete.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Delete.6 default False
+objstore_pb2_grpc.ObjectStore.Delete.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Delete.7 default None
+objstore_pb2_grpc.ObjectStore.Delete.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Delete.8 default None
+objstore_pb2_grpc.ObjectStore.Delete.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Delete.9 default None
+objstore_pb2_grpc.ObjectStore.Delete.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Exists static-method
+objstore_pb2_grpc.ObjectStore.Exists.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Exists.10 default None
+objstore_pb2_grpc.ObjectStore.Exists.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Exists.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Exists.3 default ()
+objstore_pb2_grpc.ObjectStore.Exists.3 parameter options
+objstore_pb2_grpc.ObjectStore.Exists.4 default None
+objstore_pb2_grpc.ObjectStore.Exists.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Exists.5 default None
+objstore_pb2_grpc.ObjectStore.Exists.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Exists.6 default False
+objstore_pb2_grpc.ObjectStore.Exists.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Exists.7 default None
+objstore_pb2_grpc.ObjectStore.Exists.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Exists.8 default None
+objstore_pb2_grpc.ObjectStore.Exists.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Exists.9 default None
+objstore_pb2_grpc.ObjectStore.Exists.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Get static-method
+objstore_pb2_grpc.ObjectStore.Get.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Get.10 default None
+objstore_pb2_grpc.ObjectStore.Get.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Get.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Get.3 default ()
+objstore_pb2_grpc.ObjectStore.Get.3 parameter options
+objstore_pb2_grpc.ObjectStore.Get.4 default None
+objstore_pb2_grpc.ObjectStore.Get.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Get.5 default None
+objstore_pb2_grpc.ObjectStore.Get.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Get.6 default False
+objstore_pb2_grpc.ObjectStore.Get.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Get.7 default None
+objstore_pb2_grpc.ObjectStore.Get.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Get.8 default None
+objstore_pb2_grpc.ObjectStore.Get.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Get.9 default None
+objstore_pb2_grpc.ObjectStore.Get.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetMetadata static-method
+objstore_pb2_grpc.ObjectStore.GetMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetMetadata.10 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetMetadata.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetMetadata.3 default ()
+objstore_pb2_grpc.ObjectStore.GetMetadata.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetMetadata.4 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetMetadata.5 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetMetadata.6 default False
+objstore_pb2_grpc.ObjectStore.GetMetadata.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetMetadata.7 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetMetadata.8 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetMetadata.9 default None
+objstore_pb2_grpc.ObjectStore.GetMetadata.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetPolicies static-method
+objstore_pb2_grpc.ObjectStore.GetPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetPolicies.10 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetPolicies.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetPolicies.3 default ()
+objstore_pb2_grpc.ObjectStore.GetPolicies.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetPolicies.4 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetPolicies.5 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetPolicies.6 default False
+objstore_pb2_grpc.ObjectStore.GetPolicies.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetPolicies.7 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetPolicies.8 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetPolicies.9 default None
+objstore_pb2_grpc.ObjectStore.GetPolicies.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies static-method
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.10 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.3 default ()
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.4 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.5 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.6 default False
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.7 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.8 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.9 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicies.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy static-method
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus static-method
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.10 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.3 default ()
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.3 parameter options
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.4 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.5 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.6 default False
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.7 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.7 parameter compression
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.8 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.9 default None
+objstore_pb2_grpc.ObjectStore.GetReplicationStatus.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Health static-method
+objstore_pb2_grpc.ObjectStore.Health.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Health.10 default None
+objstore_pb2_grpc.ObjectStore.Health.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Health.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Health.3 default ()
+objstore_pb2_grpc.ObjectStore.Health.3 parameter options
+objstore_pb2_grpc.ObjectStore.Health.4 default None
+objstore_pb2_grpc.ObjectStore.Health.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Health.5 default None
+objstore_pb2_grpc.ObjectStore.Health.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Health.6 default False
+objstore_pb2_grpc.ObjectStore.Health.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Health.7 default None
+objstore_pb2_grpc.ObjectStore.Health.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Health.8 default None
+objstore_pb2_grpc.ObjectStore.Health.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Health.9 default None
+objstore_pb2_grpc.ObjectStore.Health.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.List static-method
+objstore_pb2_grpc.ObjectStore.List.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.List.10 default None
+objstore_pb2_grpc.ObjectStore.List.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.List.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.List.3 default ()
+objstore_pb2_grpc.ObjectStore.List.3 parameter options
+objstore_pb2_grpc.ObjectStore.List.4 default None
+objstore_pb2_grpc.ObjectStore.List.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.List.5 default None
+objstore_pb2_grpc.ObjectStore.List.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.List.6 default False
+objstore_pb2_grpc.ObjectStore.List.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.List.7 default None
+objstore_pb2_grpc.ObjectStore.List.7 parameter compression
+objstore_pb2_grpc.ObjectStore.List.8 default None
+objstore_pb2_grpc.ObjectStore.List.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.List.9 default None
+objstore_pb2_grpc.ObjectStore.List.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.Put static-method
+objstore_pb2_grpc.ObjectStore.Put.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.Put.10 default None
+objstore_pb2_grpc.ObjectStore.Put.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.Put.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.Put.3 default ()
+objstore_pb2_grpc.ObjectStore.Put.3 parameter options
+objstore_pb2_grpc.ObjectStore.Put.4 default None
+objstore_pb2_grpc.ObjectStore.Put.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.Put.5 default None
+objstore_pb2_grpc.ObjectStore.Put.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.Put.6 default False
+objstore_pb2_grpc.ObjectStore.Put.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.Put.7 default None
+objstore_pb2_grpc.ObjectStore.Put.7 parameter compression
+objstore_pb2_grpc.ObjectStore.Put.8 default None
+objstore_pb2_grpc.ObjectStore.Put.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.Put.9 default None
+objstore_pb2_grpc.ObjectStore.Put.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.RemovePolicy static-method
+objstore_pb2_grpc.ObjectStore.RemovePolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.RemovePolicy.10 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.RemovePolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.RemovePolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.RemovePolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.RemovePolicy.4 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.RemovePolicy.5 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.RemovePolicy.6 default False
+objstore_pb2_grpc.ObjectStore.RemovePolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.RemovePolicy.7 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.RemovePolicy.8 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.RemovePolicy.9 default None
+objstore_pb2_grpc.ObjectStore.RemovePolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy static-method
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.10 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.3 default ()
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.3 parameter options
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.4 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.5 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.6 default False
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.7 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.7 parameter compression
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.8 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.9 default None
+objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.TriggerReplication static-method
+objstore_pb2_grpc.ObjectStore.TriggerReplication.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.TriggerReplication.10 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.TriggerReplication.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.TriggerReplication.3 default ()
+objstore_pb2_grpc.ObjectStore.TriggerReplication.3 parameter options
+objstore_pb2_grpc.ObjectStore.TriggerReplication.4 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.TriggerReplication.5 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.TriggerReplication.6 default False
+objstore_pb2_grpc.ObjectStore.TriggerReplication.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.TriggerReplication.7 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.7 parameter compression
+objstore_pb2_grpc.ObjectStore.TriggerReplication.8 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.TriggerReplication.9 default None
+objstore_pb2_grpc.ObjectStore.TriggerReplication.9 parameter timeout
+objstore_pb2_grpc.ObjectStore.UpdateMetadata static-method
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.10 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.10 parameter metadata
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.2 required-parameter target
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.3 default ()
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.3 parameter options
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.4 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.4 parameter channel_credentials
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.5 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.5 parameter call_credentials
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.6 default False
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.6 parameter insecure
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.7 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.7 parameter compression
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.8 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.8 parameter wait_for_ready
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.9 default None
+objstore_pb2_grpc.ObjectStore.UpdateMetadata.9 parameter timeout
+objstore_pb2_grpc.ObjectStoreServicer class
+objstore_pb2_grpc.ObjectStoreServicer extends object
+objstore_pb2_grpc.ObjectStoreServicer.AddPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.AddPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.AddPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.AddReplicationPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.AddReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.AddReplicationPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.ApplyPolicies method
+objstore_pb2_grpc.ObjectStoreServicer.ApplyPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.ApplyPolicies.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Archive method
+objstore_pb2_grpc.ObjectStoreServicer.Archive.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Archive.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Delete method
+objstore_pb2_grpc.ObjectStoreServicer.Delete.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Delete.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Exists method
+objstore_pb2_grpc.ObjectStoreServicer.Exists.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Exists.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Get method
+objstore_pb2_grpc.ObjectStoreServicer.Get.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Get.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetMetadata method
+objstore_pb2_grpc.ObjectStoreServicer.GetMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetMetadata.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetPolicies method
+objstore_pb2_grpc.ObjectStoreServicer.GetPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetPolicies.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicies method
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicies.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicies.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationStatus method
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationStatus.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.GetReplicationStatus.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Health method
+objstore_pb2_grpc.ObjectStoreServicer.Health.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Health.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.List method
+objstore_pb2_grpc.ObjectStoreServicer.List.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.List.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.Put method
+objstore_pb2_grpc.ObjectStoreServicer.Put.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.Put.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.RemovePolicy method
+objstore_pb2_grpc.ObjectStoreServicer.RemovePolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.RemovePolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.RemoveReplicationPolicy method
+objstore_pb2_grpc.ObjectStoreServicer.RemoveReplicationPolicy.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.RemoveReplicationPolicy.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.TriggerReplication method
+objstore_pb2_grpc.ObjectStoreServicer.TriggerReplication.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.TriggerReplication.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreServicer.UpdateMetadata method
+objstore_pb2_grpc.ObjectStoreServicer.UpdateMetadata.1 required-parameter request
+objstore_pb2_grpc.ObjectStoreServicer.UpdateMetadata.2 required-parameter context
+objstore_pb2_grpc.ObjectStoreStub class
+objstore_pb2_grpc.ObjectStoreStub extends object
+objstore_pb2_grpc.ObjectStoreStub.AddPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.AddReplicationPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.ApplyPolicies attribute
+objstore_pb2_grpc.ObjectStoreStub.Archive attribute
+objstore_pb2_grpc.ObjectStoreStub.Delete attribute
+objstore_pb2_grpc.ObjectStoreStub.Exists attribute
+objstore_pb2_grpc.ObjectStoreStub.Get attribute
+objstore_pb2_grpc.ObjectStoreStub.GetMetadata attribute
+objstore_pb2_grpc.ObjectStoreStub.GetPolicies attribute
+objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicies attribute
+objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.GetReplicationStatus attribute
+objstore_pb2_grpc.ObjectStoreStub.Health attribute
+objstore_pb2_grpc.ObjectStoreStub.List attribute
+objstore_pb2_grpc.ObjectStoreStub.Put attribute
+objstore_pb2_grpc.ObjectStoreStub.RemovePolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.RemoveReplicationPolicy attribute
+objstore_pb2_grpc.ObjectStoreStub.TriggerReplication attribute
+objstore_pb2_grpc.ObjectStoreStub.UpdateMetadata attribute
+objstore_pb2_grpc.ObjectStoreStub.__init__ method
+objstore_pb2_grpc.ObjectStoreStub.__init__.1 required-parameter channel
+objstore_pb2_grpc.add_ObjectStoreServicer_to_server function
+objstore_pb2_grpc.add_ObjectStoreServicer_to_server.1 required-parameter servicer
+objstore_pb2_grpc.add_ObjectStoreServicer_to_server.2 required-parameter server
 proto.objstore.v1.AddPolicyRequest message
 proto.objstore.v1.AddPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.LifecyclePolicy
+proto.objstore.v1.AddPolicyRequest.policy json-name "policy"
 proto.objstore.v1.AddPolicyResponse message
 proto.objstore.v1.AddPolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.AddPolicyResponse.message json-name "message"
 proto.objstore.v1.AddPolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.AddPolicyResponse.success json-name "success"
 proto.objstore.v1.AddReplicationPolicyRequest message
 proto.objstore.v1.AddReplicationPolicyRequest.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.ReplicationPolicy
+proto.objstore.v1.AddReplicationPolicyRequest.policy json-name "policy"
 proto.objstore.v1.AddReplicationPolicyResponse message
 proto.objstore.v1.AddReplicationPolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.AddReplicationPolicyResponse.message json-name "message"
 proto.objstore.v1.AddReplicationPolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.AddReplicationPolicyResponse.success json-name "success"
 proto.objstore.v1.ApplyPoliciesRequest message
 proto.objstore.v1.ApplyPoliciesResponse message
 proto.objstore.v1.ApplyPoliciesResponse.message field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.message json-name "message"
 proto.objstore.v1.ApplyPoliciesResponse.objects_processed field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.objects_processed json-name "objectsProcessed"
 proto.objstore.v1.ApplyPoliciesResponse.policies_count field 2 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.policies_count json-name "policiesCount"
 proto.objstore.v1.ApplyPoliciesResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ApplyPoliciesResponse.success json-name "success"
 proto.objstore.v1.ArchiveRequest message
-proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry message
+proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry map-entry
 proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.key json-name "key"
 proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.DestinationSettingsEntry.value json-name "value"
 proto.objstore.v1.ArchiveRequest.destination_settings field 3 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ArchiveRequest.DestinationSettingsEntry
+proto.objstore.v1.ArchiveRequest.destination_settings json-name "destinationSettings"
 proto.objstore.v1.ArchiveRequest.destination_type field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.destination_type json-name "destinationType"
 proto.objstore.v1.ArchiveRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveRequest.key json-name "key"
 proto.objstore.v1.ArchiveResponse message
 proto.objstore.v1.ArchiveResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ArchiveResponse.message json-name "message"
 proto.objstore.v1.ArchiveResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ArchiveResponse.success json-name "success"
 proto.objstore.v1.DeleteRequest message
 proto.objstore.v1.DeleteRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.DeleteRequest.key json-name "key"
 proto.objstore.v1.DeleteResponse message
 proto.objstore.v1.DeleteResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.DeleteResponse.message json-name "message"
 proto.objstore.v1.DeleteResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.DeleteResponse.success json-name "success"
 proto.objstore.v1.EncryptionConfig message
 proto.objstore.v1.EncryptionConfig.default_key field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.EncryptionConfig.default_key json-name "defaultKey"
 proto.objstore.v1.EncryptionConfig.enabled field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.EncryptionConfig.enabled json-name "enabled"
 proto.objstore.v1.EncryptionConfig.provider field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.EncryptionConfig.provider json-name "provider"
 proto.objstore.v1.EncryptionPolicy message
 proto.objstore.v1.EncryptionPolicy.backend field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionConfig
+proto.objstore.v1.EncryptionPolicy.backend json-name "backend"
 proto.objstore.v1.EncryptionPolicy.destination field 3 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionConfig
+proto.objstore.v1.EncryptionPolicy.destination json-name "destination"
 proto.objstore.v1.EncryptionPolicy.source field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionConfig
+proto.objstore.v1.EncryptionPolicy.source json-name "source"
 proto.objstore.v1.ExistsRequest message
 proto.objstore.v1.ExistsRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ExistsRequest.key json-name "key"
 proto.objstore.v1.ExistsResponse message
 proto.objstore.v1.ExistsResponse.exists field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ExistsResponse.exists json-name "exists"
 proto.objstore.v1.GetMetadataRequest message
 proto.objstore.v1.GetMetadataRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetMetadataRequest.key json-name "key"
 proto.objstore.v1.GetPoliciesRequest message
 proto.objstore.v1.GetPoliciesRequest.prefix field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetPoliciesRequest.prefix json-name "prefix"
 proto.objstore.v1.GetPoliciesResponse message
 proto.objstore.v1.GetPoliciesResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetPoliciesResponse.message json-name "message"
 proto.objstore.v1.GetPoliciesResponse.policies field 1 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.LifecyclePolicy
+proto.objstore.v1.GetPoliciesResponse.policies json-name "policies"
 proto.objstore.v1.GetPoliciesResponse.success field 2 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.GetPoliciesResponse.success json-name "success"
 proto.objstore.v1.GetReplicationPoliciesRequest message
 proto.objstore.v1.GetReplicationPoliciesResponse message
 proto.objstore.v1.GetReplicationPoliciesResponse.policies field 1 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ReplicationPolicy
+proto.objstore.v1.GetReplicationPoliciesResponse.policies json-name "policies"
 proto.objstore.v1.GetReplicationPolicyRequest message
 proto.objstore.v1.GetReplicationPolicyRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationPolicyRequest.id json-name "id"
 proto.objstore.v1.GetReplicationPolicyResponse message
 proto.objstore.v1.GetReplicationPolicyResponse.policy field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.ReplicationPolicy
+proto.objstore.v1.GetReplicationPolicyResponse.policy json-name "policy"
 proto.objstore.v1.GetReplicationStatusRequest message
 proto.objstore.v1.GetReplicationStatusRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationStatusRequest.id json-name "id"
 proto.objstore.v1.GetReplicationStatusResponse message
 proto.objstore.v1.GetReplicationStatusResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationStatusResponse.message json-name "message"
 proto.objstore.v1.GetReplicationStatusResponse.status field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.ReplicationStatus
+proto.objstore.v1.GetReplicationStatusResponse.status json-name "status"
 proto.objstore.v1.GetReplicationStatusResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.GetReplicationStatusResponse.success json-name "success"
 proto.objstore.v1.GetRequest message
 proto.objstore.v1.GetRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.GetRequest.key json-name "key"
 proto.objstore.v1.GetResponse message
 proto.objstore.v1.GetResponse.data field 1 TYPE_BYTES LABEL_OPTIONAL
+proto.objstore.v1.GetResponse.data json-name "data"
 proto.objstore.v1.GetResponse.is_last field 3 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.GetResponse.is_last json-name "isLast"
 proto.objstore.v1.GetResponse.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.GetResponse.metadata json-name "metadata"
 proto.objstore.v1.HealthRequest message
 proto.objstore.v1.HealthRequest.service field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.HealthRequest.service json-name "service"
 proto.objstore.v1.HealthResponse message
 proto.objstore.v1.HealthResponse.Status enum
 proto.objstore.v1.HealthResponse.Status.NOT_SERVING value 2
 proto.objstore.v1.HealthResponse.Status.SERVING value 1
 proto.objstore.v1.HealthResponse.Status.UNKNOWN value 0
 proto.objstore.v1.HealthResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.HealthResponse.message json-name "message"
 proto.objstore.v1.HealthResponse.status field 1 TYPE_ENUM LABEL_OPTIONAL .objstore.v1.HealthResponse.Status
+proto.objstore.v1.HealthResponse.status json-name "status"
 proto.objstore.v1.LifecyclePolicy message
-proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry message
+proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry map-entry
 proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.key json-name "key"
 proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.DestinationSettingsEntry.value json-name "value"
 proto.objstore.v1.LifecyclePolicy.action field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.action json-name "action"
 proto.objstore.v1.LifecyclePolicy.destination_settings field 6 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.LifecyclePolicy.DestinationSettingsEntry
+proto.objstore.v1.LifecyclePolicy.destination_settings json-name "destinationSettings"
 proto.objstore.v1.LifecyclePolicy.destination_type field 5 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.destination_type json-name "destinationType"
 proto.objstore.v1.LifecyclePolicy.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.id json-name "id"
 proto.objstore.v1.LifecyclePolicy.prefix field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.prefix json-name "prefix"
 proto.objstore.v1.LifecyclePolicy.retention_seconds field 3 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.LifecyclePolicy.retention_seconds json-name "retentionSeconds"
 proto.objstore.v1.ListRequest message
 proto.objstore.v1.ListRequest.continue_from field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.continue_from json-name "continueFrom"
 proto.objstore.v1.ListRequest.delimiter field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.delimiter json-name "delimiter"
 proto.objstore.v1.ListRequest.max_results field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.max_results json-name "maxResults"
 proto.objstore.v1.ListRequest.prefix field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListRequest.prefix json-name "prefix"
 proto.objstore.v1.ListResponse message
 proto.objstore.v1.ListResponse.common_prefixes field 2 TYPE_STRING LABEL_REPEATED
+proto.objstore.v1.ListResponse.common_prefixes json-name "commonPrefixes"
 proto.objstore.v1.ListResponse.next_token field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ListResponse.next_token json-name "nextToken"
 proto.objstore.v1.ListResponse.objects field 1 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ObjectInfo
+proto.objstore.v1.ListResponse.objects json-name "objects"
 proto.objstore.v1.ListResponse.truncated field 4 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ListResponse.truncated json-name "truncated"
 proto.objstore.v1.Metadata message
-proto.objstore.v1.Metadata.CustomEntry message
+proto.objstore.v1.Metadata.CustomEntry map-entry
 proto.objstore.v1.Metadata.CustomEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.CustomEntry.key json-name "key"
 proto.objstore.v1.Metadata.CustomEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.CustomEntry.value json-name "value"
 proto.objstore.v1.Metadata.content_encoding field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.content_encoding json-name "contentEncoding"
 proto.objstore.v1.Metadata.content_type field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.content_type json-name "contentType"
 proto.objstore.v1.Metadata.custom field 6 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.Metadata.CustomEntry
+proto.objstore.v1.Metadata.custom json-name "custom"
 proto.objstore.v1.Metadata.etag field 5 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.Metadata.etag json-name "etag"
 proto.objstore.v1.Metadata.last_modified field 4 TYPE_MESSAGE LABEL_OPTIONAL .google.protobuf.Timestamp
+proto.objstore.v1.Metadata.last_modified json-name "lastModified"
 proto.objstore.v1.Metadata.size field 3 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.Metadata.size json-name "size"
 proto.objstore.v1.MetadataResponse message
 proto.objstore.v1.MetadataResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.MetadataResponse.message json-name "message"
 proto.objstore.v1.MetadataResponse.metadata field 1 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.MetadataResponse.metadata json-name "metadata"
 proto.objstore.v1.MetadataResponse.success field 2 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.MetadataResponse.success json-name "success"
 proto.objstore.v1.ObjectInfo message
 proto.objstore.v1.ObjectInfo.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ObjectInfo.key json-name "key"
 proto.objstore.v1.ObjectInfo.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.ObjectInfo.metadata json-name "metadata"
+proto.objstore.v1.ObjectStore.AddPolicy handler unary_unary AddPolicyRequest AddPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.AddPolicy
+proto.objstore.v1.ObjectStore.AddPolicy rpc unary_unary AddPolicyRequest AddPolicyResponse as objstore_pb2_grpc.ObjectStore.AddPolicy
 proto.objstore.v1.ObjectStore.AddPolicy rpc unary_unary AddPolicyRequest AddPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.AddPolicy
+proto.objstore.v1.ObjectStore.AddReplicationPolicy handler unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.AddReplicationPolicy
+proto.objstore.v1.ObjectStore.AddReplicationPolicy rpc unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse as objstore_pb2_grpc.ObjectStore.AddReplicationPolicy
 proto.objstore.v1.ObjectStore.AddReplicationPolicy rpc unary_unary AddReplicationPolicyRequest AddReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.AddReplicationPolicy
+proto.objstore.v1.ObjectStore.ApplyPolicies handler unary_unary ApplyPoliciesRequest ApplyPoliciesResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.ApplyPolicies
+proto.objstore.v1.ObjectStore.ApplyPolicies rpc unary_unary ApplyPoliciesRequest ApplyPoliciesResponse as objstore_pb2_grpc.ObjectStore.ApplyPolicies
 proto.objstore.v1.ObjectStore.ApplyPolicies rpc unary_unary ApplyPoliciesRequest ApplyPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.ApplyPolicies
+proto.objstore.v1.ObjectStore.Archive handler unary_unary ArchiveRequest ArchiveResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Archive
+proto.objstore.v1.ObjectStore.Archive rpc unary_unary ArchiveRequest ArchiveResponse as objstore_pb2_grpc.ObjectStore.Archive
 proto.objstore.v1.ObjectStore.Archive rpc unary_unary ArchiveRequest ArchiveResponse as objstore_pb2_grpc.ObjectStoreStub.Archive
+proto.objstore.v1.ObjectStore.Delete handler unary_unary DeleteRequest DeleteResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Delete
+proto.objstore.v1.ObjectStore.Delete rpc unary_unary DeleteRequest DeleteResponse as objstore_pb2_grpc.ObjectStore.Delete
 proto.objstore.v1.ObjectStore.Delete rpc unary_unary DeleteRequest DeleteResponse as objstore_pb2_grpc.ObjectStoreStub.Delete
+proto.objstore.v1.ObjectStore.Exists handler unary_unary ExistsRequest ExistsResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Exists
+proto.objstore.v1.ObjectStore.Exists rpc unary_unary ExistsRequest ExistsResponse as objstore_pb2_grpc.ObjectStore.Exists
 proto.objstore.v1.ObjectStore.Exists rpc unary_unary ExistsRequest ExistsResponse as objstore_pb2_grpc.ObjectStoreStub.Exists
+proto.objstore.v1.ObjectStore.Get handler unary_stream GetRequest GetResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Get
+proto.objstore.v1.ObjectStore.Get rpc unary_stream GetRequest GetResponse as objstore_pb2_grpc.ObjectStore.Get
 proto.objstore.v1.ObjectStore.Get rpc unary_stream GetRequest GetResponse as objstore_pb2_grpc.ObjectStoreStub.Get
+proto.objstore.v1.ObjectStore.GetMetadata handler unary_unary GetMetadataRequest MetadataResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetMetadata
+proto.objstore.v1.ObjectStore.GetMetadata rpc unary_unary GetMetadataRequest MetadataResponse as objstore_pb2_grpc.ObjectStore.GetMetadata
 proto.objstore.v1.ObjectStore.GetMetadata rpc unary_unary GetMetadataRequest MetadataResponse as objstore_pb2_grpc.ObjectStoreStub.GetMetadata
+proto.objstore.v1.ObjectStore.GetPolicies handler unary_unary GetPoliciesRequest GetPoliciesResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetPolicies
+proto.objstore.v1.ObjectStore.GetPolicies rpc unary_unary GetPoliciesRequest GetPoliciesResponse as objstore_pb2_grpc.ObjectStore.GetPolicies
 proto.objstore.v1.ObjectStore.GetPolicies rpc unary_unary GetPoliciesRequest GetPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.GetPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicies handler unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetReplicationPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicies rpc unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse as objstore_pb2_grpc.ObjectStore.GetReplicationPolicies
 proto.objstore.v1.ObjectStore.GetReplicationPolicies rpc unary_unary GetReplicationPoliciesRequest GetReplicationPoliciesResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicies
+proto.objstore.v1.ObjectStore.GetReplicationPolicy handler unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetReplicationPolicy
+proto.objstore.v1.ObjectStore.GetReplicationPolicy rpc unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse as objstore_pb2_grpc.ObjectStore.GetReplicationPolicy
 proto.objstore.v1.ObjectStore.GetReplicationPolicy rpc unary_unary GetReplicationPolicyRequest GetReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationPolicy
+proto.objstore.v1.ObjectStore.GetReplicationStatus handler unary_unary GetReplicationStatusRequest GetReplicationStatusResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.GetReplicationStatus
+proto.objstore.v1.ObjectStore.GetReplicationStatus rpc unary_unary GetReplicationStatusRequest GetReplicationStatusResponse as objstore_pb2_grpc.ObjectStore.GetReplicationStatus
 proto.objstore.v1.ObjectStore.GetReplicationStatus rpc unary_unary GetReplicationStatusRequest GetReplicationStatusResponse as objstore_pb2_grpc.ObjectStoreStub.GetReplicationStatus
+proto.objstore.v1.ObjectStore.Health handler unary_unary HealthRequest HealthResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Health
+proto.objstore.v1.ObjectStore.Health rpc unary_unary HealthRequest HealthResponse as objstore_pb2_grpc.ObjectStore.Health
 proto.objstore.v1.ObjectStore.Health rpc unary_unary HealthRequest HealthResponse as objstore_pb2_grpc.ObjectStoreStub.Health
+proto.objstore.v1.ObjectStore.List handler unary_unary ListRequest ListResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.List
+proto.objstore.v1.ObjectStore.List rpc unary_unary ListRequest ListResponse as objstore_pb2_grpc.ObjectStore.List
 proto.objstore.v1.ObjectStore.List rpc unary_unary ListRequest ListResponse as objstore_pb2_grpc.ObjectStoreStub.List
+proto.objstore.v1.ObjectStore.Put handler unary_unary PutRequest PutResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.Put
+proto.objstore.v1.ObjectStore.Put rpc unary_unary PutRequest PutResponse as objstore_pb2_grpc.ObjectStore.Put
 proto.objstore.v1.ObjectStore.Put rpc unary_unary PutRequest PutResponse as objstore_pb2_grpc.ObjectStoreStub.Put
+proto.objstore.v1.ObjectStore.RemovePolicy handler unary_unary RemovePolicyRequest RemovePolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.RemovePolicy
+proto.objstore.v1.ObjectStore.RemovePolicy rpc unary_unary RemovePolicyRequest RemovePolicyResponse as objstore_pb2_grpc.ObjectStore.RemovePolicy
 proto.objstore.v1.ObjectStore.RemovePolicy rpc unary_unary RemovePolicyRequest RemovePolicyResponse as objstore_pb2_grpc.ObjectStoreStub.RemovePolicy
+proto.objstore.v1.ObjectStore.RemoveReplicationPolicy handler unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.RemoveReplicationPolicy
+proto.objstore.v1.ObjectStore.RemoveReplicationPolicy rpc unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse as objstore_pb2_grpc.ObjectStore.RemoveReplicationPolicy
 proto.objstore.v1.ObjectStore.RemoveReplicationPolicy rpc unary_unary RemoveReplicationPolicyRequest RemoveReplicationPolicyResponse as objstore_pb2_grpc.ObjectStoreStub.RemoveReplicationPolicy
+proto.objstore.v1.ObjectStore.TriggerReplication handler unary_unary TriggerReplicationRequest TriggerReplicationResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.TriggerReplication
+proto.objstore.v1.ObjectStore.TriggerReplication rpc unary_unary TriggerReplicationRequest TriggerReplicationResponse as objstore_pb2_grpc.ObjectStore.TriggerReplication
 proto.objstore.v1.ObjectStore.TriggerReplication rpc unary_unary TriggerReplicationRequest TriggerReplicationResponse as objstore_pb2_grpc.ObjectStoreStub.TriggerReplication
+proto.objstore.v1.ObjectStore.UpdateMetadata handler unary_unary UpdateMetadataRequest UpdateMetadataResponse as objstore_pb2_grpc.add_ObjectStoreServicer_to_server.UpdateMetadata
+proto.objstore.v1.ObjectStore.UpdateMetadata rpc unary_unary UpdateMetadataRequest UpdateMetadataResponse as objstore_pb2_grpc.ObjectStore.UpdateMetadata
 proto.objstore.v1.ObjectStore.UpdateMetadata rpc unary_unary UpdateMetadataRequest UpdateMetadataResponse as objstore_pb2_grpc.ObjectStoreStub.UpdateMetadata
 proto.objstore.v1.PutRequest message
 proto.objstore.v1.PutRequest.data field 2 TYPE_BYTES LABEL_OPTIONAL
+proto.objstore.v1.PutRequest.data json-name "data"
 proto.objstore.v1.PutRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.PutRequest.key json-name "key"
 proto.objstore.v1.PutRequest.metadata field 3 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.PutRequest.metadata json-name "metadata"
 proto.objstore.v1.PutResponse message
 proto.objstore.v1.PutResponse.etag field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.PutResponse.etag json-name "etag"
 proto.objstore.v1.PutResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.PutResponse.message json-name "message"
 proto.objstore.v1.PutResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.PutResponse.success json-name "success"
 proto.objstore.v1.RemovePolicyRequest message
 proto.objstore.v1.RemovePolicyRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemovePolicyRequest.id json-name "id"
 proto.objstore.v1.RemovePolicyResponse message
 proto.objstore.v1.RemovePolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemovePolicyResponse.message json-name "message"
 proto.objstore.v1.RemovePolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.RemovePolicyResponse.success json-name "success"
 proto.objstore.v1.RemoveReplicationPolicyRequest message
 proto.objstore.v1.RemoveReplicationPolicyRequest.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemoveReplicationPolicyRequest.id json-name "id"
 proto.objstore.v1.RemoveReplicationPolicyResponse message
 proto.objstore.v1.RemoveReplicationPolicyResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.RemoveReplicationPolicyResponse.message json-name "message"
 proto.objstore.v1.RemoveReplicationPolicyResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.RemoveReplicationPolicyResponse.success json-name "success"
 proto.objstore.v1.ReplicationMode enum
 proto.objstore.v1.ReplicationMode.OPAQUE value 1
 proto.objstore.v1.ReplicationMode.TRANSPARENT value 0
 proto.objstore.v1.ReplicationPolicy message
-proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry message
+proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry map-entry
 proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.key json-name "key"
 proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
-proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry message
+proto.objstore.v1.ReplicationPolicy.DestinationSettingsEntry.value json-name "value"
+proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry map-entry
 proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.key json-name "key"
 proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.value field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.SourceSettingsEntry.value json-name "value"
 proto.objstore.v1.ReplicationPolicy.check_interval_seconds field 7 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.check_interval_seconds json-name "checkIntervalSeconds"
 proto.objstore.v1.ReplicationPolicy.destination_backend field 5 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.destination_backend json-name "destinationBackend"
 proto.objstore.v1.ReplicationPolicy.destination_settings field 6 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ReplicationPolicy.DestinationSettingsEntry
+proto.objstore.v1.ReplicationPolicy.destination_settings json-name "destinationSettings"
 proto.objstore.v1.ReplicationPolicy.enabled field 9 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.enabled json-name "enabled"
 proto.objstore.v1.ReplicationPolicy.encryption field 10 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.EncryptionPolicy
+proto.objstore.v1.ReplicationPolicy.encryption json-name "encryption"
 proto.objstore.v1.ReplicationPolicy.id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.id json-name "id"
 proto.objstore.v1.ReplicationPolicy.last_sync_time field 8 TYPE_MESSAGE LABEL_OPTIONAL .google.protobuf.Timestamp
+proto.objstore.v1.ReplicationPolicy.last_sync_time json-name "lastSyncTime"
 proto.objstore.v1.ReplicationPolicy.replication_mode field 11 TYPE_ENUM LABEL_OPTIONAL .objstore.v1.ReplicationMode
+proto.objstore.v1.ReplicationPolicy.replication_mode json-name "replicationMode"
 proto.objstore.v1.ReplicationPolicy.source_backend field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.source_backend json-name "sourceBackend"
 proto.objstore.v1.ReplicationPolicy.source_prefix field 4 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationPolicy.source_prefix json-name "sourcePrefix"
 proto.objstore.v1.ReplicationPolicy.source_settings field 3 TYPE_MESSAGE LABEL_REPEATED .objstore.v1.ReplicationPolicy.SourceSettingsEntry
+proto.objstore.v1.ReplicationPolicy.source_settings json-name "sourceSettings"
 proto.objstore.v1.ReplicationStatus message
 proto.objstore.v1.ReplicationStatus.average_sync_duration_ms field 10 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.average_sync_duration_ms json-name "averageSyncDurationMs"
 proto.objstore.v1.ReplicationStatus.destination_backend field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.destination_backend json-name "destinationBackend"
 proto.objstore.v1.ReplicationStatus.enabled field 4 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.enabled json-name "enabled"
 proto.objstore.v1.ReplicationStatus.last_sync_time field 9 TYPE_MESSAGE LABEL_OPTIONAL .google.protobuf.Timestamp
+proto.objstore.v1.ReplicationStatus.last_sync_time json-name "lastSyncTime"
 proto.objstore.v1.ReplicationStatus.policy_id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.policy_id json-name "policyId"
 proto.objstore.v1.ReplicationStatus.source_backend field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.source_backend json-name "sourceBackend"
 proto.objstore.v1.ReplicationStatus.sync_count field 11 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.sync_count json-name "syncCount"
 proto.objstore.v1.ReplicationStatus.total_bytes_synced field 7 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_bytes_synced json-name "totalBytesSynced"
 proto.objstore.v1.ReplicationStatus.total_errors field 8 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_errors json-name "totalErrors"
 proto.objstore.v1.ReplicationStatus.total_objects_deleted field 6 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_objects_deleted json-name "totalObjectsDeleted"
 proto.objstore.v1.ReplicationStatus.total_objects_synced field 5 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.ReplicationStatus.total_objects_synced json-name "totalObjectsSynced"
 proto.objstore.v1.SyncResult message
 proto.objstore.v1.SyncResult.bytes_total field 5 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.bytes_total json-name "bytesTotal"
 proto.objstore.v1.SyncResult.deleted field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.deleted json-name "deleted"
 proto.objstore.v1.SyncResult.duration_ms field 6 TYPE_INT64 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.duration_ms json-name "durationMs"
 proto.objstore.v1.SyncResult.errors field 7 TYPE_STRING LABEL_REPEATED
+proto.objstore.v1.SyncResult.errors json-name "errors"
 proto.objstore.v1.SyncResult.failed field 4 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.failed json-name "failed"
 proto.objstore.v1.SyncResult.policy_id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.policy_id json-name "policyId"
 proto.objstore.v1.SyncResult.synced field 2 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.SyncResult.synced json-name "synced"
 proto.objstore.v1.TriggerReplicationRequest message
 proto.objstore.v1.TriggerReplicationRequest.parallel field 2 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationRequest.parallel json-name "parallel"
 proto.objstore.v1.TriggerReplicationRequest.policy_id field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationRequest.policy_id json-name "policyId"
 proto.objstore.v1.TriggerReplicationRequest.worker_count field 3 TYPE_INT32 LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationRequest.worker_count json-name "workerCount"
 proto.objstore.v1.TriggerReplicationResponse message
 proto.objstore.v1.TriggerReplicationResponse.message field 3 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationResponse.message json-name "message"
 proto.objstore.v1.TriggerReplicationResponse.result field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.SyncResult
+proto.objstore.v1.TriggerReplicationResponse.result json-name "result"
 proto.objstore.v1.TriggerReplicationResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.TriggerReplicationResponse.success json-name "success"
 proto.objstore.v1.UpdateMetadataRequest message
 proto.objstore.v1.UpdateMetadataRequest.key field 1 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.UpdateMetadataRequest.key json-name "key"
 proto.objstore.v1.UpdateMetadataRequest.metadata field 2 TYPE_MESSAGE LABEL_OPTIONAL .objstore.v1.Metadata
+proto.objstore.v1.UpdateMetadataRequest.metadata json-name "metadata"
 proto.objstore.v1.UpdateMetadataResponse message
 proto.objstore.v1.UpdateMetadataResponse.message field 2 TYPE_STRING LABEL_OPTIONAL
+proto.objstore.v1.UpdateMetadataResponse.message json-name "message"
 proto.objstore.v1.UpdateMetadataResponse.success field 1 TYPE_BOOL LABEL_OPTIONAL
+proto.objstore.v1.UpdateMetadataResponse.success json-name "success"
 quic_client.QuicClient class
 quic_client.QuicClient.__aenter__ async-method
 quic_client.QuicClient.__aenter__ returns QuicClient
@@ -1040,76 +2273,76 @@ quic_client.QuicClient.__init__.4 parameter verify_ssl
 quic_client.QuicClient.__init__.4 type bool
 quic_client.QuicClient.__init__.5 default None
 quic_client.QuicClient.__init__.5 parameter token
-quic_client.QuicClient.__init__.5 type Optional[str]
+quic_client.QuicClient.__init__.5 type typing.Optional[str]
 quic_client.QuicClient.__init__.6 default None
 quic_client.QuicClient.__init__.6 parameter headers
-quic_client.QuicClient.__init__.6 type Optional[Dict[str, str]]
+quic_client.QuicClient.__init__.6 type typing.Optional[typing.Dict[str, str]]
 quic_client.QuicClient.__init__.7 default None
 quic_client.QuicClient.__init__.7 parameter tenant_id
-quic_client.QuicClient.__init__.7 type Optional[str]
+quic_client.QuicClient.__init__.7 type typing.Optional[str]
 quic_client.QuicClient.add_policy async-method
-quic_client.QuicClient.add_policy returns PolicyResponse
+quic_client.QuicClient.add_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.add_policy.1 required-parameter policy
-quic_client.QuicClient.add_policy.1 type LifecyclePolicy
+quic_client.QuicClient.add_policy.1 type objstore.models.LifecyclePolicy
 quic_client.QuicClient.add_replication_policy async-method
-quic_client.QuicClient.add_replication_policy returns PolicyResponse
+quic_client.QuicClient.add_replication_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.add_replication_policy.1 required-parameter policy
-quic_client.QuicClient.add_replication_policy.1 type ReplicationPolicy
+quic_client.QuicClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 quic_client.QuicClient.api_version attribute
 quic_client.QuicClient.apply_policies async-method
-quic_client.QuicClient.apply_policies returns ApplyPoliciesResponse
+quic_client.QuicClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 quic_client.QuicClient.archive async-method
-quic_client.QuicClient.archive returns ArchiveResponse
+quic_client.QuicClient.archive returns objstore.models.ArchiveResponse
 quic_client.QuicClient.archive.1 required-parameter key
 quic_client.QuicClient.archive.1 type str
 quic_client.QuicClient.archive.2 required-parameter destination_type
 quic_client.QuicClient.archive.2 type str
 quic_client.QuicClient.archive.3 required-parameter settings
-quic_client.QuicClient.archive.3 type Dict[str, str]
+quic_client.QuicClient.archive.3 type typing.Dict[str, str]
 quic_client.QuicClient.base_url attribute
 quic_client.QuicClient.client attribute
 quic_client.QuicClient.close async-method
 quic_client.QuicClient.close returns None
 quic_client.QuicClient.delete async-method
-quic_client.QuicClient.delete returns DeleteResponse
+quic_client.QuicClient.delete returns objstore.models.DeleteResponse
 quic_client.QuicClient.delete.1 required-parameter key
 quic_client.QuicClient.delete.1 type str
 quic_client.QuicClient.exists async-method
-quic_client.QuicClient.exists returns ExistsResponse
+quic_client.QuicClient.exists returns objstore.models.ExistsResponse
 quic_client.QuicClient.exists.1 required-parameter key
 quic_client.QuicClient.exists.1 type str
 quic_client.QuicClient.extra_headers attribute
 quic_client.QuicClient.get async-method
-quic_client.QuicClient.get returns tuple[bytes, Metadata]
+quic_client.QuicClient.get returns tuple[bytes, objstore.models.Metadata]
 quic_client.QuicClient.get.1 required-parameter key
 quic_client.QuicClient.get.1 type str
 quic_client.QuicClient.get_metadata async-method
-quic_client.QuicClient.get_metadata returns Metadata
+quic_client.QuicClient.get_metadata returns objstore.models.Metadata
 quic_client.QuicClient.get_metadata.1 required-parameter key
 quic_client.QuicClient.get_metadata.1 type str
 quic_client.QuicClient.get_policies async-method
-quic_client.QuicClient.get_policies returns GetPoliciesResponse
+quic_client.QuicClient.get_policies returns objstore.models.GetPoliciesResponse
 quic_client.QuicClient.get_policies.1 default ""
 quic_client.QuicClient.get_policies.1 parameter prefix
 quic_client.QuicClient.get_policies.1 type str
 quic_client.QuicClient.get_replication_policies async-method
-quic_client.QuicClient.get_replication_policies returns GetReplicationPoliciesResponse
+quic_client.QuicClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 quic_client.QuicClient.get_replication_policy async-method
-quic_client.QuicClient.get_replication_policy returns ReplicationPolicy
+quic_client.QuicClient.get_replication_policy returns objstore.models.ReplicationPolicy
 quic_client.QuicClient.get_replication_policy.1 required-parameter policy_id
 quic_client.QuicClient.get_replication_policy.1 type str
 quic_client.QuicClient.get_replication_status async-method
-quic_client.QuicClient.get_replication_status returns GetReplicationStatusResponse
+quic_client.QuicClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 quic_client.QuicClient.get_replication_status.1 required-parameter policy_id
 quic_client.QuicClient.get_replication_status.1 type str
 quic_client.QuicClient.get_stream async-method
-quic_client.QuicClient.get_stream returns AsyncIterator[bytes]
+quic_client.QuicClient.get_stream returns typing.AsyncIterator[bytes]
 quic_client.QuicClient.get_stream.1 required-parameter key
 quic_client.QuicClient.get_stream.1 type str
 quic_client.QuicClient.health async-method
-quic_client.QuicClient.health returns HealthResponse
+quic_client.QuicClient.health returns objstore.models.HealthResponse
 quic_client.QuicClient.list async-method
-quic_client.QuicClient.list returns ListResponse
+quic_client.QuicClient.list returns objstore.models.ListResponse
 quic_client.QuicClient.list.1 default ""
 quic_client.QuicClient.list.1 parameter prefix
 quic_client.QuicClient.list.1 type str
@@ -1121,46 +2354,46 @@ quic_client.QuicClient.list.3 parameter max_results
 quic_client.QuicClient.list.3 type int
 quic_client.QuicClient.list.4 default None
 quic_client.QuicClient.list.4 parameter continue_from
-quic_client.QuicClient.list.4 type Optional[str]
+quic_client.QuicClient.list.4 type typing.Optional[str]
 quic_client.QuicClient.put async-method
-quic_client.QuicClient.put returns PutResponse
+quic_client.QuicClient.put returns objstore.models.PutResponse
 quic_client.QuicClient.put.1 required-parameter key
 quic_client.QuicClient.put.1 type str
 quic_client.QuicClient.put.2 required-parameter data
-quic_client.QuicClient.put.2 type Union[bytes, BinaryIO]
+quic_client.QuicClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 quic_client.QuicClient.put.3 default None
 quic_client.QuicClient.put.3 parameter metadata
-quic_client.QuicClient.put.3 type Optional[Metadata]
+quic_client.QuicClient.put.3 type typing.Optional[objstore.models.Metadata]
 quic_client.QuicClient.put_stream async-method
-quic_client.QuicClient.put_stream returns PutResponse
+quic_client.QuicClient.put_stream returns objstore.models.PutResponse
 quic_client.QuicClient.put_stream.1 required-parameter key
 quic_client.QuicClient.put_stream.1 type str
 quic_client.QuicClient.put_stream.2 required-parameter data
-quic_client.QuicClient.put_stream.2 type Union[bytes, BinaryIO]
+quic_client.QuicClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 quic_client.QuicClient.put_stream.3 default None
 quic_client.QuicClient.put_stream.3 parameter metadata
-quic_client.QuicClient.put_stream.3 type Optional[Metadata]
+quic_client.QuicClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 quic_client.QuicClient.remove_policy async-method
-quic_client.QuicClient.remove_policy returns PolicyResponse
+quic_client.QuicClient.remove_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.remove_policy.1 required-parameter policy_id
 quic_client.QuicClient.remove_policy.1 type str
 quic_client.QuicClient.remove_replication_policy async-method
-quic_client.QuicClient.remove_replication_policy returns PolicyResponse
+quic_client.QuicClient.remove_replication_policy returns objstore.models.PolicyResponse
 quic_client.QuicClient.remove_replication_policy.1 required-parameter policy_id
 quic_client.QuicClient.remove_replication_policy.1 type str
 quic_client.QuicClient.tenant_id attribute
 quic_client.QuicClient.timeout attribute
 quic_client.QuicClient.token attribute
 quic_client.QuicClient.trigger_replication async-method
-quic_client.QuicClient.trigger_replication returns TriggerReplicationResponse
+quic_client.QuicClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 quic_client.QuicClient.trigger_replication.1 required-parameter opts
-quic_client.QuicClient.trigger_replication.1 type TriggerReplicationOptions
+quic_client.QuicClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 quic_client.QuicClient.update_metadata async-method
-quic_client.QuicClient.update_metadata returns PolicyResponse
+quic_client.QuicClient.update_metadata returns objstore.models.PolicyResponse
 quic_client.QuicClient.update_metadata.1 required-parameter key
 quic_client.QuicClient.update_metadata.1 type str
 quic_client.QuicClient.update_metadata.2 required-parameter metadata
-quic_client.QuicClient.update_metadata.2 type Metadata
+quic_client.QuicClient.update_metadata.2 type objstore.models.Metadata
 quic_client.QuicClient.verify_ssl attribute
 rest_client.RestClient class
 rest_client.RestClient.__enter__ method
@@ -1184,75 +2417,75 @@ rest_client.RestClient.__init__.4 parameter max_retries
 rest_client.RestClient.__init__.4 type int
 rest_client.RestClient.__init__.5 default None
 rest_client.RestClient.__init__.5 parameter token
-rest_client.RestClient.__init__.5 type Optional[str]
+rest_client.RestClient.__init__.5 type typing.Optional[str]
 rest_client.RestClient.__init__.6 default None
 rest_client.RestClient.__init__.6 parameter headers
-rest_client.RestClient.__init__.6 type Optional[Dict[str, str]]
+rest_client.RestClient.__init__.6 type typing.Optional[typing.Dict[str, str]]
 rest_client.RestClient.__init__.7 default None
 rest_client.RestClient.__init__.7 parameter tenant_id
-rest_client.RestClient.__init__.7 type Optional[str]
+rest_client.RestClient.__init__.7 type typing.Optional[str]
 rest_client.RestClient.add_policy method
-rest_client.RestClient.add_policy returns PolicyResponse
+rest_client.RestClient.add_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.add_policy.1 required-parameter policy
-rest_client.RestClient.add_policy.1 type LifecyclePolicy
+rest_client.RestClient.add_policy.1 type objstore.models.LifecyclePolicy
 rest_client.RestClient.add_replication_policy method
-rest_client.RestClient.add_replication_policy returns PolicyResponse
+rest_client.RestClient.add_replication_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.add_replication_policy.1 required-parameter policy
-rest_client.RestClient.add_replication_policy.1 type ReplicationPolicy
+rest_client.RestClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 rest_client.RestClient.api_version attribute
 rest_client.RestClient.apply_policies method
-rest_client.RestClient.apply_policies returns ApplyPoliciesResponse
+rest_client.RestClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 rest_client.RestClient.archive method
-rest_client.RestClient.archive returns ArchiveResponse
+rest_client.RestClient.archive returns objstore.models.ArchiveResponse
 rest_client.RestClient.archive.1 required-parameter key
 rest_client.RestClient.archive.1 type str
 rest_client.RestClient.archive.2 required-parameter destination_type
 rest_client.RestClient.archive.2 type str
 rest_client.RestClient.archive.3 required-parameter settings
-rest_client.RestClient.archive.3 type Dict[str, str]
+rest_client.RestClient.archive.3 type typing.Dict[str, str]
 rest_client.RestClient.base_url attribute
 rest_client.RestClient.close method
 rest_client.RestClient.close returns None
 rest_client.RestClient.delete method
-rest_client.RestClient.delete returns DeleteResponse
+rest_client.RestClient.delete returns objstore.models.DeleteResponse
 rest_client.RestClient.delete.1 required-parameter key
 rest_client.RestClient.delete.1 type str
 rest_client.RestClient.exists method
-rest_client.RestClient.exists returns ExistsResponse
+rest_client.RestClient.exists returns objstore.models.ExistsResponse
 rest_client.RestClient.exists.1 required-parameter key
 rest_client.RestClient.exists.1 type str
 rest_client.RestClient.extra_headers attribute
 rest_client.RestClient.get method
-rest_client.RestClient.get returns tuple[bytes, Metadata]
+rest_client.RestClient.get returns tuple[bytes, objstore.models.Metadata]
 rest_client.RestClient.get.1 required-parameter key
 rest_client.RestClient.get.1 type str
 rest_client.RestClient.get_metadata method
-rest_client.RestClient.get_metadata returns Metadata
+rest_client.RestClient.get_metadata returns objstore.models.Metadata
 rest_client.RestClient.get_metadata.1 required-parameter key
 rest_client.RestClient.get_metadata.1 type str
 rest_client.RestClient.get_policies method
-rest_client.RestClient.get_policies returns GetPoliciesResponse
+rest_client.RestClient.get_policies returns objstore.models.GetPoliciesResponse
 rest_client.RestClient.get_policies.1 default ""
 rest_client.RestClient.get_policies.1 parameter prefix
 rest_client.RestClient.get_policies.1 type str
 rest_client.RestClient.get_replication_policies method
-rest_client.RestClient.get_replication_policies returns GetReplicationPoliciesResponse
+rest_client.RestClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 rest_client.RestClient.get_replication_policy method
-rest_client.RestClient.get_replication_policy returns ReplicationPolicy
+rest_client.RestClient.get_replication_policy returns objstore.models.ReplicationPolicy
 rest_client.RestClient.get_replication_policy.1 required-parameter policy_id
 rest_client.RestClient.get_replication_policy.1 type str
 rest_client.RestClient.get_replication_status method
-rest_client.RestClient.get_replication_status returns GetReplicationStatusResponse
+rest_client.RestClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 rest_client.RestClient.get_replication_status.1 required-parameter policy_id
 rest_client.RestClient.get_replication_status.1 type str
 rest_client.RestClient.get_stream method
-rest_client.RestClient.get_stream returns Iterator[bytes]
+rest_client.RestClient.get_stream returns typing.Iterator[bytes]
 rest_client.RestClient.get_stream.1 required-parameter key
 rest_client.RestClient.get_stream.1 type str
 rest_client.RestClient.health method
-rest_client.RestClient.health returns HealthResponse
+rest_client.RestClient.health returns objstore.models.HealthResponse
 rest_client.RestClient.list method
-rest_client.RestClient.list returns ListResponse
+rest_client.RestClient.list returns objstore.models.ListResponse
 rest_client.RestClient.list.1 default ""
 rest_client.RestClient.list.1 parameter prefix
 rest_client.RestClient.list.1 type str
@@ -1264,35 +2497,35 @@ rest_client.RestClient.list.3 parameter max_results
 rest_client.RestClient.list.3 type int
 rest_client.RestClient.list.4 default None
 rest_client.RestClient.list.4 parameter continue_from
-rest_client.RestClient.list.4 type Optional[str]
+rest_client.RestClient.list.4 type typing.Optional[str]
 rest_client.RestClient.max_retries attribute
 rest_client.RestClient.put method
-rest_client.RestClient.put returns PutResponse
+rest_client.RestClient.put returns objstore.models.PutResponse
 rest_client.RestClient.put.1 required-parameter key
 rest_client.RestClient.put.1 type str
 rest_client.RestClient.put.2 required-parameter data
-rest_client.RestClient.put.2 type Union[bytes, BinaryIO]
+rest_client.RestClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 rest_client.RestClient.put.3 default None
 rest_client.RestClient.put.3 parameter metadata
-rest_client.RestClient.put.3 type Optional[Metadata]
+rest_client.RestClient.put.3 type typing.Optional[objstore.models.Metadata]
 rest_client.RestClient.put_stream method
-rest_client.RestClient.put_stream returns PutResponse
+rest_client.RestClient.put_stream returns objstore.models.PutResponse
 rest_client.RestClient.put_stream.1 required-parameter key
 rest_client.RestClient.put_stream.1 type str
 rest_client.RestClient.put_stream.2 required-parameter data
-rest_client.RestClient.put_stream.2 type Union[bytes, BinaryIO]
+rest_client.RestClient.put_stream.2 type typing.Union[bytes, typing.BinaryIO]
 rest_client.RestClient.put_stream.3 default None
 rest_client.RestClient.put_stream.3 parameter metadata
-rest_client.RestClient.put_stream.3 type Optional[Metadata]
+rest_client.RestClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 rest_client.RestClient.put_stream.4 default 8192
 rest_client.RestClient.put_stream.4 parameter chunk_size
 rest_client.RestClient.put_stream.4 type int
 rest_client.RestClient.remove_policy method
-rest_client.RestClient.remove_policy returns PolicyResponse
+rest_client.RestClient.remove_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.remove_policy.1 required-parameter policy_id
 rest_client.RestClient.remove_policy.1 type str
 rest_client.RestClient.remove_replication_policy method
-rest_client.RestClient.remove_replication_policy returns PolicyResponse
+rest_client.RestClient.remove_replication_policy returns objstore.models.PolicyResponse
 rest_client.RestClient.remove_replication_policy.1 required-parameter policy_id
 rest_client.RestClient.remove_replication_policy.1 type str
 rest_client.RestClient.session attribute
@@ -1300,15 +2533,15 @@ rest_client.RestClient.tenant_id attribute
 rest_client.RestClient.timeout attribute
 rest_client.RestClient.token attribute
 rest_client.RestClient.trigger_replication method
-rest_client.RestClient.trigger_replication returns TriggerReplicationResponse
+rest_client.RestClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 rest_client.RestClient.trigger_replication.1 required-parameter opts
-rest_client.RestClient.trigger_replication.1 type TriggerReplicationOptions
+rest_client.RestClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 rest_client.RestClient.update_metadata method
-rest_client.RestClient.update_metadata returns PolicyResponse
+rest_client.RestClient.update_metadata returns objstore.models.PolicyResponse
 rest_client.RestClient.update_metadata.1 required-parameter key
 rest_client.RestClient.update_metadata.1 type str
 rest_client.RestClient.update_metadata.2 required-parameter metadata
-rest_client.RestClient.update_metadata.2 type Metadata
+rest_client.RestClient.update_metadata.2 type objstore.models.Metadata
 unix_client.UnixClient class
 unix_client.UnixClient.__enter__ method
 unix_client.UnixClient.__enter__ returns UnixClient
@@ -1324,64 +2557,64 @@ unix_client.UnixClient.__init__.2 default 30
 unix_client.UnixClient.__init__.2 parameter timeout
 unix_client.UnixClient.__init__.2 type int
 unix_client.UnixClient.add_policy method
-unix_client.UnixClient.add_policy returns PolicyResponse
+unix_client.UnixClient.add_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.add_policy.1 required-parameter policy
-unix_client.UnixClient.add_policy.1 type LifecyclePolicy
+unix_client.UnixClient.add_policy.1 type objstore.models.LifecyclePolicy
 unix_client.UnixClient.add_replication_policy method
-unix_client.UnixClient.add_replication_policy returns PolicyResponse
+unix_client.UnixClient.add_replication_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.add_replication_policy.1 required-parameter policy
-unix_client.UnixClient.add_replication_policy.1 type ReplicationPolicy
+unix_client.UnixClient.add_replication_policy.1 type objstore.models.ReplicationPolicy
 unix_client.UnixClient.apply_policies method
-unix_client.UnixClient.apply_policies returns ApplyPoliciesResponse
+unix_client.UnixClient.apply_policies returns objstore.models.ApplyPoliciesResponse
 unix_client.UnixClient.archive method
-unix_client.UnixClient.archive returns ArchiveResponse
+unix_client.UnixClient.archive returns objstore.models.ArchiveResponse
 unix_client.UnixClient.archive.1 required-parameter key
 unix_client.UnixClient.archive.1 type str
 unix_client.UnixClient.archive.2 required-parameter destination_type
 unix_client.UnixClient.archive.2 type str
 unix_client.UnixClient.archive.3 required-parameter settings
-unix_client.UnixClient.archive.3 type Dict[str, str]
+unix_client.UnixClient.archive.3 type typing.Dict[str, str]
 unix_client.UnixClient.close method
 unix_client.UnixClient.close returns None
 unix_client.UnixClient.delete method
-unix_client.UnixClient.delete returns DeleteResponse
+unix_client.UnixClient.delete returns objstore.models.DeleteResponse
 unix_client.UnixClient.delete.1 required-parameter key
 unix_client.UnixClient.delete.1 type str
 unix_client.UnixClient.exists method
-unix_client.UnixClient.exists returns ExistsResponse
+unix_client.UnixClient.exists returns objstore.models.ExistsResponse
 unix_client.UnixClient.exists.1 required-parameter key
 unix_client.UnixClient.exists.1 type str
 unix_client.UnixClient.get method
-unix_client.UnixClient.get returns tuple[bytes, Metadata]
+unix_client.UnixClient.get returns tuple[bytes, objstore.models.Metadata]
 unix_client.UnixClient.get.1 required-parameter key
 unix_client.UnixClient.get.1 type str
 unix_client.UnixClient.get_metadata method
-unix_client.UnixClient.get_metadata returns Metadata
+unix_client.UnixClient.get_metadata returns objstore.models.Metadata
 unix_client.UnixClient.get_metadata.1 required-parameter key
 unix_client.UnixClient.get_metadata.1 type str
 unix_client.UnixClient.get_policies method
-unix_client.UnixClient.get_policies returns GetPoliciesResponse
+unix_client.UnixClient.get_policies returns objstore.models.GetPoliciesResponse
 unix_client.UnixClient.get_policies.1 default ""
 unix_client.UnixClient.get_policies.1 parameter prefix
 unix_client.UnixClient.get_policies.1 type str
 unix_client.UnixClient.get_replication_policies method
-unix_client.UnixClient.get_replication_policies returns GetReplicationPoliciesResponse
+unix_client.UnixClient.get_replication_policies returns objstore.models.GetReplicationPoliciesResponse
 unix_client.UnixClient.get_replication_policy method
-unix_client.UnixClient.get_replication_policy returns ReplicationPolicy
+unix_client.UnixClient.get_replication_policy returns objstore.models.ReplicationPolicy
 unix_client.UnixClient.get_replication_policy.1 required-parameter policy_id
 unix_client.UnixClient.get_replication_policy.1 type str
 unix_client.UnixClient.get_replication_status method
-unix_client.UnixClient.get_replication_status returns GetReplicationStatusResponse
+unix_client.UnixClient.get_replication_status returns objstore.models.GetReplicationStatusResponse
 unix_client.UnixClient.get_replication_status.1 required-parameter policy_id
 unix_client.UnixClient.get_replication_status.1 type str
 unix_client.UnixClient.get_stream method
-unix_client.UnixClient.get_stream returns Iterator[bytes]
+unix_client.UnixClient.get_stream returns typing.Iterator[bytes]
 unix_client.UnixClient.get_stream.1 required-parameter key
 unix_client.UnixClient.get_stream.1 type str
 unix_client.UnixClient.health method
-unix_client.UnixClient.health returns HealthResponse
+unix_client.UnixClient.health returns objstore.models.HealthResponse
 unix_client.UnixClient.list method
-unix_client.UnixClient.list returns ListResponse
+unix_client.UnixClient.list returns objstore.models.ListResponse
 unix_client.UnixClient.list.1 default ""
 unix_client.UnixClient.list.1 parameter prefix
 unix_client.UnixClient.list.1 type str
@@ -1393,42 +2626,42 @@ unix_client.UnixClient.list.3 parameter max_results
 unix_client.UnixClient.list.3 type int
 unix_client.UnixClient.list.4 default None
 unix_client.UnixClient.list.4 parameter continue_from
-unix_client.UnixClient.list.4 type Optional[str]
+unix_client.UnixClient.list.4 type typing.Optional[str]
 unix_client.UnixClient.put method
-unix_client.UnixClient.put returns PutResponse
+unix_client.UnixClient.put returns objstore.models.PutResponse
 unix_client.UnixClient.put.1 required-parameter key
 unix_client.UnixClient.put.1 type str
 unix_client.UnixClient.put.2 required-parameter data
-unix_client.UnixClient.put.2 type Union[bytes, BinaryIO]
+unix_client.UnixClient.put.2 type typing.Union[bytes, typing.BinaryIO]
 unix_client.UnixClient.put.3 default None
 unix_client.UnixClient.put.3 parameter metadata
-unix_client.UnixClient.put.3 type Optional[Metadata]
+unix_client.UnixClient.put.3 type typing.Optional[objstore.models.Metadata]
 unix_client.UnixClient.put_stream method
-unix_client.UnixClient.put_stream returns PutResponse
+unix_client.UnixClient.put_stream returns objstore.models.PutResponse
 unix_client.UnixClient.put_stream.1 required-parameter key
 unix_client.UnixClient.put_stream.1 type str
 unix_client.UnixClient.put_stream.2 required-parameter data
-unix_client.UnixClient.put_stream.2 type Union[Iterator[bytes], BinaryIO]
+unix_client.UnixClient.put_stream.2 type typing.Union[typing.Iterator[bytes], typing.BinaryIO]
 unix_client.UnixClient.put_stream.3 default None
 unix_client.UnixClient.put_stream.3 parameter metadata
-unix_client.UnixClient.put_stream.3 type Optional[Metadata]
+unix_client.UnixClient.put_stream.3 type typing.Optional[objstore.models.Metadata]
 unix_client.UnixClient.remove_policy method
-unix_client.UnixClient.remove_policy returns PolicyResponse
+unix_client.UnixClient.remove_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.remove_policy.1 required-parameter policy_id
 unix_client.UnixClient.remove_policy.1 type str
 unix_client.UnixClient.remove_replication_policy method
-unix_client.UnixClient.remove_replication_policy returns PolicyResponse
+unix_client.UnixClient.remove_replication_policy returns objstore.models.PolicyResponse
 unix_client.UnixClient.remove_replication_policy.1 required-parameter policy_id
 unix_client.UnixClient.remove_replication_policy.1 type str
 unix_client.UnixClient.socket_path attribute
 unix_client.UnixClient.timeout attribute
 unix_client.UnixClient.trigger_replication method
-unix_client.UnixClient.trigger_replication returns TriggerReplicationResponse
+unix_client.UnixClient.trigger_replication returns objstore.models.TriggerReplicationResponse
 unix_client.UnixClient.trigger_replication.1 required-parameter opts
-unix_client.UnixClient.trigger_replication.1 type TriggerReplicationOptions
+unix_client.UnixClient.trigger_replication.1 type objstore.models.TriggerReplicationOptions
 unix_client.UnixClient.update_metadata method
-unix_client.UnixClient.update_metadata returns PolicyResponse
+unix_client.UnixClient.update_metadata returns objstore.models.PolicyResponse
 unix_client.UnixClient.update_metadata.1 required-parameter key
 unix_client.UnixClient.update_metadata.1 type str
 unix_client.UnixClient.update_metadata.2 required-parameter metadata
-unix_client.UnixClient.update_metadata.2 type Metadata
+unix_client.UnixClient.update_metadata.2 type objstore.models.Metadata

@@ -27,11 +27,12 @@ import (
 )
 
 // mapNotFound translates an Azure BlobNotFound storage error into an error
-// wrapping common.ErrKeyNotFound; all other errors are returned unchanged.
+// wrapping common.ErrKeyNotFound and the storage error; all other errors are
+// returned unchanged.
 func mapNotFound(err error, key string) error {
 	var stgErr azblob.StorageError
 	if errors.As(err, &stgErr) && stgErr.ServiceCode() == azblob.ServiceCodeBlobNotFound {
-		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
+		return fmt.Errorf("%w: %s: %w", common.ErrKeyNotFound, key, err)
 	}
 	return err
 }

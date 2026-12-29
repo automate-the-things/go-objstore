@@ -49,6 +49,12 @@ paths:
             application/json:
               schema: {type: object, required: [c], properties: {c: {type: string}, d: {type: string}}}
 `
+	const tagged = `
+paths:
+  /a:
+    get: {}
+    put: {tags: [a, b]}
+`
 	const defaults = `
 paths:
   /a:
@@ -96,6 +102,15 @@ components:
   schemas:
     Filter: {type: object, properties: {a: {type: string}, b: {type: number}}}
 `
+	const shared = `
+paths:
+  /a:
+    parameters:
+      - {name: q, in: query, schema: {type: string}}
+      - {name: X-Q, in: header, schema: {type: string}}
+    get:
+      parameters: [{name: r, in: query}]
+`
 	const numbers = `
 paths:
   /a:
@@ -103,6 +118,27 @@ paths:
       parameters:
         - {name: q, in: query, schema: {enum: [1, 2]}}
         - {name: r, in: query, schema: {enum: ['', a]}}
+`
+	const enums = `
+paths:
+  /a:
+    post:
+      parameters:
+        - {name: q, in: query, schema: {type: string, enum: [p]}}
+        - {name: r, in: query, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {a: {enum: [b]}, m: {$ref: '#/components/schemas/Mode'}}}
+      responses:
+        200:
+          headers: {X-A: {schema: {enum: [h]}}}
+          content:
+            application/json:
+              schema: {type: object, properties: {c: {enum: [d]}, m: {$ref: '#/components/schemas/Mode'}}}
+components:
+  schemas:
+    Mode: {type: string, enum: [s]}
 `
 	const headers = `
 paths:
@@ -145,8 +181,17 @@ components:
 		{"removed response property", "", "        version:\n          type: string\n", "        build:\n          type: string\n", true},
 		{"integer to string", "", "        size:\n          type: integer\n", "        size:\n          type: string\n", true},
 		{"renamed operation ID", "", "operationId: listObjects\n", "operationId: findObjects\n", true},
+		{"operation in another tag", "", "    get:\n      tags:\n        - objects\n", "    get:\n      tags:\n        - listing\n", true},
+		{"operation without its tag", tagged, "tags: [a, b]", "tags: [b]", true},
+		{"operation with no tag left", tagged, "tags: [a, b]", "tags: []", true},
+		{"operation in one more tag", tagged, "tags: [a, b]", "tags: [a, b, c]", false},
+		{"first tag of an operation", tagged, "get: {}", "get: {tags: [a]}", true},
 		{"added optional parameter", operations, "parameters: [", "parameters: [{name: r, in: query}, ", false},
 		{"added required parameter", operations, "parameters: [", "parameters: [{name: r, in: query, required: true}, ", true},
+		{"parameter of the path narrowed for an operation", shared, "parameters: [", "parameters: [{name: q, in: query, schema: {type: integer}}, ", true},
+		{"header of the path narrowed in other letters", shared, "parameters: [", "parameters: [{name: x-q, in: header, schema: {type: integer}}, ", true},
+		{"parameter of the path required for an operation", shared, "parameters: [", "parameters: [{name: q, in: query, required: true, schema: {type: string}}, ", true},
+		{"same name in another location", shared, "parameters: [", "parameters: [{name: q, in: header, schema: {type: integer}}, ", false},
 		{"parameter made required", operations, "name: q,", "name: q, required: true,", true},
 		{"request property made required", operations, "required: [a]", "required: [a, b]", true},
 		{"request property made optional", operations, "required: [a], ", "", false},
@@ -175,6 +220,17 @@ components:
 		{"actions of a policy joined to one", "", "enum: [delete, archive]", "enum: ['archive|delete']", true},
 		{"number to text in an enum", numbers, "enum: [1, 2]", "enum: ['1', 2]", true},
 		{"empty text to no value in an enum", numbers, "enum: ['', a]", "enum: [null, a]", true},
+		{"further value of a body field", "", "            - opaque\n", "            - opaque\n            - both\n", false},
+		{"lost value of a body field", "", "            - opaque\n", "", true},
+		{"further value of a parameter", enums, "enum: [p]", "enum: [o, p]", false},
+		{"further item of a parameter", values, "enum: [a, b]", "enum: [a, b, c]", false},
+		{"another value of a request", enums, "enum: [b]", "enum: [e]", true},
+		{"first enum of a parameter", enums, "name: r, in: query, schema: {type: string}", "name: r, in: query, schema: {type: string, enum: [p]}", true},
+		{"further value in a response", enums, "enum: [d]", "enum: [d, e]", true},
+		{"further value of a header", enums, "enum: [h]", "enum: [h, i]", true},
+		{"lost value in a response", enums, "enum: [d]", "enum: []", true},
+		{"further value in a request and a response", enums, "enum: [s]", "enum: [s, t]", true},
+		{"lost value in a request and a response", enums, "enum: [s]", "enum: []", true},
 		{"other type of a parameter property", values, "b: {type: number}", "b: {type: string}", true},
 		{"parameter property made required", values, "Filter: {type: object,", "Filter: {type: object, required: [a],", true},
 		{"added parameter property", values, "properties: {a:", "properties: {d: {type: string}, a:", false},
@@ -217,11 +273,11 @@ components:
 			if !strings.Contains(before, tc.old) {
 				t.Fatalf("the document does not hold %q", tc.old)
 			}
-			old, err := openAPILines([]byte(before))
+			old, err := openAPITestLines(before)
 			if err != nil {
 				t.Fatal(err)
 			}
-			current, err := openAPILines([]byte(strings.Replace(before, tc.old, tc.text, 1)))
+			current, err := openAPITestLines(strings.Replace(before, tc.old, tc.text, 1))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -245,16 +301,48 @@ paths:
         - {name: q, in: query, schema: {type: object}}
       responses: {200: {description: ok}}
 `
-	old, err := openAPILines([]byte(document))
+	old, err := openAPITestLines(document)
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := openAPILines([]byte(strings.Replace(document, "{type: object}", "{type: object, additionalProperties: true}", 1)))
+	current, err := openAPITestLines(strings.Replace(document, "{type: object}", "{type: object, additionalProperties: true}", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if d := CompareLines(old, current); !d.Empty() {
 		t.Errorf("the default of additionalProperties is a change:\n%s", d)
+	}
+}
+
+// TestOpenAPIEffectiveParameters checks that the list has the parameters that
+// hold for each operation: its own one, and that of the path only where the
+// operation does not replace it.
+func TestOpenAPIEffectiveParameters(t *testing.T) {
+	t.Parallel()
+	lines, err := openAPITestLines(`
+paths:
+  /a:
+    parameters: [{name: q, in: query, required: true, schema: {type: string, default: x}}]
+    get:
+      parameters: [{name: q, in: query, schema: {type: integer}}]
+    put: {}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/a.get no-security",
+		"/a.get no-tag",
+		"/a.get operation",
+		"/a.get.query:q parameter integer",
+		"/a.put no-security",
+		"/a.put no-tag",
+		"/a.put operation",
+		`/a.put.query:q default "x"`,
+		"/a.put.query:q required-parameter string",
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the lines are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -266,14 +354,15 @@ func TestOpenAPIFrozenUpdate(t *testing.T) {
 paths:
   /a:
     post:
+      parameters: [{name: q, in: query, schema: {type: string}}]
       requestBody:
         content:
           application/json:
-            schema: {type: object, required: [a], properties: {a: {type: string}}}
+            schema: {type: object, required: [a], properties: {a: {type: string}, b: {enum: [x, y]}}}
 components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 `
 	guard := func(document string) Guard {
-		lines, err := openAPILines([]byte(document))
+		lines, err := openAPITestLines(document)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,6 +372,11 @@ components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 	for _, tc := range []struct{ name, old, text, want string }{
 		{"credentials for every operation", "\npaths:", "\nsecurity: [{Key: []}]\npaths:", "/a.post no-security"},
 		{"required name without a property", "required: [a]", "required: [a, e]", "/a.post.request.application/json.schema.e required-property any"},
+		{"required parameter with a dot", "[{name: q,", "[{name: client.version, in: query, required: true}, {name: q,", "/a.post.query:client%2Eversion required-parameter any"},
+		{"optional parameter with a dot", "[{name: q,", "[{name: client.version, in: query}, {name: q,", ""},
+		{"required property with a dot", "required: [a]", "required: [a, e.f]", "/a.post.request.application/json.schema.e%2Ef required-property any"},
+		{"further value of an enum", "enum: [x, y]", "enum: [w, x, y]", ""},
+		{"lost value of an enum", "enum: [x, y]", "enum: [x]", `/a.post.request.application/json.schema.b accepts "y"`},
 		{"optional credentials", "\npaths:", "\nsecurity: [{}, {Key: []}]\npaths:", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,6 +390,37 @@ components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// TestOpenAPINames checks that names which differ only in a character that the
+// list writes in another way have lines of their own.
+func TestOpenAPINames(t *testing.T) {
+	t.Parallel()
+	lines, err := openAPITestLines(`
+paths:
+  /a:
+    get:
+      parameters: [{name: a.b, in: query}, {name: a%2Eb, in: query}, {name: a b, in: query}]
+      responses:
+        200: {content: {application/x.y: {}, application/x_y: {}}}
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"/a.get no-security",
+		"/a.get no-tag",
+		"/a.get operation",
+		"/a.get.query:a%20b parameter any",
+		"/a.get.query:a%252Eb parameter any",
+		"/a.get.query:a%2Eb parameter any",
+		"/a.get.responses.200 response",
+		"/a.get.responses.200.application/x%2Ey media",
+		"/a.get.responses.200.application/x_y media",
+	}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the lines are\n%s\nwant\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -324,7 +449,7 @@ components:
     Node: {type: object, properties: {label: {$ref: '#/components/schemas/Label'}, next: {$ref: '#/components/schemas/Node'}}}
     Unused: {type: string}
 `
-	lines, err := openAPILines([]byte(document))
+	lines, err := openAPITestLines(document)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +457,8 @@ components:
 	for _, want := range []string{
 		"components.schemas.Unused component",
 		"/a.get.query:q ref Name",
-		`/a.get.query:q parameter string enum=["a","b"]`,
+		"/a.get.query:q parameter string enum",
+		`/a.get.query:q accepts "a"`,
 		response + ".header:X-Name ref Label",
 		response + ".header:X-Name header string",
 		response + ".application/json.schema ref Node",
@@ -355,17 +481,52 @@ components:
 			if !strings.Contains(tc.document, tc.old) {
 				t.Fatalf("the document does not hold %q", tc.old)
 			}
-			old, err := openAPILines([]byte(tc.document))
+			old, err := openAPITestLines(tc.document)
 			if err != nil {
 				t.Fatal(err)
 			}
-			current, err := openAPILines([]byte(strings.ReplaceAll(tc.document, tc.old, tc.text)))
+			current, err := openAPITestLines(strings.ReplaceAll(tc.document, tc.old, tc.text))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if d := CompareLines(old, current); !d.Incompatible() {
 				t.Errorf("the guard does not see the new name:\n%s", d)
 			}
+		})
+	}
+}
+
+// openAPITestLines returns the lines of a document. One that is only a part of a
+// document gets the declaration of its version.
+func openAPITestLines(document string) ([]string, error) {
+	if !strings.HasPrefix(document, "openapi:") {
+		document = "openapi: 3.0.3\n" + document
+	}
+	return openAPILines([]byte(document))
+}
+
+// TestOpenAPIVersion changes only the declaration of the real document. Every
+// route stays, but the document is no longer one that the guard can read.
+func TestOpenAPIVersion(t *testing.T) {
+	t.Parallel()
+	data, err := fs.ReadFile(repoRoot(), openAPIDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const declared = "openapi: 3.0.3\n"
+	if !strings.HasPrefix(string(data), declared) {
+		t.Fatalf("the document does not start with %q", declared)
+	}
+	for name, declaration := range map[string]string{
+		"removed":         "",
+		"empty":           "openapi:\n",
+		"another version": "openapi: 3.1.0\n",
+		"Swagger":         "swagger: \"2.0\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := openAPILines([]byte(strings.Replace(string(data), declared, declaration, 1)))
+			wantErr(t, err, errOpenAPIForm.Error())
+			wantErr(t, err, "OpenAPI version")
 		})
 	}
 }
@@ -390,6 +551,8 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      security: [{Key: []}]\n" + schemes + "{type: http}}}\n", "no scheme"},
 		{op + "      security: [{Key: []}]\n" + schemes + "{type: http, scheme: basic, x-realm: a}}}\n", `"x-realm"`},
 		{op + "      parameters: [{$ref: x}]\n", `"$ref"`},
+		{op + "      parameters: [{name: q, in: query}, {name: q, in: query}]\n", "query:q twice"},
+		{op + "      parameters: [{name: X-Q, in: header}, {name: x-q, in: header}]\n", "header:x-q twice"},
 		{op + "      responses: {200: {content: {a/b: {schema: {allOf: []}}}}}\n", `"allOf"`},
 		{op + "      responses: {200: {content: {a/b: {encoding: {a: {contentType: text/plain}}}}}}\n", `"encoding"`},
 		{op + "      responses: {200: {headers: {X-A: {required: often}}}}\n", ".header:X-A"},
@@ -398,7 +561,7 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      parameters: [{name: q, in: query, schema: {type: number, default: .inf}}]\n", "default that is not JSON"},
 		{op + "      parameters: [{name: q, in: query, schema: {type: number, enum: [.inf]}}]\n", "enum that is not JSON"},
 	} {
-		lines, err := openAPILines([]byte(tc.document))
+		lines, err := openAPITestLines(tc.document)
 		if err == nil {
 			t.Errorf("%q is read as %q", tc.document, lines)
 			continue

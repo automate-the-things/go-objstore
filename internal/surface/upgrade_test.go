@@ -24,9 +24,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/tools/go/packages"
 )
 
 // TestUpgradeData fails when the upgrade test has no complete data of the
@@ -188,11 +189,10 @@ func TestUpgradeFilesOfEachRelease(t *testing.T) {
 	}
 }
 
-// TestUpgradeFilesOpensNothing puts a link or a pipe where a release has a file
-// or a directory. A pipe without a writer blocks whoever opens it.
+// TestUpgradeFilesOpensNothing puts a link where a release has a file or a
+// directory. TestUpgradeFilesPipes does the same with a pipe.
 func TestUpgradeFilesOpensNothing(t *testing.T) {
 	t.Parallel()
-	pipe := func(name string) error { return syscall.Mkfifo(name, 0o600) }
 	link := func(target string) func(string) error {
 		return func(name string) error { return os.Symlink(target, name) }
 	}
@@ -202,42 +202,71 @@ func TestUpgradeFilesOpensNothing(t *testing.T) {
 	}{
 		{"link to a file of the release", "1.0.0/upgrade/empty", link("by/rest")},
 		{"link to nothing", "1.0.0/upgrade/empty", link("gone")},
-		{"link to a pipe", "1.0.0/upgrade/empty", link("../../pipe")},
-		{"pipe", "1.0.0/upgrade/empty", pipe},
 		{"link to a directory", "1.0.0/upgrade/by", link("../../other/upgrade/by")},
 		{"release that is a link", "1.1.0", link("1.0.0")},
-		{"release that is a pipe", "1.1.0", pipe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			root := t.TempDir()
-			dir := filepath.Join(root, "releases")
-			for _, file := range upgradeFiles {
-				writeFile(t, filepath.Join(dir, "1.0.0", file), "old")
-				writeFile(t, filepath.Join(root, "other", file), "old")
-			}
-			if err := pipe(filepath.Join(root, "pipe")); err != nil {
-				t.Fatal(err)
-			}
-			extra := map[string][]string{"1.0.0": nil}
-			if err := checkInventory(dir, extra); err != nil {
-				t.Fatalf("before the change: %v", err)
-			}
-			if err := os.RemoveAll(filepath.Join(dir, tc.file)); err != nil {
-				t.Fatal(err)
-			}
-			if err := tc.make(filepath.Join(dir, tc.file)); err != nil {
-				t.Fatal(err)
-			}
-			result := make(chan error, 1)
-			go func() { result <- checkInventory(dir, extra) }()
-			select {
-			case err := <-result:
-				wantErr(t, err, path.Base(tc.file)+" is a link")
-			case <-time.After(10 * time.Second):
-				t.Fatal("the inventory waits for a file that it opened")
-			}
+			wantInventoryRefused(t, tc.file, tc.make)
 		})
+	}
+}
+
+// wantInventoryRefused calls replace for the path of file in the data of the
+// releases, and wants an inventory that refuses what is there without a wait.
+func wantInventoryRefused(t *testing.T, file string, replace func(name string) error) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "releases")
+	for _, name := range upgradeFiles {
+		writeFile(t, filepath.Join(dir, "1.0.0", name), "old")
+		writeFile(t, filepath.Join(root, "other", name), "old")
+	}
+	extra := map[string][]string{"1.0.0": nil}
+	if err := checkInventory(dir, extra); err != nil {
+		t.Fatalf("before the change: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(dir, file)); err != nil {
+		t.Fatal(err)
+	}
+	if err := replace(filepath.Join(dir, file)); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { result <- checkInventory(dir, extra) }()
+	select {
+	case err := <-result:
+		wantErr(t, err, path.Base(file)+" is a link")
+	case <-time.After(10 * time.Second):
+		t.Fatal("the inventory waits for a file that it opened")
+	}
+}
+
+// TestSuiteOnWindows type-checks the tests of this package for Windows. Go
+// compiles all of them before it runs one, so a call that Windows does not have
+// belongs in a file with a build constraint.
+func TestSuiteOnWindows(t *testing.T) {
+	t.Parallel()
+	pkgs, err := packages.Load(&packages.Config{
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedCompiledGoFiles | packages.NeedImports |
+			packages.NeedDeps | packages.NeedModule | packages.NeedTypes | packages.NeedSyntax | packages.NeedTypesInfo,
+		Env:   append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0", "GOPACKAGESDRIVER=off"),
+		Tests: true,
+	}, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := false
+	for _, pkg := range pkgs {
+		for _, err := range pkg.Errors {
+			t.Error(err)
+		}
+		for _, file := range pkg.CompiledGoFiles {
+			read = read || filepath.Base(file) == "upgrade_test.go"
+		}
+	}
+	if !read {
+		t.Error("the tests are not among the files")
 	}
 }
 
@@ -310,6 +339,7 @@ func TestUpgradeDataRecord(t *testing.T) {
 	const file = UpgradeDir + "/0.9.2-alpha.commit"
 	const another, missing = "names another commit than the release tag", "the release tags are incomplete"
 	const form = "does not hold the tag and the commit"
+	const alone = file + " has no data directory"
 	wrong := strings.Repeat("0123456789", 4)
 	for _, tc := range []struct {
 		name string
@@ -329,6 +359,9 @@ func TestUpgradeDataRecord(t *testing.T) {
 		{"no tag in the clone, short id", "v0.9.2-alpha " + wrong[:12] + "\n", "tag", form, form},
 		{"source archive", "", "repository", "", ""},
 		{"no record", "", "record", file, file},
+		{"record without data", "", "data", alone, alone},
+		{"record with an empty directory", "", "files", alone, alone},
+		{"record with a file for its data", "", "directory", alone, alone},
 	} {
 		for ci, want := range map[string]string{"": tc.local, "true": tc.ci} {
 			t.Run(tc.name+", CI="+ci, func(t *testing.T) {
@@ -355,6 +388,15 @@ func TestUpgradeDataRecord(t *testing.T) {
 					err = os.RemoveAll(filepath.Join(root, ".git"))
 				case "record":
 					err = os.Remove(filepath.Join(root, file))
+				case "data", "files", "directory":
+					data := filepath.Join(root, UpgradeDir, "0.9.2-alpha")
+					err = os.RemoveAll(data)
+					if tc.destroy == "files" {
+						err = errors.Join(err, os.Mkdir(data, 0o750))
+					}
+					if tc.destroy == "directory" {
+						writeFile(t, data, "")
+					}
 				}
 				if err != nil {
 					t.Fatal(err)

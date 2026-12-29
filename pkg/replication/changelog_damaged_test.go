@@ -178,6 +178,8 @@ func TestChangeLogDamagedLine(t *testing.T) {
 		"no key":                   `{"operation":"put","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
 		"empty key":                `{"key":"","operation":"put","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
 		"no operation":             `{"key":"secret-key","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
+		"unsupported operation":    `{"key":"secret-key","operation":"rename","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
+		"operation in upper case":  `{"key":"secret-key","operation":"PUT","timestamp":"2026-01-02T03:04:05Z","processed":{}}`,
 		"no time":                  `{"key":"secret-key","operation":"put","processed":{}}`,
 		"null as time":             `{"key":"secret-key","operation":"put","timestamp":null,"processed":{}}`,
 		"no processed":             `{"key":"secret-key","operation":"put","timestamp":"2026-01-02T03:04:05Z"}`,
@@ -197,6 +199,28 @@ func TestChangeLogDamagedLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An operation that no sync can apply is refused when it is recorded. One that is in the
+// log already ends the sync with the file and the line, also in a last line without a
+// newline: that line is whole, so it does not count as cut off and stays in the log.
+func TestChangeLogUnsupportedOperation(t *testing.T) {
+	rename := strings.Replace(lineA, `"put"`, `"rename"`, 1)
+	cl, path := openLogWith(t, rename, 1<<20)
+	require.ErrorIs(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "rename"}), errOperationUnsupported)
+	assertContent(t, path, rename)
+
+	sync := newChangeLogSync()
+	for range 2 {
+		_, err := sync.SyncIncremental(t.Context(), cl)
+		require.ErrorIs(t, err, errChangeLogDamaged)
+		require.ErrorContains(t, err, path+": line 1 has an operation other than put and delete")
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: "b", Operation: "put"}))
+	}
+	assert.NoFileExists(t, path+".partial")
+	content, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.True(t, strings.HasPrefix(string(content), rename+"\n"))
 }
 
 // A field that this version does not know does not make a line damaged.
@@ -237,12 +261,128 @@ func TestRecordChangeIncompleteEvent(t *testing.T) {
 	assertContent(t, path, lineA+"\n")
 }
 
-// A last line without a newline that holds no event is a fragment.
-func TestRecordChangeAfterLineWithoutEvent(t *testing.T) {
-	cl, path := openLogWith(t, lineA+"\n{}", 1<<20)
+// A key that JSON cannot hold is refused, and the log stays as it is. The replacement
+// character is a character like any other.
+func TestRecordChangeKeyNotUTF8(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	for _, key := range []string{"reports/\xff", "\xed\xa0\x80", "a\xc3"} {
+		err := cl.RecordChange(ChangeEvent{Key: key, Operation: "delete"})
+		require.ErrorIs(t, err, errChangeKeyInvalid, "%q", key)
+	}
+	assertContent(t, path, lineA+"\n")
+
+	for _, key := range []string{"reports/\ufffd", "\U0001F600", `a\ud800`, "<\u2028>"} {
+		require.NoError(t, cl.RecordChange(ChangeEvent{Key: key, Operation: "delete"}))
+	}
+	require.Equal(t, []string{"a", "reports/\ufffd", "\U0001F600", `a\ud800`, "<\u2028>"}, unprocessedKeys(t, cl))
+}
+
+// A key with one half of a surrogate pair is damaged. It does not stand for the key that
+// has the replacement character in that place.
+func TestSyncIncrementalKeyWithHalfPair(t *testing.T) {
+	const replacement = "reports/\ufffd"
+	for name, test := range map[string]struct {
+		key     string // as it is written in the log
+		damaged bool
+	}{
+		"first half at the end":   {key: `reports/\ud83d`, damaged: true},
+		"first half before text":  {key: `reports/\uD83Dxxxxxx`, damaged: true},
+		"second half":             {key: `reports/\ude00`, damaged: true},
+		"two first halves":        {key: `reports/\ud83d\ud83d`, damaged: true},
+		"half after a pair":       {key: `reports/\ud83d\ude00\ude00`, damaged: true},
+		"half after a backslash":  {key: `reports/\\\ud83d`, damaged: true},
+		"replacement character":   {key: replacement},
+		"escaped replacement":     {key: `reports/\ufffd`},
+		"pair":                    {key: `reports/\ud83d\ude00`},
+		"backslash before the u":  {key: `reports/\\ud83d`},
+		"escaped other character": {key: `reports/\u0061\n`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			line := strings.Replace(lineA, `"a","operation":"put"`, `"`+test.key+`","operation":"delete"`, 1) + "\n"
+			cl, path := openLogWith(t, line, 1<<20)
+			dest := newExtendedMockStorage()
+			dest.data[replacement] = []byte("content")
+			dest.objects[replacement] = &common.Metadata{Size: 7}
+			syncer := &Syncer{
+				policy:   common.ReplicationPolicy{ID: "p", SourceBackend: "mock", DestinationBackend: "mock"},
+				source:   newExtendedMockStorage(),
+				dest:     dest,
+				logger:   &mockLogger{},
+				auditLog: &mockAuditLogger{},
+				metrics:  NewReplicationMetrics(),
+			}
+			result, err := syncer.SyncIncremental(context.Background(), cl)
+			if !test.damaged {
+				require.NoError(t, err)
+				require.Zero(t, result.Failed)
+				require.Empty(t, unprocessedKeys(t, cl))
+				return
+			}
+			require.ErrorIs(t, err, errChangeLogDamaged)
+			require.Contains(t, dest.data, replacement)
+			assertContent(t, path, line)
+		})
+	}
+}
+
+// A last line without a newline that is whole and holds no event is damage, as
+// it is in any other place: no crash leaves it. The reader names the file and the
+// line, and the next change does not move the line out of the log.
+func TestChangeLogInvalidLastLine(t *testing.T) {
+	for name, last := range map[string]string{
+		"no fields":         `{}`,
+		"null":              `null`,
+		"no key":            strings.Replace(lineB, `"key":"b",`, "", 1),
+		"invalid time":      strings.Replace(lineB, "2026-", "secret-", 1),
+		"key is a number":   strings.Replace(lineB, `"b"`, "1", 1),
+		"not UTF-8":         strings.Replace(lineB, `"b"`, "\"\xff\"", 1),
+		"more than a value": lineB + "}",
+		"not JSON":          strings.Replace(lineB, ":", ";", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEqual(t, lineB, last)
+			cl, path := openLogWith(t, lineA+"\n"+last, 1<<20)
+			requireDamaged := func() {
+				t.Helper()
+				events, err := cl.GetUnprocessed("p")
+				require.ErrorIs(t, err, errChangeLogDamaged)
+				require.ErrorContains(t, err, path+": line 2 ")
+				assert.NotContains(t, err.Error(), "secret")
+				assert.Empty(t, events)
+			}
+			requireDamaged()
+
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+			requireDamaged()
+			assert.NoFileExists(t, path+".partial")
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), lineA+"\n"+last+"\n{\"key\":\"new\"")
+		})
+	}
+}
+
+// Each start of an event, up to its last byte, is what a crash can leave of it. A
+// file system can also have made the file longer without the bytes, which then
+// read as zeros.
+func TestChangeLogEveryCutOfLastLine(t *testing.T) {
+	captureLog(t)
+	whole := strings.Replace(lineB, `"b"`, `"b\u00e9é"`, 1)
+	for length := range len(whole) {
+		for _, tail := range []string{"", "\x00\x00"} {
+			cut := whole[:length] + tail
+			_, err := parseLine([]byte(cut))
+			require.ErrorIs(t, err, errLineCutOff, "%q", cut)
+		}
+	}
+	_, err := parseLine([]byte(whole))
+	require.NoError(t, err)
+
+	cl, path := openLogWith(t, lineA+"\n"+cutLine+"\x00", 1<<20)
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, cl))
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
 	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
-	assertContent(t, path+".partial", "{}\n")
+	assertContent(t, path+".partial", cutLine+"\x00\n")
 }
 
 // A new change is still stored in a damaged log that is due for rotation, and
@@ -328,6 +468,61 @@ func TestRecordChangeAfterMissingNewline(t *testing.T) {
 	assert.NoFileExists(t, path+".partial")
 }
 
+// The repair of the last line is on disk before the log becomes a segment, which
+// nothing syncs again.
+func TestRotationSyncsRepairedLastLine(t *testing.T) {
+	for name, content := range map[string]string{
+		"cut-off line":    lineA + "\n" + cutLine,
+		"missing newline": lineA,
+	} {
+		t.Run(name, func(t *testing.T) {
+			previousSync, previousRename := syncLog, renameLog
+			t.Cleanup(func() { syncLog, renameLog = previousSync, previousRename })
+			durable := content
+			syncLog = func(file *os.File) error {
+				data, err := os.ReadFile(file.Name())
+				if err != nil {
+					return err
+				}
+				durable = string(data)
+				return file.Sync()
+			}
+			moved := ""
+			renameLog = func(from, to string) error {
+				moved = durable
+				return os.Rename(from, to)
+			}
+
+			cl, _ := openLogWith(t, content, 1)
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+			assert.Equal(t, lineA+"\n", moved)
+			assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
+		})
+	}
+}
+
+// A full log that cannot be synced stays the active one and takes the event.
+func TestRotationWithoutSyncKeepsLog(t *testing.T) {
+	previous := syncLog
+	t.Cleanup(func() { syncLog = previous })
+	calls := 0
+	syncLog = func(file *os.File) error {
+		if calls++; calls == 1 {
+			return errors.New("input/output error")
+		}
+		return file.Sync()
+	}
+
+	cl, path := openLogWith(t, lineA+"\n"+cutLine, 1)
+	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+	segments, err := cl.segments()
+	require.NoError(t, err)
+	assert.Empty(t, segments)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"new"`)
+}
+
 // Only the last line is read when its newline is missing, however large the log
 // is and wherever the line starts.
 func TestRecordChangeMissingNewlineMemory(t *testing.T) {
@@ -411,6 +606,9 @@ func TestRecordChangePartialNameDurable(t *testing.T) {
 	setSyncDir(t, func(dir string) error {
 		synced++
 		assert.Equal(t, filepath.Dir(cl.filePath), dir)
+		if synced == 3 { // the line has moved, and this sync is for the log itself
+			return nil
+		}
 		assertContent(t, path, content)
 		assertContent(t, path+".partial", cutLine+"\n")
 		return result
@@ -424,7 +622,7 @@ func TestRecordChangePartialNameDurable(t *testing.T) {
 
 	result = nil
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
-	assert.Equal(t, 2, synced)
+	assert.Equal(t, 3, synced)
 	assertContent(t, path+".partial", cutLine+"\n")
 	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
 }

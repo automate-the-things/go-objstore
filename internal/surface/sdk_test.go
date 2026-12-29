@@ -14,6 +14,7 @@
 package surface
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -67,7 +68,7 @@ func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
 			if err != nil || d.IsDir() {
 				return err
 			}
-			if !strings.Contains(".py .rb .rs .ts .cs", path.Ext(name)) || path.Ext(name) == "" {
+			if !strings.Contains(".py .pyi .rb .rs .ts .csproj", path.Ext(name)) || path.Ext(name) == "" {
 				return nil
 			}
 			data, err := fs.ReadFile(source, name)
@@ -78,8 +79,10 @@ func sdkWith(t *testing.T, name, file, old, text string) fstest.MapFS {
 			t.Fatal(err)
 		}
 	}
-	if data, err := fs.ReadFile(source, typescriptManifest); err == nil {
-		changed[typescriptManifest] = &fstest.MapFile{Data: data}
+	for _, name := range []string{typescriptManifest, typescriptShared, typescriptForRequire, typescriptForImport, rustManifest, rustBuildFile, pythonManifest, pythonSetup, rubyGemspec} {
+		if data, err := fs.ReadFile(source, name); err == nil {
+			changed[name] = &fstest.MapFile{Data: data}
+		}
 	}
 	if changed[file] == nil || !strings.Contains(string(changed[file].Data), old) {
 		t.Fatalf("%s does not hold %q", file, old)
@@ -113,6 +116,15 @@ func TestSDKChanges(t *testing.T) {
 			"UnixClient export objstore.unix_client.UnixClient",
 		},
 		{
+			"rust", "another type behind the name of an import", "src/types.rs",
+			"use std::collections::HashMap;", "use std::collections::BTreeMap as HashMap;",
+			"types.Metadata.custom required-field std::collections::HashMap<String, String>",
+		},
+		{
+			"typescript", "another type behind the name of an import", "src/clients/rest-client.ts",
+			"  ClientConfig,\n", "  QuicClientConfig as ClientConfig,\n", "RestClient.constructor.1 required-parameter config: package.ClientConfig",
+		},
+		{
 			"python", "changed type of a required field", "objstore/models.py",
 			"    key: str = Field(...", "    key: int = Field(...", "models.ObjectInfo.key required-field str",
 		},
@@ -122,7 +134,7 @@ func TestSDKChanges(t *testing.T) {
 		},
 		{
 			"python", "changed type of an optional field", "objstore/models.py",
-			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field Dict[str, str]",
+			"custom: Dict[str, str]", "custom: Dict[str, int]", "models.Metadata.custom field typing.Dict[str, str]",
 		},
 		{
 			"python", "changed default of a field", "objstore/models.py",
@@ -141,7 +153,11 @@ func TestSDKChanges(t *testing.T) {
 		{
 			"python", "changed return type", "objstore/client.py",
 			"def get(self, key: str) -> tuple[bytes, Metadata]", "def get(self, key: str) -> bytes",
-			"client.ObjectStoreClient.get returns tuple[bytes, Metadata]",
+			"client.ObjectStoreClient.get returns tuple[bytes, objstore.models.Metadata]",
+		},
+		{
+			"python", "another type under the same name", "objstore/models.py", "from datetime import datetime", "from datetime import date as datetime",
+			"models.Metadata.last_modified field typing.Optional[datetime.datetime]",
 		},
 		{"python", "added method", "objstore/rest_client.py", "    def close(self)", "    def ping(self) -> None:\n        pass\n\n    def close(self)", ""},
 		{"python", "removed attribute", "objstore/exceptions.py", "        self.status_code = status_code\n", "", "exceptions.ObjectStoreError.status_code attribute"},
@@ -171,6 +187,15 @@ func TestSDKChanges(t *testing.T) {
 			"ruby", "generated code that the client no longer loads", "lib/objstore/clients/grpc_client.rb",
 			"require_relative \"../proto/objstore_services_pb\"\n", "", "proto.objstore.v1.ObjectStore.Put rpc",
 		},
+		{
+			"ruby", "removed protocol", "lib/objstore/client.rb", "%i[rest grpc quic mcp unix]", "%i[rest grpc quic mcp]",
+			"ObjectStore.Client.VALID_PROTOCOLS entry :unix",
+		},
+		{"ruby", "added protocol", "lib/objstore/client.rb", "%i[rest grpc quic mcp unix]", "%i[rest grpc quic mcp unix a]", ""},
+		{
+			"ruby", "changed default", "lib/objstore/client.rb", "def initialize(protocol: :rest", "def initialize(protocol: :grpc",
+			"ObjectStore.Client.initialize.protocol: default :rest",
+		},
 		{"ruby", "added method", "lib/objstore/client.rb", "    def close\n", "    def ping\n    end\n\n    def close\n", ""},
 		{"rust", "renamed method", "src/unix_client.rs", "pub fn new(", "pub fn open(", "unix_client.UnixClient.new method"},
 		{"rust", "removed conversion", "src/error.rs", "Io(#[from] std::io::Error)", "Io(std::io::Error)", "error.Error implements From<std::io::Error>"},
@@ -180,9 +205,14 @@ func TestSDKChanges(t *testing.T) {
 		{"rust", "added method", "src/unix_client.rs", "impl UnixClient {", "impl UnixClient {\n    pub fn ping(&self) {}\n", ""},
 		{"typescript", "renamed field", "src/types.ts", "contentType?:", "mimeType?:", "Metadata.contentType field"},
 		{"typescript", "added required field", "src/types.ts", "contentType?:", "added: string;\n  contentType?:", "Metadata.added required-field"},
+		{"typescript", "method that becomes optional", "src/types.ts", "  get(", "  get?(", "IObjectStoreClient.get required-method Promise<package.GetResponse>"},
+		{"typescript", "changed default", "src/errors.ts", "statusCode: number = 500", "statusCode: number = 503", "ServerError.constructor.2 default 500"},
 		{"typescript", "added optional field", "src/types.ts", "contentType?:", "added?: string;\n  contentType?:", ""},
 		{"rust", "variant only in tests", "src/types.rs", "    Serving,", "    #[cfg(test)]\n    Serving,", "types.HealthStatus.Serving required-variant"},
 		{"rust", "field only in tests", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "#[cfg(test)]\n    pub key: String,\n    pub metadata: Metadata,", "types.ObjectInfo.key required-field"},
+		{"rust", "variants in another order", "src/types.rs", "    Serving,\n    NotServing,\n", "    NotServing,\n    Serving,\n", "types.HealthStatus.NotServing required-variant = 2"},
+		{"rust", "renamed library", rustManifest, "name = \"go_objstore\"", "name = \"objstore\"", "crate name go_objstore"},
+		{"rust", "renamed package", rustManifest, "name = \"go-objstore\"", "name = \"objstore\"", "crate package go-objstore"},
 		{"rust", "added variant", "src/types.rs", "NotServing,", "NotServing,\n    Degraded,", "HealthStatus.Degraded required-variant"},
 		{"rust", "added field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    pub extra: u8,\n    pub metadata: Metadata,", "ObjectInfo.extra required-field"},
 		{"rust", "added private field", "src/types.rs", "pub key: String,\n    pub metadata: Metadata,", "pub key: String,\n    extra: u8,\n    pub metadata: Metadata,", "types.ObjectInfo exhaustive"},
@@ -197,7 +227,20 @@ func TestSDKChanges(t *testing.T) {
 			"csharp", "renamed parameter", "Clients/McpClient.cs", "public McpClient(string baseUrl",
 			"public McpClient(string url", "required-parameter baseUrl",
 		},
+		{
+			"csharp", "changed default", "IObjectStoreClient.cs", "string? policyId = null", "string? policyId = \"a\"",
+			"ObjStore.SDK.IObjectStoreClient.TriggerReplicationAsync(string?,bool,int,System:Threading:CancellationToken).1 default null",
+		},
+		{
+			"csharp", "alias for another type", "IObjectStoreClient.cs", "using ObjStore.SDK.Models;",
+			"using ObjStore.SDK.Models;\nusing ObjectMetadata = ObjStore.SDK.Models.ObjectInfo;",
+			"ObjStore.SDK.IObjectStoreClient.GetMetadataAsync(string,System:Threading:CancellationToken) required-method System.Threading.Tasks.Task<ObjStore.SDK.Models.ObjectMetadata?>",
+		},
 		{"csharp", "hidden class", "Models/ObjectInfo.cs", "public class", "internal class", "ObjStore.SDK.Models.ObjectInfo class"},
+		{
+			"csharp", "hidden generated types", "ObjStore.SDK.csproj", `GrpcServices="Client"`, `GrpcServices="Client" Access="Internal"`,
+			"assembly protobuf ../../proto/objstore.proto Access Public",
+		},
 		{"csharp", "narrowed setter", "Models/ObjectInfo.cs", "Key { get; set; }", "Key { get; protected set; }", "ObjectInfo.Key set"},
 		{
 			"csharp", "added constructor with an argument", "Models/ObjectInfo.cs", "public class ObjectInfo\n{",
@@ -206,7 +249,7 @@ func TestSDKChanges(t *testing.T) {
 		{"csharp", "added constructor without arguments", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public ObjectInfo() { }\n    public int Added { get; set; }", ""},
 		{
 			"csharp", "sealed override", "Models/ReplicationPolicy.cs", "public override ReplicationMode Read", "public sealed override ReplicationMode Read",
-			"ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_Utf8JsonReader,Type,JsonSerializerOptions) overridable",
+			"ObjStore.SDK.Models.ReplicationModeConverter.Read(ref_System:Text:Json:Utf8JsonReader,System:Type,System:Text:Json:JsonSerializerOptions) overridable",
 		},
 		{"csharp", "property that can be overridden", "Models/ObjectInfo.cs", "public string Key { get; set; }", "public virtual string Key { get; set; }", ""},
 		{"csharp", "added property", "Models/ObjectInfo.cs", "public class ObjectInfo\n{", "public class ObjectInfo\n{\n    public int Added { get; set; }", ""},
@@ -229,27 +272,383 @@ func TestSDKChanges(t *testing.T) {
 }
 
 // sdkEntry holds the file that each reader starts at.
+// TestPublishedNames changes the files that name the Python distribution and
+// the Ruby gem. A caller installs the SDK under that name, so another one or
+// none is refused.
+func TestPublishedNames(t *testing.T) {
+	const (
+		poetry = "[tool.poetry]\nname = \"go-objstore-sdk\"\n"
+		setup  = "    name=\"go-objstore-sdk\",\n"
+		gem    = "  spec.name          = \"objstore\"\n"
+		python = "distribution name go-objstore-sdk"
+		ruby   = "gem name objstore"
+	)
+	for _, tc := range []struct {
+		sdk, name string
+		// changes holds the file, the old text and the new one of each change.
+		// A file with an empty old text is removed.
+		changes []string
+		// refused holds the line that the change takes away, unreadable the text
+		// of an error. Without both, the change leaves the API as it is.
+		refused, unreadable string
+	}{
+		{"python", "renamed", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk", pythonSetup, setup, "    name=\"objstore-sdk\",\n"}, python, ""},
+		{"python", "renamed without setup.py", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk", pythonSetup, "", ""}, python, ""},
+		{"python", "no pyproject.toml", []string{pythonManifest, "", ""}, python, ""},
+		{"python", "no setup.py", []string{pythonSetup, "", ""}, "", ""},
+		{"python", "table of the standard", []string{pythonManifest, poetry, "[ project ] # x\n'name' = 'go-objstore-sdk' # y\n[tool.poetry]\n"}, "", ""},
+		{"python", "name with its tables", []string{pythonManifest, poetry, "tool.poetry.name = \"go-objstore-sdk\"\n[tool.poetry]\n"}, "", ""},
+		{"python", "name of another table", []string{pythonManifest, "[tool.black]\n", "[[tool.poetry.source]]\nname = \"a\"\n[tool.black]\n"}, "", ""},
+		{"python", "renamed only in pyproject.toml", []string{pythonManifest, "go-objstore-sdk", "objstore-sdk"}, "", "the name go-objstore-sdk, but objstore-sdk in pyproject.toml"},
+		{"python", "renamed only in setup.py", []string{pythonSetup, setup, "    name=\"objstore-sdk\",\n"}, "", "the name objstore-sdk, but go-objstore-sdk in pyproject.toml"},
+		{"python", "two tables with two names", []string{pythonManifest, "[tool.poetry]\n", "[project]\nname = \"a\"\n[tool.poetry]\n"}, "", "pyproject.toml:4: " + errSDKSourceForm.Error() + ": the distribution has the names a and go-objstore-sdk"},
+		{"python", "no name", []string{pythonManifest, poetry, "[tool.poetry]\n"}, "", "the distribution has no name"},
+		{"python", "empty name", []string{pythonManifest, poetry, "[tool.poetry]\nname = \"\"\n"}, "", "pyproject.toml:2"},
+		{"python", "name that PyPI refuses", []string{pythonManifest, "go-objstore-sdk", "go objstore"}, "", "pyproject.toml:2"},
+		{"python", "name with an escape", []string{pythonManifest, "go-objstore-sdk", `go\u002dobjstore-sdk`}, "", "pyproject.toml:2"},
+		{"python", "name as a table", []string{pythonManifest, poetry, "[tool.poetry]\nname.a = \"b\"\n"}, "", "tool.poetry.name.a"},
+		{"python", "table as a value", []string{pythonManifest, "[tool.poetry]\n", "project = { name = \"a\" }\n[tool.poetry]\n"}, "", "pyproject.toml:1"},
+		{"python", "no name in setup.py", []string{pythonSetup, setup, ""}, "", "gives 0 names"},
+		{"python", "name in setup.py from a variable", []string{pythonSetup, setup, "    name=NAME,\n"}, "", "name = NAME"},
+		{"python", "name in setup.py from two strings", []string{pythonSetup, setup, "    name=\"go-objstore-sdk\" + \"a\",\n"}, "", "the name of the distribution"},
+		{"python", "two calls of setup", []string{pythonSetup, "setup(\n", "setup(name=\"a\")\nsetup(\n"}, "", "gives 2 names"},
+
+		{"ruby", "renamed", []string{rubyGemspec, "\"objstore\"", "\"go-objstore\""}, ruby, ""},
+		{"ruby", "no specification", []string{rubyGemspec, "", ""}, ruby, ""},
+		{"ruby", "other quotes and a comment", []string{rubyGemspec, "\"objstore\"", "'objstore' # spec.name = 'a'"}, "", ""},
+		{"ruby", "no name", []string{rubyGemspec, gem, ""}, "", "the gem has no name"},
+		{"ruby", "empty name", []string{rubyGemspec, "\"objstore\"", "\"\""}, "", "objstore.gemspec:2"},
+		{"ruby", "name from a constant", []string{rubyGemspec, "\"objstore\"", "NAME"}, "", "objstore.gemspec:2"},
+		{"ruby", "name with a value", []string{rubyGemspec, "\"objstore\"", "\"objstore#{X}\""}, "", "objstore.gemspec:2"},
+		{"ruby", "name with a condition", []string{rubyGemspec, "\"objstore\"", "\"objstore\" if X"}, "", "objstore.gemspec:2"},
+		{"ruby", "name with a call on the next line", []string{rubyGemspec, "\"objstore\"", "\"objstore\"\n    .succ"}, "", "objstore.gemspec:2"},
+		{"ruby", "second name", []string{rubyGemspec, gem, gem + "  spec.name = \"a\"\n"}, "", "objstore.gemspec:3"},
+		{"ruby", "changed name", []string{rubyGemspec, gem, gem + "  spec.name << \"a\"\n"}, "", "objstore.gemspec:3"},
+	} {
+		t.Run(tc.sdk+", "+tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := sdkWith(t, tc.sdk, tc.changes[0], "", "")
+			for i := 0; i < len(tc.changes); i += 3 {
+				file, old, text := tc.changes[i], tc.changes[i+1], tc.changes[i+2]
+				if old == "" {
+					delete(source, file)
+					continue
+				}
+				if !strings.Contains(string(source[file].Data), old) {
+					t.Fatalf("%s does not hold %q", file, old)
+				}
+				source[file].Data = []byte(strings.Replace(string(source[file].Data), old, text, 1))
+			}
+			lines, err := SDKAPI(source, tc.sdk)
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = LineGuard("API", SDKFile(tc.sdk), lines).Run("../..", false)
+			if tc.refused == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, errIncompatible.Error())
+			wantErr(t, err, tc.refused)
+		})
+	}
+}
+
+// TestPublishedNameAlone reads an SDK that has a name but no public code.
+// TestPythonPackaging changes only the files that decide which modules the
+// Python distribution holds.
+func TestPythonPackaging(t *testing.T) {
+	const (
+		packages = "packages = [{include = \"objstore\"}]\n"
+		backend  = "build-backend = \"poetry.core.masonry.api\"\n"
+		found    = "packages=find_packages(exclude=[\"tests\", \"tests.*\"]),\n"
+	)
+	for _, tc := range []struct{ name, file, old, text, unreadable string }{
+		{"excluded module", pythonManifest, packages, packages + "exclude = [\"objstore/models.py\"]\n", "tool.poetry.exclude"},
+		{"excluded module on its own line", pythonManifest, packages, packages + "exclude = [\n  \"objstore/models.py\",\n]\n", "tool.poetry.exclude"},
+		{"exclusion after a list of lists", pythonManifest, packages, packages + "classifiers = [\n  [\"a\"]\n]\nexclude = [\"objstore/models.py\"]\n", "tool.poetry.exclude"},
+		{"exclusion after a long text", pythonManifest, packages, packages + "description = \"\"\"\n[a]\n\"\"\"\nexclude = [\"objstore/models.py\"]\n", "three quotes"},
+		{"exclusion with the whole key", pythonManifest, "[tool.poetry]\n", "tool.poetry.exclude = [\"objstore/models.py\"]\n[tool.poetry]\n", "tool.poetry.exclude"},
+		{"further files", pythonManifest, packages, packages + "include = [\"a.py\"]\n", "tool.poetry.include"},
+		{"build script", pythonManifest, packages, packages + "build = \"build.py\"\n", "tool.poetry.build"},
+		{"no package", pythonManifest, packages, packages + "package-mode = false\n", "tool.poetry.package-mode"},
+		{"only one module", pythonManifest, packages, "packages = [{include = \"objstore/client.py\"}]\n", "tool.poetry.packages"},
+		{"only in the source archive", pythonManifest, packages, "packages = [{include = \"objstore\", format = \"sdist\"}]\n", "tool.poetry.packages"},
+		{"packages as tables", pythonManifest, "[build-system]\n", "[[tool.poetry.packages]]\ninclude = \"a\"\n[build-system]\n", "tool.poetry.packages.include"},
+		{"no packages", pythonManifest, packages, "", "tool.poetry.packages"},
+		{"another backend", pythonManifest, backend, "build-backend = \"setuptools.build_meta\"\n", "setuptools.build_meta"},
+		{"no backend", pythonManifest, backend, "", "the build backend"},
+		{"backend in the source", pythonManifest, backend, backend + "backend-path = [\".\"]\n", "build-system.backend-path"},
+		{"list without an end", pythonManifest, packages, "packages = [\n", "no end"},
+		{"text without an end", pythonManifest, packages, packages + "readme = \"a\n", "a text has no end"},
+		{"other lines and quotes", pythonManifest, packages, "packages = [ # x\n  { include = 'objstore' }, # ]\n]\n", ""},
+		{"setting that changes no module", pythonManifest, packages, packages + "keywords = [\"a#b\", \"c]\"]\n", ""},
+		{"setup.py with another exclusion", pythonSetup, "\"tests.*\"]", "\"tests.*\", \"objstore.proto\"]", "the modules of the distribution"},
+		{"setup.py with another directory", pythonSetup, found, found + "    package_dir={\"\": \"a\"},\n", "package_dir"},
+		{"setup.py with arguments from elsewhere", pythonSetup, found, found + "    **MORE,\n", "MORE"},
+		{"setup.py without packages", pythonSetup, found, "", "names no packages"},
+		{"setup.py with other quotes", pythonSetup, found, "packages=find_packages(\n        exclude=['tests', 'tests.*'],\n    ),\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "python", tc.file, tc.old, tc.text), "python")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("python"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Run("directory without its file", func(t *testing.T) {
+		source := sdkWith(t, "python", pythonSetup, "", "")
+		source["objstore/a/b.py"] = &fstest.MapFile{Data: []byte("x = 1\n")}
+		_, err := SDKAPI(source, "python")
+		wantErr(t, err, "objstore/a/__init__.py")
+	})
+}
+
+// TestRubyPackaging changes only the specification of the gem, which decides
+// which files a user installs and where Ruby looks for them.
+func TestRubyPackaging(t *testing.T) {
+	const (
+		glob    = `Dir.glob("{lib,spec}/**/*")`
+		files   = "  spec.files = " + glob + " + %w[README.md LICENSE Gemfile]\n"
+		paths   = "  spec.require_paths = [\"lib\"]\n"
+		unknown = "the guard cannot tell which files the gem holds"
+	)
+	for _, tc := range []struct{ name, old, text, unreadable string }{
+		{"file left out", glob, `Dir.glob("lib/{objstore,objstore/{client,errors,version},objstore/{clients,proto}/*}.rb")`, "the gem lacks lib/objstore/models.rb"},
+		{"files left out by a call", glob, glob + `.reject { |f| f.end_with?("models.rb") }`, unknown},
+		{"files left out on the next line", files, files + "    .reject { |f| f }\n", unknown},
+		{"files taken away", glob, glob + ` - ["lib/objstore/models.rb"]`, unknown},
+		{"files taken away later", files, files + "  spec.files -= [\"lib/objstore/models.rb\"]\n", unknown},
+		{"files taken away in a condition", files, files + "  if X\n    spec.files.pop\n  end\n", unknown},
+		{"files taken away in another setting", files, files + "  spec.license = \"a\"; spec.files.pop\n", unknown},
+		{"files set again", files, files + files, unknown},
+		{"files in a condition", "Gemfile]\n", "Gemfile] if X\n", unknown},
+		{"files from a command", glob, "`git ls-files`.split", unknown},
+		{"glob with flags", glob, `Dir.glob("lib/**/*", File::FNM_EXTGLOB)`, unknown},
+		{"glob without an end", glob, `Dir.glob("{lib/**/*")`, "cannot be read"},
+		{"only one level", glob, `Dir.glob("lib/*")`, "the gem lacks lib/objstore/version.rb"},
+		{"only one level below a name", glob, `Dir.glob("lib/**")`, "the gem lacks"},
+		{"only the entry point", glob, "%w[lib/objstore.rb]", "the gem lacks lib/objstore/version.rb"},
+		{"generated code left out", glob, `Dir.glob("lib/{*,objstore/*,objstore/clients/*}.rb")`, "the gem lacks lib/objstore/proto/objstore_services_pb.rb"},
+		{"no files", files, "", "the gem lacks lib/objstore.rb"},
+		{"another require path", paths, "  spec.require_paths = [\"src\"]\n", "where Ruby finds them"},
+		{"second require path", paths, "  spec.require_paths = [\"ext\", \"lib\"]\n", "where Ruby finds them"},
+		{"require path under its other name", paths, "  spec.require_path = \"src\"\n", "where Ruby finds them"},
+		{"further require path", paths, paths + "  spec.require_paths << \"ext\"\n", "where Ruby finds them"},
+		{"extension", paths, paths + "  spec.extensions = [\"ext/extconf.rb\"]\n", "where Ruby finds them"},
+
+		{"other quotes and a comment", glob, `Dir.glob('lib/**/*.rb') + Dir.glob( "spec/**/*" )`, ""},
+		{"list of every file on more lines", glob, "%w[\n    lib/objstore.rb\n  ] + Dir.glob(\"lib/objstore/**/*.rb\")", ""},
+		{"comment after the files", "Gemfile]\n", "Gemfile] # all\n", ""},
+		{"require path in words", paths, "  spec.require_paths = %w[lib] # x\n", ""},
+		{"default require path", paths, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "ruby", rubyGemspec, tc.old, tc.text), "ruby")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("ruby"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+}
+
+// TestTypeScriptDefaults changes the default of a parameter.
+func TestTypeScriptDefaults(t *testing.T) {
+	source := func(text string) fstest.MapFS {
+		return typescriptSource(typescriptPublished, map[string]string{"src/index.ts": text})
+	}
+	const readable = "export function f(a: number = 1, b: O = { c: 'd e', g: [-1.5e3, null] }): void {}\n"
+	for _, tc := range []struct{ name, old, changed, incompatible string }{
+		{"number", "= 1", "= 2", "f.1 default 1"},
+		{"part of an object", "'d e'", "'D'", "f.2 default {c: 'd e', g: [-1.5e3, null]}"},
+		{"default that is taken away", "a: number = 1", "a?: number", "f.1 default 1"},
+		{"private method", "export", "class C { private m(a = N): void {} }\nexport class D {}\nexport", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantChange(t, "typescript", source(readable), source(strings.Replace(readable, tc.old, tc.changed, 1)), tc.incompatible)
+		})
+	}
+	for _, value := range []string{"N", "E.X", "g()", "{ a: N }", "{ N }", "[1, N]", "`${N}`", "'a' + N"} {
+		t.Run(value, func(t *testing.T) {
+			wantRead(t, source(strings.Replace(readable, "= 1", "= "+value, 1)), "typescript", "the value of the default", "")
+		})
+	}
+}
+
+// TestTypeScriptModules reads declarations of the build for import, which a
+// compiler finds only when each path has its extension.
+// TestTypeScriptInferred leaves out the type of a public member. The compiler
+// infers it then, so it can change while the source of the member stays.
+func TestTypeScriptInferred(t *testing.T) {
+	const source = `import { X } from './b';
+export class C {
+  a: string = 'x';
+  static readonly b: number = 1;
+  constructor(public c: string, private d: number = 1) {}
+  go(e: string, f: number = 1, ...g: X[]): string { return e; }
+  get h(): string { return ''; }
+  set h(i: string) {}
+  protected async j(): Promise<void> {}
+}
+export interface I {
+  k: string;
+  l(m: string): void;
+}
+export async function n(o?: string): Promise<void> {}
+export const p: number = 1;
+function q(r: string): string { return r; }
+export { q as s };
+`
+	const file = "src/index.ts"
+	read := func(t *testing.T, source string) error {
+		t.Helper()
+		_, err := typescriptLines(source, map[string]string{"src/b.ts": "export interface X { a: string }\n"})
+		return err
+	}
+	if err := read(t, source); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, old, text, want string }{
+		{"field", "a: string =", "a =", file + ":3: %the field C.a has no type"},
+		{"static field", "b: number", "b", file + ":4: %the field C.b has no type"},
+		{"field from a constructor", "public c: string", "public c = 'x'", file + ":5: %the parameter c of C.constructor has no type"},
+		{"parameter of a constructor", "d: number = 1", "d = 1", file + ":5: %the parameter d of C.constructor has no type"},
+		{"method", "X[]): string {", "X[]) {", file + ":6: %C.go has no type for its result"},
+		{"parameter", "go(e: string", "go(e", file + ":6: %the parameter e of C.go has no type"},
+		{"parameter with a default", "f: number = 1", "f = 1", file + ":6: %the parameter f of C.go has no type"},
+		{"rest of the parameters", "g: X[]", "g", file + ":6: %the parameter g of C.go has no type"},
+		{"getter", "h(): string", "h()", file + ":7: %C.h has no type for its result"},
+		{"setter", "i: string", "i", file + ":8: %the parameter i of C.h has no type"},
+		{"protected method", "j(): Promise<void>", "j()", file + ":9: %C.j has no type for its result"},
+		{"field of an interface", "k: string", "k", file + ":12: %the field I.k has no type"},
+		{"method of an interface", "l(m: string): void", "l(m: string)", file + ":13: %I.l has no type for its result"},
+		{"function", "n(o?: string): Promise<void>", "n(o?: string)", file + ":15: %n has no type for its result"},
+		{"optional parameter", "o?: string", "o?", file + ":15: %the parameter o of n has no type"},
+		{"constant", "p: number", "p", file + ":16: %the constant p has no type"},
+		{"function in an export list", "q(r: string): string", "q(r: string)", file + ":17: %q has no type for its result"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(source, tc.old) {
+				t.Fatalf("the source has no %q", tc.old)
+			}
+			at, text, _ := strings.Cut(tc.want, "%")
+			err := read(t, strings.Replace(source, tc.old, tc.text, 1))
+			wantErr(t, err, at)
+			wantErr(t, err, text)
+		})
+	}
+	for _, tc := range []struct{ name, added string }{
+		{"private method", "export class D { private a(b = 1) { return b; } }"},
+		{"private field", "export class D { private a = 1; #b = 2; }"},
+		{"function that is not exported", "function d(a = 1) { return a; }"},
+		{"class that is not exported", "class D { a = 1; b(c = 1) { return c; } }"},
+		{"constant that is not exported", "const d = 1;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := read(t, source+tc.added+"\n"); err != nil {
+				t.Errorf("no caller sees this type: %v", err)
+			}
+		})
+	}
+}
+
+func TestTypeScriptModules(t *testing.T) {
+	source := func(dir, index string) fstest.MapFS {
+		manifest := strings.Replace(typescriptPublished, `"types": "./dist/cjs/`, `"types": "./dist/`+dir+`/`, 1)
+		return typescriptSource(manifest, map[string]string{
+			"src/index.ts": index,
+			"src/a.ts":     "export interface A { b: string }\n",
+		})
+	}
+	const found = "import x from 'y';\nexport * from './a.js';\n"
+	wantChange(t, "typescript", source("cjs", found), source("esm", found), "package types-format cjs")
+	wantChange(t, "typescript", source("esm", found), source("cjs", found), "package types-format esm")
+	for _, index := range []string{
+		"export * from './a';\n",
+		"import { A } from './a';\nexport { A };\n",
+		"import * as a from './a';\nexport interface B { b: string }\n",
+		"import './a';\nexport interface B { b: string }\n",
+		"export type B = import('./a').A;\n",
+	} {
+		t.Run(index, func(t *testing.T) { wantRead(t, source("esm", index), "typescript", "without its extension", "") })
+	}
+}
+
+func TestPublishedNameAlone(t *testing.T) {
+	for sdk, source := range map[string]fstest.MapFS{
+		"python": {sdkEntry["python"]: {Data: []byte("_x = 1\n")}, pythonManifest: {Data: []byte("[project]\nname = \"a\"\n")}},
+		"ruby":   {rubyEntry: {Data: []byte("# x\n")}, rubyGemspec: {Data: []byte("spec.name = \"a\"\n")}},
+	} {
+		wantRead(t, source, sdk, "no public name", "")
+	}
+}
+
 var sdkEntry = map[string]string{
 	"python": "objstore/a.py", "ruby": rubyEntry, "rust": "src/lib.rs", "typescript": "src/index.ts", "csharp": "A.cs",
 }
 
 // typescriptPublished is a package.json with every entry point the guard reads.
 const typescriptPublished = `{
+  "name": "@a/b",
   "main": "dist/cjs/index.js", "module": "dist/esm/index.js", "types": "dist/cjs/index.d.ts",
   "exports": {".": {"types": "./dist/cjs/index.d.ts", "import": "./dist/esm/index.js", "require": "./dist/cjs/index.js"}},
-  "files": ["dist"]
+  "files": ["dist"],
+  "scripts": {"build": "tsc -p tsconfig.cjs.json && tsc -p tsconfig.esm.json && node scripts/fix-esm.cjs"}
 }`
 
-// typescriptLines reads a package whose src/index.ts holds index. files holds
-// its other files by their path.
-func typescriptLines(index string, files map[string]string) ([]string, error) {
+// The settings files of the TypeScript compiler: one for each build, and the
+// one that both extend.
+const (
+	typescriptShared     = "tsconfig.json"
+	typescriptForRequire = "tsconfig.cjs.json"
+	typescriptForImport  = "tsconfig.esm.json"
+)
+
+// typescriptSource returns a package with the settings of both builds. files
+// holds its other files by their path.
+func typescriptSource(manifest string, files map[string]string) fstest.MapFS {
+	const settings = `{"compilerOptions": {"module": "%s", "rootDir": "src", "outDir": "dist/%s", "declaration": true}, "include": ["src/**/*"]}`
 	source := fstest.MapFS{
-		typescriptManifest:     {Data: []byte(typescriptPublished)},
-		sdkEntry["typescript"]: {Data: []byte(index)},
+		typescriptManifest:   {Data: []byte(manifest)},
+		typescriptForRequire: {Data: fmt.Appendf(nil, settings, "commonjs", "cjs")},
+		typescriptForImport:  {Data: fmt.Appendf(nil, settings, "es2020", "esm")},
 	}
 	for name, text := range files {
 		source[name] = &fstest.MapFile{Data: []byte(text)}
 	}
+	return source
+}
+
+// typescriptLines reads a package whose src/index.ts holds index. files holds
+// its other files by their path.
+func typescriptLines(index string, files map[string]string) ([]string, error) {
+	source := typescriptSource(typescriptPublished, files)
+	source[sdkEntry["typescript"]] = &fstest.MapFile{Data: []byte(index)}
 	return SDKAPI(source, "typescript")
 }
 
@@ -313,7 +712,7 @@ module M
     def hidden; end
   end
 end
-`, `M module; M.A class; M.A.initialize method; M.A.initialize.& block; M.A.initialize.* arguments; M.A.initialize.** keywords; M.A.initialize.1 required-parameter a; M.A.initialize.2 parameter b; M.A.initialize.c: required-keyword-parameter; M.A.initialize.d: keyword-parameter; M.A.x reader; M.A.y reader; M.E class; M.E extends StandardError; M.LIMIT constant`},
+`, `M module; M.A class; M.A.initialize method; M.A.initialize.& block; M.A.initialize.* arguments; M.A.initialize.** keywords; M.A.initialize.1 required-parameter a; M.A.initialize.2 default {}; M.A.initialize.2 parameter b; M.A.initialize.c: required-keyword-parameter; M.A.initialize.d: default 1; M.A.initialize.d: keyword-parameter; M.A.x reader; M.A.y reader; M.E class; M.E extends StandardError; M.LIMIT constant; M.LIMIT value 3`},
 		{"rust", `
 //! docs /* nested /* comment */ */
 #[derive(Clone, Debug)]
@@ -332,14 +731,14 @@ impl Hidden { pub fn not_listed(&self) {} }
 impl<'a, T: Copy> Drop for A<'a, T> { fn drop(&mut self) {} }
 #[cfg(test)]
 mod tests { pub fn t() {} }
-`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E implements From<Hidden>; E implements From<io::Error>; F struct; F implements From<G<u8>>; E.Four required-variant {source: io::Error}; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
+`, `A derives Clone; A derives Debug; A implements Drop; A struct <'a, T: Copy>; A.MAX const usize; A.go method async (&mut self) -> Result<(), crate::E>; A.go.1 required-parameter key: impl Into<String>; A.x field &'a str; E enum; E exhaustive; E implements From<crate::Hidden>; E implements From<io::Error>; F struct; F implements From<G<u8>>; E.Four required-variant {source: io::Error}; E.One required-variant; E.Three required-variant {a: u8}; E.Two required-variant (crate::Hidden); Pair struct; Pair.0 field u8; T trait; T.may method (&self); T.must required-method (&self) -> u8; T.must.1 required-parameter n: u8`},
 		{"typescript", `
 import x from 'y';
 export abstract class A extends Error {
   private readonly p: string = 'a}';
-  protected q = /[/}]/g;
+  protected q: RegExp = /[/}]/g;
   static made?: number;
-  constructor(public readonly host: string, private port = 1) { super(); }
+  constructor(public readonly host: string, private port: number = 1) { super(); }
   async go<T>(o: { a: string }, ...rest: T[]): Promise<{ b: T }> { return ` + "`${o.a + '}'}`" + `; }
   private no(): void {}
   get v(): string { return ''; }
@@ -350,7 +749,7 @@ export type U = 'a' | 'b';
 export { hidden as shown };
 function hidden(a: string): void {}
 function unlisted(): void {}
-`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 parameter port; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
+`, `A abstract-class extends Error; A.constructor method; A.constructor.1 required-parameter host: string; A.constructor.2 default 1; A.constructor.2 parameter port: number; A.go method <T> Promise<{b: T}>; A.go.1 required-parameter o: {a: string}; A.go.2 parameter ...rest: T[]; A.host readonly-field string; A.made static-field optional number; A.q protected-field RegExp; A.v getter string; A value-export import; A value-export require; A value-export types; E enum; E value-export import; E value-export require; E value-export types; E.X value = 'x'; E.Y value = 'y'; I interface; I.a required-field string; I.b field optional number; I.m required-method void; I.m.1 parameter x: string; package name @a/b; package runtime node any; package types-format cjs; U type = 'a' | 'b'; shown function void; shown.1 required-parameter a: string; shown value-export import; shown value-export require; shown value-export types`},
 		{"csharp", `
 using System;
 namespace N;
@@ -371,13 +770,10 @@ public sealed class A<T> : IDisposable where T : class
 public interface I { int P { get; } void M(string a); }
 public enum E { X, Y = 5 }
 class Hidden { public int Z; }
-`, `N.A<T> constraint where T: class; N.A<T> extends IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.new(string) constructor; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
+`, `N.A<T> constraint where T: class; N.A<T> extends System.IDisposable; N.A<T> sealed-class; N.A<T>.D(params_string[]) protected-method void; N.A<T>.D(params_string[]).1 required-parameter a; N.A<T>.Get() method T; N.A<T>.Get<U>(ref_U,int) method T; N.A<T>.Get<U>(ref_U,int).1 required-parameter u; N.A<T>.Get<U>(ref_U,int).2 default 0; N.A<T>.Get<U>(ref_U,int).2 parameter n; N.A<T>.P default (1, 2); N.A<T>.P get; N.A<T>.P property (int A, int B); N.A<T>.S const-field string; N.A<T>.S value @"a""}"; N.A<T>.new(string) constructor; N.A<T>.new(string).1 default "{"; N.A<T>.new(string).1 parameter a; N.E enum; N.E.X value 0; N.E.Y value 5; N.I interface; N.I.M(string) overridable; N.I.M(string) required-method void; N.I.M(string).1 required-parameter a; N.I.P get; N.I.P overridable; N.I.P required-property int`},
 	} {
 		t.Run(tc.sdk, func(t *testing.T) {
-			lines, err := SDKAPI(fstest.MapFS{
-				sdkEntry[tc.sdk]:   {Data: []byte(tc.source)},
-				typescriptManifest: {Data: []byte(typescriptPublished)},
-			}, tc.sdk)
+			lines, err := SDKAPI(typescriptSource(typescriptPublished, map[string]string{sdkEntry[tc.sdk]: tc.source}), tc.sdk)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -472,6 +868,63 @@ func TestPythonTypes(t *testing.T) {
 	}
 }
 
+// TestPythonImports changes what an imported name of a module stands for, and
+// compares the lines of both.
+func TestPythonImports(t *testing.T) {
+	t.Parallel()
+	read := func(t *testing.T, source string) ([]string, error) {
+		t.Helper()
+		return SDKAPI(fstest.MapFS{
+			"objstore/__init__.py": {Data: nil},
+			"objstore/_b.py":       {Data: []byte("from io import BytesIO as C\nclass D: pass\nclass E: pass\n")},
+			"objstore/_c.py":       {Data: []byte("import objstore._b as b\nclass D: pass\n")},
+			sdkEntry["python"]:     {Data: []byte(source)},
+		}, "python")
+	}
+	const field = "class A:\n    x: Optional[date]\n"
+	for _, tc := range []struct{ name, old, current, want string }{
+		{"type of a field", "from datetime import datetime as date\n" + field, "from datetime import date\n" + field, "a.A.x required-field Optional[datetime.datetime]"},
+		{"type of a parameter", "from m import X\ndef f(a: X): pass", "from n import X\ndef f(a: X): pass", "a.f.1 type m.X"},
+		{"type of a result", "from m import X\ndef f() -> 'List[X]': pass", "from n import X\ndef f() -> 'List[X]': pass", "a.f returns List[m.X]"},
+		{"base class", "from m import X\nclass A(X): pass", "from n import X\nclass A(X): pass", "a.A extends m.X"},
+		{"module", "import m as x\ndef f(a: x.X): pass", "import n as x\ndef f(a: x.X): pass", "a.f.1 type m.X"},
+		{"default", "from m import X\ndef f(a=X.Y): pass", "from n import X\ndef f(a=X.Y): pass", "a.f.1 default m.X.Y"},
+		{"factory", "from m import X\nclass A:\n    x: int = Field(default_factory=X)", "from n import X\nclass A:\n    x: int = Field(default_factory=X)", "a.A.x default-factory m.X"},
+		{"import instead of a declaration", "class X: pass\ndef f(a: X): pass", "from m import X\ndef f(a: X): pass", "a.f.1 type X"},
+		{"one branch", "try:\n    from m import X\nexcept E:\n    X = None\ndef f(a: X): pass", "try:\n    from n import X\nexcept E:\n    X = None\ndef f(a: X): pass", "a.f.1 type m.X or objstore.a.X"},
+		{"import of another module", "from objstore._b import C\ndef f(a: C): pass", "from objstore._b import E as C\ndef f(a: C): pass", "a.f.1 type io.BytesIO"},
+		{"other ways to import", "from objstore._b import C, D\ndef f(a: C, b: D): pass", "import objstore._b\nfrom . import _c as c\ndef f(a: objstore._b.C, b: c.b.D): pass", ""},
+		{"import under another name", "from m import X\ndef f(a: X): pass", "from m import X as Y\ndef f(a: Y): pass", ""},
+		{"enum under another name", "from enum import Enum\nclass A(Enum):\n    X = 1", "from enum import Enum as E\nclass A(E):\n    X = 1", ""},
+		{"member and keyword with the name", "from m import X\ndef f(a: y.X = z(X=1)): pass", "from n import X\ndef f(a: y.X = z(X=1)): pass", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := read(t, tc.old+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := read(t, tc.current+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			diff := CompareLines(old, current)
+			if tc.want == "" && !diff.Empty() || tc.want != "" && !slices.Contains(diff.Removed, tc.want) {
+				t.Errorf("the change must refuse %q:\n%s", tc.want, diff)
+			}
+		})
+	}
+	for _, tc := range []struct{ source, want string }{
+		{"from m import *", "an import"},
+		{"class A:\n    from m import X", "an import in a class"},
+		{"from objstore._b import F\ndef f(a: F): pass", "does not declare F"},
+		{"from objstore._d import F\ndef f(a: F): pass", "objstore/_d/__init__.py: file does not exist"},
+	} {
+		_, err := read(t, tc.source+"\ndef g(a: int): pass\n")
+		wantErr(t, err, tc.want)
+	}
+}
+
 // TestPythonFieldDefaults records a model field as required unless its Field
 // call holds a default.
 func TestPythonFieldDefaults(t *testing.T) {
@@ -523,6 +976,45 @@ func TestRubyLoaded(t *testing.T) {
 	const want = "M module; One class; One.call method; Path class; Two class"
 	if got := strings.Join(lines, "; "); got != want {
 		t.Errorf("the lines are %q, want %q", got, want)
+	}
+}
+
+// TestRubyValues reads the contents of constants and the defaults of parameters.
+func TestRubyValues(t *testing.T) {
+	for _, tc := range []struct{ name, source, want, unreadable string }{
+		{"symbols", "A = %i[b c-d].freeze # x", "A constant; A entry :b; A entry :c-d", ""},
+		{"words on two lines", "A = %w[\n  b\n  c\n]", `A constant; A entry "b"; A entry "c"`, ""},
+		{"list", "A = [:b, 'c', \"d\", -1, nil].freeze", `A constant; A entry "c"; A entry "d"; A entry -1; A entry :b; A entry nil`, ""},
+		{"table", "A = { b: 1, 'c' => :d }", `A constant; A entry "c" => :d; A entry b: 1`, ""},
+		{"empty list", "A = []", "A constant", ""},
+		{"number", "A = 1.5", "A constant; A value 1.5", ""},
+		{"text", "A = 'b'.freeze", `A constant; A value "b"`, ""},
+		{"name of a constant", "A = B::C", "A constant; A value B::C", ""},
+		{"version", "module ObjectStore\n  VERSION = '1'\nend", "ObjectStore module; ObjectStore.VERSION constant", ""},
+		{"list with a condition", "A = [1] if b", "", "a constant"},
+		{"list and another", "A = %i[b] + C", "", "a constant"},
+		{"call", "A = b(1)", "", "a constant"},
+		{"method of a list", "A = [1].map(&:to_s)", "", "a constant"},
+		{"text with a value", "A = [\"b#{c}\"]", "", "a constant"},
+		{"words with a comment", "A = %w[\n  b # c\n]", "", "a constant"},
+		{"defaults", "def a(b = {}, c: \"d\", e: C::D)\nend", `a method; a.1 default {}; a.1 parameter b; a.c: default "d"; a.c: keyword-parameter; a.e: default C::D; a.e: keyword-parameter`, ""},
+		{"default from a method", "def a(b: c)\nend", "", "a default"},
+		{"default from another parameter", "def a(b, c = b)\nend", "", "a default"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines, err := SDKAPI(fstest.MapFS{rubyEntry: {Data: []byte(tc.source + "\n")}}, "ruby")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(lines, "; "); got != tc.want {
+				t.Errorf("the lines are %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -759,8 +1251,8 @@ func TestTypeScriptLocalExports(t *testing.T) {
 // exports to its declaration.
 func TestTypeScriptImportedExports(t *testing.T) {
 	const (
-		typeOnly = "c function void; c.1 required-parameter x: string"
-		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string"
+		typeOnly = "c function void; c.1 required-parameter x: string; package name @a/b; package runtime node any; package types-format cjs"
+		value    = "c function void; c value-export import; c value-export require; c value-export types; c.1 required-parameter x: string; package name @a/b; package runtime node any; package types-format cjs"
 	)
 	for _, tc := range []struct{ name, source, want string }{
 		{"name", "import { c } from './b';\nexport { c };\n", value},
@@ -796,9 +1288,77 @@ func TestTypeScriptImportedExports(t *testing.T) {
 	}
 }
 
+// TestTypeScriptImports changes what a name in a public type stands for, while
+// the name itself stays.
+func TestTypeScriptImports(t *testing.T) {
+	t.Parallel()
+	const (
+		config = "import { C } from './b';\n"
+		other  = "import { D as C } from './b';\n"
+		class  = "export class A { constructor(c: C) {} }\n"
+		same   = "" // the change is none for a caller
+	)
+	read := func(t *testing.T, source string) ([]string, error) {
+		t.Helper()
+		return typescriptLines("export { C } from './b';\nexport * from './a';\n", map[string]string{
+			"src/a.ts": source,
+			"src/b.ts": "export interface C { a: string }\nexport interface D { a: string; b: string }\nexport type { C as E } from './c';\nexport * from './d';\n",
+			"src/c.ts": "import { C } from './b';\nexport { C };\n",
+			"src/d.ts": "export * from './b';\nexport interface F { a: string }\n",
+		})
+	}
+	for _, tc := range []struct{ name, old, current, want string }{
+		{"parameter of a constructor", config + class, other + class, "A.constructor.1 required-parameter c: package.C"},
+		{"declaration instead of an import", config + class, "interface C { a: string; b: string }\n" + class, "A.constructor.1 required-parameter c: package.C"},
+		{"import instead of a declaration", "interface C { a: string }\n" + class, config + class, "A.constructor.1 required-parameter c: ./src/a.C"},
+		{"import instead of a built-in type", "export let x: C;", "import { C } from 'm';\nexport let x: C;", "x constant C"},
+		{"another package", "import { X } from 'm';\nexport let x: X[];", "import { X } from 'n';\nexport let x: X[];", "x constant m.X[]"},
+		{"whole package", "import * as m from 'm';\nexport let x: m.X;", "import * as m from 'n';\nexport let x: m.X;", "x constant m.X"},
+		{"default of a package", "import X, { Y } from 'm';\nexport let x: X | Y;", "import X, { Y } from 'n';\nexport let x: X | Y;", "x constant m.default | m.Y"},
+		{"result", config + "export function f(): Promise<C> {}", other + "export function f(): Promise<C> {}", "f function Promise<package.C>"},
+		{"field of an interface", config + "export interface I { c?: C }", other + "export interface I { c?: C }", "I.c field optional package.C"},
+		{"index", config + "export interface I { [k: string]: C; }", other + "export interface I { [k: string]: C; }", "I.[] index [k: string]: package.C"},
+		{"type", config + "export type T = { C: C; D(C: C): void };", other + "export type T = { C: C; D(C: C): void };", "T type = {C: package.C; D(C: package.C): void}"},
+		{"conditional type", config + "export type T<X> = X extends string ? C : X;", other + "export type T<X> = X extends string ? C : X;", "T type <X> = X extends string? package.C: X"},
+		{"bound of a parameter", config + "export function f<X extends C>(x: X): void {}", other + "export function f<X extends C>(x: X): void {}", "f function <X extends package.C> void"},
+		{"module as a whole", config + "export let x: C;", "import * as b from './b';\nexport let x: b.C;", same},
+		{"another name for the import", config + "export let x: C;", "import { C as X } from './b';\nexport let x: X;", same},
+		{"import through another module", config + "export let x: C;", "import { E as C } from './b';\nexport let x: C;", same},
+		{"another file for the declaration", "import { F } from './b';\nexport let x: F;\nexport { F };", "interface F { a: string }\nexport let x: F;\nexport { F };", same},
+		{"type of a private field", config + "export class A { private c: C; #d: C; }", other + "export class A { private c: C; #d: C; }", same},
+		{"module that only runs", config + "export let x: C;", "import './b';\n" + config + "export let x: C;", same},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			old, err := read(t, tc.old+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := read(t, tc.current+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			diff := CompareLines(old, current)
+			if tc.want == same && !diff.Empty() || tc.want != same && !slices.Contains(slices.Concat(diff.Removed, diff.Changed), tc.want) {
+				t.Errorf("the change must refuse %q:\n%s\n%s", tc.want, diff, strings.Join(old, "\n"))
+			}
+		})
+	}
+	for _, tc := range []struct{ source, want string }{
+		{"import { X } from './b';\nexport let x: X;", `"X" is imported from src/b.ts, which does not export it`},
+		{"import * as b from './b';\nexport let x: b.X;", `src/b.ts does not export "X"`},
+		{"import { X } from './e';\nexport let x: X;", "src/e.ts: file does not exist"},
+		{"import x = require('m');", "an import"},
+	} {
+		_, err := read(t, tc.source+"\n")
+		wantErr(t, err, tc.want)
+	}
+}
+
 // TestTypeScriptEntryPoints changes only the package.json of the SDK.
 func TestTypeScriptEntryPoints(t *testing.T) {
 	const (
+		name    = `"name": "@go-objstore/client"`
 		types   = `"types": "./dist/cjs/index.d.ts"`
 		imports = `"import": "./dist/esm/index.js"`
 		require = `"require": "./dist/cjs/index.js"`
@@ -815,7 +1375,8 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 		{"import and module", []string{imports, `"import": "./dist/esm/types.js"`, `"dist/esm/index.js"`, `"dist/esm/types.js"`}, "RestClient value-export import", ""},
 		{"require and main", []string{require, `"require": "./dist/cjs/types.js"`, `"dist/cjs/index.js"`, `"dist/cjs/types.js"`}, "RestClient value-export require", ""},
 		{"types", []string{types, `"types": "./dist/cjs/errors.d.ts"`, `"dist/cjs/index.d.ts"`, `"dist/cjs/errors.d.ts"`}, "RestClient class", ""},
-		{"types of the other build", []string{types, `"types": "./dist/esm/index.d.ts"`}, "", ""},
+		{"types of the other build", []string{types, `"types": "./dist/esm/index.d.ts"`}, "", "without its extension"},
+		{"types of the other build for old compilers", []string{`"dist/cjs/index.d.ts"`, `"dist/esm/index.d.ts"`}, "", ""},
 		{"only import", []string{imports, `"import": "./dist/esm/types.js"`}, "", "the field module leads to src/index.ts"},
 		{"only require", []string{require, `"require": "./dist/cjs/types.js"`}, "", "the field main leads to src/index.ts"},
 		{"only types", []string{types, `"types": "./dist/cjs/types.d.ts"`}, "", "the field types leads to src/index.ts"},
@@ -830,6 +1391,12 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 		{"other types for old compilers", []string{`"main":`, `"typesVersions": {"*": {"*": ["a"]}}, "main":`}, "", "typesVersions"},
 		{"build that is not published", []string{"\"files\": [\n    \"dist\"", "\"files\": [\n    \"dist/cjs\""}, "", "the field files leaves out"},
 		{"no JSON", []string{`"main":`, `main:`}, "", "package.json"},
+		{"renamed package", []string{name, `"name": "@go-objstore/sdk"`}, "package name @go-objstore/client", ""},
+		{"package in another scope", []string{name, `"name": "client"`}, "package name @go-objstore/client", ""},
+		{"no name", []string{name + ",", ""}, "", `the name ""`},
+		{"name that npm refuses", []string{name, `"name": "@go-objstore/Client"`}, "", `the name "@go-objstore/Client"`},
+		{"package that is not published", []string{name, name + `, "private": true`}, "", "the field private"},
+		{"package that says that it is published", []string{name, name + `, "private": false`}, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -862,8 +1429,293 @@ func TestTypeScriptEntryPoints(t *testing.T) {
 	}
 }
 
+// TestTypeScriptBuild changes how the SDK is built. The guard must refuse each
+// build that leaves out a file that the package.json names, and each one that
+// it cannot read.
+func TestTypeScriptBuild(t *testing.T) {
+	const (
+		declared  = `"declaration": true`
+		mapped    = `"declarationMap": true`
+		extends   = `"extends": "./tsconfig.json",`
+		options   = `"compilerOptions": {`
+		include   = `"include": ["src/**/*"]`
+		exclude   = `"exclude": ["node_modules", "dist", "tests"]`
+		build     = "tsc -p tsconfig.cjs.json"
+		noTypes   = `the entry point types is "./dist/cjs/index.d.ts", which no compiler settings`
+		noRequire = `the entry point require is "./dist/cjs/index.js", which no compiler settings`
+		noImport  = `the entry point import is "./dist/esm/index.js", which no compiler settings`
+	)
+	for _, tc := range []struct {
+		name, file, old, text string
+		// unreadable holds a text of the error. Without it, the change leaves
+		// the API as it is.
+		unreadable string
+	}{
+		{"no declarations for require", typescriptForRequire, declared, `"declaration": false, "declarationMap": false`, noTypes},
+		{"declaration without a value", typescriptForRequire, declared, `"declaration": null`, noTypes},
+		{"declarations from the shared settings", typescriptForRequire, declared, `"sourceMap": true`, ""},
+		{"no output", typescriptForRequire, declared, `"noEmit": true`, noTypes},
+		{"no output in the shared settings", typescriptShared, mapped, `"noEmit": true`, noTypes},
+		{"declarations in another directory", typescriptForRequire, declared, `"declaration": true, "declarationDir": "./dist/types"`, noTypes},
+		{"declarations in the same directory", typescriptForRequire, declared, `"declaration": true, "declarationDir": "dist/cjs"`, ""},
+		{"only declarations for require", typescriptForRequire, declared, `"declaration": true, "emitDeclarationOnly": true`, noRequire},
+		{"only declarations for import", typescriptForImport, declared, `"declaration": true, "emitDeclarationOnly": true`, noImport},
+		{"another directory", typescriptForRequire, `"./dist/cjs"`, `"./dist/node"`, noTypes},
+		{"no directory", typescriptForRequire, `"./dist/cjs"`, `null`, noTypes},
+		{"another root", typescriptShared, `"./src"`, `"."`, noTypes},
+		{"root outside", typescriptShared, `"./src"`, `"../src"`, noTypes},
+		{"no root", typescriptShared, `"rootDir": "./src",`, "", "rootDir is missing"},
+		{"excluded module", typescriptForRequire, exclude, `"exclude": ["src/index.ts"]`, noTypes},
+		{"excluded directory", typescriptForRequire, exclude, `"exclude": ["./src/"]`, noTypes},
+		{"excluded name", typescriptForRequire, exclude, `"exclude": ["**/*.ts"]`, noTypes},
+		{"excluded pattern", typescriptForRequire, exclude, `"exclude": ["src/i*"]`, `exclude "src/i*"`},
+		{"exclusions of the shared settings", typescriptForRequire, include + ",\n  " + exclude, include, ""},
+		{"other modules", typescriptForRequire, include, `"include": ["src/clients/**/*"]`, "src/clients/**/*"},
+		{"no shared settings", typescriptForRequire, extends, "", "rootDir is missing"},
+		{"settings of a package", typescriptForRequire, extends, `"extends": "@tsconfig/node18",`, `the path "@tsconfig/node18"`},
+		{"two shared settings", typescriptForRequire, extends, `"extends": ["./tsconfig.json"],`, "extends: json"},
+		{"settings that extend themselves", typescriptForRequire, extends, `"extends": "./tsconfig.cjs.json",`, "extend themselves"},
+		{"settings that are missing", typescriptForRequire, extends, `"extends": "./base.json",`, "base.json"},
+		{"another option", typescriptForRequire, options, options + `"stripInternal": true, `, "the compiler option stripInternal"},
+		{"option in other letters", typescriptForRequire, declared, `"Declaration": true`, "the compiler option Declaration"},
+		{"option of another type", typescriptForRequire, declared, `"declaration": "true"`, "declaration: json"},
+		{"another setting", typescriptForRequire, extends, extends + ` "files": ["src/types.ts"],`, "the compiler setting files"},
+		{"no JSON", typescriptForRequire, options, "// text\n" + options, "the compiler settings: invalid character"},
+		{"no build for require", typescriptManifest, build + " && ", "", noTypes},
+		{"no build", typescriptManifest, `"build":`, `"compile":`, `the command ""`},
+		{"build with an argument", typescriptManifest, build, build + " --declaration false", "--declaration false"},
+		{"build with other settings", typescriptManifest, build, "tsc -p ../tsconfig.json", `the path "../tsconfig.json"`},
+		{"files that are removed", typescriptManifest, "node scripts/fix-esm.cjs", "npm run clean:dist", `the command "npm run clean:dist"`},
+		{"step after the build", typescriptManifest, `"build":`, `"postbuild": "rm dist/cjs/index.d.ts", "build":`, "the script postbuild"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "typescript", tc.file, tc.old, tc.text), "typescript")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("typescript"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	t.Run("no declarations for import", func(t *testing.T) {
+		t.Parallel()
+		source := typescriptSource(strings.ReplaceAll(typescriptPublished, "dist/cjs/index.d.ts", "dist/esm/index.d.ts"),
+			map[string]string{sdkEntry["typescript"]: "export interface A { b: string }\n"})
+		if _, err := SDKAPI(source, "typescript"); err != nil {
+			t.Fatal(err)
+		}
+		settings := source[typescriptForImport]
+		settings.Data = []byte(strings.Replace(string(settings.Data), declared, `"declaration": false`, 1))
+		_, err := SDKAPI(source, "typescript")
+		wantErr(t, err, `the entry point types is "./dist/esm/index.d.ts", which no compiler settings`)
+	})
+}
+
+// TestTypeScriptModuleFormat changes the module format of a build. A file that
+// package.json names for require must be CommonJS, and one that it names for
+// import must be an ES module.
+func TestTypeScriptModuleFormat(t *testing.T) {
+	const (
+		common     = `"module": "commonjs"`
+		modern     = `"module": "ES2020"`
+		main       = `"main":`
+		esm        = "tsc -p tsconfig.esm.json"
+		fix        = " && node scripts/fix-esm.cjs"
+		noRequire  = `the entry point require is "./dist/cjs/index.js", which tsconfig.cjs.json writes in the format module`
+		noImport   = `the entry point import is "./dist/esm/index.js", which tsconfig.esm.json writes in the format commonjs`
+		loadImport = `the entry point import is "./dist/esm/index.js", which Node.js loads in the format commonjs`
+	)
+	for _, tc := range []struct {
+		name, file, old, text string
+		// unreadable holds a text of the error. Without it, the change leaves
+		// the API as it is.
+		unreadable string
+	}{
+		{"ES modules for require", typescriptForRequire, common, `"module": "ES2020"`, noRequire},
+		{"newest ES modules for require", typescriptForRequire, common, `"module": "ESNext"`, noRequire},
+		{"CommonJS for import", typescriptForImport, modern, `"module": "CommonJS"`, noImport},
+		{"shared CommonJS for import", typescriptForImport, modern, `"sourceMap": true`, noImport},
+		{"shared CommonJS for require", typescriptForRequire, common, `"sourceMap": true`, ""},
+		{"other ES modules for import", typescriptForImport, modern, `"module": "es2022"`, ""},
+		{"format of the package for import", typescriptForImport, modern, `"module": "node16"`, noImport},
+		{"format of the package for require", typescriptForRequire, common, `"module": "NodeNext"`, ""},
+		{"no format", typescriptForRequire, common, `"module": null`, "the compiler option module is missing"},
+		{"another format", typescriptForRequire, common, `"module": "umd"`, `the value "umd" of the compiler option module`},
+		{"package of ES modules", typescriptManifest, main, `"type": "module", "main":`, ""},
+		{"package of CommonJS", typescriptManifest, main, `"type": "commonjs", "main":`, ""},
+		{"package of another type", typescriptManifest, main, `"type": "esm", "main":`, `the type "esm" of the package`},
+		{"builds without their format", typescriptManifest, fix, "", loadImport},
+		{"compiler after the format", typescriptManifest, esm + fix, "node scripts/fix-esm.cjs && " + esm, `the command "tsc -p tsconfig.esm.json"`},
+		{"both builds in one directory", typescriptForImport, "./dist/esm", "./dist/cjs", `the entry point import is`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			lines, err := SDKAPI(sdkWith(t, "typescript", tc.file, tc.old, tc.text), "typescript")
+			if tc.unreadable != "" {
+				wantErr(t, err, errSDKSourceForm.Error())
+				wantErr(t, err, tc.unreadable)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := LineGuard("API", SDKFile("typescript"), lines).Run("../..", false); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	typed := strings.Replace(typescriptPublished, main, `"type": "module", "main":`, 1)
+	for _, tc := range []struct{ name, manifest, file, old, text, unreadable string }{
+		{"package of ES modules decides for require", typed, typescriptForRequire, "commonjs", "node16", noRequire},
+		{"package of ES modules decides for import", typed, typescriptForImport, "es2020", "node16", ""},
+		{
+			"package of ES modules without the format of require", strings.Replace(typed, fix, "", 1), typescriptForImport, "", "",
+			`the entry point require is "./dist/cjs/index.js", which Node.js loads in the format module`,
+		},
+		{
+			"build that replaces another", strings.Replace(typescriptPublished, fix, " && tsc -p last.json"+fix, 1),
+			"last.json", "", `{"extends": "./tsconfig.cjs.json", "compilerOptions": {"module": "es2020"}}`,
+			`the entry point require is "./dist/cjs/index.js", which last.json writes in the format module`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := typescriptSource(tc.manifest, map[string]string{sdkEntry["typescript"]: "export interface A { b: string }\n"})
+			if source[tc.file] == nil {
+				source[tc.file] = &fstest.MapFile{}
+			}
+			source[tc.file].Data = []byte(strings.Replace(string(source[tc.file].Data), tc.old, tc.text, 1))
+			_, err := SDKAPI(source, "typescript")
+			if tc.unreadable == "" {
+				if err != nil {
+					t.Error(err)
+				}
+				return
+			}
+			wantErr(t, err, errSDKSourceForm.Error())
+			wantErr(t, err, tc.unreadable)
+		})
+	}
+}
+
 // TestTypeScriptParameterProperties changes the parameter of a constructor that
 // is a field as well.
+// TestTypeScriptOptionalMethods changes whether a method can be missing. A
+// caller can no longer call a method that becomes optional without a check, and
+// an implementer has to supply one that is no longer optional.
+func TestTypeScriptOptionalMethods(t *testing.T) {
+	for _, tc := range []struct{ name, old, current, refused string }{
+		{"method of an interface", "interface A { m(): void }", "interface A { m?(): void }", "A.m required-method void"},
+		{"method with a type parameter", "interface A { m<T>(): T }", "interface A { m?<T>(): T }", "A.m required-method <T> T"},
+		{"method of a class", "class A { m(): void {} }", "class A { m?(): void; }", "A.m method void"},
+		{"no longer optional", "interface A { m?(): void }", "interface A { m(): void }", "A.m method optional void"},
+		{"added", "interface A { }", "interface A { m?(): void }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := func(declaration string) []string {
+				lines, err := typescriptLines("export "+declaration+"\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			diff := CompareLines(read(tc.old), read(tc.current))
+			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
+				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
+			}
+		})
+	}
+}
+
+// TestTypeScriptAbstractMembers adds a member to an exported class and updates
+// the baseline of a frozen version. A subclass that a user has must implement
+// an abstract member, so the update refuses one on a class that the baseline
+// has, and only there.
+func TestTypeScriptAbstractMembers(t *testing.T) {
+	t.Parallel()
+	const old = "abstract class A { run(): void {} abstract stop(): void; }"
+	member := func(source string) string { return strings.Replace(old, "run()", source+" run()", 1) }
+	for _, tc := range []struct{ name, current, refused string }{
+		{"method", member("abstract m(x: string): void;"), "A.m required-abstract-method void"},
+		{"optional method", member("abstract m?(): void;"), "A.m required-abstract-method optional void"},
+		{"protected method", member("protected abstract m(): void;"), "A.m required-protected-abstract-method void"},
+		{"property", member("abstract p: string;"), "A.p required-abstract-field string"},
+		{"optional property", member("abstract p?: string;"), "A.p required-abstract-field optional string"},
+		{"read-only property", member("abstract readonly p: string;"), "A.p required-abstract-readonly-field string"},
+		{"getter", member("abstract get v(): string;"), "A.v required-abstract-getter string"},
+		{"setter", member("abstract set v(x: string);"), "A.v required-abstract-setter"},
+		{"no change", old, ""},
+		{"method with a body", member("m(): void {}"), ""},
+		{"property with a value", member("p: string = 'x';"), ""},
+		{"abstract member of a new class", old + "\nexport abstract class B { abstract m(): void; abstract p: string; abstract get v(): string; }", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := func(declaration string) []string {
+				lines, err := typescriptLines("export "+declaration+"\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			committed := []byte(strings.Join(read(old), "\n") + "\n")
+			guard := LineGuard("TypeScript SDK", SDKFile("typescript"), read(tc.current))
+			err := guard.Run(guardTree(t, "1.0.0", guard.File, committed), true)
+			if tc.refused == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if !errors.Is(err, errIncompatible) {
+				t.Fatalf("got %v, want %v", err, errIncompatible)
+			}
+			wantErr(t, err, "+ added and required:      "+tc.refused+"\n")
+		})
+	}
+}
+
+// TestTypeScriptEnumNumbers changes the number of an enum member that the
+// source does not write out.
+func TestTypeScriptEnumNumbers(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, old, current, refused string }{
+		{"member before the others", "X, Y", "W, X, Y", "E.X value = 0"},
+		{"another order", "X, Y", "Y, X", "E.X value = 0"},
+		{"first number", "X = 1, Y", "X = 2, Y", "E.Y value = 2"},
+		{"member after the others", "X, Y", "X, Y, Z", ""},
+		{"number written out", "X, Y = 0x5, Z", "X = 0, Y = 5, Z = 6,", ""},
+		{"number after a text", "X = 'x', Y = -1, Z", "Z = 0, Y = -1, X = 'x'", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			read := func(members string) []string {
+				lines, err := typescriptLines("export enum E { "+members+" }\n", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			diff := CompareLines(read(tc.old), read(tc.current))
+			if tc.refused == "" && diff.Incompatible() || tc.refused != "" && !slices.Contains(diff.Removed, tc.refused) {
+				t.Errorf("the change must refuse %q:\n%s", tc.refused, diff)
+			}
+		})
+	}
+	for _, members := range []string{"X = 'x', Y", "X = 1 << 2", "X = 'a'.length", "X = 'a' + 'b'", "X = Z", "X = `a`", "X ="} {
+		if lines, err := typescriptLines("export enum E { "+members+" }\n", nil); err == nil {
+			t.Errorf("%q must be refused, got %q", members, lines)
+		}
+	}
+}
+
 func TestTypeScriptParameterProperties(t *testing.T) {
 	for _, tc := range []struct{ name, old, current, refused string }{
 		{"readonly", "public a: string", "public readonly a: string", "A.a field string"},
@@ -912,15 +1764,16 @@ func TestTypeScriptRuntimeClasses(t *testing.T) {
 		{"removed value of an enum", "export enum E { X = 'x', Y = 'y' }\n", "export enum E { X = 'x' }\n", "E.Y value"},
 		{"function with another parameter", "export function f(x: string): void {}\n", "export function f(x: number): void {}\n", "f.1 required-parameter x: string"},
 		{"removed method of the base", based, "export class B {}\nexport class A extends B {}\n", "B.go method"},
-		{"base that is not exported", based, "class B {}\nexport class A extends B {}\n", "A has the base B"},
+		{"base that is not exported", based, "class B {}\nexport class A extends B {}\n", "A class extends package.B"},
+		{"base that only the types have", based, "export { A } from './index';\n", "A class extends package.B"},
 		{"base exported as a type", based, "class B {}\nexport class A extends B {}\nexport type { B };\n", "B.go method"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := SDKAPI(fstest.MapFS{
-				typescriptManifest:     {Data: []byte(strings.ReplaceAll(typescriptPublished, "dist/esm/index.js", "dist/esm/module.js"))},
-				sdkEntry["typescript"]: {Data: []byte(tc.types)},
-				"src/module.ts":        {Data: []byte(tc.module)},
-			}, "typescript")
+			manifest := strings.ReplaceAll(typescriptPublished, "dist/esm/index.js", "dist/esm/module.js")
+			_, err := SDKAPI(typescriptSource(manifest, map[string]string{
+				sdkEntry["typescript"]: tc.types,
+				"src/module.ts":        tc.module,
+			}), "typescript")
 			if tc.want == "" {
 				if err != nil {
 					t.Error(err)
@@ -1001,10 +1854,7 @@ func TestSDKUnreadable(t *testing.T) {
 		{"csharp", "public partial class A { }\npartial class A { public A(int x) { } }\n", "a part of a type"},
 		{"csharp", "public class A { public int this[int i] { get; } }\n", "unknown form"},
 	} {
-		lines, err := SDKAPI(fstest.MapFS{
-			sdkEntry[tc.sdk]:   {Data: []byte(tc.source)},
-			typescriptManifest: {Data: []byte(typescriptPublished)},
-		}, tc.sdk)
+		lines, err := SDKAPI(typescriptSource(typescriptPublished, map[string]string{sdkEntry[tc.sdk]: tc.source}), tc.sdk)
 		if err == nil {
 			t.Errorf("%s: %q is read as %q", tc.sdk, tc.source, lines)
 			continue

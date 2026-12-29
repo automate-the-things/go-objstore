@@ -324,7 +324,8 @@ func TestGetFactoriesNoopDefaults(t *testing.T) {
 	}
 
 	// Get factories for non-existent policy - should return noops
-	backend, source, dest := mgr.getFactories("nonexistent-policy")
+	registered, _ := mgr.getFactories("nonexistent-policy")
+	backend, source, dest := registered.orNoop()
 
 	if backend == nil {
 		t.Error("Expected non-nil backend factory")
@@ -358,14 +359,6 @@ func TestNewSyncerOpaqueMode(t *testing.T) {
 		DestinationBackend:  "local",
 		DestinationSettings: map[string]string{"path": "/tmp/dst"},
 		ReplicationMode:     common.ReplicationModeOpaque,
-		Encryption: &common.EncryptionPolicy{
-			Source: &common.EncryptionConfig{
-				Enabled: true,
-			},
-			Destination: &common.EncryptionConfig{
-				Enabled: true,
-			},
-		},
 	}
 
 	syncer, err := NewSyncer(

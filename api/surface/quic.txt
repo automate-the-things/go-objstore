@@ -151,9 +151,11 @@ apply-policies.request.method fixed string "POST"
 apply-policies.request.path fixed string "/policies/apply"
 apply-policies.response object
 apply-policies.response.body object
+apply-policies.response.body.failed_actions number 0
 apply-policies.response.body.message string of any value
 apply-policies.response.body.objects_processed number 1
 apply-policies.response.body.policies_count number 1
+apply-policies.response.body.success boolean true
 apply-policies.response.header object
 apply-policies.response.header.Access-Control-Allow-Headers list
 apply-policies.response.header.Access-Control-Allow-Headers.[] string "Authorization"
@@ -411,6 +413,168 @@ get-replication-policy.response.header.Content-Type string "application/json"
 get-replication-policy.response.status number 200
 get-replication-policy.storage.get_replication_policy object
 get-replication-policy.storage.get_replication_policy.id string "copy-reports"
+get-replication-status-delete.request fixed object
+get-replication-status-delete.request.method fixed string "DELETE"
+get-replication-status-delete.request.path fixed string "/replication/status/copy-reports"
+get-replication-status-delete.response object
+get-replication-status-delete.response.body object
+get-replication-status-delete.response.body.average_sync_duration string "1.5s"
+get-replication-status-delete.response.body.destination_backend string "s3"
+get-replication-status-delete.response.body.enabled boolean true
+get-replication-status-delete.response.body.last_sync_time string "2020-01-02T03:04:05Z"
+get-replication-status-delete.response.body.policy_id string "copy-reports"
+get-replication-status-delete.response.body.source_backend string "local"
+get-replication-status-delete.response.body.success boolean true
+get-replication-status-delete.response.body.sync_count number 4
+get-replication-status-delete.response.body.total_bytes_synced number 2048
+get-replication-status-delete.response.body.total_errors number 1
+get-replication-status-delete.response.body.total_objects_deleted number 2
+get-replication-status-delete.response.body.total_objects_synced number 3
+get-replication-status-delete.response.header object
+get-replication-status-delete.response.header.Access-Control-Allow-Headers list
+get-replication-status-delete.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-replication-status-delete.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-replication-status-delete.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-replication-status-delete.response.header.Access-Control-Allow-Methods list
+get-replication-status-delete.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-replication-status-delete.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-replication-status-delete.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-replication-status-delete.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-replication-status-delete.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-replication-status-delete.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-replication-status-delete.response.header.Access-Control-Allow-Methods.[] string "PUT"
+get-replication-status-delete.response.header.Access-Control-Allow-Origin string "*"
+get-replication-status-delete.response.header.Content-Type string "application/json"
+get-replication-status-delete.response.status number 200
+get-replication-status-delete.storage.get_replication_status object
+get-replication-status-delete.storage.get_replication_status.id string "copy-reports"
+get-replication-status-head.request fixed object
+get-replication-status-head.request.method fixed string "HEAD"
+get-replication-status-head.request.path fixed string "/replication/status/copy-reports"
+get-replication-status-head.response object
+get-replication-status-head.response.header object
+get-replication-status-head.response.header.Access-Control-Allow-Headers list
+get-replication-status-head.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-replication-status-head.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-replication-status-head.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-replication-status-head.response.header.Access-Control-Allow-Methods list
+get-replication-status-head.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-replication-status-head.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-replication-status-head.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-replication-status-head.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-replication-status-head.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-replication-status-head.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-replication-status-head.response.header.Access-Control-Allow-Methods.[] string "PUT"
+get-replication-status-head.response.header.Access-Control-Allow-Origin string "*"
+get-replication-status-head.response.header.Content-Type string "application/json"
+get-replication-status-head.response.status number 200
+get-replication-status-head.storage.get_replication_status object
+get-replication-status-head.storage.get_replication_status.id string "copy-reports"
+get-replication-status-patch.request fixed object
+get-replication-status-patch.request.method fixed string "PATCH"
+get-replication-status-patch.request.path fixed string "/replication/status/copy-reports"
+get-replication-status-patch.response object
+get-replication-status-patch.response.body object
+get-replication-status-patch.response.body.average_sync_duration string "1.5s"
+get-replication-status-patch.response.body.destination_backend string "s3"
+get-replication-status-patch.response.body.enabled boolean true
+get-replication-status-patch.response.body.last_sync_time string "2020-01-02T03:04:05Z"
+get-replication-status-patch.response.body.policy_id string "copy-reports"
+get-replication-status-patch.response.body.source_backend string "local"
+get-replication-status-patch.response.body.success boolean true
+get-replication-status-patch.response.body.sync_count number 4
+get-replication-status-patch.response.body.total_bytes_synced number 2048
+get-replication-status-patch.response.body.total_errors number 1
+get-replication-status-patch.response.body.total_objects_deleted number 2
+get-replication-status-patch.response.body.total_objects_synced number 3
+get-replication-status-patch.response.header object
+get-replication-status-patch.response.header.Access-Control-Allow-Headers list
+get-replication-status-patch.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-replication-status-patch.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-replication-status-patch.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-replication-status-patch.response.header.Access-Control-Allow-Methods list
+get-replication-status-patch.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-replication-status-patch.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-replication-status-patch.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-replication-status-patch.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-replication-status-patch.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-replication-status-patch.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-replication-status-patch.response.header.Access-Control-Allow-Methods.[] string "PUT"
+get-replication-status-patch.response.header.Access-Control-Allow-Origin string "*"
+get-replication-status-patch.response.header.Content-Type string "application/json"
+get-replication-status-patch.response.status number 200
+get-replication-status-patch.storage.get_replication_status object
+get-replication-status-patch.storage.get_replication_status.id string "copy-reports"
+get-replication-status-post.request fixed object
+get-replication-status-post.request.method fixed string "POST"
+get-replication-status-post.request.path fixed string "/replication/status/copy-reports"
+get-replication-status-post.response object
+get-replication-status-post.response.body object
+get-replication-status-post.response.body.average_sync_duration string "1.5s"
+get-replication-status-post.response.body.destination_backend string "s3"
+get-replication-status-post.response.body.enabled boolean true
+get-replication-status-post.response.body.last_sync_time string "2020-01-02T03:04:05Z"
+get-replication-status-post.response.body.policy_id string "copy-reports"
+get-replication-status-post.response.body.source_backend string "local"
+get-replication-status-post.response.body.success boolean true
+get-replication-status-post.response.body.sync_count number 4
+get-replication-status-post.response.body.total_bytes_synced number 2048
+get-replication-status-post.response.body.total_errors number 1
+get-replication-status-post.response.body.total_objects_deleted number 2
+get-replication-status-post.response.body.total_objects_synced number 3
+get-replication-status-post.response.header object
+get-replication-status-post.response.header.Access-Control-Allow-Headers list
+get-replication-status-post.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-replication-status-post.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-replication-status-post.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-replication-status-post.response.header.Access-Control-Allow-Methods list
+get-replication-status-post.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-replication-status-post.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-replication-status-post.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-replication-status-post.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-replication-status-post.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-replication-status-post.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-replication-status-post.response.header.Access-Control-Allow-Methods.[] string "PUT"
+get-replication-status-post.response.header.Access-Control-Allow-Origin string "*"
+get-replication-status-post.response.header.Content-Type string "application/json"
+get-replication-status-post.response.status number 200
+get-replication-status-post.storage.get_replication_status object
+get-replication-status-post.storage.get_replication_status.id string "copy-reports"
+get-replication-status-put.request fixed object
+get-replication-status-put.request.method fixed string "PUT"
+get-replication-status-put.request.path fixed string "/replication/status/copy-reports"
+get-replication-status-put.response object
+get-replication-status-put.response.body object
+get-replication-status-put.response.body.average_sync_duration string "1.5s"
+get-replication-status-put.response.body.destination_backend string "s3"
+get-replication-status-put.response.body.enabled boolean true
+get-replication-status-put.response.body.last_sync_time string "2020-01-02T03:04:05Z"
+get-replication-status-put.response.body.policy_id string "copy-reports"
+get-replication-status-put.response.body.source_backend string "local"
+get-replication-status-put.response.body.success boolean true
+get-replication-status-put.response.body.sync_count number 4
+get-replication-status-put.response.body.total_bytes_synced number 2048
+get-replication-status-put.response.body.total_errors number 1
+get-replication-status-put.response.body.total_objects_deleted number 2
+get-replication-status-put.response.body.total_objects_synced number 3
+get-replication-status-put.response.header object
+get-replication-status-put.response.header.Access-Control-Allow-Headers list
+get-replication-status-put.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+get-replication-status-put.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+get-replication-status-put.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+get-replication-status-put.response.header.Access-Control-Allow-Methods list
+get-replication-status-put.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+get-replication-status-put.response.header.Access-Control-Allow-Methods.[] string "GET"
+get-replication-status-put.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+get-replication-status-put.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+get-replication-status-put.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+get-replication-status-put.response.header.Access-Control-Allow-Methods.[] string "POST"
+get-replication-status-put.response.header.Access-Control-Allow-Methods.[] string "PUT"
+get-replication-status-put.response.header.Access-Control-Allow-Origin string "*"
+get-replication-status-put.response.header.Content-Type string "application/json"
+get-replication-status-put.response.status number 200
+get-replication-status-put.storage.get_replication_status object
+get-replication-status-put.storage.get_replication_status.id string "copy-reports"
 get-replication-status.request fixed object
 get-replication-status.request.method fixed string "GET"
 get-replication-status.request.path fixed string "/replication/status/copy-reports"
@@ -494,6 +658,118 @@ head-object.response.header.X-Meta-Owner string "finance"
 head-object.response.status number 200
 head-object.storage.get_metadata object
 head-object.storage.get_metadata.key string "reports/2026.txt"
+health-delete.request fixed object
+health-delete.request.method fixed string "DELETE"
+health-delete.request.path fixed string "/health"
+health-delete.response object
+health-delete.response.body object
+health-delete.response.body.protocol string "HTTP/3"
+health-delete.response.body.status string "healthy"
+health-delete.response.header object
+health-delete.response.header.Access-Control-Allow-Headers list
+health-delete.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+health-delete.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+health-delete.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+health-delete.response.header.Access-Control-Allow-Methods list
+health-delete.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+health-delete.response.header.Access-Control-Allow-Methods.[] string "GET"
+health-delete.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+health-delete.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+health-delete.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+health-delete.response.header.Access-Control-Allow-Methods.[] string "POST"
+health-delete.response.header.Access-Control-Allow-Methods.[] string "PUT"
+health-delete.response.header.Access-Control-Allow-Origin string "*"
+health-delete.response.header.Content-Type string "application/json"
+health-delete.response.status number 200
+health-head.request fixed object
+health-head.request.method fixed string "HEAD"
+health-head.request.path fixed string "/health"
+health-head.response object
+health-head.response.header object
+health-head.response.header.Access-Control-Allow-Headers list
+health-head.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+health-head.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+health-head.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+health-head.response.header.Access-Control-Allow-Methods list
+health-head.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+health-head.response.header.Access-Control-Allow-Methods.[] string "GET"
+health-head.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+health-head.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+health-head.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+health-head.response.header.Access-Control-Allow-Methods.[] string "POST"
+health-head.response.header.Access-Control-Allow-Methods.[] string "PUT"
+health-head.response.header.Access-Control-Allow-Origin string "*"
+health-head.response.header.Content-Type string "application/json"
+health-head.response.status number 200
+health-patch.request fixed object
+health-patch.request.method fixed string "PATCH"
+health-patch.request.path fixed string "/health"
+health-patch.response object
+health-patch.response.body object
+health-patch.response.body.protocol string "HTTP/3"
+health-patch.response.body.status string "healthy"
+health-patch.response.header object
+health-patch.response.header.Access-Control-Allow-Headers list
+health-patch.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+health-patch.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+health-patch.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+health-patch.response.header.Access-Control-Allow-Methods list
+health-patch.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+health-patch.response.header.Access-Control-Allow-Methods.[] string "GET"
+health-patch.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+health-patch.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+health-patch.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+health-patch.response.header.Access-Control-Allow-Methods.[] string "POST"
+health-patch.response.header.Access-Control-Allow-Methods.[] string "PUT"
+health-patch.response.header.Access-Control-Allow-Origin string "*"
+health-patch.response.header.Content-Type string "application/json"
+health-patch.response.status number 200
+health-post.request fixed object
+health-post.request.method fixed string "POST"
+health-post.request.path fixed string "/health"
+health-post.response object
+health-post.response.body object
+health-post.response.body.protocol string "HTTP/3"
+health-post.response.body.status string "healthy"
+health-post.response.header object
+health-post.response.header.Access-Control-Allow-Headers list
+health-post.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+health-post.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+health-post.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+health-post.response.header.Access-Control-Allow-Methods list
+health-post.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+health-post.response.header.Access-Control-Allow-Methods.[] string "GET"
+health-post.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+health-post.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+health-post.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+health-post.response.header.Access-Control-Allow-Methods.[] string "POST"
+health-post.response.header.Access-Control-Allow-Methods.[] string "PUT"
+health-post.response.header.Access-Control-Allow-Origin string "*"
+health-post.response.header.Content-Type string "application/json"
+health-post.response.status number 200
+health-put.request fixed object
+health-put.request.method fixed string "PUT"
+health-put.request.path fixed string "/health"
+health-put.response object
+health-put.response.body object
+health-put.response.body.protocol string "HTTP/3"
+health-put.response.body.status string "healthy"
+health-put.response.header object
+health-put.response.header.Access-Control-Allow-Headers list
+health-put.response.header.Access-Control-Allow-Headers.[] string "Authorization"
+health-put.response.header.Access-Control-Allow-Headers.[] string "Content-Length"
+health-put.response.header.Access-Control-Allow-Headers.[] string "Content-Type"
+health-put.response.header.Access-Control-Allow-Methods list
+health-put.response.header.Access-Control-Allow-Methods.[] string "DELETE"
+health-put.response.header.Access-Control-Allow-Methods.[] string "GET"
+health-put.response.header.Access-Control-Allow-Methods.[] string "HEAD"
+health-put.response.header.Access-Control-Allow-Methods.[] string "OPTIONS"
+health-put.response.header.Access-Control-Allow-Methods.[] string "PATCH"
+health-put.response.header.Access-Control-Allow-Methods.[] string "POST"
+health-put.response.header.Access-Control-Allow-Methods.[] string "PUT"
+health-put.response.header.Access-Control-Allow-Origin string "*"
+health-put.response.header.Content-Type string "application/json"
+health-put.response.status number 200
 health.request fixed object
 health.request.method fixed string "GET"
 health.request.path fixed string "/health"

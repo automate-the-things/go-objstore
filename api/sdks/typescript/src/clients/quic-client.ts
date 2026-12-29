@@ -45,6 +45,7 @@ import {
   replicationModeToString,
   stringToReplicationMode,
 } from '../types';
+import { succeeded } from './outcome';
 
 /**
  * QUIC/HTTP3 client for go-objstore.
@@ -307,7 +308,7 @@ export class QuicClient implements IObjectStoreClient {
     const response = await this.makeRequest('POST', '/policies/apply', { body: {} });
 
     return {
-      success: response.success || true,
+      success: succeeded(response),
       policiesCount: response.policies_count || 0,
       objectsProcessed: response.objects_processed || 0,
       message: response.message,
@@ -413,7 +414,7 @@ export class QuicClient implements IObjectStoreClient {
     );
 
     return {
-      success: response.success || true,
+      success: succeeded(response),
       result: response.result
         ? {
             policyId: response.result.policy_id,

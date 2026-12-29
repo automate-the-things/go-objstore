@@ -5,7 +5,7 @@
 
 ## Requirements
 
-- A stable Rust toolchain with edition 2021 support. The crate declares no minimum version.
+- A stable Rust toolchain, 1.85 or later (`rust-version` in `Cargo.toml`), with edition 2021 support.
 - `protoc`, for example from the `protobuf-compiler` package. `build.rs` generates the gRPC client from `api/proto/objstore.proto`.
 - Docker with Compose, only for `make test` and `make integration-test`.
 
@@ -24,6 +24,14 @@ go-objstore = { path = "../go-objstore/api/sdks/rust" }
 cd api/sdks/rust
 cargo build
 ```
+
+With a compiler older than the newest releases of the dependencies need, first let Cargo choose releases that fit `rust-version`:
+
+```bash
+CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update
+```
+
+`make test` builds the library this way with Rust 1.85, the lowest version, before it runs the unit tests. `LOWEST_RUST` in the `Dockerfile` names that version, and the build fails when `Cargo.toml` names another one.
 
 ## Run an example
 

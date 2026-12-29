@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -87,6 +88,17 @@ var wireRequests = []wire.Request{
 	{Name: "trigger-replication-all", Reaches: []string{"sync"}, Document: `{"method":"POST","path":"/replication/trigger"}`},
 	{Name: "get-replication-status", Reaches: []string{"get_replication_status"}, Document: `{"method":"GET","path":"/replication/status/copy-reports"}`},
 	{Name: "health", Document: `{"method":"GET","path":"/health"}`},
+	// These two routes answer every method.
+	{Name: "get-replication-status-head", Reaches: []string{"get_replication_status"}, Document: `{"method":"HEAD","path":"/replication/status/copy-reports"}`},
+	{Name: "get-replication-status-post", Reaches: []string{"get_replication_status"}, Document: `{"method":"POST","path":"/replication/status/copy-reports"}`},
+	{Name: "get-replication-status-put", Reaches: []string{"get_replication_status"}, Document: `{"method":"PUT","path":"/replication/status/copy-reports"}`},
+	{Name: "get-replication-status-patch", Reaches: []string{"get_replication_status"}, Document: `{"method":"PATCH","path":"/replication/status/copy-reports"}`},
+	{Name: "get-replication-status-delete", Reaches: []string{"get_replication_status"}, Document: `{"method":"DELETE","path":"/replication/status/copy-reports"}`},
+	{Name: "health-head", Document: `{"method":"HEAD","path":"/health"}`},
+	{Name: "health-post", Document: `{"method":"POST","path":"/health"}`},
+	{Name: "health-put", Document: `{"method":"PUT","path":"/health"}`},
+	{Name: "health-patch", Document: `{"method":"PATCH","path":"/health"}`},
+	{Name: "health-delete", Document: `{"method":"DELETE","path":"/health"}`},
 	{Name: "preflight", Document: `{"method":"OPTIONS","path":"/objects/reports/2026.txt",
 		"header":{"Origin":"https://app.example.com","Access-Control-Request-Method":"PATCH","Access-Control-Request-Headers":"authorization"}}`},
 
@@ -156,6 +168,10 @@ func httpTransport(t *testing.T, handler http.Handler) wire.Transport {
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)
+			if r.Method == http.MethodHead {
+				// The recorder keeps a body that the server never sends.
+				w.Body.Reset()
+			}
 			return httpReply(w.Result(), isDownload(r))
 		},
 	}
@@ -265,13 +281,8 @@ func TestWireRequestsAreComplete(t *testing.T) {
 		}
 	}
 
-	// These two answer every method. Clients use GET, and only GET is recorded.
-	anyMethod := []string{"/health", "/replication/status/copy-reports"}
 	handler := wireHandler(t, wire.NewStorage())
 	for _, path := range paths {
-		if slices.Contains(anyMethod, path) {
-			continue
-		}
 		for _, method := range []string{
 			http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
 		} {
@@ -280,6 +291,44 @@ func TestWireRequestsAreComplete(t *testing.T) {
 			if w.Code != http.StatusMethodNotAllowed && !recorded[method+" "+path] {
 				t.Errorf("%s %s is answered with %d, but no request is recorded for it", method, path, w.Code)
 			}
+		}
+		// Every route answers a preflight in the same way, and one is recorded.
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodOptions, path, http.NoBody))
+		if w.Code != http.StatusOK {
+			t.Errorf("OPTIONS %s is answered with %d, want %d", path, w.Code, http.StatusOK)
+		}
+	}
+}
+
+// TestWireMethodRemoved refuses one method on a route that answers all of them.
+func TestWireMethodRemoved(t *testing.T) {
+	recorded := recordWire(t, wireRequests, unchanged)
+	for _, path := range []string{"/health", "/replication/status/copy-reports"} {
+		for _, method := range []string{
+			http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete,
+		} {
+			t.Run(method+path, func(t *testing.T) {
+				requests := slices.Clone(wireRequests)
+				for i := range requests {
+					// The refused request does not reach the storage.
+					if requests[i].Document == fmt.Sprintf(`{"method":%q,"path":%q}`, method, path) {
+						requests[i].Reaches = nil
+					}
+				}
+				lines := recordWire(t, requests, func(handler http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == method && r.URL.Path == path {
+							http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+							return
+						}
+						handler.ServeHTTP(w, r)
+					})
+				})
+				if !surface.CompareLines(recorded, lines).Incompatible() {
+					t.Errorf("the removal of %s %s is accepted", method, path)
+				}
+			})
 		}
 	}
 }

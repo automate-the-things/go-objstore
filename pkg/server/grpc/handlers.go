@@ -20,6 +20,7 @@ import (
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -44,6 +45,7 @@ const (
 var (
 	ErrPoliciesCountExceedsRange = fmt.Errorf("policies count exceeds int32 range")
 	ErrPolicyCannotBeNil         = fmt.Errorf("policy cannot be nil")
+	errCheckIntervalOutOfRange   = fmt.Errorf("check_interval_seconds must be at most %d", maxCheckInterval)
 )
 
 // contextKey is a custom type for context keys to avoid collisions
@@ -440,6 +442,21 @@ func (s *Server) GetPolicies(ctx context.Context, req *objstorepb.GetPoliciesReq
 	}, nil
 }
 
+// lifecycleActionFailed reports whether err means that a lifecycle action on the
+// object at key failed, and logs it when it does. A delete can have removed the
+// object and still return an error. An object that is gone already is no
+// failure: an earlier policy or another caller removed it.
+func (s *Server) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
+	if !lifecycle.Failed(err) {
+		return false
+	}
+	s.opts.Logger.Error(ctx, "Failed to "+action+" object during policy application",
+		adapters.Field{Key: "key", Value: key},
+		adapters.Field{Key: fieldError, Value: err.Error()},
+	)
+	return true
+}
+
 // ApplyPolicies executes all lifecycle policies.
 func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPoliciesRequest) (*objstorepb.ApplyPoliciesResponse, error) {
 	// Get policies using facade
@@ -459,6 +476,7 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 
 	// Apply policies by listing objects and checking retention
 	objectsProcessed := int32(0)
+	failed := 0
 	opts := &common.ListOptions{
 		Prefix: "",
 	}
@@ -489,20 +507,18 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, s.keyRef(obj.Key)); err != nil {
-					s.opts.Logger.Error(ctx, "Failed to delete object during policy application",
-						adapters.Field{Key: "key", Value: obj.Key},
-						adapters.Field{Key: fieldError, Value: err.Error()},
-					)
+					if s.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(s.keyRef(obj.Key), policy.Destination); err != nil {
-						s.opts.Logger.Error(ctx, "Failed to archive object during policy application",
-							adapters.Field{Key: "key", Value: obj.Key},
-							adapters.Field{Key: fieldError, Value: err.Error()},
-						)
+					if err := objstore.Archive(s.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
+						if s.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+							failed++
+						}
 						continue
 					}
 					objectsProcessed++
@@ -516,11 +532,16 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 		return nil, ErrPoliciesCountExceedsRange
 	}
 
+	message := "lifecycle policies applied successfully"
+	if failed > 0 {
+		message = fmt.Sprintf("lifecycle policies applied with errors, failed actions: %d", failed)
+	}
+
 	return &objstorepb.ApplyPoliciesResponse{
-		Success:          true,
+		Success:          failed == 0,
 		PoliciesCount:    int32(policiesCount),
 		ObjectsProcessed: objectsProcessed,
-		Message:          "lifecycle policies applied successfully",
+		Message:          message,
 	}, nil
 }
 

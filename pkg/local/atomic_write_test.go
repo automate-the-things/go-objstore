@@ -23,6 +23,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
 
@@ -112,6 +113,48 @@ func TestLocal_PutAtomic_FullContentNoTempLeftover(t *testing.T) {
 	}
 	if perm := mInfo.Mode().Perm(); perm != 0600 {
 		t.Fatalf("metadata mode = %o, want 0600", perm)
+	}
+}
+
+// TestLocal_WritesOnEveryPlatform puts an object, updates its metadata and
+// completes a multipart upload. Each of them flushes the directory of the object
+// where the platform can do that, and works without it on Windows.
+func TestLocal_WritesOnEveryPlatform(t *testing.T) {
+	ctx := t.Context()
+	storage := local.New().(*local.Local)
+	if err := storage.Configure(map[string]string{"path": t.TempDir()}, noCreds); err != nil {
+		t.Fatalf("Configure: %v", err)
+	}
+	defer storage.Close()
+
+	if err := storage.Put("objects/put", strings.NewReader("put")); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if err := storage.UpdateMetadata(ctx, "objects/put", &common.Metadata{ContentType: "text/plain"}); err != nil {
+		t.Fatalf("UpdateMetadata: %v", err)
+	}
+	id, err := storage.InitiateMultipartUpload(ctx, "objects/upload", nil)
+	if err != nil {
+		t.Fatalf("InitiateMultipartUpload: %v", err)
+	}
+	part, err := storage.UploadPart(ctx, "objects/upload", id, 1, strings.NewReader("upload"), 6)
+	if err != nil {
+		t.Fatalf("UploadPart: %v", err)
+	}
+	if err := storage.CompleteMultipartUpload(ctx, "objects/upload", id, []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}); err != nil {
+		t.Fatalf("CompleteMultipartUpload: %v", err)
+	}
+
+	for key, want := range map[string]string{"objects/put": "put", "objects/upload": "upload"} {
+		r, err := storage.Get(key)
+		if err != nil {
+			t.Fatalf("Get(%q): %v", key, err)
+		}
+		body, err := io.ReadAll(r)
+		_ = r.Close()
+		if err != nil || string(body) != want {
+			t.Errorf("Get(%q) = %q, %v; want %q", key, body, err, want)
+		}
 	}
 }
 

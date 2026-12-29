@@ -400,17 +400,51 @@ github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Archive_FullMethodName c
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Delete_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Delete"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Exists_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Exists"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient alias = google.golang.org/grpc.ServerStreamingClient[github.com/jeremyhahn/go-objstore/api/proto.GetResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient interface
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient.CloseSend interface-method func() error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient.Context interface-method func() context.Context
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient.Header interface-method func() (google.golang.org/grpc/metadata.MD, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient.Recv interface-method func() (*github.com/jeremyhahn/go-objstore/api/proto.GetResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient.RecvMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient.SendMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetClient.Trailer interface-method func() google.golang.org/grpc/metadata.MD
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetMetadata_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetMetadata"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetPolicies_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetPolicies"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetReplicationPolicies_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetReplicationPolicies"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetReplicationPolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetReplicationPolicy"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetReplicationStatus_FullMethodName const untyped string = "/objstore.v1.ObjectStore/GetReplicationStatus"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer alias = google.golang.org/grpc.ServerStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.GetResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer interface
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer.Context interface-method func() context.Context
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer.RecvMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer.Send interface-method func(*github.com/jeremyhahn/go-objstore/api/proto.GetResponse) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer.SendHeader interface-method func(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer.SendMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer.SetHeader interface-method func(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_GetServer.SetTrailer interface-method func(google.golang.org/grpc/metadata.MD)
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Get_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Get"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Health_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Health"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_List_FullMethodName const untyped string = "/objstore.v1.ObjectStore/List"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient alias = google.golang.org/grpc.ClientStreamingClient[github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, github.com/jeremyhahn/go-objstore/api/proto.PutResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient interface
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.CloseAndRecv interface-method func() (*github.com/jeremyhahn/go-objstore/api/proto.PutResponse, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.CloseSend interface-method func() error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.Context interface-method func() context.Context
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.Header interface-method func() (google.golang.org/grpc/metadata.MD, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.RecvMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.Send interface-method func(*github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.SendMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamClient.Trailer interface-method func() google.golang.org/grpc/metadata.MD
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer alias = google.golang.org/grpc.ClientStreamingServer[github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, github.com/jeremyhahn/go-objstore/api/proto.PutResponse]
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer interface
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.Context interface-method func() context.Context
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.Recv interface-method func() (*github.com/jeremyhahn/go-objstore/api/proto.PutStreamRequest, error)
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.RecvMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.SendAndClose interface-method func(*github.com/jeremyhahn/go-objstore/api/proto.PutResponse) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.SendHeader interface-method func(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.SendMsg interface-method func(any) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.SetHeader interface-method func(google.golang.org/grpc/metadata.MD) error
+github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStreamServer.SetTrailer interface-method func(google.golang.org/grpc/metadata.MD)
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_PutStream_FullMethodName const untyped string = "/objstore.v1.ObjectStore/PutStream"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_Put_FullMethodName const untyped string = "/objstore.v1.ObjectStore/Put"
 github.com/jeremyhahn/go-objstore/api/proto.ObjectStore_RemovePolicy_FullMethodName const untyped string = "/objstore.v1.ObjectStore/RemovePolicy"
@@ -662,6 +696,7 @@ github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.String pointe
 github.com/jeremyhahn/go-objstore/api/proto.UpdateMetadataResponse.Success field bool "protobuf:\"varint,1,opt,name=success,proto3\" json:\"success,omitempty\""
 github.com/jeremyhahn/go-objstore/api/proto.isPutStreamRequest_Payload generated-interface
 github.com/jeremyhahn/go-objstore/api/sdks/go package objstore
+github.com/jeremyhahn/go-objstore/api/sdks/go runtime go >=1.27.4
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult comparable
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult field-order Success, PoliciesCount, ObjectsProcessed, Message
 github.com/jeremyhahn/go-objstore/api/sdks/go.ApplyPoliciesResult struct

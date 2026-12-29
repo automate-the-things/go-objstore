@@ -479,15 +479,7 @@ func (c *RESTClient) ApplyPolicies(ctx context.Context) (policiesCount int, obje
 		return 0, 0, fmt.Errorf("%w %d", ErrServerError, resp.StatusCode)
 	}
 
-	var result struct {
-		PoliciesCount    int `json:"policies_count"`
-		ObjectsProcessed int `json:"objects_processed"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return 0, 0, err
-	}
-
-	return result.PoliciesCount, result.ObjectsProcessed, nil
+	return readPoliciesAnswer(resp.Body)
 }
 
 // AddReplicationPolicy adds a replication policy
@@ -638,12 +630,7 @@ func (c *RESTClient) TriggerReplication(ctx context.Context, policyID string) (*
 		return nil, fmt.Errorf("%w %d", ErrServerError, resp.StatusCode)
 	}
 
-	var result common.SyncResult
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	return &result, nil
+	return readSyncAnswer(resp.Body)
 }
 
 // GetReplicationStatus retrieves replication status for a specific policy

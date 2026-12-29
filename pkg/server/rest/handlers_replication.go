@@ -14,7 +14,12 @@
 package rest
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"time"
 
@@ -25,6 +30,9 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 )
+
+// maxCheckInterval is the highest interval in seconds that a time.Duration holds.
+const maxCheckInterval = math.MaxInt64 / int64(time.Second)
 
 // AddReplicationPolicy handles adding a new replication policy
 func (h *Handler) AddReplicationPolicy(c *gin.Context) {
@@ -52,6 +60,11 @@ func (h *Handler) AddReplicationPolicy(c *gin.Context) {
 
 	if req.CheckIntervalSeconds <= 0 {
 		RespondWithError(c, http.StatusBadRequest, "check_interval_seconds must be positive")
+		return
+	}
+
+	if req.CheckIntervalSeconds > maxCheckInterval {
+		RespondWithError(c, http.StatusBadRequest, fmt.Sprintf("check_interval_seconds must be at most %d", maxCheckInterval))
 		return
 	}
 
@@ -243,11 +256,49 @@ type TriggerReplicationRequest struct {
 	WorkerCount int    `json:"worker_count,omitempty"`
 }
 
+// readTriggerRequest reads the body of a trigger. An empty body is allowed: the
+// policy can be a query parameter. Anything else must be one JSON object without
+// a null field. Go reads null as the zero value, and a request without a policy
+// means all policies.
+func readTriggerRequest(body io.Reader) (TriggerReplicationRequest, error) {
+	var req TriggerReplicationRequest
+	if body == nil {
+		return req, nil
+	}
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return req, err
+	}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return req, nil
+	}
+	if err := json.Unmarshal(data, &req); err != nil {
+		return req, err
+	}
+	var fields struct {
+		PolicyID    json.RawMessage `json:"policy_id"`
+		Parallel    json.RawMessage `json:"parallel"`
+		WorkerCount json.RawMessage `json:"worker_count"`
+	}
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return req, err
+	}
+	for _, value := range [][]byte{data, fields.PolicyID, fields.Parallel, fields.WorkerCount} {
+		if string(value) == "null" {
+			return req, errNullTrigger
+		}
+	}
+	return req, nil
+}
+
 // TriggerReplication handles manually triggering replication
 func (h *Handler) TriggerReplication(c *gin.Context) {
-	var req TriggerReplicationRequest
-	// Try to bind JSON body, but don't fail if empty (allows query param fallback)
-	_ = c.ShouldBindJSON(&req)
+	req, err := readTriggerRequest(c.Request.Body)
+	if err != nil {
+		RespondWithError(c, http.StatusBadRequest, "invalid request body: "+err.Error())
+		return
+	}
 
 	// Fallback to query parameter for backwards compatibility
 	policyID := req.PolicyID
