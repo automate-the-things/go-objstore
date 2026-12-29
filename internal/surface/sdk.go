@@ -2452,11 +2452,14 @@ func rustDiscriminants(members []rustField) []string {
 }
 
 // integer returns the number that the rest of r writes, without the suffix that
-// gives its type. It refuses an expression: the baseline would not show a change
+// gives its type in a language that has one. It refuses an expression: the baseline would not show a change
 // of what that refers to.
 func (r *sdkReader) integer(what string, suffix *regexp.Regexp) int64 {
 	text := strings.ReplaceAll(strings.ReplaceAll(typeText(r.tokens), " ", ""), "_", "")
-	text = strings.TrimLeft(suffix.ReplaceAllString(text, ""), "+")
+	if suffix != nil {
+		text = suffix.ReplaceAllString(text, "")
+	}
+	text = strings.TrimLeft(text, "+")
 	base := 0 // as the prefix says
 	if digits := strings.TrimPrefix(text, "-"); len(digits) > 1 && digits[0] == '0' && digits[1] >= '0' && digits[1] <= '9' {
 		base = 10
@@ -3559,9 +3562,7 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 	case keywordEnum:
 		name = r.name("an enum")
 		lines = append(lines, sdkLine{"", kind, ""})
-		for _, value := range r.split(r.group("an enum"), ",") {
-			lines = append(lines, sdkLine{"." + value.name("a value"), "value", typeText(value.tokens)})
-		}
+		lines = append(lines, r.typescriptValues(r.group("an enum"))...)
 	case "function":
 		name = r.name("a function")
 		if async {
@@ -3586,6 +3587,33 @@ func typescriptDeclaration(r *sdkReader) (name string, lines []sdkLine) {
 		lines = append(lines, typescriptValue)
 	}
 	return name, lines
+}
+
+// typescriptValues returns the value of each member of an enum, such as "= 1".
+// A member without a value has the one of the member before it plus one, so
+// another order or a member before it changes a value that the source does not
+// show. TypeScript allows no such member after a text.
+func (r *sdkReader) typescriptValues(body []sdkToken) []sdkLine {
+	var lines []sdkLine
+	next, counts := int64(0), true
+	for _, member := range r.split(body, ",") {
+		name := member.name("a value")
+		value := ""
+		switch given := member.accept("="); {
+		case given && len(member.tokens) == 1 && strings.ContainsRune(`'"`, rune(member.peek()[0])):
+			value, counts = member.next(), false
+		case given:
+			next, counts = member.integer("the number of a value", nil), true
+		case !counts || !member.done():
+			member.fail("the value of a member")
+		}
+		if counts {
+			value = strconv.FormatInt(next, 10)
+			next++
+		}
+		lines = append(lines, sdkLine{"." + name, "value", "= " + value})
+	}
+	return lines
 }
 
 func typescriptMember(r *sdkReader, inInterface bool) []sdkLine {
