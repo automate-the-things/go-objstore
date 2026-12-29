@@ -88,8 +88,8 @@ func TestFullDiskOtherProcess(t *testing.T) {
 
 // A delete has no room for its lock file. Another process has room and puts the object
 // again before the delete is recorded: it waits, so the change log has the delete first.
-// It also leaves the empty directory, which has the lock. A change log can change other
-// objects of the directory during the delete.
+// It also leaves the empty directory, which has the lock. Another caller can
+// change other objects of the directory during the delete.
 func TestDeleteOnFullDiskIsRecordedFirst(t *testing.T) {
 	for name, hasSidecar := range map[string]bool{"with sidecar": true, "without sidecar": false} {
 		t.Run(name, func(t *testing.T) {
@@ -111,7 +111,7 @@ func TestDeleteOnFullDiskIsRecordedFirst(t *testing.T) {
 			changes.during = func() {
 				if hasSidecar { // the other object would keep the directory
 					other := sharedStore(t, store.path, "parent")
-					assert.NoError(t, other.Put("dir/other", strings.NewReader("other")))
+					meanwhile(func() { assert.NoError(t, other.Put("dir/other", strings.NewReader("other"))) })
 				}
 				if !assert.NoError(t, child.Start()) {
 					return
@@ -173,7 +173,7 @@ func TestDeletesShareHeldDirectory(t *testing.T) {
 	require.NoError(t, store.Put("dir/a", strings.NewReader(oldContent)))
 	require.NoError(t, store.Put("dir/b", strings.NewReader(oldContent)))
 	setOpenLockFile(t, syscall.ENOSPC)
-	changes.interrupt(opDelete, func() { assert.NoError(t, other.Delete("dir/b")) })
+	changes.interrupt(opDelete, func() { meanwhile(func() { assert.NoError(t, other.Delete("dir/b")) }) })
 	require.NoError(t, store.Delete("dir/a"))
 	require.Equal(t, []string{opPut, opDelete}, changes.recorded("dir/a"))
 	require.Equal(t, []string{opPut, opDelete}, changes.recorded("dir/b"))
