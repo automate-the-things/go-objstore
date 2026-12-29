@@ -1,6 +1,7 @@
 import nock from 'nock';
 import { McpClient } from '../../src/clients/mcp-client';
 import { HealthStatus, ReplicationMode } from '../../src/types';
+import { applyOutcomes, triggerOutcomes } from './outcomes';
 import {
   ObjectNotFoundError,
   AuthenticationError,
@@ -429,6 +430,15 @@ describe('McpClient', () => {
       mockTool(scope, 'objstore_apply_policies', {}, { rpcError: { code: -32603, message: 'err' } });
       await expect(client.applyPolicies()).rejects.toThrow('MCP error');
     });
+
+    it.each(applyOutcomes)('mcp_applyPolicies_outcome: %s', async (_name, outcome, success) => {
+      mockTool(nock(BASE), 'objstore_apply_policies', { policies_count: 2, objects_processed: 1, ...outcome });
+
+      const response = await client.applyPolicies();
+
+      expect(response.success).toBe(success);
+      expect(response.objectsProcessed).toBe(1);
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -580,6 +590,15 @@ describe('McpClient', () => {
         rpcError: { code: -32603, message: 'err' },
       });
       await expect(client.triggerReplication({})).rejects.toThrow('MCP error');
+    });
+
+    it.each(triggerOutcomes)('mcp_triggerReplication_outcome: %s', async (_name, outcome, success) => {
+      mockTool(nock(BASE), 'objstore_trigger_replication', { result: { policy_id: 'r1', failed: 1 }, ...outcome });
+
+      const response = await client.triggerReplication({ policyId: 'r1' });
+
+      expect(response.success).toBe(success);
+      expect(response.result?.failed).toBe(1);
     });
   });
 
