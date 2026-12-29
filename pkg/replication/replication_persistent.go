@@ -100,6 +100,10 @@ type PersistentReplicationManager struct {
 	sourceFactories  map[string]common.EncrypterFactory
 	destFactories    map[string]common.EncrypterFactory
 
+	// factoryRevision counts the changes of the three maps above, so that
+	// AddPolicy can tell whether the factories it checked are still registered.
+	factoryRevision uint64
+
 	// Metrics per policy
 	metrics map[string]*ReplicationMetrics
 
@@ -196,12 +200,10 @@ func (prm *PersistentReplicationManager) AddPolicy(policy common.ReplicationPoli
 		return err
 	}
 
-	prm.mutex.Lock()
-	defer prm.mutex.Unlock()
-
-	if err := prm.checkPolicyEncryption(&policy, false); err != nil {
+	if err := prm.lockWithCheckedEncryption(&policy); err != nil {
 		return err
 	}
+	defer prm.mutex.Unlock()
 
 	prm.policies[policy.ID] = policy
 	// Initialize metrics for the new policy
@@ -219,6 +221,25 @@ func (prm *PersistentReplicationManager) AddPolicy(policy common.ReplicationPoli
 	return nil
 }
 
+// lockWithCheckedEncryption locks prm.mutex once the encryption of policy is
+// checked against the factories that are registered at that moment. The check
+// calls the factories, which are application code and may use the manager, so
+// it runs without the lock and is repeated when a registration changed
+// meanwhile. The mutex is not locked when an error is returned.
+func (prm *PersistentReplicationManager) lockWithCheckedEncryption(policy *common.ReplicationPolicy) error {
+	for {
+		factories, revision := prm.getFactories(policy.ID)
+		if err := checkPolicyEncryption(policy, factories, false); err != nil {
+			return err
+		}
+		prm.mutex.Lock()
+		if prm.factoryRevision == revision {
+			return nil
+		}
+		prm.mutex.Unlock()
+	}
+}
+
 // RemovePolicy removes a replication policy and persists the change.
 func (prm *PersistentReplicationManager) RemovePolicy(id string) error {
 	prm.mutex.Lock()
@@ -232,6 +253,7 @@ func (prm *PersistentReplicationManager) RemovePolicy(id string) error {
 	delete(prm.backendFactories, id)
 	delete(prm.sourceFactories, id)
 	delete(prm.destFactories, id)
+	prm.factoryRevision++
 	delete(prm.metrics, id)
 
 	if err := prm.save(); err != nil {
@@ -314,6 +336,7 @@ func (prm *PersistentReplicationManager) SetBackendEncrypterFactory(policyID str
 	}
 
 	prm.backendFactories[policyID] = factory
+	prm.factoryRevision++
 
 	prm.logger.Debug(context.Background(), "Backend encrypter factory set",
 		adapters.Field{Key: fieldPolicyID, Value: policyID})
@@ -331,6 +354,7 @@ func (prm *PersistentReplicationManager) SetSourceEncrypterFactory(policyID stri
 	}
 
 	prm.sourceFactories[policyID] = factory
+	prm.factoryRevision++
 
 	prm.logger.Debug(context.Background(), "Source encrypter factory set",
 		adapters.Field{Key: fieldPolicyID, Value: policyID})
@@ -348,6 +372,7 @@ func (prm *PersistentReplicationManager) SetDestinationEncrypterFactory(policyID
 	}
 
 	prm.destFactories[policyID] = factory
+	prm.factoryRevision++
 
 	prm.logger.Debug(context.Background(), "Destination encrypter factory set",
 		adapters.Field{Key: fieldPolicyID, Value: policyID})
@@ -355,45 +380,55 @@ func (prm *PersistentReplicationManager) SetDestinationEncrypterFactory(policyID
 	return nil
 }
 
-// getFactories retrieves encrypter factories for a policy, returning noop factories as defaults.
-func (prm *PersistentReplicationManager) getFactories(policyID string) (backend, source, dest common.EncrypterFactory) {
-	prm.mutex.RLock()
-	defer prm.mutex.RUnlock()
+// policyFactories are the encrypter factories of one policy as they were
+// registered at one moment. A side without a registration is nil.
+type policyFactories struct {
+	backend, source, dest common.EncrypterFactory
+}
 
-	backend = prm.backendFactories[policyID]
+// orNoop returns the factories with a noop factory for each side that has none.
+func (f policyFactories) orNoop() (backend, source, dest common.EncrypterFactory) {
+	backend, source, dest = f.backend, f.source, f.dest
 	if backend == nil {
 		backend = NewNoopEncrypterFactory()
 	}
-
-	source = prm.sourceFactories[policyID]
 	if source == nil {
 		source = NewNoopEncrypterFactory()
 	}
-
-	dest = prm.destFactories[policyID]
 	if dest == nil {
 		dest = NewNoopEncrypterFactory()
 	}
+	return backend, source, dest
+}
 
-	return
+// getFactories returns the factories registered for a policy and the revision
+// of the registrations they were read at.
+func (prm *PersistentReplicationManager) getFactories(policyID string) (policyFactories, uint64) {
+	prm.mutex.RLock()
+	defer prm.mutex.RUnlock()
+
+	return policyFactories{
+		backend: prm.backendFactories[policyID],
+		source:  prm.sourceFactories[policyID],
+		dest:    prm.destFactories[policyID],
+	}, prm.factoryRevision
 }
 
 // encryptionFactories returns the encrypter factories a sync of policy uses.
 // Each side whose encryption the policy enables must have a factory that yields
 // an encrypter for the key the policy names, or the sync is refused: without
-// one the sync would write plaintext under a policy that reports a key.
+// one the sync would write plaintext under a policy that reports a key. The
+// registrations are read once, so the factories returned are the ones checked,
+// and a noop factory stands in only for a side that is not enabled.
 func (prm *PersistentReplicationManager) encryptionFactories(
 	policy *common.ReplicationPolicy,
 ) (backend, source, dest common.EncrypterFactory, err error) {
-	backend, source, dest = prm.getFactories(policy.ID)
-
-	prm.mutex.RLock()
-	err = prm.checkPolicyEncryption(policy, true)
-	prm.mutex.RUnlock()
-	if err != nil {
+	registered, _ := prm.getFactories(policy.ID)
+	if err := checkPolicyEncryption(policy, registered, true); err != nil {
 		return nil, nil, nil, err
 	}
 
+	backend, source, dest = registered.orNoop()
 	if policy.Encryption != nil {
 		backend = pinKey(backend, policy.Encryption.Backend)
 		source = pinKey(source, policy.Encryption.Source)
@@ -404,9 +439,9 @@ func (prm *PersistentReplicationManager) encryptionFactories(
 
 // checkPolicyEncryption refuses a policy that enables encryption which a sync
 // would not do. A side without a factory is refused only when needFactory is
-// set, because a factory can be registered only after its policy was added. The
-// caller holds prm.mutex.
-func (prm *PersistentReplicationManager) checkPolicyEncryption(policy *common.ReplicationPolicy, needFactory bool) error {
+// set, because a factory can be registered only after its policy was added. It
+// calls the factories, so the caller must not hold the manager's mutex.
+func checkPolicyEncryption(policy *common.ReplicationPolicy, factories policyFactories, needFactory bool) error {
 	if policy.Encryption == nil {
 		return nil
 	}
@@ -426,9 +461,9 @@ func (prm *PersistentReplicationManager) checkPolicyEncryption(policy *common.Re
 		factory common.EncrypterFactory
 		unused  string
 	}{
-		{"backend", policy.Encryption.Backend, prm.backendFactories[policy.ID], backendUnused},
-		{string(SourceSide), policy.Encryption.Source, prm.sourceFactories[policy.ID], dekUnused},
-		{string(DestinationSide), policy.Encryption.Destination, prm.destFactories[policy.ID], dekUnused},
+		{"backend", policy.Encryption.Backend, factories.backend, backendUnused},
+		{string(SourceSide), policy.Encryption.Source, factories.source, dekUnused},
+		{string(DestinationSide), policy.Encryption.Destination, factories.dest, dekUnused},
 	} {
 		if layer.config == nil || !layer.config.Enabled {
 			continue
