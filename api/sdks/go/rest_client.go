@@ -579,6 +579,47 @@ func (a *syncAnswer) syncResult(names ...string) (*SyncResult, error) {
 	return result, nil
 }
 
+// triggerAnswer is the answer to a replication trigger over REST or QUIC. The API
+// document promises only the message, and allows data beside it. The servers of this
+// project send the result of the run too.
+type triggerAnswer struct {
+	syncAnswer
+	Success *bool           `json:"success"`
+	Error   string          `json:"error"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// decodeTriggerAnswer returns the result in the answer to a trigger of the policy
+// policyID. An answer with only a success message gives a result with that policy and
+// no counts. An answer that reports a failure, or that has neither a result nor a
+// message, is an error.
+func decodeTriggerAnswer(body io.Reader, policyID string) (*SyncResult, error) {
+	var sent triggerAnswer
+	if err := json.NewDecoder(body).Decode(&sent); err != nil {
+		return nil, err
+	}
+	if sent.Error != "" || (sent.Success != nil && !*sent.Success) {
+		return nil, fmt.Errorf("%w: trigger replication answer reports a failure: %s %s", ErrOperationFailed, sent.Error, sent.Message)
+	}
+	hasResult := len(sent.Result) > 0 && string(sent.Result) != "null"
+	if hasResult || sent.Message == "" {
+		return sent.syncResult("policy_id", "synced", "duration")
+	}
+	result := &SyncResult{}
+	if len(sent.Data) > 0 && string(sent.Data) != "null" {
+		data := syncAnswer{Result: sent.Data}
+		var err error
+		if result, err = data.syncResult(); err != nil {
+			return nil, err
+		}
+	}
+	if result.PolicyID == "" {
+		result.PolicyID = policyID
+	}
+	return result, nil
+}
+
 // errNoObjectList is the error for a list answer that has no list. Such an answer
 // does not say that the page is empty.
 var errNoObjectList = fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
@@ -795,6 +836,7 @@ func (c *RESTClient) GetReplicationPolicy(ctx context.Context, policyID string) 
 }
 
 // TriggerReplication triggers replication synchronization via POST /replication/trigger.
+// The counts of the result are zero when the server answers with only a success message.
 func (c *RESTClient) TriggerReplication(ctx context.Context, opts *TriggerReplicationOptions) (*SyncResult, error) {
 	if opts == nil {
 		opts = &TriggerReplicationOptions{}
@@ -816,12 +858,7 @@ func (c *RESTClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 		return nil, httpStatusError("TRIGGER replication", resp.StatusCode)
 	}
 
-	var result syncAnswer
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	return result.syncResult("policy_id", "synced", "duration")
+	return decodeTriggerAnswer(resp.Body, opts.PolicyID)
 }
 
 // GetReplicationStatus retrieves replication status and metrics via GET /replication/status/{id}.

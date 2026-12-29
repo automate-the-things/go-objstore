@@ -638,6 +638,7 @@ func (c *QUICClient) GetReplicationPolicy(ctx context.Context, policyID string) 
 }
 
 // TriggerReplication triggers replication via POST /replication/trigger?policy_id=.
+// The counts of the result are zero when the server answers with only a success message.
 func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplicationOptions) (*SyncResult, error) {
 	if opts == nil {
 		opts = &TriggerReplicationOptions{}
@@ -660,12 +661,7 @@ func (c *QUICClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 		return nil, httpStatusError("TRIGGER replication", resp.StatusCode)
 	}
 
-	var result syncAnswer
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return nil, err
-	}
-
-	return result.syncResult("policy_id", "synced", "duration")
+	return decodeTriggerAnswer(resp.Body, opts.PolicyID)
 }
 
 // GetReplicationStatus retrieves replication status via GET /replication/status/{id}.
