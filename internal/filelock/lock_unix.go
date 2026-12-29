@@ -13,7 +13,7 @@
 
 //go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd
 
-package replication
+package filelock
 
 import (
 	"errors"
@@ -22,10 +22,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// lockFile takes the exclusive lock on the file. The lock belongs to the open
+// Lock takes the exclusive lock on the file. The lock belongs to the open
 // file, so two handles in one process exclude each other as well. Without wait it
-// returns errFileLocked when another open file has the lock.
-func lockFile(file *os.File, wait bool) error {
+// returns ErrLocked when another open file has the lock.
+func Lock(file *os.File, wait bool) error {
 	how := unix.LOCK_EX
 	if !wait {
 		how |= unix.LOCK_NB
@@ -35,7 +35,7 @@ func lockFile(file *os.File, wait bool) error {
 		switch {
 		case errors.Is(err, unix.EINTR):
 		case errors.Is(err, unix.EWOULDBLOCK):
-			return errFileLocked
+			return ErrLocked
 		default:
 			return err
 		}

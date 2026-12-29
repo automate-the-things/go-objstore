@@ -23,6 +23,8 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/jeremyhahn/go-objstore/internal/filelock"
 )
 
 // pathLock is the lock on one log path inside this process.
@@ -123,7 +125,13 @@ func lockFileInProcess(ctx context.Context, file *os.File) (unlock func(), err e
 
 // errFileLocked is the error of lockFile when it does not wait and another open file has
 // the lock.
-var errFileLocked = errors.New("the lock file is locked")
+var errFileLocked = filelock.ErrLocked
+
+// lockFile takes the exclusive lock on the file. Without wait it returns
+// errFileLocked when another open file has the lock.
+func lockFile(file *os.File, wait bool) error {
+	return filelock.Lock(file, wait)
+}
 
 // lockLogFile takes the lock on the open lock file. Tests replace it.
 var lockLogFile = lockFile

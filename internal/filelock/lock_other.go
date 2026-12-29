@@ -13,14 +13,14 @@
 
 //go:build !(darwin || dragonfly || freebsd || linux || netbsd || openbsd || windows)
 
-package replication
+package filelock
 
 import (
 	"errors"
 	"os"
 )
 
-// lockFile reports that this platform has no file locks.
-func lockFile(*os.File, bool) error {
+// Lock returns errors.ErrUnsupported, because this platform has no file locks.
+func Lock(*os.File, bool) error {
 	return errors.ErrUnsupported
 }
