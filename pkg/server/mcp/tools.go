@@ -18,13 +18,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
@@ -878,19 +878,12 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 // object and still return an error. An object that is gone already is no
 // failure: an earlier policy or another caller removed it.
 func (e *ToolExecutor) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
-	if errors.Is(err, common.ErrKeyNotFound) && (action != "archive" || e.sourceGone(ctx, key)) {
+	if !lifecycle.Failed(err) {
 		return false
 	}
 	slog.ErrorContext(ctx, "[MCP] Failed to "+action+" object during policy application",
 		slog.String(fieldKey, key), slog.Any("error", err))
 	return true
-}
-
-// sourceGone reports whether an object no longer exists. An archive also returns the
-// errors of its destination, so an error that wraps ErrKeyNotFound does not prove it.
-func (e *ToolExecutor) sourceGone(ctx context.Context, key string) bool {
-	exists, err := objstore.Exists(ctx, e.keyRef(key))
-	return err == nil && !exists
 }
 
 func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string]any) (string, error) {
@@ -953,7 +946,7 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(e.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(e.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
 						if e.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
 							failed++
 						}
