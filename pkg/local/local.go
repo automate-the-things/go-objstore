@@ -1572,8 +1572,9 @@ func (l *Local) loadMetadata(key string) (*common.Metadata, error) {
 		dir.lock.RLock()
 		defer dir.lock.RUnlock()
 		// A delete that stopped after it removed the body leaves the sidecar.
+		// The sidecar of a body that cannot be looked up tells nothing either.
 		_, err := root.Stat(rootName(key))
-		if !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
 			metadata, err = readMetadata(root, key)
 		}
 		return dir.checked(err)
