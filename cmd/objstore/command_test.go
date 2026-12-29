@@ -16,6 +16,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -168,14 +169,13 @@ func (outputReplication) GetReplicationStatus(string) (*replication.ReplicationS
 	}, nil
 }
 
-// startOutputServer serves outputStorage over gRPC and returns its address. The
+// startOutputServer serves storage over gRPC and returns its address. The
 // REST client of the command drops some fields, such as the size of a listed
 // object, so its output cannot serve as a fixture.
-func startOutputServer(t *testing.T) string {
+func startOutputServer(t *testing.T, storage common.Storage) string {
 	t.Helper()
 	objstore.Reset()
 	t.Cleanup(objstore.Reset)
-	storage := outputStorage{}
 	if err := objstore.Initialize(&objstore.FacadeConfig{
 		Backends: map[string]common.Storage{"default": storage}, DefaultBackend: "default",
 	}); err != nil {
@@ -272,7 +272,7 @@ func TestHealthOutputFrame(t *testing.T) {
 // TestGetToStdout downloads a binary object to stdout, as a pipe gets it. Any
 // other byte there, such as a status line, damages the download.
 func TestGetToStdout(t *testing.T) {
-	address := startOutputServer(t)
+	address := startOutputServer(t, outputStorage{})
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -317,7 +317,7 @@ func TestGetToStdout(t *testing.T) {
 }
 
 func TestCommandOutput(t *testing.T) {
-	address := startOutputServer(t)
+	address := startOutputServer(t, outputStorage{})
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -397,5 +397,42 @@ func TestCommandOutput(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// failedPolicyStorage holds one expired object that cannot be deleted.
+type failedPolicyStorage struct{ outputStorage }
+
+func (failedPolicyStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
+	return []common.LifecyclePolicy{{ID: "expire-reports", Prefix: "reports/2025", Action: "delete"}}, nil
+}
+
+func (failedPolicyStorage) DeleteWithContext(context.Context, string) error {
+	return errors.New("disk error")
+}
+
+// TestPolicyApplyFailure runs the command against a server on which the action
+// of a policy fails: no message of success and an exit code that is not zero.
+func TestPolicyApplyFailure(t *testing.T) {
+	address := startOutputServer(t, failedPolicyStorage{})
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), exe, "policy", "apply", "--server", address, "--server-protocol", "grpc")
+	cmd.Dir = dir
+	cmd.Env = []string{runMainEnv + "=1", "HOME=" + dir, "TZ=UTC", "GODEBUG=" + os.Getenv("GODEBUG")}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	var exit *exec.ExitError
+	if err := cmd.Run(); !errors.As(err, &exit) {
+		t.Errorf("the command ended with %v, want an exit code that is not zero", err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("the command wrote %q, want no message of success", stdout.String())
+	}
+	if want := "failed actions: 1"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("the error is %q, want one with %q", stderr.String(), want)
 	}
 }

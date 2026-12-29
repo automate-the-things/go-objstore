@@ -182,6 +182,7 @@ func (s *mockGRPCServer) GetPolicies(ctx context.Context, req *objstorepb.GetPol
 
 func (s *mockGRPCServer) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPoliciesRequest) (*objstorepb.ApplyPoliciesResponse, error) {
 	return &objstorepb.ApplyPoliciesResponse{
+		Success:          true,
 		PoliciesCount:    1,
 		ObjectsProcessed: 5,
 	}, nil

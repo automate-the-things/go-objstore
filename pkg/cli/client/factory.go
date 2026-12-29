@@ -16,6 +16,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"strings"
 )
 
 var (
@@ -36,6 +37,16 @@ var (
 	// ErrServerError is returned when server returns non-success status
 	ErrServerError = errors.New("server returned error")
 )
+
+// failedActions returns an error when the message of an applied set of lifecycle
+// policies reports actions that failed. The REST and QUIC servers send no other
+// sign of them.
+func failedActions(message string) error {
+	if strings.Contains(strings.ToLower(message), "applied with errors") {
+		return fmt.Errorf("%w: %s", ErrServerError, message)
+	}
+	return nil
+}
 
 // NewClient creates a new client based on the protocol specified in the config
 func NewClient(config *Config) (Client, error) {
