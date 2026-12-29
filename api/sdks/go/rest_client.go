@@ -505,6 +505,62 @@ func (c *RESTClient) RemovePolicy(ctx context.Context, policyID string) error {
 	return nil
 }
 
+// decodeFields decodes the JSON object raw into dest. A field of names that raw does
+// not have, or that is null, is an error: dest would keep the zero value, which
+// reads like an answer.
+func decodeFields(raw []byte, dest any, what string, names ...string) error {
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if value := sent[name]; len(value) == 0 || string(value) == "null" {
+			return fmt.Errorf("%w: %s without the field %s", ErrOperationFailed, what, name)
+		}
+	}
+	return json.Unmarshal(raw, dest)
+}
+
+// syncAnswer is the answer to a replication trigger over REST, QUIC or MCP.
+type syncAnswer struct {
+	Result json.RawMessage `json:"result"`
+}
+
+// syncResult returns the result of the answer. An answer without a result, or with a
+// result that lacks a field of names, is an error, so that no caller takes it for a
+// run that had nothing to do.
+func (a *syncAnswer) syncResult(names ...string) (*SyncResult, error) {
+	if len(a.Result) == 0 || string(a.Result) == "null" {
+		return nil, fmt.Errorf("%w: trigger replication answer without a sync result", ErrOperationFailed)
+	}
+
+	var sent struct {
+		PolicyID   string   `json:"policy_id"`
+		Synced     int32    `json:"synced"`
+		Deleted    int32    `json:"deleted"`
+		Failed     int32    `json:"failed"`
+		BytesTotal int64    `json:"bytes_total"`
+		Duration   string   `json:"duration"`
+		Errors     []string `json:"errors"`
+	}
+	if err := decodeFields(a.Result, &sent, "sync result", names...); err != nil {
+		return nil, err
+	}
+
+	result := &SyncResult{
+		PolicyID:   sent.PolicyID,
+		Synced:     sent.Synced,
+		Deleted:    sent.Deleted,
+		Failed:     sent.Failed,
+		BytesTotal: sent.BytesTotal,
+		Errors:     sent.Errors,
+	}
+	if d, err := time.ParseDuration(sent.Duration); err == nil {
+		result.DurationMs = d.Milliseconds()
+	}
+	return result, nil
+}
+
 // errNoObjectList is the error for a list answer that has no list. Such an answer
 // does not say that the page is empty.
 var errNoObjectList = fmt.Errorf("%w: list answer without a list of objects", ErrOperationFailed)
@@ -675,11 +731,19 @@ func (c *RESTClient) GetReplicationPolicies(ctx context.Context) ([]*Replication
 
 	var result struct {
 		Policies []restReplicationPolicy `json:"policies"`
-		Count    int                     `json:"count"`
+		Count    *int                    `json:"count"`
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
+	}
+
+	// The server sends an empty list when it has no policies.
+	if result.Policies == nil {
+		return nil, errNoPolicyList
+	}
+	if result.Count != nil && *result.Count != len(result.Policies) {
+		return nil, fmt.Errorf("%w: policy answer with %d policies and a count of %d", ErrOperationFailed, len(result.Policies), *result.Count)
 	}
 
 	policies := make([]*ReplicationPolicy, len(result.Policies))
@@ -734,38 +798,12 @@ func (c *RESTClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 		return nil, httpStatusError("TRIGGER replication", resp.StatusCode)
 	}
 
-	var result struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Result  *struct {
-			PolicyID   string   `json:"policy_id"`
-			Synced     int32    `json:"synced"`
-			Deleted    int32    `json:"deleted"`
-			Failed     int32    `json:"failed"`
-			BytesTotal int64    `json:"bytes_total"`
-			Duration   string   `json:"duration"`
-			Errors     []string `json:"errors,omitempty"`
-		} `json:"result,omitempty"`
-	}
-
+	var result syncAnswer
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return nil, err
 	}
 
-	syncResult := &SyncResult{}
-	if result.Result != nil {
-		syncResult.PolicyID = result.Result.PolicyID
-		syncResult.Synced = result.Result.Synced
-		syncResult.Deleted = result.Result.Deleted
-		syncResult.Failed = result.Result.Failed
-		syncResult.BytesTotal = result.Result.BytesTotal
-		syncResult.Errors = result.Result.Errors
-		if d, err := time.ParseDuration(result.Result.Duration); err == nil {
-			syncResult.DurationMs = d.Milliseconds()
-		}
-	}
-
-	return syncResult, nil
+	return result.syncResult("policy_id", "synced", "duration")
 }
 
 // GetReplicationStatus retrieves replication status and metrics via GET /replication/status/{id}.
@@ -962,6 +1000,13 @@ type restReplicationPolicy struct {
 	LastSyncTime         string            `json:"last_sync_time,omitempty"`
 	Enabled              bool              `json:"enabled"`
 	ReplicationMode      string            `json:"replication_mode"`
+}
+
+// UnmarshalJSON decodes a replication policy and fails when it does not say which
+// policy it is or which backends it joins, as a null entry of a list does not.
+func (p *restReplicationPolicy) UnmarshalJSON(raw []byte) error {
+	type plain restReplicationPolicy
+	return decodeFields(raw, (*plain)(p), "replication policy", "id", "source_backend", "destination_backend")
 }
 
 // toModel converts the wire representation into the SDK ReplicationPolicy type.
