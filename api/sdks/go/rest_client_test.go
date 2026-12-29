@@ -159,10 +159,6 @@ var fieldCalls = map[string]func(context.Context, Client) error{
 		_, err := c.Health(ctx)
 		return err
 	},
-	"ApplyPolicies": func(ctx context.Context, c Client) error {
-		_, err := c.ApplyPolicies(ctx)
-		return err
-	},
 	"GetReplicationStatus": func(ctx context.Context, c Client) error {
 		_, err := c.GetReplicationStatus(ctx, "r")
 		return err
@@ -176,9 +172,6 @@ var fieldCalls = map[string]func(context.Context, Client) error{
 var fieldAnswers = []answerCase{
 	{"Health", `{}`, "without the field status"},
 	{"Health", `{"status":null}`, "without the field status"},
-	{"ApplyPolicies", `{}`, "without the field policies_count"},
-	{"ApplyPolicies", `{"policies_count":1}`, "without the field objects_processed"},
-	{"ApplyPolicies", `{"policies_count":0,"objects_processed":0}`, ""},
 	{"GetReplicationStatus", `{}`, "without the field policy_id"},
 	{"GetReplicationStatus", `{"policy_id":"r","source_backend":"local","destination_backend":"s3","average_sync_duration":"0s"}`, "without the field total_objects_synced"},
 	{"GetReplicationStatus", `{"policy_id":"r","source_backend":"local","destination_backend":"s3","total_objects_synced":0,"average_sync_duration":"0s"}`, ""},
@@ -242,6 +235,47 @@ func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc)
 
 func TestRESTClient_TriggerReplication_Answers(t *testing.T) {
 	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
+}
+
+// checkApplyAnswers applies the policies on a client of a server that sends each form of
+// answer that the API document allows, and some that are no success answer.
+func checkApplyAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
+	t.Helper()
+	for name, tc := range map[string]struct {
+		body string
+		want *ApplyPoliciesResult
+	}{
+		"message only":         {`{"message":"applied"}`, &ApplyPoliciesResult{Success: true, Message: "applied"}},
+		"message and success":  {`{"success":true,"message":"applied"}`, &ApplyPoliciesResult{Success: true, Message: "applied"}},
+		"policies only":        {`{"policies_count":2}`, &ApplyPoliciesResult{Success: true, PoliciesCount: 2}},
+		"objects only":         {`{"objects_processed":5}`, &ApplyPoliciesResult{Success: true, ObjectsProcessed: 5}},
+		"empty object":         {`{}`, &ApplyPoliciesResult{Success: true}},
+		"both counts":          {`{"message":"applied","policies_count":2,"objects_processed":5}`, &ApplyPoliciesResult{Success: true, PoliciesCount: 2, ObjectsProcessed: 5, Message: "applied"}},
+		"null":                 {`null`, nil},
+		"list":                 {`[]`, nil},
+		"message of a number":  {`{"message":1}`, nil},
+		"policies of a string": {`{"message":"applied","policies_count":"2"}`, nil},
+		"objects of a string":  {`{"message":"applied","objects_processed":"5"}`, nil},
+		"null policies":        {`{"message":"applied","policies_count":null}`, nil},
+		"null objects":         {`{"message":"applied","objects_processed":null}`, nil},
+		"no success":           {`{"success":false,"policies_count":2,"objects_processed":0}`, nil},
+		"error answer":         {`{"error":"Internal Server Error","policies_count":2,"objects_processed":0}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := client(t, answer(tc.body)).ApplyPolicies(t.Context())
+			if tc.want == nil {
+				require.Error(t, err)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRESTClient_ApplyPolicies_Answers(t *testing.T) {
+	checkApplyAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
 }
 
 // checkStatusAnswers asks for the status of the policy r on a client of a server that
