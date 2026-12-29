@@ -407,9 +407,12 @@ func TestCommandLines(t *testing.T) {
 	}
 	want := []string{
 		"tool command",
+		`tool.--help flag bool = "false"`,
+		`tool.--help without-value "true"`,
 		`tool.--output persistent-flag string = "text"`,
 		`tool.--version flag bool = "false"`,
 		`tool.--version without-value "true"`,
+		"tool.-h shorthand --help",
 		"tool.-o shorthand --output",
 		"tool.-v shorthand --version",
 		"tool/get accepts 1 arguments",
@@ -417,12 +420,18 @@ func TestCommandLines(t *testing.T) {
 		"tool/get alias read",
 		"tool/get command",
 		"tool/get runs",
+		`tool/get.--help flag bool = "false"`,
+		`tool/get.--help without-value "true"`,
 		`tool/get.--range required-flag string = ""`,
 		`tool/get.--raw flag bool = "false"`,
 		`tool/get.--raw without-value "true"`,
+		"tool/get.-h shorthand --help",
 		"tool/get.1 required-argument <key>",
 		"tool/get.2 argument [file]",
 		"tool/policy command",
+		`tool/policy.--help flag bool = "false"`,
+		`tool/policy.--help without-value "true"`,
+		"tool/policy.-h shorthand --help",
 	}
 	if d := CompareLines(want, got); !d.Empty() {
 		t.Error("the list differs from the wanted one:\n" + d.String())
