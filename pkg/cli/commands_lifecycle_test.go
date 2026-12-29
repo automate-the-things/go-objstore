@@ -15,7 +15,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"fmt"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
@@ -763,5 +767,71 @@ func TestApplyPoliciesCommand(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+const firstExpired, secondExpired = "logs/a", "logs/b"
+
+// lifecycleRunStorage lists two expired objects and fails the actions on the
+// keys in failures.
+type lifecycleRunStorage struct {
+	*mockLifecycleStorage
+	failures map[string]error
+	acted    []string
+}
+
+func (m *lifecycleRunStorage) ListWithOptions(context.Context, *common.ListOptions) (*common.ListResult, error) {
+	metadata := &common.Metadata{LastModified: time.Now().Add(-48 * time.Hour)}
+	return &common.ListResult{Objects: []*common.ObjectInfo{
+		{Key: firstExpired, Metadata: metadata}, {Key: secondExpired, Metadata: metadata},
+	}}, nil
+}
+
+func (m *lifecycleRunStorage) DeleteWithContext(_ context.Context, key string) error {
+	m.acted = append(m.acted, key)
+	return m.failures[key]
+}
+
+func (m *lifecycleRunStorage) Archive(key string, _ common.Archiver) error {
+	m.acted = append(m.acted, key)
+	return m.failures[key]
+}
+
+// noArchive is the destination of the archive policy.
+type noArchive struct{}
+
+func (noArchive) Put(string, io.Reader) error { return nil }
+
+// A failed action does not stop the run, but the command returns an error. An
+// object that is gone already is no failure.
+func TestApplyPoliciesCommandReportsFailedActions(t *testing.T) {
+	broken := errors.New("disk error")
+	gone := fmt.Errorf("%w: %s", common.ErrKeyNotFound, firstExpired)
+	for _, action := range []string{"delete", "archive"} {
+		for name, tt := range map[string]struct {
+			failures map[string]error
+			want     string
+		}{
+			"one action":   {map[string]error{firstExpired: broken}, "failed actions: 1"},
+			"every action": {map[string]error{firstExpired: broken, secondExpired: broken}, "failed actions: 2"},
+			"object gone":  {map[string]error{firstExpired: gone}, ""},
+		} {
+			t.Run(action+"/"+name, func(t *testing.T) {
+				storage := &lifecycleRunStorage{mockLifecycleStorage: newMockLifecycleStorage(), failures: tt.failures}
+				storage.policies = []common.LifecyclePolicy{{
+					ID: "logs", Prefix: "logs/", Retention: time.Hour, Action: action, Destination: noArchive{},
+				}}
+				err := (&CommandContext{Storage: storage, Config: &Config{Backend: BackendLocal}}).ApplyPoliciesCommand()
+				if tt.want == "" && err != nil {
+					t.Errorf("error = %v, want none", err)
+				}
+				if tt.want != "" && (!errors.Is(err, errPolicyActionsFailed) || !strings.HasSuffix(err.Error(), tt.want)) {
+					t.Errorf("error = %v, want one that ends with %q", err, tt.want)
+				}
+				if len(storage.acted) != 2 {
+					t.Errorf("actions on %q, want both objects", storage.acted)
+				}
+			})
+		}
 	}
 }

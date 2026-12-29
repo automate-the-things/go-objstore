@@ -376,7 +376,10 @@ func (c *GRPCClient) ApplyPolicies(ctx context.Context) (policiesCount int, obje
 		return 0, 0, err
 	}
 
-	return int(resp.PoliciesCount), int(resp.ObjectsProcessed), nil
+	if !resp.Success {
+		err = fmt.Errorf("%w: %s", ErrServerError, resp.Message)
+	}
+	return int(resp.PoliciesCount), int(resp.ObjectsProcessed), err
 }
 
 // Health checks server health

@@ -465,7 +465,8 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 		return err
 	}
 
-	// Apply each policy
+	// Apply each policy. An object that an earlier policy removed is no failure.
+	failed := 0
 	for _, policy := range policies {
 		for _, obj := range result.Objects {
 			// Check if object matches policy prefix
@@ -487,20 +488,27 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 			// Apply action
 			switch policy.Action {
 			case "delete":
-				if err := ctx.Storage.DeleteWithContext(ctxBg, obj.Key); err != nil {
+				err := ctx.Storage.DeleteWithContext(ctxBg, obj.Key)
+				if err != nil && !errors.Is(err, common.ErrKeyNotFound) {
 					// Log error but continue with other objects
 					fmt.Fprintf(os.Stderr, "Error deleting %s: %v\n", obj.Key, err)
+					failed++
 				}
 			case "archive":
 				if policy.Destination != nil {
-					if err := ctx.Storage.Archive(obj.Key, policy.Destination); err != nil {
+					err := ctx.Storage.Archive(obj.Key, policy.Destination)
+					if err != nil && !errors.Is(err, common.ErrKeyNotFound) {
 						fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
+						failed++
 					}
 				}
 			}
 		}
 	}
 
+	if failed > 0 {
+		return fmt.Errorf("%w: %d", errPolicyActionsFailed, failed)
+	}
 	return nil
 }
 

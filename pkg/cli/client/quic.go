@@ -522,14 +522,15 @@ func (c *QUICClient) ApplyPolicies(ctx context.Context) (policiesCount int, obje
 	}
 
 	var result struct {
-		PoliciesCount    int `json:"policies_count"`
-		ObjectsProcessed int `json:"objects_processed"`
+		Message          string `json:"message"`
+		PoliciesCount    int    `json:"policies_count"`
+		ObjectsProcessed int    `json:"objects_processed"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return 0, 0, err
 	}
 
-	return result.PoliciesCount, result.ObjectsProcessed, nil
+	return result.PoliciesCount, result.ObjectsProcessed, failedActions(result.Message)
 }
 
 // Health checks server health

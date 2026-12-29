@@ -537,7 +537,7 @@ func (s *Server) ApplyPolicies(ctx context.Context, req *objstorepb.ApplyPolicie
 	}
 
 	return &objstorepb.ApplyPoliciesResponse{
-		Success:          true,
+		Success:          failed == 0,
 		PoliciesCount:    int32(policiesCount),
 		ObjectsProcessed: objectsProcessed,
 		Message:          message,
