@@ -19,6 +19,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/jeremyhahn/go-objstore/internal/filelock"
@@ -123,6 +124,41 @@ func (l *Local) lockDelete(dir *objectDir, key string) (release func(), err erro
 // key, a listing leaves it out, and it is as long as the waiting names.
 func lockName(base string) string {
 	return tmpFilePrefix + base + ".lock"
+}
+
+// isLockName reports whether a file name is the one of a lock file.
+func isLockName(name string) bool {
+	return strings.HasPrefix(name, tmpFilePrefix) && strings.HasSuffix(name, ".lock")
+}
+
+// removeUnusedLock removes a lock file that its holder has left. It takes the lock
+// first and removes the file while it has the lock, as a holder does. So a call that
+// waits for the lock finds that the file is gone and starts again. A lock file that a
+// change holds stays, and that is no error.
+func removeUnusedLock(root *os.Root, name string) error {
+	file, err := root.OpenFile(name, os.O_RDWR, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to remove an unused lock file: %w", err)
+	}
+	defer func() { _ = file.Close() }() // gives the lock back
+	err = filelock.Lock(file, false)
+	if errors.Is(err, filelock.ErrLocked) {
+		return nil
+	}
+	current := false
+	if err == nil {
+		current, err = isNamed(root, file, name)
+	}
+	if err == nil && current {
+		err = root.Remove(name)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to remove the unused lock file %q: %w", name, err)
+	}
+	return nil
 }
 
 // holdLockFile creates the lock file when it is missing and waits for its lock. The
