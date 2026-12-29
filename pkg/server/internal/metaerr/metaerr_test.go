@@ -16,6 +16,7 @@ package metaerr
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"testing"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
@@ -26,6 +27,7 @@ import (
 func TestMetadataError(t *testing.T) {
 	notFound := fmt.Errorf("%w: k", common.ErrMetadataNotFound)
 	keyNotFound := fmt.Errorf("%w: k", common.ErrKeyNotFound)
+	noFile := fmt.Errorf("read metadata: %w", &fs.PathError{Op: "open", Path: "k.metadata.json", Err: fs.ErrNotExist})
 	errQuestion := errors.New("question failed")
 	errOther := errors.New("read failed")
 
@@ -43,6 +45,9 @@ func TestMetadataError(t *testing.T) {
 		{"the key is not found, the object exists", keyNotFound, true, nil, ErrObjectMetadataMissing, true},
 		{"the key is not found, the object is absent", keyNotFound, false, nil, keyNotFound, true},
 		{"the key is not found, the question fails", keyNotFound, false, errQuestion, errQuestion, true},
+		{"the file is not found, the object exists", noFile, true, nil, ErrObjectMetadataMissing, true},
+		{"the file is not found, the object is absent", noFile, false, nil, noFile, true},
+		{"the file is not found, the question fails", noFile, false, errQuestion, errQuestion, true},
 		{"another error", errOther, true, nil, errOther, false},
 		{"no error", nil, true, nil, nil, false},
 	}
