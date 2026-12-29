@@ -230,6 +230,8 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	// Update the name in metadata
 	meta.Name = path.Base(newpath)
 
+	// The error of a delete that was made: the rename goes on and returns it.
+	var deleteErr error
 	if isDir {
 		// For directories, move the marker
 		oldMarker := path.Join(oldpath, dirMarker)
@@ -248,10 +250,11 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 		}
 
 		// Delete old marker
-		if err := fs.storage.Delete(oldMarker); err != nil {
-			_ = fs.storage.Delete(newMarker) // Cleanup
+		moved, err := fs.deleteRenamed(oldMarker, newMarker)
+		if !moved {
 			return err
 		}
+		deleteErr = err
 	} else {
 		// For files, move the data
 		data, err := fs.storage.Get(oldpath)
@@ -266,21 +269,57 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 		}
 
 		// Delete old location
-		if err := fs.storage.Delete(oldpath); err != nil {
-			_ = fs.storage.Delete(newpath) // Cleanup
+		moved, err := fs.deleteRenamed(oldpath, newpath)
+		if !moved {
 			return err
 		}
+		deleteErr = err
 	}
 
-	// Move metadata
-	if err := fs.putMetadataInternal(newpath, meta); err != nil {
-		return err
-	}
-	if err := fs.deleteMetadata(oldpath); err != nil {
-		return err
-	}
+	// The object has only its new name now, so its metadata follows it, also
+	// when the delete of the old name reported an error.
+	return errors.Join(deleteErr, fs.moveMetadata(oldpath, newpath, meta))
+}
 
-	return nil
+// deleteRenamed deletes oldKey after its content was copied to newKey, and
+// reports whether the object has only its new name now. A storage can return
+// an error for a delete that it has made, for example when the change was not
+// recorded. So the copy is removed only when the old object is known to be
+// there still. When that cannot be found out, both objects stay.
+func (fs *StorageFS) deleteRenamed(oldKey, newKey string) (bool, error) {
+	err := fs.storage.Delete(oldKey)
+	if err == nil {
+		return true, nil
+	}
+	exists, checkErr := fs.storage.Exists(context.Background(), oldKey)
+	if checkErr != nil {
+		return false, errors.Join(err, checkErr)
+	}
+	if !exists {
+		return true, err
+	}
+	_ = fs.storage.Delete(newKey) // Cleanup
+	return false, err
+}
+
+// moveMetadata writes meta under newpath and deletes the metadata of oldpath.
+// The old metadata stays when the new one is not stored. A write that was made
+// and still returned an error does not keep the old metadata.
+func (fs *StorageFS) moveMetadata(oldpath, newpath string, meta fileMetadata) error {
+	putErr := fs.putMetadataInternal(newpath, meta)
+	if putErr != nil {
+		stored, err := fs.getMetadataInternal(newpath)
+		if err != nil || !stored.equal(meta) {
+			return putErr
+		}
+	}
+	return errors.Join(putErr, fs.deleteMetadata(oldpath))
+}
+
+// equal reports whether m and other describe the same file.
+func (m fileMetadata) equal(other fileMetadata) bool {
+	return m.Name == other.Name && m.Size == other.Size && m.Mode == other.Mode &&
+		m.ModTime.Equal(other.ModTime) && m.IsDir == other.IsDir
 }
 
 // Stat returns a FileInfo describing the named file.
