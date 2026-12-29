@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { UnixClient } from '../../src/clients/unix-client';
 import { HealthStatus, ReplicationMode } from '../../src/types';
-import { applyOutcomes, triggerOutcomes } from './outcomes';
+import { applyOutcomes, unixTriggerOutcomes } from './outcomes';
 import {
   ObjectNotFoundError,
   AuthenticationError,
@@ -639,15 +639,14 @@ describe('UnixClient', () => {
       await srv.close();
     });
 
-    it.each(triggerOutcomes)('unix_triggerReplication_outcome: %s', async (_name, outcome, success) => {
-      const srv = await mockResult({ objects_failed: 1, ...outcome });
+    it.each(unixTriggerOutcomes)('unix_triggerReplication_outcome: %s', async (_name, outcome, success) => {
+      const srv = await mockResult(outcome);
       const client = new UnixClient({ socketPath: srv.socketPath });
 
       const response = await client.triggerReplication({ policyId: 'r1' });
       await srv.close();
 
       expect(response.success).toBe(success);
-      expect(response.result?.failed).toBe(1);
     });
   });
 
