@@ -337,6 +337,106 @@ func TestAddPolicyChecksRegisteredFactory(t *testing.T) {
 	}
 }
 
+// callbackFactory runs a function of the application each time it resolves a key.
+type callbackFactory struct {
+	common.EncrypterFactory
+	resolve func()
+}
+
+func (f callbackFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
+	f.resolve()
+	return f.EncrypterFactory.GetEncrypter(keyID)
+}
+
+// within returns the error of call, and fails the test when call does not
+// return, as it does when a factory waits for a lock the manager holds.
+func within(t *testing.T, call func() error) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- call() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(20 * time.Second):
+		t.Fatal("the call did not return: a factory waits for the lock of the manager")
+		return nil
+	}
+}
+
+// The destination factory is registered while the sync checks the source side.
+// The sync started without it, so it must be refused and not write plaintext.
+func TestSyncUsesOnlyTheFactoriesItChecked(t *testing.T) {
+	syncs := map[string]func(*PersistentReplicationManager) error{
+		"serial": func(m *PersistentReplicationManager) error {
+			_, err := m.SyncPolicy(context.Background(), encPolicyID)
+			return err
+		},
+		"parallel": func(m *PersistentReplicationManager) error {
+			_, err := m.SyncPolicyParallel(context.Background(), encPolicyID, 2)
+			return err
+		},
+	}
+	for mode, sync := range syncs {
+		t.Run(mode, func(t *testing.T) {
+			policy, dst := encryptedPolicy(t, encDest, common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA})
+			policy.Encryption.Source = &common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA}
+			mgr := encryptionManager(t)
+			if err := mgr.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			setFactory(t, mgr, encSource, callbackFactory{xorFactory{encKeyA}, func() {
+				if err := mgr.SetDestinationEncrypterFactory(encPolicyID, xorFactory{encKeyA}); err != nil {
+					t.Error(err)
+				}
+			}})
+			requireRefused(t, within(t, func() error { return sync(mgr) }), encDest)
+			requireEmptyDestination(t, dst)
+		})
+	}
+}
+
+func TestAddPolicyLetsFactoryUseTheManager(t *testing.T) {
+	policy, _ := encryptedPolicy(t, encDest, common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA})
+	mgr := encryptionManager(t)
+	if err := mgr.AddPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	setFactory(t, mgr, encDest, callbackFactory{xorFactory{encKeyA}, func() {
+		if _, err := mgr.GetPolicy(encPolicyID); err != nil {
+			t.Error(err)
+		}
+	}})
+	policy.CheckInterval = time.Hour
+	if err := within(t, func() error { return mgr.AddPolicy(policy) }); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := mgr.GetPolicy(encPolicyID)
+	if err != nil || stored.CheckInterval != time.Hour {
+		t.Errorf("GetPolicy = %+v, %v; want the replaced policy", stored, err)
+	}
+}
+
+// A factory that is replaced while AddPolicy checks the old one is checked too,
+// so the policy is not stored with a key that its factory does not know.
+func TestAddPolicyChecksFactoryRegisteredMeanwhile(t *testing.T) {
+	policy, _ := encryptedPolicy(t, encDest, common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA})
+	mgr := encryptionManager(t)
+	if err := mgr.AddPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	setFactory(t, mgr, encDest, callbackFactory{xorFactory{encKeyA}, func() {
+		if err := mgr.SetDestinationEncrypterFactory(encPolicyID, xorFactory{encKeyB}); err != nil {
+			t.Error(err)
+		}
+	}})
+	policy.CheckInterval = time.Hour
+	requireRefused(t, within(t, func() error { return mgr.AddPolicy(policy) }), encDest)
+	stored, err := mgr.GetPolicy(encPolicyID)
+	if err != nil || stored.CheckInterval != time.Minute {
+		t.Errorf("GetPolicy = %+v, %v; want the policy as it was", stored, err)
+	}
+}
+
 // Guard: encryption that is configured but not enabled needs no factory.
 func TestSyncWithoutEnabledEncryptionNeedsNoFactory(t *testing.T) {
 	for _, side := range []string{encBackend, encSource, encDest} {
