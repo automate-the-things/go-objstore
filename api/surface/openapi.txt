@@ -259,7 +259,7 @@
 /objects/{key}.put.request.application/octet-stream.schema schema string:binary
 /objects/{key}.put.request.multipart/form-data media
 /objects/{key}.put.request.multipart/form-data.schema schema object
-/objects/{key}.put.request.multipart/form-data.schema.file property string:binary
+/objects/{key}.put.request.multipart/form-data.schema.file required-property string:binary
 /objects/{key}.put.request.multipart/form-data.schema.metadata property string
 /objects/{key}.put.responses.201 response
 /objects/{key}.put.responses.201.application/json media
