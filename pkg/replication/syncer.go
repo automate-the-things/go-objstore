@@ -61,8 +61,8 @@ type Syncer struct {
 	auditLog auditlog.AuditLogger
 	metrics  *ReplicationMetrics
 
-	// sourcePath is the directory of a local source, or empty when it has none.
-	sourcePath string
+	// openSource opens the directory of a local source. It is nil when the source has none.
+	openSource func() (*os.Root, error)
 }
 
 // NewSyncer creates a new Syncer with proper encryption wrapping based on the policy.
@@ -121,7 +121,10 @@ func NewSyncerWithProvider(
 	}
 
 	// Before a wrapper hides the backend
-	sourcePath := localPath(source, policy)
+	openSource, err := sourceRoot(source, policy)
+	if err != nil {
+		return nil, err
+	}
 
 	// Set backend at-rest encryption if applicable (Layer 1)
 	if policy.Encryption != nil && policy.Encryption.Backend != nil && policy.Encryption.Backend.Enabled {
@@ -164,21 +167,39 @@ func NewSyncerWithProvider(
 		auditLog: auditLog,
 		metrics:  NewReplicationMetrics(),
 
-		sourcePath: sourcePath,
+		openSource: openSource,
 	}, nil
 }
 
-// localPath returns the directory of the local source of the policy, or an empty string
+// rootOpener is a backend that holds its directory open. The directory keeps its place in
+// the store when its path is renamed or the working directory changes.
+type rootOpener interface {
+	OpenRoot() (*os.Root, error)
+}
+
+// sourceRoot returns what opens the directory of the local source of the policy, or nil
 // when the source has none. factory.RegisterStorage can put a store of another type in
-// place of the local backend, and then the settings name the directory.
-func localPath(source common.Storage, policy common.ReplicationPolicy) string {
+// place of the local backend. When that one does not open its directory itself, its path
+// or the settings name it.
+func sourceRoot(source common.Storage, policy common.ReplicationPolicy) (func() (*os.Root, error), error) {
 	if policy.SourceBackend != backendLocal {
-		return ""
+		return nil, nil
 	}
+	if store, ok := source.(rootOpener); ok {
+		return store.OpenRoot, nil
+	}
+	dir := policy.SourceSettings["path"]
 	if store, ok := source.(common.PathAccessor); ok {
-		return store.LocalPath()
+		dir = store.LocalPath()
 	}
-	return policy.SourceSettings["path"]
+	if dir == "" {
+		return nil, nil
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to find the directory of the source: %w", err)
+	}
+	return func() (*os.Root, error) { return os.OpenRoot(dir) }, nil
 }
 
 // atRestEncrypted is a backend that encrypts its objects at rest. factory.RegisterStorage
@@ -456,8 +477,9 @@ func (s *Syncer) Close() error {
 // counts as failed and stays pending, until MarkProcessed is called for its key.
 // v0.9.2-alpha and earlier recorded the key of the caller. When such a key goes through a
 // link to a directory, the links in the store tell the object. When they do not, as when
-// a link leads out of the store or a deleted object is still there, the change counts as
-// failed and stays pending in the same way.
+// a link leads out of the store, a deleted object is still there, or the destination has
+// an object under the recorded name and one under the name that the link leads to, the
+// change counts as failed and stays pending in the same way.
 func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*common.SyncResult, error) {
 	startTime := time.Now()
 	result := &common.SyncResult{
@@ -492,7 +514,7 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 	// Process each change
 	unsettled := map[string][]pendingEvent{}
 	for i, change := range changes {
-		if err := s.validateRecordedKey(change.Key); err != nil {
+		if err := s.validateRecordedKey(ctx, change.Key); err != nil {
 			s.reportFailed(ctx, result, change, "Change has an invalid key", err)
 			continue
 		}
@@ -501,12 +523,22 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			s.reportFailed(ctx, result, change, "The object of a change cannot be told", err)
 			continue
 		}
+		if name != change.Key { // a link can lead to a name that the source refuses
+			if err := s.validateRecordedKey(ctx, name); err != nil {
+				s.reportFailed(ctx, result, change, "Change leads to an invalid key", err)
+				continue
+			}
+		}
 		covered := s.coveredNames(change, name)
 		if len(covered) == 0 {
 			_ = s.settle(ctx, result, change, "outside the source prefix", acknowledge)
 			continue
 		}
-		if err := s.checkLinkedDelete(ctx, change, name, covered, changes[i+1:]); err != nil {
+		err = s.checkLinkedDelete(ctx, change, name, covered, changes[i+1:])
+		if err == nil {
+			covered, err = s.oneCopy(ctx, covered)
+		}
+		if err != nil {
 			unsettled[name] = append(unsettled[name], change)
 			s.reportFailed(ctx, result, change, "The object of a change cannot be told", err)
 			continue
@@ -589,27 +621,28 @@ func (s *Syncer) validateSourcePrefix(ctx context.Context) error {
 	if s.policy.SourceBackend != backendLocal || prefix == "" {
 		return nil
 	}
-	if err := common.ValidateKey(prefix); err != nil {
-		return err
-	}
-	// The store refuses further names, such as the file of its lifecycle policies. It
-	// checks a key as it checks a prefix, and Exists does not walk the store.
-	_, err := s.source.Exists(ctx, prefix)
-	var refused *common.ValidationError
-	if errors.As(err, &refused) {
-		return err
-	}
-	return nil
+	return s.validateRecordedKey(ctx, prefix) // the store checks a prefix as it checks a key
 }
 
 // validateRecordedKey returns an error for a key in the change log that the source cannot
 // have stored. listedName cleans the key of a local source, so without this check
 // /reports/x would name the object reports/x.
-func (s *Syncer) validateRecordedKey(key string) error {
+func (s *Syncer) validateRecordedKey(ctx context.Context, key string) error {
 	if s.policy.SourceBackend != backendLocal {
 		return nil
 	}
-	return common.ValidateKey(key)
+	if err := common.ValidateKey(key); err != nil {
+		return err
+	}
+	// The store refuses further names, such as the file of its lifecycle policies.
+	// Exists checks the key and does not walk the store. Another error of it says
+	// nothing about the key, unless the context ended before the check.
+	_, err := s.source.Exists(ctx, key)
+	var refused *common.ValidationError
+	if errors.As(err, &refused) || err != nil && ctx.Err() != nil {
+		return err
+	}
+	return nil
 }
 
 // errLinkOutside refuses a recorded key whose links lead out of the store.
@@ -621,6 +654,10 @@ var errTooManyLinks = errors.New("too many symbolic links in the key")
 // errLinkedObjectStored is the error for a delete that was recorded through a link while
 // the source has the object that the link leads to now.
 var errLinkedObjectStored = errors.New("the delete goes through a symbolic link, and the source still has the object that the link leads to")
+
+// errTwoCopies is the error for a delete that was recorded through a link while the
+// destination has an object under the recorded name and one under the listed name.
+var errTwoCopies = errors.New("the delete goes through a symbolic link, and the destination has an object under the recorded name and one under the listed name")
 
 // maxLinks is the number of links that listedName follows in one key.
 const maxLinks = 255
@@ -642,10 +679,10 @@ func (s *Syncer) spelledName(key string) string {
 // store keeps its spelling.
 func (s *Syncer) listedName(key string) (string, error) {
 	spelled := s.spelledName(key)
-	if s.sourcePath == "" || !strings.Contains(spelled, "/") {
+	if s.openSource == nil || !strings.Contains(spelled, "/") {
 		return spelled, nil
 	}
-	root, err := os.OpenRoot(s.sourcePath)
+	root, err := s.openSource()
 	if err != nil {
 		return "", fmt.Errorf("failed to look for links in the key: %w", err)
 	}
@@ -735,6 +772,29 @@ func (s *Syncer) checkLinkedDelete(ctx context.Context, change pendingEvent, nam
 		return errLinkedObjectStored
 	}
 	return nil
+}
+
+// oneCopy returns which of the names that a delete covers is at the destination. The
+// delete is about one object, so with an object under each of two names it cannot tell
+// which one to remove, and returns an error.
+func (s *Syncer) oneCopy(ctx context.Context, covered []string) ([]string, error) {
+	if len(covered) < 2 {
+		return covered, nil
+	}
+	var copies []string
+	for _, name := range covered {
+		stored, err := s.dest.Exists(ctx, name)
+		if err != nil && !errors.Is(err, syscall.ENOTDIR) { // a file in place of its directory
+			return nil, fmt.Errorf("failed to look for the copies of a deleted object: %w", err)
+		}
+		if err == nil && stored {
+			copies = append(copies, name)
+		}
+	}
+	if len(copies) > 1 {
+		return nil, errTwoCopies
+	}
+	return copies, nil
 }
 
 // deleteCovered deletes the names at the destination. A name that is not there needs no

@@ -15,6 +15,7 @@ package replication
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,6 +39,12 @@ func oldRecord(operation, key string) string {
 // is one of the destination.
 type linkedStores struct {
 	prefix string
+	// source is the path of the source, or empty for a new directory.
+	source string
+	// settings are further settings of the source.
+	settings map[string]string
+	// moved is called when the source is open.
+	moved  func()
 	links  map[string]string
 	stored []string
 	copied []string
@@ -48,7 +55,10 @@ type linkedStores struct {
 // of the changes that are still pending.
 func (l linkedStores) sync(t *testing.T) (result *common.SyncResult, copied, pending []string) {
 	t.Helper()
-	source, target := t.TempDir(), t.TempDir()
+	source, target := l.source, t.TempDir()
+	if source == "" {
+		source = t.TempDir()
+	}
 	open := func(dir string, keys []string) common.Storage {
 		store := local.New()
 		require.NoError(t, store.Configure(map[string]string{"path": dir}, common.Credentials{}))
@@ -70,16 +80,21 @@ func (l linkedStores) sync(t *testing.T) (result *common.SyncResult, copied, pen
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = changes.Close() })
 
+	settings := map[string]string{"path": source}
+	maps.Copy(settings, l.settings)
 	syncer, err := NewSyncer(common.ReplicationPolicy{
 		ID:                  "p",
 		SourceBackend:       backendLocal,
-		SourceSettings:      map[string]string{"path": source},
+		SourceSettings:      settings,
 		SourcePrefix:        l.prefix,
 		DestinationBackend:  backendLocal,
 		DestinationSettings: map[string]string{"path": target},
 		ReplicationMode:     common.ReplicationModeTransparent,
 	}, nil, nil, nil, &mockLogger{}, &mockAuditLogger{})
 	require.NoError(t, err)
+	if l.moved != nil {
+		l.moved()
+	}
 	result, err = syncer.SyncIncremental(context.Background(), changes)
 	require.NoError(t, err)
 
@@ -214,4 +229,100 @@ func TestOldRecordWithoutLink(t *testing.T) {
 	require.Equal(t, 1, result.Deleted)
 	require.Equal(t, []string{"logs/x"}, copied)
 	require.Empty(t, pending)
+}
+
+// A delete removes one object. When it was recorded through a link and the destination has
+// an object under both names, it stays pending and both objects stay.
+func TestOldDeleteIsAboutOneObject(t *testing.T) {
+	deleted := []string{oldRecord("delete", "reports/x")}
+	for name, test := range map[string]struct {
+		stored, before, log, copied, pending []string
+		failed                               int
+	}{
+		"both names": {
+			before: []string{"reports/x", "archive/x"}, log: deleted,
+			copied: []string{"reports/x", "archive/x"}, pending: []string{"reports/x"}, failed: 1,
+		},
+		"recorded name": {before: []string{"reports/x", "archive/y"}, log: deleted, copied: []string{"archive/y"}},
+		"listed name":   {before: []string{"reports/y", "archive/x"}, log: deleted, copied: []string{"reports/y"}},
+		"no copy":       {before: []string{"reports", "archive/y"}, log: deleted, copied: []string{"reports", "archive/y"}},
+		"both names and a new put, which replaces the delete": {
+			stored: []string{"archive/x"},
+			before: []string{"reports/x", "archive/x"}, log: append(deleted, oldRecord("put", "reports/x")),
+			copied: []string{"reports/x", "archive/x"}, failed: 1,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, copied, pending := linkedStores{
+				links:  map[string]string{"reports": "archive"},
+				stored: append([]string{"archive/z"}, test.stored...),
+				copied: test.before,
+				log:    test.log,
+			}.sync(t)
+			require.Equal(t, test.failed, result.Failed)
+			if test.failed > 0 {
+				require.Equal(t, []string{"reports/x: " + errTwoCopies.Error()}, result.Errors)
+				require.Zero(t, result.Deleted)
+			} else {
+				require.Equal(t, 1, result.Deleted)
+			}
+			require.ElementsMatch(t, test.copied, copied)
+			require.Equal(t, test.pending, pending)
+		})
+	}
+}
+
+// A key that the configured source refuses names no object of it, so its delete stays
+// pending and the destination keeps its object of that name.
+func TestSyncIncrementalKeepsKeyThatSourceRefuses(t *testing.T) {
+	for name, key := range map[string]string{
+		"recorded name": "rules.json",
+		"listed name":   "alias/rules.json",
+	} {
+		t.Run(name, func(t *testing.T) {
+			result, copied, pending := linkedStores{
+				settings: map[string]string{"lifecycleManagerType": "persistent", "lifecyclePolicyFile": "rules.json"},
+				links:    map[string]string{"alias": "."},
+				copied:   []string{"rules.json"},
+				log:      []string{oldRecord("delete", key)},
+			}.sync(t)
+			require.Equal(t, 1, result.Failed)
+			require.Zero(t, result.Deleted)
+			require.Len(t, result.Errors, 1)
+			require.Contains(t, result.Errors[0], "lifecycle policy file")
+			require.Equal(t, []string{"rules.json"}, copied)
+			require.Equal(t, []string{key}, pending)
+		})
+	}
+}
+
+// The links are those of the directory that the source holds open, also when its path
+// leads to another one by now.
+func TestOldRecordAfterSourceMoved(t *testing.T) {
+	for name, move := range map[string]func(t *testing.T, base string){
+		"renamed and replaced": func(t *testing.T, base string) {
+			source := filepath.Join(base, "source")
+			require.NoError(t, os.Rename(source, source+".old"))
+			require.NoError(t, os.MkdirAll(filepath.Join(source, "other"), 0o755))
+			require.NoError(t, os.Symlink("other", filepath.Join(source, "alias")))
+		},
+		"other working directory": func(t *testing.T, _ string) { t.Chdir(t.TempDir()) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			t.Chdir(base)
+			result, copied, pending := linkedStores{
+				source: "source",
+				moved:  func() { move(t, base) },
+				links:  map[string]string{"alias": "reports"},
+				stored: []string{"reports/y"},
+				copied: []string{"reports/x", "other/x"},
+				log:    []string{oldRecord("delete", "alias/x")},
+			}.sync(t)
+			require.Empty(t, result.Errors)
+			require.Equal(t, 1, result.Deleted)
+			require.Equal(t, []string{"other/x"}, copied)
+			require.Empty(t, pending)
+		})
+	}
 }
