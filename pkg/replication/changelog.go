@@ -42,7 +42,13 @@ var errChangeLogDamaged = errors.New("change log is damaged")
 // errChangeEventIncomplete refuses an event that the log could not read back.
 var errChangeEventIncomplete = errors.New("change event has no key or no operation")
 
-// errChangeEventTooLong refuses an event for the same reason.
+// errOperationUnsupported refuses an event that no sync can apply.
+var errOperationUnsupported = errors.New("change event has an operation other than put and delete")
+
+// errLineUnreadable is the error of parseLine for a line that is not a whole event.
+var errLineUnreadable = errors.New("line cannot be read")
+
+// errChangeEventTooLong refuses an event for the same reason as errChangeEventIncomplete.
 var errChangeEventTooLong = errors.New("change event is too long")
 
 // errPolicyIDInvalid refuses a policy whose marks the log could not read back.
@@ -356,14 +362,17 @@ func (cl *JSONLChangeLog) refreshFile() error {
 }
 
 // RecordChange records a new change event to the log and syncs it to disk.
-// An event without a key or an operation is an error, and so is one that takes
-// more than 4 MiB in the log. A log that has reached its maximum size first moves to
+// An event without a key or with an operation other than "put" and "delete" is an
+// error, and so is one that takes more than 4 MiB in the log. A log that has reached its maximum size first moves to
 // a segment, unless SetPolicies has named a policy. The new event is pending, so nothing
 // moves to a backup here but when the event is marked as processed. Safe for
 // concurrent use.
 func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 	if event.Key == "" || event.Operation == "" {
 		return errChangeEventIncomplete
+	}
+	if !supportedOperation(event.Operation) {
+		return errOperationUnsupported
 	}
 
 	cl.mutex.Lock()
@@ -437,7 +446,8 @@ func (cl *JSONLChangeLog) RecordChange(event ChangeEvent) error {
 // can lack its newline. A whole event gets the newline. A fragment would turn
 // into a damaged line that stops the replication, so it moves to the file
 // <log>.partial, where it can still be looked at. So does a last line that is
-// longer than any event.
+// longer than any event. An event with an operation that is not supported is whole, so it
+// stays, and the next sync names its line.
 func (cl *JSONLChangeLog) endLastLine() error {
 	info, err := cl.file.Stat()
 	if err != nil {
@@ -465,7 +475,7 @@ func (cl *JSONLChangeLog) endLastLine() error {
 		if _, err := cl.file.ReadAt(line, start); err != nil {
 			return fmt.Errorf("failed to read the last line: %w", err)
 		}
-		if _, ok := parseLine(line); ok {
+		if _, err := parseLine(line); !errors.Is(err, errLineUnreadable) {
 			if _, err := cl.file.Write([]byte{'\n'}); err != nil {
 				return fmt.Errorf("failed to end the last line: %w", err)
 			}
@@ -677,11 +687,13 @@ func scanFile(file *os.File, path string, use func(event loggedEvent)) (fragment
 			return nil, nil
 		}
 
-		event, ok := parseLine(line)
+		event, err := parseLine(line)
 		switch {
-		case ok:
+		case err == nil:
 			event.line = bytes.TrimSuffix(line, []byte{'\n'})
 			use(event)
+		case errors.Is(err, errOperationUnsupported):
+			return nil, fmt.Errorf("%w: %s: line %d has an operation other than put and delete", errChangeLogDamaged, path, number)
 		case atEnd:
 			return line, nil
 		default:
@@ -716,20 +728,30 @@ func readLine(reader *bufio.Reader, buf []byte) ([]byte, error) {
 // UTF-8, and encoding/json would replace a damaged byte in a key without an
 // error, so a line that is not valid UTF-8 is refused. So is a line without one
 // of the fields that every event has, such as null or {}. Other fields may be
-// missing, and unknown ones, from a later version, are allowed.
-func parseLine(line []byte) (event loggedEvent, ok bool) {
+// missing, and unknown ones, from a later version, are allowed. The error is
+// errOperationUnsupported for a whole event that no sync can apply, and
+// errLineUnreadable for any other line that is refused.
+func parseLine(line []byte) (event loggedEvent, err error) {
 	var written struct {
 		ID        json.RawMessage `json:"id"`
 		Processed json.RawMessage `json:"processed"`
 	}
 	if !utf8.Valid(line) || json.Unmarshal(line, &event.ChangeEvent) != nil || json.Unmarshal(line, &written) != nil {
-		return loggedEvent{}, false
+		return loggedEvent{}, errLineUnreadable
 	}
 	if event.Key == "" || event.Operation == "" || event.Timestamp.IsZero() || written.Processed == nil {
-		return loggedEvent{}, false
+		return loggedEvent{}, errLineUnreadable
+	}
+	if !supportedOperation(event.Operation) {
+		return loggedEvent{}, errOperationUnsupported
 	}
 	event.id = string(written.ID)
-	return event, true
+	return event, nil
+}
+
+// supportedOperation tells whether a sync can apply the operation.
+func supportedOperation(operation string) bool {
+	return operation == operationPut || operation == operationDelete
 }
 
 // processedEvents collects which policies have processed every event of a file.

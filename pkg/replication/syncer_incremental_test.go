@@ -527,15 +527,14 @@ func TestSyncIncremental_UnknownOperation(t *testing.T) {
 		metrics:  NewReplicationMetrics(),
 	}
 
-	// Run incremental sync - should not error but also not process
+	// The sync cannot apply the event, so it counts as failed
 	result, err := syncer.SyncIncremental(context.Background(), changeLog)
 	require.NoError(t, err)
 	assert.NotNil(t, result)
 
-	// Verify nothing was processed
 	assert.Equal(t, 0, result.Synced)
 	assert.Equal(t, 0, result.Deleted)
-	assert.Equal(t, 0, result.Failed)
+	assert.Equal(t, 1, result.Failed)
 
 	// Event should still be unprocessed
 	unprocessed, err := changeLog.GetUnprocessed("test-policy")

@@ -484,7 +484,12 @@ func (s *Syncer) SyncIncremental(ctx context.Context, changeLog ChangeLog) (*com
 			}
 
 		default:
-			s.logger.Warn(ctx, "Unknown operation in change log",
+			// Only a change log of another type hands one out. The change stays
+			// pending, and a later change of the object replaces it.
+			unsettled[name] = append(unsettled[name], change)
+			result.Failed++
+			result.Errors = append(result.Errors, fmt.Sprintf("%s: %v: %q", change.Key, errOperationUnsupported, change.Operation))
+			s.logger.Error(ctx, "Unknown operation in change log",
 				adapters.Field{Key: fieldKey, Value: change.Key},
 				adapters.Field{Key: fieldOperation, Value: change.Operation})
 		}
