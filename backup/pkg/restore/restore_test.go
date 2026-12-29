@@ -572,7 +572,7 @@ func (fx *fixture) wrongSizes(t *testing.T, delta func(i, n int) int) {
 	// The index whose name sorts first is preferred. The pad, an entry for a
 	// chunk no file uses, changes the names until that is the wrong one.
 	for i := range 64 {
-		pad := repo.Entry{Chunk: seal.ID{1, byte(i)}, Pack: good[0].Pack}
+		pad := repo.Entry{Chunk: seal.ID{1, byte(i)}, Pack: good[0].Pack, Length: uint32(seal.Overhead)}
 		var names [2]seal.ID
 		for k, entries := range [][]repo.Entry{wrong, good} {
 			if names[k], err = fx.r.WriteIndex(ctx, append(slices.Clone(entries), pad)); err != nil {
