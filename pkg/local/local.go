@@ -661,11 +661,23 @@ func (l *Local) recordedKey(root *os.Root, key string) (string, error) {
 
 // listedKey returns the name under which a walk of names finds the object of a
 // key. A key that differs from it only in what rootName cleans is returned as it
-// is. A part of the key that is not there keeps its spelling.
+// is. A part of the key that is not there keeps its spelling. A walk follows no
+// link to a directory, so the name has the directory that the link leads to. The
+// last part can be a link itself: a put replaces it, and a delete removes it.
 func listedKey(names fs.FS, key string) (string, error) {
 	spelled := filepath.ToSlash(rootName(key))
 	listed := "."
-	for base := range strings.SplitSeq(spelled, "/") {
+	pending, links := strings.Split(spelled, "/"), 0
+	for len(pending) > 0 {
+		base := pending[0]
+		pending = pending[1:]
+		if base == ".." { // only a link has it, and listed has no links
+			if listed == "." {
+				return "", fmt.Errorf("a link in the path of %q leads out of the store", key)
+			}
+			listed = path.Dir(listed)
+			continue
+		}
 		entry, err := listedEntry(names, listed, base)
 		if errors.Is(err, fs.ErrNotExist) {
 			entry, err = base, nil
@@ -673,12 +685,52 @@ func listedKey(names fs.FS, key string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		listed = path.Join(listed, entry)
+		found := path.Join(listed, entry)
+		if len(pending) > 0 {
+			target, err := linkTarget(names, found)
+			if err != nil {
+				return "", err
+			}
+			if target != "" {
+				if links++; links > maxLinks {
+					return "", fmt.Errorf("too many links in the path of %q", key)
+				}
+				pending = append(strings.Split(target, "/"), pending...)
+				continue
+			}
+		}
+		listed = found
 	}
 	if listed == spelled {
 		return key, nil
 	}
 	return listed, nil
+}
+
+// maxLinks bounds the symbolic links in the path of a key, which can form a loop.
+const maxLinks = 255
+
+// linkTarget returns the cleaned target of a symbolic link, and an empty string for
+// a name that is no link or is not there.
+func linkTarget(names fs.FS, name string) (string, error) {
+	info, err := fs.Lstat(names, name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if info.Mode()&fs.ModeSymlink == 0 {
+		return "", nil
+	}
+	target, err := fs.ReadLink(names, name)
+	if err != nil {
+		return "", err
+	}
+	if filepath.IsAbs(target) || path.IsAbs(filepath.ToSlash(target)) {
+		return "", fmt.Errorf("the link %q leads out of the store", name)
+	}
+	return filepath.ToSlash(target), nil
 }
 
 // listedEntry returns the name that the directory dir lists for its entry base.
