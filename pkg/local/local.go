@@ -478,6 +478,15 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		_, werr := io.Copy(w, dataToWrite)
 		return werr
 	})
+	if recorded != "" {
+		err = l.recordChange(err, ChangeEvent{
+			Key:       recorded,
+			Operation: "put",
+			Timestamp: time.Now(),
+			ETag:      metadata.ETag,
+			Size:      metadata.Size,
+		})
+	}
 	if err != nil {
 		log.Printf("[LOCAL] ✗ Failed to write object '%s': %v", key, err)
 		return err
@@ -496,18 +505,21 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 		log.Printf("        Custom metadata: %d fields", len(metadata.Custom))
 	}
 
-	// Record change in changelog if enabled
-	if l.changeLog != nil {
-		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       recorded,
-			Operation: "put",
-			Timestamp: time.Now(),
-			ETag:      metadata.ETag,
-			Size:      metadata.Size,
-		})
-	}
-
 	return nil
+}
+
+// recordChange records a change that readers already see, and returns the error
+// of the call that made it. That error does not stop the record. A change that
+// cannot be recorded is an error too, because replication would never see it.
+func (l *Local) recordChange(result error, event ChangeEvent) error {
+	if l.changeLog == nil {
+		return result
+	}
+	if err := l.changeLog.RecordChange(event); err != nil {
+		err = fmt.Errorf("the %s of %q is done, but the change log did not record it: %w", event.Operation, event.Key, err)
+		return errors.Join(result, err)
+	}
+	return result
 }
 
 // replaceObject writes the body and the sidecar of an object and puts them in
@@ -515,8 +527,10 @@ func (l *Local) PutWithMetadata(ctx context.Context, key string, data io.Reader,
 // either replaces the stored one, so an error while they are written, metadata
 // that is not valid included, leaves the stored object as it is. It sets the
 // size, the times, the ETag and the at-rest entries of metadata; encrypter is
-// the one that write's data is encrypted with, or nil. It returns the key for the
-// change log.
+// the one that write's data is encrypted with, or nil.
+//
+// It returns the key for the change log when the new object is in place, also
+// together with an error, and otherwise an empty key.
 func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metadata, encrypter common.Encrypter, write func(io.Writer) error) (string, error) {
 	name := rootName(key)
 	digest := sha256.New()
@@ -550,9 +564,9 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 
 	recorded, err := l.publishObject(key, body, sidecar)
 	if err != nil {
-		return "", err
+		return recorded, err
 	}
-	return recorded, syncDir(root, filepath.Dir(name))
+	return recorded, flushObject(root, filepath.Dir(name))
 }
 
 // publishObject renames a staged body and its staged sidecar into place under
@@ -567,8 +581,9 @@ func (l *Local) replaceObject(root *os.Root, key string, metadata *common.Metada
 // readMetadata follows this rule, and settleObject brings an object that was
 // left between two steps to its normal form.
 //
-// It returns the key for the change log. An error after the commit point leaves
-// the new object in place.
+// It returns the key for the change log. An error before the commit point comes
+// with an empty key. An error after it leaves the new object in place and comes
+// with the key, because the change has to be recorded.
 func (l *Local) publishObject(key string, body, sidecar *stagedFile) (string, error) {
 	root, name := body.root, rootName(key)
 	// The staged files keep the directory from being removed.
@@ -582,13 +597,17 @@ func (l *Local) publishObject(key string, body, sidecar *stagedFile) (string, er
 	if err := settleObject(root, key); err != nil {
 		return "", err
 	}
+	recorded, err := l.recordedKey(root, key)
+	if err != nil {
+		return "", err
+	}
 	waitingBody, waitingSidecar := waitingNames(key)
 	err = body.publishAs(waitingBody)
 	if err == nil {
 		err = sidecar.publishAs(waitingSidecar)
 	}
 	if err == nil {
-		err = syncDir(root, filepath.Dir(name))
+		err = flushObject(root, filepath.Dir(name))
 	}
 	if err == nil {
 		err = root.Rename(waitingBody, name)
@@ -601,17 +620,23 @@ func (l *Local) publishObject(key string, body, sidecar *stagedFile) (string, er
 		}
 		return "", err
 	}
-	if err := root.Rename(waitingSidecar, sidecar.name); err != nil {
-		return "", err
+	// The rename can have changed the case of the listed name. When the name can
+	// no longer be looked up, the one from before the commit point stands.
+	if listed, lerr := l.recordedKey(root, key); lerr == nil {
+		recorded = listed
 	}
-	return l.recordedKey(root, key)
+	return recorded, root.Rename(waitingSidecar, sidecar.name)
 }
+
+// flushObject flushes the directory of an object whose files were renamed. Tests
+// replace it.
+var flushObject = syncDir
 
 // recordedKey returns the key under which the change log records a change of an
 // object: the name that List returns for it. That name differs from the key when
 // the disk ignores case and the caller has spelled the object, or one of its
-// directories, in another way. The object is in place, and the caller holds the
-// write side of its lock. Without a change log it returns the key.
+// directories, in another way. An object that is not there yet gets the name that
+// a put gives it. The caller holds the write side of the lock of the object. Without a change log it returns the key.
 func (l *Local) recordedKey(root *os.Root, key string) (string, error) {
 	if l.changeLog == nil {
 		return key, nil
@@ -1078,16 +1103,11 @@ func (l *Local) DeleteWithContext(ctx context.Context, key string) error {
 
 	log.Printf("[LOCAL] ✓ DELETE '%s' ✗ %s (freed %s)", key, path, formatBytes(size))
 
-	// Record change in changelog if enabled
-	if l.changeLog != nil {
-		_ = l.changeLog.RecordChange(ChangeEvent{
-			Key:       recorded,
-			Operation: "delete",
-			Timestamp: time.Now(),
-		})
-	}
-
-	return nil
+	return l.recordChange(nil, ChangeEvent{
+		Key:       recorded,
+		Operation: "delete",
+		Timestamp: time.Now(),
+	})
 }
 
 // removeObject removes the body of an object and then its sidecar, if it has one,
