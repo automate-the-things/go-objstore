@@ -49,9 +49,9 @@ func requireNoTurns(t *testing.T) {
 	require.Empty(t, turns.of)
 }
 
-// Where the disk keeps two names apart that differ only in the letter case, a change log
-// can change one object while it records a change of the other.
-func TestChangeLogChangesOtherSpelling(t *testing.T) {
+// Where the disk keeps two names apart that differ only in the letter case, one object can
+// be changed while a change of the other is recorded.
+func TestOtherSpellingChangesDuringRecord(t *testing.T) {
 	const upper = "reports/A"
 	probe := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(probe, "a"), nil, 0600))
@@ -65,9 +65,11 @@ func TestChangeLogChangesOtherSpelling(t *testing.T) {
 				store.singleProcess, other.singleProcess = single, single
 				require.NoError(t, store.Put(orderedKey, strings.NewReader(oldContent)))
 				changes.interrupt(operation, func() {
-					assert.NoError(t, other.Put(orderedKey, strings.NewReader(newContent)))
-					assert.NoError(t, other.UpdateMetadata(context.Background(), orderedKey, &common.Metadata{}))
-					assert.NoError(t, other.Delete(orderedKey))
+					meanwhile(func() {
+						assert.NoError(t, other.Put(orderedKey, strings.NewReader(newContent)))
+						assert.NoError(t, other.UpdateMetadata(context.Background(), orderedKey, &common.Metadata{}))
+						assert.NoError(t, other.Delete(orderedKey))
+					})
 				})
 				require.NoError(t, requireEnds(t, func() error {
 					if err := store.Put(upper, strings.NewReader(newContent)); err != nil || operation == opPut {
