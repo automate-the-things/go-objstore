@@ -23,11 +23,13 @@ const (
 	checksumLen = 4
 )
 
-// A stated content size gets its memory at once up to believedSize bytes, or up
-// to believedRatio times the frame's length.
+// The first room for a frame's content is at most believedSize bytes, or
+// believedRatio times the frame's length, and never more than firstRoom bytes.
+// The largest chunk of the default sizes fits into firstRoom.
 const (
 	believedSize  = 1 << 20
 	believedRatio = 16
+	firstRoom     = 8 << 20
 )
 
 var (
@@ -196,9 +198,10 @@ func frameLen(payload []byte, h *zstd.Header) (int64, error) {
 // pass the limit.
 //
 // The room for the content starts at the content size that the header states, or
-// at the frame's length when it states none. A stated size far above the frame's
-// length is not believed at first: a false one would claim up to the limit for a
-// few bytes of input. The frame is then decoded without its size, and the room
+// at the frame's length when it states none. A size above firstRoom, or far above
+// the frame's length, is not believed at first: a false one, or a frame damaged at
+// its start, would claim up to the limit before a byte is decoded. A frame that
+// states such a size is then decoded without it, and the room
 // doubles each time the content has filled it, until the stated size fits. So
 // the memory used follows the content that is there. The last pass always
 // decodes the frame as it is, which checks the stated size.
@@ -211,6 +214,7 @@ func (d *decoder) appendFrame(out, frame []byte, h *zstd.Header) ([]byte, error)
 	if h.HasFCS {
 		claim = min(h.FrameContentSize, max(believedSize, believedRatio*claim))
 	}
+	claim = min(claim, firstRoom)
 	room := uint64(cap(out))
 	if room-used < claim {
 		room = min(max(used+claim, 2*room), d.limit)

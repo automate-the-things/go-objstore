@@ -325,6 +325,39 @@ func TestDecompressMemory(t *testing.T) {
 	}
 }
 
+// TestDecompressFirstRoom checks that a frame of 16 MiB that states 255 MiB and is
+// damaged in its first block costs a small part of the size that it states. Its own
+// length, times a ratio that sound frames have, would cover that size.
+func TestDecompressFirstRoom(t *testing.T) {
+	const stated, blocks, blockSize = 255 << 20, 128, 128 << 10
+	dec := testCodec(t).dec
+	payload := binary.LittleEndian.AppendUint32([]byte{0x28, 0xb5, 0x2f, 0xfd, 0xa0}, stated)
+	// The first block is compressed and announces a sequence without its bits.
+	const damaged = 3<<3 | 2<<1
+	payload = append(payload, damaged, 0, 0, 0, 1, 0)
+	for i := range blocks {
+		v := blockSize << 3
+		if i == blocks-1 {
+			v |= 1
+		}
+		payload = append(payload, byte(v), byte(v>>8), byte(v>>16))
+		payload = append(payload, make([]byte, blockSize)...)
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got, err := decodeZstd("open", dec, payload)
+	runtime.ReadMemStats(&after)
+	assertTyped(t, err, ErrMalformed)
+	if got != nil {
+		t.Fatalf("%d bytes returned with the error", len(got))
+	}
+	// The copy of the frame without its size takes the frame's length.
+	most := uint64(len(payload) + firstRoom + 4<<20)
+	if used := after.TotalAlloc - before.TotalAlloc; used > most {
+		t.Fatalf("%d bytes allocated for a payload of %d that states %d, want at most %d", used, len(payload), stated, most)
+	}
+}
+
 // TestDecompressHighRatio opens frames whose content is far longer than they
 // are, and refuses the same frames with another content size.
 func TestDecompressHighRatio(t *testing.T) {
