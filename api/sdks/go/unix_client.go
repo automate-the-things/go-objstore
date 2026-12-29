@@ -198,6 +198,16 @@ func (c *UnixClient) call(ctx context.Context, method string, params any, dest a
 	return c.exchange(ctx, method, params, dest)
 }
 
+// callFields is call for a result that must have the fields of names, which the
+// server sends for every success.
+func (c *UnixClient) callFields(ctx context.Context, method string, params, dest any, names ...string) error {
+	var raw json.RawMessage
+	if err := c.call(ctx, method, params, &raw); err != nil {
+		return err
+	}
+	return decodeFields(raw, dest, method+" answer", names...)
+}
+
 // exchange writes one request to the connection and reads its response. A
 // response without a result is an error, also when dest is nil: nothing in it says
 // that the server did what the request asks for. A null result is an error unless
@@ -311,7 +321,7 @@ func (c *UnixClient) Get(ctx context.Context, key string) (*GetResult, error) {
 		} `json:"metadata"`
 	}
 
-	if err := c.call(ctx, "get", params, &result); err != nil {
+	if err := c.callFields(ctx, "get", params, &result, "data"); err != nil {
 		return nil, err
 	}
 
@@ -359,14 +369,9 @@ func (c *UnixClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 	}
 
 	var result struct {
-		Objects []struct {
-			Key          string `json:"key"`
-			Size         int64  `json:"size"`
-			LastModified string `json:"last_modified"`
-			ETag         string `json:"etag"`
-		} `json:"objects"`
-		NextCursor  string `json:"next_cursor"`
-		IsTruncated *bool  `json:"is_truncated"`
+		Objects     []unixListEntry `json:"objects"`
+		NextCursor  string          `json:"next_cursor"`
+		IsTruncated *bool           `json:"is_truncated"`
 	}
 
 	if err := c.call(ctx, "list", params, &result); err != nil {
@@ -470,7 +475,7 @@ func (c *UnixClient) Health(ctx context.Context) (*HealthStatus, error) {
 		Version string `json:"version"`
 	}
 
-	if err := c.call(ctx, "health", map[string]any{}, &result); err != nil {
+	if err := c.callFields(ctx, "health", map[string]any{}, &result, "status", "version"); err != nil {
 		return nil, err
 	}
 
@@ -535,6 +540,9 @@ func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 		if err := checkPolicyAction(i, result[i].ID, result[i].Action); err != nil {
 			return nil, err
 		}
+		if result[i].AfterDays == nil {
+			return nil, fmt.Errorf("%w: lifecycle policy %q without the field after_days", ErrOperationFailed, result[i].ID)
+		}
 		if prefix != "" && result[i].Prefix != prefix {
 			continue
 		}
@@ -551,7 +559,7 @@ func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		ObjectsProcessed int `json:"objects_processed"`
 	}
 
-	if err := c.call(ctx, "apply_policies", map[string]any{}, &result); err != nil {
+	if err := c.callFields(ctx, "apply_policies", map[string]any{}, &result, "policies_count", "objects_processed"); err != nil {
 		return nil, err
 	}
 
@@ -647,7 +655,7 @@ func (c *UnixClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 		Errors           []string `json:"errors"`
 	}
 
-	if err := c.call(ctx, "trigger_replication", params, &result); err != nil {
+	if err := c.callFields(ctx, "trigger_replication", params, &result, "objects_synced", "objects_failed", "bytes_transferred"); err != nil {
 		return nil, err
 	}
 
@@ -677,7 +685,7 @@ func (c *UnixClient) GetReplicationStatus(ctx context.Context, policyID string) 
 		ObjectsFailed  int    `json:"objects_failed"`
 	}
 
-	if err := c.call(ctx, "get_replication_status", params, &result); err != nil {
+	if err := c.callFields(ctx, "get_replication_status", params, &result, "policy_id", "objects_synced", "objects_failed"); err != nil {
 		return nil, err
 	}
 
@@ -716,22 +724,38 @@ func (c *UnixClient) Close() error {
 	return err
 }
 
+// unixListEntry matches the unix protocol ObjectInfo shape returned by list.
+type unixListEntry struct {
+	Key          string `json:"key"`
+	Size         int64  `json:"size"`
+	LastModified string `json:"last_modified"`
+	ETag         string `json:"etag"`
+}
+
+// UnmarshalJSON decodes a list entry and fails when a field is missing. The server
+// leaves out an empty ETag.
+func (e *unixListEntry) UnmarshalJSON(raw []byte) error {
+	type plain unixListEntry
+	return decodeFields(raw, (*plain)(e), "list entry", "key", "size", "last_modified")
+}
+
 // unixLifecyclePolicy matches the unix protocol PolicyParams shape returned
 // by get_policies.
 type unixLifecyclePolicy struct {
 	ID               string `json:"id"`
 	Prefix           string `json:"prefix"`
 	Action           string `json:"action"`
-	AfterDays        int64  `json:"after_days"`
+	AfterDays        *int64 `json:"after_days"`
 	RetentionSeconds int64  `json:"retention_seconds"`
 }
 
 // toModel converts the unix wire representation into the SDK LifecyclePolicy
-// type, preferring the exact retention_seconds over the rounded after_days.
+// type, preferring the exact retention_seconds over the rounded after_days, which
+// must not be nil.
 func (p *unixLifecyclePolicy) toModel() *LifecyclePolicy {
 	retention := p.RetentionSeconds
 	if retention == 0 {
-		retention = p.AfterDays * 86400
+		retention = *p.AfterDays * 86400
 	}
 	return &LifecyclePolicy{
 		ID:               p.ID,
@@ -750,6 +774,13 @@ type unixReplicationPolicy struct {
 	Destination     map[string]string `json:"destination"`
 	Enabled         bool              `json:"enabled"`
 	ReplicationMode string            `json:"replication_mode"`
+}
+
+// UnmarshalJSON decodes a replication policy and fails when a field is missing. The
+// server sends null for a destination without settings, and no replication mode.
+func (p *unixReplicationPolicy) UnmarshalJSON(raw []byte) error {
+	type plain unixReplicationPolicy
+	return decodeFields(raw, (*plain)(p), "replication policy", "id", "source_prefix", "destination_type", "enabled")
 }
 
 // toModel converts the unix wire representation into the SDK ReplicationPolicy type.

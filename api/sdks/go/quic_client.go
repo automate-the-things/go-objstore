@@ -258,6 +258,9 @@ func (c *QUICClient) List(ctx context.Context, opts *ListOptions) (*ListResult, 
 
 	objects := make([]*ObjectInfo, len(listed))
 	for i, obj := range listed {
+		if err := checkListKey(i, obj.Key); err != nil {
+			return nil, err
+		}
 		info := &ObjectInfo{Key: obj.Key}
 		if obj.Metadata != nil {
 			info.Metadata = &Metadata{
@@ -378,7 +381,7 @@ func (c *QUICClient) Health(ctx context.Context) (*HealthStatus, error) {
 		Status   string `json:"status"`
 		Protocol string `json:"protocol"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeBodyFields(resp.Body, &result, "health answer", "status", "protocol"); err != nil {
 		return nil, err
 	}
 
@@ -503,7 +506,7 @@ func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		ObjectsProcessed int32  `json:"objects_processed"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeBodyFields(resp.Body, &result, "apply policies answer", "policies_count", "objects_processed"); err != nil {
 		return nil, err
 	}
 
@@ -694,7 +697,8 @@ func (c *QUICClient) GetReplicationStatus(ctx context.Context, policyID string) 
 		SyncCount           int64  `json:"sync_count"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := decodeBodyFields(resp.Body, &result, "replication status answer",
+		"policy_id", "total_objects_synced", "average_sync_duration"); err != nil {
 		return nil, err
 	}
 

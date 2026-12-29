@@ -296,6 +296,9 @@ func (c *MCPClient) List(ctx context.Context, opts *ListOptions) (*ListResult, e
 
 	objects := make([]*ObjectInfo, len(result.Keys))
 	for i, k := range result.Keys {
+		if err := checkListKey(i, k); err != nil {
+			return nil, err
+		}
 		objects[i] = &ObjectInfo{Key: k}
 	}
 
