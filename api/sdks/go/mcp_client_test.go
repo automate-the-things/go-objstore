@@ -712,16 +712,18 @@ func TestMCPClient_GetPolicies_Malformed(t *testing.T) {
 	}
 }
 
-func TestMCPClient_GetPolicies_Empty(t *testing.T) {
-	srv := httptest.NewServer(mcpTestHandler(t, "objstore_get_policies", `{"success":true,"policies":[],"count":0}`, ""))
-	defer srv.Close()
+func TestMCPClient_GetPolicies_Complete(t *testing.T) {
+	for name, tc := range completePolicyLists {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(mcpTestHandler(t, "objstore_get_policies", tc.body, ""))
+			defer srv.Close()
 
-	client := newMCPClientForTest(t, srv.URL)
-	defer client.Close()
+			client := newMCPClientForTest(t, srv.URL)
+			defer client.Close()
 
-	policies, err := client.GetPolicies(context.Background(), "")
-	require.NoError(t, err)
-	assert.Empty(t, policies)
+			checkPolicyIDs(t, client, tc.ids)
+		})
+	}
 }
 
 // TestMCPClient_ApplyPolicies exercises the objstore_apply_policies tool call.
