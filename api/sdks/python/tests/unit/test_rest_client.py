@@ -534,6 +534,16 @@ def test_rest_trigger_replication_success() -> None:
 @pytest.mark.parametrize("answer, expected", [
     ({"success": False, "message": "partial"}, False),
     ({"success": True, "message": "done"}, True),
+    ({"success": True, "message": "done", "result": {
+        "policy_id": "r1", "synced": 2, "deleted": 0, "failed": 1, "bytes_total": 8,
+        "duration": "5s", "errors": ["a: refused"]}}, False),
+    ({"success": True, "message": "done", "result": {
+        "policy_id": "r1", "synced": 2, "deleted": 0, "failed": 1, "bytes_total": 8, "duration": "5s"}}, False),
+    ({"success": True, "message": "done", "result": {
+        "policy_id": "r1", "synced": 2, "deleted": 0, "failed": 0, "bytes_total": 8,
+        "duration": "5s", "errors": ["refused"]}}, False),
+    ({"success": True, "message": "done", "result": {
+        "policy_id": "r1", "synced": 2, "deleted": 0, "failed": 0, "bytes_total": 8, "duration": "5s"}}, True),
 ])
 def test_rest_trigger_replication_returns_the_outcome_of_the_server(answer: dict, expected: bool) -> None:
     responses.add(responses.POST, f"{API}/replication/trigger", json=answer, status=200)

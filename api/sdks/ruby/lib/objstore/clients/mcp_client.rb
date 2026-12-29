@@ -392,7 +392,7 @@ module ObjectStore
         call_tool("objstore_trigger_replication", args) do |result|
           sync = result["result"] || {}
           {
-            success: result.fetch("success", true),
+            success: run_succeeded?(result),
             result: sync.transform_keys(&:to_sym),
             message: result["message"]
           }

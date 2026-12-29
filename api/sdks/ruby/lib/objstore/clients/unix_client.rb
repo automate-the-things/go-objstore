@@ -407,11 +407,8 @@ module ObjectStore
         params = policy_id ? { id: policy_id } : {}
 
         rpc_call("trigger_replication", params) do |result|
-          # A server without a success field reports a failed run by
-          # objects_failed and errors.
-          failed = result["objects_failed"].to_i.positive? || Array(result["errors"]).any?
           {
-            success: run_succeeded?(result) && !failed,
+            success: run_succeeded?(result),
             result: {
               objects_synced: result["objects_synced"] || 0,
               objects_failed: result["objects_failed"] || 0,

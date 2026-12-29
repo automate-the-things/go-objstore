@@ -366,7 +366,16 @@ RSpec.describe ObjectStore::Clients::RestClient do
       expect(client.trigger_replication[:success]).to be(true)
     end
 
-    { { success: false } => false, { success: true } => true }.each do |answer, expected|
+    {
+      { success: false } => false,
+      { success: true } => true,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 1, bytes_total: 8, duration: "5s",
+                                 errors: ["a: refused"] } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 1, bytes_total: 8, duration: "5s" } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 0, bytes_total: 8, duration: "5s",
+                                 errors: ["refused"] } } => false,
+      { success: true, result: { policy_id: "r1", synced: 2, deleted: 0, failed: 0, bytes_total: 8, duration: "5s" } } => true
+    }.each do |answer, expected|
       it "rest_trigger_replication returns #{expected} for #{answer}" do
         stub_request(:post, "#{base}/replication/trigger")
           .to_return(status: 200, body: answer.to_json, headers: json)

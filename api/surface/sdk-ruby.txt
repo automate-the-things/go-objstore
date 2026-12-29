@@ -107,6 +107,7 @@ ObjectStore.Client.update_metadata.1 required-parameter key
 ObjectStore.Client.update_metadata.2 required-parameter metadata
 ObjectStore.Clients module
 ObjectStore.Clients.GrpcClient class
+ObjectStore.Clients.GrpcClient include RunOutcome
 ObjectStore.Clients.GrpcClient.add_policy method
 ObjectStore.Clients.GrpcClient.add_policy.1 required-parameter policy
 ObjectStore.Clients.GrpcClient.add_replication_policy method
@@ -193,6 +194,7 @@ ObjectStore.Clients.GrpcClient.update_metadata method
 ObjectStore.Clients.GrpcClient.update_metadata.1 required-parameter key
 ObjectStore.Clients.GrpcClient.update_metadata.2 required-parameter metadata
 ObjectStore.Clients.GrpcClient.use_ssl reader
+ObjectStore.Clients.JsonRpcHelpers include RunOutcome
 ObjectStore.Clients.JsonRpcHelpers module
 ObjectStore.Clients.McpClient class
 ObjectStore.Clients.McpClient include JsonRpcHelpers
@@ -283,6 +285,7 @@ ObjectStore.Clients.McpClient.update_metadata.1 required-parameter key
 ObjectStore.Clients.McpClient.update_metadata.2 required-parameter metadata
 ObjectStore.Clients.McpClient.use_ssl reader
 ObjectStore.Clients.QuicClient class
+ObjectStore.Clients.QuicClient include RunOutcome
 ObjectStore.Clients.QuicClient.add_policy method
 ObjectStore.Clients.QuicClient.add_policy.1 required-parameter policy
 ObjectStore.Clients.QuicClient.add_replication_policy method
@@ -374,6 +377,7 @@ ObjectStore.Clients.QuicClient.update_metadata.1 required-parameter key
 ObjectStore.Clients.QuicClient.update_metadata.2 required-parameter metadata
 ObjectStore.Clients.QuicClient.use_ssl reader
 ObjectStore.Clients.RestClient class
+ObjectStore.Clients.RestClient include RunOutcome
 ObjectStore.Clients.RestClient.add_policy method
 ObjectStore.Clients.RestClient.add_policy.1 required-parameter policy
 ObjectStore.Clients.RestClient.add_replication_policy method
@@ -462,6 +466,7 @@ ObjectStore.Clients.RestClient.update_metadata method
 ObjectStore.Clients.RestClient.update_metadata.1 required-parameter key
 ObjectStore.Clients.RestClient.update_metadata.2 required-parameter metadata
 ObjectStore.Clients.RestClient.use_ssl reader
+ObjectStore.Clients.RunOutcome module
 ObjectStore.Clients.UnixClient class
 ObjectStore.Clients.UnixClient include JsonRpcHelpers
 ObjectStore.Clients.UnixClient.add_policy method

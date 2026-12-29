@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "run_outcome"
+
 module ObjectStore
   module Clients
     # Shared helpers for the JSON-RPC 2.0 based protocol clients (MCP, Unix).
@@ -13,6 +15,8 @@ module ObjectStore
     #
     # @api private
     module JsonRpcHelpers
+      include RunOutcome
+
       private
 
       def next_id
@@ -56,13 +60,6 @@ module ObjectStore
         else
           raise ObjectStore::ServerError, message
         end
-      end
-
-      # Report whether a policy run succeeded. The success field decides, and a
-      # run with failed actions is a failure. An older server leaves the fields
-      # out, and its answer counts as a success.
-      def run_succeeded?(answer)
-        answer["success"] != false && !answer["failed_actions"].to_i.positive?
       end
 
       # Extract the policy array from a get_policies/get_replication_policies

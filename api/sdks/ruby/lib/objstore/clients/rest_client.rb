@@ -1,6 +1,7 @@
 require "faraday"
 require "faraday/multipart"
 require "json"
+require_relative "run_outcome"
 
 module ObjectStore
   module Clients
@@ -9,6 +10,8 @@ module ObjectStore
     #
     # @api private
     class RestClient
+      include RunOutcome
+
       attr_reader :host, :port, :use_ssl, :timeout
 
       # Initialize a new REST client
@@ -458,13 +461,6 @@ module ObjectStore
         parsed.is_a?(Hash) ? parsed : {}
       rescue JSON::ParserError
         {}
-      end
-
-      # Report whether a policy run succeeded. The success field decides, and a
-      # run with failed actions is a failure. An older server leaves the fields
-      # out, and its answer counts as a success.
-      def run_succeeded?(answer)
-        answer["success"] != false && !answer["failed_actions"].to_i.positive?
       end
 
       def handle_response(response)
