@@ -20,6 +20,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
@@ -468,6 +469,7 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 
 	// Apply each policy. An object that an earlier policy removed is no failure.
 	failed := 0
+	configured := sync.OnceValues(ctx.newPolicyArchiver)
 	for _, policy := range policies {
 		for _, obj := range result.Objects {
 			// Check if object matches policy prefix
@@ -496,12 +498,19 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 					failed++
 				}
 			case "archive":
-				if policy.Destination != nil {
-					err := ctx.Storage.Archive(obj.Key, lifecycle.Destination(policy.Destination))
-					if lifecycle.Failed(err) {
-						fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
-						failed++
-					}
+				// A stored policy does not hold its destination, so the one of
+				// the configuration is used, as when the policy was added.
+				var err error
+				destination := policy.Destination
+				if destination == nil {
+					destination, err = configured()
+				}
+				if err == nil {
+					err = ctx.Storage.Archive(obj.Key, lifecycle.Destination(destination))
+				}
+				if lifecycle.Failed(err) {
+					fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
+					failed++
 				}
 			}
 		}
