@@ -1,6 +1,7 @@
 /archive.post no-security
 /archive.post operation
 /archive.post operation-id archiveObject
+/archive.post tag archive
 /archive.post.request required-body
 /archive.post.request.application/json media
 /archive.post.request.application/json.schema ref ArchiveRequest
@@ -37,6 +38,7 @@
 /exists/{key}.head no-security
 /exists/{key}.head operation
 /exists/{key}.head operation-id existsObject
+/exists/{key}.head tag objects
 /exists/{key}.head.path:key required-parameter string
 /exists/{key}.head.responses.200 response
 /exists/{key}.head.responses.404 response
@@ -52,6 +54,7 @@
 /health.get no-security
 /health.get operation
 /health.get operation-id healthCheck
+/health.get tag health
 /health.get.responses.200 response
 /health.get.responses.200.application/json media
 /health.get.responses.200.application/json.schema ref HealthResponse
@@ -62,6 +65,7 @@
 /metadata/{key}.get no-security
 /metadata/{key}.get operation
 /metadata/{key}.get operation-id getObjectMetadata
+/metadata/{key}.get tag metadata
 /metadata/{key}.get.path:key required-parameter string
 /metadata/{key}.get.responses.200 response
 /metadata/{key}.get.responses.200.application/json media
@@ -88,6 +92,7 @@
 /metadata/{key}.put no-security
 /metadata/{key}.put operation
 /metadata/{key}.put operation-id updateObjectMetadata
+/metadata/{key}.put tag metadata
 /metadata/{key}.put.path:key required-parameter string
 /metadata/{key}.put.request required-body
 /metadata/{key}.put.request.application/json media
@@ -137,6 +142,7 @@
 /metrics.get no-security
 /metrics.get operation
 /metrics.get operation-id metrics
+/metrics.get tag health
 /metrics.get.responses.200 response
 /metrics.get.responses.200.text/plain media
 /metrics.get.responses.200.text/plain.schema schema string
@@ -145,6 +151,7 @@
 /objects.get no-security
 /objects.get operation
 /objects.get operation-id listObjects
+/objects.get tag objects
 /objects.get.query:delimiter parameter string
 /objects.get.query:limit default 100
 /objects.get.query:limit parameter integer minimum=0
@@ -185,6 +192,7 @@
 /objects/{key}.delete no-security
 /objects/{key}.delete operation
 /objects/{key}.delete operation-id deleteObject
+/objects/{key}.delete tag objects
 /objects/{key}.delete.path:key required-parameter string
 /objects/{key}.delete.responses.204 response
 /objects/{key}.delete.responses.404 response
@@ -208,6 +216,7 @@
 /objects/{key}.get no-security
 /objects/{key}.get operation
 /objects/{key}.get operation-id getObject
+/objects/{key}.get tag objects
 /objects/{key}.get.path:key required-parameter string
 /objects/{key}.get.responses.200 response
 /objects/{key}.get.responses.200.application/octet-stream media
@@ -239,6 +248,7 @@
 /objects/{key}.head no-security
 /objects/{key}.head operation
 /objects/{key}.head operation-id headObject
+/objects/{key}.head tag objects
 /objects/{key}.head.path:key required-parameter string
 /objects/{key}.head.responses.200 response
 /objects/{key}.head.responses.200.header:Content-Encoding header string
@@ -251,6 +261,7 @@
 /objects/{key}.put no-security
 /objects/{key}.put operation
 /objects/{key}.put operation-id putObject
+/objects/{key}.put tag objects
 /objects/{key}.put.header:Content-Encoding parameter string
 /objects/{key}.put.header:X-Object-Metadata parameter string
 /objects/{key}.put.path:key required-parameter string
@@ -299,6 +310,7 @@
 /policies.get no-security
 /policies.get operation
 /policies.get operation-id getPolicies
+/policies.get tag lifecycle
 /policies.get.query:prefix parameter string
 /policies.get.responses.200 response
 /policies.get.responses.200.application/json media
@@ -324,6 +336,7 @@
 /policies.post no-security
 /policies.post operation
 /policies.post operation-id addPolicy
+/policies.post tag lifecycle
 /policies.post.request required-body
 /policies.post.request.application/json media
 /policies.post.request.application/json.schema ref PolicyRequest
@@ -374,6 +387,7 @@
 /policies/apply.post no-security
 /policies/apply.post operation
 /policies/apply.post operation-id applyPolicies
+/policies/apply.post tag lifecycle
 /policies/apply.post.responses.200 response
 /policies/apply.post.responses.200.application/json media
 /policies/apply.post.responses.200.application/json.schema ref ApplyPoliciesResponse
@@ -395,6 +409,7 @@
 /policies/{id}.delete no-security
 /policies/{id}.delete operation
 /policies/{id}.delete operation-id removePolicy
+/policies/{id}.delete tag lifecycle
 /policies/{id}.delete.path:id required-parameter string
 /policies/{id}.delete.responses.200 response
 /policies/{id}.delete.responses.200.application/json media
@@ -424,6 +439,7 @@
 /replication/policies.get no-security
 /replication/policies.get operation
 /replication/policies.get operation-id getReplicationPolicies
+/replication/policies.get tag replication
 /replication/policies.get.responses.200 response
 /replication/policies.get.responses.200.application/json media
 /replication/policies.get.responses.200.application/json.schema ref ReplicationPolicyListResponse
@@ -481,6 +497,7 @@
 /replication/policies.post no-security
 /replication/policies.post operation
 /replication/policies.post operation-id addReplicationPolicy
+/replication/policies.post tag replication
 /replication/policies.post.request required-body
 /replication/policies.post.request.application/json media
 /replication/policies.post.request.application/json.schema ref ReplicationPolicyRequest
@@ -554,6 +571,7 @@
 /replication/policies/{id}.delete no-security
 /replication/policies/{id}.delete operation
 /replication/policies/{id}.delete operation-id removeReplicationPolicy
+/replication/policies/{id}.delete tag replication
 /replication/policies/{id}.delete.path:id required-parameter string
 /replication/policies/{id}.delete.responses.200 response
 /replication/policies/{id}.delete.responses.200.application/json media
@@ -583,6 +601,7 @@
 /replication/policies/{id}.get no-security
 /replication/policies/{id}.get operation
 /replication/policies/{id}.get operation-id getReplicationPolicy
+/replication/policies/{id}.get tag replication
 /replication/policies/{id}.get.path:id required-parameter string
 /replication/policies/{id}.get.responses.200 response
 /replication/policies/{id}.get.responses.200.application/json media
@@ -644,6 +663,7 @@
 /replication/status/{id}.get no-security
 /replication/status/{id}.get operation
 /replication/status/{id}.get operation-id getReplicationStatus
+/replication/status/{id}.get tag replication
 /replication/status/{id}.get.path:id required-parameter string
 /replication/status/{id}.get.responses.200 response
 /replication/status/{id}.get.responses.200.application/json media
@@ -691,6 +711,7 @@
 /replication/trigger.post no-security
 /replication/trigger.post operation
 /replication/trigger.post operation-id triggerReplication
+/replication/trigger.post tag replication
 /replication/trigger.post.query:policy_id parameter string
 /replication/trigger.post.request body
 /replication/trigger.post.request.application/json media

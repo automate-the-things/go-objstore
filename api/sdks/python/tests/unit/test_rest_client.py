@@ -384,6 +384,26 @@ def test_rest_apply_policies_success() -> None:
     assert result.policies_count == 3
 
 
+# Answers of a server to a policy run, with the outcome a client returns.
+APPLY_OUTCOMES = [
+    ({"success": False, "policies_count": 1, "objects_processed": 2, "failed_actions": 3}, False),
+    ({"success": False, "policies_count": 1, "objects_processed": 2}, False),
+    ({"policies_count": 1, "objects_processed": 2, "failed_actions": 3}, False),
+    ({"success": True, "policies_count": 1, "objects_processed": 2, "failed_actions": 0}, True),
+    ({"policies_count": 1, "objects_processed": 2}, True),
+]
+
+
+@responses.activate
+@pytest.mark.parametrize("answer, expected", APPLY_OUTCOMES)
+def test_rest_apply_policies_returns_the_outcome_of_the_server(answer: dict, expected: bool) -> None:
+    responses.add(responses.POST, f"{API}/policies/apply", json=answer, status=200)
+    result = _client().apply_policies()
+    assert result.success is expected
+    assert result.policies_count == 1
+    assert result.objects_processed == 2
+
+
 @responses.activate
 def test_rest_apply_policies_error() -> None:
     responses.add(responses.POST, f"{API}/policies/apply", json={"message": "boom"}, status=500)
@@ -508,6 +528,18 @@ def test_rest_trigger_replication_success() -> None:
     result = _client().trigger_replication(_opts())
     assert result.success is True
     assert result.result.synced == 100
+
+
+@responses.activate
+@pytest.mark.parametrize("answer, expected", [
+    ({"success": False, "message": "partial"}, False),
+    ({"success": True, "message": "done"}, True),
+])
+def test_rest_trigger_replication_returns_the_outcome_of_the_server(answer: dict, expected: bool) -> None:
+    responses.add(responses.POST, f"{API}/replication/trigger", json=answer, status=200)
+    result = _client().trigger_replication(_opts())
+    assert result.success is expected
+    assert result.message == answer["message"]
 
 
 @responses.activate

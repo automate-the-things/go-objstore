@@ -14,9 +14,14 @@
 package client
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
+	"time"
+
+	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
 var (
@@ -38,14 +43,77 @@ var (
 	ErrServerError = errors.New("server returned error")
 )
 
-// failedActions returns an error when the message of an applied set of lifecycle
-// policies reports actions that failed. The REST and QUIC servers send no other
-// sign of them.
-func failedActions(message string) error {
-	if strings.Contains(strings.ToLower(message), "applied with errors") {
-		return fmt.Errorf("%w: %s", ErrServerError, message)
+// policiesAnswer is the answer of the REST and QUIC servers to a run of the
+// lifecycle policies. An older server leaves Success and FailedActions out.
+type policiesAnswer struct {
+	Message          string `json:"message"`
+	PoliciesCount    int    `json:"policies_count"`
+	ObjectsProcessed int    `json:"objects_processed"`
+	Success          *bool  `json:"success"`
+	FailedActions    *int   `json:"failed_actions"`
+}
+
+// readPoliciesAnswer returns the counts of the answer in body, and an error when
+// the answer reports actions that failed.
+func readPoliciesAnswer(body io.Reader) (policiesCount, objectsProcessed int, err error) {
+	var answer policiesAnswer
+	if err := json.NewDecoder(body).Decode(&answer); err != nil {
+		return 0, 0, err
 	}
-	return nil
+	return answer.PoliciesCount, answer.ObjectsProcessed, answer.failure()
+}
+
+// failure returns an error when actions failed. The message decides only for a
+// server that sends no other sign of them.
+func (a *policiesAnswer) failure() error {
+	message := a.Message
+	failed := a.Success != nil && !*a.Success
+	if a.FailedActions != nil && *a.FailedActions > 0 {
+		failed = true
+		if count := fmt.Sprintf("failed actions: %d", *a.FailedActions); !strings.Contains(message, count) {
+			message += " (" + count + ")"
+		}
+	}
+	if a.Success == nil && a.FailedActions == nil {
+		failed = strings.Contains(strings.ToLower(message), "applied with errors")
+	}
+	if !failed {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrServerError, message)
+}
+
+// readSyncAnswer returns the sync result of the answer in body. The REST and QUIC
+// servers send it in a field of its own, with the duration as text. An answer
+// without that field is the result itself.
+func readSyncAnswer(body io.Reader) (*common.SyncResult, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		Result *struct {
+			common.SyncResult
+			Duration string `json:"duration"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(data, &answer); err != nil {
+		return nil, err
+	}
+	if answer.Result == nil {
+		var result common.SyncResult
+		if err := json.Unmarshal(data, &result); err != nil {
+			return nil, err
+		}
+		return &result, nil
+	}
+	result := answer.Result.SyncResult
+	if answer.Result.Duration != "" {
+		if result.Duration, err = time.ParseDuration(answer.Result.Duration); err != nil {
+			return nil, err
+		}
+	}
+	return &result, nil
 }
 
 // NewClient creates a new client based on the protocol specified in the config

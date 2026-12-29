@@ -49,6 +49,12 @@ paths:
             application/json:
               schema: {type: object, required: [c], properties: {c: {type: string}, d: {type: string}}}
 `
+	const tagged = `
+paths:
+  /a:
+    get: {}
+    put: {tags: [a, b]}
+`
 	const defaults = `
 paths:
   /a:
@@ -175,6 +181,11 @@ components:
 		{"removed response property", "", "        version:\n          type: string\n", "        build:\n          type: string\n", true},
 		{"integer to string", "", "        size:\n          type: integer\n", "        size:\n          type: string\n", true},
 		{"renamed operation ID", "", "operationId: listObjects\n", "operationId: findObjects\n", true},
+		{"operation in another tag", "", "    get:\n      tags:\n        - objects\n", "    get:\n      tags:\n        - listing\n", true},
+		{"operation without its tag", tagged, "tags: [a, b]", "tags: [b]", true},
+		{"operation with no tag left", tagged, "tags: [a, b]", "tags: []", true},
+		{"operation in one more tag", tagged, "tags: [a, b]", "tags: [a, b, c]", false},
+		{"first tag of an operation", tagged, "get: {}", "get: {tags: [a]}", true},
 		{"added optional parameter", operations, "parameters: [", "parameters: [{name: r, in: query}, ", false},
 		{"added required parameter", operations, "parameters: [", "parameters: [{name: r, in: query, required: true}, ", true},
 		{"parameter of the path narrowed for an operation", shared, "parameters: [", "parameters: [{name: q, in: query, schema: {type: integer}}, ", true},
@@ -321,9 +332,11 @@ paths:
 	}
 	want := []string{
 		"/a.get no-security",
+		"/a.get no-tag",
 		"/a.get operation",
 		"/a.get.query:q parameter integer",
 		"/a.put no-security",
+		"/a.put no-tag",
 		"/a.put operation",
 		`/a.put.query:q default "x"`,
 		"/a.put.query:q required-parameter string",
@@ -397,6 +410,7 @@ paths:
 	}
 	want := []string{
 		"/a.get no-security",
+		"/a.get no-tag",
 		"/a.get operation",
 		"/a.get.query:a%20b parameter any",
 		"/a.get.query:a%252Eb parameter any",
