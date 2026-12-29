@@ -722,7 +722,7 @@ func TestSyncIncrementalSourcePrefixAsListed(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, test.covered, len(listed.Objects) == 1, "the full sync")
 			}
-			sync.to.data[sync.listedName(test.key)] = []byte("content")
+			sync.to.data[sync.spelledName(test.key)] = []byte("content")
 			cl, _ := openLogWith(t, "", 1<<20)
 			require.NoError(t, cl.RecordChange(ChangeEvent{Key: test.key, Operation: "delete"}))
 
