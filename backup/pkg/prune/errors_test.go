@@ -176,81 +176,12 @@ func TestExistsFailsAfterRead(t *testing.T) {
 	fx.restored(t, id, a)
 }
 
-// TestRemoveGonePack removes an expired pack that the listing still shows and the
-// store does not hold, from a backend that answers the delete with an error of its
-// own. The run succeeds only when a read does not find the pack.
-func TestRemoveGonePack(t *testing.T) {
-	t.Parallel()
-	for name, tc := range map[string]struct {
-		// orphan is set when no index names the pack, so no check asks for it.
-		orphan bool
-		// held is set when the store still holds the pack.
-		held bool
-		// silent is set when the read after the failed delete gets no answer.
-		silent bool
-		fails  bool
-	}{
-		"gone":             {},
-		"gone, no index":   {orphan: true},
-		"held":             {held: true, fails: true},
-		"no answer":        {silent: true, fails: true},
-		"no answer orphan": {orphan: true, silent: true, fails: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			c := map[string][]byte{"c": fileC}
-			fx := newFixture(t)
-			id := fx.backup(t, t0, c)
-			index, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
-			if tc.orphan {
-				fx.mem.Delete(fx.r.Layout().Name(repo.KindIndex, index))
-			}
-			fx.run(t, Policy{Last: 1}, mark)
-			if !tc.held {
-				fx.loseListed(t, map[seal.ID]bool{packs[0]: true})
-			}
-			packName := fx.r.Layout().Name(repo.KindPack, packs[0])
-			refused := false
-			fx.st.fail = func(op, name string) error {
-				if name != packName {
-					return nil
-				}
-				if op == "remove" {
-					refused = true
-					return errDown
-				}
-				if op == "get" && refused && tc.silent {
-					return errors.New("no answer")
-				}
-				return nil
-			}
-
-			rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return sweep }})
-			if tc.fails {
-				if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "remove pack" || e.Object != packName {
-					t.Fatalf("error %v, want the delete of %s", e, packName)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("Run: %v", err)
-			}
-			if !refused || len(rep.Removed) != 1 || rep.Removed[0] != packs[0] {
-				t.Fatalf("delete asked %t, removed %v; want %s", refused, rep.Removed, packs[0])
-			}
-			fx.st.stale, fx.st.fail = nil, nil
-			fx.restored(t, id, c)
-			fx.verify(t, false)
-		})
-	}
-}
-
-// TestRemoveUnclear has the delete of the first object of a kind fail while the
-// existence check denies that object. When the store still returns the object, the run
-// stops at that delete and removes nothing after it. When the object is gone, the run
-// goes on.
-func TestRemoveUnclear(t *testing.T) {
+// TestRemoveFailed has the delete of the first object of a kind fail. A server can
+// answer a failed read with not found, as an older REST server does when its backend
+// is down, so every later read and existence check of the object says that it is
+// gone. The run stops at that delete with its error and removes nothing after it,
+// whether the store still holds the object or not. The next run completes the work.
+func TestRemoveFailed(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []repo.Kind{repo.KindSnapshot, repo.KindIndex, repo.KindPack, repo.KindMark} {
 		for state, held := range map[string]bool{"held": true, "gone": false} {
@@ -259,19 +190,17 @@ func TestRemoveUnclear(t *testing.T) {
 				fx := newFixture(t)
 				_, s2, s3 := fx.three(t)
 				refused, after := "", 0
-				fx.st.deny = make(map[string]bool)
 				fx.st.fail = func(op, name string) error {
 					switch {
-					case op != "remove":
-						return nil
-					case refused != "":
+					case refused != "" && op == "remove":
 						after++
 						return nil
-					case !strings.HasPrefix(name, fx.r.Layout().Dir(kind)):
+					case refused != "" && name == refused:
+						return store.ErrNotFound
+					case op != "remove" || !strings.HasPrefix(name, fx.r.Layout().Dir(kind)):
 						return nil
 					}
 					refused = name
-					fx.st.deny[name] = true
 					if !held {
 						fx.mem.Delete(name)
 					}
@@ -280,31 +209,54 @@ func TestRemoveUnclear(t *testing.T) {
 
 				// The first run removes a snapshot and indexes, the second one the
 				// pack and the mark of the first.
-				var err error
-				for _, at := range []time.Time{mark, sweep} {
-					if _, err = fx.pr.Run(t.Context(), Policy{Last: 2}, Options{Now: func() time.Time { return at }}); err != nil {
+				var (
+					err error
+					now time.Time
+				)
+				for _, now = range []time.Time{mark, sweep} {
+					if _, err = fx.pr.Run(t.Context(), Policy{Last: 2}, Options{Now: func() time.Time { return now }}); err != nil {
 						break
 					}
 				}
 				if refused == "" {
 					t.Fatalf("no %s to remove", kindName(kind))
 				}
-				if held {
-					if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "remove "+kindName(kind) || e.Object != refused {
-						t.Fatalf("error %v, want the delete of %s", e, refused)
-					}
-					if after != 0 {
-						t.Fatalf("%d removals after the delete of %s failed", after, refused)
-					}
-				} else if err != nil {
-					t.Fatalf("Run: %v", err)
+				if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "remove "+kindName(kind) || e.Object != refused {
+					t.Fatalf("error %v, want the delete of %s", e, refused)
 				}
-				fx.st.fail, fx.st.deny = nil, nil
+				if after != 0 {
+					t.Fatalf("%d removals after the delete of %s failed", after, refused)
+				}
+
+				fx.st.fail = nil
+				fx.run(t, Policy{Last: 2}, now)
+				if _, err := fx.mem.Get(t.Context(), refused); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("read of %s after the next run: %v, want it gone", refused, err)
+				}
 				fx.restored(t, s2, map[string][]byte{"b": fileB})
 				fx.restored(t, s3, map[string][]byte{"b": fileB, "c": fileC})
 			})
 		}
 	}
+}
+
+// TestRemoveGonePack removes an expired pack that the listing still shows and the
+// store does not hold. The store answers the delete with ErrNotFound, and the run
+// goes on.
+func TestRemoveGonePack(t *testing.T) {
+	t.Parallel()
+	c := map[string][]byte{"c": fileC}
+	fx := newFixture(t)
+	id := fx.backup(t, t0, c)
+	_, packs := fx.stopped(t, "h1", map[string][]byte{"a": content(5, 2<<10)})
+	fx.run(t, Policy{Last: 1}, mark)
+	fx.loseListed(t, map[seal.ID]bool{packs[0]: true})
+	if rep := fx.run(t, Policy{Last: 1}, sweep); len(rep.Removed) != 1 || rep.Removed[0] != packs[0] {
+		t.Fatalf("removed %v; want %s", rep.Removed, packs[0])
+	}
+	fx.st.stale = nil
+	fx.restored(t, id, c)
+	fx.verify(t, false)
 }
 
 func TestCorruptRepository(t *testing.T) {
