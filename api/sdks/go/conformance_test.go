@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -47,6 +49,8 @@ var (
 	errNoReleaseTag  = errors.New("the revision is not a release tag and does not have exactly one")
 	errNotAVersion   = errors.New("not a semantic version")
 	errUpgradeRecord = errors.New("the file does not hold the tag and the commit of the release")
+	errNotADirectory = errors.New("not a directory of the checkout")
+	errNotAFile      = errors.New("not a regular file")
 	errUpgradeData   = errors.New("differs from what the release wrote")
 )
 
@@ -1025,9 +1029,30 @@ func TestConformanceUpgradeStore(t *testing.T) {
 		})
 	}
 
+	for _, linked := range []string{"api", "api/surface", upgradeDir} {
+		t.Run("link at "+linked, func(t *testing.T) {
+			root, outside := t.TempDir(), t.TempDir()
+			below := strings.TrimPrefix(strings.TrimPrefix(upgradeDir, linked), "/")
+			if err := errors.Join(
+				os.MkdirAll(filepath.Join(outside, below), 0o750),
+				os.MkdirAll(filepath.Dir(filepath.Join(root, linked)), 0o750),
+				os.Symlink(outside, filepath.Join(root, linked)),
+			); err != nil {
+				t.Fatal(err)
+			}
+			before := slices.Concat(tree(t, root), tree(t, outside))
+			if err := storeUpgradeData(root, release, source); !errors.Is(err, errNotADirectory) {
+				t.Errorf("error %v, want %v", err, errNotADirectory)
+			}
+			if after := slices.Concat(tree(t, root), tree(t, outside)); !slices.Equal(after, before) {
+				t.Errorf("the trees are %q, want %q", after, before)
+			}
+		})
+	}
+
 	t.Run("retry", func(t *testing.T) {
 		root := t.TempDir()
-		// CopyFS copies the first file and then fails at the socket.
+		// The copy writes the first file and then fails at the socket.
 		broken := t.TempDir()
 		if err := write(filepath.Join(broken, "a")); err != nil {
 			t.Fatal(err)
@@ -1112,6 +1137,13 @@ func writeUpgradeData(t *testing.T, root, rev string) error {
 		return err
 	}
 	// storeUpgradeData refuses these too, but only after the build.
+	parent, err := openUpgradeDir(root)
+	if err != nil {
+		return err
+	}
+	if err := parent.Close(); err != nil {
+		return err
+	}
 	dest := filepath.Join(root, upgradeDir, release.dir())
 	for _, path := range []string{dest, dest + ".commit"} {
 		if _, err := os.Lstat(path); err == nil {
@@ -1159,37 +1191,114 @@ func writeUpgradeData(t *testing.T, root, rev string) error {
 	return nil
 }
 
-// storeUpgradeData copies storageDir to the data directory of a release and
-// writes the .commit file beside it. It replaces nothing and follows no link at
-// either path. After an error neither is there, unless it was there before, so
-// the next attempt can write them.
-func storeUpgradeData(root string, release upgradeRelease, storageDir string) (err error) {
-	parent := filepath.Join(root, upgradeDir)
-	if err := os.MkdirAll(parent, 0o750); err != nil {
-		return err
+// openUpgradeDir opens upgradeDir in the checkout at root and creates what is
+// missing of it. It refuses a link at any part of that path, because git records
+// nothing behind a link. The result stays on that directory when the path
+// changes later.
+func openUpgradeDir(root string) (*os.Root, error) {
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
 	}
-	staged, err := os.MkdirTemp(parent, ".staged-")
+	for name := range strings.SplitSeq(upgradeDir, "/") {
+		next, err := openPlainDir(dir, name)
+		err = errors.Join(err, dir.Close())
+		if err != nil {
+			if next != nil {
+				err = errors.Join(err, next.Close())
+			}
+			return nil, fmt.Errorf("%s in %s: %w", name, dir.Name(), err)
+		}
+		dir = next
+	}
+	return dir, nil
+}
+
+// openPlainDir opens the directory name in dir, or creates it. A link is refused.
+func openPlainDir(dir *os.Root, name string) (*os.Root, error) {
+	if err := dir.Mkdir(name, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	found, err := dir.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !found.IsDir() {
+		return nil, errNotADirectory
+	}
+	next, err := dir.OpenRoot(name)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := next.Stat(".")
+	if err == nil && !os.SameFile(found, opened) { // replaced by a link since
+		err = errNotADirectory
+	}
+	if err != nil {
+		return nil, errors.Join(err, next.Close())
+	}
+	return next, nil
+}
+
+// copyUpgradeData copies the files under source to the new directory name in dir.
+func copyUpgradeData(dir *os.Root, name, source string) error {
+	return fs.WalkDir(os.DirFS(source), ".", func(file string, e fs.DirEntry, err error) error {
+		dest := path.Join(name, file)
+		switch {
+		case err != nil:
+			return err
+		case e.IsDir():
+			return dir.Mkdir(dest, 0o750)
+		case !e.Type().IsRegular():
+			return fmt.Errorf("%s: %w", file, errNotAFile)
+		}
+		data, err := os.ReadFile(filepath.Join(source, file))
+		if err != nil {
+			return err
+		}
+		return dir.WriteFile(dest, data, 0o600)
+	})
+}
+
+// storeUpgradeData copies storageDir to the data directory of a release and
+// writes the .commit file beside it. It replaces nothing and follows no link, at
+// either path or above them in the checkout. After an error neither is there,
+// unless it was there before, so the next attempt can write them.
+func storeUpgradeData(root string, release upgradeRelease, storageDir string) (err error) {
+	parent, err := openUpgradeDir(root)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(staged)) }()
-	data := filepath.Join(staged, "data")
-	if err := os.CopyFS(data, os.DirFS(storageDir)); err != nil {
+	defer func() { err = errors.Join(err, parent.Close()) }()
+	staged := ".staged-" + rand.Text()
+	defer func() { err = errors.Join(err, parent.RemoveAll(staged)) }()
+	if err := copyUpgradeData(parent, staged, storageDir); err != nil {
 		return err
 	}
 
-	dest := filepath.Join(parent, release.dir())
-	record, err := os.OpenFile(dest+".commit", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	dest := release.dir()
+	record, err := parent.OpenFile(dest+".commit", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
 	_, err = record.WriteString(release.tag + " " + release.commit + "\n")
 	err = errors.Join(err, record.Close())
 	if err == nil {
-		err = os.Rename(data, dest) // It refuses a path that exists.
+		err = moveUpgradeData(parent, staged, dest)
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(record.Name()))
+		return errors.Join(err, parent.Remove(dest+".commit"))
 	}
 	return nil
+}
+
+// moveUpgradeData renames staged to dest. A rename alone replaces an empty
+// directory.
+func moveUpgradeData(parent *os.Root, staged, dest string) error {
+	if _, err := parent.Lstat(dest); err == nil {
+		return fmt.Errorf("%s: %w", dest, fs.ErrExist)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return parent.Rename(staged, dest)
 }
