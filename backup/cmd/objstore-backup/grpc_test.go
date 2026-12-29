@@ -10,6 +10,8 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,6 +45,8 @@ type grpcStore struct {
 	policyToken string
 	// policyHang makes GetPolicies wait until the call is canceled.
 	policyHang bool
+	// getHang makes Get wait until the call is canceled.
+	getHang bool
 }
 
 func (s *grpcStore) GetPolicies(ctx context.Context, _ *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
@@ -110,7 +114,12 @@ func (s *grpcStore) Put(_ context.Context, req *objstorepb.PutRequest) (*objstor
 func (s *grpcStore) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStore_GetServer) error {
 	s.mu.Lock()
 	data, ok := s.objs[req.GetKey()]
+	hang := s.getHang
 	s.mu.Unlock()
+	if hang {
+		<-stream.Context().Done()
+		return status.FromContextError(stream.Context().Err()).Err()
+	}
 	if !ok {
 		return status.Error(codes.NotFound, "object not found")
 	}
@@ -313,6 +322,57 @@ func TestServerPolicyUnopened(t *testing.T) {
 			}
 			if n := srv.count(); n != before {
 				t.Errorf("%d objects after the failed runs, want %d", n, before)
+			}
+		})
+	}
+}
+
+// TestPruneEndsAtPolicyTimeout prunes on a server that answers neither the policy
+// check nor a read, over gRPC and REST and as the service does. The run ends when the
+// check has timed out, and does not open the repository.
+func TestPruneEndsAtPolicyTimeout(t *testing.T) {
+	t.Parallel()
+	srv, grpcAddr := newGRPCStore(t)
+	srv.policyHang, srv.getHang = true, true
+	web := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	t.Cleanup(web.Close)
+	h := newHarness(t)
+	command := func(protocol, addr string) func(context.Context) error {
+		return func(ctx context.Context) error {
+			var stdout, stderr bytes.Buffer
+			e := &env{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, open: openSDK}
+			if code := runWith(ctx, e, []string{"prune", "--prune-protocol", protocol, "--prune-address", addr, "--prune-timeout", "200ms",
+				"--keep-last", "1", "--repo", "hosts/a", "--passphrase-file", h.pass}); code != exitFailure {
+				return fmt.Errorf("exit code %d", code)
+			}
+			return errors.New(stderr.String())
+		}
+	}
+	cfg, err := loadConfig(h.file("hang.json", fmt.Sprintf(`{"connection": {"address": %q}, "repo": "hosts/a",
+  "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"},
+  "prune": {"connection": {"address": %q, "timeout": "200ms"}, "keep_last": 1}}`, grpcAddr, h.pass, h.source(nil), grpcAddr), 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func(context.Context) error{
+		"grpc": command("grpc", grpcAddr),
+		"rest": command("rest", web.Listener.Addr().String()),
+		"service": func(ctx context.Context) error {
+			e := &env{stdin: strings.NewReader(""), open: openSDK}
+			return e.pruneOnce(ctx, cfg, slog.New(slog.DiscardHandler))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			// The test's own limit ends a run that waits for ever.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			err := run(ctx)
+			if ctx.Err() != nil {
+				t.Fatalf("prune did not end at its policy timeout: %v", err)
+			}
+			if err == nil || !strings.Contains(err.Error(), "check server policies") || strings.Contains(err.Error(), "prune open") {
+				t.Errorf("prune = %v, want only the failed policy check", err)
 			}
 		})
 	}
