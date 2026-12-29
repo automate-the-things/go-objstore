@@ -629,10 +629,42 @@ func (f *requiredFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
 	if encrypter == nil {
 		return nil, errKeyLost
 	}
-	if encrypter.Algorithm() == algorithmNone && (keyID == "" || keyID == f.keyID) {
+	if keyID != "" && keyID != f.keyID {
+		return encrypter, nil
+	}
+	if encrypter.Algorithm() == algorithmNone {
 		return nil, errKeyLost
 	}
-	return encrypter, nil
+	return f.named(encrypter), nil
+}
+
+// named returns the encrypter for writing with an ID that the factory resolves. A backend
+// records the ID that the encrypter reports, and a reader takes its default key of that
+// moment for an object without one. An encrypter can report no ID, or one that the
+// factory does not know, although the factory has resolved the name of the key.
+func (f *requiredFactory) named(encrypter common.Encrypter) common.Encrypter {
+	reported := encrypter.KeyID()
+	if f.keyID == "" || reported == f.keyID { // without a name a sync only reads
+		return encrypter
+	}
+	if reported != "" {
+		known, err := f.EncrypterFactory.GetEncrypter(reported)
+		if err == nil && known != nil && known.KeyID() == reported && known.Algorithm() == encrypter.Algorithm() {
+			return encrypter
+		}
+	}
+	return namedEncrypter{Encrypter: encrypter, keyID: f.keyID}
+}
+
+// namedEncrypter is an encrypter that reports the name under which its factory has
+// resolved it.
+type namedEncrypter struct {
+	common.Encrypter
+	keyID string
+}
+
+func (e namedEncrypter) KeyID() string {
+	return e.keyID
 }
 
 // requireEncrypter returns factory with the key of config as its default key. When
