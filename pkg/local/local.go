@@ -173,6 +173,10 @@ type objectDir struct {
 	name  string
 	id    objectID
 	lock  *sync.RWMutex // of the object
+
+	// recordedIn is the root of the store when its change log records the changes of
+	// the object. lockObject sets it.
+	recordedIn os.FileInfo
 }
 
 // openObjectDir opens the directory of an object. The error is fs.ErrNotExist
@@ -410,8 +414,8 @@ func (l *Local) SetAtRestEncrypterFactory(factory common.EncrypterFactory) {
 // SetChangeLog sets the change log for tracking Put and Delete operations.
 // When set, all mutations will be recorded to the change log for replication.
 // The changes of one object are recorded in the order in which they are made, so
-// RecordChange runs before the call that made the change returns. It can read
-// the store, but it must not change an object through a store with a change log.
+// RecordChange runs before the call that made the change returns. ChangeLog says
+// what RecordChange must not do.
 func (l *Local) SetChangeLog(changeLog ChangeLog) {
 	l.changeLog = changeLog
 }
@@ -1471,7 +1475,8 @@ func (l *Local) removeLeftovers(dir *objectDir, name string) {
 // pruneEmptyDirs removes dir and then its parents for as long as they are
 // empty and nobody holds them, stopping below the store's own directory. A directory that still holds
 // an object, a sidecar or an upload is kept, since os.Remove refuses it. It stops
-// at a symbolic link too, which os.Remove would unlink whatever it leads to.
+// at a symbolic link too, which os.Remove would unlink whatever it leads to. The delete
+// is complete before this, so a directory that has to stay is no error of the delete.
 //
 // It holds the write side of pruneMu, so it waits for the writers that are
 // between creating a directory and creating a file in it.
