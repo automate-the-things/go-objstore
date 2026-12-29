@@ -73,3 +73,51 @@ func TestApplyPoliciesReturnsFailedActions(t *testing.T) {
 		})
 	}
 }
+
+// The fields of the answer decide, whatever the message says. The message counts
+// only when a server sends neither field.
+func TestApplyPoliciesReadsOutcomeFields(t *testing.T) {
+	for name, tt := range map[string]struct {
+		outcome string // the message and the fields that the server sends with the counts
+		want    string // part of the error, empty for a success
+	}{
+		"both fields":         {`"message":"done","success":false,"failed_actions":1`, "done (failed actions: 1)"},
+		"count in message":    {`"message":"failed actions: 1","success":false,"failed_actions":1`, "server returned error: failed actions: 1"},
+		"only success":        {`"message":"done","success":false`, "done"},
+		"only failed actions": {`"message":"done","failed_actions":2`, "done (failed actions: 2)"},
+		"success":             {`"message":"applied with errors of old runs","success":true,"failed_actions":0`, ""},
+		"older server":        {`"message":"policies applied"`, ""},
+		"older server failed": {`"message":"` + failedActionsText + `"`, failedActionsText},
+	} {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{` + tt.outcome + `,"policies_count":1,"objects_processed":3}`))
+		})
+		check := func(t *testing.T, c Client) {
+			t.Helper()
+			count, processed, err := c.ApplyPolicies(t.Context())
+			if tt.want == "" && err != nil {
+				t.Errorf("error = %v, want none", err)
+			}
+			if tt.want != "" && (!errors.Is(err, ErrServerError) || !strings.HasSuffix(err.Error(), tt.want)) {
+				t.Errorf("error = %v, want one that ends with %q", err, tt.want)
+			}
+			if count != 1 || processed != 3 {
+				t.Errorf("counts = %d and %d, want 1 and 3", count, processed)
+			}
+		}
+		t.Run("rest/"+name, func(t *testing.T) {
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			c, err := NewRESTClient(&Config{ServerURL: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, c)
+		})
+		t.Run("quic/"+name, func(t *testing.T) {
+			server := newHTTP3TestServer(t, handler)
+			defer server.Close()
+			check(t, newQUICTestClient(t, server.URL))
+		})
+	}
+}

@@ -45,12 +45,10 @@ type expiredStorage struct {
 	gone   map[string]bool
 	// refused makes the destination refuse each copy with ErrKeyNotFound.
 	refused bool
-	// lookup is the error of Exists.
-	lookup error
 }
 
 func (s *expiredStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
-	policy := common.LifecyclePolicy{ID: "first", Prefix: "logs/", Action: s.action, Destination: discardArchive{}}
+	policy := common.LifecyclePolicy{ID: "first", Prefix: "logs/", Action: s.action, Destination: discardArchive{s.refused}}
 	second := policy
 	second.ID = "second"
 	return []common.LifecyclePolicy{policy, second}, nil
@@ -79,20 +77,25 @@ func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error 
 }
 
 func (s *expiredStorage) Exists(_ context.Context, key string) (bool, error) {
-	return !s.gone[key], s.lookup
+	return !s.gone[key], nil
 }
 
-func (s *expiredStorage) Archive(key string, _ common.Archiver) error {
+func (s *expiredStorage) Archive(key string, destination common.Archiver) error {
 	if s.refused {
-		return fmt.Errorf("destination: %w", common.ErrKeyNotFound)
+		return destination.Put(key, strings.NewReader("data"))
 	}
 	return s.DeleteWithContext(context.Background(), key)
 }
 
 // discardArchive is the destination of the archive policies.
-type discardArchive struct{}
+type discardArchive struct{ refuses bool }
 
-func (discardArchive) Put(string, io.Reader) error { return nil }
+func (a discardArchive) Put(string, io.Reader) error {
+	if a.refuses {
+		return fmt.Errorf("destination: %w", common.ErrKeyNotFound)
+	}
+	return nil
+}
 
 // applyAnswer is the result of the tool that applies the policies.
 type applyAnswer struct {
@@ -172,11 +175,12 @@ func TestApplyPoliciesReportsTotalFailure(t *testing.T) {
 }
 
 // An archive that the destination refused is a failure, also when its error wraps
-// ErrKeyNotFound: the object still exists, or nobody can tell.
+// ErrKeyNotFound, and also when the object is gone after it.
 func TestApplyPoliciesReportsRefusedArchive(t *testing.T) {
 	for name, storage := range map[string]*expiredStorage{
-		"source exists":  {action: "archive", refused: true},
-		"source unknown": {action: "archive", refused: true, lookup: errNotRecorded, gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+		"source exists": {action: "archive", refused: true},
+		// Another caller removes the source after the archive read it.
+		"source removed later": {action: "archive", refused: true, gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			executor := createTestToolExecutor(t, storage)

@@ -811,13 +811,16 @@ models.TriggerReplicationResponse.model_config required-configuration pydantic.C
 models.TriggerReplicationResponse.result default None
 models.TriggerReplicationResponse.result field typing.Optional[SyncResult]
 models.TriggerReplicationResponse.success required-field bool
+objstore_pb2 classes-of objstore_pb2
 objstore_pb2 module
+objstore_pb2.AddPolicyRequest bound message
 objstore_pb2.AddPolicyRequest class
 objstore_pb2.AddPolicyRequest extends google.protobuf.message.Message
 objstore_pb2.AddPolicyRequest.POLICY_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.AddPolicyRequest.__init__ method
 objstore_pb2.AddPolicyRequest.__init__.policy: keyword-parameter typing.Optional[typing.Union[LifecyclePolicy, typing.Mapping]]
 objstore_pb2.AddPolicyRequest.policy attribute LifecyclePolicy
+objstore_pb2.AddPolicyResponse bound message
 objstore_pb2.AddPolicyResponse class
 objstore_pb2.AddPolicyResponse extends google.protobuf.message.Message
 objstore_pb2.AddPolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -827,12 +830,14 @@ objstore_pb2.AddPolicyResponse.__init__.message: keyword-parameter typing.Option
 objstore_pb2.AddPolicyResponse.__init__.success: keyword-parameter bool
 objstore_pb2.AddPolicyResponse.message attribute str
 objstore_pb2.AddPolicyResponse.success attribute bool
+objstore_pb2.AddReplicationPolicyRequest bound message
 objstore_pb2.AddReplicationPolicyRequest class
 objstore_pb2.AddReplicationPolicyRequest extends google.protobuf.message.Message
 objstore_pb2.AddReplicationPolicyRequest.POLICY_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.AddReplicationPolicyRequest.__init__ method
 objstore_pb2.AddReplicationPolicyRequest.__init__.policy: keyword-parameter typing.Optional[typing.Union[ReplicationPolicy, typing.Mapping]]
 objstore_pb2.AddReplicationPolicyRequest.policy attribute ReplicationPolicy
+objstore_pb2.AddReplicationPolicyResponse bound message
 objstore_pb2.AddReplicationPolicyResponse class
 objstore_pb2.AddReplicationPolicyResponse extends google.protobuf.message.Message
 objstore_pb2.AddReplicationPolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -842,9 +847,11 @@ objstore_pb2.AddReplicationPolicyResponse.__init__.message: keyword-parameter ty
 objstore_pb2.AddReplicationPolicyResponse.__init__.success: keyword-parameter bool
 objstore_pb2.AddReplicationPolicyResponse.message attribute str
 objstore_pb2.AddReplicationPolicyResponse.success attribute bool
+objstore_pb2.ApplyPoliciesRequest bound message
 objstore_pb2.ApplyPoliciesRequest class
 objstore_pb2.ApplyPoliciesRequest extends google.protobuf.message.Message
 objstore_pb2.ApplyPoliciesRequest.__init__ method
+objstore_pb2.ApplyPoliciesResponse bound message
 objstore_pb2.ApplyPoliciesResponse class
 objstore_pb2.ApplyPoliciesResponse extends google.protobuf.message.Message
 objstore_pb2.ApplyPoliciesResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -860,6 +867,7 @@ objstore_pb2.ApplyPoliciesResponse.message attribute str
 objstore_pb2.ApplyPoliciesResponse.objects_processed attribute int
 objstore_pb2.ApplyPoliciesResponse.policies_count attribute int
 objstore_pb2.ApplyPoliciesResponse.success attribute bool
+objstore_pb2.ArchiveRequest bound message
 objstore_pb2.ArchiveRequest class
 objstore_pb2.ArchiveRequest extends google.protobuf.message.Message
 objstore_pb2.ArchiveRequest.DESTINATION_SETTINGS_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -881,6 +889,7 @@ objstore_pb2.ArchiveRequest.__init__.key: keyword-parameter typing.Optional[str]
 objstore_pb2.ArchiveRequest.destination_settings attribute google.protobuf.internal.containers.ScalarMap[str, str]
 objstore_pb2.ArchiveRequest.destination_type attribute str
 objstore_pb2.ArchiveRequest.key attribute str
+objstore_pb2.ArchiveResponse bound message
 objstore_pb2.ArchiveResponse class
 objstore_pb2.ArchiveResponse extends google.protobuf.message.Message
 objstore_pb2.ArchiveResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -891,12 +900,14 @@ objstore_pb2.ArchiveResponse.__init__.success: keyword-parameter bool
 objstore_pb2.ArchiveResponse.message attribute str
 objstore_pb2.ArchiveResponse.success attribute bool
 objstore_pb2.DESCRIPTOR attribute google.protobuf.descriptor.FileDescriptor
+objstore_pb2.DeleteRequest bound message
 objstore_pb2.DeleteRequest class
 objstore_pb2.DeleteRequest extends google.protobuf.message.Message
 objstore_pb2.DeleteRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.DeleteRequest.__init__ method
 objstore_pb2.DeleteRequest.__init__.key: keyword-parameter typing.Optional[str]
 objstore_pb2.DeleteRequest.key attribute str
+objstore_pb2.DeleteResponse bound message
 objstore_pb2.DeleteResponse class
 objstore_pb2.DeleteResponse extends google.protobuf.message.Message
 objstore_pb2.DeleteResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -906,6 +917,7 @@ objstore_pb2.DeleteResponse.__init__.message: keyword-parameter typing.Optional[
 objstore_pb2.DeleteResponse.__init__.success: keyword-parameter bool
 objstore_pb2.DeleteResponse.message attribute str
 objstore_pb2.DeleteResponse.success attribute bool
+objstore_pb2.EncryptionConfig bound message
 objstore_pb2.EncryptionConfig class
 objstore_pb2.EncryptionConfig extends google.protobuf.message.Message
 objstore_pb2.EncryptionConfig.DEFAULT_KEY_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -918,6 +930,7 @@ objstore_pb2.EncryptionConfig.__init__.provider: keyword-parameter typing.Option
 objstore_pb2.EncryptionConfig.default_key attribute str
 objstore_pb2.EncryptionConfig.enabled attribute bool
 objstore_pb2.EncryptionConfig.provider attribute str
+objstore_pb2.EncryptionPolicy bound message
 objstore_pb2.EncryptionPolicy class
 objstore_pb2.EncryptionPolicy extends google.protobuf.message.Message
 objstore_pb2.EncryptionPolicy.BACKEND_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -930,30 +943,35 @@ objstore_pb2.EncryptionPolicy.__init__.source: keyword-parameter typing.Optional
 objstore_pb2.EncryptionPolicy.backend attribute EncryptionConfig
 objstore_pb2.EncryptionPolicy.destination attribute EncryptionConfig
 objstore_pb2.EncryptionPolicy.source attribute EncryptionConfig
+objstore_pb2.ExistsRequest bound message
 objstore_pb2.ExistsRequest class
 objstore_pb2.ExistsRequest extends google.protobuf.message.Message
 objstore_pb2.ExistsRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.ExistsRequest.__init__ method
 objstore_pb2.ExistsRequest.__init__.key: keyword-parameter typing.Optional[str]
 objstore_pb2.ExistsRequest.key attribute str
+objstore_pb2.ExistsResponse bound message
 objstore_pb2.ExistsResponse class
 objstore_pb2.ExistsResponse extends google.protobuf.message.Message
 objstore_pb2.ExistsResponse.EXISTS_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.ExistsResponse.__init__ method
 objstore_pb2.ExistsResponse.__init__.exists: keyword-parameter bool
 objstore_pb2.ExistsResponse.exists attribute bool
+objstore_pb2.GetMetadataRequest bound message
 objstore_pb2.GetMetadataRequest class
 objstore_pb2.GetMetadataRequest extends google.protobuf.message.Message
 objstore_pb2.GetMetadataRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.GetMetadataRequest.__init__ method
 objstore_pb2.GetMetadataRequest.__init__.key: keyword-parameter typing.Optional[str]
 objstore_pb2.GetMetadataRequest.key attribute str
+objstore_pb2.GetPoliciesRequest bound message
 objstore_pb2.GetPoliciesRequest class
 objstore_pb2.GetPoliciesRequest extends google.protobuf.message.Message
 objstore_pb2.GetPoliciesRequest.PREFIX_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.GetPoliciesRequest.__init__ method
 objstore_pb2.GetPoliciesRequest.__init__.prefix: keyword-parameter typing.Optional[str]
 objstore_pb2.GetPoliciesRequest.prefix attribute str
+objstore_pb2.GetPoliciesResponse bound message
 objstore_pb2.GetPoliciesResponse class
 objstore_pb2.GetPoliciesResponse extends google.protobuf.message.Message
 objstore_pb2.GetPoliciesResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -966,33 +984,39 @@ objstore_pb2.GetPoliciesResponse.__init__.success: keyword-parameter bool
 objstore_pb2.GetPoliciesResponse.message attribute str
 objstore_pb2.GetPoliciesResponse.policies attribute google.protobuf.internal.containers.RepeatedCompositeFieldContainer[LifecyclePolicy]
 objstore_pb2.GetPoliciesResponse.success attribute bool
+objstore_pb2.GetReplicationPoliciesRequest bound message
 objstore_pb2.GetReplicationPoliciesRequest class
 objstore_pb2.GetReplicationPoliciesRequest extends google.protobuf.message.Message
 objstore_pb2.GetReplicationPoliciesRequest.__init__ method
+objstore_pb2.GetReplicationPoliciesResponse bound message
 objstore_pb2.GetReplicationPoliciesResponse class
 objstore_pb2.GetReplicationPoliciesResponse extends google.protobuf.message.Message
 objstore_pb2.GetReplicationPoliciesResponse.POLICIES_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.GetReplicationPoliciesResponse.__init__ method
 objstore_pb2.GetReplicationPoliciesResponse.__init__.policies: keyword-parameter typing.Optional[typing.Iterable[typing.Union[ReplicationPolicy, typing.Mapping]]]
 objstore_pb2.GetReplicationPoliciesResponse.policies attribute google.protobuf.internal.containers.RepeatedCompositeFieldContainer[ReplicationPolicy]
+objstore_pb2.GetReplicationPolicyRequest bound message
 objstore_pb2.GetReplicationPolicyRequest class
 objstore_pb2.GetReplicationPolicyRequest extends google.protobuf.message.Message
 objstore_pb2.GetReplicationPolicyRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.GetReplicationPolicyRequest.__init__ method
 objstore_pb2.GetReplicationPolicyRequest.__init__.id: keyword-parameter typing.Optional[str]
 objstore_pb2.GetReplicationPolicyRequest.id attribute str
+objstore_pb2.GetReplicationPolicyResponse bound message
 objstore_pb2.GetReplicationPolicyResponse class
 objstore_pb2.GetReplicationPolicyResponse extends google.protobuf.message.Message
 objstore_pb2.GetReplicationPolicyResponse.POLICY_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.GetReplicationPolicyResponse.__init__ method
 objstore_pb2.GetReplicationPolicyResponse.__init__.policy: keyword-parameter typing.Optional[typing.Union[ReplicationPolicy, typing.Mapping]]
 objstore_pb2.GetReplicationPolicyResponse.policy attribute ReplicationPolicy
+objstore_pb2.GetReplicationStatusRequest bound message
 objstore_pb2.GetReplicationStatusRequest class
 objstore_pb2.GetReplicationStatusRequest extends google.protobuf.message.Message
 objstore_pb2.GetReplicationStatusRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.GetReplicationStatusRequest.__init__ method
 objstore_pb2.GetReplicationStatusRequest.__init__.id: keyword-parameter typing.Optional[str]
 objstore_pb2.GetReplicationStatusRequest.id attribute str
+objstore_pb2.GetReplicationStatusResponse bound message
 objstore_pb2.GetReplicationStatusResponse class
 objstore_pb2.GetReplicationStatusResponse extends google.protobuf.message.Message
 objstore_pb2.GetReplicationStatusResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1005,12 +1029,14 @@ objstore_pb2.GetReplicationStatusResponse.__init__.success: keyword-parameter bo
 objstore_pb2.GetReplicationStatusResponse.message attribute str
 objstore_pb2.GetReplicationStatusResponse.status attribute ReplicationStatus
 objstore_pb2.GetReplicationStatusResponse.success attribute bool
+objstore_pb2.GetRequest bound message
 objstore_pb2.GetRequest class
 objstore_pb2.GetRequest extends google.protobuf.message.Message
 objstore_pb2.GetRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.GetRequest.__init__ method
 objstore_pb2.GetRequest.__init__.key: keyword-parameter typing.Optional[str]
 objstore_pb2.GetRequest.key attribute str
+objstore_pb2.GetResponse bound message
 objstore_pb2.GetResponse class
 objstore_pb2.GetResponse extends google.protobuf.message.Message
 objstore_pb2.GetResponse.DATA_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1023,12 +1049,14 @@ objstore_pb2.GetResponse.__init__.metadata: keyword-parameter typing.Optional[ty
 objstore_pb2.GetResponse.data attribute bytes
 objstore_pb2.GetResponse.is_last attribute bool
 objstore_pb2.GetResponse.metadata attribute Metadata
+objstore_pb2.HealthRequest bound message
 objstore_pb2.HealthRequest class
 objstore_pb2.HealthRequest extends google.protobuf.message.Message
 objstore_pb2.HealthRequest.SERVICE_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.HealthRequest.__init__ method
 objstore_pb2.HealthRequest.__init__.service: keyword-parameter typing.Optional[str]
 objstore_pb2.HealthRequest.service attribute str
+objstore_pb2.HealthResponse bound message
 objstore_pb2.HealthResponse class
 objstore_pb2.HealthResponse extends google.protobuf.message.Message
 objstore_pb2.HealthResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1047,6 +1075,7 @@ objstore_pb2.HealthResponse.__init__.message: keyword-parameter typing.Optional[
 objstore_pb2.HealthResponse.__init__.status: keyword-parameter typing.Optional[typing.Union[HealthResponse.Status, str]]
 objstore_pb2.HealthResponse.message attribute str
 objstore_pb2.HealthResponse.status attribute HealthResponse.Status
+objstore_pb2.LifecyclePolicy bound message
 objstore_pb2.LifecyclePolicy class
 objstore_pb2.LifecyclePolicy extends google.protobuf.message.Message
 objstore_pb2.LifecyclePolicy.ACTION_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1077,6 +1106,7 @@ objstore_pb2.LifecyclePolicy.destination_type attribute str
 objstore_pb2.LifecyclePolicy.id attribute str
 objstore_pb2.LifecyclePolicy.prefix attribute str
 objstore_pb2.LifecyclePolicy.retention_seconds attribute int
+objstore_pb2.ListRequest bound message
 objstore_pb2.ListRequest class
 objstore_pb2.ListRequest extends google.protobuf.message.Message
 objstore_pb2.ListRequest.CONTINUE_FROM_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1092,6 +1122,7 @@ objstore_pb2.ListRequest.continue_from attribute str
 objstore_pb2.ListRequest.delimiter attribute str
 objstore_pb2.ListRequest.max_results attribute int
 objstore_pb2.ListRequest.prefix attribute str
+objstore_pb2.ListResponse bound message
 objstore_pb2.ListResponse class
 objstore_pb2.ListResponse extends google.protobuf.message.Message
 objstore_pb2.ListResponse.COMMON_PREFIXES_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1107,6 +1138,7 @@ objstore_pb2.ListResponse.common_prefixes attribute google.protobuf.internal.con
 objstore_pb2.ListResponse.next_token attribute str
 objstore_pb2.ListResponse.objects attribute google.protobuf.internal.containers.RepeatedCompositeFieldContainer[ObjectInfo]
 objstore_pb2.ListResponse.truncated attribute bool
+objstore_pb2.Metadata bound message
 objstore_pb2.Metadata class
 objstore_pb2.Metadata extends google.protobuf.message.Message
 objstore_pb2.Metadata.CONTENT_ENCODING_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1137,6 +1169,7 @@ objstore_pb2.Metadata.custom attribute google.protobuf.internal.containers.Scala
 objstore_pb2.Metadata.etag attribute str
 objstore_pb2.Metadata.last_modified attribute google.protobuf.timestamp_pb2.Timestamp
 objstore_pb2.Metadata.size attribute int
+objstore_pb2.MetadataResponse bound message
 objstore_pb2.MetadataResponse class
 objstore_pb2.MetadataResponse extends google.protobuf.message.Message
 objstore_pb2.MetadataResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1150,6 +1183,8 @@ objstore_pb2.MetadataResponse.message attribute str
 objstore_pb2.MetadataResponse.metadata attribute Metadata
 objstore_pb2.MetadataResponse.success attribute bool
 objstore_pb2.OPAQUE attribute ReplicationMode
+objstore_pb2.OPAQUE bound value 1
+objstore_pb2.ObjectInfo bound message
 objstore_pb2.ObjectInfo class
 objstore_pb2.ObjectInfo extends google.protobuf.message.Message
 objstore_pb2.ObjectInfo.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1159,6 +1194,7 @@ objstore_pb2.ObjectInfo.__init__.key: keyword-parameter typing.Optional[str]
 objstore_pb2.ObjectInfo.__init__.metadata: keyword-parameter typing.Optional[typing.Union[Metadata, typing.Mapping]]
 objstore_pb2.ObjectInfo.key attribute str
 objstore_pb2.ObjectInfo.metadata attribute Metadata
+objstore_pb2.PutRequest bound message
 objstore_pb2.PutRequest class
 objstore_pb2.PutRequest extends google.protobuf.message.Message
 objstore_pb2.PutRequest.DATA_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1171,6 +1207,7 @@ objstore_pb2.PutRequest.__init__.metadata: keyword-parameter typing.Optional[typ
 objstore_pb2.PutRequest.data attribute bytes
 objstore_pb2.PutRequest.key attribute str
 objstore_pb2.PutRequest.metadata attribute Metadata
+objstore_pb2.PutResponse bound message
 objstore_pb2.PutResponse class
 objstore_pb2.PutResponse extends google.protobuf.message.Message
 objstore_pb2.PutResponse.ETAG_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1183,12 +1220,14 @@ objstore_pb2.PutResponse.__init__.success: keyword-parameter bool
 objstore_pb2.PutResponse.etag attribute str
 objstore_pb2.PutResponse.message attribute str
 objstore_pb2.PutResponse.success attribute bool
+objstore_pb2.RemovePolicyRequest bound message
 objstore_pb2.RemovePolicyRequest class
 objstore_pb2.RemovePolicyRequest extends google.protobuf.message.Message
 objstore_pb2.RemovePolicyRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.RemovePolicyRequest.__init__ method
 objstore_pb2.RemovePolicyRequest.__init__.id: keyword-parameter typing.Optional[str]
 objstore_pb2.RemovePolicyRequest.id attribute str
+objstore_pb2.RemovePolicyResponse bound message
 objstore_pb2.RemovePolicyResponse class
 objstore_pb2.RemovePolicyResponse extends google.protobuf.message.Message
 objstore_pb2.RemovePolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1198,12 +1237,14 @@ objstore_pb2.RemovePolicyResponse.__init__.message: keyword-parameter typing.Opt
 objstore_pb2.RemovePolicyResponse.__init__.success: keyword-parameter bool
 objstore_pb2.RemovePolicyResponse.message attribute str
 objstore_pb2.RemovePolicyResponse.success attribute bool
+objstore_pb2.RemoveReplicationPolicyRequest bound message
 objstore_pb2.RemoveReplicationPolicyRequest class
 objstore_pb2.RemoveReplicationPolicyRequest extends google.protobuf.message.Message
 objstore_pb2.RemoveReplicationPolicyRequest.ID_FIELD_NUMBER attribute typing.ClassVar[int]
 objstore_pb2.RemoveReplicationPolicyRequest.__init__ method
 objstore_pb2.RemoveReplicationPolicyRequest.__init__.id: keyword-parameter typing.Optional[str]
 objstore_pb2.RemoveReplicationPolicyRequest.id attribute str
+objstore_pb2.RemoveReplicationPolicyResponse bound message
 objstore_pb2.RemoveReplicationPolicyResponse class
 objstore_pb2.RemoveReplicationPolicyResponse extends google.protobuf.message.Message
 objstore_pb2.RemoveReplicationPolicyResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1213,11 +1254,13 @@ objstore_pb2.RemoveReplicationPolicyResponse.__init__.message: keyword-parameter
 objstore_pb2.RemoveReplicationPolicyResponse.__init__.success: keyword-parameter bool
 objstore_pb2.RemoveReplicationPolicyResponse.message attribute str
 objstore_pb2.RemoveReplicationPolicyResponse.success attribute bool
+objstore_pb2.ReplicationMode bound enum
 objstore_pb2.ReplicationMode class
 objstore_pb2.ReplicationMode extends int
 objstore_pb2.ReplicationMode extends metaclass = google.protobuf.internal.enum_type_wrapper.EnumTypeWrapper
 objstore_pb2.ReplicationMode.OPAQUE attribute typing.ClassVar[ReplicationMode]
 objstore_pb2.ReplicationMode.TRANSPARENT attribute typing.ClassVar[ReplicationMode]
+objstore_pb2.ReplicationPolicy bound message
 objstore_pb2.ReplicationPolicy class
 objstore_pb2.ReplicationPolicy extends google.protobuf.message.Message
 objstore_pb2.ReplicationPolicy.CHECK_INTERVAL_SECONDS_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1272,6 +1315,7 @@ objstore_pb2.ReplicationPolicy.replication_mode attribute ReplicationMode
 objstore_pb2.ReplicationPolicy.source_backend attribute str
 objstore_pb2.ReplicationPolicy.source_prefix attribute str
 objstore_pb2.ReplicationPolicy.source_settings attribute google.protobuf.internal.containers.ScalarMap[str, str]
+objstore_pb2.ReplicationStatus bound message
 objstore_pb2.ReplicationStatus class
 objstore_pb2.ReplicationStatus extends google.protobuf.message.Message
 objstore_pb2.ReplicationStatus.AVERAGE_SYNC_DURATION_MS_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1308,6 +1352,7 @@ objstore_pb2.ReplicationStatus.total_bytes_synced attribute int
 objstore_pb2.ReplicationStatus.total_errors attribute int
 objstore_pb2.ReplicationStatus.total_objects_deleted attribute int
 objstore_pb2.ReplicationStatus.total_objects_synced attribute int
+objstore_pb2.SyncResult bound message
 objstore_pb2.SyncResult class
 objstore_pb2.SyncResult extends google.protobuf.message.Message
 objstore_pb2.SyncResult.BYTES_TOTAL_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1333,6 +1378,8 @@ objstore_pb2.SyncResult.failed attribute int
 objstore_pb2.SyncResult.policy_id attribute str
 objstore_pb2.SyncResult.synced attribute int
 objstore_pb2.TRANSPARENT attribute ReplicationMode
+objstore_pb2.TRANSPARENT bound value 0
+objstore_pb2.TriggerReplicationRequest bound message
 objstore_pb2.TriggerReplicationRequest class
 objstore_pb2.TriggerReplicationRequest extends google.protobuf.message.Message
 objstore_pb2.TriggerReplicationRequest.PARALLEL_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1345,6 +1392,7 @@ objstore_pb2.TriggerReplicationRequest.__init__.worker_count: keyword-parameter 
 objstore_pb2.TriggerReplicationRequest.parallel attribute bool
 objstore_pb2.TriggerReplicationRequest.policy_id attribute str
 objstore_pb2.TriggerReplicationRequest.worker_count attribute int
+objstore_pb2.TriggerReplicationResponse bound message
 objstore_pb2.TriggerReplicationResponse class
 objstore_pb2.TriggerReplicationResponse extends google.protobuf.message.Message
 objstore_pb2.TriggerReplicationResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1357,6 +1405,7 @@ objstore_pb2.TriggerReplicationResponse.__init__.success: keyword-parameter bool
 objstore_pb2.TriggerReplicationResponse.message attribute str
 objstore_pb2.TriggerReplicationResponse.result attribute SyncResult
 objstore_pb2.TriggerReplicationResponse.success attribute bool
+objstore_pb2.UpdateMetadataRequest bound message
 objstore_pb2.UpdateMetadataRequest class
 objstore_pb2.UpdateMetadataRequest extends google.protobuf.message.Message
 objstore_pb2.UpdateMetadataRequest.KEY_FIELD_NUMBER attribute typing.ClassVar[int]
@@ -1366,6 +1415,7 @@ objstore_pb2.UpdateMetadataRequest.__init__.key: keyword-parameter typing.Option
 objstore_pb2.UpdateMetadataRequest.__init__.metadata: keyword-parameter typing.Optional[typing.Union[Metadata, typing.Mapping]]
 objstore_pb2.UpdateMetadataRequest.key attribute str
 objstore_pb2.UpdateMetadataRequest.metadata attribute Metadata
+objstore_pb2.UpdateMetadataResponse bound message
 objstore_pb2.UpdateMetadataResponse class
 objstore_pb2.UpdateMetadataResponse extends google.protobuf.message.Message
 objstore_pb2.UpdateMetadataResponse.MESSAGE_FIELD_NUMBER attribute typing.ClassVar[int]

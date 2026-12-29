@@ -339,6 +339,7 @@ func TestUpgradeDataRecord(t *testing.T) {
 	const file = UpgradeDir + "/0.9.2-alpha.commit"
 	const another, missing = "names another commit than the release tag", "the release tags are incomplete"
 	const form = "does not hold the tag and the commit"
+	const alone = file + " has no data directory"
 	wrong := strings.Repeat("0123456789", 4)
 	for _, tc := range []struct {
 		name string
@@ -358,6 +359,9 @@ func TestUpgradeDataRecord(t *testing.T) {
 		{"no tag in the clone, short id", "v0.9.2-alpha " + wrong[:12] + "\n", "tag", form, form},
 		{"source archive", "", "repository", "", ""},
 		{"no record", "", "record", file, file},
+		{"record without data", "", "data", alone, alone},
+		{"record with an empty directory", "", "files", alone, alone},
+		{"record with a file for its data", "", "directory", alone, alone},
 	} {
 		for ci, want := range map[string]string{"": tc.local, "true": tc.ci} {
 			t.Run(tc.name+", CI="+ci, func(t *testing.T) {
@@ -384,6 +388,15 @@ func TestUpgradeDataRecord(t *testing.T) {
 					err = os.RemoveAll(filepath.Join(root, ".git"))
 				case "record":
 					err = os.Remove(filepath.Join(root, file))
+				case "data", "files", "directory":
+					data := filepath.Join(root, UpgradeDir, "0.9.2-alpha")
+					err = os.RemoveAll(data)
+					if tc.destroy == "files" {
+						err = errors.Join(err, os.Mkdir(data, 0o750))
+					}
+					if tc.destroy == "directory" {
+						writeFile(t, data, "")
+					}
 				}
 				if err != nil {
 					t.Fatal(err)

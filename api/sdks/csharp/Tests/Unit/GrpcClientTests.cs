@@ -362,6 +362,18 @@ public class GrpcClientTests
     }
 
     [Fact]
+    public async Task Grpc_ApplyPolicies_ReturnsTheOutcomeOfTheServer()
+    {
+        var client = ClientFor(new ApplyPoliciesResponse { Success = false, PoliciesCount = 1, ObjectsProcessed = 2 });
+
+        var (success, count, processed) = await client.ApplyPoliciesAsync();
+
+        success.Should().BeFalse();
+        count.Should().Be(1);
+        processed.Should().Be(2);
+    }
+
+    [Fact]
     public async Task Grpc_ApplyPolicies_Error()
     {
         await Assert.ThrowsAsync<RpcException>(() => ErrorClient().ApplyPoliciesAsync());

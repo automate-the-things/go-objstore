@@ -2,8 +2,7 @@ import { Readable } from 'stream';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
 import { existsSync } from 'fs';
-import { dirname, join } from 'path';
-import { fileURLToPath } from 'url';
+import { join } from 'path';
 import {
   GrpcClientConfig,
   IObjectStoreClient,
@@ -75,6 +74,7 @@ import {
   ProtoReplicationPolicy,
 } from '../grpc-types';
 import { ConnectionError } from '../errors';
+import { directory } from './directory';
 import {
   validatePutRequest,
   validateGetRequest,
@@ -92,37 +92,6 @@ import {
   validateGetReplicationStatusRequest,
 } from '../validation';
 
-// Returns the directory of this file. An ES module has no __dirname, and the
-// source is also compiled to CommonJS, where import.meta is a syntax error. So
-// in an ES module the name comes from the call site: a file URL. A program can
-// turn stack traces off or lock these settings, so both are defined anew for
-// this one call, and are put back as they were.
-function moduleDirectory(): string {
-  if (typeof __dirname !== 'undefined') {
-    return __dirname;
-  }
-  const prepareStackTrace: typeof Error.prepareStackTrace = (_error, sites): unknown =>
-    sites[0].getFileName();
-  const before = {
-    stackTraceLimit: Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit'),
-    prepareStackTrace: Object.getOwnPropertyDescriptor(Error, 'prepareStackTrace'),
-  };
-  try {
-    for (const [name, value] of Object.entries({ stackTraceLimit: 1, prepareStackTrace })) {
-      Object.defineProperty(Error, name, { value, writable: true, configurable: true });
-    }
-    return dirname(fileURLToPath(new Error().stack as string));
-  } finally {
-    for (const [name, descriptor] of Object.entries(before)) {
-      if (descriptor) {
-        Object.defineProperty(Error, name, descriptor);
-      } else {
-        Reflect.deleteProperty(Error, name);
-      }
-    }
-  }
-}
-
 export class GrpcClient implements IObjectStoreClient {
   private client: GrpcServiceClient;
   private protoPath: string;
@@ -131,7 +100,6 @@ export class GrpcClient implements IObjectStoreClient {
   constructor(config: GrpcClientConfig) {
     // The build puts the contract into dist/proto of the package. The source has
     // none beside it in the repository, and reads the one in api/proto.
-    const directory = moduleDirectory();
     const packaged = join(directory, '../../proto/objstore.proto');
     const repository = join(directory, '../../../../proto/objstore.proto');
     this.protoPath = !existsSync(packaged) && existsSync(repository) ? repository : packaged;
