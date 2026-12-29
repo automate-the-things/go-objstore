@@ -744,7 +744,7 @@ func TestMCPClient_RemoveReplicationPolicy(t *testing.T) {
 
 // TestMCPClient_GetReplicationPolicies exercises the objstore_list_replication_policies tool call.
 func TestMCPClient_GetReplicationPolicies(t *testing.T) {
-	result := `{"success":true,"policies":[{"id":"rp1","source_backend":"local","destination_backend":"s3","check_interval":3600,"enabled":true,"replication_mode":"transparent"}],"count":1}`
+	result := `{"success":true,"policies":[{"id":"rp1","source_backend":"local","source_prefix":"","destination_backend":"s3","check_interval":3600,"last_sync_time":"0001-01-01T00:00:00Z","enabled":true,"replication_mode":"transparent"}],"count":1}`
 	srv := httptest.NewServer(mcpTestHandler(t, "objstore_list_replication_policies", result, ""))
 	defer srv.Close()
 
@@ -761,7 +761,7 @@ func TestMCPClient_GetReplicationPolicies(t *testing.T) {
 
 // TestMCPClient_GetReplicationPolicy exercises the objstore_get_replication_policy tool call.
 func TestMCPClient_GetReplicationPolicy(t *testing.T) {
-	result := `{"id":"rp1","source_backend":"local","destination_backend":"s3","check_interval":3600,"enabled":true,"replication_mode":"opaque"}`
+	result := `{"id":"rp1","source_backend":"local","source_prefix":"","destination_backend":"s3","check_interval":3600,"last_sync_time":"0001-01-01T00:00:00Z","enabled":true,"replication_mode":"opaque"}`
 	srv := httptest.NewServer(mcpTestHandler(t, "objstore_get_replication_policy", result, ""))
 	defer srv.Close()
 
@@ -798,6 +798,8 @@ func TestMCPClient_ReplicationFieldMissing(t *testing.T) {
 	for _, tc := range []struct{ tool, result, want string }{
 		{"objstore_list_replication_policies", `{"success":true,"count":0}`, "without a policy list"},
 		{"objstore_list_replication_policies", `{"success":true,"policies":null,"count":0}`, "without a policy list"},
+		{"objstore_list_replication_policies", `{"success":true,"policies":[],"count":1}`, "0 policies and a count of 1"},
+		{"objstore_list_replication_policies", `{"success":true,"policies":[null],"count":1}`, "without the field id"},
 		{"objstore_list_replication_policies", `{"success":true,"policies":[],"count":0}`, ""},
 		{"objstore_trigger_replication", `{"success":true,"message":"triggered"}`, "without a sync result"},
 		{"objstore_trigger_replication", `{"success":true,"result":null}`, "without a sync result"},
@@ -817,6 +819,73 @@ func TestMCPClient_ReplicationFieldMissing(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+// TestMCPClient_FieldMissing leaves each field that the server always sends out of a
+// full answer, and sends null for it. The full answer, whose values are the zero
+// values, is valid.
+func TestMCPClient_FieldMissing(t *testing.T) {
+	policy := map[string]any{
+		"id": "p", "source_backend": "local", "source_prefix": "", "destination_backend": "s3", "check_interval": 0,
+		"last_sync_time": "0001-01-01T00:00:00Z", "enabled": false, "replication_mode": "",
+	}
+	for tool, full := range map[string]map[string]any{
+		"objstore_get":                    {"data": "", "size": 0},
+		"objstore_get_metadata":           {"size": 0, "content_type": "", "content_encoding": "", "last_modified": "0001-01-01T00:00:00Z", "etag": ""},
+		"objstore_health":                 {"status": "healthy", "version": ""},
+		"objstore_apply_policies":         {"policies_count": 0, "objects_processed": 0, "message": ""},
+		"objstore_get_replication_policy": policy,
+		"objstore_get_replication_status": {
+			"policy_id": "p", "source_backend": "local", "destination_backend": "s3", "enabled": false,
+			"total_objects_synced": 0, "total_objects_deleted": 0, "total_bytes_synced": 0, "total_errors": 0,
+			"last_sync_time": "0001-01-01T00:00:00Z", "average_sync_duration": "0s", "sync_count": 0,
+		},
+		"objstore_trigger_replication": {"policy_id": "", "synced": 0, "deleted": 0, "failed": 0, "bytes_total": 0, "duration": "0s"},
+	} {
+		call := func(t *testing.T, value map[string]any) error {
+			t.Helper()
+			if tool == "objstore_trigger_replication" {
+				value = map[string]any{"result": value}
+			}
+			body, err := json.Marshal(value)
+			require.NoError(t, err)
+			srv := httptest.NewServer(mcpTestHandler(t, tool, string(body), ""))
+			defer srv.Close()
+			client := newMCPClientForTest(t, srv.URL)
+			defer client.Close()
+			return mcpCallsWithValue[tool](t.Context(), client)
+		}
+
+		t.Run(tool, func(t *testing.T) {
+			require.NoError(t, call(t, full))
+			require.ErrorIs(t, call(t, map[string]any{}), ErrOperationFailed)
+			for field := range full {
+				value := maps.Clone(full)
+				value[field] = nil
+				err := call(t, value)
+				require.ErrorIs(t, err, ErrOperationFailed, "null %s", field)
+				require.ErrorContains(t, err, "without the field "+field)
+
+				delete(value, field)
+				err = call(t, value)
+				require.ErrorIs(t, err, ErrOperationFailed, "no %s", field)
+				require.ErrorContains(t, err, "without the field "+field)
+			}
+		})
+	}
+}
+
+// TestMCPClient_Get_EmptyObject reads an object of size 0.
+func TestMCPClient_Get_EmptyObject(t *testing.T) {
+	srv := httptest.NewServer(mcpTestHandler(t, "objstore_get", `{"success":true,"key":"k","size":0,"data":""}`, ""))
+	defer srv.Close()
+	client := newMCPClientForTest(t, srv.URL)
+	defer client.Close()
+
+	got, err := client.Get(t.Context(), "k")
+	require.NoError(t, err)
+	assert.Empty(t, got.Data)
+	assert.Zero(t, got.Metadata.Size)
 }
 
 // TestMCPClient_GetReplicationStatus exercises the objstore_get_replication_status tool call.
