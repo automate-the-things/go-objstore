@@ -265,6 +265,132 @@ func TestSyncIncrementalWaitsUntilContextEnds(t *testing.T) {
 	assert.Zero(t, registeredLocks(t, filepath.Dir(path)))
 }
 
+// logHolders take the lock that all writers of the log share and return the function that
+// releases it. A second open file stands in for another process.
+func logHolders() map[string]func(t *testing.T, cl *JSONLChangeLog) (release func()) {
+	otherProcess := func(t *testing.T, cl *JSONLChangeLog) func() {
+		t.Helper()
+		file, err := os.OpenFile(cl.filePath+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+		require.NoError(t, err)
+		if err := lockLogFile(file, true); err != nil {
+			_ = file.Close()
+			t.Skipf("no file locks: %v", err)
+		}
+		return func() { assert.NoError(t, file.Close()) }
+	}
+	return map[string]func(t *testing.T, cl *JSONLChangeLog) func(){
+		"other process": otherProcess,
+		"other change log": func(t *testing.T, cl *JSONLChangeLog) func() {
+			t.Helper()
+			unlock, err := lockChangeLog(t.Context(), cl.filePath, false)
+			require.NoError(t, err)
+			return unlock
+		},
+		"writer that waits for another process": func(t *testing.T, cl *JSONLChangeLog) func() {
+			t.Helper()
+			release := otherProcess(t, cl)
+			var writer sync.WaitGroup
+			writer.Go(func() { assert.NoError(t, cl.RecordChange(ChangeEvent{Key: "a", Operation: "put"})) })
+			waitForLockUsers(t, cl.filePath, 1)
+			return func() {
+				release()
+				writer.Wait()
+			}
+		},
+	}
+}
+
+// syncBriefly runs a sync with a short deadline while somebody has the log. When it does
+// not end by itself, the test fails and release lets it go on.
+func (s changeLogSync) syncBriefly(t *testing.T, cl ChangeLog, release func()) (*common.SyncResult, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	var result *common.SyncResult
+	var err error
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		result, err = s.SyncIncremental(ctx, cl)
+	}()
+	select {
+	case <-ended:
+		release()
+	case <-time.After(5 * time.Second):
+		t.Error("the sync still waits after its deadline")
+		release()
+		<-ended
+	}
+	return result, err
+}
+
+// A sync that waits for the log to read it ends with its context. It has applied nothing,
+// and it leaves neither lock behind.
+func TestSyncIncrementalReadWaitEnds(t *testing.T) {
+	for name, hold := range logHolders() {
+		t.Run(name, func(t *testing.T) {
+			inBothModes(t, func(t *testing.T, closeIdle bool) {
+				cl := openChangeLog(t, filepath.Join(t.TempDir(), "changes.jsonl"), closeIdle)
+				recordKeys(t, cl, "a")
+				sync := newChangeLogSync()
+				sync.store("a", "content")
+
+				_, err := sync.syncBriefly(t, cl, hold(t, cl))
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.Empty(t, sync.to.data)
+				assert.Zero(t, registeredLocks(t, filepath.Dir(cl.filePath)))
+
+				assert.Positive(t, sync.run(t, cl).Synced)
+				assert.Empty(t, pendingOperations(t, cl))
+			})
+		})
+	}
+}
+
+// A sync that waits for the log to mark a change ends with its context too. The change is
+// not marked, the result says so, and the next sync applies it again.
+func TestSyncIncrementalAcknowledgeWaitEnds(t *testing.T) {
+	for name, hold := range logHolders() {
+		t.Run(name, func(t *testing.T) {
+			inBothModes(t, func(t *testing.T, closeIdle bool) {
+				cl := openChangeLog(t, filepath.Join(t.TempDir(), "changes.jsonl"), closeIdle)
+				recordKeys(t, cl, "a")
+				sync := newChangeLogSync()
+				sync.store("a", "content")
+				release := func() {}
+				sync.afterCopy(func() { release = hold(t, cl) })
+
+				result, err := sync.syncBriefly(t, cl, func() { release() })
+				require.NoError(t, err)
+				assert.Equal(t, 1, result.Synced)
+				require.Len(t, result.Errors, 1)
+				assert.Contains(t, result.Errors[0], "a: applied but not marked as processed")
+				assert.Contains(t, result.Errors[0], context.DeadlineExceeded.Error())
+				assert.Contains(t, pendingOperations(t, cl), "put")
+				assert.Zero(t, registeredLocks(t, filepath.Dir(cl.filePath)))
+
+				assert.Positive(t, sync.run(t, cl).Synced)
+				assert.Empty(t, pendingOperations(t, cl))
+			})
+		})
+	}
+}
+
+// After the end of the context nothing is read or marked, also when the log is free.
+func TestEndedContextMarksNothing(t *testing.T) {
+	cl, path := openLogWith(t, lineA+"\n", 1<<20)
+	event := pendingOf(t, cl, "a")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	require.ErrorIs(t, cl.acknowledge(ctx, event, "p"), context.Canceled)
+	_, err := cl.pending(ctx, "p")
+	require.ErrorIs(t, err, context.Canceled)
+	assertContent(t, path, lineA+"\n")
+	require.NoError(t, cl.acknowledge(t.Context(), event, "p"))
+	assert.Empty(t, pendingOperations(t, cl))
+}
+
 // syncHelperEnv holds the path of the log for the helper process of
 // TestSyncIncrementalOtherProcess.
 const syncHelperEnv = "OBJSTORE_TEST_SYNC_CHANGELOG"
