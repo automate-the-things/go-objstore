@@ -16,12 +16,16 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 )
+
+// maxCheckInterval is the highest interval in seconds that a time.Duration holds.
+const maxCheckInterval = math.MaxInt64 / int64(time.Second)
 
 // toolTriggerReplication is the name of the tool that runs replication policies.
 const toolTriggerReplication = "objstore_trigger_replication"
@@ -213,7 +217,7 @@ func (e *ToolExecutor) executeAddReplicationPolicy(ctx context.Context, args map
 		return "", ErrInvalidParameter
 	}
 
-	if checkIntervalSeconds <= 0 {
+	if checkIntervalSeconds <= 0 || checkIntervalSeconds > maxCheckInterval {
 		return "", ErrInvalidParameter
 	}
 

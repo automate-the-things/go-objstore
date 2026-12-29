@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
@@ -30,6 +31,9 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
+
+// maxCheckInterval is the highest interval in seconds that a time.Duration holds.
+const maxCheckInterval = math.MaxInt64 / int64(time.Second)
 
 // AddReplicationPolicy adds a new replication policy.
 func (s *Server) AddReplicationPolicy(
@@ -206,6 +210,9 @@ func (s *Server) TriggerReplication(
 func protoToReplicationPolicy(p *objstorepb.ReplicationPolicy) (*common.ReplicationPolicy, error) {
 	if p == nil {
 		return nil, ErrPolicyCannotBeNil
+	}
+	if p.CheckIntervalSeconds > maxCheckInterval || p.CheckIntervalSeconds < -maxCheckInterval {
+		return nil, errCheckIntervalOutOfRange
 	}
 
 	policy := &common.ReplicationPolicy{

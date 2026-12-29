@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 
@@ -28,6 +30,9 @@ import (
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
 	"github.com/jeremyhahn/go-objstore/pkg/replication"
 )
+
+// maxCheckInterval is the highest interval in seconds that a time.Duration holds.
+const maxCheckInterval = math.MaxInt64 / int64(time.Second)
 
 // AddReplicationPolicy handles adding a new replication policy
 func (h *Handler) AddReplicationPolicy(c *gin.Context) {
@@ -55,6 +60,11 @@ func (h *Handler) AddReplicationPolicy(c *gin.Context) {
 
 	if req.CheckIntervalSeconds <= 0 {
 		RespondWithError(c, http.StatusBadRequest, "check_interval_seconds must be positive")
+		return
+	}
+
+	if req.CheckIntervalSeconds > maxCheckInterval {
+		RespondWithError(c, http.StatusBadRequest, fmt.Sprintf("check_interval_seconds must be at most %d", maxCheckInterval))
 		return
 	}
 
