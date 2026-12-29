@@ -238,9 +238,13 @@ func (c *UnixClient) exchange(ctx context.Context, method string, params any, de
 
 	// A response carrying a different ID means the connection is desynced
 	// (e.g. a stale response from a timed-out call); it is poisoned and must
-	// not be reused.
+	// not be reused. Only an error may come without an ID: the server sends it so
+	// when it cannot read the request.
 	if respID, ok := resp.ID.(float64); !ok || int64(respID) != id {
 		c.dropConn()
+		if resp.ID == nil && resp.Error != nil {
+			return resp.Error.asSDKError("rpc")
+		}
 		return fmt.Errorf("response id %v does not match request id %d", resp.ID, id)
 	}
 
