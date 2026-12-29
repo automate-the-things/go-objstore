@@ -15,13 +15,13 @@ package local
 
 import (
 	"context"
-	"errors"
 	"io/fs"
 	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 )
 
@@ -145,7 +145,7 @@ func (lm *LifecycleManager) Process(storage *Local) {
 						actionErr = storage.Delete(relPath)
 					case actionArchive:
 						if policy.Destination != nil {
-							actionErr = storage.Archive(relPath, policy.Destination)
+							actionErr = storage.Archive(relPath, lifecycle.Destination(policy.Destination))
 						}
 					}
 					logActionError(policy, relPath, actionErr)
@@ -160,7 +160,7 @@ func (lm *LifecycleManager) Process(storage *Local) {
 // logActionError logs the error of a policy action on the object at key. An
 // object that is gone already is no error: another caller removed it.
 func logActionError(policy common.LifecyclePolicy, key string, err error) {
-	if err == nil || errors.Is(err, common.ErrKeyNotFound) {
+	if !lifecycle.Failed(err) {
 		return
 	}
 	slog.Error("The lifecycle action returned an error",
