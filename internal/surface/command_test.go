@@ -126,6 +126,61 @@ func TestCommandInheritedFlags(t *testing.T) {
 	}
 }
 
+// TestCommandHelpFlag checks that the help flag has lines like every other
+// flag, whether cobra or the command defines it.
+func TestCommandHelpFlag(t *testing.T) {
+	standard := Commands(newCommandTree().root)
+	for _, command := range []string{"tool", "tool/help", "tool/policy", "tool/policy/list"} {
+		for _, line := range []string{
+			command + `.--help flag bool = "false"`,
+			command + `.--help without-value "true"`,
+			command + ".-h shorthand --help",
+		} {
+			if !slices.Contains(standard, line) {
+				t.Errorf("no line %q", line)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		change  func(tree commandTree)
+		removed string
+	}{
+		{
+			"without the shorthand",
+			func(tree commandTree) { tree.list.Flags().Bool("help", false, "") },
+			"tool/policy/list.-h shorthand --help",
+		},
+		{
+			"another type",
+			func(tree commandTree) { tree.list.Flags().StringP("help", "h", "", "") },
+			`tool/policy/list.--help flag bool = "false"`,
+		},
+		{
+			"value required",
+			func(tree commandTree) { tree.list.Flags().StringP("help", "h", "", "") },
+			`tool/policy/list.--help without-value "true"`,
+		},
+		{
+			"shorthand of another flag",
+			func(tree commandTree) {
+				tree.list.Flags().Bool("help", false, "")
+				tree.list.Flags().BoolP("human", "h", false, "")
+			},
+			"tool/policy/list.-h shorthand --help",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tree := newCommandTree()
+			tc.change(tree)
+			if d := CompareCommands(standard, Commands(tree.root)); !slices.Contains(d.Removed, tc.removed) {
+				t.Errorf("the line %q is not removed:\n%s", tc.removed, d)
+			}
+		})
+	}
+}
+
 // TestCommandNearestParent gives a group the flag of the root in another form.
 // A command in the group takes the form of the group.
 func TestCommandNearestParent(t *testing.T) {
