@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -21,6 +24,8 @@ import (
 	"google.golang.org/grpc/status"
 
 	objstorepb "github.com/jeremyhahn/go-objstore/api/proto"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/prune"
+	"github.com/jeremyhahn/go-objstore/backup/pkg/repo"
 )
 
 // grpcStore is an in-memory objstore gRPC server. Get sends an object whole,
@@ -75,6 +80,16 @@ func (s *grpcStore) damagePacks() {
 			s.objs[name] = []byte("not a pack")
 		}
 	}
+}
+
+// expire removes every object whose name begins with prefix, as a lifecycle policy
+// does, and returns how many it removed.
+func (s *grpcStore) expire(prefix string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	before := len(s.objs)
+	maps.DeleteFunc(s.objs, func(name string, _ []byte) bool { return strings.HasPrefix(name, prefix) })
+	return before - len(s.objs)
 }
 
 // setPolicies sets what GetPolicies answers.
@@ -263,6 +278,66 @@ func TestVerifyUnreadablePolicies(t *testing.T) {
 // TestServiceCheckServerPolicy checks a service configuration through the SDK.
 // The check covers the server that takes the backups also when the prune identity
 // connects to another one.
+// TestServerPolicyUnopened runs prune and verify through the SDK on a repository
+// that lost its config or its keys. Both name the policy that covers it, and
+// print the error of the open also when the policies cannot be read.
+func TestServerPolicyUnopened(t *testing.T) {
+	t.Parallel()
+	for name, lost := range map[string]string{"config": "hosts/a/config", "keys": "hosts/a/keys/"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, addr := newGRPCStore(t)
+			h := newHarness(t)
+			flags := []string{"--repo", "hosts/a", "--passphrase-file", h.pass}
+			runSDK(t, exitOK, append([]string{"init", "--address", addr}, flags...)...)
+			if srv.expire(lost) == 0 {
+				t.Fatalf("no object under %s", lost)
+			}
+			before := srv.count()
+			for _, args := range [][]string{
+				append([]string{"prune", "--prune-address", addr, "--keep-last", "1"}, flags...),
+				append([]string{"verify", "--address", addr}, flags...),
+			} {
+				srv.setPolicies(nil)
+				_, unopened := runSDK(t, exitFailure, args...)
+				unopened = strings.TrimSpace(unopened)
+
+				srv.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-hosts", Prefix: "hosts/", Action: "delete"})
+				if _, errOut := runSDK(t, exitFailure, args...); !strings.Contains(errOut, `"expire-hosts"`) || !strings.Contains(errOut, unopened) {
+					t.Errorf("%s = %q, want the policy and %q", args[0], errOut, unopened)
+				}
+				srv.setPolicies(status.Error(codes.PermissionDenied, "no right to read policies"))
+				if _, errOut := runSDK(t, exitFailure, args...); !strings.Contains(errOut, "check server policies") || !strings.Contains(errOut, unopened) {
+					t.Errorf("%s = %q, want the refused lookup and %q", args[0], errOut, unopened)
+				}
+			}
+			if n := srv.count(); n != before {
+				t.Errorf("%d objects after the failed runs, want %d", n, before)
+			}
+		})
+	}
+}
+
+// TestServicePruneUnopened runs the prune of the service on a repository that lost
+// its config. The error names the policy that covers it next to the failed open.
+func TestServicePruneUnopened(t *testing.T) {
+	t.Parallel()
+	srv, addr := newGRPCStore(t)
+	h := newHarness(t)
+	cfg, err := loadConfig(h.file("service.json", fmt.Sprintf(`{"connection": {"address": %q}, "repo": "hosts/a",
+  "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"},
+  "prune": {"connection": {"address": %q}, "keep_last": 1}}`, addr, h.pass, h.source(nil), addr), 0o600))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-hosts", Prefix: "hosts/", Action: "delete"})
+	e := &env{stdin: strings.NewReader(""), open: openSDK}
+	err = e.pruneOnce(t.Context(), cfg, slog.New(slog.DiscardHandler))
+	if !errors.Is(err, prune.ErrServerPolicy) || !errors.Is(err, repo.ErrNoRepository) || !strings.Contains(err.Error(), `"expire-hosts"`) {
+		t.Errorf("prune = %v, want the policy and the failed open", err)
+	}
+}
+
 func TestServiceCheckServerPolicy(t *testing.T) {
 	t.Parallel()
 	own, ownAddr := newGRPCStore(t)

@@ -63,7 +63,8 @@ that deletes or archives objects of the repository is a problem too. The data
 is checked first, so an identity without the right to read those policies gets
 the result of the data check, with the refused policy check as a problem next
 to it. Exits 3 if the data is damaged or a policy covers the repository, and 1
-if the only problem is that the policies cannot be read.
+if the only problem is that the policies cannot be read. If the repository does
+not open, it prints that error with the policy that covers it, and exits 1.
 ` + connHelp
 
 const pruneHelp = `Usage: objstore-backup prune [flags]
@@ -142,14 +143,24 @@ func (e *env) openStore(ctx context.Context, conn *connFlags) (store.PruneStore,
 
 // withRepo opens the repository as the backup identity, calls fn and
 // closes everything. Of the store, fn gets only the policies of its server. fn returns the exit code and an error to print.
-func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error)) int {
+func (e *env) withRepo(ctx context.Context, name string, o *repoOpts, fn repoFunc) int {
+	return e.withRepoOr(ctx, name, o, func(prune.PolicyLister) error { return nil }, fn)
+}
+
+// repoFunc is the part of a command that runs on an open repository.
+type repoFunc func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error)
+
+// withRepoOr is withRepo for a command that has more to say when the repository
+// does not open: it then calls unopened, and prints the error of that call next to
+// the one of the open.
+func (e *env) withRepoOr(ctx context.Context, name string, o *repoOpts, unopened func(l prune.PolicyLister) error, fn repoFunc) int {
 	s, st, err := e.connect(ctx, &o.conn, &o.repo, 0)
 	if err != nil {
 		return e.fail(name, err)
 	}
 	r, err := repo.Open(ctx, st, o.repo.repo, s.provider)
 	if err != nil {
-		return e.fail(name, errors.Join(err, s.close()))
+		return e.fail(name, errors.Join(err, unopened(st), s.close()))
 	}
 	out := &reportWriter{w: e.stdout}
 	code, err := fn(r, st, out)
@@ -435,7 +446,10 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 	if err := o.check(); err != nil {
 		return e.usageError(name, err)
 	}
-	return e.withRepo(ctx, name, &o, func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error) {
+	// A policy can have removed the config or the keys, so verify names it also when
+	// the repository does not open.
+	policies := func(l prune.PolicyLister) error { return prune.CheckServerPolicies(ctx, l, o.repo.repo) }
+	return e.withRepoOr(ctx, name, &o, policies, func(r *repo.Repository, l prune.PolicyLister, w io.Writer) (int, error) {
 		var ids []seal.ID
 		for _, s := range pos {
 			id, err := resolve(ctx, r, s)
@@ -447,7 +461,7 @@ func cmdVerify(ctx context.Context, e *env, args []string) int {
 		// The data comes first: an identity that may read the repository and not
 		// the policies still learns what is damaged.
 		rep, err := restore.Verify(ctx, r, restore.VerifyOptions{Snapshots: ids})
-		perr := prune.CheckServerPolicies(ctx, l, o.repo.repo)
+		perr := policies(l)
 		if err != nil && (rep == nil || len(rep.Problems) == 0 ||
 			errors.Is(err, restore.ErrRepository) || errors.Is(err, restore.ErrCanceled)) {
 			return exitFailure, errors.Join(err, perr)
@@ -561,7 +575,7 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 	if err != nil {
 		return e.fail(name, err)
 	}
-	pr, err := prune.Open(ctx, st, rf.repo, s.provider)
+	pr, err := openPruner(ctx, st, rf.repo, s.provider)
 	if err != nil {
 		return e.fail(name, errors.Join(err, s.close()))
 	}
@@ -594,6 +608,22 @@ func cmdPrune(ctx context.Context, e *env, args []string) int {
 		return e.fail(name, err)
 	}
 	return exitOK
+}
+
+// openPruner opens the repository under prefix to prune it. It fails when a
+// lifecycle policy of the server covers the repository. The policies are read
+// before the open, because one can have removed the config or the keys: the error
+// of an open that fails then holds the one of the policies too.
+func openPruner(ctx context.Context, st store.PruneStore, prefix string, p *keyseam.PassphraseProvider) (*prune.Pruner, error) {
+	perr := prune.CheckServerPolicies(ctx, st, prefix)
+	pr, err := prune.Open(ctx, st, prefix, p)
+	if err != nil {
+		return nil, errors.Join(err, perr)
+	}
+	if perr != nil {
+		return nil, errors.Join(perr, pr.Close())
+	}
+	return pr, nil
 }
 
 func checkPolicy(pol prune.Policy, grace time.Duration) error {
