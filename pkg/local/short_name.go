@@ -21,6 +21,8 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 // shortName matches the names that Windows gives a file beside its long name, such
@@ -35,30 +37,40 @@ func (l *Local) diskNames(root *os.Root) fs.FS {
 	return root.FS()
 }
 
-// storedKey returns the key of the object that key leads to. It differs from key when
-// that is the short name of a file with a long one. The metadata and the lock of the
-// object belong to the long name, so a call replaces its key before it uses either.
-// The long name has to be valid as a key too.
+// storedKey returns the key of the object that key leads to. It differs from key when a
+// part of that is the short name of a file or a directory with a long one. The metadata
+// and the lock of the object belong to the long name, so a call replaces its key before
+// it uses either. The long name has to be valid as a key too, because a short name can
+// lead to a directory or a file that belongs to the store.
 func (l *Local) storedKey(root *os.Root, key string) (string, error) {
-	dir, base := path.Split(filepath.ToSlash(rootName(key)))
-	if !shortName.MatchString(base) {
+	parts := strings.Split(filepath.ToSlash(rootName(key)), "/")
+	if !slices.ContainsFunc(parts, shortName.MatchString) {
 		return key, nil
 	}
 	names := l.diskNames(root)
-	named, err := fs.Lstat(names, dir+base)
-	if errors.Is(err, fs.ErrNotExist) {
+	dir, changed := ".", false
+	for i, base := range parts {
+		if shortName.MatchString(base) {
+			named, err := fs.Lstat(names, path.Join(dir, base))
+			if errors.Is(err, fs.ErrNotExist) {
+				break // nothing is there, so the rest of the key is new
+			}
+			if err != nil {
+				return "", fmt.Errorf("failed to find the long name of %q: %w", key, err)
+			}
+			entry, err := findEntry(names, dir, base, named)
+			if err != nil {
+				return "", fmt.Errorf("failed to find the long name of %q: %w", key, err)
+			}
+			if entry != base {
+				parts[i], changed = entry, true
+			}
+		}
+		dir = path.Join(dir, parts[i])
+	}
+	if !changed {
 		return key, nil
 	}
-	if err != nil {
-		return "", fmt.Errorf("failed to find the long name of %q: %w", key, err)
-	}
-	entry, err := findEntry(names, path.Clean(dir), base, named)
-	if err != nil {
-		return "", fmt.Errorf("failed to find the long name of %q: %w", key, err)
-	}
-	if entry == base {
-		return key, nil
-	}
-	long := dir + entry
+	long := strings.Join(parts, "/")
 	return long, l.validateKey(long)
 }
