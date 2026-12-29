@@ -59,7 +59,8 @@ var flagGroups = []struct{ kind, annotation string }{
 // its own kind. The positional arguments come from the usage text, and the
 // accepted numbers from the command's validator, which is what refuses a call.
 // Hidden and deprecated entries are listed too: scripts can use
-// them. The help flag, which cobra adds to every command, is not.
+// them. So is the help flag, which cobra adds to every command without one of
+// its own.
 //
 // A subcommand takes the persistent flags of its parents too. What takes one
 // away from it has a line of its own, which counts as required:
@@ -151,12 +152,11 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 		add(".%d %s %s", i+1, kind, arg)
 	}
 
+	// cobra adds these when the command runs, the help flag first.
+	cmd.InitDefaultHelpFlag()
 	cmd.InitDefaultVersionFlag()
 	addFlags := func(kind string, flags *pflag.FlagSet) {
 		flags.VisitAll(func(f *pflag.Flag) {
-			if f.Name == "help" {
-				return
-			}
 			kind := kind
 			if slices.Contains(f.Annotations[cobra.BashCompOneRequiredFlag], "true") {
 				kind = requiredPrefix + kind

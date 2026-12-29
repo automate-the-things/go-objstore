@@ -111,6 +111,8 @@ The two `TestWireSurface` tests send requests that are written out in `wire_test
 
 `TestRESTParameters` compares the query and header parameters that the document gives each operation with those that the handler of its route reads, in both directions. A handler that serves several routes is compared with each of their operations.
 
+The help flag has lines at every command like any other flag: its type, its shorthand and the value it takes when none is given. They describe the flag that `cobra` adds, or the one that the command defines itself.
+
 A flag group is a rule about flags that a command takes together. `command.txt` has a line for each at every command that runs and has all the flags of the group:
 
 - `required-exclusion`: a call cannot have both flags.
