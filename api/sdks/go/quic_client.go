@@ -493,6 +493,7 @@ func (c *QUICClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 }
 
 // ApplyPolicies executes all lifecycle policies via POST /policies/apply.
+// A count of the result is zero when the server does not send it.
 func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, error) {
 	resp, err := c.doJSON(ctx, "POST", c.baseURL+"/policies/apply", nil)
 	if err != nil {
@@ -504,22 +505,7 @@ func (c *QUICClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		return nil, httpStatusError("APPLY policies", resp.StatusCode)
 	}
 
-	var result struct {
-		Message          string `json:"message"`
-		PoliciesCount    int32  `json:"policies_count"`
-		ObjectsProcessed int32  `json:"objects_processed"`
-	}
-
-	if err := decodeBodyFields(resp.Body, &result, "apply policies answer", "policies_count", "objects_processed"); err != nil {
-		return nil, err
-	}
-
-	return &ApplyPoliciesResult{
-		Success:          true,
-		PoliciesCount:    result.PoliciesCount,
-		ObjectsProcessed: result.ObjectsProcessed,
-		Message:          result.Message,
-	}, nil
+	return decodeApplyAnswer(resp.Body)
 }
 
 // AddReplicationPolicy adds a replication policy via POST /replication/policies.
