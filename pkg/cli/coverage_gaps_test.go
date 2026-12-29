@@ -518,26 +518,20 @@ func TestApplyLocalPolicies_ArchiveAction(t *testing.T) {
 }
 
 func TestApplyLocalPolicies_ArchiveDestinationNil(t *testing.T) {
-	// archive policy with nil Destination should be silently skipped.
+	// Without a destination in the policy or the configuration the object is not
+	// archived, which is a failed action.
 	st := newMetadataStorage()
 	st.data["logs/old.txt"] = []byte("data")
 	st.metadata["logs/old.txt"] = &common.Metadata{
 		Size:         4,
 		LastModified: time.Now().Add(-48 * time.Hour),
 	}
-	cfg := &Config{Backend: "local", BackendPath: t.TempDir()}
-	cmdCtx := &CommandContext{Storage: st, Config: cfg}
+	cmdCtx := &CommandContext{Storage: st, Config: &Config{Backend: "local", BackendPath: t.TempDir()}}
 	policies := []common.LifecyclePolicy{
-		{
-			ID:          "nil-dest",
-			Prefix:      "logs/",
-			Retention:   24 * time.Hour,
-			Action:      "archive",
-			Destination: nil,
-		},
+		{ID: "nil-dest", Prefix: "logs/", Retention: 24 * time.Hour, Action: "archive"},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
-		t.Errorf("applyLocalPolicies with nil Destination failed: %v", err)
+	if err := cmdCtx.applyLocalPolicies(policies); !errors.Is(err, errPolicyActionsFailed) {
+		t.Errorf("applyLocalPolicies with nil Destination = %v, want a failed action", err)
 	}
 }
 
