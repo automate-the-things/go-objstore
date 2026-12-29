@@ -50,6 +50,8 @@ type grpcStore struct {
 	policyHang bool
 	// getHang makes Get wait until the call is canceled.
 	getHang bool
+	// gets counts the calls of Get.
+	gets int
 }
 
 func (s *grpcStore) GetPolicies(ctx context.Context, _ *objstorepb.GetPoliciesRequest) (*objstorepb.GetPoliciesResponse, error) {
@@ -123,6 +125,7 @@ func (s *grpcStore) Get(req *objstorepb.GetRequest, stream objstorepb.ObjectStor
 	s.mu.Lock()
 	data, ok := s.objs[req.GetKey()]
 	hang := s.getHang
+	s.gets++
 	s.mu.Unlock()
 	if hang {
 		<-stream.Context().Done()
@@ -293,8 +296,9 @@ func TestVerifyUnreadablePolicies(t *testing.T) {
 }
 
 // TestServerPolicyUnopened runs prune and verify through the SDK on a repository
-// that lost its config or its keys. Both name the policy that covers it, and
-// print the error of the open also when the policies cannot be read.
+// that lost its config or its keys. Both name the policy that covers it, or the
+// refused lookup of the policies. Verify prints the error of the open too. Prune does
+// not open the repository, and says what a policy can have removed.
 func TestServerPolicyUnopened(t *testing.T) {
 	t.Parallel()
 	for name, lost := range map[string]string{"config": "hosts/a/config", "keys": "hosts/a/keys/"} {
@@ -317,12 +321,19 @@ func TestServerPolicyUnopened(t *testing.T) {
 				unopened = strings.TrimSpace(unopened)
 
 				srv.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-hosts", Prefix: "hosts/", Action: "delete"})
-				if _, errOut := runSDK(t, exitFailure, args...); !strings.Contains(errOut, `"expire-hosts"`) || !strings.Contains(errOut, unopened) {
-					t.Errorf("%s = %q, want the policy and %q", args[0], errOut, unopened)
-				}
+				_, covered := runSDK(t, exitFailure, args...)
 				srv.setPolicies(status.Error(codes.PermissionDenied, "no right to read policies"))
-				if _, errOut := runSDK(t, exitFailure, args...); !strings.Contains(errOut, "check server policies") || !strings.Contains(errOut, unopened) {
-					t.Errorf("%s = %q, want the refused lookup and %q", args[0], errOut, unopened)
+				_, refused := runSDK(t, exitFailure, args...)
+				if !strings.Contains(covered, `"expire-hosts"`) || !strings.Contains(refused, "check server policies") {
+					t.Errorf("%s = %q and %q, want the policy and the refused lookup", args[0], covered, refused)
+				}
+				opens := args[0] == "verify"
+				if strings.Contains(covered, unopened) != opens || strings.Contains(refused, unopened) != opens {
+					t.Errorf("%s = %q and %q, want %q in both: %v", args[0], covered, refused, unopened, opens)
+				}
+				const removed = "can already have removed the config or the keys"
+				if !opens && (!strings.Contains(covered, removed) || strings.Contains(refused, removed)) {
+					t.Errorf("%s = %q and %q, want %q with the policy only", args[0], covered, refused, removed)
 				}
 			}
 			if n := srv.count(); n != before {
@@ -410,8 +421,58 @@ func TestPruneEndsAtPolicyTimeout(t *testing.T) {
 	}
 }
 
+// TestPruneEndsAtPolicyError prunes, as the command and as the service do, on a server
+// that answers the policy check and no read. A policy that covers the repository or a
+// refused lookup ends the run before it reads an object.
+func TestPruneEndsAtPolicyError(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err      error
+		policies []*objstorepb.LifecyclePolicy
+		want     string
+	}{
+		"covered": {nil, []*objstorepb.LifecyclePolicy{{Id: "expire-hosts", Prefix: "hosts/", Action: "delete"}}, `"expire-hosts"`},
+		"refused": {status.Error(codes.PermissionDenied, "no right to read policies"), nil, "no right to read policies"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv, addr := newGRPCStore(t)
+			srv.getHang = true
+			srv.setPolicies(tc.err, tc.policies...)
+			h := newHarness(t)
+			cfg, err := loadConfig(h.file("hang.json", fmt.Sprintf(`{"connection": {"address": %q}, "repo": "hosts/a",
+  "passphrase_file": %q, "sources": [%q], "schedule": {"every": "1h"},
+  "prune": {"connection": {"address": %q}, "keep_last": 1}}`, addr, h.pass, h.source(nil), addr), 0o600))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The test's own limit ends a run that waits for ever.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+
+			var stdout, stderr bytes.Buffer
+			e := &env{stdin: strings.NewReader(""), stdout: &stdout, stderr: &stderr, open: openSDK}
+			code := runWith(ctx, e, []string{"prune", "--prune-address", addr, "--keep-last", "1", "--repo", "hosts/a", "--passphrase-file", h.pass})
+			if code != exitFailure || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("prune = %d, %q, want %s", code, stderr.String(), tc.want)
+			}
+			if err := e.pruneOnce(ctx, cfg, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("prune of the service = %v, want %s", err, tc.want)
+			}
+			if ctx.Err() != nil {
+				t.Error("prune did not end at its policy error")
+			}
+			srv.mu.Lock()
+			defer srv.mu.Unlock()
+			if srv.gets != 0 {
+				t.Errorf("%d reads of an object, want none", srv.gets)
+			}
+		})
+	}
+}
+
 // TestServicePruneUnopened runs the prune of the service on a repository that lost
-// its config. The error names the policy that covers it next to the failed open.
+// its config. The error names the policy that covers it, and there is no open.
 func TestServicePruneUnopened(t *testing.T) {
 	t.Parallel()
 	srv, addr := newGRPCStore(t)
@@ -425,8 +486,8 @@ func TestServicePruneUnopened(t *testing.T) {
 	srv.setPolicies(nil, &objstorepb.LifecyclePolicy{Id: "expire-hosts", Prefix: "hosts/", Action: "delete"})
 	e := &env{stdin: strings.NewReader(""), open: openSDK}
 	err = e.pruneOnce(t.Context(), cfg, slog.New(slog.DiscardHandler))
-	if !errors.Is(err, prune.ErrServerPolicy) || !errors.Is(err, repo.ErrNoRepository) || !strings.Contains(err.Error(), `"expire-hosts"`) {
-		t.Errorf("prune = %v, want the policy and the failed open", err)
+	if !errors.Is(err, prune.ErrServerPolicy) || errors.Is(err, repo.ErrNoRepository) || !strings.Contains(err.Error(), `"expire-hosts"`) {
+		t.Errorf("prune = %v, want the policy and no failed open", err)
 	}
 }
 
