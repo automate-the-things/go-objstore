@@ -273,6 +273,8 @@ err := fs.Chtimes("file.txt", newTime, newTime)
 err := fs.Rename("old/path.txt", "new/path.txt")
 ```
 
+A rename copies the object and then deletes the old name. When the delete fails and the old object is still there, `Rename` returns an error and writes no metadata: the new name can then hold the copy without its metadata. Call `Rename` again to finish.
+
 ### Advanced Operations
 
 #### Truncate File
