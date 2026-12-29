@@ -261,12 +261,64 @@ func TestRecordChangeIncompleteEvent(t *testing.T) {
 	assertContent(t, path, lineA+"\n")
 }
 
-// A last line without a newline that holds no event is a fragment.
-func TestRecordChangeAfterLineWithoutEvent(t *testing.T) {
-	cl, path := openLogWith(t, lineA+"\n{}", 1<<20)
+// A last line without a newline that is whole and holds no event is damage, as
+// it is in any other place: no crash leaves it. The reader names the file and the
+// line, and the next change does not move the line out of the log.
+func TestChangeLogInvalidLastLine(t *testing.T) {
+	for name, last := range map[string]string{
+		"no fields":         `{}`,
+		"null":              `null`,
+		"no key":            strings.Replace(lineB, `"key":"b",`, "", 1),
+		"invalid time":      strings.Replace(lineB, "2026-", "secret-", 1),
+		"key is a number":   strings.Replace(lineB, `"b"`, "1", 1),
+		"not UTF-8":         strings.Replace(lineB, `"b"`, "\"\xff\"", 1),
+		"more than a value": lineB + "}",
+		"not JSON":          strings.Replace(lineB, ":", ";", 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NotEqual(t, lineB, last)
+			cl, path := openLogWith(t, lineA+"\n"+last, 1<<20)
+			requireDamaged := func() {
+				t.Helper()
+				events, err := cl.GetUnprocessed("p")
+				require.ErrorIs(t, err, errChangeLogDamaged)
+				require.ErrorContains(t, err, path+": line 2 ")
+				assert.NotContains(t, err.Error(), "secret")
+				assert.Empty(t, events)
+			}
+			requireDamaged()
+
+			require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
+			requireDamaged()
+			assert.NoFileExists(t, path+".partial")
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Contains(t, string(data), lineA+"\n"+last+"\n{\"key\":\"new\"")
+		})
+	}
+}
+
+// Each start of an event, up to its last byte, is what a crash can leave of it. A
+// file system can also have made the file longer without the bytes, which then
+// read as zeros.
+func TestChangeLogEveryCutOfLastLine(t *testing.T) {
+	captureLog(t)
+	whole := strings.Replace(lineB, `"b"`, `"b\u00e9é"`, 1)
+	for length := range len(whole) {
+		for _, tail := range []string{"", "\x00\x00"} {
+			cut := whole[:length] + tail
+			_, err := parseLine([]byte(cut))
+			require.ErrorIs(t, err, errLineCutOff, "%q", cut)
+		}
+	}
+	_, err := parseLine([]byte(whole))
+	require.NoError(t, err)
+
+	cl, path := openLogWith(t, lineA+"\n"+cutLine+"\x00", 1<<20)
+	assert.Equal(t, []string{"a"}, unprocessedKeys(t, cl))
 	require.NoError(t, cl.RecordChange(ChangeEvent{Key: "new", Operation: "put"}))
 	assert.Equal(t, []string{"a", "new"}, unprocessedKeys(t, cl))
-	assertContent(t, path+".partial", "{}\n")
+	assertContent(t, path+".partial", cutLine+"\x00\n")
 }
 
 // A new change is still stored in a damaged log that is due for rotation, and
