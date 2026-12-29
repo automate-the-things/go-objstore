@@ -41,6 +41,7 @@ var errNotRecorded = errors.New("the change was not recorded")
 type expiredStorage struct {
 	common.Storage
 	action string
+	broken bool // every action fails and leaves the object
 	gone   map[string]bool
 }
 
@@ -60,6 +61,9 @@ func (s *expiredStorage) ListWithOptions(context.Context, *common.ListOptions) (
 }
 
 func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error {
+	if s.broken {
+		return errNotRecorded
+	}
 	if s.gone[key] {
 		return fmt.Errorf("%w: %s", common.ErrKeyNotFound, key)
 	}
@@ -78,6 +82,13 @@ func (s *expiredStorage) Archive(key string, _ common.Archiver) error {
 type discardArchive struct{}
 
 func (discardArchive) Put(string, io.Reader) error { return nil }
+
+// applyAnswer is the result of the tool that applies the policies.
+type applyAnswer struct {
+	Success          *bool  `json:"success"`
+	Message          string `json:"message"`
+	ObjectsProcessed int    `json:"objects_processed"`
+}
 
 // captureErrorLog collects what is logged at error level during the test.
 func captureErrorLog(t *testing.T) *bytes.Buffer {
@@ -105,15 +116,15 @@ func TestApplyPoliciesReportsFailedObject(t *testing.T) {
 			if err != nil {
 				t.Fatalf("executeApplyPolicies: %v", err)
 			}
-			var answer struct {
-				Message          string `json:"message"`
-				ObjectsProcessed int    `json:"objects_processed"`
-			}
+			var answer applyAnswer
 			if err := json.Unmarshal([]byte(result), &answer); err != nil {
 				t.Fatalf("Unmarshal: %v", err)
 			}
 			if want := "lifecycle policies applied with errors, failed actions: 1"; answer.Message != want {
 				t.Errorf("message = %q, want %q", answer.Message, want)
+			}
+			if answer.Success == nil || *answer.Success {
+				t.Errorf("success is not false although an action failed: %s", result)
 			}
 			if answer.ObjectsProcessed != 1 {
 				t.Errorf("objects_processed = %d, want 1", answer.ObjectsProcessed)
@@ -121,6 +132,29 @@ func TestApplyPoliciesReportsFailedObject(t *testing.T) {
 			if got := logged.String(); strings.Count(got, "level=ERROR") != 1 ||
 				!strings.Contains(got, "key="+expiredLateKey) || !strings.Contains(got, errNotRecorded.Error()) {
 				t.Errorf("logged %q, want one line for %s", got, expiredLateKey)
+			}
+		})
+	}
+}
+
+// A run in which every action fails is no success either.
+func TestApplyPoliciesReportsTotalFailure(t *testing.T) {
+	for _, action := range []string{"delete", "archive"} {
+		t.Run(action, func(t *testing.T) {
+			executor := createTestToolExecutor(t, &expiredStorage{action: action, broken: true})
+			captureErrorLog(t)
+			result, err := executor.executeApplyPolicies(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("executeApplyPolicies: %v", err)
+			}
+			var answer applyAnswer
+			if err := json.Unmarshal([]byte(result), &answer); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			// Two policies take each of the two objects.
+			want := "lifecycle policies applied with errors, failed actions: 4"
+			if answer.Success == nil || *answer.Success || answer.ObjectsProcessed != 0 || answer.Message != want {
+				t.Errorf("result = %s, want no success, no processed object and the message %q", result, want)
 			}
 		})
 	}

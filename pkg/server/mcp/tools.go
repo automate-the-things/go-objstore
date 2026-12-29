@@ -964,7 +964,7 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 	}
 
 	result := map[string]any{
-		fieldSuccess:        true,
+		fieldSuccess:        failed == 0,
 		fieldMessage:        message,
 		"policies_count":    len(policies),
 		"objects_processed": objectsProcessed,
