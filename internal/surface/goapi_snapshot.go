@@ -144,8 +144,8 @@ func targetAPI(root, version string, t target, files *parsedFiles) ([]string, er
 	return s.sorted(), nil
 }
 
-// GoAPIGuard compares the exported Go API of the repository at root with
-// GoAPIFile.
+// GoAPIGuard compares the exported Go API of the repository at root, and the Go
+// versions that its SDK supports, with GoAPIFile.
 func GoAPIGuard(root string) (Guard, error) {
 	version, err := Source{File: versionFile}.Read(os.DirFS(root))
 	if err != nil {
@@ -155,6 +155,12 @@ func GoAPIGuard(root string) (Guard, error) {
 	if err != nil {
 		return Guard{}, err
 	}
+	runtime, err := goRuntime(root)
+	if err != nil {
+		return Guard{}, err
+	}
+	lines = append(lines, runtime)
+	slices.Sort(lines)
 	g := LineGuard("exported Go API", GoAPIFile, lines)
 	g.Compare = func(committed []byte) (Difference, error) {
 		old, err := parseLines(string(committed))
@@ -424,6 +430,13 @@ func symbolName(obj types.Object) string { return obj.Pkg().Path() + "." + obj.N
 func (s *snapshot) addTypeName(obj *types.TypeName) {
 	if alias, ok := obj.Type().(*types.Alias); ok {
 		s.add(symbolName(obj), "alias%s = %s", s.typeParams(alias.TypeParams()), s.typeText(alias.Rhs()))
+		// The list has the members of a type of this repository under its own
+		// name. A type of another module can change with its version, so its
+		// members follow the alias.
+		target, ok := types.Unalias(deref(alias.Rhs())).(*types.Named)
+		if ok && target.Obj().Pkg() != nil && !inRepository(target.Obj().Pkg().Path()) {
+			s.addMembers(symbolName(obj), "", target)
+		}
 		return
 	}
 	if named, ok := obj.Type().(*types.Named); ok {
@@ -438,17 +451,22 @@ func (s *snapshot) addType(named *types.Named) {
 		return
 	}
 	s.described[symbol] = true
-	params := s.typeParams(named.TypeParams())
+	s.addMembers(symbol, s.typeParams(named.TypeParams()), named)
+}
+
+// addMembers lists what named is and its members under symbol, which is its own
+// name or that of an alias. params is the text of its type parameters.
+func (s *snapshot) addMembers(symbol, params string, named *types.Named) {
 	switch u := named.Underlying().(type) {
 	case *types.Interface:
-		s.addInterface(symbol, params, u)
+		s.addInterface(symbol, params, named.Obj().Pkg(), u)
 		return
 	case *types.Struct:
 		s.add(symbol, "struct%s", params)
 		if isComparable(named) {
 			s.add(symbol, "comparable")
 		}
-		s.addFields(symbol, "", named, u, map[*types.Struct]bool{})
+		s.addFields(symbol, "", "", named, u, map[*types.Struct]bool{})
 		s.addPromotedFields(symbol, named, u, map[*types.Struct]bool{})
 		if order := positional(u); len(order) > 0 {
 			s.add(symbol, "%s %s", kindFieldOrder, strings.Join(order, fieldSeparator))
@@ -479,7 +497,7 @@ func positional(u *types.Struct) []string {
 // with comparable type arguments.
 func isComparable(named *types.Named) bool {
 	n := named.TypeParams().Len()
-	if n == 0 {
+	if n == 0 || named.TypeArgs().Len() > 0 {
 		return types.Comparable(named)
 	}
 	args := slices.Repeat([]types.Type{types.Typ[types.Int]}, n)
@@ -488,7 +506,8 @@ func isComparable(named *types.Named) bool {
 	return err == nil && types.Comparable(instance)
 }
 
-func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
+// addInterface lists an interface that the package pkg declares.
+func (s *snapshot) addInterface(symbol, params string, pkg *types.Package, i *types.Interface) {
 	if !i.IsMethodSet() {
 		s.add(symbol, "constraint%s %s", params, s.typeText(i))
 		return
@@ -503,7 +522,7 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 	}
 	// A new RPC adds a method to the generated interfaces. The gRPC contract
 	// allows that, and gRPC does not promise that others can implement them.
-	if strings.HasPrefix(symbol, protoPath+".") {
+	if pkg.Path() == protoPath {
 		kind, methodKind = "generated-interface", "generated-interface-method"
 	}
 	s.add(symbol, "%s%s", kind, params)
@@ -519,8 +538,13 @@ func (s *snapshot) addInterface(symbol, params string, i *types.Interface) {
 //
 // The line of a field ends with its tag, because the tag decides its name in
 // the serialized form. The tag of an embedded unexported struct does that for
-// all the fields in it, so within, the text of the tags around u, follows.
-func (s *snapshot) addFields(symbol, within string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
+// all the fields in it, so within, the text of the tags around u, follows. It
+// also says when a pointer leads to the fields: the zero value has none then.
+//
+// Another package cannot name a field of an embedded unexported struct in a
+// composite literal. The kind of such a field starts with promotion, which is
+// empty for the fields of named itself.
+func (s *snapshot) addFields(symbol, promotion, within string, named *types.Named, u *types.Struct, seen map[*types.Struct]bool) {
 	if seen[u] {
 		return
 	}
@@ -536,14 +560,17 @@ func (s *snapshot) addFields(symbol, within string, named *types.Named, u *types
 			if f.Embedded() {
 				kind = "embedded-field"
 			}
-			s.add(symbol+"."+f.Name(), "%s %s%s%s", kind, s.typeText(f.Type()), tag, within)
+			s.add(symbol+"."+f.Name(), "%s%s %s%s%s", promotion, kind, s.typeText(f.Type()), tag, within)
 		case f.Embedded():
 			if inner, ok := deref(f.Type()).Underlying().(*types.Struct); ok {
 				around := within
 				if tag != "" {
 					around = " in" + tag + within
 				}
-				s.addFields(symbol, around, named, inner, seen)
+				if _, pointer := types.Unalias(f.Type()).(*types.Pointer); pointer {
+					around += " through a pointer"
+				}
+				s.addFields(symbol, "promoted-", around, named, inner, seen)
 			}
 		}
 	}

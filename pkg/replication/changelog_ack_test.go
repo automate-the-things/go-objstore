@@ -15,9 +15,11 @@ package replication
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -29,7 +31,7 @@ import (
 var markCalls = map[string]func(t *testing.T, cl *JSONLChangeLog) error{
 	"MarkProcessed": func(_ *testing.T, cl *JSONLChangeLog) error { return cl.MarkProcessed("b", "p") },
 	"acknowledge": func(t *testing.T, cl *JSONLChangeLog) error {
-		return cl.acknowledge(pendingOf(t, cl, "b"), "p")
+		return cl.acknowledge(t.Context(), pendingOf(t, cl, "b"), "p")
 	},
 }
 
@@ -41,7 +43,7 @@ var markedB = strings.Replace(lineB, "{}", `{"p":true}`, 1)
 // events are processed.
 func pendingOf(t *testing.T, cl *JSONLChangeLog, key string) pendingEvent {
 	t.Helper()
-	events, err := cl.pending("p")
+	events, err := cl.pending(t.Context(), "p")
 	require.NoError(t, err)
 	for i := len(events) - 1; i >= 0; i-- {
 		if events[i].Key == key {
@@ -130,7 +132,7 @@ func TestAcknowledgeRotatedEvent(t *testing.T) {
 			require.NoError(t, cl.Rotate())
 			require.NoError(t, os.WriteFile(path, []byte(now), 0o600))
 
-			require.ErrorIs(t, cl.acknowledge(event, "p"), errChangeEventRotated)
+			require.ErrorIs(t, cl.acknowledge(t.Context(), event, "p"), errChangeEventRotated)
 			assertContent(t, path, now)
 			assert.Len(t, backupsOf(t, path), 1)
 			assertNoTempFile(t, path)
@@ -159,7 +161,7 @@ func TestAcknowledgeFailureKeepsLog(t *testing.T) {
 			require.NoError(t, os.WriteFile(path, []byte(test.content), 0o600))
 			setRename(t, test.rename)
 
-			require.ErrorIs(t, cl.acknowledge(event, "p"), test.want)
+			require.ErrorIs(t, cl.acknowledge(t.Context(), event, "p"), test.want)
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.True(t, test.content == string(got), "the log has not changed")
@@ -172,7 +174,7 @@ func TestAcknowledgeFailureKeepsLog(t *testing.T) {
 func TestAcknowledgeKeepsCutLastLine(t *testing.T) {
 	captureLog(t)
 	cl, path := openLogWith(t, lineB+"\n"+cutLine, 1)
-	require.NoError(t, cl.acknowledge(pendingOf(t, cl, "b"), "p"))
+	require.NoError(t, cl.acknowledge(t.Context(), pendingOf(t, cl, "b"), "p"))
 	assertContent(t, path, markedB+"\n"+cutLine)
 	assert.Empty(t, backupsOf(t, path))
 	assertNoTempFile(t, path)
@@ -197,8 +199,120 @@ func TestAcknowledgeRotatesProcessedLog(t *testing.T) {
 			cl, path := openLogWith(t, "", 1)
 			require.NoError(t, cl.SetPolicies([]string{"p", "q"}))
 			require.NoError(t, os.WriteFile(path, []byte(test.content), 0o600))
-			require.NoError(t, cl.acknowledge(pendingOf(t, cl, "b"), "p"))
+			require.NoError(t, cl.acknowledge(t.Context(), pendingOf(t, cl, "b"), "p"))
 			assert.Len(t, backupsOf(t, path), test.backups)
+		})
+	}
+}
+
+// markedFiles tells for each segment and then for the active log whether the policy p
+// has processed the events in it. Each file of the test has one event of the key b.
+func markedFiles(t *testing.T, path string, segments int) []bool {
+	t.Helper()
+	files := make([]string, 0, segments+1)
+	for n := range segments {
+		files = append(files, fmt.Sprintf("%s.seg%06d", path, n+1))
+	}
+	var marked []bool
+	for _, file := range append(files, path) {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		marked = append(marked, strings.Contains(string(content), `{"p":true}`))
+	}
+	return marked
+}
+
+// openThreeFiles returns a change log with an event of the key b in two segments and
+// in the active log.
+func openThreeFiles(t *testing.T) (cl *JSONLChangeLog, path string) {
+	t.Helper()
+	cl, path = openLogWith(t, "", 1)
+	recordKeys(t, cl, "b", "b", "b")
+	require.Equal(t, []bool{false, false, false}, markedFiles(t, path, 2))
+	return cl, path
+}
+
+// The directory is synced after each file that is replaced, the oldest first, before
+// the next one is replaced. So a power loss never brings back an earlier event of a key
+// while a later one stays marked.
+func TestMarkSyncsEachReplacement(t *testing.T) {
+	for name, mark := range markCalls {
+		t.Run(name, func(t *testing.T) {
+			cl, path := openThreeFiles(t)
+			cl.maxSize = 1 << 20 // no rotation, which syncs the directory as well
+			var synced [][]bool
+			setSyncDir(t, func(dir string) error {
+				assert.Equal(t, filepath.Dir(cl.filePath), dir)
+				if marked := markedFiles(t, path, 2); len(synced) == 0 || !slices.Equal(marked, synced[len(synced)-1]) {
+					synced = append(synced, marked)
+				}
+				return nil
+			})
+			require.NoError(t, mark(t, cl))
+			assert.Equal(t, [][]bool{
+				{false, false, false},
+				{true, false, false},
+				{true, true, false},
+				{true, true, true},
+			}, synced)
+		})
+	}
+}
+
+// When the directory cannot be synced, the error is returned and no newer file is
+// replaced, also by the next try and by another change log. The mark in the older
+// segment is not durable until then.
+func TestMarkSyncFails(t *testing.T) {
+	failed := errors.New("sync failed")
+	cl, path := openThreeFiles(t)
+	other := openLog(t, path, 1<<20)
+	cl.maxSize = 1 << 20
+	event := pendingOf(t, cl, "b")
+	setSyncDir(t, func(string) error {
+		if markedFiles(t, path, 2)[0] {
+			return failed
+		}
+		return nil
+	})
+
+	for _, try := range []*JSONLChangeLog{cl, cl, other} {
+		require.ErrorIs(t, try.acknowledge(t.Context(), event, "p"), failed)
+		assert.Equal(t, []bool{true, false, false}, markedFiles(t, path, 2))
+		assertNoTempFile(t, path)
+	}
+	require.ErrorIs(t, other.MarkProcessed("b", "p"), failed)
+	assert.Equal(t, []bool{true, false, false}, markedFiles(t, path, 2))
+
+	setSyncDir(t, func(string) error { return nil })
+	require.NoError(t, other.acknowledge(t.Context(), event, "p"))
+	assert.Equal(t, []bool{true, true, true}, markedFiles(t, path, 2))
+}
+
+// An acknowledgement in the active log is reported only when the new file is durable.
+// Until the directory can be synced, no sync takes the event for settled, with and
+// without a list of policies.
+func TestAcknowledgeNotDurable(t *testing.T) {
+	failed := errors.New("sync failed")
+	for name, named := range map[string]bool{"policies named": true, "policies not named": false} {
+		t.Run(name, func(t *testing.T) {
+			cl, path := openLogWith(t, lineB+"\n", 1<<20)
+			if named {
+				require.NoError(t, cl.SetPolicies([]string{"p"}))
+			}
+			event := pendingOf(t, cl, "b")
+			setSyncDir(t, func(string) error { return failed })
+			require.ErrorIs(t, cl.acknowledge(t.Context(), event, "p"), failed)
+			require.ErrorIs(t, cl.MarkProcessed("b", "p"), failed)
+			for _, try := range []*JSONLChangeLog{cl, openLog(t, path, 1<<20)} {
+				_, err := try.pending(t.Context(), "p")
+				require.ErrorIs(t, err, failed)
+			}
+
+			setSyncDir(t, func(string) error { return nil })
+			events, err := cl.pending(t.Context(), "p")
+			require.NoError(t, err)
+			assert.Empty(t, events)
+			assertContent(t, path, markedB+"\n")
 		})
 	}
 }

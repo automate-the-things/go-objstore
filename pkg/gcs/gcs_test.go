@@ -18,18 +18,28 @@ package gcs
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
+	"google.golang.org/api/option"
+	raw "google.golang.org/api/storage/v1"
 )
 
 // Test error variables
@@ -181,7 +191,7 @@ func TestGCS_AddPolicy_Archive(t *testing.T) {
 }
 
 // A policy added again with another action replaces its rule. GCS counts whole
-// days, so a shorter retention is one day in the rule and in the search for it.
+// days, so the retention is rounded up in the rule and in the search for it.
 func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -191,8 +201,10 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 		{"60 seconds", 60 * time.Second, 1},
 		{"just below a day", 24*time.Hour - time.Second, 1},
 		{"one day", 24 * time.Hour, 1},
-		{"a day and a half", 36 * time.Hour, 1},
+		{"just above a day", 24*time.Hour + time.Nanosecond, 2},
+		{"a day and a half", 36 * time.Hour, 2},
 		{"seven days", 7 * 24 * time.Hour, 7},
+		{"the longest duration", math.MaxInt64, 106752},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mockBucket := &mockGCSBucket{objects: make(map[string][]byte)}
@@ -220,9 +232,363 @@ func TestGCS_AddPolicy_ReplacesAction(t *testing.T) {
 				prefix := rule.Condition.MatchesPrefix[0]
 				got[prefix] = append(got[prefix], rule.Action.Type)
 			}
+			policies, err := g.GetPolicies()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range policies {
+				if p.Retention < tc.retention {
+					t.Errorf("GetPolicies reports %v for %s, which is less than %v", p.Retention, p.Prefix, tc.retention)
+				}
+			}
 			want := map[string][]string{"logs/": {"SetStorageClass"}, "other/": {"Delete"}}
 			if !maps.EqualFunc(got, want, slices.Equal) {
 				t.Errorf("actions of the rules by prefix = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// GetPolicies names a policy by the index of its rule, so an update changes the
+// rule where it is and the ID of each other rule stays.
+func TestGCS_AddPolicy_KeepsIDsOfRules(t *testing.T) {
+	logs := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
+	other := common.LifecyclePolicy{ID: "o", Prefix: "other/", Retention: 24 * time.Hour, Action: "delete"}
+	archive := logs
+	archive.Action = "archive"
+	duplicate := storage.LifecycleRule{
+		Action:    storage.LifecycleAction{Type: storage.DeleteAction},
+		Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}},
+	}
+	for name, tc := range map[string]struct {
+		rules []storage.LifecycleRule
+		want  map[string]string
+	}{
+		"one rule":   {nil, map[string]string{"rule-0": "logs/ archive", "rule-1": "other/ delete"}},
+		"duplicates": {[]storage.LifecycleRule{duplicate, duplicate}, map[string]string{"rule-0": "logs/ archive", "rule-1": "logs/ archive", "rule-2": "other/ delete"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{Lifecycle: storage.Lifecycle{Rules: tc.rules}}}
+			g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+			for _, p := range []common.LifecyclePolicy{logs, other, archive} {
+				if err := g.AddPolicy(p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			policies, err := g.GetPolicies()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, p := range policies {
+				got[p.ID] = p.Prefix + " " + p.Action
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("policies by ID = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// Earlier versions cut the retention to whole days. A policy whose cut rule is
+// still in the bucket is refused, because the old rule would go on acting beside
+// the new one. After the removal of the old rule the policy can be added.
+func TestGCS_AddPolicy_RefusesRuleOfCutRetention(t *testing.T) {
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	archive := storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}
+	for _, tc := range []struct {
+		name      string
+		old       storage.LifecycleAction
+		oldDays   int64
+		retention time.Duration
+		action    string
+	}{
+		{"delete to archive", remove, 1, 36 * time.Hour, "archive"},
+		{"archive to delete", archive, 1, 36 * time.Hour, "delete"},
+		{"the same action", remove, 1, 36 * time.Hour, "delete"},
+		{"several days", remove, 7, 7*24*time.Hour + time.Second, "archive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			old := []storage.LifecycleRule{
+				{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: tc.oldDays, MatchesPrefix: []string{"other/"}}},
+				{Action: tc.old, Condition: storage.LifecycleCondition{AgeInDays: tc.oldDays, MatchesPrefix: []string{"logs/"}}},
+			}
+			mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+				Lifecycle: storage.Lifecycle{Rules: slices.Clone(old)},
+			}}
+			g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: tc.retention, Action: tc.action}
+
+			err := g.AddPolicy(policy)
+			if !errors.Is(err, common.ErrAlreadyExists) || !strings.Contains(err.Error(), "rule-1") {
+				t.Errorf("AddPolicy = %v, want an ErrAlreadyExists that names rule-1", err)
+			}
+			if got := mockBucket.bucketAttrs.Lifecycle.Rules; !reflect.DeepEqual(got, old) {
+				t.Fatalf("rules after the refusal = %+v, want %+v", got, old)
+			}
+
+			if err := g.RemovePolicy("rule-1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := g.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			got := mockBucket.bucketAttrs.Lifecycle.Rules
+			if len(got) != 2 || !reflect.DeepEqual(got[0], old[0]) || got[1].Condition.AgeInDays != tc.oldDays+1 {
+				t.Errorf("rules after the removal and the add = %+v", got)
+			}
+		})
+	}
+}
+
+// foreignRules returns rules for logs/ and one day that AddPolicy does not write.
+func foreignRules() map[string]storage.LifecycleRule {
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	logs := []string{"logs/"}
+	return map[string]storage.LifecycleRule{
+		"two prefixes": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: []string{"logs/", "reports/"}}},
+		"suffix": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, MatchesSuffix: []string{".tmp"}}},
+		"storage class": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, MatchesStorageClasses: []string{"NEARLINE"}}},
+		"newer versions": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, NumNewerVersions: 3}},
+		"noncurrent versions": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, Liveness: storage.Archived}},
+		"created before": {Action: remove, Condition: storage.LifecycleCondition{
+			AgeInDays: 1, MatchesPrefix: logs, CreatedBefore: time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)}},
+		"unfinished uploads": {
+			Action:    storage.LifecycleAction{Type: storage.AbortIncompleteMPUAction},
+			Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: logs}},
+		"other storage class": {
+			Action:    storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "NEARLINE"},
+			Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: logs}},
+	}
+}
+
+// A rule that AddPolicy did not write stays when a policy for its first prefix
+// and its age is added, replaced and removed.
+func TestGCS_Policies_KeepForeignRule(t *testing.T) {
+	for name, foreign := range foreignRules() {
+		t.Run(name, func(t *testing.T) {
+			mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+				Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{foreign}},
+			}}
+			g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+			assertRules := func(step string, want ...storage.LifecycleRule) {
+				t.Helper()
+				if got := mockBucket.bucketAttrs.Lifecycle.Rules; !reflect.DeepEqual(got, want) {
+					t.Fatalf("rules after %s = %+v, want %+v", step, got, want)
+				}
+			}
+			written := storage.LifecycleRule{
+				Action:    storage.LifecycleAction{Type: storage.DeleteAction},
+				Condition: storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}},
+			}
+			policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: time.Minute, Action: "delete"}
+
+			if err := g.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			assertRules("the first add", foreign, written)
+
+			policy.Action = "archive"
+			if err := g.AddPolicy(policy); err != nil {
+				t.Fatal(err)
+			}
+			written.Action = storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}
+			assertRules("the second add", foreign, written)
+
+			if err := g.RemovePolicy("rule-1"); err != nil {
+				t.Fatal(err)
+			}
+			assertRules("the removal", foreign)
+		})
+	}
+}
+
+// Removing a rule with several prefixes keeps the policy rule for the first one.
+func TestGCS_RemovePolicy_KeepsPolicyOfFirstPrefix(t *testing.T) {
+	foreign := foreignRules()["two prefixes"]
+	mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+		Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{foreign}},
+	}}
+	g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+	policy := common.LifecyclePolicy{ID: "p", Prefix: "logs/", Retention: 24 * time.Hour, Action: "delete"}
+	if err := g.AddPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.RemovePolicy("rule-0"); err != nil {
+		t.Fatal(err)
+	}
+	rules := mockBucket.bucketAttrs.Lifecycle.Rules
+	if len(rules) != 1 || !slices.Equal(rules[0].Condition.MatchesPrefix, []string{"logs/"}) {
+		t.Fatalf("rules after the removal = %+v, want the one for logs/ alone", rules)
+	}
+}
+
+// The removal of a rule that AddPolicy cannot have written removes that rule
+// alone, also when another rule has the same condition.
+func TestGCS_RemovePolicy_KeepsRuleWithSameCondition(t *testing.T) {
+	remove := storage.LifecycleAction{Type: storage.DeleteAction}
+	archive := storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}
+	pairs := map[string][2]storage.LifecycleRule{
+		"no prefix": {
+			{Action: remove, Condition: storage.LifecycleCondition{AgeInDays: 1}},
+			{Action: archive, Condition: storage.LifecycleCondition{AgeInDays: 1}},
+		},
+		"no age": {
+			{Action: remove, Condition: storage.LifecycleCondition{MatchesPrefix: []string{"logs/"}}},
+			{Action: archive, Condition: storage.LifecycleCondition{MatchesPrefix: []string{"logs/"}}},
+		},
+	}
+	for name, foreign := range foreignRules() {
+		other := storage.LifecycleRule{Action: archive, Condition: foreign.Condition}
+		pairs[name] = [2]storage.LifecycleRule{foreign, other}
+	}
+	for name, pair := range pairs {
+		t.Run(name, func(t *testing.T) {
+			for i, id := range []string{"rule-0", "rule-1"} {
+				mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+					Lifecycle: storage.Lifecycle{Rules: slices.Clone(pair[:])},
+				}}
+				g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+				if err := g.RemovePolicy(id); err != nil {
+					t.Fatal(err)
+				}
+				want := []storage.LifecycleRule{pair[1-i]}
+				if got := mockBucket.bucketAttrs.Lifecycle.Rules; !reflect.DeepEqual(got, want) {
+					t.Errorf("rules after the removal of %s = %+v, want %+v", id, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Two rules that AddPolicy writes for one prefix and age are one policy, and
+// the removal of either removes both.
+func TestGCS_RemovePolicy_RemovesDuplicateOfPolicy(t *testing.T) {
+	condition := storage.LifecycleCondition{AgeInDays: 1, MatchesPrefix: []string{"logs/"}}
+	for _, id := range []string{"rule-0", "rule-1"} {
+		mockBucket := &mockGCSBucket{bucketAttrs: &storage.BucketAttrs{
+			Lifecycle: storage.Lifecycle{Rules: []storage.LifecycleRule{
+				{Action: storage.LifecycleAction{Type: storage.DeleteAction}, Condition: condition},
+				{Action: storage.LifecycleAction{Type: storage.SetStorageClassAction, StorageClass: "ARCHIVE"}, Condition: condition},
+			}},
+		}}
+		g := &GCS{client: &mockGCSClient{bucket: mockBucket}, bucket: "test-bucket"}
+		if err := g.RemovePolicy(id); err != nil {
+			t.Fatal(err)
+		}
+		if rules := mockBucket.bucketAttrs.Lifecycle.Rules; len(rules) != 0 {
+			t.Errorf("rules after the removal of %s = %+v, want none", id, rules)
+		}
+	}
+}
+
+// A delete of a missing object is common.ErrKeyNotFound. Any other error is
+// returned as it is.
+func TestGCS_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
+	oldDelete := gcsDeleteFn
+	t.Cleanup(func() { gcsDeleteFn = oldDelete })
+	missing := fmt.Errorf("%w: %w", storage.ErrObjectNotExist,
+		&googleapi.Error{Code: http.StatusNotFound, Message: "No such object: b/logs/missing"})
+	g := &GCS{client: clientWrapper{&storage.Client{}}, bucket: "b"}
+	for name, remove := range map[string]func(string) error{
+		"Delete":            g.Delete,
+		"DeleteWithContext": func(key string) error { return g.DeleteWithContext(t.Context(), key) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			gcsDeleteFn = func(*storage.ObjectHandle, context.Context) error { return missing }
+			err := remove("logs/missing")
+			assertGCSKeyNotFound(t, err)
+			if !strings.Contains(err.Error(), "logs/missing") {
+				t.Errorf("the error does not name the key: %v", err)
+			}
+
+			gcsDeleteFn = func(*storage.ObjectHandle, context.Context) error { return errDelErr }
+			if err := remove("logs/missing"); !errors.Is(err, errDelErr) || errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("expected the delete error alone, got %v", err)
+			}
+		})
+	}
+}
+
+// The service answers a delete with 404 and the reason notFound for a missing
+// object and for a missing bucket. Only a delete of an object that is known to
+// be absent from its bucket is common.ErrKeyNotFound: the replication takes that
+// for a delete that is done.
+func TestGCS_Delete_MissingBucketIsNotErrKeyNotFound(t *testing.T) {
+	const noBucket = "The specified bucket does not exist."
+	for _, tc := range []struct {
+		name, key, message string
+		// lookup is the status of a listing of the bucket, or 0 when the message
+		// is enough and no listing is expected.
+		lookup int
+		listed []string // the names in the listing
+		// want is nil when the error is neither of the two.
+		want error
+	}{
+		{"missing bucket", "logs/a", noBucket, 0, nil, common.ErrBucketNotFound},
+		{"missing object", "logs/a", "No such object: b/logs/a", 0, nil, common.ErrKeyNotFound},
+		{"missing object named like the message", noBucket, "No such object: b/" + noBucket, 0, nil, common.ErrKeyNotFound},
+		{"unknown message and the object is not listed", "logs/a", "Not Found", http.StatusOK, nil, common.ErrKeyNotFound},
+		{"unknown message and a longer name is listed", "logs/a", "Not Found", http.StatusOK, []string{"logs/a/b"}, common.ErrKeyNotFound},
+		{"unknown message and the object is listed", "logs/a", "Not Found", http.StatusOK, []string{"logs/a", "logs/a/b"}, nil},
+		{"unknown message and no bucket", "logs/a", "Not Found", http.StatusNotFound, nil, common.ErrBucketNotFound},
+		{"unknown message and the bucket cannot be listed", "logs/a", "Not Found", http.StatusForbidden, nil, nil},
+		{"message about another object", "logs/a", "No such object: b/logs", http.StatusForbidden, nil, nil},
+		{"message about another object and the object is listed", "logs/a", "No such object: b/logs", http.StatusOK, []string{"logs/a"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var methods []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				methods = append(methods, r.Method)
+				status := http.StatusNotFound
+				if r.Method == http.MethodGet {
+					status = tc.lookup
+					if prefix := r.URL.Query().Get("prefix"); prefix != tc.key {
+						t.Errorf("the listing has the prefix %q, want %q", prefix, tc.key)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				if status == http.StatusOK {
+					listing := raw.Objects{Kind: "storage#objects"}
+					for _, name := range tc.listed {
+						listing.Items = append(listing.Items, &raw.Object{Name: name})
+					}
+					_ = json.NewEncoder(w).Encode(&listing)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"error":{"code":%d,"message":%q,"errors":[{"message":%[2]q,"domain":"global","reason":"notFound"}]}}`, status, tc.message)
+			}))
+			t.Cleanup(server.Close)
+			client, err := storage.NewClient(t.Context(), option.WithEndpoint(server.URL+"/storage/v1/"), option.WithoutAuthentication())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			g := &GCS{client: clientWrapper{client}, bucket: "b"}
+			err = g.DeleteWithContext(t.Context(), tc.key)
+			if err == nil {
+				t.Fatal("the delete reports no error")
+			}
+			if !errors.Is(err, storage.ErrObjectNotExist) {
+				t.Errorf("error = %v, which does not wrap the one of the delete", err)
+			}
+			for _, sentinel := range []error{common.ErrKeyNotFound, common.ErrBucketNotFound} {
+				if is := errors.Is(err, sentinel); is != errors.Is(tc.want, sentinel) {
+					t.Errorf("error = %v; is %v: %t", err, sentinel, is)
+				}
+			}
+			want := []string{http.MethodDelete}
+			if tc.lookup != 0 {
+				want = append(want, http.MethodGet)
+			}
+			if !slices.Equal(methods, want) {
+				t.Errorf("the delete sent %v, want %v", methods, want)
 			}
 		})
 	}

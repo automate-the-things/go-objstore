@@ -518,26 +518,20 @@ func TestApplyLocalPolicies_ArchiveAction(t *testing.T) {
 }
 
 func TestApplyLocalPolicies_ArchiveDestinationNil(t *testing.T) {
-	// archive policy with nil Destination should be silently skipped.
+	// Without a destination in the policy or the configuration the object is not
+	// archived, which is a failed action.
 	st := newMetadataStorage()
 	st.data["logs/old.txt"] = []byte("data")
 	st.metadata["logs/old.txt"] = &common.Metadata{
 		Size:         4,
 		LastModified: time.Now().Add(-48 * time.Hour),
 	}
-	cfg := &Config{Backend: "local", BackendPath: t.TempDir()}
-	cmdCtx := &CommandContext{Storage: st, Config: cfg}
+	cmdCtx := &CommandContext{Storage: st, Config: &Config{Backend: "local", BackendPath: t.TempDir()}}
 	policies := []common.LifecyclePolicy{
-		{
-			ID:          "nil-dest",
-			Prefix:      "logs/",
-			Retention:   24 * time.Hour,
-			Action:      "archive",
-			Destination: nil,
-		},
+		{ID: "nil-dest", Prefix: "logs/", Retention: 24 * time.Hour, Action: "archive"},
 	}
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
-		t.Errorf("applyLocalPolicies with nil Destination failed: %v", err)
+	if err := cmdCtx.applyLocalPolicies(policies); !errors.Is(err, errPolicyActionsFailed) {
+		t.Errorf("applyLocalPolicies with nil Destination = %v, want a failed action", err)
 	}
 }
 
@@ -675,11 +669,11 @@ func TestApplyLocalPolicies_PrefixMismatch(t *testing.T) {
 }
 
 // TestApplyLocalPolicies_DeleteContinuesOnError verifies that when a delete
-// fails, applyLocalPolicies logs the error but does not return it.
+// fails, applyLocalPolicies logs the error and returns that an action failed.
 func TestApplyLocalPolicies_DeleteContinuesOnError(t *testing.T) {
 	// Add a "ghost" key that appears in the listing but does not exist in the
 	// data map. DeleteWithContext on that key returns an error. The function
-	// must log the error and continue without returning it.
+	// must log the error, continue and report the failed action at the end.
 	st := newGhostStorage()
 	st.addGhost("items/ghost.txt", &common.Metadata{
 		Size:         5,
@@ -696,14 +690,13 @@ func TestApplyLocalPolicies_DeleteContinuesOnError(t *testing.T) {
 			Action:    "delete",
 		},
 	}
-	// applyLocalPolicies logs the delete error to stderr and returns nil.
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
-		t.Errorf("applyLocalPolicies should not propagate delete error, got: %v", err)
+	if err := cmdCtx.applyLocalPolicies(policies); !errors.Is(err, errPolicyActionsFailed) {
+		t.Errorf("applyLocalPolicies after a failed delete: %v, want %v", err, errPolicyActionsFailed)
 	}
 }
 
 // TestApplyLocalPolicies_ArchiveContinuesOnError verifies that when Archive
-// fails, applyLocalPolicies logs the error and does not return it.
+// fails, applyLocalPolicies logs the error and returns that an action failed.
 func TestApplyLocalPolicies_ArchiveContinuesOnError(t *testing.T) {
 	// archiveErrStorage wraps metadataStorage and always fails Archive.
 	type archiveErrStorage struct {
@@ -728,9 +721,8 @@ func TestApplyLocalPolicies_ArchiveContinuesOnError(t *testing.T) {
 			Destination: &mockArchiver{},
 		},
 	}
-	// applyLocalPolicies logs the archive error and returns nil.
-	if err := cmdCtx.applyLocalPolicies(policies); err != nil {
-		t.Errorf("applyLocalPolicies should not propagate archive error, got: %v", err)
+	if err := cmdCtx.applyLocalPolicies(policies); !errors.Is(err, errPolicyActionsFailed) {
+		t.Errorf("applyLocalPolicies after a failed archive: %v, want %v", err, errPolicyActionsFailed)
 	}
 }
 

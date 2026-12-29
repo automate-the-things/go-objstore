@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { UnixClient } from '../../src/clients/unix-client';
 import { HealthStatus, ReplicationMode } from '../../src/types';
+import { applyOutcomes, unixTriggerOutcomes } from './outcomes';
 import {
   ObjectNotFoundError,
   AuthenticationError,
@@ -485,6 +486,17 @@ describe('UnixClient', () => {
       await expect(client.applyPolicies()).rejects.toThrow('Unix RPC error');
       await srv.close();
     });
+
+    it.each(applyOutcomes)('unix_applyPolicies_outcome: %s', async (_name, outcome, success) => {
+      const srv = await mockResult({ policies_count: 2, objects_processed: 1, ...outcome });
+      const client = new UnixClient({ socketPath: srv.socketPath });
+
+      const response = await client.applyPolicies();
+      await srv.close();
+
+      expect(response.success).toBe(success);
+      expect(response.objectsProcessed).toBe(1);
+    });
   });
 
   // -------------------------------------------------------------------------
@@ -625,6 +637,16 @@ describe('UnixClient', () => {
       const client = new UnixClient({ socketPath: srv.socketPath });
       await expect(client.triggerReplication({})).rejects.toThrow('Unix RPC error');
       await srv.close();
+    });
+
+    it.each(unixTriggerOutcomes)('unix_triggerReplication_outcome: %s', async (_name, outcome, success) => {
+      const srv = await mockResult(outcome);
+      const client = new UnixClient({ socketPath: srv.socketPath });
+
+      const response = await client.triggerReplication({ policyId: 'r1' });
+      await srv.close();
+
+      expect(response.success).toBe(success);
     });
   });
 

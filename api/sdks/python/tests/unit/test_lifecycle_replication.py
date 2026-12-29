@@ -301,7 +301,7 @@ class TestReplicationPolicies:
         )
         result = client.trigger_replication(opts)
 
-        assert result.success is True
+        assert result.success is False
         assert result.result is not None
         assert result.result.policy_id == "repl-1"
         assert result.result.synced == 150

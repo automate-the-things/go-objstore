@@ -1,6 +1,7 @@
 import { Readable } from 'stream';
 import * as grpc from '@grpc/grpc-js';
 import * as protoLoader from '@grpc/proto-loader';
+import { existsSync } from 'fs';
 import { join } from 'path';
 import {
   GrpcClientConfig,
@@ -73,6 +74,8 @@ import {
   ProtoReplicationPolicy,
 } from '../grpc-types';
 import { ConnectionError } from '../errors';
+import { directory } from './directory';
+import { succeeded } from './outcome';
 import {
   validatePutRequest,
   validateGetRequest,
@@ -96,26 +99,11 @@ export class GrpcClient implements IObjectStoreClient {
   private callMeta: grpc.Metadata;
 
   constructor(config: GrpcClientConfig) {
-    // Try multiple paths to find the proto file
-    // 1. In Docker container: /app/proto/objstore.proto
-    // 2. In local development: ../../../proto/objstore.proto (from dist)
-    // 3. In source: ../../proto/objstore.proto (from src)
-    const possiblePaths = [
-      '/app/proto/objstore.proto',
-      join(__dirname, '../../../proto/objstore.proto'),
-      join(__dirname, '../../proto/objstore.proto'),
-    ];
-
-    this.protoPath = possiblePaths[0]; // Default to Docker path
-    for (const path of possiblePaths) {
-      try {
-        require('fs').accessSync(path);
-        this.protoPath = path;
-        break;
-      } catch {
-        // Continue to next path
-      }
-    }
+    // The build puts the contract into dist/proto of the package. The source has
+    // none beside it in the repository, and reads the one in api/proto.
+    const packaged = join(directory, '../../proto/objstore.proto');
+    const repository = join(directory, '../../../../proto/objstore.proto');
+    this.protoPath = !existsSync(packaged) && existsSync(repository) ? repository : packaged;
 
     const packageDefinition = protoLoader.loadSync(this.protoPath, {
       keepCase: false,
@@ -559,19 +547,20 @@ export class GrpcClient implements IObjectStoreClient {
           return;
         }
 
+        const result = response.result
+          ? {
+              policyId: response.result.policyId,
+              synced: Number(response.result.synced),
+              deleted: Number(response.result.deleted),
+              failed: Number(response.result.failed),
+              bytesTotal: Number(response.result.bytesTotal),
+              durationMs: Number(response.result.durationMs),
+              errors: response.result.errors || [],
+            }
+          : undefined;
         resolve({
-          success: response.success,
-          result: response.result
-            ? {
-                policyId: response.result.policyId,
-                synced: Number(response.result.synced),
-                deleted: Number(response.result.deleted),
-                failed: Number(response.result.failed),
-                bytesTotal: Number(response.result.bytesTotal),
-                durationMs: Number(response.result.durationMs),
-                errors: response.result.errors || [],
-              }
-            : undefined,
+          success: succeeded({ success: response.success, result }),
+          result,
           message: response.message,
         });
       });

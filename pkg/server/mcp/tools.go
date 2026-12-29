@@ -18,10 +18,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
 	"github.com/jeremyhahn/go-objstore/pkg/objstore"
@@ -390,7 +393,7 @@ func (e *ToolExecutor) Execute(ctx context.Context, toolName string, args map[st
 		return e.executeListReplicationPolicies(ctx, args)
 	case "objstore_get_replication_policy":
 		return e.executeGetReplicationPolicy(ctx, args)
-	case "objstore_trigger_replication":
+	case toolTriggerReplication:
 		return e.executeTriggerReplication(ctx, args)
 	case "objstore_get_replication_status":
 		return e.executeGetReplicationStatus(ctx, args)
@@ -855,7 +858,7 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 		policyResults[i] = map[string]any{
 			"id":                policy.ID,
 			fieldPrefix:         policy.Prefix,
-			"retention_seconds": int64(policy.Retention),
+			"retention_seconds": int64(policy.Retention.Seconds()),
 			"action":            policy.Action,
 		}
 	}
@@ -868,6 +871,19 @@ func (e *ToolExecutor) executeGetPolicies(ctx context.Context, args map[string]a
 
 	jsonResult, _ := json.MarshalIndent(result, "", "  ")
 	return string(jsonResult), nil
+}
+
+// lifecycleActionFailed reports whether err means that a lifecycle action on the
+// object at key failed, and logs it when it does. A delete can have removed the
+// object and still return an error. An object that is gone already is no
+// failure: an earlier policy or another caller removed it.
+func (e *ToolExecutor) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
+	if !lifecycle.Failed(err) {
+		return false
+	}
+	slog.ErrorContext(ctx, "[MCP] Failed to "+action+" object during policy application",
+		slog.String(fieldKey, key), slog.Any("error", err))
+	return true
 }
 
 func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string]any) (string, error) {
@@ -890,6 +906,7 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 
 	// Apply policies by listing objects and checking retention
 	objectsProcessed := 0
+	failed := 0
 	opts := &common.ListOptions{
 		Prefix: "",
 	}
@@ -921,14 +938,18 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, e.keyRef(obj.Key)); err != nil {
-					// Log error but continue
+					if e.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(e.keyRef(obj.Key), policy.Destination); err != nil {
-						// Log error but continue
+					if err := objstore.Archive(e.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
+						if e.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+							failed++
+						}
 						continue
 					}
 					objectsProcessed++
@@ -937,9 +958,14 @@ func (e *ToolExecutor) executeApplyPolicies(ctx context.Context, args map[string
 		}
 	}
 
+	message := "lifecycle policies applied successfully"
+	if failed > 0 {
+		message = fmt.Sprintf("lifecycle policies applied with errors, failed actions: %d", failed)
+	}
+
 	result := map[string]any{
-		fieldSuccess:        true,
-		fieldMessage:        "lifecycle policies applied successfully",
+		fieldSuccess:        failed == 0,
+		fieldMessage:        message,
 		"policies_count":    len(policies),
 		"objects_processed": objectsProcessed,
 	}

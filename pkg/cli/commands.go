@@ -20,8 +20,10 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/cli/client"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -465,7 +467,9 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 		return err
 	}
 
-	// Apply each policy
+	// Apply each policy. An object that an earlier policy removed is no failure.
+	failed := 0
+	configured := sync.OnceValues(ctx.newPolicyArchiver)
 	for _, policy := range policies {
 		for _, obj := range result.Objects {
 			// Check if object matches policy prefix
@@ -487,20 +491,34 @@ func (ctx *CommandContext) applyLocalPolicies(policies []common.LifecyclePolicy)
 			// Apply action
 			switch policy.Action {
 			case "delete":
-				if err := ctx.Storage.DeleteWithContext(ctxBg, obj.Key); err != nil {
+				err := ctx.Storage.DeleteWithContext(ctxBg, obj.Key)
+				if lifecycle.Failed(err) {
 					// Log error but continue with other objects
 					fmt.Fprintf(os.Stderr, "Error deleting %s: %v\n", obj.Key, err)
+					failed++
 				}
 			case "archive":
-				if policy.Destination != nil {
-					if err := ctx.Storage.Archive(obj.Key, policy.Destination); err != nil {
-						fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
-					}
+				// A stored policy does not hold its destination, so the one of
+				// the configuration is used, as when the policy was added.
+				var err error
+				destination := policy.Destination
+				if destination == nil {
+					destination, err = configured()
+				}
+				if err == nil {
+					err = ctx.Storage.Archive(obj.Key, lifecycle.Destination(destination))
+				}
+				if lifecycle.Failed(err) {
+					fmt.Fprintf(os.Stderr, "Error archiving %s: %v\n", obj.Key, err)
+					failed++
 				}
 			}
 		}
 	}
 
+	if failed > 0 {
+		return fmt.Errorf("%w: %d", errPolicyActionsFailed, failed)
+	}
 	return nil
 }
 

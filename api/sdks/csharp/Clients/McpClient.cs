@@ -372,7 +372,7 @@ public class McpClient : IObjectStoreClient
             return (false, 0, 0);
 
         return (
-            result["success"]?.GetValue<bool>() ?? false,
+            JsonHelpers.RunSucceeded(result),
             (int)(result["policies_count"]?.GetValue<long>() ?? 0),
             (int)(result["objects_processed"]?.GetValue<long>() ?? 0)
         );

@@ -64,6 +64,7 @@ import {
 import { ConnectionError } from '../errors';
 import { errorFromJsonRpc } from './jsonrpc';
 import type { JsonRpcRequest, JsonRpcResponse } from './jsonrpc';
+import { succeeded } from './outcome';
 
 // JSON-RPC 2.0 types matching pkg/server/unix/protocol.go
 /**
@@ -415,11 +416,13 @@ export class UnixClient implements IObjectStoreClient {
 
   async applyPolicies(_request: ApplyPoliciesRequest = {}): Promise<ApplyPoliciesResponse> {
     const result = (await this.rpc('apply_policies', {})) as {
+      success?: boolean;
+      failed_actions?: number;
       policies_count?: number;
       objects_processed?: number;
     };
     return {
-      success: true,
+      success: succeeded(result),
       policiesCount: result.policies_count ?? 0,
       objectsProcessed: result.objects_processed ?? 0,
     };
@@ -514,13 +517,14 @@ export class UnixClient implements IObjectStoreClient {
       params.id = request.policyId;
     }
     const result = (await this.rpc('trigger_replication', params)) as {
+      success?: boolean;
       objects_synced?: number;
       objects_failed?: number;
       bytes_transferred?: number;
-      errors?: string[];
+      errors?: string[] | null;
     };
     return {
-      success: true,
+      success: succeeded(result),
       result: {
         policyId: request.policyId ?? '',
         synced: result.objects_synced ?? 0,

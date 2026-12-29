@@ -19,6 +19,8 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/Azure/azure-storage-blob-go/azblob"
@@ -48,5 +50,43 @@ func TestAzure_GetWithContext_MissingKeyIsErrKeyNotFound(t *testing.T) {
 	_, err := missingBlobAzure().GetWithContext(context.Background(), "missing")
 	if !errors.Is(err, common.ErrKeyNotFound) {
 		t.Fatalf("expected common.ErrKeyNotFound, got %v", err)
+	}
+}
+
+// A delete of a missing blob is common.ErrKeyNotFound. Any other error, such as
+// a missing container, is returned as it is.
+func TestAzure_Delete_MissingKeyIsErrKeyNotFound(t *testing.T) {
+	oldDelete := azureDeleteFn
+	t.Cleanup(func() { azureDeleteFn = oldDelete })
+	u, err := url.Parse("https://account.blob.core.windows.net/container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pipeline := azblob.NewPipeline(azblob.NewAnonymousCredential(), azblob.PipelineOptions{})
+	a := &Azure{container: containerWrapper{azblob.NewContainerURL(*u, pipeline)}}
+	for name, remove := range map[string]func(string) error{
+		"Delete":            a.Delete,
+		"DeleteWithContext": func(key string) error { return a.DeleteWithContext(t.Context(), key) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			answer := &fakeStorageError{code: azblob.ServiceCodeBlobNotFound}
+			azureDeleteFn = func(context.Context, azblob.BlockBlobURL) error { return answer }
+			err := remove("logs/missing")
+			if !errors.Is(err, common.ErrKeyNotFound) {
+				t.Fatalf("expected common.ErrKeyNotFound, got %v", err)
+			}
+			if !strings.Contains(err.Error(), "logs/missing") {
+				t.Errorf("the error does not name the key: %v", err)
+			}
+			var provider azblob.StorageError
+			if !errors.As(err, &provider) || provider.ServiceCode() != azblob.ServiceCodeBlobNotFound {
+				t.Errorf("the error does not hold the storage error: %v", err)
+			}
+
+			answer = &fakeStorageError{code: azblob.ServiceCodeContainerNotFound}
+			if err := remove("logs/missing"); !errors.Is(err, answer) || errors.Is(err, common.ErrKeyNotFound) {
+				t.Errorf("expected the container error alone, got %v", err)
+			}
+		})
 	}
 }

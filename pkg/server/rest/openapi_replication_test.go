@@ -14,15 +14,20 @@
 package rest
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -83,10 +88,10 @@ func readAPIDocument(t *testing.T) apiDocument {
 		t.Fatal(err)
 	}
 	d := apiDocument{schemas: map[string]apiSchema{}, paths: map[string]map[string]apiOperation{}}
-	// Only the policies and the replication part are read: other schemas have
-	// forms that apiSchema does not hold, such as "additionalProperties: true".
+	// Only the policies, the object and the replication part are read: other schemas
+	// have forms that apiSchema does not hold, such as "additionalProperties: true".
 	for path, item := range doc.Paths {
-		if path != "/policies" && !strings.HasPrefix(path, "/replication/") {
+		if path != "/policies" && path != "/objects/{key}" && !strings.HasPrefix(path, "/replication/") {
 			continue
 		}
 		d.paths[path] = map[string]apiOperation{}
@@ -99,7 +104,7 @@ func readAPIDocument(t *testing.T) apiDocument {
 		}
 	}
 	for name, node := range doc.Components.Schemas {
-		if !strings.Contains(name, "Replication") {
+		if !strings.Contains(name, "Replication") && name != "ErrorResponse" {
 			continue
 		}
 		var schema apiSchema
@@ -112,14 +117,14 @@ func readAPIDocument(t *testing.T) apiDocument {
 }
 
 // resolve follows a reference to a component.
-func (d apiDocument) resolve(t *testing.T, schema apiSchema) apiSchema {
+func (d apiDocument) resolve(t testing.TB, schema apiSchema) apiSchema {
 	t.Helper()
 	if schema.Ref == "" {
 		return schema
 	}
 	target, ok := d.schemas[strings.TrimPrefix(schema.Ref, "#/components/schemas/")]
 	if !ok {
-		t.Fatalf("%s is not a replication schema of %s", schema.Ref, openAPIFile)
+		t.Fatalf("%s is not a schema that is read from %s", schema.Ref, openAPIFile)
 	}
 	return target
 }
@@ -137,7 +142,7 @@ func (d apiDocument) response(t *testing.T, method, path, code string) apiSchema
 // compare reports each difference between a decoded JSON value and its schema.
 // A full value holds every property. Any other value holds only the properties
 // that are always there, so its keys are the required ones.
-func (d apiDocument) compare(t *testing.T, at string, schema apiSchema, value any, full bool) {
+func (d apiDocument) compare(t testing.TB, at string, schema apiSchema, value any, full bool) {
 	t.Helper()
 	schema = d.resolve(t, schema)
 	switch v := value.(type) {
@@ -172,8 +177,14 @@ func (d apiDocument) compare(t *testing.T, at string, schema apiSchema, value an
 		for i := range v {
 			d.compare(t, fmt.Sprintf("%s[%d]", at, i), *schema.Items, v[i], full)
 		}
+	case json.Number:
+		// A client decodes an integer into an integer type, which takes neither
+		// a fraction nor an exponent.
+		if _, err := strconv.ParseInt(v.String(), 10, 64); schema.Type != "integer" || err != nil {
+			t.Errorf("%s is the number %s, the document says %q", at, v, schema.Type)
+		}
 	default:
-		want := map[string]string{"string": "string", "integer": "float64", "boolean": "bool"}[schema.Type]
+		want := map[string]string{"string": "string", "boolean": "bool"}[schema.Type]
 		if got := fmt.Sprintf("%T", value); got != want {
 			t.Errorf("%s is a %s, the document says %q", at, got, schema.Type)
 		}
@@ -237,13 +248,66 @@ func serve(t *testing.T, storage common.Storage, method, path string, body any) 
 	return w
 }
 
+// decodeJSON keeps each number as it is written, so a fraction is not lost.
 func decodeJSON(t *testing.T, data []byte) any {
 	t.Helper()
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
 	var value any
-	if err := json.Unmarshal(data, &value); err != nil {
+	if err := decoder.Decode(&value); err != nil {
 		t.Fatalf("%s: %v", data, err)
 	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		t.Fatalf("%s: more than one JSON value", data)
+	}
 	return value
+}
+
+// errorRecorder keeps the errors that compare reports.
+type errorRecorder struct {
+	testing.TB
+	errors []string
+}
+
+func (r *errorRecorder) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+// TestOpenAPIReplicationIntegers changes each integer of a real response to
+// another number.
+func TestOpenAPIReplicationIntegers(t *testing.T) {
+	d := readAPIDocument(t)
+	const id, path = "p", "/replication/status/{id}"
+	storage := NewMockStorageWithReplication()
+	storage.replicationMgr.policies[id] = filled[common.ReplicationPolicy](t)
+	status := filled[replication.ReplicationStatus](t)
+	storage.replicationMgr.replicationStatuses[id] = &status
+	w := serve(t, storage, http.MethodGet, strings.Replace(path, "{id}", id, 1), struct{}{})
+	schema := d.response(t, "get", path, "200")
+	response, ok := decodeJSON(t, w.Body.Bytes()).(map[string]any)
+	if !ok {
+		t.Fatalf("%d %s is not an object", w.Code, w.Body)
+	}
+
+	integers := 0
+	for name, property := range schema.Properties {
+		if property.Type != "integer" {
+			continue
+		}
+		integers++
+		for number, valid := range map[string]bool{"2": true, "-2": true, "1.5": false, "1e-1": false, "1e30": false} {
+			changed := maps.Clone(response)
+			changed[name] = decodeJSON(t, []byte(number))
+			recorder := &errorRecorder{TB: t}
+			d.compare(recorder, "response", schema, changed, true)
+			if got := len(recorder.errors) == 0; got != valid {
+				t.Errorf("%s = %s is accepted: %t, want %t (%q)", name, number, got, valid, recorder.errors)
+			}
+		}
+	}
+	if integers == 0 {
+		t.Errorf("GET %s has no integer", path)
+	}
 }
 
 // TestOpenAPIReplicationPolicyRequest sends exactly the required properties of
@@ -322,6 +386,111 @@ func TestOpenAPIReplicationTriggerRequest(t *testing.T) {
 	d.compare(t, "request", schema, decodeJSON(t, data), true)
 }
 
+// TestOpenAPIReplicationTriggerInvalidRequest sends bodies that the document
+// does not allow. The answer is the documented 400 and nothing is synced. A body
+// that is absent or empty is allowed.
+func TestOpenAPIReplicationTriggerInvalidRequest(t *testing.T) {
+	d := readAPIDocument(t)
+	const path = "/replication/trigger"
+	for name, tt := range map[string]struct {
+		body  string
+		code  int
+		calls int
+	}{
+		"numeric policy":   {`{"policy_id":5}`, http.StatusBadRequest, 0},
+		"text for a flag":  {`{"policy_id":"p","parallel":"yes"}`, http.StatusBadRequest, 0},
+		"no JSON":          {`policy_id=p`, http.StatusBadRequest, 0},
+		"incomplete JSON":  {`{"policy_id":"p"`, http.StatusBadRequest, 0},
+		"an array":         {`[]`, http.StatusBadRequest, 0},
+		"null":             {`null`, http.StatusBadRequest, 0},
+		"null policy":      {`{"policy_id":null}`, http.StatusBadRequest, 0},
+		"null flag":        {`{"policy_id":"p","parallel":null}`, http.StatusBadRequest, 0},
+		"null count":       {`{"policy_id":"p","worker_count":null}`, http.StatusBadRequest, 0},
+		"two values":       {`{} {"policy_id":"p"}`, http.StatusBadRequest, 0},
+		"empty body":       {"", http.StatusOK, 1},
+		"empty object":     {`{}`, http.StatusOK, 1},
+		"a line end alone": {"\n", http.StatusOK, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			storage := NewMockStorageWithReplication()
+			router, _ := setupTestRouter(t, storage)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1"+path, strings.NewReader(tt.body))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tt.code {
+				t.Errorf("%q: %d %s, want %d", tt.body, w.Code, w.Body, tt.code)
+			}
+			if storage.replicationMgr.syncCalls != tt.calls {
+				t.Errorf("%q: %d sync calls, want %d", tt.body, storage.replicationMgr.syncCalls, tt.calls)
+			}
+			if w.Code == http.StatusBadRequest {
+				d.compare(t, "response", d.response(t, "post", path, "400"), decodeJSON(t, w.Body.Bytes()), true)
+			}
+		})
+	}
+}
+
+// TestOpenAPIMultipartUpload sends each field of the multipart form, and then
+// leaves each of them out. The server refuses exactly the forms that the
+// document does not allow, with the documented 400, and stores nothing then.
+func TestOpenAPIMultipartUpload(t *testing.T) {
+	d := readAPIDocument(t)
+	const path = "/objects/{key}"
+	schema := d.paths[path]["put"].RequestBody.Content["multipart/form-data"].Schema
+	names := slices.Sorted(maps.Keys(schema.Properties))
+	if want := []string{"file", "metadata"}; !slices.Equal(names, want) {
+		t.Fatalf("the form has the fields %q, want %q", names, want)
+	}
+	for _, absent := range append(names, "") {
+		t.Run("without "+absent, func(t *testing.T) {
+			var form bytes.Buffer
+			writer := multipart.NewWriter(&form)
+			if absent != "file" {
+				part, err := writer.CreateFormFile("file", "a.txt")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := part.Write([]byte("a report")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if absent != "metadata" {
+				if err := writer.WriteField("metadata", `{"content_type":"text/plain"}`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			storage := NewMockStorage()
+			router, _ := setupTestRouter(t, storage)
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/objects/a.txt", &form)
+			req.Header.Set("Content-Type", writer.FormDataContentType())
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+
+			want := http.StatusCreated
+			if slices.Contains(schema.Required, absent) {
+				want = http.StatusBadRequest
+			}
+			if w.Code != want {
+				t.Fatalf("%d %s, but the document requires %q", w.Code, w.Body, schema.Required)
+			}
+			stored, err := storage.Exists(t.Context(), "a.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored != (want == http.StatusCreated) {
+				t.Errorf("the object is stored: %t, but the answer is %d", stored, w.Code)
+			}
+			if want == http.StatusBadRequest {
+				d.compare(t, "response", d.response(t, "put", path, "400"), decodeJSON(t, w.Body.Bytes()), true)
+			}
+		})
+	}
+}
+
 // TestOpenAPIReplicationResponses compares the keys of real responses with
 // their schemas: all keys when every field has a value, and the required keys
 // when none has.
@@ -391,19 +560,21 @@ func persistentReplication(t *testing.T, interval time.Duration) (common.Storage
 	return &realReplicationStorage{MockStorageWithReplication: NewMockStorageWithReplication(), mgr: manager}, manager
 }
 
-// checkReplaced checks that the document says what a second policy with the
-// same ID does, and that it names no conflict.
-func (d apiDocument) checkReplaced(t *testing.T, path string) {
+// checkSameID checks that the document says what a second policy with the same
+// ID does with a backend that replaces the first and with one that refuses the
+// second.
+func (d apiDocument) checkSameID(t *testing.T, path string) {
 	t.Helper()
 	op := d.paths[path]["post"]
-	if !strings.Contains(op.Description, "replaces the stored one") {
-		t.Errorf("POST %s replaces a policy with the same ID, the document says %q", path, op.Description)
+	for _, want := range []string{"replaces the stored one and the answer is 201", "the answer is 409 and the stored one stays"} {
+		if !strings.Contains(op.Description, want) {
+			t.Errorf("the description of POST %s does not say %q: %q", path, want, op.Description)
+		}
 	}
-	if _, ok := op.Responses["201"]; !ok {
-		t.Errorf("POST %s answers 201, which is not in the document", path)
-	}
-	if _, ok := op.Responses["409"]; ok {
-		t.Errorf("POST %s never answers 409, which is in the document", path)
+	for _, code := range []string{"201", "409"} {
+		if _, ok := op.Responses[code]; !ok {
+			t.Errorf("POST %s answers %s, which is not in the document", path, code)
+		}
 	}
 }
 
@@ -427,7 +598,7 @@ func TestOpenAPIReplicationPolicyReplaced(t *testing.T) {
 	if len(policies) != 1 || policies[0].DestinationSettings["bucket"] != "second" {
 		t.Errorf("the policies are %+v, want only the second one", policies)
 	}
-	readAPIDocument(t).checkReplaced(t, path)
+	readAPIDocument(t).checkSameID(t, path)
 }
 
 // TestOpenAPIReplicationRuns lets the manager run policies whose own interval
@@ -526,5 +697,46 @@ func TestOpenAPILifecyclePolicyReplaced(t *testing.T) {
 	if len(policies) != 1 || policies[0].Prefix != "second/" {
 		t.Errorf("the policies are %+v, want only the second one", policies)
 	}
-	readAPIDocument(t).checkReplaced(t, path)
+	readAPIDocument(t).checkSameID(t, path)
+}
+
+// TestOpenAPIPolicyRefused adds two policies with the same ID to backends that
+// refuse the second one, and compares the answer with the document.
+func TestOpenAPIPolicyRefused(t *testing.T) {
+	d := readAPIDocument(t)
+	lifecycle, replicated := newMockLifecycleStorage(), NewMockStorageWithReplication()
+	for _, tc := range []struct {
+		path          string
+		storage       common.Storage
+		first, second any
+		stored        func() string // the destination or the prefix of the policy that is stored
+	}{
+		{
+			"/policies", lifecycle,
+			AddPolicyRequest{ID: "p", Prefix: "first", RetentionSeconds: 60, Action: "delete"},
+			AddPolicyRequest{ID: "p", Prefix: "second", RetentionSeconds: 60, Action: "delete"},
+			func() string { return lifecycle.policies[0].Prefix },
+		},
+		{
+			"/replication/policies", replicated,
+			AddReplicationPolicyRequest{ID: "p", SourceBackend: "memory", DestinationBackend: "first", CheckIntervalSeconds: 300},
+			AddReplicationPolicyRequest{ID: "p", SourceBackend: "memory", DestinationBackend: "second", CheckIntervalSeconds: 300},
+			func() string { return replicated.replicationMgr.policies["p"].DestinationBackend },
+		},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			if w := serve(t, tc.storage, http.MethodPost, tc.path, tc.first); w.Code != http.StatusCreated {
+				t.Fatalf("the first policy: %d %s", w.Code, w.Body)
+			}
+			w := serve(t, tc.storage, http.MethodPost, tc.path, tc.second)
+			if w.Code != http.StatusConflict {
+				t.Fatalf("the second policy: %d %s, want 409", w.Code, w.Body)
+			}
+			if got := tc.stored(); got != "first" {
+				t.Errorf("the stored policy is the one of %q, want the first", got)
+			}
+			d.checkSameID(t, tc.path)
+			d.compare(t, "POST "+tc.path, d.response(t, "post", tc.path, "409"), decodeJSON(t, w.Body.Bytes()), true)
+		})
+	}
 }

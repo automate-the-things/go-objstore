@@ -14,15 +14,19 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/audit"
 	"github.com/jeremyhahn/go-objstore/pkg/auditlog"
@@ -202,41 +206,41 @@ func (h *Handler) GetObject(c *gin.Context) {
 	}
 	defer func() { _ = reader.Close() }()
 
-	// Set response headers
-	if metadata.ContentType != "" {
-		c.Header("Content-Type", metadata.ContentType)
-	} else {
-		c.Header("Content-Type", "application/octet-stream")
-	}
-
-	if metadata.ContentEncoding != "" {
-		c.Header("Content-Encoding", metadata.ContentEncoding)
-	}
-
-	if metadata.ETag != "" {
-		c.Header("ETag", metadata.ETag)
-	}
-
-	if !metadata.LastModified.IsZero() {
-		c.Header("Last-Modified", metadata.LastModified.Format(http.TimeFormat))
-	}
-
-	if metadata.Size > 0 {
-		c.Header("Content-Length", strconv.FormatInt(metadata.Size, 10))
-	}
-
-	// Custom metadata is returned as a JSON object in the X-Object-Metadata header.
-	if len(metadata.Custom) > 0 {
-		if customJSON, err := json.Marshal(metadata.Custom); err == nil {
-			c.Header("X-Object-Metadata", string(customJSON))
-		}
-	}
+	setObjectHeaders(c, metadata)
 
 	// Stream the response
 	c.Status(http.StatusOK)
 	_, err = io.Copy(c.Writer, reader)
 	if err != nil {
 		_ = c.Error(err)
+	}
+}
+
+// setObjectHeaders sets the headers that describe an object. GET and HEAD of an
+// object both send them.
+func setObjectHeaders(c *gin.Context, metadata *common.Metadata) {
+	if metadata.ContentType != "" {
+		c.Header("Content-Type", metadata.ContentType)
+	} else {
+		c.Header("Content-Type", "application/octet-stream")
+	}
+	if metadata.ContentEncoding != "" {
+		c.Header("Content-Encoding", metadata.ContentEncoding)
+	}
+	if metadata.ETag != "" {
+		c.Header("ETag", metadata.ETag)
+	}
+	if !metadata.LastModified.IsZero() {
+		c.Header("Last-Modified", metadata.LastModified.Format(http.TimeFormat))
+	}
+	if metadata.Size > 0 {
+		c.Header("Content-Length", strconv.FormatInt(metadata.Size, 10))
+	}
+	// Custom metadata is returned as a JSON object in the X-Object-Metadata header.
+	if len(metadata.Custom) > 0 {
+		if customJSON, err := json.Marshal(metadata.Custom); err == nil {
+			c.Header("X-Object-Metadata", string(customJSON))
+		}
 	}
 }
 
@@ -317,23 +321,7 @@ func (h *Handler) HeadObject(c *gin.Context) {
 	// Get metadata to set headers
 	metadata, err := objstore.GetMetadata(c.Request.Context(), h.keyRef(key))
 	if err == nil {
-		if metadata.ContentType != "" {
-			c.Header("Content-Type", metadata.ContentType)
-		}
-		if metadata.ETag != "" {
-			c.Header("ETag", metadata.ETag)
-		}
-		if !metadata.LastModified.IsZero() {
-			c.Header("Last-Modified", metadata.LastModified.Format(http.TimeFormat))
-		}
-		if metadata.Size > 0 {
-			c.Header("Content-Length", strconv.FormatInt(metadata.Size, 10))
-		}
-		if len(metadata.Custom) > 0 {
-			if customJSON, jerrr := json.Marshal(metadata.Custom); jerrr == nil {
-				c.Header("X-Object-Metadata", string(customJSON))
-			}
-		}
+		setObjectHeaders(c, metadata)
 	}
 
 	c.Status(http.StatusOK)
@@ -651,6 +639,19 @@ func (h *Handler) ExistsObject(c *gin.Context) {
 	c.Status(http.StatusOK)
 }
 
+// lifecycleActionFailed reports whether err means that a lifecycle action on the
+// object at key failed, and logs it when it does. A delete can have removed the
+// object and still return an error. An object that is gone already is no
+// failure: an earlier policy or another caller removed it.
+func (h *Handler) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
+	if !lifecycle.Failed(err) {
+		return false
+	}
+	slog.ErrorContext(ctx, "Failed to "+action+" object during policy application",
+		slog.String("key", key), slog.Any("error", err))
+	return true
+}
+
 // ApplyPolicies handles POST /api/v1/policies/apply - executes all lifecycle policies.
 func (h *Handler) ApplyPolicies(c *gin.Context) {
 	ctx := c.Request.Context()
@@ -667,12 +668,15 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 			"message":           "No lifecycle policies to apply",
 			"policies_count":    0,
 			"objects_processed": 0,
+			"success":           true,
+			"failed_actions":    0,
 		})
 		return
 	}
 
 	// Apply policies by listing objects and checking retention
 	objectsProcessed := 0
+	failed := 0
 	opts := &common.ListOptions{
 		Prefix: "",
 	}
@@ -704,12 +708,18 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
+					if h.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
+					if err := objstore.Archive(h.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
+						if h.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+							failed++
+						}
 						continue
 					}
 					objectsProcessed++
@@ -718,10 +728,17 @@ func (h *Handler) ApplyPolicies(c *gin.Context) {
 		}
 	}
 
+	message := "Lifecycle policies applied successfully"
+	if failed > 0 {
+		message = fmt.Sprintf("Lifecycle policies applied with errors, failed actions: %d", failed)
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"message":           "Lifecycle policies applied successfully",
+		"message":           message,
 		"policies_count":    len(policies),
 		"objects_processed": objectsProcessed,
+		"success":           failed == 0,
+		"failed_actions":    failed,
 	})
 }
 

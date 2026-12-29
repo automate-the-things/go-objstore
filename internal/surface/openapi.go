@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,10 @@ import (
 
 // OpenAPIFile is the baseline of the OpenAPI schemas, from the repository root.
 const OpenAPIFile = "api/surface/openapi.txt"
+
+// openAPIVersion matches the versions of the OpenAPI format that the guard reads.
+// Another version, or none, gives the same text another meaning.
+var openAPIVersion = regexp.MustCompile(`^3\.0\.[0-9]+$`)
 
 // openAPIDocument is the OpenAPI document, from the repository root.
 const openAPIDocument = "api/openapi/objstore.yaml"
@@ -71,6 +76,7 @@ func OpenAPIGuard(root string) (Guard, error) {
 //
 //	/objects.get operation
 //	/objects.get operation-id listObjects
+//	/objects.get tag objects
 //	/objects.get no-security
 //	/objects.get.query:limit parameter integer maximum=1000 minimum=1
 //	/objects.get.query:limit default 100
@@ -87,10 +93,23 @@ func OpenAPIGuard(root string) (Guard, error) {
 // has a second line, "present", so one that can be absent from then on is a
 // removed line.
 //
+// A generator can make a class for each tag, with the operations that have it as
+// methods, and one more class for the operations with no tag. So an operation has
+// a line for each of its tags, or "no-tag".
+//
 // An operation has one line for each security requirement that is enough to call
 // it, "no-security" when a call without credentials is. An operation that starts
 // to need credentials loses that line. The schemes that the requirements name
 // have a line each.
+//
+// The enum of a request has a line for each value, "accepts", so a further value
+// is an addition and a lost one is not. The enum of a response is one line,
+// because a client can fail on a value that it does not know. A schema that both
+// use is listed at both places, so the line of the response decides.
+//
+// A name with a dot, a space or a percent sign in it is written as in a URL,
+// "client%2Eversion", so the part before the last dot of a symbol is what has
+// the name.
 //
 // A default has its own line, in JSON. It says what the server does for a client
 // that leaves the value out, so a changed or a removed default is incompatible.
@@ -98,6 +117,7 @@ func OpenAPIGuard(root string) (Guard, error) {
 // what happens without the value, so it takes back no promise.
 func openAPILines(data []byte) ([]string, error) {
 	var doc struct {
+		OpenAPI    string                   `yaml:"openapi"`
 		Paths      map[string]openAPIObject `yaml:"paths"`
 		Security   yaml.Node                `yaml:"security"`
 		Components struct {
@@ -107,6 +127,9 @@ func openAPILines(data []byte) ([]string, error) {
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", errOpenAPIForm, err)
+	}
+	if !openAPIVersion.MatchString(doc.OpenAPI) {
+		return nil, fmt.Errorf("%w: it declares the OpenAPI version %q, not 3.0.x", errOpenAPIForm, doc.OpenAPI)
 	}
 	r := &openAPIReader{
 		schemas:         doc.Components.Schemas,
@@ -123,7 +146,7 @@ func openAPILines(data []byte) ([]string, error) {
 		return nil, r.err
 	}
 	for name := range r.schemas {
-		r.add("components.schemas."+name, "component", "")
+		r.add("components.schemas."+openAPIName(name), "component", "")
 	}
 	slices.Sort(r.lines)
 	return slices.Compact(r.lines), nil
@@ -133,6 +156,12 @@ func (r *openAPIReader) fail(format string, args ...any) {
 	if r.err == nil {
 		r.err = fmt.Errorf("%w: %s", errOpenAPIForm, fmt.Sprintf(format, args...))
 	}
+}
+
+// openAPIName writes a name of the document as one part of a symbol. A dot
+// separates the parts and a space ends the symbol, so neither stays as it is.
+func openAPIName(name string) string {
+	return strings.NewReplacer("%", "%25", ".", "%2E", " ", "%20").Replace(name)
 }
 
 func (r *openAPIReader) add(symbol, kind, detail string) {
@@ -196,9 +225,9 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 			// A generated client names its method after it.
 			r.add(symbol, "operation-id", id)
 		}
+		r.tags(symbol, op["tags"])
 		r.requirements(symbol, op)
-		r.parameters(symbol, item["parameters"])
-		r.parameters(symbol, op["parameters"])
+		r.parameters(symbol, item["parameters"], op["parameters"])
 		if body, ok := op["requestBody"]; ok {
 			at := symbol + ".request"
 			o := r.object(at, body, "required", "description", "content")
@@ -206,6 +235,21 @@ func (r *openAPIReader) path(path string, item openAPIObject) {
 			r.content(at, o["content"], true)
 		}
 		r.responses(symbol, op["responses"])
+	}
+}
+
+// tags adds the tags of an operation.
+func (r *openAPIReader) tags(operation string, node yaml.Node) {
+	var names []string
+	r.decode(operation, node, &names)
+	if len(names) == 0 {
+		r.add(operation, "no-tag", "")
+	}
+	for _, name := range names {
+		if name == "" {
+			r.fail("%s has an empty tag", operation)
+		}
+		r.add(operation, "tag", openAPIName(name))
 	}
 }
 
@@ -245,7 +289,7 @@ func (r *openAPIReader) requirements(operation string, op openAPIObject) {
 
 // securityScheme adds the line of a scheme that a requirement names.
 func (r *openAPIReader) securityScheme(name string) {
-	at := "components.securitySchemes." + name
+	at := "components.securitySchemes." + openAPIName(name)
 	var o openAPIObject
 	r.decode(at, r.securitySchemes[name], &o)
 	switch kind := r.text(at, o["type"]); kind {
@@ -272,12 +316,31 @@ func (r *openAPIReader) securityScheme(name string) {
 	}
 }
 
-func (r *openAPIReader) parameters(operation string, list yaml.Node) {
-	var nodes []yaml.Node
-	r.decode(operation, list, &nodes)
-	for i := range nodes {
-		o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
-		at := operation + "." + r.text(operation, o["in"]) + ":" + r.text(operation, o["name"])
+// parameters adds the parameters that hold for an operation: those of its path
+// and its own. The location and the name identify a parameter, and the one of
+// the operation replaces that of the path.
+func (r *openAPIReader) parameters(operation string, shared, own yaml.Node) {
+	type parameter struct{ in, name string }
+	effective := map[parameter]openAPIObject{}
+	for _, list := range []*yaml.Node{&shared, &own} {
+		var nodes []yaml.Node
+		r.decode(operation, *list, &nodes)
+		listed := map[parameter]bool{}
+		for i := range nodes {
+			o := r.object(operation, nodes[i], "name", "in", "required", "description", "schema", "example")
+			id := parameter{r.text(operation, o["in"]), r.text(operation, o["name"])}
+			if id.in == "header" {
+				id.name = strings.ToLower(id.name) // HTTP does not tell them apart
+			}
+			if listed[id] {
+				r.fail("%s lists the parameter %s:%s twice", operation, id.in, id.name)
+			}
+			listed[id] = true
+			effective[id] = o
+		}
+	}
+	for id, o := range effective {
+		at := operation + "." + id.in + ":" + openAPIName(r.text(operation, o["name"]))
 		r.walk(at, requiredIf(r.flag(at, o["required"]), "parameter"), o["schema"], true, nil)
 	}
 }
@@ -293,7 +356,7 @@ func (r *openAPIReader) responses(operation string, node yaml.Node) {
 		r.decode(at, o["headers"], &headers)
 		for name := range headers {
 			h := r.object(at, headers[name], "schema", "description", "required", "example")
-			symbol := at + ".header:" + name
+			symbol := at + ".header:" + openAPIName(name)
 			r.walk(symbol, "header", h["schema"], false, nil)
 			if r.flag(symbol, h["required"]) {
 				r.add(symbol, "present", "")
@@ -307,7 +370,7 @@ func (r *openAPIReader) content(at string, node yaml.Node, request bool) {
 	var media openAPIObject
 	r.decode(at, node, &media)
 	for name := range media {
-		symbol := at + "." + strings.ReplaceAll(name, ".", "_")
+		symbol := at + "." + openAPIName(name)
 		o := r.object(symbol, media[name], "schema", "example", "examples")
 		r.add(symbol, "media", "")
 		if schema, ok := o["schema"]; ok {
@@ -337,8 +400,9 @@ func (r *openAPIReader) reference(at string, schema openAPIObject) (name string,
 	return name, target, true
 }
 
-// describe writes what limits the values of a schema.
-func (r *openAPIReader) describe(at string, schema openAPIObject) string {
+// describe writes what limits the values of a schema. In a request it says only
+// that an enum does: addValues has a line for each value.
+func (r *openAPIReader) describe(at string, schema openAPIObject, request bool) string {
 	kind := r.text(at, schema["type"])
 	if kind == "" {
 		kind = "any"
@@ -350,7 +414,10 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 		kind += ":" + format
 	}
 	if node, ok := schema["enum"]; ok {
-		kind += " enum=" + r.enum(at, node)
+		kind += " enum"
+		if !request {
+			kind += "=[" + strings.Join(r.enum(at, node), ",") + "]"
+		}
 	}
 	for _, limit := range []string{"maximum", "minimum"} {
 		if node, ok := schema[limit]; ok {
@@ -360,9 +427,18 @@ func (r *openAPIReader) describe(at string, schema openAPIObject) string {
 	return kind
 }
 
-// enum writes the values of an enum as a sorted JSON array, which tells a value
+// addValues adds a line for each value that the enum of a request accepts.
+func (r *openAPIReader) addValues(at string, schema openAPIObject) {
+	if node, ok := schema["enum"]; ok {
+		for _, value := range r.enum(at, node) {
+			r.add(at, "accepts", value)
+		}
+	}
+}
+
+// enum returns the values of an enum, sorted and in JSON, which tells a value
 // with a separator in it from two values, and the text "1" from the number 1.
-func (r *openAPIReader) enum(at string, node yaml.Node) string {
+func (r *openAPIReader) enum(at string, node yaml.Node) []string {
 	var values []any
 	r.decode(at, node, &values)
 	texts := make([]string, 0, len(values))
@@ -370,7 +446,7 @@ func (r *openAPIReader) enum(at string, node yaml.Node) string {
 		texts = append(texts, r.json(at, "an enum", value))
 	}
 	slices.Sort(texts)
-	return "[" + strings.Join(texts, ",") + "]"
+	return texts
 }
 
 // json writes a value of the document, which is part of what.
@@ -409,7 +485,7 @@ func (r *openAPIReader) extraLimit(at string, extra yaml.Node, request bool) str
 		return ""
 	}
 	for key := range r.schema(at+".{}", extra) {
-		if !slices.Contains([]string{"default", "description", "example"}, key) {
+		if !slices.Contains([]string{"default", settingDescription, "example"}, key) {
 			return " additionalProperties=schema"
 		}
 	}
@@ -430,12 +506,15 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 		r.walk(symbol, kind, target, request, append(slices.Clone(seen), name))
 		return
 	}
-	detail := r.describe(symbol, schema)
+	detail := r.describe(symbol, schema, request)
 	extra, hasExtra := schema["additionalProperties"]
 	if hasExtra {
 		detail += r.extraLimit(symbol, extra, request)
 	}
 	r.add(symbol, kind, detail)
+	if request {
+		r.addValues(symbol, schema)
+	}
 	r.addDefault(symbol, schema)
 	if items, ok := schema["items"]; ok {
 		r.walk(symbol+".[]", "items", items, request, seen)
@@ -462,7 +541,7 @@ func (r *openAPIReader) walk(symbol, kind string, node yaml.Node, request bool, 
 		properties[name] = value
 	}
 	for name := range properties {
-		child := symbol + "." + name
+		child := symbol + "." + openAPIName(name)
 		isRequired := slices.Contains(required, name)
 		r.walk(child, requiredIf(request && isRequired, "property"), properties[name], request, seen)
 		if !request && isRequired {

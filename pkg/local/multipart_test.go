@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -492,6 +493,89 @@ func TestLocal_EncryptedParts(t *testing.T) {
 	}
 	if md.Size != int64(len(raw)) {
 		t.Errorf("metadata size = %d, want stored size %d", md.Size, len(raw))
+	}
+}
+
+// keyIDHook is an encrypter that calls hook before it names its key.
+type keyIDHook struct {
+	common.Encrypter
+	hook func()
+}
+
+func (e keyIDHook) KeyID() string {
+	e.hook()
+	return e.Encrypter.KeyID()
+}
+
+// TestLocal_CompleteDuringOverwrite overwrites the object with a body of
+// another key while a completion is between its body and its key ID. The sidecar
+// then names the key of the body that is left.
+func TestLocal_CompleteDuringOverwrite(t *testing.T) {
+	a, b, _ := newKeyedPair(t)
+	id, err := b.InitiateMultipartUpload(t.Context(), "k", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part, err := b.UploadPart(t.Context(), "k", id, 1, strings.NewReader("upload"), 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	overwritten := false
+	factory := keyedFactory("b", "a")
+	factory.encrypters["b"] = keyIDHook{factory.encrypters["b"], func() {
+		once.Do(func() {
+			if err := a.Put("k", strings.NewReader("body")); err != nil {
+				t.Errorf("Put: %v", err)
+			}
+			overwritten = true
+		})
+	}}
+	b.SetAtRestEncrypterFactory(factory)
+	if err := b.CompleteMultipartUpload(t.Context(), "k", id, []common.CompletedPart{{PartNumber: 1, ETag: part.ETag}}); err != nil {
+		t.Fatal(err)
+	}
+	if !overwritten {
+		t.Fatal("the completion never asked for the key ID")
+	}
+	checkAtRestKey(t, a, "k", "b")
+	checkBody(t, a, "k", "upload")
+}
+
+// TestLocal_CompleteRacesWithRead reads an object while completed uploads with
+// alternating keys replace it. Each read gets a body and the key of that body.
+func TestLocal_CompleteRacesWithRead(t *testing.T) {
+	a, b, _ := newKeyedPair(t)
+	if err := a.Put("k", strings.NewReader("body")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() {
+		defer close(done)
+		for i := range raceRounds {
+			s := []*Local{b, a}[i%2]
+			id, err := s.InitiateMultipartUpload(t.Context(), "k", nil)
+			if err == nil {
+				err = completeOne(t, s, "k", id, "body")
+			}
+			if err != nil {
+				t.Errorf("upload %d: %v", i, err)
+				return
+			}
+		}
+	})
+	for {
+		select {
+		case <-done:
+			return
+		default:
+			checkBody(t, a, "k", "body")
+			if t.Failed() {
+				return
+			}
+		}
 	}
 }
 

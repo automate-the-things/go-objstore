@@ -29,6 +29,24 @@ const CommandFile = "api/surface/command.txt"
 // by itself. It is more than any command takes.
 const maxArguments = 8
 
+// The kinds of the lines for the flag groups of a command.
+const (
+	kindExclusion = requiredPrefix + "exclusion"
+	kindTogether  = requiredPrefix + "together"
+	kindOneOf     = requiredPrefix + "one-of"
+	groupSymbol   = ".flags"
+
+	kindPersistentFlag = "persistent-flag"
+)
+
+// flagGroups pairs each kind with the annotation in which cobra keeps the
+// groups. cobra does not export these names.
+var flagGroups = []struct{ kind, annotation string }{
+	{kindExclusion, "cobra_annotation_mutually_exclusive"},
+	{kindTogether, "cobra_annotation_required_if_others_set"},
+	{kindOneOf, "cobra_annotation_one_required"},
+}
+
 // Commands returns the command tree under root, one sorted line per command,
 // alias, positional argument, accepted number of arguments and flag:
 //
@@ -41,7 +59,8 @@ const maxArguments = 8
 // its own kind. The positional arguments come from the usage text, and the
 // accepted numbers from the command's validator, which is what refuses a call.
 // Hidden and deprecated entries are listed too: scripts can use
-// them. The help flag, which cobra adds to every command, is not.
+// them. So is the help flag, which cobra adds to every command without one of
+// its own.
 //
 // A subcommand takes the persistent flags of its parents too. What takes one
 // away from it has a line of its own, which counts as required:
@@ -52,6 +71,17 @@ const maxArguments = 8
 // The first is a flag that hides the one of a parent and does not accept the
 // same calls, whichever of the two is the new one. The second is a command that
 // does not parse its flags.
+//
+// The flag groups that cobra checks are listed at each command that runs and
+// has all their flags, its own or those of its parents:
+//
+//	objstore/put.flags required-exclusion --a --b
+//	objstore/put.flags required-together --a --b
+//	objstore/put.flags required-one-of --a --b --c
+//
+// The first two are pairs: a call cannot have both flags, or needs both when it
+// has one. A larger group has a line for each of its pairs. The third is a whole
+// group, of which a call needs at least one flag. CompareCommands judges them.
 func Commands(root *cobra.Command) []string {
 	// cobra adds these when the command runs.
 	root.InitDefaultHelpCmd()
@@ -108,7 +138,7 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 			add(" accepts more arguments")
 		}
 		if cmd.DisableFlagParsing {
-			add(".flags %sas-arguments", requiredPrefix)
+			add(groupSymbol+" %sas-arguments", requiredPrefix)
 		}
 	}
 	for _, alias := range cmd.Aliases {
@@ -122,12 +152,11 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 		add(".%d %s %s", i+1, kind, arg)
 	}
 
+	// cobra adds these when the command runs, the help flag first.
+	cmd.InitDefaultHelpFlag()
 	cmd.InitDefaultVersionFlag()
 	addFlags := func(kind string, flags *pflag.FlagSet) {
 		flags.VisitAll(func(f *pflag.Flag) {
-			if f.Name == "help" {
-				return
-			}
 			kind := kind
 			if slices.Contains(f.Annotations[cobra.BashCompOneRequiredFlag], "true") {
 				kind = requiredPrefix + kind
@@ -145,9 +174,160 @@ func addCommand(lines *[]string, parent string, cmd *cobra.Command) {
 		})
 	}
 	addFlags("flag", cmd.LocalNonPersistentFlags())
-	addFlags("persistent-flag", cmd.PersistentFlags())
+	addFlags(kindPersistentFlag, cmd.PersistentFlags())
+	if cmd.Runnable() && !cmd.DisableFlagParsing {
+		addGroups(add, cmd.Flags())
+	}
 
 	for _, sub := range cmd.Commands() {
 		addCommand(lines, name+"/", sub)
+	}
+}
+
+// addGroups adds the lines of the flag groups in flags. Like cobra, it leaves
+// out a group with a flag that the command does not have.
+func addGroups(add func(format string, args ...any), flags *pflag.FlagSet) {
+	flags.VisitAll(func(f *pflag.Flag) {
+		for _, group := range flagGroups {
+			for _, joined := range f.Annotations[group.annotation] {
+				names := strings.Fields(joined)
+				if slices.ContainsFunc(names, func(name string) bool { return flags.Lookup(name) == nil }) {
+					continue
+				}
+				slices.Sort(names)
+				names = slices.Compact(names)
+				if group.kind == kindOneOf {
+					add(groupSymbol+" %s --%s", group.kind, strings.Join(names, " --"))
+					continue
+				}
+				for i, first := range names {
+					for _, second := range names[i+1:] {
+						add(groupSymbol+" %s --%s --%s", group.kind, first, second)
+					}
+				}
+			}
+		}
+	})
+}
+
+// CommandGuard is the guard of the command tree under root; see Commands.
+func CommandGuard(what string, root *cobra.Command) Guard {
+	lines := Commands(root)
+	g := LineGuard(what, CommandFile, lines)
+	g.Compare = func(committed []byte) (Difference, error) {
+		old, err := parseLines(string(committed))
+		if err != nil {
+			return nil, err
+		}
+		return CompareCommands(old, lines), nil
+	}
+	return g
+}
+
+// CommandDiff is the difference between two lists of Commands.
+type CommandDiff struct {
+	LineDiff
+	// Relaxed holds the lines of flag groups that are gone. Every call that
+	// they accepted still runs.
+	Relaxed []string
+}
+
+// Empty reports whether the two lists are equal.
+func (d CommandDiff) Empty() bool { return d.LineDiff.Empty() && len(d.Relaxed) == 0 }
+
+// String lists the lines of the difference, one per line.
+func (d CommandDiff) String() string {
+	var b strings.Builder
+	b.WriteString(d.LineDiff.String())
+	for _, line := range d.Relaxed {
+		b.WriteString("- relaxed (compatible):    " + line + "\n")
+	}
+	return b.String()
+}
+
+// CompareCommands compares two lists of Commands. A new flag group is
+// incompatible when it refuses a call that ran before, so a new flag can
+// exclude an existing one.
+func CompareCommands(old, current []string) CommandDiff {
+	oldGroups, oldRest := splitGroups(old)
+	currentGroups, currentRest := splitGroups(current)
+	d := CommandDiff{LineDiff: CompareLines(oldRest, currentRest)}
+	for _, line := range oldGroups {
+		if !slices.Contains(currentGroups, line) {
+			d.Relaxed = append(d.Relaxed, line)
+		}
+	}
+	for _, line := range currentGroups {
+		switch {
+		case slices.Contains(oldGroups, line):
+		case refusesOldCall(old, line):
+			d.Required = append(d.Required, line)
+		default:
+			d.Added = append(d.Added, line)
+		}
+	}
+	slices.Sort(d.Required)
+	slices.Sort(d.Added)
+	return d
+}
+
+// splitGroups separates the lines of the flag groups from the others.
+func splitGroups(lines []string) (groups, rest []string) {
+	for _, line := range lines {
+		switch kindOf(line) {
+		case kindExclusion, kindTogether, kindOneOf:
+			groups = append(groups, line)
+		default:
+			rest = append(rest, line)
+		}
+	}
+	return groups, rest
+}
+
+// refusesOldCall reports whether the flag group in line, which old does not
+// have, refuses a call that the commands in old accept.
+func refusesOldCall(old []string, line string) bool {
+	command := strings.TrimSuffix(symbolOf(line), groupSymbol)
+	if !slices.Contains(old, command+" runs") {
+		return false
+	}
+	flags := strings.Fields(line)[2:]
+	existed := func(flag string) bool { return flagKind(old, command, flag) != "" }
+	switch kindOf(line) {
+	case kindExclusion:
+		return !slices.ContainsFunc(flags, func(flag string) bool { return !existed(flag) })
+	case kindTogether:
+		return slices.ContainsFunc(flags, existed)
+	}
+	// Every old call has one of the flags when one was required, or when an
+	// old group is a part of this one.
+	if slices.ContainsFunc(flags, func(flag string) bool { return isRequired(flagKind(old, command, flag)) }) {
+		return false
+	}
+	return !slices.ContainsFunc(old, func(other string) bool {
+		return symbolOf(other) == symbolOf(line) && kindOf(other) == kindOneOf &&
+			!slices.ContainsFunc(strings.Fields(other)[2:], func(flag string) bool { return !slices.Contains(flags, flag) })
+	})
+}
+
+// flagKind returns the kind of the flag that command takes, which is its own
+// or the persistent one of the nearest parent. It is empty when there is none.
+func flagKind(lines []string, command, flag string) string {
+	for own := true; ; own = false {
+		for _, line := range lines {
+			if symbolOf(line) != command+"."+flag {
+				continue
+			}
+			kind := kindOf(line)
+			name := strings.TrimPrefix(kind, requiredPrefix)
+			if name == kindPersistentFlag || own && name == "flag" {
+				return kind
+			}
+		}
+		parent := strings.LastIndexByte(command, '/')
+		if parent < 0 {
+			return ""
+		}
+		command = command[:parent]
 	}
 }

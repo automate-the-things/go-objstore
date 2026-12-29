@@ -43,6 +43,7 @@ type MockReplicationManager struct {
 	syncAllResult    *common.SyncResult
 	syncPolicyResult *common.SyncResult
 	// Parallel-path tracking
+	syncCalls                int // calls of every sync method
 	syncAllParallelCalled    bool
 	syncPolicyParallelCalled bool
 	lastWorkerCount          int
@@ -115,6 +116,7 @@ func (m *MockReplicationManager) GetPolicies() ([]common.ReplicationPolicy, erro
 }
 
 func (m *MockReplicationManager) SyncAll(ctx context.Context) (*common.SyncResult, error) {
+	m.syncCalls++
 	if m.syncAllErr != nil {
 		return nil, m.syncAllErr
 	}
@@ -131,6 +133,7 @@ func (m *MockReplicationManager) SyncAll(ctx context.Context) (*common.SyncResul
 }
 
 func (m *MockReplicationManager) SyncPolicy(ctx context.Context, policyID string) (*common.SyncResult, error) {
+	m.syncCalls++
 	if m.syncPolicyErr != nil {
 		return nil, m.syncPolicyErr
 	}
@@ -150,6 +153,7 @@ func (m *MockReplicationManager) SyncPolicy(ctx context.Context, policyID string
 }
 
 func (m *MockReplicationManager) SyncAllParallel(ctx context.Context, workerCount int) (*common.SyncResult, error) {
+	m.syncCalls++
 	m.syncAllParallelCalled = true
 	m.lastWorkerCount = workerCount
 	if m.syncAllErr != nil {
@@ -162,6 +166,7 @@ func (m *MockReplicationManager) SyncAllParallel(ctx context.Context, workerCoun
 }
 
 func (m *MockReplicationManager) SyncPolicyParallel(ctx context.Context, policyID string, workerCount int) (*common.SyncResult, error) {
+	m.syncCalls++
 	m.syncPolicyParallelCalled = true
 	m.lastWorkerCount = workerCount
 	if m.syncPolicyErr != nil {

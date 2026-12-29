@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-objstore/internal/lifecycle"
 	"github.com/jeremyhahn/go-objstore/pkg/adapters"
 	"github.com/jeremyhahn/go-objstore/pkg/common"
 	"github.com/jeremyhahn/go-objstore/pkg/factory"
@@ -955,6 +956,21 @@ func (h *Handler) handlePolicyByID(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// lifecycleActionFailed reports whether err means that a lifecycle action on the
+// object at key failed, and logs it when it does. A delete can have removed the
+// object and still return an error. An object that is gone already is no
+// failure: an earlier policy or another caller removed it.
+func (h *Handler) lifecycleActionFailed(ctx context.Context, action, key string, err error) bool {
+	if !lifecycle.Failed(err) {
+		return false
+	}
+	h.logger.Error(ctx, "Failed to "+action+" object during policy application",
+		adapters.Field{Key: fieldKey, Value: key},
+		adapters.Field{Key: fieldError, Value: err.Error()},
+	)
+	return true
+}
+
 // handleApplyPolicies handles POST requests to apply all lifecycle policies.
 func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -979,6 +995,8 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 			fieldMessage:        "no lifecycle policies to apply",
 			"policies_count":    0,
 			"objects_processed": 0,
+			fieldSuccess:        true,
+			"failed_actions":    0,
 		}); err != nil {
 			h.logger.Error(r.Context(), "failed to encode response", adapters.Field{Key: fieldError, Value: err.Error()})
 		}
@@ -987,6 +1005,7 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 
 	// Apply policies by listing objects and checking retention
 	objectsProcessed := 0
+	failed := 0
 	opts := &common.ListOptions{
 		Prefix: "",
 	}
@@ -1019,20 +1038,18 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 			switch policy.Action {
 			case "delete":
 				if err := objstore.DeleteWithContext(ctx, h.keyRef(obj.Key)); err != nil {
-					h.logger.Error(ctx, "Failed to delete object during policy application",
-						adapters.Field{Key: fieldKey, Value: obj.Key},
-						adapters.Field{Key: fieldError, Value: err.Error()},
-					)
+					if h.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+						failed++
+					}
 					continue
 				}
 				objectsProcessed++
 			case "archive":
 				if policy.Destination != nil {
-					if err := objstore.Archive(h.keyRef(obj.Key), policy.Destination); err != nil {
-						h.logger.Error(ctx, "Failed to archive object during policy application",
-							adapters.Field{Key: fieldKey, Value: obj.Key},
-							adapters.Field{Key: fieldError, Value: err.Error()},
-						)
+					if err := objstore.Archive(h.keyRef(obj.Key), lifecycle.Destination(policy.Destination)); err != nil {
+						if h.lifecycleActionFailed(ctx, policy.Action, obj.Key, err) {
+							failed++
+						}
 						continue
 					}
 					objectsProcessed++
@@ -1041,12 +1058,19 @@ func (h *Handler) handleApplyPolicies(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	message := "lifecycle policies applied successfully"
+	if failed > 0 {
+		message = fmt.Sprintf("lifecycle policies applied with errors, failed actions: %d", failed)
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if err := json.NewEncoder(w).Encode(map[string]any{
-		fieldMessage:        "lifecycle policies applied successfully",
+		fieldMessage:        message,
 		"policies_count":    len(policies),
 		"objects_processed": objectsProcessed,
+		fieldSuccess:        failed == 0,
+		"failed_actions":    failed,
 	}); err != nil {
 		h.logger.Error(r.Context(), "failed to encode response", adapters.Field{Key: fieldError, Value: err.Error()})
 	}

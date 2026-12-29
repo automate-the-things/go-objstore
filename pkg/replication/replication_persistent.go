@@ -16,6 +16,7 @@ package replication
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -29,11 +30,19 @@ import (
 
 // Structured log field keys used across the replication package.
 const (
-	fieldKey      = "key"
-	fieldError    = "error"
-	fieldPath     = "path"
-	fieldPolicyID = "policy_id"
-	fieldFailed   = "failed"
+	fieldKey       = "key"
+	fieldError     = "error"
+	fieldPath      = "path"
+	fieldOperation = "operation"
+	fieldPolicyID  = "policy_id"
+	fieldFailed    = "failed"
+)
+
+const (
+	// providerNoop is the encryption provider that does not encrypt.
+	providerNoop = "noop"
+	// algorithmNone is the algorithm of an encrypter that does not encrypt.
+	algorithmNone = "none"
 )
 
 // FileSystem interface for testability (matches lifecycle_persistent.go pattern).
@@ -91,6 +100,10 @@ type PersistentReplicationManager struct {
 	backendFactories map[string]common.EncrypterFactory
 	sourceFactories  map[string]common.EncrypterFactory
 	destFactories    map[string]common.EncrypterFactory
+
+	// factoryRevision counts the changes of the three maps above, so that
+	// AddPolicy can tell whether the factories it checked are still registered.
+	factoryRevision uint64
 
 	// Metrics per policy
 	metrics map[string]*ReplicationMetrics
@@ -188,7 +201,9 @@ func (prm *PersistentReplicationManager) AddPolicy(policy common.ReplicationPoli
 		return err
 	}
 
-	prm.mutex.Lock()
+	if err := prm.lockWithCheckedEncryption(&policy); err != nil {
+		return err
+	}
 	defer prm.mutex.Unlock()
 
 	prm.policies[policy.ID] = policy
@@ -207,6 +222,25 @@ func (prm *PersistentReplicationManager) AddPolicy(policy common.ReplicationPoli
 	return nil
 }
 
+// lockWithCheckedEncryption locks prm.mutex once the encryption of policy is
+// checked against the factories that are registered at that moment. The check
+// calls the factories, which are application code and may use the manager, so
+// it runs without the lock and is repeated when a registration changed
+// meanwhile. The mutex is not locked when an error is returned.
+func (prm *PersistentReplicationManager) lockWithCheckedEncryption(policy *common.ReplicationPolicy) error {
+	for {
+		factories, revision := prm.getFactories(policy.ID)
+		if err := checkPolicyEncryption(policy, factories, false); err != nil {
+			return err
+		}
+		prm.mutex.Lock()
+		if prm.factoryRevision == revision {
+			return nil
+		}
+		prm.mutex.Unlock()
+	}
+}
+
 // RemovePolicy removes a replication policy and persists the change.
 func (prm *PersistentReplicationManager) RemovePolicy(id string) error {
 	prm.mutex.Lock()
@@ -220,6 +254,7 @@ func (prm *PersistentReplicationManager) RemovePolicy(id string) error {
 	delete(prm.backendFactories, id)
 	delete(prm.sourceFactories, id)
 	delete(prm.destFactories, id)
+	prm.factoryRevision++
 	delete(prm.metrics, id)
 
 	if err := prm.save(); err != nil {
@@ -302,6 +337,7 @@ func (prm *PersistentReplicationManager) SetBackendEncrypterFactory(policyID str
 	}
 
 	prm.backendFactories[policyID] = factory
+	prm.factoryRevision++
 
 	prm.logger.Debug(context.Background(), "Backend encrypter factory set",
 		adapters.Field{Key: fieldPolicyID, Value: policyID})
@@ -319,6 +355,7 @@ func (prm *PersistentReplicationManager) SetSourceEncrypterFactory(policyID stri
 	}
 
 	prm.sourceFactories[policyID] = factory
+	prm.factoryRevision++
 
 	prm.logger.Debug(context.Background(), "Source encrypter factory set",
 		adapters.Field{Key: fieldPolicyID, Value: policyID})
@@ -336,6 +373,7 @@ func (prm *PersistentReplicationManager) SetDestinationEncrypterFactory(policyID
 	}
 
 	prm.destFactories[policyID] = factory
+	prm.factoryRevision++
 
 	prm.logger.Debug(context.Background(), "Destination encrypter factory set",
 		adapters.Field{Key: fieldPolicyID, Value: policyID})
@@ -343,27 +381,270 @@ func (prm *PersistentReplicationManager) SetDestinationEncrypterFactory(policyID
 	return nil
 }
 
-// getFactories retrieves encrypter factories for a policy, returning noop factories as defaults.
-func (prm *PersistentReplicationManager) getFactories(policyID string) (backend, source, dest common.EncrypterFactory) {
-	prm.mutex.RLock()
-	defer prm.mutex.RUnlock()
+// policyFactories are the encrypter factories of one policy as they were
+// registered at one moment. A side without a registration is nil.
+type policyFactories struct {
+	backend, source, dest common.EncrypterFactory
+}
 
-	backend = prm.backendFactories[policyID]
+// orNoop returns the factories with a noop factory for each side that has none.
+func (f policyFactories) orNoop() (backend, source, dest common.EncrypterFactory) {
+	backend, source, dest = f.backend, f.source, f.dest
 	if backend == nil {
 		backend = NewNoopEncrypterFactory()
 	}
-
-	source = prm.sourceFactories[policyID]
 	if source == nil {
 		source = NewNoopEncrypterFactory()
 	}
-
-	dest = prm.destFactories[policyID]
 	if dest == nil {
 		dest = NewNoopEncrypterFactory()
 	}
+	return backend, source, dest
+}
 
-	return
+// getFactories returns the factories registered for a policy and the revision
+// of the registrations they were read at.
+func (prm *PersistentReplicationManager) getFactories(policyID string) (policyFactories, uint64) {
+	prm.mutex.RLock()
+	defer prm.mutex.RUnlock()
+
+	return policyFactories{
+		backend: prm.backendFactories[policyID],
+		source:  prm.sourceFactories[policyID],
+		dest:    prm.destFactories[policyID],
+	}, prm.factoryRevision
+}
+
+// syncFactories returns the encrypter factories a sync of policy uses, given the
+// ones it was started with. Each side whose encryption the policy enables must have
+// a factory that yields an encrypter for the key the policy names, or the sync is
+// refused: without one the sync would write plaintext under a policy that reports a
+// key. The key is chosen before the check, so the key that is checked is the one the
+// sync uses. A noop factory stands in only for a side that is not enabled.
+func syncFactories(
+	policy *common.ReplicationPolicy, factories policyFactories,
+) (backend, source, dest common.EncrypterFactory, err error) {
+	if policy.Encryption != nil {
+		factories.backend = pinEnabled(factories.backend, policy.Encryption.Backend)
+		factories.source = pinEnabled(factories.source, policy.Encryption.Source)
+		factories.dest = pinEnabled(factories.dest, policy.Encryption.Destination)
+	}
+	if err := checkPolicyEncryption(policy, factories, true); err != nil {
+		return nil, nil, nil, err
+	}
+
+	backend, source, dest = factories.orNoop()
+	if policy.Encryption != nil {
+		backend = requireEncrypter(backend, policy.Encryption.Backend, policy.ID, sideBackend)
+		source = requireEncrypter(source, policy.Encryption.Source, policy.ID, string(SourceSide))
+		dest = requireEncrypter(dest, policy.Encryption.Destination, policy.ID, string(DestinationSide))
+	}
+	return backend, source, dest, nil
+}
+
+// checkPolicyEncryption refuses a policy that enables encryption which a sync
+// would not do. A side without a factory is refused only when needFactory is
+// set, because a factory can be registered only after its policy was added. It
+// calls the factories, so the caller must not hold the manager's mutex.
+func checkPolicyEncryption(policy *common.ReplicationPolicy, factories policyFactories, needFactory bool) error {
+	if policy.Encryption == nil {
+		return nil
+	}
+
+	dekUnused := ""
+	if policy.ReplicationMode == common.ReplicationModeOpaque {
+		dekUnused = "opaque mode copies objects as they are and does not apply it"
+	}
+	backendUnused := ""
+	if policy.SourceBackend != backendLocal && policy.DestinationBackend != backendLocal {
+		backendUnused = "it applies to local backends only and the policy names none"
+	}
+
+	for _, layer := range []struct {
+		side    string
+		config  *common.EncryptionConfig
+		factory common.EncrypterFactory
+		unused  string
+		writes  bool // a sync only reads the source
+	}{
+		{sideBackend, policy.Encryption.Backend, factories.backend, backendUnused, policy.DestinationBackend == backendLocal},
+		{string(SourceSide), policy.Encryption.Source, factories.source, dekUnused, false},
+		{string(DestinationSide), policy.Encryption.Destination, factories.dest, dekUnused, true},
+	} {
+		if layer.config == nil || !layer.config.Enabled {
+			continue
+		}
+		reason, cause := layer.unused, error(nil)
+		if reason == "" {
+			reason, cause = unusableKey(layer.config, layer.factory, needFactory, layer.writes)
+		}
+		if reason != "" {
+			return &encryptionRefusedError{policyID: policy.ID, side: layer.side, reason: reason, cause: cause}
+		}
+	}
+	return nil
+}
+
+// unusableKey tells why factory cannot encrypt as config asks, or returns an
+// empty reason when it can. A layer that writes needs a key with a name, because
+// the factory could take another key for each object otherwise.
+func unusableKey(
+	config *common.EncryptionConfig, factory common.EncrypterFactory, needFactory, writes bool,
+) (string, error) {
+	if config.Provider == providerNoop {
+		return "its provider does not encrypt", nil
+	}
+	if factory == nil {
+		if needFactory {
+			return "no encrypter factory is registered for it", nil
+		}
+		return "", nil
+	}
+	pinned := pinKey(factory, config)
+	encrypter, err := pinned.GetEncrypter("")
+	if err != nil {
+		return reasonKeyUnresolved, err
+	}
+	if encrypter == nil {
+		return reasonKeyUnresolved, nil
+	}
+	if encrypter.Algorithm() == algorithmNone {
+		return "its encrypter does not encrypt", nil
+	}
+	if writes && pinned.keyID == "" {
+		return "neither the policy nor its encrypter factory names a key; name one in default_key", nil
+	}
+	return "", nil
+}
+
+// sideBackend names the at-rest layer in an error, next to SourceSide and DestinationSide.
+const sideBackend = "backend"
+
+// reasonKeyUnresolved is the reason for a lookup that yields no encrypter.
+const reasonKeyUnresolved = "its key cannot be resolved"
+
+// encryptionRefusedError reports a policy whose enabled encryption would not
+// be done, before a sync or for one of its objects. The text leaves out the error of the encrypter factory, which is
+// application code and could name key material; errors.Is still finds it.
+type encryptionRefusedError struct {
+	policyID string
+	side     string
+	reason   string
+	cause    error
+}
+
+func (e *encryptionRefusedError) Error() string {
+	return fmt.Sprintf("replication policy %q enables %s encryption, but %s", e.policyID, e.side, e.reason)
+}
+
+func (e *encryptionRefusedError) Unwrap() []error {
+	if e.cause == nil {
+		return []error{common.ErrInvalidArgument}
+	}
+	return []error{common.ErrInvalidArgument, e.cause}
+}
+
+// pinnedKeyFactory is a factory whose default key does not change, so that a sync
+// encrypts with one key, which is the one the policy reports when it names one.
+type pinnedKeyFactory struct {
+	common.EncrypterFactory
+	keyID string
+}
+
+func (f *pinnedKeyFactory) DefaultKeyID() string {
+	return f.keyID
+}
+
+// GetEncrypter resolves an empty key ID, which asks for the default key, to
+// the pinned one, because the wrapped factory would take its default of that moment.
+func (f *pinnedKeyFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
+	if keyID == "" {
+		keyID = f.keyID
+	}
+	return f.EncrypterFactory.GetEncrypter(keyID)
+}
+
+// pinKey returns factory with the key of config as its default key, or with the
+// default key it has now when config names none. The key stays empty when the factory
+// has no name for its default key either. A pinned factory keeps its key.
+func pinKey(factory common.EncrypterFactory, config *common.EncryptionConfig) *pinnedKeyFactory {
+	if pinned, ok := factory.(*pinnedKeyFactory); ok {
+		return pinned
+	}
+	keyID := config.DefaultKey
+	if keyID == "" {
+		keyID = factory.DefaultKeyID()
+	}
+	if keyID == "" {
+		keyID = encrypterKeyID(factory)
+	}
+	return &pinnedKeyFactory{EncrypterFactory: factory, keyID: keyID}
+}
+
+// encrypterKeyID returns the key ID that the default encrypter of factory reports, or an
+// empty one when factory does not resolve that ID to the same key.
+func encrypterKeyID(factory common.EncrypterFactory) string {
+	current, err := factory.GetEncrypter("")
+	if err != nil || current == nil || current.KeyID() == "" {
+		return ""
+	}
+	named, err := factory.GetEncrypter(current.KeyID())
+	if err != nil || named == nil || named.KeyID() != current.KeyID() || named.Algorithm() != current.Algorithm() {
+		return ""
+	}
+	return current.KeyID()
+}
+
+// pinEnabled returns factory with a pinned key when config is enabled. It leaves out a
+// side without a factory, which the check of the policy refuses.
+func pinEnabled(factory common.EncrypterFactory, config *common.EncryptionConfig) common.EncrypterFactory {
+	if factory == nil || config == nil || !config.Enabled {
+		return factory
+	}
+	return pinKey(factory, config)
+}
+
+// errKeyLost refuses a write or a read of an enabled layer whose encrypter factory
+// yields no encrypter although an earlier check has found one.
+var errKeyLost = errors.New("the encrypter factory of an enabled encryption yields no encrypter for its key")
+
+// requiredFactory is the factory of an enabled layer. A backend takes a missing
+// encrypter for a layer that is not encrypted, so each lookup is checked and not only
+// the one before the sync.
+type requiredFactory struct {
+	*pinnedKeyFactory // its key is the one for writing
+	policyID, side    string
+}
+
+// GetEncrypter returns an error instead of no encrypter. The text of an error leaves out
+// the one of the wrapped factory, as the check before the sync does, because it reaches
+// the result and the logs of the sync. For the default key, which
+// is the one for writing, an encrypter that does not encrypt is an error too. An
+// object that was written with another key stays readable.
+func (f *requiredFactory) GetEncrypter(keyID string) (common.Encrypter, error) {
+	encrypter, err := f.pinnedKeyFactory.GetEncrypter(keyID)
+	if err != nil {
+		return nil, &encryptionRefusedError{policyID: f.policyID, side: f.side, reason: reasonKeyUnresolved, cause: err}
+	}
+	if encrypter == nil {
+		return nil, errKeyLost
+	}
+	if encrypter.Algorithm() == algorithmNone && (keyID == "" || keyID == f.keyID) {
+		return nil, errKeyLost
+	}
+	return encrypter, nil
+}
+
+// requireEncrypter returns factory with the key of config as its default key. When
+// config is enabled, each lookup of the factory has to yield an encrypter. An error of a
+// lookup names the policy and the side.
+func requireEncrypter(
+	factory common.EncrypterFactory, config *common.EncryptionConfig, policyID, side string,
+) common.EncrypterFactory {
+	if config == nil || !config.Enabled {
+		return factory
+	}
+	return &requiredFactory{pinnedKeyFactory: pinKey(factory, config), policyID: policyID, side: side}
 }
 
 // getOrCreateMetrics returns existing metrics or creates new ones for a policy.
@@ -433,13 +714,12 @@ func (prm *PersistentReplicationManager) SyncPolicy(ctx context.Context, policyI
 		return nil, err
 	}
 
-	backendFactory, sourceFactory, destFactory := prm.getFactories(policyID)
-	policyMetrics := prm.getOrCreateMetrics(policyID)
-
-	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, backendFactory, sourceFactory, destFactory, prm.logger, prm.auditLog)
+	factories, _ := prm.getFactories(policyID)
+	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, factories.backend, factories.source, factories.dest, prm.logger, prm.auditLog)
 	if err != nil {
 		return nil, err
 	}
+	policyMetrics := prm.getOrCreateMetrics(policyID)
 
 	result, err := syncer.SyncAll(ctx)
 
@@ -517,13 +797,12 @@ func (prm *PersistentReplicationManager) SyncPolicyParallel(ctx context.Context,
 		return nil, err
 	}
 
-	backendFactory, sourceFactory, destFactory := prm.getFactories(policyID)
-	policyMetrics := prm.getOrCreateMetrics(policyID)
-
-	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, backendFactory, sourceFactory, destFactory, prm.logger, prm.auditLog)
+	factories, _ := prm.getFactories(policyID)
+	syncer, err := NewSyncerWithProvider(ctx, prm.credentials, *policy, factories.backend, factories.source, factories.dest, prm.logger, prm.auditLog)
 	if err != nil {
 		return nil, err
 	}
+	policyMetrics := prm.getOrCreateMetrics(policyID)
 
 	result, err := syncer.SyncAllParallel(ctx, workerCount)
 

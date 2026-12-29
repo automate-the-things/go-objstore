@@ -29,7 +29,7 @@ type LifecyclePolicy struct {
 | `azure` | Azure Storage: the policy is written as a management-policy rule named by its ID. Needs the management client (`subscriptionID`, `resourceGroup`); without it the call fails with `ErrLifecycleNotAvailable`. |
 | `glacier`, `azurearchive` | None: archive destinations hold no policies |
 
-Provider rules work in whole days, with a minimum of one.
+Provider rules work in whole days, with a minimum of one. On `gcs`, a retention that is not a whole number of days is refused while the bucket has a policy rule for the same prefix and the next shorter whole number of days. An earlier version can have written that rule for the same retention, so remove it first.
 
 ## Applying policies
 

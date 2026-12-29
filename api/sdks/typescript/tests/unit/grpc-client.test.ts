@@ -1,6 +1,7 @@
 import { GrpcClient } from '../../src/clients/grpc-client';
 import { HealthStatus, ReplicationMode } from '../../src/types';
 import { ConnectionError, ValidationError } from '../../src/errors';
+import { grpcTriggerOutcomes } from './outcomes';
 
 // Mock the grpc-js module so no real proto loading or connections occur.
 jest.mock('@grpc/grpc-js', () => {
@@ -562,6 +563,14 @@ describe('GrpcClient', () => {
       await expect(
         client.triggerReplication({ policyId: 'r1' })
       ).rejects.toThrow(ConnectionError);
+    });
+
+    it.each(grpcTriggerOutcomes)('grpc_trigger_replication_outcome: %s', async (_name, outcome, success) => {
+      unarySuccess('triggerReplication', outcome);
+
+      const response = await client.triggerReplication({ policyId: 'r1' });
+
+      expect(response.success).toBe(success);
     });
   });
 
