@@ -97,24 +97,27 @@ paths:
           in: query
           description: >
             Maximum number of results to return. It takes precedence over
-            max_results.
+            max_results. A page has at most 1000 results: a higher value is
+            accepted and counts as 1000. With 0 the storage backend chooses the
+            size of the page, up to 1000. A negative value is refused.
           required: false
           schema:
             type: integer
-            minimum: 1
-            maximum: 1000
+            minimum: 0
             default: 100
             example: 50
         - name: max_results
           in: query
           description: >
             Another name for limit. It is read only when limit is absent or
-            empty, and the default of limit applies when both are.
+            empty, and the default of limit applies when both are. As with
+            limit, a value above 1000 is accepted and counts as 1000, with 0 the
+            storage backend chooses the size of the page, up to 1000, and a
+            negative value is refused.
           required: false
           schema:
             type: integer
-            minimum: 1
-            maximum: 1000
+            minimum: 0
             example: 50
         - name: token
           in: query

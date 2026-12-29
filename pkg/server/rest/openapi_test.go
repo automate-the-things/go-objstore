@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"maps"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -365,6 +367,72 @@ func TestOpenAPIObjectHeaders(t *testing.T) {
 				t.Errorf("sent headers = %q, documented = %q", sent, documented)
 			}
 		})
+	}
+}
+
+// TestOpenAPIListLimits sends values at and beyond the limits of the page size.
+// A value that the document allows must be answered, and one that it does not
+// allow refused. A higher value than the cap counts as the cap.
+func TestOpenAPIListLimits(t *testing.T) {
+	data, err := os.ReadFile(openAPIFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type parameter struct {
+		Name        string `yaml:"name"`
+		Description string `yaml:"description"`
+		Schema      struct {
+			Minimum *int `yaml:"minimum"`
+			Maximum *int `yaml:"maximum"`
+		} `yaml:"schema"`
+	}
+	var doc struct {
+		Paths map[string]struct {
+			Get struct {
+				Parameters []parameter `yaml:"parameters"`
+			} `yaml:"get"`
+		} `yaml:"paths"`
+	}
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("%s: %v", openAPIFile, err)
+	}
+
+	storage := NewMockStorage()
+	asked := 0
+	storage.listFunc = func(_ context.Context, opts *common.ListOptions) (*common.ListResult, error) {
+		asked = opts.MaxResults
+		return &common.ListResult{}, nil
+	}
+	router := gin.New()
+	router.GET("/objects", newTestHandler(t, storage).ListObjects)
+
+	for _, name := range []string{"limit", "max_results"} {
+		index := slices.IndexFunc(doc.Paths["/objects"].Get.Parameters, func(p parameter) bool { return p.Name == name })
+		if index < 0 {
+			t.Errorf("no parameter %s", name)
+			continue
+		}
+		documented := doc.Paths["/objects"].Get.Parameters[index]
+		if limit := strconv.Itoa(MaxListLimit); !strings.Contains(documented.Description, "counts as "+limit) {
+			t.Errorf("the description of %s does not name the cap %s", name, limit)
+		}
+		for value, want := range map[int]int{
+			-1: -1, 0: 0, 1: 1, MaxListLimit: MaxListLimit, MaxListLimit + 1: MaxListLimit, 50 * MaxListLimit: MaxListLimit,
+		} {
+			t.Run(fmt.Sprintf("%s=%d", name, value), func(t *testing.T) {
+				asked = -1
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/objects?%s=%d", name, value), nil))
+				low, high := documented.Schema.Minimum, documented.Schema.Maximum
+				allowed := (low == nil || value >= *low) && (high == nil || value <= *high)
+				if served := w.Code == http.StatusOK; served != allowed {
+					t.Errorf("status = %d, but the document allows the value: %t", w.Code, allowed)
+				}
+				if asked != want {
+					t.Errorf("page size = %d, want %d", asked, want)
+				}
+			})
+		}
 	}
 }
 
