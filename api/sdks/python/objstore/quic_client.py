@@ -233,6 +233,8 @@ class QuicClient:
             data["duration_ms"] = self._go_duration_to_ms(data.pop("duration", None))
         else:
             data.pop("duration", None)
+        # A server with no errors sends null.
+        data["errors"] = data.get("errors") or []
         return SyncResult(**data)
 
     def _replication_status_from_dict(self, raw: Dict[str, object]) -> ReplicationStatus:

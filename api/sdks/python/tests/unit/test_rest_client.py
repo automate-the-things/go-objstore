@@ -553,6 +553,18 @@ def test_rest_trigger_replication_returns_the_outcome_of_the_server(answer: dict
 
 
 @responses.activate
+def test_rest_trigger_replication_reads_null_errors_as_empty() -> None:
+    answer = {"success": True, "message": "done", "result": {
+        "policy_id": "r1", "synced": 2, "deleted": 0, "failed": 0, "bytes_total": 8,
+        "duration": "5s", "errors": None}}
+    responses.add(responses.POST, f"{API}/replication/trigger", json=answer, status=200)
+    result = _client().trigger_replication(_opts())
+    assert result.success is True
+    assert result.result is not None
+    assert result.result.errors == []
+
+
+@responses.activate
 def test_rest_trigger_replication_error() -> None:
     responses.add(responses.POST, f"{API}/replication/trigger",
                   json={"message": "boom"}, status=500)
