@@ -135,10 +135,15 @@ func (e *encryptedStorage) Get(key string) (io.ReadCloser, error) {
 // The returned ReadCloser's Close method closes both the decrypted stream and the underlying
 // encrypted reader, so the caller must not close encryptedData independently.
 func (e *encryptedStorage) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
-	// Get metadata to determine which key was used for encryption
+	// The metadata names the key and the algorithm of the object. An object without
+	// a metadata record is read with the default key. Any other error leaves open
+	// whether the object is encrypted, so the body is not read.
 	metadata, err := e.underlying.GetMetadata(ctx, key)
+	if err != nil && !errors.Is(err, ErrMetadataNotFound) && !errors.Is(err, ErrKeyNotFound) {
+		return nil, fmt.Errorf("failed to read the encryption metadata of %q: %w", key, err)
+	}
 	var keyID, algorithm string
-	if err == nil && metadata != nil && metadata.Custom != nil {
+	if err == nil && metadata != nil {
 		keyID = metadata.Custom["encryption_key_id"]
 		algorithm = metadata.Custom["encryption_algorithm"]
 	}
