@@ -45,6 +45,7 @@ const (
 var (
 	ErrPoliciesCountExceedsRange = fmt.Errorf("policies count exceeds int32 range")
 	ErrPolicyCannotBeNil         = fmt.Errorf("policy cannot be nil")
+	errCheckIntervalOutOfRange   = fmt.Errorf("check_interval_seconds must be at most %d", maxCheckInterval)
 )
 
 // contextKey is a custom type for context keys to avoid collisions
