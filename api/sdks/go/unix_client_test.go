@@ -1109,12 +1109,15 @@ func TestUnixClient_ResponseIDMismatch(t *testing.T) {
 }
 
 // TestUnixClient_NullID has the server answer with a null ID. An error comes so when
-// the server cannot read the request, and the caller gets it. A result without an ID
-// is not for the call. Both drop the connection.
+// the server cannot read the request, and the caller gets it as a failed operation,
+// whatever its code is: it does not name the request, so it says nothing about the
+// object. A result without an ID is not for the call. Both drop the connection.
 func TestUnixClient_NullID(t *testing.T) {
 	for name, tc := range map[string]struct{ answer, want string }{
-		"error, null ID":  {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"},"id":null}`, "rpc error -32700: parse error"},
-		"error, no ID":    {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"}}`, "rpc error -32700: parse error"},
+		"error, null ID":  {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"},"id":null}`, "operation failed: delete answer without a request ID: rpc error -32700: parse error"},
+		"error, no ID":    {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"}}`, "operation failed: delete answer without a request ID: rpc error -32700: parse error"},
+		"not found":       {`{"jsonrpc":"2.0","error":{"code":-32004,"message":"no such key"},"id":null}`, "operation failed: delete answer without a request ID: rpc error -32004: no such key"},
+		"already exists":  {`{"jsonrpc":"2.0","error":{"code":-32005,"message":"key exists"}}`, "operation failed: delete answer without a request ID: rpc error -32005: key exists"},
 		"error, other ID": {`{"jsonrpc":"2.0","error":{"code":-32700,"message":"parse error"},"id":7}`, "response id 7 does not match request id 1"},
 		"result, null ID": {`{"jsonrpc":"2.0","result":{},"id":null}`, "response id <nil> does not match request id 1"},
 	} {
@@ -1133,7 +1136,10 @@ func TestUnixClient_NullID(t *testing.T) {
 			_, err = conn.Write([]byte(tc.answer + "\n"))
 			require.NoError(t, err)
 
-			require.EqualError(t, client.Delete(t.Context(), "k"), tc.want)
+			err = client.Delete(t.Context(), "k")
+			require.EqualError(t, err, tc.want)
+			require.NotErrorIs(t, err, ErrObjectNotFound)
+			require.NotErrorIs(t, err, ErrAlreadyExists)
 			assert.Nil(t, client.conn)
 		})
 	}

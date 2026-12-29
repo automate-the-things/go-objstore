@@ -333,10 +333,14 @@ if status.LastRunObjectsSynced != nil {
 }
 ```
 
+Over REST and QUIC a server can answer a trigger with only a message, or with data of its
+own beside it. The counts of the result are then zero, unless the data has them.
+
 The totals cover every run, and are zero when the server does not send them. Over REST
 and QUIC a server can describe only the last run. `State`, `LastRunObjectsSynced` and
 `LastRunError` hold what it says of that run. `LastRunObjectsSynced` is `nil` when the
-server does not send the number.
+server does not send the number. For a policy that has never run a server can send only
+the policy ID, and every other field then has its zero value.
 
 ### Archive Operations
 
@@ -418,6 +422,10 @@ Server-side failures map to the same sentinels on every transport:
 
 Any other failure (5xx and unmapped codes) surfaces as a plain server error
 with no sentinel attached.
+
+The Unix client returns an error answer without a request ID as
+`ErrOperationFailed`, whatever its code is. Such an answer does not say which
+request it is for, so it never reads as `ErrObjectNotFound` for an object.
 
 ## Testing
 
