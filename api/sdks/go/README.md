@@ -333,6 +333,9 @@ if status.LastRunObjectsSynced != nil {
 }
 ```
 
+Over REST and QUIC a server can answer a trigger with only a message, or with data of its
+own beside it. The counts of the result are then zero, unless the data has them.
+
 The totals cover every run, and are zero when the server does not send them. Over REST
 and QUIC a server can describe only the last run. `State`, `LastRunObjectsSynced` and
 `LastRunError` hold what it says of that run. `LastRunObjectsSynced` is `nil` when the
