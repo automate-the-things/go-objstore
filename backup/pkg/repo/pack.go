@@ -316,7 +316,7 @@ func decodeTrailer(b []byte, pack seal.ID, end uint64) ([]Entry, bool) {
 		copy(e.Chunk[:], rest)
 		e.Offset = binary.BigEndian.Uint64(rest[seal.IDSize:])
 		e.Length = binary.BigEndian.Uint32(rest[seal.IDSize+8:])
-		if e.Offset != off || e.Length < uint32(seal.Overhead) {
+		if e.Offset != off || !holdsSealed(e) {
 			return nil, false
 		}
 		if size == trailerEntrySizeV1 {

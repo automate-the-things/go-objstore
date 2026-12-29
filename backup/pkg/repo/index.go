@@ -131,12 +131,17 @@ func (r *Repository) ReadIndex(ctx context.Context, id seal.ID) ([]Entry, error)
 }
 
 // WriteIndex writes an index object listing entries and returns its ID. A
-// chunk listed twice keeps its first entry. Writing an empty index fails
-// with ErrInvalidOptions.
+// chunk listed twice keeps its first entry. Writing an empty index, or an entry
+// too short for a sealed chunk, fails with ErrInvalidOptions.
 func (r *Repository) WriteIndex(ctx context.Context, entries []Entry) (seal.ID, error) {
 	const op = "write index"
 	if len(entries) == 0 {
 		return seal.ID{}, newError(op, "", ErrInvalidOptions, nil)
+	}
+	for _, e := range entries {
+		if !holdsSealed(e) {
+			return seal.ID{}, newError(op, r.layout.Name(KindPack, e.Pack), ErrInvalidOptions, nil)
+		}
 	}
 	sorted := slices.Clone(entries)
 	slices.SortStableFunc(sorted, func(a, b Entry) int { return bytes.Compare(a.Chunk[:], b.Chunk[:]) })
@@ -166,8 +171,15 @@ func encodeIndex(entries []Entry) ([]byte, error) {
 	return b, nil
 }
 
+// holdsSealed reports whether e is long enough for a sealed chunk. A sealed
+// chunk is never shorter than seal.Overhead, whatever wrote it.
+func holdsSealed(e Entry) bool {
+	return e.Length >= uint32(seal.Overhead)
+}
+
 // decodeIndex parses an index object's plaintext and checks that its
-// entries are sorted with no chunk twice. It reads version 1 indexes too.
+// entries are sorted with no chunk twice, and that each is long enough for a
+// sealed chunk. It reads version 1 indexes too.
 func decodeIndex(b []byte) ([]Entry, bool) {
 	if len(b) < indexHeader {
 		return nil, false
@@ -192,13 +204,13 @@ func decodeIndex(b []byte) ([]Entry, bool) {
 		copy(e.Pack[:], rest[seal.IDSize:])
 		e.Offset = binary.BigEndian.Uint64(rest[2*seal.IDSize:])
 		e.Length = binary.BigEndian.Uint32(rest[2*seal.IDSize+8:])
-		switch {
-		case size == indexEntrySize:
-			e.Plain = binary.BigEndian.Uint32(rest[2*seal.IDSize+12:])
-		case e.Length < uint32(seal.Overhead):
+		if !holdsSealed(e) {
 			return nil, false
-		default:
+		}
+		if size == indexEntrySizeV1 {
 			e.Plain = e.Length - uint32(seal.Overhead)
+		} else {
+			e.Plain = binary.BigEndian.Uint32(rest[2*seal.IDSize+12:])
 		}
 		if k := len(entries); k > 0 && bytes.Compare(entries[k-1].Chunk[:], e.Chunk[:]) >= 0 {
 			return nil, false

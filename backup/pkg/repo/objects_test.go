@@ -290,7 +290,7 @@ func TestPackerFailures(t *testing.T) {
 	_ = r.Close()
 	assertRepoError(t, p.Flush(ctx), ErrKeys)
 	assertRepoError(t, p.Add(ctx, seal.ID{9}, data[0]), ErrKeys)
-	_, err := r.WriteIndex(ctx, []Entry{{}})
+	_, err := r.WriteIndex(ctx, []Entry{{Length: uint32(seal.Overhead)}})
 	assertRepoError(t, err, ErrKeys)
 }
 
@@ -319,6 +319,16 @@ func TestIndex(t *testing.T) {
 	}
 	_, err = r.WriteIndex(ctx, nil)
 	assertRepoError(t, err, ErrInvalidOptions)
+	// An entry too short for a sealed chunk is refused, and nothing is written.
+	for _, length := range []uint32{0, uint32(seal.Overhead - 1)} {
+		short := slices.Clone(first)
+		short[1].Length = length
+		_, err = r.WriteIndex(ctx, short)
+		assertRepoError(t, err, ErrInvalidOptions)
+	}
+	if list, err := r.ListIndexes(ctx); err != nil || len(list) != 2 {
+		t.Fatalf("ListIndexes = %v, %v; want two", list, err)
+	}
 
 	ix, err = r.LoadIndex(ctx)
 	if err != nil || ix.Len() != 6 {
@@ -376,7 +386,10 @@ func TestIndex(t *testing.T) {
 }
 
 func TestDecodeIndex(t *testing.T) {
-	a, b := Entry{Chunk: seal.ID{1}}, Entry{Chunk: seal.ID{2}}
+	const least = uint32(seal.Overhead)
+	a, b := Entry{Chunk: seal.ID{1}, Length: least}, Entry{Chunk: seal.ID{2}, Length: least}
+	zero, short := b, b
+	zero.Length, short.Length = 0, least-1
 	good := mustEncodeIndex(t, []Entry{a, b})
 	if got, ok := decodeIndex(good); !ok || len(got) != 2 {
 		t.Fatalf("decodeIndex(good) = %v, %v", got, ok)
@@ -388,6 +401,8 @@ func TestDecodeIndex(t *testing.T) {
 		"none":     mustEncodeIndex(t, nil),
 		"unsorted": mustEncodeIndex(t, []Entry{b, a}),
 		"twice":    mustEncodeIndex(t, []Entry{a, a}),
+		"zero":     mustEncodeIndex(t, []Entry{a, zero}),
+		"short":    mustEncodeIndex(t, []Entry{a, short}),
 	} {
 		if _, ok := decodeIndex(in); ok {
 			t.Fatalf("%s: decodeIndex accepted %x", name, in)
