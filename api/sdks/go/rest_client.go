@@ -702,7 +702,8 @@ func (a *statusAnswer) tellsLastRun() bool {
 
 // decodeStatusAnswer returns the status in the answer to a request for the policy
 // policyID. An answer that tells of the last run needs no other field, and what it says
-// of that run never stands in for a total. An answer that does not must have the totals.
+// of that run never stands in for a total. An answer that does not must name the policy:
+// without totals too, it is the status of a policy that has never run.
 func decodeStatusAnswer(body io.Reader, policyID string) (*ReplicationStatus, error) {
 	const what = "replication status answer"
 	var raw json.RawMessage
@@ -710,7 +711,8 @@ func decodeStatusAnswer(body io.Reader, policyID string) (*ReplicationStatus, er
 		return nil, err
 	}
 	if err := checkOptionalFields(raw, what, "status", "objects_replicated",
-		"total_objects_synced", "total_objects_deleted", "total_bytes_synced", "total_errors", "sync_count"); err != nil {
+		"total_objects_synced", "total_objects_deleted", "total_bytes_synced", "total_errors",
+		"average_sync_duration", "sync_count"); err != nil {
 		return nil, err
 	}
 	var sent statusAnswer
@@ -718,8 +720,7 @@ func decodeStatusAnswer(body io.Reader, policyID string) (*ReplicationStatus, er
 		return nil, err
 	}
 	if !sent.tellsLastRun() {
-		if err := decodeFields(raw, &sent, what,
-			"policy_id", "total_objects_synced", "average_sync_duration"); err != nil {
+		if err := decodeFields(raw, &sent, what, "policy_id"); err != nil {
 			return nil, err
 		}
 	} else if sent.PolicyID == "" {
