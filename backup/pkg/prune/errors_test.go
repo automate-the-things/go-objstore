@@ -178,7 +178,7 @@ func TestExistsFailsAfterRead(t *testing.T) {
 
 // TestRemoveGonePack removes an expired pack that the listing still shows and the
 // store does not hold, from a backend that answers the delete with an error of its
-// own. The run succeeds only when the store says that the pack is gone.
+// own. The run succeeds only when a read does not find the pack.
 func TestRemoveGonePack(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -186,7 +186,7 @@ func TestRemoveGonePack(t *testing.T) {
 		orphan bool
 		// held is set when the store still holds the pack.
 		held bool
-		// silent is set when the store does not answer after the failed delete.
+		// silent is set when the read after the failed delete gets no answer.
 		silent bool
 		fails  bool
 	}{
@@ -220,7 +220,7 @@ func TestRemoveGonePack(t *testing.T) {
 					refused = true
 					return errDown
 				}
-				if op == "exists" && refused && tc.silent {
+				if op == "get" && refused && tc.silent {
 					return errors.New("no answer")
 				}
 				return nil
@@ -243,6 +243,67 @@ func TestRemoveGonePack(t *testing.T) {
 			fx.restored(t, id, c)
 			fx.verify(t, false)
 		})
+	}
+}
+
+// TestRemoveUnclear has the delete of the first object of a kind fail while the
+// existence check denies that object. When the store still returns the object, the run
+// stops at that delete and removes nothing after it. When the object is gone, the run
+// goes on.
+func TestRemoveUnclear(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []repo.Kind{repo.KindSnapshot, repo.KindIndex, repo.KindPack, repo.KindMark} {
+		for state, held := range map[string]bool{"held": true, "gone": false} {
+			t.Run(kindName(kind)+" "+state, func(t *testing.T) {
+				t.Parallel()
+				fx := newFixture(t)
+				_, s2, s3 := fx.three(t)
+				refused, after := "", 0
+				fx.st.deny = make(map[string]bool)
+				fx.st.fail = func(op, name string) error {
+					switch {
+					case op != "remove":
+						return nil
+					case refused != "":
+						after++
+						return nil
+					case !strings.HasPrefix(name, fx.r.Layout().Dir(kind)):
+						return nil
+					}
+					refused = name
+					fx.st.deny[name] = true
+					if !held {
+						fx.mem.Delete(name)
+					}
+					return errDown
+				}
+
+				// The first run removes a snapshot and indexes, the second one the
+				// pack and the mark of the first.
+				var err error
+				for _, at := range []time.Time{mark, sweep} {
+					if _, err = fx.pr.Run(t.Context(), Policy{Last: 2}, Options{Now: func() time.Time { return at }}); err != nil {
+						break
+					}
+				}
+				if refused == "" {
+					t.Fatalf("no %s to remove", kindName(kind))
+				}
+				if held {
+					if e := assertPruneError(t, err, ErrRepository, errDown); e.Op != "remove "+kindName(kind) || e.Object != refused {
+						t.Fatalf("error %v, want the delete of %s", e, refused)
+					}
+					if after != 0 {
+						t.Fatalf("%d removals after the delete of %s failed", after, refused)
+					}
+				} else if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				fx.st.fail, fx.st.deny = nil, nil
+				fx.restored(t, s2, map[string][]byte{"b": fileB})
+				fx.restored(t, s3, map[string][]byte{"b": fileB, "c": fileC})
+			})
+		}
 	}
 }
 
