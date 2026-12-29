@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using ObjStore.SDK.Exceptions;
 using ObjStore.SDK.Internal;
 using ObjStore.SDK.Models;
@@ -750,12 +751,12 @@ public class RestClient : IObjectStoreClient
 
         try
         {
-            var requestBody = new
-            {
-                policy_id = policyId,
-                parallel,
-                worker_count = workerCount
-            };
+            // The server refuses a null field. A body without policy_id means all policies.
+            var requestBody = new JsonObject();
+            if (!string.IsNullOrEmpty(policyId))
+                requestBody["policy_id"] = policyId;
+            requestBody["parallel"] = parallel;
+            requestBody["worker_count"] = workerCount;
 
             using var httpRequest = new HttpRequestMessage(HttpMethod.Post, "/replication/trigger")
             {

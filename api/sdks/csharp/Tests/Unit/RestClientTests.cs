@@ -551,6 +551,33 @@ public class RestClientTests : IDisposable
         result.SyncResult.DurationMs.Should().Be(1500);
     }
 
+    // The server answers 400 to a null field, so the body leaves out a policy that is not named.
+    [Theory]
+    [InlineData(null, "{\"parallel\":true,\"worker_count\":2}")]
+    [InlineData("", "{\"parallel\":true,\"worker_count\":2}")]
+    [InlineData("r1", "{\"policy_id\":\"r1\",\"parallel\":true,\"worker_count\":2}")]
+    public async Task Rest_TriggerReplication_RequestBody(string? policyId, string expected)
+    {
+        byte[]? sent = null;
+        _handler.SetupCapture(
+            req => req.Method == HttpMethod.Post && req.RequestUri!.AbsolutePath == "/replication/trigger",
+            req =>
+            {
+                using var buffer = new MemoryStream();
+                req.Content!.CopyTo(buffer, null, CancellationToken.None);
+                sent = buffer.ToArray();
+            },
+            () => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"success\":true}", Encoding.UTF8, "application/json")
+            });
+
+        var result = await _client.TriggerReplicationAsync(policyId, parallel: true, workerCount: 2);
+
+        result.Success.Should().BeTrue();
+        sent.Should().Equal(Encoding.UTF8.GetBytes(expected));
+    }
+
     [Fact]
     public async Task Rest_TriggerReplication_Error()
     {
