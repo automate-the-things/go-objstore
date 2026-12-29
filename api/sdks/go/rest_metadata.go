@@ -8,7 +8,6 @@
 package objstore
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -26,10 +25,11 @@ type restMetadata struct {
 }
 
 // decodeRESTMetadata reads the answer of GET /metadata/{key}. An answer that
-// does not describe an object is an error, never empty metadata.
+// does not describe an object, or does not say its size, is an error, never empty
+// metadata.
 func decodeRESTMetadata(r io.Reader) (*Metadata, error) {
 	var info restMetadata
-	if err := json.NewDecoder(r).Decode(&info); err != nil {
+	if err := decodeBodyFields(r, &info, "metadata answer", "key", "size"); err != nil {
 		return nil, fmt.Errorf("decode object metadata: %w", err)
 	}
 	if info.Key == "" {

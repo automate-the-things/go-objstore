@@ -396,6 +396,7 @@ func TestRESTClientCanonical(t *testing.T) {
 			if strings.HasPrefix(r.URL.Path, "/metadata/") {
 				writeJSON(w, map[string]any{
 					"key":          "k",
+					"size":         4,
 					"content_type": captured.Get("Content-Type"),
 					"metadata":     json.RawMessage(captured.Get("X-Object-Metadata")),
 				})

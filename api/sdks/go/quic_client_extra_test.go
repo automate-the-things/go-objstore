@@ -101,6 +101,35 @@ func TestQUICClientGetMetadataFullHeaders(t *testing.T) {
 	assert.Equal(t, "alice", md.Custom["author"])
 }
 
+// TestQUICClient_GetMetadata_Size reads the metadata of an object from answers with
+// and without its size.
+func TestQUICClient_GetMetadata_Size(t *testing.T) {
+	for name, tc := range map[string]struct {
+		length string
+		valid  bool
+	}{
+		"no size":   {},
+		"size zero": {length: "0", valid: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := quicServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.length != "" {
+					w.Header().Set("Content-Length", tc.length)
+				}
+				w.WriteHeader(http.StatusOK)
+			})
+			md, err := c.GetMetadata(t.Context(), "k")
+			if !tc.valid {
+				require.ErrorIs(t, err, ErrOperationFailed)
+				assert.Nil(t, md)
+				return
+			}
+			require.NoError(t, err)
+			assert.Zero(t, md.Size)
+		})
+	}
+}
+
 func TestQUICClientReplicationFullParsing(t *testing.T) {
 	ctx := context.Background()
 	t.Run("policies_opaque_time", func(t *testing.T) {

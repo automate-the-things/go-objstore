@@ -76,7 +76,11 @@ func TestRESTClientGetMetadataBadAnswer(t *testing.T) {
 		"not json":     "not json",
 		"null":         "null",
 		"no key":       "{}",
-		"bad modified": `{"key":"k","modified":"yesterday"}`,
+		"empty key":    `{"key":"","size":1}`,
+		"no size":      `{"key":"k"}`,
+		"null size":    `{"key":"k","size":null}`,
+		"size text":    `{"key":"k","size":"1"}`,
+		"bad modified": `{"key":"k","size":1,"modified":"yesterday"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := restServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -87,4 +91,11 @@ func TestRESTClientGetMetadataBadAnswer(t *testing.T) {
 			assert.Nil(t, md)
 		})
 	}
+}
+
+// TestRESTClientGetMetadataEmptyObject reads the metadata of an object of size zero.
+func TestRESTClientGetMetadataEmptyObject(t *testing.T) {
+	md, err := restServer(t, answer(`{"key":"k","size":0}`)).GetMetadata(t.Context(), "k")
+	require.NoError(t, err)
+	assert.Equal(t, &Metadata{}, md)
 }
