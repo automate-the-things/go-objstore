@@ -443,8 +443,9 @@ func (c *UnixClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 // ApplyPolicies executes all lifecycle policies.
 func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, error) {
 	var result struct {
-		PoliciesCount    int `json:"policies_count"`
-		ObjectsProcessed int `json:"objects_processed"`
+		PoliciesCount    int   `json:"policies_count"`
+		ObjectsProcessed int   `json:"objects_processed"`
+		Success          *bool `json:"success"` // nil from a server that does not report it
 	}
 
 	if err := c.call(ctx, "apply_policies", map[string]any{}, &result); err != nil {
@@ -452,7 +453,7 @@ func (c *UnixClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 	}
 
 	return &ApplyPoliciesResult{
-		Success:          true,
+		Success:          result.Success == nil || *result.Success,
 		PoliciesCount:    int32(result.PoliciesCount),
 		ObjectsProcessed: int32(result.ObjectsProcessed),
 	}, nil
