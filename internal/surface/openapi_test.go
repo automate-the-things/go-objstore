@@ -273,11 +273,11 @@ components:
 			if !strings.Contains(before, tc.old) {
 				t.Fatalf("the document does not hold %q", tc.old)
 			}
-			old, err := openAPILines([]byte(before))
+			old, err := openAPITestLines(before)
 			if err != nil {
 				t.Fatal(err)
 			}
-			current, err := openAPILines([]byte(strings.Replace(before, tc.old, tc.text, 1)))
+			current, err := openAPITestLines(strings.Replace(before, tc.old, tc.text, 1))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -301,11 +301,11 @@ paths:
         - {name: q, in: query, schema: {type: object}}
       responses: {200: {description: ok}}
 `
-	old, err := openAPILines([]byte(document))
+	old, err := openAPITestLines(document)
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := openAPILines([]byte(strings.Replace(document, "{type: object}", "{type: object, additionalProperties: true}", 1)))
+	current, err := openAPITestLines(strings.Replace(document, "{type: object}", "{type: object, additionalProperties: true}", 1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,14 +319,14 @@ paths:
 // operation does not replace it.
 func TestOpenAPIEffectiveParameters(t *testing.T) {
 	t.Parallel()
-	lines, err := openAPILines([]byte(`
+	lines, err := openAPITestLines(`
 paths:
   /a:
     parameters: [{name: q, in: query, required: true, schema: {type: string, default: x}}]
     get:
       parameters: [{name: q, in: query, schema: {type: integer}}]
     put: {}
-`))
+`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +362,7 @@ paths:
 components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 `
 	guard := func(document string) Guard {
-		lines, err := openAPILines([]byte(document))
+		lines, err := openAPITestLines(document)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -397,14 +397,14 @@ components: {securitySchemes: {Key: {type: http, scheme: bearer}}}
 // list writes in another way have lines of their own.
 func TestOpenAPINames(t *testing.T) {
 	t.Parallel()
-	lines, err := openAPILines([]byte(`
+	lines, err := openAPITestLines(`
 paths:
   /a:
     get:
       parameters: [{name: a.b, in: query}, {name: a%2Eb, in: query}, {name: a b, in: query}]
       responses:
         200: {content: {application/x.y: {}, application/x_y: {}}}
-`))
+`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,7 +449,7 @@ components:
     Node: {type: object, properties: {label: {$ref: '#/components/schemas/Label'}, next: {$ref: '#/components/schemas/Node'}}}
     Unused: {type: string}
 `
-	lines, err := openAPILines([]byte(document))
+	lines, err := openAPITestLines(document)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,17 +481,52 @@ components:
 			if !strings.Contains(tc.document, tc.old) {
 				t.Fatalf("the document does not hold %q", tc.old)
 			}
-			old, err := openAPILines([]byte(tc.document))
+			old, err := openAPITestLines(tc.document)
 			if err != nil {
 				t.Fatal(err)
 			}
-			current, err := openAPILines([]byte(strings.ReplaceAll(tc.document, tc.old, tc.text)))
+			current, err := openAPITestLines(strings.ReplaceAll(tc.document, tc.old, tc.text))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if d := CompareLines(old, current); !d.Incompatible() {
 				t.Errorf("the guard does not see the new name:\n%s", d)
 			}
+		})
+	}
+}
+
+// openAPITestLines returns the lines of a document. One that is only a part of a
+// document gets the declaration of its version.
+func openAPITestLines(document string) ([]string, error) {
+	if !strings.HasPrefix(document, "openapi:") {
+		document = "openapi: 3.0.3\n" + document
+	}
+	return openAPILines([]byte(document))
+}
+
+// TestOpenAPIVersion changes only the declaration of the real document. Every
+// route stays, but the document is no longer one that the guard can read.
+func TestOpenAPIVersion(t *testing.T) {
+	t.Parallel()
+	data, err := fs.ReadFile(repoRoot(), openAPIDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const declared = "openapi: 3.0.3\n"
+	if !strings.HasPrefix(string(data), declared) {
+		t.Fatalf("the document does not start with %q", declared)
+	}
+	for name, declaration := range map[string]string{
+		"removed":         "",
+		"empty":           "openapi:\n",
+		"another version": "openapi: 3.1.0\n",
+		"Swagger":         "swagger: \"2.0\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := openAPILines([]byte(strings.Replace(string(data), declared, declaration, 1)))
+			wantErr(t, err, errOpenAPIForm.Error())
+			wantErr(t, err, "OpenAPI version")
 		})
 	}
 }
@@ -526,7 +561,7 @@ func TestOpenAPIUnreadable(t *testing.T) {
 		{op + "      parameters: [{name: q, in: query, schema: {type: number, default: .inf}}]\n", "default that is not JSON"},
 		{op + "      parameters: [{name: q, in: query, schema: {type: number, enum: [.inf]}}]\n", "enum that is not JSON"},
 	} {
-		lines, err := openAPILines([]byte(tc.document))
+		lines, err := openAPITestLines(tc.document)
 		if err == nil {
 			t.Errorf("%q is read as %q", tc.document, lines)
 			continue

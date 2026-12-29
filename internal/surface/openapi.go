@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,10 @@ import (
 
 // OpenAPIFile is the baseline of the OpenAPI schemas, from the repository root.
 const OpenAPIFile = "api/surface/openapi.txt"
+
+// openAPIVersion matches the versions of the OpenAPI format that the guard reads.
+// Another version, or none, gives the same text another meaning.
+var openAPIVersion = regexp.MustCompile(`^3\.0\.[0-9]+$`)
 
 // openAPIDocument is the OpenAPI document, from the repository root.
 const openAPIDocument = "api/openapi/objstore.yaml"
@@ -112,6 +117,7 @@ func OpenAPIGuard(root string) (Guard, error) {
 // what happens without the value, so it takes back no promise.
 func openAPILines(data []byte) ([]string, error) {
 	var doc struct {
+		OpenAPI    string                   `yaml:"openapi"`
 		Paths      map[string]openAPIObject `yaml:"paths"`
 		Security   yaml.Node                `yaml:"security"`
 		Components struct {
@@ -121,6 +127,9 @@ func openAPILines(data []byte) ([]string, error) {
 	}
 	if err := yaml.Unmarshal(data, &doc); err != nil {
 		return nil, fmt.Errorf("%w: %w", errOpenAPIForm, err)
+	}
+	if !openAPIVersion.MatchString(doc.OpenAPI) {
+		return nil, fmt.Errorf("%w: it declares the OpenAPI version %q, not 3.0.x", errOpenAPIForm, doc.OpenAPI)
 	}
 	r := &openAPIReader{
 		schemas:         doc.Components.Schemas,
