@@ -934,6 +934,36 @@ func (s *mockNilResultGRPCServer) TriggerReplication(ctx context.Context, req *o
 	}, nil
 }
 
+// unacknowledgedGRPCServer answers a sync that copied an object and could not
+// mark its change as done.
+type unacknowledgedGRPCServer struct{ mockGRPCServer }
+
+const unacknowledged = "acknowledge change of a: disk error"
+
+func (*unacknowledgedGRPCServer) TriggerReplication(context.Context, *objstorepb.TriggerReplicationRequest) (*objstorepb.TriggerReplicationResponse, error) {
+	return &objstorepb.TriggerReplicationResponse{
+		Success: true,
+		Result:  &objstorepb.SyncResult{PolicyId: "p", Synced: 1, Errors: []string{unacknowledged}},
+	}, nil
+}
+
+func TestGRPCClient_TriggerReplication_KeepsErrors(t *testing.T) {
+	conn := serveGRPC(t, &unacknowledgedGRPCServer{})
+	defer func() { _ = conn.Close() }()
+	client := &GRPCClient{conn: conn, client: objstorepb.NewObjectStoreClient(conn)}
+
+	result, err := client.TriggerReplication(t.Context(), "p")
+	if err != nil {
+		t.Fatalf("TriggerReplication: %v", err)
+	}
+	if result.Synced != 1 || result.Failed != 0 {
+		t.Errorf("synced %d and failed %d, want 1 and 0", result.Synced, result.Failed)
+	}
+	if len(result.Errors) != 1 || result.Errors[0] != unacknowledged {
+		t.Errorf("errors = %q, want %q", result.Errors, unacknowledged)
+	}
+}
+
 func TestGRPCClient_TriggerReplication_NilResult(t *testing.T) {
 	conn := serveGRPC(t, &mockNilResultGRPCServer{})
 	defer conn.Close()
