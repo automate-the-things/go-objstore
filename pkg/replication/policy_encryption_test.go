@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,6 +139,103 @@ func TestSyncFailsWhenFactoryLosesKey(t *testing.T) {
 					requireEmptyDestination(t, dst)
 				})
 			}
+		}
+	}
+}
+
+// logRecorder collects the text that a sync sends to its logger and its audit log.
+type logRecorder struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *logRecorder) add(args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, _ = fmt.Fprintln(&l.text, args...)
+}
+
+// recordingLogger and recordingAudit are the two sides of one logRecorder.
+type recordingLogger struct {
+	mockLogger
+	to *logRecorder
+}
+
+func (l recordingLogger) Debug(_ context.Context, msg string, fields ...adapters.Field) {
+	l.to.add(msg, fields)
+}
+func (l recordingLogger) Info(_ context.Context, msg string, fields ...adapters.Field) {
+	l.to.add(msg, fields)
+}
+func (l recordingLogger) Warn(_ context.Context, msg string, fields ...adapters.Field) {
+	l.to.add(msg, fields)
+}
+func (l recordingLogger) Error(_ context.Context, msg string, fields ...adapters.Field) {
+	l.to.add(msg, fields)
+}
+
+type recordingAudit struct {
+	mockAuditLogger
+	to *logRecorder
+}
+
+func (l recordingAudit) LogObjectMutation(_ context.Context, event auditlog.EventType, _, _, _, key, _, _ string, _ int64, _ auditlog.Result, err error) error {
+	l.to.add(event, key, err)
+	return nil
+}
+
+// The error of a factory can name key material. When a lookup fails after the check of
+// the policy, the result, the log and the audit log name the policy and the side only,
+// and errors.Is still finds the error.
+func TestSyncHidesFactoryErrorOfLaterLookup(t *testing.T) {
+	syncs := map[string]func(*testing.T, *Syncer) (*common.SyncResult, error){
+		"serial": func(t *testing.T, s *Syncer) (*common.SyncResult, error) {
+			return s.SyncAll(t.Context())
+		},
+		"parallel": func(t *testing.T, s *Syncer) (*common.SyncResult, error) {
+			return s.SyncAllParallel(t.Context(), 2)
+		},
+		"incremental": func(t *testing.T, s *Syncer) (*common.SyncResult, error) {
+			cl, _ := openLogWith(t, "", 1<<20)
+			if err := cl.RecordChange(ChangeEvent{Key: "obj", Operation: operationPut}); err != nil {
+				t.Fatal(err)
+			}
+			return s.SyncIncremental(t.Context(), cl)
+		},
+	}
+	for _, side := range []string{encBackend, encSource, encDest} {
+		for mode, run := range syncs {
+			t.Run(side+"/"+mode, func(t *testing.T) {
+				policy, dst := encryptedPolicy(t, side, common.EncryptionConfig{Enabled: true, DefaultKey: encKeyA})
+				factory := losingFactory{xorFactory{encKeyA}, new(atomic.Int32),
+					func() (common.Encrypter, error) { return nil, errSecretInFactory }}
+				syncer, err := directSyncer(policy, side, factory)
+				if err != nil {
+					t.Fatal(err)
+				}
+				recorder := &logRecorder{}
+				syncer.logger, syncer.auditLog = &recordingLogger{to: recorder}, &recordingAudit{to: recorder}
+
+				result, err := run(t, syncer)
+				if err != nil || result.Failed != 1 || len(result.Errors) != 1 {
+					t.Fatalf("the sync = %+v, %v; want one failed object", result, err)
+				}
+				for output, text := range map[string]string{
+					"result": result.Errors[0],
+					"logs":   recorder.text.String(),
+				} {
+					if strings.Contains(text, "s3cr3t") {
+						t.Errorf("the %s show the error of the encrypter factory: %q", output, text)
+					}
+				}
+				if want := side + " encryption, but its key cannot be resolved"; !strings.Contains(result.Errors[0], want) {
+					t.Errorf("the result %q does not say %q", result.Errors[0], want)
+				}
+				if _, err := syncer.SyncObject(t.Context(), "obj"); !errors.Is(err, errSecretInFactory) {
+					t.Errorf("SyncObject error %v does not wrap the error of the factory", err)
+				}
+				requireEmptyDestination(t, dst)
+			})
 		}
 	}
 }
