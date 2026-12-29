@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -570,31 +571,61 @@ func (a *syncAnswer) syncResult(names ...string) (*SyncResult, error) {
 		return nil, fmt.Errorf("%w: trigger replication answer without a sync result", ErrOperationFailed)
 	}
 
-	var sent struct {
-		PolicyID   string   `json:"policy_id"`
-		Synced     int32    `json:"synced"`
-		Deleted    int32    `json:"deleted"`
-		Failed     int32    `json:"failed"`
-		BytesTotal int64    `json:"bytes_total"`
-		Duration   string   `json:"duration"`
-		Errors     []string `json:"errors"`
-	}
+	var sent syncFields
 	if err := decodeFields(a.Result, &sent, "sync result", names...); err != nil {
 		return nil, err
 	}
+	return sent.result(), nil
+}
 
+// syncFields has the fields of a sync result as a server sends them.
+type syncFields struct {
+	PolicyID   string   `json:"policy_id"`
+	Synced     int32    `json:"synced"`
+	Deleted    int32    `json:"deleted"`
+	Failed     int32    `json:"failed"`
+	BytesTotal int64    `json:"bytes_total"`
+	Duration   string   `json:"duration"`
+	Errors     []string `json:"errors"`
+}
+
+// result returns the sync result that the fields describe.
+func (f *syncFields) result() *SyncResult {
 	result := &SyncResult{
-		PolicyID:   sent.PolicyID,
-		Synced:     sent.Synced,
-		Deleted:    sent.Deleted,
-		Failed:     sent.Failed,
-		BytesTotal: sent.BytesTotal,
-		Errors:     sent.Errors,
+		PolicyID:   f.PolicyID,
+		Synced:     f.Synced,
+		Deleted:    f.Deleted,
+		Failed:     f.Failed,
+		BytesTotal: f.BytesTotal,
+		Errors:     f.Errors,
 	}
-	if d, err := time.ParseDuration(sent.Duration); err == nil {
+	if d, err := time.ParseDuration(f.Duration); err == nil {
 		result.DurationMs = d.Milliseconds()
 	}
-	return result, nil
+	return result
+}
+
+// decodeTriggerData returns the result in the data beside the message of a trigger
+// answer. Data with the count synced is a sync result, and each of its fields must have
+// the right type. The API document allows any other object: a field in it that has the
+// name of a result field but another type is not of the result, and is left out. An
+// error for it would have the caller repeat a run that the server has begun.
+func decodeTriggerData(raw json.RawMessage) (*SyncResult, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, err
+	}
+	var sent syncFields
+	err := json.Unmarshal(raw, &sent)
+	if _, isResult := fields["synced"]; isResult && err != nil {
+		return nil, err
+	}
+	// After a field of another type, Unmarshal still decodes the fields that follow.
+	var otherType *json.UnmarshalTypeError
+	if err != nil && !errors.As(err, &otherType) {
+		return nil, err
+	}
+	return sent.result(), nil
 }
 
 // triggerAnswer is the answer to a replication trigger over REST or QUIC. The API
@@ -626,9 +657,8 @@ func decodeTriggerAnswer(body io.Reader, policyID string) (*SyncResult, error) {
 	}
 	result := &SyncResult{}
 	if len(sent.Data) > 0 && string(sent.Data) != "null" {
-		data := syncAnswer{Result: sent.Data}
 		var err error
-		if result, err = data.syncResult(); err != nil {
+		if result, err = decodeTriggerData(sent.Data); err != nil {
 			return nil, err
 		}
 	}
