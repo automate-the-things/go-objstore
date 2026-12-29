@@ -39,6 +39,10 @@ type expiredStorage struct {
 	common.Storage
 	action string
 	gone   map[string]bool
+	// refused makes the destination refuse each copy with ErrKeyNotFound.
+	refused bool
+	// lookup is the error of Exists.
+	lookup error
 }
 
 func (s *expiredStorage) GetPolicies() ([]common.LifecyclePolicy, error) {
@@ -67,7 +71,14 @@ func (s *expiredStorage) DeleteWithContext(_ context.Context, key string) error 
 	return nil
 }
 
+func (s *expiredStorage) Exists(_ context.Context, key string) (bool, error) {
+	return !s.gone[key], s.lookup
+}
+
 func (s *expiredStorage) Archive(key string, _ common.Archiver) error {
+	if s.refused {
+		return fmt.Errorf("destination: %w", common.ErrKeyNotFound)
+	}
 	return s.DeleteWithContext(context.Background(), key)
 }
 
@@ -118,5 +129,28 @@ func TestApplyPoliciesWithoutLogger(t *testing.T) {
 	resp := handler.Handle(t.Context(), &Request{JSONRPC: jsonRPCVersion, Method: MethodApplyPolicies, ID: 1})
 	if resp.Error != nil {
 		t.Fatalf("ApplyPolicies: %+v", resp.Error)
+	}
+}
+
+// An archive that the destination refused is a failure, also when its error wraps
+// ErrKeyNotFound: the object still exists, or nobody can tell.
+func TestApplyPoliciesReportsRefusedArchive(t *testing.T) {
+	for name, storage := range map[string]*expiredStorage{
+		"source exists":  {action: "archive", refused: true},
+		"source unknown": {action: "archive", refused: true, lookup: errNotRecorded, gone: map[string]bool{expiredKey: true, expiredLateKey: true}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			initTestFacade(t, storage)
+			logger := &errorLog{Logger: adapters.NewNoOpLogger()}
+			handler := NewHandler("", logger, nil, nil)
+			resp := handler.Handle(t.Context(), &Request{JSONRPC: jsonRPCVersion, Method: MethodApplyPolicies, ID: 1})
+			if resp.Error != nil {
+				t.Fatalf("ApplyPolicies: %+v", resp.Error)
+			}
+			// Two policies take each of the two objects.
+			if len(logger.lines) != 4 {
+				t.Errorf("logged %q, want 4 errors", logger.lines)
+			}
+		})
 	}
 }
