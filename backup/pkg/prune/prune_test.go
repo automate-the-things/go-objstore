@@ -1480,22 +1480,57 @@ func TestOnlyPackMissing(t *testing.T) {
 	}
 }
 
-// TestPackLeftOutOfListing prunes when the listing leaves out the only pack of
-// the kept snapshot and the store still has it. The run goes on.
+// TestPackLeftOutOfListing prunes when the listing leaves out the packs of the
+// indexes and the store still holds them: the only pack of the kept snapshot, or
+// one of two that hold its chunk. The run takes none of them as missing or
+// marks it, and the next backup uses the stored chunks.
 func TestPackLeftOutOfListing(t *testing.T) {
 	t.Parallel()
-	b := map[string][]byte{"b": content(5, 1<<10)}
-	fx := newFixture(t)
-	fx.backup(t, t0, map[string][]byte{"a": content(4, 1<<10)})
-	newest := fx.backup(t, t0.Add(time.Hour), b)
-	fx.st.hide = map[string]bool{}
-	for id := range fx.packsOf(t, fx.chunksOf(t, newest)) {
-		fx.st.hide[fx.r.Layout().Name(repo.KindPack, id)] = true
+	small := content(5, 2<<10)
+	b := map[string][]byte{"b": small}
+	for name, duplicate := range map[string]bool{"only pack": false, "one of two packs": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			fx := newFixture(t)
+			old := fx.backupOf(t, "h1", "h1", t0, map[string][]byte{"a": content(4, 1<<10)})
+			var hidden []seal.ID
+			if duplicate {
+				_, _, _, hidden = fx.twoCopies(t, small)
+			}
+			newest := fx.backupOf(t, "h1", "h1", t0.Add(time.Hour), b)
+			if !duplicate {
+				hidden = slices.Collect(maps.Keys(fx.packsOf(t, fx.chunksOf(t, newest))))
+			}
+			fx.st.hide = map[string]bool{}
+			for _, id := range hidden {
+				fx.st.hide[fx.r.Layout().Name(repo.KindPack, id)] = true
+			}
+			for _, dry := range []bool{true, false} {
+				rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{DryRun: dry, Now: func() time.Time { return mark }})
+				if err != nil {
+					t.Fatalf("Run: %v", err)
+				}
+				if !slices.Equal(rep.Forgotten, []seal.ID{old}) || len(rep.Missing) != 0 {
+					t.Fatalf("dry run %t: forgotten %v, missing %v; want only %s and none", dry, rep.Forgotten, rep.Missing, old)
+				}
+			}
+			if got, err := fx.r.Condemned(ctx); err != nil || slices.ContainsFunc(hidden, func(id seal.ID) bool { return got[id] }) {
+				t.Fatalf("marked packs %v, %v; want none of %v", got, err, hidden)
+			}
+			fx.restored(t, newest, b)
+			fx.st.hide = nil
+			before, err := fx.r.ListPacks(ctx)
+			if err != nil {
+				t.Fatalf("ListPacks: %v", err)
+			}
+			again := fx.backupOf(t, "h1", "h1", mark.Add(time.Hour), b)
+			if after, err := fx.r.ListPacks(ctx); err != nil || len(after) != len(before) {
+				t.Fatalf("%d packs after the next backup, %v; want %d", len(after), err, len(before))
+			}
+			fx.restored(t, again, b)
+		})
 	}
-	if rep := fx.run(t, Policy{Last: 1}, mark); len(rep.Forgotten) != 1 || len(rep.Missing) != len(fx.st.hide) {
-		t.Fatalf("run %+v, want one snapshot forgotten", rep)
-	}
-	fx.restored(t, newest, b)
 }
 
 // loseListed removes packs from the store, whose listing still names them.

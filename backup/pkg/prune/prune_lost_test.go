@@ -600,8 +600,8 @@ func TestMarkedPackNotListed(t *testing.T) {
 			rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{DryRun: tc.dry, Now: func() time.Time { return mark }})
 			switch {
 			case tc.dry:
-				if err != nil || reads != 0 || len(rep.Missing) != len(packs) {
-					t.Fatalf("report %+v, %v after %d reads; want %d missing packs and no read", rep, err, reads, len(packs))
+				if err != nil || reads != 0 || len(rep.Missing) != 0 {
+					t.Fatalf("report %+v, %v after %d reads; want no missing pack and no read", rep, err, reads)
 				}
 				sameContents(t, before, contents(fx.mem))
 			case tc.damaged:
@@ -673,9 +673,8 @@ type answers struct {
 
 // follow has the store hold the pack name, whose bytes are data, as says tells. The
 // run asks for a pack once, so one that it asked for before the read stays as read. The
-// function it returns settles the pack and reports whether the store holds it, and
-// whether the run read it.
-func (fx *fixture) follow(name string, data []byte, says answers) (settle func() (held, read bool)) {
+// function it returns settles the pack and reports whether the store holds it.
+func (fx *fixture) follow(name string, data []byte, says answers) (settle func() (held bool)) {
 	hold := func(held bool) {
 		if held {
 			fx.mem.Replace(name, data)
@@ -683,7 +682,7 @@ func (fx *fixture) follow(name string, data []byte, says answers) (settle func()
 			fx.mem.Delete(name)
 		}
 	}
-	asked, read, last := false, false, says.before
+	asked, last := false, says.before
 	fx.st.hide = map[string]bool{name: !says.listed}
 	if says.listed {
 		fx.st.stale = append(fx.st.stale, name)
@@ -693,7 +692,7 @@ func (fx *fixture) follow(name string, data []byte, says answers) (settle func()
 		switch {
 		case op == "get" && object == name:
 			hold(says.read)
-			read, last = true, says.after
+			last = says.after
 			if asked {
 				last = says.read
 			}
@@ -705,9 +704,9 @@ func (fx *fixture) follow(name string, data []byte, says answers) (settle func()
 		}
 		return nil
 	}
-	return func() (bool, bool) {
+	return func() bool {
 		hold(last)
-		return last, read
+		return last
 	}
 }
 
@@ -870,7 +869,7 @@ func TestOrdersOfAnswers(t *testing.T) {
 					settle := fx.follow(packName, []byte(start[packName]), says)
 
 					rep, err := fx.pr.Run(ctx, Policy{Last: 1}, Options{Now: func() time.Time { return sweep }})
-					held, read := settle()
+					held := settle()
 					fx.st.fail, fx.st.hide, fx.st.stale = nil, nil, nil
 					// The run stops only when the read of the pack does not find it either.
 					if !held && (state == gone || state == damaged) {
@@ -895,7 +894,7 @@ func TestOrdersOfAnswers(t *testing.T) {
 					} else {
 						partial, bytesUnused = 1, otherBytes
 					}
-					if !held || (!says.listed && !read) {
+					if !held {
 						missing = append(missing, pack)
 						if marked {
 							dropped = packUnused
