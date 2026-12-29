@@ -230,7 +230,8 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	// Update the name in metadata
 	meta.Name = path.Base(newpath)
 
-	// The error of a delete that was made: the rename goes on and returns it.
+	// Whether the old name still has an object, and the error of its delete.
+	var oldStays bool
 	var deleteErr error
 	if isDir {
 		// For directories, move the marker
@@ -250,11 +251,7 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 		}
 
 		// Delete old marker
-		moved, err := fs.deleteRenamed(oldMarker, newMarker)
-		if !moved {
-			return err
-		}
-		deleteErr = err
+		oldStays, deleteErr = fs.deleteRenamed(oldMarker)
 	} else {
 		// For files, move the data
 		data, err := fs.storage.Get(oldpath)
@@ -269,37 +266,30 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 		}
 
 		// Delete old location
-		moved, err := fs.deleteRenamed(oldpath, newpath)
-		if !moved {
-			return err
-		}
-		deleteErr = err
+		oldStays, deleteErr = fs.deleteRenamed(oldpath)
 	}
 
-	// The object has only its new name now, so its metadata follows it, also
-	// when the delete of the old name reported an error.
+	// The new object stays whatever the delete reported, so it gets its
+	// metadata. The old metadata goes only with the old object.
+	if oldStays {
+		return errors.Join(deleteErr, fs.putMetadataInternal(newpath, meta))
+	}
 	return errors.Join(deleteErr, fs.moveMetadata(oldpath, newpath, meta))
 }
 
-// deleteRenamed deletes oldKey after its content was copied to newKey, and
-// reports whether the object has only its new name now. A storage can return
-// an error for a delete that it has made, for example when the change was not
-// recorded. So the copy is removed only when the old object is known to be
-// there still. When that cannot be found out, both objects stay.
-func (fs *StorageFS) deleteRenamed(oldKey, newKey string) (bool, error) {
+// deleteRenamed deletes oldKey after its content was copied to its new name,
+// and reports whether oldKey can still hold an object. A storage can return an
+// error for a delete that it has made, for example when the change was not
+// recorded, and another writer can create oldKey again at once. An object that
+// is found there is then not the one that was copied. So the copy is never
+// removed: it can be the only one.
+func (fs *StorageFS) deleteRenamed(oldKey string) (bool, error) {
 	err := fs.storage.Delete(oldKey)
 	if err == nil {
-		return true, nil
+		return false, nil
 	}
 	exists, checkErr := fs.storage.Exists(context.Background(), oldKey)
-	if checkErr != nil {
-		return false, errors.Join(err, checkErr)
-	}
-	if !exists {
-		return true, err
-	}
-	_ = fs.storage.Delete(newKey) // Cleanup
-	return false, err
+	return exists || checkErr != nil, errors.Join(err, checkErr)
 }
 
 // moveMetadata writes meta under newpath and deletes the metadata of oldpath.
