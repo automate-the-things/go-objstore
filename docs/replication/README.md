@@ -173,7 +173,7 @@ policy := common.ReplicationPolicy{
 
 ### Opaque Mode
 
-In opaque mode, encrypted blobs are copied directly without decryption/re-encryption. Backend at-rest encryption still applies, but client-side encryption is bypassed.
+In opaque mode, encrypted blobs are copied directly without decryption/re-encryption. Backend at-rest encryption still applies, but client-side encryption is bypassed, so an opaque policy that enables source or destination encryption is refused.
 
 **Use when:**
 - Source and destination use the same encryption keys
@@ -185,8 +185,8 @@ In opaque mode, encrypted blobs are copied directly without decryption/re-encryp
 ```go
 policy := common.ReplicationPolicy{
     ID:              "encrypted-backup",
-    SourceBackend:   "s3-primary",
-    DestinationBackend: "s3-backup",
+    SourceBackend:   "local",
+    DestinationBackend: "local",
     ReplicationMode: common.ReplicationModeOpaque,
     Encryption: &common.EncryptionPolicy{
         Backend: &common.EncryptionConfig{
@@ -202,7 +202,13 @@ policy := common.ReplicationPolicy{
 
 ## Encryption Layers
 
-The replication system supports three independent encryption layers:
+The replication system supports three independent encryption layers. A policy never replicates without the encryption it enables:
+
+- Register an encrypter factory for each enabled layer after you add the policy. The factory must resolve the `default_key` of that layer, which is the key the sync encrypts with. A layer without a `default_key` uses the default key of the factory.
+- A sync whose policy enables a layer without a usable key is refused before it reads or writes an object. The error names the policy and the layer.
+- `AddPolicy` refuses a layer that a sync would not encrypt: the provider `noop`, source or destination encryption in opaque mode, backend encryption without a local backend, and a key that an already registered factory cannot resolve.
+
+A server started from the command line registers no factory. Encryption that a client enables with `--backend-key`, `--source-dek` or `--dest-dek` works only on a server whose application registers the factories.
 
 ### Layer 1: Backend At-Rest Encryption
 
@@ -866,7 +872,7 @@ objstore replication list
 objstore replication get --id=your-policy-id
 ```
 
-**Issue: "Encryption factory not set"**
+**Issue: "no encrypter factory is registered for it"**
 ```go
 // Ensure factories are set after adding policy
 manager.AddPolicy(policy)
