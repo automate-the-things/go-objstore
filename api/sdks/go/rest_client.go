@@ -521,6 +521,24 @@ func decodeFields(raw []byte, dest any, what string, names ...string) error {
 	return json.Unmarshal(raw, dest)
 }
 
+// checkOptionalFields reports an error when raw is no JSON object, or when a field of
+// names is null in it. A server leaves such a field out when it has no value for it.
+func checkOptionalFields(raw []byte, what string, names ...string) error {
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return err
+	}
+	if sent == nil {
+		return fmt.Errorf("%w: %s is null", ErrOperationFailed, what)
+	}
+	for _, name := range names {
+		if string(sent[name]) == "null" {
+			return fmt.Errorf("%w: %s with null in the field %s", ErrOperationFailed, what, name)
+		}
+	}
+	return nil
+}
+
 // decodeBodyFields is decodeFields for the body of an HTTP answer.
 func decodeBodyFields(body io.Reader, dest any, what string, names ...string) error {
 	var raw json.RawMessage
@@ -620,6 +638,40 @@ func decodeTriggerAnswer(body io.Reader, policyID string) (*SyncResult, error) {
 	return result, nil
 }
 
+// decodeApplyAnswer returns the result in the answer to a request to apply the
+// lifecycle policies over REST or QUIC. Every field of the API document is optional: a
+// count that the server does not send is zero. An answer that reports a failure is an
+// error, and so is a count that is no number.
+func decodeApplyAnswer(body io.Reader) (*ApplyPoliciesResult, error) {
+	const what = "apply policies answer"
+	var raw json.RawMessage
+	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		return nil, err
+	}
+	if err := checkOptionalFields(raw, what, "policies_count", "objects_processed"); err != nil {
+		return nil, err
+	}
+	var sent struct {
+		Success          *bool  `json:"success"`
+		Error            string `json:"error"`
+		Message          string `json:"message"`
+		PoliciesCount    int32  `json:"policies_count"`
+		ObjectsProcessed int32  `json:"objects_processed"`
+	}
+	if err := json.Unmarshal(raw, &sent); err != nil {
+		return nil, err
+	}
+	if sent.Error != "" || (sent.Success != nil && !*sent.Success) {
+		return nil, fmt.Errorf("%w: %s reports a failure: %s %s", ErrOperationFailed, what, sent.Error, sent.Message)
+	}
+	return &ApplyPoliciesResult{
+		Success:          true,
+		PoliciesCount:    sent.PoliciesCount,
+		ObjectsProcessed: sent.ObjectsProcessed,
+		Message:          sent.Message,
+	}, nil
+}
+
 // statusAnswer is the answer to a request for the status of a replication policy over
 // REST or QUIC. The API document describes the last run. The servers of this project
 // send the totals of every run instead.
@@ -627,37 +679,46 @@ type statusAnswer struct {
 	PolicyID string `json:"policy_id"`
 
 	Status            string `json:"status"`
-	ObjectsReplicated int64  `json:"objects_replicated"`
+	ObjectsReplicated *int64 `json:"objects_replicated"`
 	LastRun           string `json:"last_run"`
 	Error             string `json:"error"`
 
 	SourceBackend       string `json:"source_backend"`
 	DestinationBackend  string `json:"destination_backend"`
 	Enabled             bool   `json:"enabled"`
-	TotalObjectsSynced  *int64 `json:"total_objects_synced"`
+	TotalObjectsSynced  int64  `json:"total_objects_synced"`
 	TotalObjectsDeleted int64  `json:"total_objects_deleted"`
 	TotalBytesSynced    int64  `json:"total_bytes_synced"`
-	TotalErrors         *int64 `json:"total_errors"`
+	TotalErrors         int64  `json:"total_errors"`
 	LastSyncTime        string `json:"last_sync_time"`
 	AverageSyncDuration string `json:"average_sync_duration"`
 	SyncCount           int64  `json:"sync_count"`
 }
 
+// tellsLastRun reports whether the answer has a documented field about the last run.
+func (a *statusAnswer) tellsLastRun() bool {
+	return a.Status != "" || a.ObjectsReplicated != nil || a.LastRun != "" || a.Error != ""
+}
+
 // decodeStatusAnswer returns the status in the answer to a request for the policy
-// policyID. An answer with the documented status needs no other field. What it says of
-// the last run stands in for the totals that it does not have. An answer without a
-// status must have the totals.
+// policyID. An answer that tells of the last run needs no other field, and what it says
+// of that run never stands in for a total. An answer that does not must have the totals.
 func decodeStatusAnswer(body io.Reader, policyID string) (*ReplicationStatus, error) {
+	const what = "replication status answer"
 	var raw json.RawMessage
 	if err := json.NewDecoder(body).Decode(&raw); err != nil {
+		return nil, err
+	}
+	if err := checkOptionalFields(raw, what, "status", "objects_replicated",
+		"total_objects_synced", "total_objects_deleted", "total_bytes_synced", "total_errors", "sync_count"); err != nil {
 		return nil, err
 	}
 	var sent statusAnswer
 	if err := json.Unmarshal(raw, &sent); err != nil {
 		return nil, err
 	}
-	if sent.Status == "" {
-		if err := decodeFields(raw, &sent, "replication status answer",
+	if !sent.tellsLastRun() {
+		if err := decodeFields(raw, &sent, what,
 			"policy_id", "total_objects_synced", "average_sync_duration"); err != nil {
 			return nil, err
 		}
@@ -666,22 +727,18 @@ func decodeStatusAnswer(body io.Reader, policyID string) (*ReplicationStatus, er
 	}
 
 	status := &ReplicationStatus{
-		PolicyID:            sent.PolicyID,
-		SourceBackend:       sent.SourceBackend,
-		DestinationBackend:  sent.DestinationBackend,
-		Enabled:             sent.Enabled,
-		TotalObjectsSynced:  sent.ObjectsReplicated,
-		TotalObjectsDeleted: sent.TotalObjectsDeleted,
-		TotalBytesSynced:    sent.TotalBytesSynced,
-		SyncCount:           sent.SyncCount,
-	}
-	if sent.TotalObjectsSynced != nil {
-		status.TotalObjectsSynced = *sent.TotalObjectsSynced
-	}
-	if sent.TotalErrors != nil {
-		status.TotalErrors = *sent.TotalErrors
-	} else if sent.Error != "" {
-		status.TotalErrors = 1
+		PolicyID:             sent.PolicyID,
+		SourceBackend:        sent.SourceBackend,
+		DestinationBackend:   sent.DestinationBackend,
+		Enabled:              sent.Enabled,
+		TotalObjectsSynced:   sent.TotalObjectsSynced,
+		TotalObjectsDeleted:  sent.TotalObjectsDeleted,
+		TotalBytesSynced:     sent.TotalBytesSynced,
+		TotalErrors:          sent.TotalErrors,
+		SyncCount:            sent.SyncCount,
+		State:                sent.Status,
+		LastRunObjectsSynced: sent.ObjectsReplicated,
+		LastRunError:         sent.Error,
 	}
 	if d, err := time.ParseDuration(sent.AverageSyncDuration); err == nil {
 		status.AverageSyncDurationMs = d.Milliseconds()
@@ -787,6 +844,7 @@ func (c *RESTClient) GetPolicies(ctx context.Context, prefix string) ([]*Lifecyc
 }
 
 // ApplyPolicies executes all lifecycle policies via POST /policies/apply.
+// A count of the result is zero when the server does not send it.
 func (c *RESTClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, error) {
 	resp, err := c.doJSON(ctx, "POST", c.baseURL+"/policies/apply", nil)
 	if err != nil {
@@ -798,22 +856,7 @@ func (c *RESTClient) ApplyPolicies(ctx context.Context) (*ApplyPoliciesResult, e
 		return nil, httpStatusError("APPLY policies", resp.StatusCode)
 	}
 
-	var result struct {
-		Message          string `json:"message"`
-		PoliciesCount    int32  `json:"policies_count"`
-		ObjectsProcessed int32  `json:"objects_processed"`
-	}
-
-	if err := decodeBodyFields(resp.Body, &result, "apply policies answer", "policies_count", "objects_processed"); err != nil {
-		return nil, err
-	}
-
-	return &ApplyPoliciesResult{
-		Success:          true,
-		PoliciesCount:    result.PoliciesCount,
-		ObjectsProcessed: result.ObjectsProcessed,
-		Message:          result.Message,
-	}, nil
+	return decodeApplyAnswer(resp.Body)
 }
 
 // AddReplicationPolicy adds a replication policy via POST /replication/policies.
@@ -938,8 +981,8 @@ func (c *RESTClient) TriggerReplication(ctx context.Context, opts *TriggerReplic
 }
 
 // GetReplicationStatus retrieves replication status and metrics via GET /replication/status/{id}.
-// An answer in the form of the API document tells only of the last run: the synced total
-// is then its number of objects, and the error total is one when it names an error.
+// An answer in the form of the API document tells only of the last run: its state, number
+// of objects and error are in fields of their own, and the totals are zero.
 func (c *RESTClient) GetReplicationStatus(ctx context.Context, policyID string) (*ReplicationStatus, error) {
 	reqURL := fmt.Sprintf("%s/replication/status/%s", c.baseURL, url.PathEscape(policyID))
 
@@ -1106,10 +1149,14 @@ type restReplicationPolicy struct {
 }
 
 // UnmarshalJSON decodes a replication policy and fails when it does not say which
-// policy it is or which backends it joins, as a null entry of a list does not.
+// policy it is or where it copies to, as a null entry of a list does not. A policy
+// without a source backend uses the default backend, and keeps an empty name for it.
 func (p *restReplicationPolicy) UnmarshalJSON(raw []byte) error {
 	type plain restReplicationPolicy
-	return decodeFields(raw, (*plain)(p), "replication policy", "id", "source_backend", "destination_backend")
+	if err := decodeFields(raw, (*plain)(p), "replication policy", "id", "destination_backend"); err != nil {
+		return err
+	}
+	return checkOptionalFields(raw, "replication policy", "source_backend")
 }
 
 // toModel converts the wire representation into the SDK ReplicationPolicy type.

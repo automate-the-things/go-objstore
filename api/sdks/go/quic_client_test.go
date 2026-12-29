@@ -147,6 +147,14 @@ func TestQUICClient_TriggerReplication_Answers(t *testing.T) {
 	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
 }
 
+func TestQUICClient_ApplyPolicies_Answers(t *testing.T) {
+	checkApplyAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
+}
+
+func TestQUICClient_ReplicationPolicy_DefaultSource(t *testing.T) {
+	checkDefaultSource(t, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
+}
+
 func TestQUICClient_GetReplicationStatus_Answers(t *testing.T) {
 	checkStatusAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return quicServer(t, h) })
 }
