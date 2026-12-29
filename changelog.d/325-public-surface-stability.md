@@ -115,5 +115,5 @@
 - c# sdk: the REST client can sync all replication policies again. It no longer sends a null `policy_id` (#325)
 - c#, python and ruby sdks: a lifecycle policy run with failed actions is reported as not successful, over every transport. The Python and Ruby replication triggers return the outcome that the server reports (#325)
 - typescript sdk: the gRPC client starts in both module formats whatever the `Error` settings are, and `applyPolicies` and `triggerReplication` return `success: false` when the server reports a failed run. A replication run over the Unix socket also reports its failed objects and errors as a failure (#325)
-- local: a Windows short name of an existing object leads to that object (#325)
+- local: a Windows short name of an existing object, or of a directory above it, leads to the object with the long name. A short name that leads to a file of the store itself, such as a part of an upload, is refused as a key (#325)
 - rust sdk: `apply_policies` of the REST, QUIC, Unix and MCP clients returns `Error::OperationFailed` when the server reports failed lifecycle actions. Before, it returned the two counts (#325)

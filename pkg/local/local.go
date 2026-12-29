@@ -1498,6 +1498,9 @@ func (l *Local) Exists(ctx context.Context, key string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if key, err = l.storedKey(root, key); err != nil {
+		return false, err
+	}
 	_, err = root.Stat(rootName(key))
 	if err == nil {
 		return true, nil
