@@ -22,8 +22,36 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"github.com/jeremyhahn/go-objstore/pkg/common"
+	"github.com/jeremyhahn/go-objstore/pkg/local"
 )
+
+// On a disk that ignores case, a caller can delete an object by a key in another case.
+// The policy with the source prefix that the listing shows still applies the delete.
+func TestSyncIncrementalDeleteInAnotherCase(t *testing.T) {
+	const key = "reports/a"
+	source, ok := local.New().(*local.Local)
+	require.True(t, ok)
+	require.NoError(t, source.Configure(map[string]string{"path": t.TempDir()}, common.Credentials{}))
+	t.Cleanup(source.Close)
+	require.NoError(t, source.Put(key, strings.NewReader("content")))
+	if found, err := source.Exists(t.Context(), "REPORTS/a"); err != nil || !found {
+		t.Skipf("the disk respects case: %v", err)
+	}
+
+	sync := scopedSync("p", "reports/")
+	sync.source, sync.policy.SourceBackend = source, "local"
+	sync.to.data[key] = []byte("content")
+	cl, _ := openLogWith(t, "", 1<<20)
+	source.SetChangeLog(&localChanges{JSONLChangeLog: cl})
+	require.NoError(t, source.Delete("REPORTS/a"))
+
+	assert.Equal(t, 1, sync.run(t, cl).Deleted)
+	assert.NotContains(t, sync.to.data, key)
+}
 
 func TestSyncObject_Success(t *testing.T) {
 	source := newExtendedMockStorage()
