@@ -241,10 +241,12 @@ func (fs *StorageFS) Rename(oldpath, newpath string) error {
 	}
 	oldStays, deleteErr := fs.deleteRenamed(oldKey)
 
-	// The new object stays whatever the delete reported, so it gets its
-	// metadata. The old metadata goes only with the old object.
+	// The metadata moves only when the old object is gone. As long as the old name
+	// holds an object, its metadata stays there and nothing is written under the
+	// new name: another writer can have replaced the copy, and the metadata under
+	// that name is then the one of its object. The same rename can be made again.
 	if oldStays {
-		return errors.Join(deleteErr, fs.putMetadataInternal(newpath, meta))
+		return fmt.Errorf("the old name may still hold the object, and the new name may hold the copy without its metadata: %w", deleteErr)
 	}
 	return errors.Join(deleteErr, fs.moveMetadata(oldpath, newpath, meta))
 }

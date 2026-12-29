@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"strings"
 	"testing"
 )
@@ -293,10 +295,66 @@ func TestEncryptedStorage_GetWithContext_GetError(t *testing.T) {
 	}
 }
 
+// bodyReads counts the reads of object bodies.
+type bodyReads struct {
+	*erroringStorage
+	opened int
+}
+
+func (s *bodyReads) GetWithContext(ctx context.Context, key string) (io.ReadCloser, error) {
+	s.opened++
+	return s.mockUnderlyingStorage.GetWithContext(ctx, key)
+}
+
+// The metadata record says how an object was encrypted. When it cannot be read,
+// the read stops with that error before the body is opened. Only an object that
+// has no metadata record is read with the default key.
+func TestEncryptedStorage_GetWithContext_MetadataError(t *testing.T) {
+	plain := &errEncrypterFactory{
+		defaultKeyID:  "k1",
+		goodEncrypter: &errEncrypter{keyID: "k1", algorithm: noAlgorithm},
+	}
+	for _, tt := range []struct {
+		name    string
+		metaErr error
+		refused bool
+	}{
+		{"permission", fs.ErrPermission, true},
+		{"input and output", errors.New("input/output error"), true},
+		{"canceled", context.Canceled, true},
+		{"no metadata record", fmt.Errorf("%w: k", ErrMetadataNotFound), false},
+		{"no key", fmt.Errorf("%w: k", ErrKeyNotFound), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			underlying := &bodyReads{erroringStorage: &erroringStorage{
+				mockUnderlyingStorage: newMockUnderlyingStorage(),
+				getMetaErr:            tt.metaErr,
+			}}
+			underlying.data["k"] = []byte("body")
+
+			reader, err := NewEncryptedStorage(underlying, plain).GetWithContext(t.Context(), "k")
+			if err == nil {
+				_ = reader.Close()
+			}
+			if !tt.refused {
+				if err != nil || underlying.opened != 1 {
+					t.Errorf("GetWithContext() = %v after %d reads of the body, want one read", err, underlying.opened)
+				}
+				return
+			}
+			if !errors.Is(err, tt.metaErr) {
+				t.Errorf("GetWithContext() error = %v, want %v", err, tt.metaErr)
+			}
+			if underlying.opened != 0 {
+				t.Errorf("the body was opened %d times, want 0", underlying.opened)
+			}
+		})
+	}
+}
+
 // TestEncryptedStorage_GetWithContext_KeyFromMetadata verifies that
 // GetWithContext reads the encryption key ID from object metadata when it is
-// present, exercising the `if err == nil && metadata != nil && metadata.Custom != nil`
-// branch.
+// present.
 func TestEncryptedStorage_GetWithContext_KeyFromMetadata(t *testing.T) {
 	underlying := newMockUnderlyingStorage()
 	factory := &mockEncrypterFactory{
