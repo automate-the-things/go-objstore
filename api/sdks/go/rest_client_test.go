@@ -201,6 +201,48 @@ var replicationAnswers = []answerCase{
 	{"TriggerReplication", `{"result":{"policy_id":"","synced":0,"deleted":0,"failed":0,"bytes_total":0,"duration":"0s"}}`, ""},
 }
 
+// checkTriggerAnswers triggers a replication of the policy r on a client of a server
+// that sends each form of answer that the API document allows, and some that are no
+// success answer.
+func checkTriggerAnswers(t *testing.T, client func(*testing.T, http.HandlerFunc) Client) {
+	t.Helper()
+	for name, tc := range map[string]struct {
+		body string
+		want *SyncResult
+	}{
+		"message only":         {`{"message":"replication triggered"}`, &SyncResult{PolicyID: "r"}},
+		"message and success":  {`{"success":true,"message":"replication triggered"}`, &SyncResult{PolicyID: "r"}},
+		"null data":            {`{"message":"replication triggered","data":null}`, &SyncResult{PolicyID: "r"}},
+		"data without counts":  {`{"message":"replication triggered","data":{"job":"j1"}}`, &SyncResult{PolicyID: "r"}},
+		"counts in data":       {`{"message":"replication triggered","data":{"synced":3,"failed":1,"bytes_total":9,"duration":"2s"}}`, &SyncResult{PolicyID: "r", Synced: 3, Failed: 1, BytesTotal: 9, DurationMs: 2000}},
+		"counts in the result": {`{"message":"replication triggered","result":{"policy_id":"r","synced":3,"duration":"2s"}}`, &SyncResult{PolicyID: "r", Synced: 3, DurationMs: 2000}},
+		"empty object":         {`{}`, nil},
+		"null":                 {`null`, nil},
+		"empty message":        {`{"message":""}`, nil},
+		"message of a number":  {`{"message":1}`, nil},
+		"no success":           {`{"success":false,"message":"replication failed"}`, nil},
+		"error answer":         {`{"error":"Internal Server Error","code":500,"message":"replication failed"}`, nil},
+		"count of a string":    {`{"message":"replication triggered","data":{"synced":"3"}}`, nil},
+		"result with a string": {`{"message":"replication triggered","result":{"policy_id":"r","synced":"3","duration":"2s"}}`, nil},
+		"data of a string":     {`{"message":"replication triggered","data":"3"}`, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := client(t, answer(tc.body)).TriggerReplication(t.Context(), &TriggerReplicationOptions{PolicyID: "r"})
+			if tc.want == nil {
+				require.Error(t, err)
+				assert.Nil(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRESTClient_TriggerReplication_Answers(t *testing.T) {
+	checkTriggerAnswers(t, func(t *testing.T, h http.HandlerFunc) Client { return restServer(t, h) })
+}
+
 // checkAnswers gives each answer to its call on a client of a server that sends it.
 func checkAnswers(t *testing.T, calls map[string]func(context.Context, Client) error, answers []answerCase, client func(*testing.T, http.HandlerFunc) Client) {
 	t.Helper()
