@@ -149,9 +149,14 @@ func (c *MCPClient) callTool(ctx context.Context, toolName string, args map[stri
 	}
 
 	// An answer with another ID belongs to another request. Only an error may come
-	// without an ID: the server sends it so when it cannot read the request.
-	respID, ok := resp.ID.(float64)
-	if (!ok || respID != float64(id)) && (resp.ID != nil || resp.Error == nil) {
+	// without an ID: the server sends it so when it cannot read the request. Such an
+	// error names no request, so its code never becomes the outcome for the object of
+	// this call.
+	if respID, ok := resp.ID.(float64); !ok || respID != float64(id) {
+		if resp.ID == nil && resp.Error != nil {
+			return fmt.Errorf("%w: %s answer without a request ID: mcp error %d: %s",
+				ErrOperationFailed, toolName, resp.Error.Code, resp.Error.Message)
+		}
 		return fmt.Errorf("%w: %s answer with ID %v to the request with ID %d", ErrOperationFailed, toolName, resp.ID, id)
 	}
 

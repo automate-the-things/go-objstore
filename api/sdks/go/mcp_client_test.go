@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -232,15 +233,43 @@ func TestMCPClient_OtherID(t *testing.T) {
 	}
 }
 
-// TestMCPClient_ErrorWithoutID has the server answer with an error and a null ID, as
-// it does for a request that it cannot read. The caller gets the server's error.
+// TestMCPClient_ErrorWithoutID has the server answer with an error that names no
+// request, as it does for a request that it cannot read. The caller gets it as a
+// failed operation with the server's code and text, whatever the code is: it says
+// nothing about the object.
 func TestMCPClient_ErrorWithoutID(t *testing.T) {
-	client := newMCPAnswerClient(t, "objstore_delete", func(any) map[string]any {
-		return map[string]any{"error": map[string]any{"code": -32700, "message": "parse error"}, "id": nil}
-	})
+	sentinels := []error{
+		ErrInvalidArgument, ErrUnauthenticated, ErrPermissionDenied,
+		ErrObjectNotFound, ErrAlreadyExists, ErrRateLimited,
+	}
+	for name, code := range map[string]int{
+		"parse error":     -32700,
+		"internal error":  -32603,
+		"invalid params":  rpcCodeInvalidParams,
+		"unauthenticated": rpcCodeUnauthenticated,
+		"forbidden":       rpcCodeForbidden,
+		"not found":       rpcCodeNotFound,
+		"already exists":  rpcCodeAlreadyExists,
+		"rate limited":    rpcCodeRateLimited,
+	} {
+		rpcErr := map[string]any{"code": code, "message": name}
+		for id, answer := range map[string]map[string]any{
+			"null ID": {"error": rpcErr, "id": nil},
+			"no ID":   {"error": rpcErr},
+		} {
+			t.Run(name+", "+id, func(t *testing.T) {
+				client := newMCPAnswerClient(t, "objstore_delete", func(any) map[string]any { return answer })
 
-	err := client.Delete(t.Context(), "k")
-	require.EqualError(t, err, "mcp error -32700: parse error")
+				err := client.Delete(t.Context(), "k")
+				require.ErrorIs(t, err, ErrOperationFailed)
+				require.EqualError(t, err, fmt.Sprintf(
+					"operation failed: objstore_delete answer without a request ID: mcp error %d: %s", code, name))
+				for _, sentinel := range sentinels {
+					require.NotErrorIs(t, err, sentinel)
+				}
+			})
+		}
+	}
 }
 
 // TestMCPClient_NoValue has the server answer every call that returns a value with a
